@@ -91,7 +91,7 @@ function createTriggersTable(db: DatabaseConnection): void {
       event_type TEXT NOT NULL,
       source_id TEXT NOT NULL,
       raw_payload JSON NOT NULL,
-      idempotency_key TEXT UNIQUE NOT NULL,
+      idempotency_key TEXT UNIQUE,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       logged_to_core_at TIMESTAMP,
       status TEXT DEFAULT 'pending',
