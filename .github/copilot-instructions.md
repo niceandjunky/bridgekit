@@ -1,5 +1,11 @@
 # Copilot Repository Instructions
 
+## Git & Pull Request Workflow
+- **Never commit directly to `master` or `main`.**
+- Before implementing any GitHub issue, ensure your local default branch is up to date, then create and switch to a new branch named `feat/issue-<number>-<short-slug>` (e.g., `feat/issue-3-add-auth`).
+- Make clean, atomic commits as you complete each step of the vertical slice.
+- Once all acceptance criteria and tests pass, push the branch to `origin` and open a Pull Request using `gh pr create` that includes `Closes #<number>` in the PR description.
+
 ## Tech Stack & Architecture
 - **Runtime:** Node.js (LTS) with strict TypeScript (`strict: true`).
 - **HTTP Server:** Fastify for webhook ingestion.
