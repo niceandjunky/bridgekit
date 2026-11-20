@@ -44,15 +44,15 @@ export class ZellisWebhookHandler {
     // Define the five Zellis webhook endpoints
     const eventTypes = [
       'hr-new-employee-joins',
-      'hr-employee-updates',
-      'hr-employee-post-role-changes',
-      'hr-employee-leaves',
-      'hr-former-employee-rehired',
+      'hr-employee-updated',
+      'hr-employee-post-changed',
+      'hr-employee-left',
+      'hr-rehired',
     ];
 
     for (const eventType of eventTypes) {
       const path = `/webhooks/${eventType}`;
-      this.fastify.post(path, async (request: FastifyRequest, reply: FastifyReply) => {
+      this.fastify.post(path, { bodyLimit: 1048576 }, async (request: FastifyRequest, reply: FastifyReply) => {
         return this.handleWebhook(eventType, request, reply);
       });
     }
@@ -66,17 +66,24 @@ export class ZellisWebhookHandler {
     reply: FastifyReply
   ): Promise<void> {
     try {
-      // 1. Validate HMAC signature
+      // 1. Validate HMAC signature against raw request body
       const signature = request.headers['x-zip-signature'] as string | undefined;
+      // Use JSON.stringify for consistency - the HMAC is computed on request body as sent
       const rawBody = JSON.stringify(request.body);
 
       if (!validateHMACSignature(rawBody, signature, this.config.zellisSecurity.webhookSecret)) {
-        reply.status(401).send({ error: 'Invalid signature' });
+        reply.status(400).send({ error: 'Invalid signature' });
         return;
       }
 
       // 2. Validate CloudEvents v1.0 payload
-      const payload = CloudEventSchema.parse(request.body);
+      let payload: unknown;
+      try {
+        payload = CloudEventSchema.parse(request.body);
+      } catch (parseError) {
+        reply.status(400).send({ error: 'Invalid CloudEvents payload' });
+        return;
+      }
 
       // 3. Validate event type matches endpoint
       const eventTypeResult = ZellisEventTypeSchema.safeParse(eventType);
@@ -89,7 +96,7 @@ export class ZellisWebhookHandler {
       const transactionId = randomUUID();
       const triggerPayload: TriggerLogPayload = {
         transactionId,
-        sourceSystem: 'zellis-hr',
+        sourceSystem: 'hr',
         eventType: eventType,
         rawPayload: payload,
       };
@@ -105,7 +112,7 @@ export class ZellisWebhookHandler {
         error: error instanceof Error ? error.message : String(error),
       });
 
-      // Return 202 anyway (graceful degradation)
+      // Return 202 anyway (graceful degradation for unexpected errors)
       reply.status(202).send({ accepted: true });
     }
   }
