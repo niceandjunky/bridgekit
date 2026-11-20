@@ -99,7 +99,14 @@ A named map of **Adapters**, keyed by routing pattern: `${sourceSystem}-${eventT
 ---
 
 ### **Source System**
-An external business system that emits events (webhooks or queryable APIs). Examples: Recruitment, HR, Training, CRM, Booking.
+An external business system that emits events (webhooks or queryable APIs). Generic domain names decouple Bridgekit from vendor changes.
+
+**Canonical domains:**
+- `hr` → Human Resources (vendor: Zellis)
+- `learning` → Learning Management System (vendor: Cornerstone On Demand, Phase 2)
+- `recruitment` → Recruitment (vendor: TBD)
+- `crm` → Customer Relationship Management (vendor: TBD)
+- `booking` → Booking/Scheduling (vendor: TBD)
 
 ---
 
@@ -111,11 +118,42 @@ An external business system that receives data from Bridgekit after transformati
 ### **Event Type**
 A category of event emitted by a source system. Determines which Adapters will process a Trigger.
 
-**Examples:**
+**Format:** `${sourceSystem}-${eventName}` (kebab-case).
+
+**Zellis HR examples (Phase 1):**
+- `hr-new-employee-joins` (Zellis: new employee onboarding)
+- `hr-employee-updated` (Zellis: employee record changed)
+- `hr-employee-post-changed` (Zellis: position/role change)
+- `hr-employee-left` (Zellis: employee termination)
+- `hr-rehired` (Zellis: former employee re-hired)
+
+**Other examples:**
 - `recruitment-candidate-hired` (a candidate is hired in Recruitment)
 - `recruitment-job-posted` (a new job opening is created)
 - `recruitment-job-closed` (a job opening is filled and closed)
-- `hr-employee-updated` (employee record changes)
+- `crm-customer-updated` (customer record changes)
+
+---
+
+### **Source ID**
+The unique event identifier from the source system. For CloudEvents v1.0 webhooks (e.g., Zellis), this is the root-level `id` field (UUID/GUID).
+
+**Purpose:**
+- Deduplication: prevents processing the same event twice if the source retries delivery.
+- Audit trail: maps Bridgekit transactions back to source system events.
+
+**Key property:** Globally unique within the source system + time window (1 hour typical).
+
+---
+
+### **Vendor Mapping**
+A GLOSSARY entry documenting which external vendor implements a canonical domain.
+
+**Example:**
+- `hr` domain is implemented by Zellis (HR information system).
+- `learning` domain is implemented by Cornerstone On Demand (LMS).
+
+**Purpose:** Allows adapters to reference generic domains (e.g., `hr-employee-updated-to-learning`) instead of vendor names (e.g., `zellis-employee-updated-to-cornerstone`). When a vendor changes, only the GLOSSARY mapping updates; adapters remain unchanged.
 
 ---
 
