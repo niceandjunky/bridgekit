@@ -1,0 +1,136 @@
+/**
+ * Database initialization and migrations for the fallback buffer
+ * 
+ * This module manages SQLite schema creation and upgrades,
+ * following ADR-0002 requirements:
+ * - triggers table: stores Trigger objects for the fallback buffer
+ * - dedup_cache table: stores recently seen event IDs for deduplication
+ * 
+ * All migrations are idempotent; they can be run multiple times
+ * without data loss or errors.
+ */
+
+import Database from 'better-sqlite3';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import fs from 'fs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export type DatabaseConnection = Database.Database;
+
+/**
+ * Initialize the database with migrations.
+ * 
+ * @param dbPath - Path to the SQLite database file (defaults to .data/core-fallback.db)
+ * @returns An open Database connection ready for queries
+ */
+export function initializeDatabase(dbPath?: string): DatabaseConnection {
+  const finalPath = dbPath || path.join(__dirname, '../../.data/core-fallback.db');
+  
+  // Create parent directory if it doesn't exist
+  const dir = path.dirname(finalPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const db = new Database(finalPath);
+  
+  // Enable foreign keys and strict mode
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  
+  // Run migrations
+  runMigrations(db);
+  
+  return db;
+}
+
+/**
+ * Run all pending migrations.
+ * This function is idempotent and safe to call multiple times.
+ */
+function runMigrations(db: DatabaseConnection): void {
+  // Create a schema version table if it doesn't exist
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS _schema_version (
+      version INTEGER PRIMARY KEY,
+      applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  // Run all migrations in order
+  const migrations = [
+    { version: 1, name: 'Create triggers table', fn: createTriggersTable },
+    { version: 2, name: 'Create dedup_cache table', fn: createDedupCacheTable },
+  ];
+
+  for (const migration of migrations) {
+    const applied = db
+      .prepare('SELECT version FROM _schema_version WHERE version = ?')
+      .get(migration.version);
+
+    if (!applied) {
+      migration.fn(db);
+      db.prepare('INSERT INTO _schema_version (version) VALUES (?)').run(migration.version);
+    }
+  }
+}
+
+/**
+ * Migration 1: Create triggers table
+ * 
+ * Stores Trigger objects from the fallback buffer.
+ * Schema matches ADR-0002 requirements.
+ */
+function createTriggersTable(db: DatabaseConnection): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS triggers (
+      id TEXT PRIMARY KEY,
+      source_system TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      raw_payload JSON NOT NULL,
+      idempotency_key TEXT UNIQUE NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      logged_to_core_at TIMESTAMP,
+      status TEXT DEFAULT 'pending',
+      UNIQUE(source_system, source_id)
+    )
+  `);
+
+  // Create indexes for efficient querying
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_triggers_source_created 
+      ON triggers(source_system, created_at)
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_triggers_status 
+      ON triggers(status)
+  `);
+}
+
+/**
+ * Migration 2: Create dedup_cache table
+ * 
+ * Stores recently seen event IDs for deduplication.
+ * 1-hour TTL is enforced by the application layer.
+ * Schema matches ADR-0002 requirements.
+ */
+function createDedupCacheTable(db: DatabaseConnection): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS dedup_cache (
+      source_system TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (source_system, source_id)
+    )
+  `);
+
+  // Create index for efficient TTL-based cleanup
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_dedup_cache_seen_at 
+      ON dedup_cache(seen_at)
+  `);
+}
