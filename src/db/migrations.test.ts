@@ -1,0 +1,350 @@
+/**
+ * Database migrations test suite
+ * 
+ * Tests that verify SQLite schema matches ADR-0002 design:
+ * - triggers table with correct columns and indexes
+ * - dedup_cache table with correct columns and indexes
+ * - Migrations can be run and are idempotent
+ * - Tables are queryable after migration
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import Database from 'better-sqlite3';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import fs from 'fs';
+import { initializeDatabase } from './database.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const testDbPath = path.join(__dirname, '../../.test-data/test-core-fallback.db');
+
+describe('Database Migrations', () => {
+  beforeEach(() => {
+    // Create test data directory if it doesn't exist
+    const testDataDir = path.dirname(testDbPath);
+    if (!fs.existsSync(testDataDir)) {
+      fs.mkdirSync(testDataDir, { recursive: true });
+    }
+    // Clean up any existing test database
+    if (fs.existsSync(testDbPath)) {
+      fs.unlinkSync(testDbPath);
+    }
+  });
+
+  afterEach(() => {
+    // Clean up test database
+    if (fs.existsSync(testDbPath)) {
+      fs.unlinkSync(testDbPath);
+    }
+  });
+
+  describe('triggers table', () => {
+    it('should create triggers table with correct columns', () => {
+      const db = initializeDatabase(testDbPath);
+      
+      // Verify table exists
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='triggers'")
+        .all();
+      expect(tables).toHaveLength(1);
+
+      // Verify columns exist
+      const columns = db.prepare('PRAGMA table_info(triggers)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('id');
+      expect(columnNames).toContain('source_system');
+      expect(columnNames).toContain('event_type');
+      expect(columnNames).toContain('source_id');
+      expect(columnNames).toContain('raw_payload');
+      expect(columnNames).toContain('idempotency_key');
+      expect(columnNames).toContain('created_at');
+      expect(columnNames).toContain('logged_to_core_at');
+      expect(columnNames).toContain('status');
+
+      db.close();
+    });
+
+    it('should create correct indexes on triggers table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const indexes = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='triggers'"
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      const indexNames = indexes.map((idx) => idx.name);
+
+      // Verify required indexes exist
+      expect(indexNames).toContain('idx_triggers_source_created');
+      expect(indexNames).toContain('idx_triggers_status');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying triggers', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '123e4567-e89b-12d3-a456-426614174000';
+      const insert = db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      const result = db
+        .prepare('SELECT * FROM triggers WHERE id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.id).toBe(transactionId);
+      expect(result.source_system).toBe('hr');
+      expect(result.event_type).toBe('new-employee-joins');
+      expect(result.source_id).toBe('zellis-event-123');
+      expect(result.status).toBe('pending');
+
+      db.close();
+    });
+
+    it('should enforce primary key constraint on id', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '223e4567-e89b-12d3-a456-426614174000';
+      const insert = db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+
+      insert.run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      // Attempting to insert duplicate should fail
+      expect(() => {
+        insert.run(
+          transactionId,
+          'hr',
+          'new-employee-joins',
+          'zellis-event-456',
+          JSON.stringify({ name: 'Jane Doe' }),
+          `${transactionId}#trigger-2`,
+          'pending'
+        );
+      }).toThrow();
+
+      db.close();
+    });
+
+    it('should enforce unique constraint on idempotency_key', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const insert = db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      const idempotencyKey = 'some-idempotency-key#trigger';
+
+      insert.run(
+        '323e4567-e89b-12d3-a456-426614174000',
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        idempotencyKey,
+        'pending'
+      );
+
+      // Attempting to insert duplicate idempotency_key should fail
+      expect(() => {
+        insert.run(
+          '423e4567-e89b-12d3-a456-426614174000',
+          'hr',
+          'new-employee-joins',
+          'zellis-event-456',
+          JSON.stringify({ name: 'Jane Doe' }),
+          idempotencyKey,
+          'pending'
+        );
+      }).toThrow();
+
+      db.close();
+    });
+  });
+
+  describe('dedup_cache table', () => {
+    it('should create dedup_cache table with correct columns', () => {
+      const db = initializeDatabase(testDbPath);
+
+      // Verify table exists
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='dedup_cache'")
+        .all();
+      expect(tables).toHaveLength(1);
+
+      // Verify columns exist
+      const columns = db.prepare('PRAGMA table_info(dedup_cache)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('source_system');
+      expect(columnNames).toContain('source_id');
+      expect(columnNames).toContain('seen_at');
+
+      db.close();
+    });
+
+    it('should create correct indexes on dedup_cache table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const indexes = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='dedup_cache'"
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      const indexNames = indexes.map((idx) => idx.name);
+
+      // Verify required index exists
+      expect(indexNames).toContain('idx_dedup_cache_seen_at');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying dedup_cache', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const insert = db.prepare(
+        'INSERT INTO dedup_cache (source_system, source_id, seen_at) VALUES (?, ?, ?)'
+      );
+      insert.run('hr', 'zellis-event-123', new Date().toISOString());
+
+      const result = db
+        .prepare('SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?')
+        .get('hr', 'zellis-event-123') as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.source_system).toBe('hr');
+      expect(result.source_id).toBe('zellis-event-123');
+
+      db.close();
+    });
+
+    it('should enforce primary key constraint on (source_system, source_id)', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const insert = db.prepare(
+        'INSERT INTO dedup_cache (source_system, source_id, seen_at) VALUES (?, ?, ?)'
+      );
+      const now = new Date().toISOString();
+
+      insert.run('hr', 'zellis-event-123', now);
+
+      // Attempting to insert duplicate (source_system, source_id) should fail
+      expect(() => {
+        insert.run('hr', 'zellis-event-123', now);
+      }).toThrow();
+
+      db.close();
+    });
+  });
+
+  describe('idempotency', () => {
+    it('should allow running migrations multiple times without errors', () => {
+      const db1 = initializeDatabase(testDbPath);
+      db1.close();
+
+      // Run migrations again on the same database file
+      const db2 = initializeDatabase(testDbPath);
+
+      // Verify tables still exist and are queryable
+      const triggers = db2
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='triggers'")
+        .all();
+      expect(triggers).toHaveLength(1);
+
+      const dedupCache = db2
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='dedup_cache'")
+        .all();
+      expect(dedupCache).toHaveLength(1);
+
+      db2.close();
+    });
+
+    it('should not lose existing data when migrations are run again', () => {
+      const db1 = initializeDatabase(testDbPath);
+
+      const transactionId = '523e4567-e89b-12d3-a456-426614174000';
+      const insert = db1.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      db1.close();
+
+      // Run migrations again
+      const db2 = initializeDatabase(testDbPath);
+
+      const result = db2
+        .prepare('SELECT * FROM triggers WHERE id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.id).toBe(transactionId);
+
+      db2.close();
+    });
+  });
+
+  describe('database file location', () => {
+    it('should create database at correct location (.data/core-fallback.db)', () => {
+      const dbPath = path.join(__dirname, '../../.data/core-fallback.db');
+      const dataDir = path.dirname(dbPath);
+
+      // Clean up if exists
+      if (fs.existsSync(dbPath)) {
+        fs.unlinkSync(dbPath);
+      }
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+      }
+
+      const db = initializeDatabase(dbPath);
+
+      expect(fs.existsSync(dbPath)).toBe(true);
+
+      db.close();
+
+      // Clean up
+      fs.unlinkSync(dbPath);
+    });
+  });
+});
