@@ -115,7 +115,7 @@ function createTriggersTable(db: DatabaseConnection): void {
  * Migration 2: Create dedup_cache table
  * 
  * Stores recently seen event IDs for deduplication.
- * 1-hour TTL is enforced by the application layer.
+ * 24-hour TTL is enforced by the application layer.
  * Schema matches ADR-0002 requirements.
  */
 function createDedupCacheTable(db: DatabaseConnection): void {
