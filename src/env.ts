@@ -4,7 +4,7 @@ export const envSchema = z
   .object({
     HMAC_VERIFY: z
       .enum(['true', 'false'])
-      .default('false'),
+      .default('true'),
     ZELLIS_WEBHOOK_SECRET: z
       .string()
       .optional(),

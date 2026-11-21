@@ -4,18 +4,18 @@ import { envSchema, formatValidationError } from './env.js';
 
 describe('env schema', () => {
   describe('defaults', () => {
-    it('should apply default HMAC_VERIFY=false when not set', () => {
-      const result = envSchema.parse({});
-      expect(result.HMAC_VERIFY).toBe('false');
+    it('should apply default HMAC_VERIFY=true when not set', () => {
+      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
+      expect(result.HMAC_VERIFY).toBe('true');
     });
 
     it('should apply default PORT=3000 when not set', () => {
-      const result = envSchema.parse({});
+      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(3000);
     });
 
     it('should apply default NODE_ENV=development when not set', () => {
-      const result = envSchema.parse({});
+      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.NODE_ENV).toBe('development');
     });
 
@@ -25,7 +25,7 @@ describe('env schema', () => {
     });
 
     it('should leave CORE_MCP_URL undefined when not set', () => {
-      const result = envSchema.parse({});
+      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.CORE_MCP_URL).toBeUndefined();
     });
   });
@@ -80,104 +80,104 @@ describe('env schema', () => {
 
   describe('PORT validation', () => {
     it('should coerce PORT string to number', () => {
-      const result = envSchema.parse({ PORT: '8080' });
+      const result = envSchema.parse({ PORT: '8080', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(8080);
       expect(typeof result.PORT).toBe('number');
     });
 
     it('should reject PORT = 0', () => {
       expect(() => {
-        envSchema.parse({ PORT: '0' });
+        envSchema.parse({ PORT: '0', ZELLIS_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
 
     it('should reject negative PORT', () => {
       expect(() => {
-        envSchema.parse({ PORT: '-1' });
+        envSchema.parse({ PORT: '-1', ZELLIS_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
 
     it('should accept PORT > 0', () => {
-      const result = envSchema.parse({ PORT: '5000' });
+      const result = envSchema.parse({ PORT: '5000', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(5000);
     });
 
     it('should use default PORT=3000 when not provided', () => {
-      const result = envSchema.parse({});
+      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(3000);
     });
 
     it('should reject PORT > 65535', () => {
       expect(() => {
-        envSchema.parse({ PORT: '65536' });
+        envSchema.parse({ PORT: '65536', ZELLIS_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
 
     it('should accept PORT at upper boundary 65535', () => {
-      const result = envSchema.parse({ PORT: '65535' });
+      const result = envSchema.parse({ PORT: '65535', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(65535);
     });
 
     it('should accept PORT at lower boundary 1', () => {
-      const result = envSchema.parse({ PORT: '1' });
+      const result = envSchema.parse({ PORT: '1', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(1);
     });
 
     it('should fail validation with non-numeric PORT string', () => {
       expect(() => {
-        envSchema.parse({ PORT: 'not-a-number' });
+        envSchema.parse({ PORT: 'not-a-number', ZELLIS_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
 
     it('should fail validation with float PORT string', () => {
       expect(() => {
-        envSchema.parse({ PORT: '3000.5' });
+        envSchema.parse({ PORT: '3000.5', ZELLIS_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
   });
 
   describe('CORE_MCP_URL validation', () => {
     it('should accept valid URL', () => {
-      const result = envSchema.parse({ CORE_MCP_URL: 'http://localhost:9000' });
+      const result = envSchema.parse({ CORE_MCP_URL: 'http://localhost:9000', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.CORE_MCP_URL).toBe('http://localhost:9000');
     });
 
     it('should accept https URL', () => {
-      const result = envSchema.parse({ CORE_MCP_URL: 'https://core.example.com' });
+      const result = envSchema.parse({ CORE_MCP_URL: 'https://core.example.com', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.CORE_MCP_URL).toBe('https://core.example.com');
     });
 
     it('should leave undefined when not set', () => {
-      const result = envSchema.parse({});
+      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.CORE_MCP_URL).toBeUndefined();
     });
 
     it('should reject invalid URL', () => {
       expect(() => {
-        envSchema.parse({ CORE_MCP_URL: 'not-a-url' });
+        envSchema.parse({ CORE_MCP_URL: 'not-a-url', ZELLIS_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
   });
 
   describe('NODE_ENV validation', () => {
     it('should accept development', () => {
-      const result = envSchema.parse({ NODE_ENV: 'development' });
+      const result = envSchema.parse({ NODE_ENV: 'development', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.NODE_ENV).toBe('development');
     });
 
     it('should accept production', () => {
-      const result = envSchema.parse({ NODE_ENV: 'production' });
+      const result = envSchema.parse({ NODE_ENV: 'production', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.NODE_ENV).toBe('production');
     });
 
     it('should accept test', () => {
-      const result = envSchema.parse({ NODE_ENV: 'test' });
+      const result = envSchema.parse({ NODE_ENV: 'test', ZELLIS_WEBHOOK_SECRET: 'test' });
       expect(result.NODE_ENV).toBe('test');
     });
 
     it('should reject invalid NODE_ENV', () => {
       expect(() => {
-        envSchema.parse({ NODE_ENV: 'staging' });
+        envSchema.parse({ NODE_ENV: 'staging', ZELLIS_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
   });
@@ -257,9 +257,9 @@ describe('config object', () => {
     expect(typeof config.nodeEnv).toBe('string');
   });
 
-  it('should have hmacVerify default to false', async () => {
+  it('should have hmacVerify default to true', async () => {
     const { config } = await import('./env.js');
-    expect(config.hmacVerify).toBe('false');
+    expect(config.hmacVerify).toBe('true');
   });
 
   it('should have port default to 3000', async () => {
