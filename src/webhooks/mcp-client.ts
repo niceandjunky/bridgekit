@@ -6,12 +6,33 @@
  */
 
 import { DatabaseConnection } from '../db/database.js';
+import { randomUUID } from 'crypto';
 
 export interface TriggerLogPayload {
   transactionId: string;
   sourceSystem: string;
   eventType: string;
   rawPayload: unknown;
+}
+
+export interface ActionLogPayload {
+  transactionId: string;
+  actionType: string;
+  status: string;
+  rawPayload?: unknown;
+}
+
+export interface ActionLogResult {
+  actionId: string;
+  loggedToCore: boolean;
+}
+
+export interface ResultLogPayload {
+  transactionId: string;
+  actionId: string;
+  status: string;
+  message?: string;
+  rawPayload?: unknown;
 }
 
 export class MCPCoreClient {
@@ -82,6 +103,147 @@ export class MCPCoreClient {
           return false;
         } catch (dbError) {
           console.error('Failed to write trigger to fallback database', {
+            error: dbError instanceof Error ? dbError.message : String(dbError),
+            transactionId: payload.transactionId,
+          });
+          throw dbError;
+        }
+      }
+
+      return false;
+    }
+  }
+
+  /**
+   * Log an Action to MCP Core via RPC.
+   * 
+   * @param payload The action data to log
+   * @param fallbackDb SQLite database for fallback writes
+   * @returns Object with actionId and loggedToCore flag
+   */
+  async logAction(
+    payload: ActionLogPayload,
+    fallbackDb?: DatabaseConnection
+  ): Promise<ActionLogResult> {
+    const actionId = randomUUID();
+    
+    try {
+      const response = await fetch(`${this.coreUrl}/rpc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'core_log_action',
+          params: {
+            transaction_id: payload.transactionId,
+            action_type: payload.actionType,
+            status: payload.status,
+            raw_payload: payload.rawPayload,
+          },
+          id: randomUUID(),
+        }),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Core RPC failed: ${response.status}`);
+      }
+
+      return { actionId, loggedToCore: true };
+    } catch (error) {
+      console.warn('Failed to log action to Core, falling back to SQLite', {
+        error: error instanceof Error ? error.message : String(error),
+        transactionId: payload.transactionId,
+      });
+
+      // Fallback: write to SQLite
+      if (fallbackDb) {
+        try {
+          fallbackDb.prepare(`
+            INSERT OR IGNORE INTO actions (
+              id, transaction_id, action_type, status, raw_payload
+            ) VALUES (?, ?, ?, ?, ?)
+          `).run(
+            actionId,
+            payload.transactionId,
+            payload.actionType,
+            payload.status,
+            payload.rawPayload ? JSON.stringify(payload.rawPayload) : null
+          );
+          return { actionId, loggedToCore: false };
+        } catch (dbError) {
+          console.error('Failed to write action to fallback database', {
+            error: dbError instanceof Error ? dbError.message : String(dbError),
+            transactionId: payload.transactionId,
+          });
+          throw dbError;
+        }
+      }
+
+      return { actionId, loggedToCore: false };
+    }
+  }
+
+  /**
+   * Log a Result to MCP Core via RPC.
+   * 
+   * @param payload The result data to log
+   * @param fallbackDb SQLite database for fallback writes
+   * @returns true if logged to Core, false if fallback was used
+   */
+  async logResult(
+    payload: ResultLogPayload,
+    fallbackDb?: DatabaseConnection
+  ): Promise<boolean> {
+    try {
+      const response = await fetch(`${this.coreUrl}/rpc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'core_log_result',
+          params: {
+            transaction_id: payload.transactionId,
+            action_id: payload.actionId,
+            status: payload.status,
+            message: payload.message,
+            raw_payload: payload.rawPayload,
+          },
+          id: randomUUID(),
+        }),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Core RPC failed: ${response.status}`);
+      }
+
+      return true;
+    } catch (error) {
+      console.warn('Failed to log result to Core, falling back to SQLite', {
+        error: error instanceof Error ? error.message : String(error),
+        transactionId: payload.transactionId,
+      });
+
+      // Fallback: write to SQLite
+      if (fallbackDb) {
+        try {
+          const resultId = randomUUID();
+          fallbackDb.prepare(`
+            INSERT OR IGNORE INTO results (
+              id, transaction_id, action_id, status, message, raw_payload
+            ) VALUES (?, ?, ?, ?, ?, ?)
+          `).run(
+            resultId,
+            payload.transactionId,
+            payload.actionId,
+            payload.status,
+            payload.message || null,
+            payload.rawPayload ? JSON.stringify(payload.rawPayload) : null
+          );
+          return false;
+        } catch (dbError) {
+          console.error('Failed to write result to fallback database', {
             error: dbError instanceof Error ? dbError.message : String(dbError),
             transactionId: payload.transactionId,
           });

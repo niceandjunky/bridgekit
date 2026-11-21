@@ -288,6 +288,16 @@ describe('Database Migrations', () => {
         .all();
       expect(dedupCache).toHaveLength(1);
 
+      const actions = db2
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='actions'")
+        .all();
+      expect(actions).toHaveLength(1);
+
+      const results = db2
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='results'")
+        .all();
+      expect(results).toHaveLength(1);
+
       db2.close();
     });
 
@@ -321,6 +331,294 @@ describe('Database Migrations', () => {
       expect(result.id).toBe(transactionId);
 
       db2.close();
+    });
+  });
+
+  describe('actions table', () => {
+    it('should create actions table with correct columns', () => {
+      const db = initializeDatabase(testDbPath);
+
+      // Verify table exists
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='actions'")
+        .all();
+      expect(tables).toHaveLength(1);
+
+      // Verify columns exist
+      const columns = db.prepare('PRAGMA table_info(actions)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('id');
+      expect(columnNames).toContain('transaction_id');
+      expect(columnNames).toContain('action_type');
+      expect(columnNames).toContain('status');
+      expect(columnNames).toContain('raw_payload');
+      expect(columnNames).toContain('created_at');
+      expect(columnNames).toContain('logged_to_core_at');
+
+      db.close();
+    });
+
+    it('should create correct indexes on actions table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const indexes = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='actions'"
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      const indexNames = indexes.map((idx) => idx.name);
+
+      expect(indexNames).toContain('idx_actions_transaction_id');
+      expect(indexNames).toContain('idx_actions_status');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying actions', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '623e4567-e89b-12d3-a456-426614174000';
+      const actionId = '723e4567-e89b-12d3-a456-426614174000';
+      
+      // Insert prerequisite trigger first
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+      
+      const insert = db.prepare(
+        'INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES (?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        actionId,
+        transactionId,
+        'buffer_to_cornerstone',
+        'queued',
+        JSON.stringify({ bufferType: 'mock' })
+      );
+
+      const result = db
+        .prepare('SELECT * FROM actions WHERE transaction_id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.action_type).toBe('buffer_to_cornerstone');
+      expect(result.status).toBe('queued');
+
+      db.close();
+    });
+
+    it('should enforce unique constraint on transaction_id', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '823e4567-e89b-12d3-a456-426614174000';
+      
+      // Insert prerequisite trigger first
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+      
+      const insert = db.prepare(
+        'INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES (?, ?, ?, ?, ?)'
+      );
+
+      insert.run(
+        '923e4567-e89b-12d3-a456-426614174000',
+        transactionId,
+        'buffer_to_cornerstone',
+        'queued',
+        null
+      );
+
+      expect(() => {
+        insert.run(
+          'a23e4567-e89b-12d3-a456-426614174000',
+          transactionId,
+          'buffer_to_cornerstone',
+          'queued',
+          null
+        );
+      }).toThrow();
+
+      db.close();
+    });
+  });
+
+  describe('results table', () => {
+    it('should create results table with correct columns', () => {
+      const db = initializeDatabase(testDbPath);
+
+      // Verify table exists
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='results'")
+        .all();
+      expect(tables).toHaveLength(1);
+
+      // Verify columns exist
+      const columns = db.prepare('PRAGMA table_info(results)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('id');
+      expect(columnNames).toContain('transaction_id');
+      expect(columnNames).toContain('action_id');
+      expect(columnNames).toContain('status');
+      expect(columnNames).toContain('message');
+      expect(columnNames).toContain('raw_payload');
+      expect(columnNames).toContain('created_at');
+      expect(columnNames).toContain('logged_to_core_at');
+
+      db.close();
+    });
+
+    it('should create correct indexes on results table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const indexes = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='results'"
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      const indexNames = indexes.map((idx) => idx.name);
+
+      expect(indexNames).toContain('idx_results_transaction_id');
+      expect(indexNames).toContain('idx_results_status');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying results', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = 'b23e4567-e89b-12d3-a456-426614174000';
+      const actionId = 'c23e4567-e89b-12d3-a456-426614174000';
+      const resultId = 'd23e4567-e89b-12d3-a456-426614174000';
+
+      // Insert prerequisite trigger and action first
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      db.prepare(
+        'INSERT INTO actions (id, transaction_id, action_type, status) VALUES (?, ?, ?, ?)'
+      ).run(
+        actionId,
+        transactionId,
+        'buffer_to_cornerstone',
+        'queued'
+      );
+
+      const insert = db.prepare(
+        'INSERT INTO results (id, transaction_id, action_id, status, message, raw_payload) VALUES (?, ?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        resultId,
+        transactionId,
+        actionId,
+        'success',
+        'Action logged to Core successfully',
+        null
+      );
+
+      const result = db
+        .prepare('SELECT * FROM results WHERE transaction_id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.status).toBe('success');
+      expect(result.message).toBe('Action logged to Core successfully');
+
+      db.close();
+    });
+
+    it('should enforce unique constraint on transaction_id', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = 'e23e4567-e89b-12d3-a456-426614174000';
+      
+      // Insert prerequisite trigger and action first
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      const actionId1 = 'g23e4567-e89b-12d3-a456-426614174000';
+      db.prepare(
+        'INSERT INTO actions (id, transaction_id, action_type, status) VALUES (?, ?, ?, ?)'
+      ).run(
+        actionId1,
+        transactionId,
+        'buffer_to_cornerstone',
+        'queued'
+      );
+      
+      const insert = db.prepare(
+        'INSERT INTO results (id, transaction_id, action_id, status, message, raw_payload) VALUES (?, ?, ?, ?, ?, ?)'
+      );
+
+      insert.run(
+        'f23e4567-e89b-12d3-a456-426614174000',
+        transactionId,
+        actionId1,
+        'success',
+        'First result',
+        null
+      );
+
+      expect(() => {
+        insert.run(
+          'h23e4567-e89b-12d3-a456-426614174000',
+          transactionId,
+          'i23e4567-e89b-12d3-a456-426614174000',
+          'success',
+          'Second result',
+          null
+        );
+      }).toThrow();
+
+      db.close();
     });
   });
 
