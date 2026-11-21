@@ -63,6 +63,8 @@ function runMigrations(db: DatabaseConnection): void {
   const migrations = [
     { version: 1, name: 'Create triggers table', fn: createTriggersTable },
     { version: 2, name: 'Create dedup_cache table', fn: createDedupCacheTable },
+    { version: 3, name: 'Create actions table', fn: createActionsTable },
+    { version: 4, name: 'Create results table', fn: createResultsTable },
   ];
 
   for (const migration of migrations) {
@@ -132,5 +134,71 @@ function createDedupCacheTable(db: DatabaseConnection): void {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_dedup_cache_seen_at 
       ON dedup_cache(seen_at)
+  `);
+}
+
+/**
+ * Migration 3: Create actions table
+ * 
+ * Stores Action objects from the TAR logging chain.
+ * TAR sequence: Trigger -> Action -> Result
+ */
+function createActionsTable(db: DatabaseConnection): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS actions (
+      id TEXT PRIMARY KEY,
+      transaction_id TEXT NOT NULL UNIQUE,
+      action_type TEXT NOT NULL,
+      status TEXT DEFAULT 'queued',
+      raw_payload JSON,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      logged_to_core_at TIMESTAMP,
+      FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+    )
+  `);
+
+  // Create indexes for efficient querying
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_actions_transaction_id 
+      ON actions(transaction_id)
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_actions_status 
+      ON actions(status)
+  `);
+}
+
+/**
+ * Migration 4: Create results table
+ * 
+ * Stores Result objects from the TAR logging chain.
+ * TAR sequence: Trigger -> Action -> Result
+ */
+function createResultsTable(db: DatabaseConnection): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS results (
+      id TEXT PRIMARY KEY,
+      transaction_id TEXT NOT NULL UNIQUE,
+      action_id TEXT NOT NULL,
+      status TEXT DEFAULT 'pending',
+      message TEXT,
+      raw_payload JSON,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      logged_to_core_at TIMESTAMP,
+      FOREIGN KEY (transaction_id) REFERENCES triggers(id),
+      FOREIGN KEY (action_id) REFERENCES actions(id)
+    )
+  `);
+
+  // Create indexes for efficient querying
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_results_transaction_id 
+      ON results(transaction_id)
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_results_status 
+      ON results(status)
   `);
 }

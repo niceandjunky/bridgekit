@@ -11,7 +11,7 @@ import { randomUUID } from 'crypto';
 import { DatabaseConnection } from '../db/database.js';
 import { CloudEventSchema, ZellisEventTypeSchema } from './schemas.js';
 import { validateHMACSignature } from './hmac.js';
-import { MCPCoreClient, TriggerLogPayload } from './mcp-client.js';
+import { MCPCoreClient, TriggerLogPayload, ActionLogPayload, ResultLogPayload } from './mcp-client.js';
 import { checkDeduplication, addToDeduplicationCache, extractDedupKey } from './deduplication.js';
 
 export interface WebhookConfig {
@@ -116,10 +116,31 @@ export class ZellisWebhookHandler {
       // 6. Add to dedup cache before logging
       addToDeduplicationCache(this.db, dedupKey.sourceSystem, dedupKey.sourceId);
 
-      // 7. Attempt to log to Core, with SQLite fallback
+      // TAR sequence: Trigger -> Action -> Result
+      
+      // 7. Log Trigger to Core (or SQLite fallback)
       await this.mcpClient.logTrigger(triggerPayload, this.db);
 
-      // 8. Return 202 Accepted
+      // 8. Log Action (mock/buffer) after deduplication passes
+      const actionPayload: ActionLogPayload = {
+        transactionId,
+        actionType: 'buffer_to_cornerstone',
+        status: 'queued',
+      };
+      const actionResult = await this.mcpClient.logAction(actionPayload, this.db);
+
+      // 9. Log Result based on Action logging outcome
+      const resultPayload: ResultLogPayload = {
+        transactionId,
+        actionId: actionResult.actionId,
+        status: actionResult.loggedToCore ? 'success' : 'buffered',
+        message: actionResult.loggedToCore
+          ? 'Action logged to Core successfully'
+          : 'Action logged to SQLite (Core unreachable)',
+      };
+      await this.mcpClient.logResult(resultPayload, this.db);
+
+      // 10. Return 202 Accepted
       reply.status(202).send({ accepted: true, transactionId });
     } catch (error) {
       console.error('Webhook processing error', {
