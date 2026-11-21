@@ -20,7 +20,7 @@ import { ZellisWebhookHandler } from './webhooks/handler.js';
 /**
  * Main server initialization function
  */
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   try {
     // 1. Environment config is already validated in env.ts via import
     console.log('[bootstrap] Environment configuration validated');
@@ -42,6 +42,7 @@ async function main(): Promise<void> {
         coreUrl: config.coreMcpUrl,
         timeoutMs: 5000,
       },
+      hmacVerify: config.hmacVerify === 'true',
     });
 
     // Get the Fastify instance from handler
