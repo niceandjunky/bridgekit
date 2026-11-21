@@ -9,7 +9,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { ZellisWebhookHandler, WebhookConfig } from './handler.js';
-import { initializeDatabase } from '../db/database.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 
@@ -39,8 +38,13 @@ function signPayload(payload: unknown, secret: string): string {
 describe('ZellisWebhookHandler', () => {
   let handler: ZellisWebhookHandler;
   let db: Database.Database;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
+
+    // Silence expected Core fallback warnings during tests
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
     // Create in-memory test database
     db = new Database(':memory:');
     
@@ -118,6 +122,7 @@ describe('ZellisWebhookHandler', () => {
   });
 
   afterEach(async () => {
+    warnSpy.mockRestore(); // Restore console.warn
     await handler.stop();
     db.close();
   });

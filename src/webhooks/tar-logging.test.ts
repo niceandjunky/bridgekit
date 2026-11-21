@@ -41,8 +41,13 @@ function signPayload(payload: unknown, secret: string): string {
 describe('TAR Logging', () => {
   let handler: ZellisWebhookHandler;
   let db: Database.Database;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
+
+    // Silence expected Core fallback warnings during tests
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
     // Create in-memory test database
     db = new Database(':memory:');
     
@@ -120,6 +125,7 @@ describe('TAR Logging', () => {
   });
 
   afterEach(async () => {
+    warnSpy.mockRestore(); // Restore console.warn
     await handler.stop();
     db.close();
   });
