@@ -348,6 +348,231 @@ describe('ZellisWebhookHandler', () => {
     });
   });
 
+  describe('HMAC Signature Toggle (hmacVerify)', () => {
+    it('should accept unsigned webhook when hmacVerify is false', async () => {
+      const toggleDb = new Database(':memory:');
+      toggleDb.pragma('foreign_keys = OFF');
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS _schema_version (
+          version INTEGER PRIMARY KEY,
+          applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS triggers (
+          id TEXT PRIMARY KEY,
+          source_system TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          raw_payload JSON NOT NULL,
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          status TEXT DEFAULT 'pending',
+          UNIQUE(source_system, source_id)
+        )
+      `);
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS dedup_cache (
+          source_system TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (source_system, source_id)
+        )
+      `);
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS actions (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL UNIQUE,
+          action_type TEXT NOT NULL,
+          status TEXT DEFAULT 'queued',
+          raw_payload JSON,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+        )
+      `);
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS results (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL UNIQUE,
+          action_id TEXT NOT NULL,
+          status TEXT DEFAULT 'pending',
+          message TEXT,
+          raw_payload JSON,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES triggers(id),
+          FOREIGN KEY (action_id) REFERENCES actions(id)
+        )
+      `);
+
+      const toggleHandler = new ZellisWebhookHandler(toggleDb, {
+        zellisSecurity: { webhookSecret: TEST_SECRET },
+        hmacVerify: false,
+      });
+
+      const event = createValidCloudEvent();
+      // Send without signature
+      const response = await toggleHandler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const body = JSON.parse(response.body);
+      expect(body).toHaveProperty('accepted', true);
+      expect(body).toHaveProperty('transactionId');
+
+      await toggleHandler.stop();
+      toggleDb.close();
+    });
+
+    it('should accept webhook with signature when hmacVerify is false', async () => {
+      const toggleDb = new Database(':memory:');
+      toggleDb.pragma('foreign_keys = OFF');
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS _schema_version (
+          version INTEGER PRIMARY KEY,
+          applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS triggers (
+          id TEXT PRIMARY KEY,
+          source_system TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          raw_payload JSON NOT NULL,
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          status TEXT DEFAULT 'pending',
+          UNIQUE(source_system, source_id)
+        )
+      `);
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS dedup_cache (
+          source_system TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (source_system, source_id)
+        )
+      `);
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS actions (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL UNIQUE,
+          action_type TEXT NOT NULL,
+          status TEXT DEFAULT 'queued',
+          raw_payload JSON,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+        )
+      `);
+      toggleDb.exec(`
+        CREATE TABLE IF NOT EXISTS results (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL UNIQUE,
+          action_id TEXT NOT NULL,
+          status TEXT DEFAULT 'pending',
+          message TEXT,
+          raw_payload JSON,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES triggers(id),
+          FOREIGN KEY (action_id) REFERENCES actions(id)
+        )
+      `);
+
+      const toggleHandler = new ZellisWebhookHandler(toggleDb, {
+        zellisSecurity: { webhookSecret: TEST_SECRET },
+        hmacVerify: false,
+      });
+
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await toggleHandler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const body = JSON.parse(response.body);
+      expect(body).toHaveProperty('accepted', true);
+
+      await toggleHandler.stop();
+      toggleDb.close();
+    });
+
+    it('should reject unsigned webhook when hmacVerify is true (default)', async () => {
+      const event = createValidCloudEvent();
+      // Don't include signature
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body);
+      expect(body).toHaveProperty('error');
+    });
+
+    it('should reject invalid signature when hmacVerify is true (default)', async () => {
+      const event = createValidCloudEvent();
+      const invalidSignature = 'invalid-hex-signature';
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': invalidSignature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body);
+      expect(body).toHaveProperty('error', 'Invalid signature');
+    });
+
+    it('should accept valid signature when hmacVerify is true (default)', async () => {
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const body = JSON.parse(response.body);
+      expect(body).toHaveProperty('accepted', true);
+    });
+  });
+
   describe('CloudEvents Validation', () => {
     it('should reject payload missing specversion', async () => {
       const event = createValidCloudEvent();
