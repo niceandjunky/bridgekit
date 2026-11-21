@@ -36,16 +36,35 @@ See `GLOSSARY.md` for domain vocabulary (Trigger, Action, Adapter, Registry, etc
 
 ---
 
-## Agent skills
+## Agent Skills
 
-### Issue tracker
+**Local Skills Available:** This repo has 36+ installed skills in `.agents/skills/`. Before starting a task, **check if a skill exists that matches the user's request**.
+
+### Finding and Loading Skills
+
+1. **If the user invokes a skill (e.g., `/to-spec`, `/grilling`)**: First check `.agents/skills/<skill-name>/` for a local version before searching the public ecosystem.
+2. **To load a local skill:** Use `skill` tool with the exact invocation name (e.g., `skill: "to-spec"` or `skill: "grill-with-docs"`).
+3. **If a skill isn't pre-loaded:** Check the filesystem: `view /workspaces/bridgekit/.agents/skills/<skill-name>` to verify it exists locally.
+4. **Domain-specific skills for this repo:**
+   - `to-spec` — Break down requirements into a formal spec (use before `to-tickets`)
+   - `to-tickets` — Convert a spec/plan into vertical-slice tracer bullets with blocking edges
+   - `grill-with-docs` — Stress-test a plan against the codebase and glossary
+   - `grilling` — Interview the user relentlessly until shared understanding is reached
+   - `code-review` — Review changes against standards and spec
+   - `diagnosing-bugs` — Diagnosis loop for hard bugs and regressions
+   - `tdd` — Test-driven development (red-green-refactor)
+   - `research` — Thorough investigation with source verification
+   - `domain-modeling` — Build/sharpen the project's domain model
+   - See `.agents/skills/` for the full list
+
+### Issue Tracker
 
 GitHub Issues, using the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
-### Triage labels
+### Triage Labels
 
 Five canonical labels map to: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
 
-### Domain docs
+### Domain Docs
 
 Single-context repo. See `docs/agents/domain.md`.
