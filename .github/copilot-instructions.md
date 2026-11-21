@@ -25,7 +25,7 @@
 4. **Worker Isolation:** Bree workers must catch all unhandled errors, log a `FAILED` state via MCP, and exit cleanly without crashing the parent process.
 
 ## Testing & Database Rules
-- **ES Modules Only in Tests:** NEVER use `require()` inside `.test.ts` files. Always import `describe`, `it`, `expect`, `vi`, and `beforeEach` explicitly from `vitest`.
+- **ES Modules Only in Tests:** NEVER use `require()` inside `.test.ts` files. Do not rely on implicit Vitest globals—explicitly import only the Vitest helpers actually used in the file (e.g., `import { describe, it, expect } from 'vitest'`), with zero unused imports.
 - **Dynamic Imports & Mocking:** To load a module *after* mocking `process.env` or dependencies, call `vi.resetModules()` and use dynamic `await import('./path')` instead of `require()`. Use `vi.mock()` or `vi.spyOn()` for mocks.
 - **Testing SQLite Modules:** When testing `mcp-client.ts` or `deduplication.ts`, use an in-memory SQLite instance (`:memory:`) or a temporary test DB cleaned up after each run—never write to a persistent local database file during tests.
 - **Type-Checking & Linting:** `tsconfig.json` excludes `**/*.test.ts`, so `npm run type-check` skips test files. Always verify tests with `MOCK_OUTBOUND=true npx vitest run <file>` and check code style/imports with `npm run lint`.
