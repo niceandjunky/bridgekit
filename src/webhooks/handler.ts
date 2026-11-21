@@ -79,13 +79,12 @@ export class ZellisWebhookHandler {
       }
 
       // 2. Validate CloudEvents v1.0 payload
-      let payload: unknown;
-      try {
-        payload = CloudEventSchema.parse(request.body);
-      } catch (parseError) {
+      const payloadResult = CloudEventSchema.safeParse(request.body);
+      if (!payloadResult.success) {
         reply.status(400).send({ error: 'Invalid CloudEvents payload' });
         return;
       }
+      const payload = payloadResult.data;
 
       // 3. Validate event type matches endpoint
       const eventTypeResult = ZellisEventTypeSchema.safeParse(eventType);
@@ -95,7 +94,7 @@ export class ZellisWebhookHandler {
       }
 
       // 4. Extract dedup key and check for duplicates
-      const dedupKey = extractDedupKey('hr', payload as any);
+      const dedupKey = extractDedupKey('hr', payload);
       const dedupResult = checkDeduplication(this.db, dedupKey.sourceSystem, dedupKey.sourceId);
 
       if (dedupResult.isDuplicate) {

@@ -77,7 +77,8 @@ export class TemplateSyncAdapter {
     } catch (error) {
       // Validation failed. Throw to signal an error.
       // The Trigger layer will catch this, log a FAILED Action to Core, and continue.
-      throw new Error(`Invalid source payload: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Invalid source payload: ${message}`, { cause: error });
     }
 
     // 2. Apply business logic to transform source → destination
