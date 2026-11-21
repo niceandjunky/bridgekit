@@ -66,14 +66,6 @@ describe('env schema', () => {
     it('should require non-empty string when HMAC_VERIFY=true', () => {
       const result = envSchema.parse({
         HMAC_VERIFY: 'true',
-        ZELLIS_WEBHOOK_SECRET: 'secret',
-      });
-      expect(result.ZELLIS_WEBHOOK_SECRET).toBe('secret');
-    });
-
-    it('should accept string value when HMAC_VERIFY=true', () => {
-      const result = envSchema.parse({
-        HMAC_VERIFY: 'true',
         ZELLIS_WEBHOOK_SECRET: 'my-secret-key',
       });
       expect(result.ZELLIS_WEBHOOK_SECRET).toBe('my-secret-key');
