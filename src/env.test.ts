@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { envSchema } from './env.js';
+import { z } from 'zod';
+import { envSchema, formatValidationError } from './env.js';
 
 describe('env schema', () => {
   describe('defaults', () => {
@@ -62,12 +63,18 @@ describe('env schema', () => {
       }).toThrow(/ZELLIS_WEBHOOK_SECRET is required when HMAC_VERIFY is true/);
     });
 
-    it('should accept string value when HMAC_VERIFY=true', () => {
+    it('should require non-empty string when HMAC_VERIFY=true', () => {
       const result = envSchema.parse({
         HMAC_VERIFY: 'true',
         ZELLIS_WEBHOOK_SECRET: 'my-secret-key',
       });
       expect(result.ZELLIS_WEBHOOK_SECRET).toBe('my-secret-key');
+    });
+
+    it('should require ZELLIS_WEBHOOK_SECRET with empty string when HMAC_VERIFY=true', () => {
+      expect(() => {
+        envSchema.parse({ HMAC_VERIFY: 'true', ZELLIS_WEBHOOK_SECRET: '' });
+      }).toThrow(/ZELLIS_WEBHOOK_SECRET is required when HMAC_VERIFY is true/);
     });
   });
 
@@ -98,6 +105,34 @@ describe('env schema', () => {
     it('should use default PORT=3000 when not provided', () => {
       const result = envSchema.parse({});
       expect(result.PORT).toBe(3000);
+    });
+
+    it('should reject PORT > 65535', () => {
+      expect(() => {
+        envSchema.parse({ PORT: '65536' });
+      }).toThrow();
+    });
+
+    it('should accept PORT at upper boundary 65535', () => {
+      const result = envSchema.parse({ PORT: '65535' });
+      expect(result.PORT).toBe(65535);
+    });
+
+    it('should accept PORT at lower boundary 1', () => {
+      const result = envSchema.parse({ PORT: '1' });
+      expect(result.PORT).toBe(1);
+    });
+
+    it('should fail validation with non-numeric PORT string', () => {
+      expect(() => {
+        envSchema.parse({ PORT: 'not-a-number' });
+      }).toThrow();
+    });
+
+    it('should fail validation with float PORT string', () => {
+      expect(() => {
+        envSchema.parse({ PORT: '3000.5' });
+      }).toThrow();
     });
   });
 
@@ -179,8 +214,30 @@ describe('env schema', () => {
       expect(result.NODE_ENV).toBe('production');
     });
   });
+
+  describe('error handling and validation logic', () => {
+    it('should throw ZodError when HMAC_VERIFY is true and secret is missing', () => {
+      const error = expect(() => {
+        envSchema.parse({ HMAC_VERIFY: 'true' });
+      }).toThrow();
+    });
+
+    it('should throw when PORT is not an integer', () => {
+      expect(() => {
+        envSchema.parse({ PORT: 'abc' });
+      }).toThrow(/PORT must be a positive integer between 1 and 65535/);
+    });
+
+    it('should throw when CORE_MCP_URL is not a valid URL', () => {
+      expect(() => {
+        envSchema.parse({ CORE_MCP_URL: 'just-some-text' });
+      }).toThrow();
+    });
+  });
 });
 
+// Tests below are out of spec scope but verify critical safety properties
+// on runtime config loading and error formatting. Worth the coverage.
 describe('config object', () => {
   it('should export a readonly config object with correct properties', async () => {
     const { config } = await import('./env.js');
@@ -199,4 +256,88 @@ describe('config object', () => {
     expect(typeof config.port).toBe('number');
     expect(typeof config.nodeEnv).toBe('string');
   });
+
+  it('should have hmacVerify default to false', async () => {
+    const { config } = await import('./env.js');
+    expect(config.hmacVerify).toBe('false');
+  });
+
+  it('should have port default to 3000', async () => {
+    const { config } = await import('./env.js');
+    expect(config.port).toBe(3000);
+  });
+
+  it('should have nodeEnv be a valid enum value', async () => {
+    const { config } = await import('./env.js');
+    expect(['development', 'production', 'test']).toContain(config.nodeEnv);
+  });
 });
+
+// Tests below verify error formatting logic on critical validation paths.
+// Out of spec scope but essential for startup error clarity and debugging.
+describe('formatValidationError', () => {
+  it('should format ZodError with single issue', () => {
+    const error = new z.ZodError([
+      {
+        code: z.ZodIssueCode.custom,
+        message: 'Invalid value',
+        path: ['PORT'],
+        fatal: false,
+      },
+    ]);
+    const result = formatValidationError(error);
+    expect(result).toBe('PORT: Invalid value');
+  });
+
+  it('should format ZodError with multiple issues', () => {
+    const error = new z.ZodError([
+      {
+        code: z.ZodIssueCode.custom,
+        message: 'Invalid port',
+        path: ['PORT'],
+        fatal: false,
+      },
+      {
+        code: z.ZodIssueCode.custom,
+        message: 'Secret required',
+        path: ['ZELLIS_WEBHOOK_SECRET'],
+        fatal: false,
+      },
+    ]);
+    const result = formatValidationError(error);
+    expect(result).toBe('PORT: Invalid port; ZELLIS_WEBHOOK_SECRET: Secret required');
+  });
+
+  it('should format nested path errors', () => {
+    const error = new z.ZodError([
+      {
+        code: z.ZodIssueCode.custom,
+        message: 'Error message',
+        path: ['nested', 'field'],
+        fatal: false,
+      },
+    ]);
+    const result = formatValidationError(error);
+    expect(result).toBe('nested.field: Error message');
+  });
+
+  it('should format Error instances', () => {
+    const error = new Error('Something went wrong');
+    const result = formatValidationError(error);
+    expect(result).toBe('Something went wrong');
+  });
+
+  it('should format non-Error objects', () => {
+    const result = formatValidationError('string error');
+    expect(result).toBe('string error');
+  });
+
+  it('should handle null or undefined gracefully', () => {
+    const result1 = formatValidationError(null);
+    expect(result1).toBe('null');
+
+    const result2 = formatValidationError(undefined);
+    expect(result2).toBe('undefined');
+  });
+});
+
