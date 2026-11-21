@@ -18,3 +18,6 @@
 2. **TAR Lifecycle:** Every transaction must follow Trigger -> Action -> Result logging in exact order.
 3. **Offline Mock Mode:** All outbound HTTP clients must respect `MOCK_OUTBOUND=true` by short-circuiting external network calls after `core_log_action` and logging a simulated `200 OK` via `core_log_result`.
 4. **Worker Isolation:** Bree workers must catch all unhandled errors, log a `FAILED` state via MCP, and exit cleanly without crashing the parent process.
+
+## Testing & Database Rules
+- Foreign key constraints may be disabled in the test database environment when testing isolated fixtures, provided production migrations keep them enabled.
