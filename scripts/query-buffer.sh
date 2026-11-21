@@ -1,0 +1,31 @@
+#!/bin/bash
+
+set -euo pipefail
+
+DB_PATH=".data/core-fallback.db"
+
+if [[ ! -f "$DB_PATH" ]]; then
+  echo "Database not found. Have you started the app with 'npm run dev'?"
+  exit 1
+fi
+
+# Create a temporary file with startup commands
+STARTUP_COMMANDS=$(mktemp)
+trap 'rm -f "$STARTUP_COMMANDS"' EXIT
+
+cat > "$STARTUP_COMMANDS" << 'EOF'
+.mode column
+.headers on
+
+SELECT 'Connected to .data/core-fallback.db' as 'Status';
+SELECT '' as '';
+SELECT 'Useful queries:' as '';
+SELECT '  SELECT * FROM triggers ORDER BY created_at DESC LIMIT 10;' as '';
+SELECT '  SELECT status, COUNT(*) FROM triggers GROUP BY status;' as '';
+SELECT '  SELECT * FROM triggers WHERE id = ''transaction-id-here'';' as '';
+SELECT '  .schema triggers' as '';
+SELECT '  .quit' as '';
+EOF
+
+sqlite3 "$DB_PATH" < "$STARTUP_COMMANDS"
+sqlite3 "$DB_PATH"
