@@ -560,7 +560,7 @@ describe('Server Bootstrap', () => {
         await fastify.listen({ port: 0, host: '127.0.0.1' });
         await fastify.close();
       } catch (error) {
-        throw new Error(`Server failed to close cleanly: ${error}`);
+        throw new Error(`Server failed to close cleanly: ${error}`, { cause: error });
       }
     });
   });
