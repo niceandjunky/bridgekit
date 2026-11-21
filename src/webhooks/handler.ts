@@ -100,7 +100,7 @@ export class ZellisWebhookHandler {
 
       if (dedupResult.isDuplicate) {
         // Event was seen recently - return 202 without logging
-        reply.status(202).send({ accepted: true, isDuplicate: true });
+        reply.status(202).send({ accepted: true });
         return;
       }
 
