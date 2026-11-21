@@ -44,6 +44,10 @@ describe('ZellisWebhookHandler', () => {
     // Create in-memory test database
     db = new Database(':memory:');
     
+    // Disable foreign key constraints for test fallback scenarios
+    // The fallback codepath needs to test graceful degradation when Core is unreachable
+    db.pragma('foreign_keys = OFF');
+    
     // Run migrations manually
     db.exec(`
       CREATE TABLE IF NOT EXISTS _schema_version (
@@ -73,6 +77,34 @@ describe('ZellisWebhookHandler', () => {
         source_id TEXT NOT NULL,
         seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (source_system, source_id)
+      )
+    `);
+
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS actions (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE,
+        action_type TEXT NOT NULL,
+        status TEXT DEFAULT 'queued',
+        raw_payload JSON,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        logged_to_core_at TIMESTAMP,
+        FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+      )
+    `);
+
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS results (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE,
+        action_id TEXT NOT NULL,
+        status TEXT DEFAULT 'pending',
+        message TEXT,
+        raw_payload JSON,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        logged_to_core_at TIMESTAMP,
+        FOREIGN KEY (transaction_id) REFERENCES triggers(id),
+        FOREIGN KEY (action_id) REFERENCES actions(id)
       )
     `);
 
