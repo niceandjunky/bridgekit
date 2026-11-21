@@ -1,4 +1,11 @@
+import dotenv from 'dotenv';
 import { z } from 'zod';
+
+// Load environment variables from .env file if it exists and not in test mode
+// In test mode, dotenv will not override environment variables set by vitest
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config();
+}
 
 export const envSchema = z
   .object({
