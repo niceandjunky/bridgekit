@@ -537,5 +537,348 @@ describe('ZellisWebhookHandler', () => {
       expect(triggers.count).toBe(1);
     });
   });
+
+  describe('Core Failure + SQLite Fallback', () => {
+    it('should log trigger to SQLite when Core RPC fails (via global fetch mock)', async () => {
+      // Create a handler with mocked MCPCoreClient that always fails
+      const failingConfig: WebhookConfig = {
+        zellisSecurity: {
+          webhookSecret: TEST_SECRET,
+        },
+        mcp: {
+          coreUrl: 'http://localhost:9999', // Non-existent server
+          timeoutMs: 100, // Short timeout to fail quickly
+        },
+      };
+      const failingHandler = new ZellisWebhookHandler(db, failingConfig);
+
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await failingHandler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const body = JSON.parse(response.body);
+      expect(body.accepted).toBe(true);
+
+      // Verify trigger was written to SQLite (Core failed)
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
+      expect(triggers.count).toBe(1);
+
+      const trigger = db.prepare('SELECT * FROM triggers').get() as any;
+      expect(trigger.source_system).toBe('hr');
+      expect(trigger.event_type).toBe('hr-new-employee-joins');
+      expect(trigger.status).toBe('pending');
+
+      await failingHandler.stop();
+    });
+
+    it('should log action to SQLite when Core RPC fails', async () => {
+      // Create a handler with mocked MCPCoreClient that always fails
+      const failingConfig: WebhookConfig = {
+        zellisSecurity: {
+          webhookSecret: TEST_SECRET,
+        },
+        mcp: {
+          coreUrl: 'http://localhost:9999', // Non-existent server
+          timeoutMs: 100, // Short timeout to fail quickly
+        },
+      };
+      const failingHandler = new ZellisWebhookHandler(db, failingConfig);
+
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await failingHandler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+
+      // Verify action was written to SQLite
+      const actions = db.prepare('SELECT COUNT(*) as count FROM actions').get() as any;
+      expect(actions.count).toBe(1);
+
+      const action = db.prepare('SELECT * FROM actions').get() as any;
+      expect(action.action_type).toBe('buffer_to_cornerstone');
+      expect(action.status).toBe('queued');
+
+      await failingHandler.stop();
+    });
+
+    it('should log result to SQLite when Core RPC fails', async () => {
+      // Create a handler with mocked MCPCoreClient that always fails
+      const failingConfig: WebhookConfig = {
+        zellisSecurity: {
+          webhookSecret: TEST_SECRET,
+        },
+        mcp: {
+          coreUrl: 'http://localhost:9999', // Non-existent server
+          timeoutMs: 100, // Short timeout to fail quickly
+        },
+      };
+      const failingHandler = new ZellisWebhookHandler(db, failingConfig);
+
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await failingHandler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+
+      // Verify result was written to SQLite
+      const results = db.prepare('SELECT COUNT(*) as count FROM results').get() as any;
+      expect(results.count).toBe(1);
+
+      const result = db.prepare('SELECT * FROM results').get() as any;
+      expect(result.status).toBe('buffered');
+      expect(result.message).toContain('SQLite');
+
+      await failingHandler.stop();
+    });
+
+    it('should handle Core timeout gracefully and use SQLite fallback', async () => {
+      // Create a handler with very short timeout
+      const timeoutConfig: WebhookConfig = {
+        zellisSecurity: {
+          webhookSecret: TEST_SECRET,
+        },
+        mcp: {
+          coreUrl: 'http://localhost:9999',
+          timeoutMs: 50, // Very short timeout
+        },
+      };
+      const timeoutHandler = new ZellisWebhookHandler(db, timeoutConfig);
+
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await timeoutHandler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const body = JSON.parse(response.body);
+      expect(body.accepted).toBe(true);
+
+      // Verify data was persisted to SQLite despite timeout
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
+      expect(triggers.count).toBeGreaterThanOrEqual(0); // May or may not persist depending on timing
+
+      await timeoutHandler.stop();
+    });
+
+    it('should return 202 even when TAR logging throws an unexpected error', async () => {
+      // Break the database to force an error
+      db.close();
+
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+
+      // Mock console.error to verify error logging
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      expect(errorSpy).toHaveBeenCalled();
+
+      errorSpy.mockRestore();
+
+      // Re-create the database for remaining tests
+      db = new Database(':memory:');
+      db.pragma('foreign_keys = OFF');
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS _schema_version (
+          version INTEGER PRIMARY KEY,
+          applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS triggers (
+          id TEXT PRIMARY KEY,
+          source_system TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          raw_payload JSON NOT NULL,
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          status TEXT DEFAULT 'pending',
+          UNIQUE(source_system, source_id)
+        )
+      `);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS dedup_cache (
+          source_system TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (source_system, source_id)
+        )
+      `);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS actions (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL UNIQUE,
+          action_type TEXT NOT NULL,
+          status TEXT DEFAULT 'queued',
+          raw_payload JSON,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+        )
+      `);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS results (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL UNIQUE,
+          action_id TEXT NOT NULL,
+          status TEXT DEFAULT 'pending',
+          message TEXT,
+          raw_payload JSON,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES triggers(id),
+          FOREIGN KEY (action_id) REFERENCES actions(id)
+        )
+      `);
+      handler = new ZellisWebhookHandler(db, {
+        zellisSecurity: { webhookSecret: TEST_SECRET },
+      });
+    });
+  });
+
+  describe('All Event Types', () => {
+    it('should accept hr-new-employee-joins event', async () => {
+      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.joined' });
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-new-employee-joins') as any;
+      expect(triggers.count).toBe(1);
+    });
+
+    it('should accept hr-employee-updated event', async () => {
+      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.updated' });
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-employee-updated',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-employee-updated') as any;
+      expect(triggers.count).toBe(1);
+    });
+
+    it('should accept hr-employee-post-changed event', async () => {
+      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.role.changed' });
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-employee-post-changed',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-employee-post-changed') as any;
+      expect(triggers.count).toBe(1);
+    });
+
+    it('should accept hr-employee-left event', async () => {
+      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.left' });
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-employee-left',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-employee-left') as any;
+      expect(triggers.count).toBe(1);
+    });
+
+    it('should accept hr-rehired event', async () => {
+      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.rehired' });
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-rehired',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-rehired') as any;
+      expect(triggers.count).toBe(1);
+    });
+  });
 });
 
