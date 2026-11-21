@@ -42,6 +42,7 @@ async function main(): Promise<void> {
         coreUrl: config.coreMcpUrl,
         timeoutMs: 5000,
       },
+      hmacVerify: config.hmacVerify === 'true',
     });
 
     // Get the Fastify instance from handler
