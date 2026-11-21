@@ -17,8 +17,8 @@ export const envSchema = z
       .default('3000')
       .transform((val) => {
         const num = Number(val);
-        if (!Number.isInteger(num) || num <= 0) {
-          throw new Error('PORT must be a positive integer');
+        if (!Number.isInteger(num) || num <= 0 || num > 65535) {
+          throw new Error('PORT must be a positive integer between 1 and 65535');
         }
         return num;
       }),
@@ -39,13 +39,21 @@ export const envSchema = z
 
 type ConfigType = z.infer<typeof envSchema>;
 
+export function formatValidationError(error: unknown): string {
+  if (error instanceof z.ZodError) {
+    return error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ');
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
+}
+
 let parsedEnv: ConfigType;
 try {
   parsedEnv = envSchema.parse(process.env);
 } catch (error) {
-  const message = error instanceof z.ZodError 
-    ? error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ')
-    : error instanceof Error ? error.message : String(error);
+  const message = formatValidationError(error);
   console.error(`[env] Configuration validation failed: ${message}`);
   process.exit(1);
 }
