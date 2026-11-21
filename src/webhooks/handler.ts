@@ -3,6 +3,7 @@
  * 
  * Accepts and validates CloudEvents v1.0 payloads from Zellis HR events.
  * Logs triggers to MCP Core with SQLite fallback.
+ * Prevents duplicate triggers using (source_system, source_id) deduplication.
  */
 
 import Fastify, { FastifyRequest, FastifyReply } from 'fastify';
@@ -11,6 +12,7 @@ import { DatabaseConnection } from '../db/database.js';
 import { CloudEventSchema, ZellisEventTypeSchema } from './schemas.js';
 import { validateHMACSignature } from './hmac.js';
 import { MCPCoreClient, TriggerLogPayload } from './mcp-client.js';
+import { checkDeduplication, addToDeduplicationCache, extractDedupKey } from './deduplication.js';
 
 export interface WebhookConfig {
   zellisSecurity: {
@@ -92,7 +94,17 @@ export class ZellisWebhookHandler {
         return;
       }
 
-      // 4. Generate transaction ID and log trigger
+      // 4. Extract dedup key and check for duplicates
+      const dedupKey = extractDedupKey('hr', payload as any);
+      const dedupResult = checkDeduplication(this.db, dedupKey.sourceSystem, dedupKey.sourceId);
+
+      if (dedupResult.isDuplicate) {
+        // Event was seen recently - return 202 without logging
+        reply.status(202).send({ accepted: true, isDuplicate: true });
+        return;
+      }
+
+      // 5. Generate transaction ID and log trigger
       const transactionId = randomUUID();
       const triggerPayload: TriggerLogPayload = {
         transactionId,
@@ -101,10 +113,13 @@ export class ZellisWebhookHandler {
         rawPayload: payload,
       };
 
-      // 5. Attempt to log to Core, with SQLite fallback
+      // 6. Add to dedup cache before logging
+      addToDeduplicationCache(this.db, dedupKey.sourceSystem, dedupKey.sourceId);
+
+      // 7. Attempt to log to Core, with SQLite fallback
       await this.mcpClient.logTrigger(triggerPayload, this.db);
 
-      // 6. Return 202 Accepted
+      // 8. Return 202 Accepted
       reply.status(202).send({ accepted: true, transactionId });
     } catch (error) {
       console.error('Webhook processing error', {

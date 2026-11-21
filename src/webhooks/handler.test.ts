@@ -384,4 +384,121 @@ describe('ZellisWebhookHandler', () => {
       expect(JSON.parse(trigger.raw_payload)).toEqual(event);
     });
   });
+
+  describe('Deduplication', () => {
+    it('should accept a new event and add it to dedup cache', async () => {
+      const eventId = randomUUID();
+      const event = createValidCloudEvent({ id: eventId });
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      const body = JSON.parse(response.body);
+      expect(body.accepted).toBe(true);
+
+      // Verify the event was added to dedup cache
+      const cached = db
+        .prepare('SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?')
+        .get('hr', eventId) as any;
+      expect(cached).toBeDefined();
+      expect(cached.source_system).toBe('hr');
+      expect(cached.source_id).toBe(eventId);
+    });
+
+    it('should return 202 for duplicate events (cached within 24 hours) without logging a new trigger', async () => {
+      const eventId = randomUUID();
+      const event = createValidCloudEvent({ id: eventId });
+      const signature = signPayload(event, TEST_SECRET);
+
+      // First request - new event
+      const response1 = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response1.statusCode).toBe(202);
+
+      // Verify trigger was logged
+      let triggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
+      expect(triggers.count).toBe(1);
+
+      // Second request - same event (duplicate)
+      const response2 = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response2.statusCode).toBe(202);
+      const body2 = JSON.parse(response2.body);
+      expect(body2.accepted).toBe(true);
+
+      // Verify only one trigger was logged (no duplicate)
+      triggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
+      expect(triggers.count).toBe(1);
+    });
+
+    it('should clean up stale cache entries and re-process old events', async () => {
+      const eventId = 'old-event-id';
+      const event = createValidCloudEvent({ id: eventId });
+      const signature = signPayload(event, TEST_SECRET);
+
+      // Manually insert a stale cache entry (25 hours ago)
+      const twentyFiveHoursAgo = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+      db.prepare('INSERT INTO dedup_cache (source_system, source_id, seen_at) VALUES (?, ?, ?)')
+        .run('hr', eventId, twentyFiveHoursAgo);
+
+      // Verify it's in the cache
+      let cached = db
+        .prepare('SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?')
+        .get('hr', eventId) as any;
+      expect(cached).toBeDefined();
+
+      // Send the webhook - should clean up stale entry and re-process
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr-new-employee-joins',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+
+      // Verify the stale entry was removed and a new one was added
+      cached = db
+        .prepare('SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?')
+        .get('hr', eventId) as any;
+      expect(cached).toBeDefined();
+      // The new timestamp should be recent (not 25 hours ago)
+      const newTimestamp = new Date(cached.seen_at).getTime();
+      const now = Date.now();
+      expect(newTimestamp).toBeGreaterThan(now - 1000); // Within 1 second
+
+      // Verify the trigger was logged
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
+      expect(triggers.count).toBe(1);
+    });
+  });
 });
+
