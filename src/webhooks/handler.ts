@@ -22,6 +22,7 @@ export interface WebhookConfig {
     coreUrl?: string;
     timeoutMs?: number;
   };
+  hmacVerify?: boolean;
 }
 
 export class ZellisWebhookHandler {
@@ -68,14 +69,17 @@ export class ZellisWebhookHandler {
     reply: FastifyReply
   ): Promise<void> {
     try {
-      // 1. Validate HMAC signature against raw request body
-      const signature = request.headers['x-zip-signature'] as string | undefined;
-      // Use JSON.stringify for consistency - the HMAC is computed on request body as sent
-      const rawBody = JSON.stringify(request.body);
+      // 1. Validate HMAC signature against raw request body (if HMAC_VERIFY is enabled)
+      const hmacVerifyEnabled = this.config.hmacVerify !== false; // Default to true
+      if (hmacVerifyEnabled) {
+        const signature = request.headers['x-zip-signature'] as string | undefined;
+        // Use JSON.stringify for consistency - the HMAC is computed on request body as sent
+        const rawBody = JSON.stringify(request.body);
 
-      if (!validateHMACSignature(rawBody, signature, this.config.zellisSecurity.webhookSecret)) {
-        reply.status(400).send({ error: 'Invalid signature' });
-        return;
+        if (!validateHMACSignature(rawBody, signature, this.config.zellisSecurity.webhookSecret)) {
+          reply.status(400).send({ error: 'Invalid signature' });
+          return;
+        }
       }
 
       // 2. Validate CloudEvents v1.0 payload
