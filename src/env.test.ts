@@ -217,7 +217,7 @@ describe('env schema', () => {
 
   describe('error handling and validation logic', () => {
     it('should throw ZodError when HMAC_VERIFY is true and secret is missing', () => {
-      const error = expect(() => {
+      expect(() => {
         envSchema.parse({ HMAC_VERIFY: 'true' });
       }).toThrow();
     });
