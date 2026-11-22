@@ -2,7 +2,7 @@
  * Zellis Webhook Handler
  * 
  * Accepts and validates CloudEvents v1.0 payloads from Zellis HR events.
- * Logs triggers to MCP Core with SQLite fallback.
+ * Logs triggers directly to SQLite (no synchronous Core RPC).
  * Prevents duplicate triggers using (source_system, source_id) deduplication.
  */
 
@@ -11,16 +11,11 @@ import { randomUUID } from 'crypto';
 import { DatabaseConnection } from '../db/database.js';
 import { CloudEventSchema, ZellisEventTypeSchema } from './schemas.js';
 import { validateHMACSignature } from './hmac.js';
-import { MCPCoreClient, TriggerLogPayload, ActionLogPayload, ResultLogPayload } from './mcp-client.js';
 import { checkDeduplication, addToDeduplicationCache, extractDedupKey } from './deduplication.js';
 
 export interface WebhookConfig {
   zellisSecurity: {
     webhookSecret: string;
-  };
-  mcp?: {
-    coreUrl?: string;
-    timeoutMs?: number;
   };
   hmacVerify?: boolean;
 }
@@ -29,14 +24,12 @@ export class ZellisWebhookHandler {
   private fastify: ReturnType<typeof Fastify>;
   private db: DatabaseConnection;
   private config: WebhookConfig;
-  private mcpClient: MCPCoreClient;
   private routesRegistered: boolean = false;
 
   constructor(db: DatabaseConnection, config: WebhookConfig) {
     this.fastify = Fastify();
     this.db = db;
     this.config = config;
-    this.mcpClient = new MCPCoreClient(config.mcp?.coreUrl, config.mcp?.timeoutMs);
   }
 
   private registerRoutes(): void {
@@ -107,43 +100,57 @@ export class ZellisWebhookHandler {
         return;
       }
 
-      // 5. Generate transaction ID and log trigger
+      // 5. Generate transaction ID
       const transactionId = randomUUID();
-      const triggerPayload: TriggerLogPayload = {
-        transactionId,
-        sourceSystem: 'hr',
-        eventType: eventType,
-        rawPayload: payload,
-      };
 
-      // 6. Add to dedup cache before logging
+      // 6. Write directly to SQLite tables (no Core RPC calls)
+      // TAR sequence: Trigger -> Action -> Result
+
+      // Insert trigger
+      this.db.prepare(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload, status
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        transactionId,
+        'hr',
+        eventType,
+        dedupKey.sourceId,
+        JSON.stringify(payload),
+        'pending'
+      );
+
+      // Add to dedup cache
       addToDeduplicationCache(this.db, dedupKey.sourceSystem, dedupKey.sourceId);
 
-      // TAR sequence: Trigger -> Action -> Result
-      
-      // 7. Log Trigger to Core (or SQLite fallback)
-      await this.mcpClient.logTrigger(triggerPayload, this.db);
-
-      // 8. Log Action (mock/buffer) after deduplication passes
-      const actionPayload: ActionLogPayload = {
+      // Insert action
+      const actionId = randomUUID();
+      this.db.prepare(`
+        INSERT INTO actions (
+          id, transaction_id, action_type, status
+        ) VALUES (?, ?, ?, ?)
+      `).run(
+        actionId,
         transactionId,
-        actionType: 'buffer_to_cornerstone',
-        status: 'queued',
-      };
-      const actionResult = await this.mcpClient.logAction(actionPayload, this.db);
+        'buffer_to_cornerstone',
+        'queued'
+      );
 
-      // 9. Log Result based on Action logging outcome
-      const resultPayload: ResultLogPayload = {
+      // Insert result
+      const resultId = randomUUID();
+      this.db.prepare(`
+        INSERT INTO results (
+          id, transaction_id, action_id, status, message
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(
+        resultId,
         transactionId,
-        actionId: actionResult.actionId,
-        status: actionResult.loggedToCore ? 'success' : 'buffered',
-        message: actionResult.loggedToCore
-          ? 'Action logged to Core successfully'
-          : 'Action logged to SQLite (Core unreachable)',
-      };
-      await this.mcpClient.logResult(resultPayload, this.db);
+        actionId,
+        'pending',
+        'Queued for processing'
+      );
 
-      // 10. Return 202 Accepted
+      // 7. Return 202 Accepted immediately
       reply.status(202).send({ accepted: true, transactionId });
     } catch (error) {
       console.error('Webhook processing error', {
@@ -151,8 +158,8 @@ export class ZellisWebhookHandler {
         error: error instanceof Error ? error.message : String(error),
       });
 
-      // Return 202 anyway (graceful degradation for unexpected errors)
-      reply.status(202).send({ accepted: true });
+      // Return 500 on database insert errors
+      reply.status(500).send({ error: 'Failed to process webhook' });
     }
   }
 
