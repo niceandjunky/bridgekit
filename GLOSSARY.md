@@ -282,18 +282,171 @@ Example:
 
 ---
 
+---
+
+## Implementation Concepts
+
+These terms describe the runtime architecture and class structures that implement the core domain concepts above.
+
+### **WebhookHandler**
+The business logic orchestrator for HTTP webhook ingestion. Stateless; delegates specialized concerns to other classes.
+
+**Responsibilities:**
+- Receives `(system, event, payload)` from a request
+- Validates payload against CloudEvents schema and event type format
+- Checks deduplication to reject duplicate source events
+- Logs the Trigger to SQLite (via TARLogger)
+- Returns `{ transactionId, statusCode: 202 }` immediately
+- Knows nothing about Adapters, Actions, or what happens after the response
+
+**Exceptions:** Throws domain-specific exceptions (`ValidationError`, `DeduplicationError`, `TriggerLogError`) for RequestOrchestrator to catch.
+
+**Example:** `await webHookHandler.handleWebhook('hr', 'employee-joined', payload)` returns `{ transactionId: 'abc-123', statusCode: 202 }`.
+
+---
+
+### **RequestOrchestrator**
+Adapts Fastify request/reply objects to WebhookHandler's pure business logic. Translates exceptions to HTTP status codes.
+
+**Responsibilities:**
+- Receives `FastifyRequest` and `FastifyReply`
+- Extracts parameters and body
+- Calls `WebhookHandler.handleWebhook(...)`
+- Catches domain exceptions and translates to HTTP 4xx/5xx
+- Sends HTTP response (202, 400, 401, 500)
+
+**Characteristics:**
+- Thin adapter layer; zero business logic
+- Tests don't require Fastify instance (business logic tests use WebhookHandler directly)
+- Handles all HTTP-specific concerns (status codes, headers, response serialization)
+
+**Example:** Route calls `orchestrator.handleWebhookRequest(req, reply)`, which delegates to business logic and responds.
+
+---
+
+### **TARLogger**
+Owns the mechanics of logging Trigger-Action-Result events to SQLite. Pure data layer.
+
+**Responsibilities:**
+- `logTrigger(db, txnId, system, event, sourceId, payload)` — inserts Trigger with `status='pending'`
+- `logAction(db, txnId, actionIdx, targetSystem, payload)` — inserts Action record
+- `logResult(db, txnId, actionIdx, httpStatus, responsePayload, status)` — inserts Result record
+- Handles SQL formatting, UUID generation, timestamps, idempotency keys
+
+**Characteristics:**
+- Stateless; all state is passed in or read from database
+- Zero business logic; pure SQL mechanics
+- Testable in isolation with an in-memory SQLite database
+
+**Example:** `tarLogger.logTrigger(db, 'abc-123', 'hr', 'employee-joined', 'src-id-456', {...})` inserts one row into the `triggers` table.
+
+---
+
+### **DeduplicationEngine**
+Prevents processing duplicate events from source systems. Owns dedup cache logic.
+
+**Responsibilities:**
+- `checkDup(db, sourceSystem, sourceId): { isDuplicate: boolean }` — queries cache and returns result
+- `addToCache(db, sourceSystem, sourceId)` — adds entry to dedup cache with timestamp
+- Manages time-based expiry (e.g., cache entries valid for 1 hour)
+
+**Characteristics:**
+- Stateless; cache state lives in SQLite `dedup_cache` table
+- Idempotent: calling `checkDup` twice returns the same result
+- Handles collision/race conditions via database constraints
+
+**Example:** `engine.checkDup(db, 'hr', 'src-123')` returns `{ isDuplicate: false }` on first call, `{ isDuplicate: true }` on second call within the TTL.
+
+---
+
+### **PayloadValidator**
+Validates CloudEvents format and event type slug syntax. Pure validation logic.
+
+**Responsibilities:**
+- `validate(payload): Result<CloudEvent>` — returns success or validation error
+- Checks CloudEvents v1.0 schema compliance
+- Checks event type format (e.g., `system-event` kebab-case)
+
+**Characteristics:**
+- Uses Zod for schema validation
+- Stateless; zero side effects
+- Testable standalone with no database or dependencies
+
+**Example:** `validator.validate({...}).success === true` iff payload is valid CloudEvent.
+
+---
+
+### **TriggerProcessor**
+Background Bree worker that polls pending Triggers and dispatches them to Adapters. Orchestrates async handoff.
+
+**Responsibilities:**
+- Polls SQLite for Triggers with `status='pending'`
+- Sets Trigger status to `'processing'`
+- Looks up matching Adapters from Registry
+- For each Adapter: transform Trigger → Action, log Action, dispatch (HTTP call or mock)
+- Logs Result for each Action (SUCCESS, FAILED, RETRY_PENDING)
+- Sets Trigger status to `'processed'` when all Adapters complete (or on first failure)
+
+**Characteristics:**
+- Runs in isolated Bree Worker Thread
+- Catches all exceptions; logs FAILED status before exiting
+- Idempotent: processing the same Trigger twice is safe (Adapters are deterministic)
+- Independent of Fastify; zero HTTP concerns
+
+**Example:** Worker polls, finds 10 pending Triggers, processes each, then sleeps until next poll interval.
+
+---
+
+### **AdapterRegistry**
+Central discovery map of Adapters, keyed by routing pattern. Module-level singleton.
+
+**Responsibilities:**
+- `register(key: string, adapter: Adapter)` — Adapters call this at module-load time
+- `get(key: string): Adapter | null` — TriggerProcessor looks up by pattern
+- `getAllMatching(sourceSystem: string, eventType: string): Adapter[]` — find all Adapters that handle a Trigger
+
+**Characteristics:**
+- Singleton instantiated once per process
+- Adapters self-register by importing and calling `registry.register(...)`
+- Zero persistence; rebuilt at startup from Adapter imports
+
+**Example:** At process start, all files in `/src/adapters/*.adapter.ts` import and register. Registry is then ready for TriggerProcessor queries.
+
+---
+
+### **HealthCheck**
+Lightweight health reporting for operational visibility. Extendible for multiple health signals.
+
+**Responsibilities:**
+- `check(): { status: 'healthy' | 'degraded', details: {...} }` — aggregates health signals
+- May check: SQLite availability, Bree worker status, Core MCP reachability
+- Returns HTTP 200 (healthy) or 503 (degraded)
+
+**Characteristics:**
+- Synchronous; returns quickly (no external calls unless cached)
+- Extendible: add new health checks without redesigning the interface
+- Operates independently of webhook handling
+
+**Example:** `GET /health` returns `{ "status": "healthy", "sqlite": "ok", "bree": "running" }`.
+
+---
+
 ## Related Documents
 
 - **ADR-0001:** "Trigger-Action-Result Event Model & Adapter Registry Pattern" — the architectural decision and rationale.
+- **ADR-0004:** "Webhook Handler Decomposition: RequestOrchestrator, TARLogger, and TriggerProcessor" — separates concerns for testability and maintainability.
 - **docs/agents/domain.md:** How engineering skills should use this glossary when exploring the codebase.
+- **docs/architecture.md:** High-level system design and data flow (to be created).
+- **docs/webhooks.md:** Webhook ingestion patterns and request flow (to be created).
+- **docs/adapters.md:** Adapter registration, testing, and scaffolding (to be created).
 - **src/adapters/template.adapter.ts:** Scaffolding template (copy this to create System C adapters).
 
 ---
 
 ## Versioning
 
-**Last Updated:** 2026-11-20  
-**Version:** 1.0  
+**Last Updated:** 2026-11-22  
+**Version:** 2.0 (added Implementation Concepts section)  
 **Next Review:** When adding System D or if terms need refinement.
 
 Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
