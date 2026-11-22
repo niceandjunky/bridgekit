@@ -14,20 +14,13 @@
 - **Testing:** Vitest v5 for unit and integration tests.
 
 ## Critical Architectural Rules
-1. **Persistence & SQLite Encapsulation Boundary:**
-   - **Allowed SQLite Modules:** `better-sqlite3` and raw SQL queries are permitted **only** inside:
-     - `src/webhooks/mcp-client.ts` (for local fallback buffering when Core MCP calls `core_log_trigger`, `core_log_action`, `core_log_result`, or `core_get_transaction` fail).
-     - `src/webhooks/deduplication.ts` (for local webhook idempotency/deduplication).
-   - **Rest of Application:** Fastify route handlers, Bree workers, and business logic MUST NEVER import `better-sqlite3` or write raw SQL. They must interact exclusively through `mcp-client.ts` and `deduplication.ts`.
-   - **External Drivers:** Never import external database drivers (`pg`, `mysql2`, `prisma`).
-2. **TAR Lifecycle:** Every transaction must follow Trigger -> Action -> Result logging in exact order.
-3. **Offline Mock Mode:** All outbound HTTP clients must respect `MOCK_OUTBOUND=true` by short-circuiting external network calls after `core_log_action` and logging a simulated `200 OK` via `core_log_result`.
-4. **Worker Isolation:** Bree workers must catch all unhandled errors, log a `FAILED` state via MCP, and exit cleanly without crashing the parent process.
+- **TAR Lifecycle:** Every transaction must follow Trigger -> Action -> Result logging in exact order.
+- **Offline Mock Mode:** All outbound HTTP clients must respect `MOCK_OUTBOUND=true` by short-circuiting external network calls after `core_log_action` and logging a simulated `200 OK` via `core_log_result`.
+- **Worker Isolation:** Bree workers must catch all unhandled errors, log a `FAILED` state, and exit cleanly without crashing the parent process.
 
 ## Testing & Database Rules
 - **ES Modules Only in Tests:** NEVER use `require()` inside `.test.ts` files. Do not rely on implicit Vitest globals—explicitly import only the Vitest helpers actually used in the file (e.g., `import { describe, it, expect } from 'vitest'`), with zero unused imports.
 - **Dynamic Imports & Mocking:** To load a module *after* mocking `process.env` or dependencies, call `vi.resetModules()` and use dynamic `await import('./path')` instead of `require()`. Use `vi.mock()` or `vi.spyOn()` for mocks.
-- **Testing SQLite Modules:** When testing `mcp-client.ts` or `deduplication.ts`, use an in-memory SQLite instance (`:memory:`) or a temporary test DB cleaned up after each run—never write to a persistent local database file during tests.
 - **Type-Checking & Linting:** `tsconfig.json` excludes `**/*.test.ts`, so `npm run type-check` skips test files. Always verify tests with `MOCK_OUTBOUND=true npx vitest run <file>` and check code style/imports with `npm run lint`.
 - Always run tests with `MOCK_OUTBOUND=true` so outbound HTTP calls remain mocked.
 - Foreign key constraints may be disabled in the test database environment when testing isolated fixtures, provided production migrations keep them enabled.
