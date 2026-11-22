@@ -65,23 +65,50 @@ validate_prerequisites() {
     print_success "Prerequisites validated"
 }
 
+# Helper function to generate unique payloads
+generate_payload() {
+    local first_names=("Emma" "Liam" "Olivia" "Noah" "Ava" "Lucas" "Sophia" "Mason" "Mia" "Ethan" "Charlotte" "Logan" "Amelia" "James" "Harper")
+    local last_names=("Smith" "Johnson" "Williams" "Brown" "Jones" "Garcia" "Miller" "Davis" "Rodriguez" "Martinez" "Hernandez" "Lopez" "Wilson" "Anderson" "Taylor")
+
+    local first_name=${first_names[$RANDOM % ${#first_names[@]}]}
+    local last_name=${last_names[$RANDOM % ${#last_names[@]}]}
+    local email="$(echo "$first_name.$last_name" | tr '[:upper:]' '[:lower:]')@example.com"
+    local emp_id="EMP-$(printf '%05d' $((RANDOM % 100000)))"
+
+    local new_id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+    local current_time=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+    local current_date=$(date -u +"%Y-%m-%d")
+
+    sed -e "s/\"id\": \"[^\"]*\"/\"id\": \"$new_id\"/" \
+        -e "s/\"time\": \"[^\"]*\"/\"time\": \"$current_time\"/" \
+        -e "s/\"startDate\": \"[^\"]*\"/\"startDate\": \"$current_date\"/" \
+        -e "s/\"employeeId\": \"[^\"]*\"/\"employeeId\": \"$emp_id\"/" \
+        -e "s/\"firstName\": \"[^\"]*\"/\"firstName\": \"$first_name\"/" \
+        -e "s/\"lastName\": \"[^\"]*\"/\"lastName\": \"$last_name\"/" \
+        -e "s/\"email\": \"[^\"]*\"/\"email\": \"$email\"/" \
+        "$PAYLOAD_FILE" | python3 -c 'import sys, json; print(json.dumps(json.load(sys.stdin), separators=(",", ":")))'
+}
+
 # Version 1: Send webhook without HMAC signature
 # Requires: HMAC_VERIFY=false in .env
 webhook_unsigned() {
     print_info "Sending unsigned webhook (requires HMAC_VERIFY=false in .env)..."
     echo ""
+
+    # Generate dynamic payload
+    PAYLOAD=$(generate_payload)
     
     echo "Command:"
     echo "--------"
     echo "curl -X POST $SERVER_URL$WEBHOOK_ENDPOINT \\"
     echo "  -H \"Content-Type: application/json\" \\"
-    echo "  -d @$PAYLOAD_FILE"
+    echo "  -d '$PAYLOAD'"
     echo ""
     
     print_info "Executing request..."
     curl -X POST "$SERVER_URL$WEBHOOK_ENDPOINT" \
         -H "Content-Type: application/json" \
-        -d @"$PAYLOAD_FILE" \
+        -d "$PAYLOAD" \
         -w "\nHTTP Status: %{http_code}\n"
     
     echo ""
@@ -95,8 +122,8 @@ webhook_signed() {
     print_info "Sending signed webhook with HMAC-SHA256 (requires HMAC_VERIFY=true in .env)..."
     echo ""
     
-    # Read the payload file content
-    PAYLOAD=$(cat "$PAYLOAD_FILE")
+    # Generate dynamic payload
+    PAYLOAD=$(generate_payload | python3 -c 'import sys, json; print(json.dumps(json.load(sys.stdin), separators=(",", ":")))')
     
     # Generate HMAC-SHA256 signature
     # The signature is computed as: HMAC-SHA256(payload, secret) in hexadecimal format
@@ -105,13 +132,13 @@ webhook_signed() {
     echo "Configuration:"
     echo "--------------"
     echo "Secret: $WEBHOOK_SECRET"
-    echo "Payload file: $PAYLOAD_FILE"
+    echo "Payload: $PAYLOAD"
     echo "Signature: $SIGNATURE"
     echo ""
     
     echo "Command:"
     echo "--------"
-    echo "PAYLOAD=\$(cat $PAYLOAD_FILE)"
+    echo "PAYLOAD='$PAYLOAD'"
     echo "SIGNATURE=\$(echo -n \"\$PAYLOAD\" | openssl dgst -sha256 -hex -mac HMAC -macopt key:\"$WEBHOOK_SECRET\" | cut -d' ' -f2)"
     echo "curl -X POST $SERVER_URL$WEBHOOK_ENDPOINT \\"
     echo "  -H \"Content-Type: application/json\" \\"
