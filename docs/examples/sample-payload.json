@@ -1,7 +1,7 @@
 {
   "specversion": "1.0",
-  "type": "com.zellis.hr.employee.joined",
-  "source": "https://zellis.example.com/hr",
+  "type": "com.example.hr.employee.joined",
+  "source": "https://example.com/hr",
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "time": "2026-11-21T15:55:45Z",
   "datacontenttype": "application/json",
