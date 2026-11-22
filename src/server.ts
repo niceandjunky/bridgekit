@@ -68,25 +68,35 @@ export async function main(): Promise<void> {
 
     // 5b. Initialize Bree worker scheduler for shipping and cleanup
     console.log('[bootstrap] Initializing Bree worker scheduler...');
+    const jobs = [
+      {
+        name: 'cleanup-worker',
+        path: path.join(__dirname, 'workers/cleanup-worker.ts'),
+        interval: config.cleanupIntervalMs,
+      },
+    ];
+
+    // Only add shipping worker if shipping is enabled
+    if (config.shippingDriver === 'mcp_rpc') {
+      jobs.unshift({
+        name: 'shipping-worker',
+        path: path.join(__dirname, 'workers/shipping-worker.ts'),
+        interval: config.shippingIntervalMs,
+      });
+    }
+
     bree = new Bree({
       root: path.join(__dirname, 'workers'),
-      jobs: [
-        {
-          name: 'shipping-worker',
-          path: path.join(__dirname, 'workers/shipping-worker.ts'),
-          interval: config.shippingIntervalMs,
-        },
-        {
-          name: 'cleanup-worker',
-          path: path.join(__dirname, 'workers/cleanup-worker.ts'),
-          interval: config.cleanupIntervalMs,
-        },
-      ],
+      jobs,
     });
 
     await bree.start();
     console.log(`[bootstrap] Bree worker scheduler started`);
-    console.log(`[bootstrap]   - shipping-worker: ${config.shippingIntervalMs}ms interval`);
+    if (config.shippingDriver === 'mcp_rpc') {
+      console.log(`[bootstrap]   - shipping-worker: ${config.shippingIntervalMs}ms interval`);
+    } else {
+      console.log(`[bootstrap]   - shipping-worker: disabled (SHIPPING_DRIVER=none)`);
+    }
     console.log(`[bootstrap]   - cleanup-worker: ${config.cleanupIntervalMs}ms interval`);
 
     // 6. Start server on configured PORT

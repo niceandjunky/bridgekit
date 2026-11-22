@@ -250,6 +250,30 @@ An isolated Node.js Worker Thread managed by Bree scheduler. Used for:
 
 ---
 
+### **Data Retention & Cleanup Policy**
+Bridgekit automatically deletes old records from SQLite after a configurable retention period.
+
+**Retention Categories:**
+- **RETENTION_DAYS_SHIPPED:** Number of days to keep records after they have been successfully shipped to Core. Default: 7 days.
+- **RETENTION_DAYS_UNSHIPPED:** Number of days to keep records that have not yet been shipped (e.g., due to Core being unavailable). Default: 30 days.
+
+**Mandatory Positive Values:**
+- Both retention settings must be positive integers (zero is **not** allowed).
+- To effectively retain records indefinitely, use a large value: e.g., `RETENTION_DAYS_SHIPPED=36500` ≈ 100 years.
+- Shipped records are typically deleted sooner than unshipped records to free space once Core has acknowledged receipt.
+
+**Cleanup Worker:**
+- Runs periodically (default: every 1 hour, controlled by `CLEANUP_INTERVAL_MS`).
+- Deletes any record (Trigger, Action, Result) that exceeds its retention window.
+- Runs independently and does not affect shipping (shipped and unshipped records are cleaned up regardless).
+
+**Shipping Disabled (SHIPPING_DRIVER=none):**
+- When shipping is disabled, Triggers buffer in SQLite permanently (until deleted by cleanup).
+- Unshipped records are cleaned up after `RETENTION_DAYS_UNSHIPPED` days, same as the shipping-enabled case.
+- This allows long-running offline scenarios while still bounding storage consumption.
+
+---
+
 ## Naming Conventions
 
 ### **Adapter Naming**
