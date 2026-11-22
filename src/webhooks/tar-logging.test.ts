@@ -158,7 +158,7 @@ describe('TAR Logging', () => {
       expect(trigger.event_type).toBe('hr-new-employee-joins');
       expect(trigger.status).toBe('pending');
 
-      // Verify Action was logged (fallback to SQLite since Core is unreachable)
+      // Verify Action was logged to SQLite
       const action = db
         .prepare('SELECT * FROM actions WHERE transaction_id = ?')
         .get(transactionId) as any;
@@ -166,13 +166,13 @@ describe('TAR Logging', () => {
       expect(action.action_type).toBe('buffer_to_cornerstone');
       expect(action.status).toBe('queued');
 
-      // Verify Result was logged (fallback to SQLite)
+      // Verify Result was logged to SQLite
       const result = db
         .prepare('SELECT * FROM results WHERE transaction_id = ?')
         .get(transactionId) as any;
       expect(result).toBeDefined();
-      expect(result.status).toBe('buffered');
-      expect(result.message).toContain('Core unreachable');
+      expect(result.status).toBe('pending');
+      expect(result.message).toContain('Queued for processing');
       expect(result.action_id).toBe(action.id);
     });
 
@@ -302,7 +302,7 @@ describe('TAR Logging', () => {
   });
 
   describe('Result logging', () => {
-    it('should log Result with buffered status when Core fails', async () => {
+    it('should log Result with pending status when stored to SQLite', async () => {
       const event = createValidCloudEvent();
       const signature = signPayload(event, TEST_SECRET);
 
@@ -318,8 +318,8 @@ describe('TAR Logging', () => {
 
       const result = db.prepare('SELECT * FROM results').get() as any;
       expect(result).toBeDefined();
-      expect(result.status).toBe('buffered');
-      expect(result.message).toContain('Core unreachable');
+      expect(result.status).toBe('pending');
+      expect(result.message).toContain('Queued for processing');
       expect(result.created_at).toBeDefined();
     });
 

@@ -38,10 +38,6 @@ export async function main(): Promise<void> {
       zellisSecurity: {
         webhookSecret: config.zellisWebhookSecret || '',
       },
-      mcp: {
-        coreUrl: config.coreMcpUrl,
-        timeoutMs: 5000,
-      },
       hmacVerify: config.hmacVerify === 'true',
     });
 
