@@ -73,12 +73,12 @@ export async function main(): Promise<void> {
       jobs: [
         {
           name: 'shipping-worker',
-          path: path.join(__dirname, 'workers/shipping-worker.js'),
+          path: path.join(__dirname, 'workers/shipping-worker.ts'),
           interval: config.shippingIntervalMs,
         },
         {
           name: 'cleanup-worker',
-          path: path.join(__dirname, 'workers/cleanup-worker.js'),
+          path: path.join(__dirname, 'workers/cleanup-worker.ts'),
           interval: config.cleanupIntervalMs,
         },
       ],
