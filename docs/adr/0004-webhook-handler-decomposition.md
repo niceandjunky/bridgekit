@@ -1,0 +1,219 @@
+# ADR-0004: Webhook Handler Decomposition
+
+**Date:** 2026-11-22  
+**Status:** Accepted  
+**Decision Makers:** @niceandjunky, Copilot  
+**Related:** ADR-0001 (Trigger-Action-Result Event Model), ADR-0002 (SQLite Primary Logging)
+
+---
+
+## Context
+
+The original `WebhookHandler` class was a monolith responsible for:
+1. HMAC signature validation
+2. CloudEvents format validation
+3. Event type format validation
+4. Deduplication checking
+5. Trigger logging to SQLite
+6. Fastify route registration and HTTP request/reply handling
+7. Exception handling and status code mapping
+
+This created tight coupling between:
+- **Presentation layer** (Fastify request/reply) and **business logic** (validation, deduplication, logging)
+- **HTTP concerns** (status codes, headers) and **domain logic** (Triggers, Adapters)
+- **Synchronous webhook ingestion** and **asynchronous adapter dispatch**
+
+As a result:
+- Tests required a full Fastify instance even for unit-testing business logic
+- Validation logic was hard to reuse outside the HTTP context
+- Error handling mixed HTTP concerns with domain exceptions
+- The scope was too broad; it was unclear who owned what
+
+Additionally, the original design had a gap: **when do Adapters get invoked?** The handler validated and logged the Trigger synchronously, but had no mechanism to then look up and call Adapters without blocking the HTTP response.
+
+---
+
+## Decision
+
+We decompose the monolith into five focused classes:
+
+### 1. **RequestOrchestrator** (HTTP Adapter)
+- **Owns:** Fastify request/reply handling, exception-to-HTTP translation
+- **Does:** Receives FastifyRequest, extracts parameters, calls WebhookHandler, catches exceptions, sends HTTP response
+- **Benefit:** WebhookHandler is pure; testable without Fastify
+
+### 2. **WebhookHandler** (Business Logic Orchestrator)
+- **Owns:** Webhook ingestion orchestration (synchronous only)
+- **Does:** Calls PayloadValidator, DeduplicationEngine, TARLogger in sequence; returns `{ transactionId, statusCode }` immediately
+- **Benefit:** Clear, testable business flow; no Fastify dependency; no knowledge of Adapters
+
+### 3. **TARLogger** (Data Layer: Logging)
+- **Owns:** SQL mechanics for Trigger/Action/Result logging
+- **Does:** Inserts rows into SQLite `triggers`, `actions`, `results` tables; handles idempotency keys
+- **Benefit:** Logging logic is reusable; testable in isolation; easy to swap storage backend later
+
+### 4. **DeduplicationEngine** (Data Layer: Dedup Cache)
+- **Owns:** Duplicate detection and cache management
+- **Does:** Queries `dedup_cache` table, adds entries, respects TTL
+- **Benefit:** Dedup logic is focused; testable independently; easy to adjust TTL or strategy
+
+### 5. **PayloadValidator** (Business Logic: Validation)
+- **Owns:** CloudEvents and event type validation
+- **Does:** Zod schema validation; returns `Result<CloudEvent>`
+- **Benefit:** Validation reusable in Adapters or other contexts; pure function
+
+### 6. **TriggerProcessor** (Async Worker: Adapter Dispatch)
+- **Owns:** Asynchronous trigger-to-adapter handoff (runs in Bree worker)
+- **Does:** Polls SQLite for `status='pending'` Triggers, looks up Adapters from Registry, transforms and dispatches Actions, logs Results, updates Trigger status to `'processed'`
+- **Benefit:** Keeps HTTP handler fast (202 returns immediately); isolates expensive operations; independent of Fastify
+
+### 7. **AdapterRegistry** (Module Singleton)
+- **Owns:** Central discovery of Adapters by routing key
+- **Does:** Adapters self-register at module-load time; TriggerProcessor queries by pattern
+- **Benefit:** Adapters are decoupled from handler; new Adapters auto-discovered at startup
+
+### 8. **HealthCheck** (Operational)
+- **Owns:** Health reporting for observability
+- **Does:** Aggregates health signals (SQLite, Bree, Core MCP); returns `{ status, details }`
+- **Benefit:** Extendible without changing HTTP layer; independent of webhook flow
+
+---
+
+## Data Flow
+
+### Synchronous (HTTP Handler)
+```
+Webhook Arrival
+     ↓
+RequestOrchestrator (Fastify adaptation)
+     ↓
+WebhookHandler.handleWebhook()
+     ├─ PayloadValidator.validate() → ✓ valid
+     ├─ DeduplicationEngine.checkDup() → ✓ not duplicate
+     ├─ TARLogger.logTrigger() → SQLite INSERT (status='pending')
+     └─ Return { transactionId, statusCode: 202 }
+     ↓
+RequestOrchestrator → HTTP 202 Accepted
+     ↓
+Webhook caller returns immediately (not blocked)
+```
+
+### Asynchronous (Bree Worker)
+```
+Bree polling wake-up (every N seconds)
+     ↓
+TriggerProcessor.poll()
+     ├─ Query: SELECT * FROM triggers WHERE status='pending'
+     ├─ For each trigger:
+     │  ├─ UPDATE status='processing'
+     │  ├─ AdapterRegistry.getAllMatching(system, event)
+     │  ├─ For each matching adapter:
+     │  │  ├─ adapter.transform(trigger) → Action
+     │  │  ├─ TARLogger.logAction()
+     │  │  ├─ HTTP POST (or mock) to target system
+     │  │  └─ TARLogger.logResult(status='SUCCESS' or 'FAILED')
+     │  └─ UPDATE status='processed'
+     └─ Sleep until next poll
+```
+
+---
+
+## Responsibilities by Phase
+
+| Phase | Owner | Responsibility |
+|-------|-------|---|
+| **Trigger Logging** | WebhookHandler + TARLogger | Validate, deduplicate, insert to SQLite, return 202 immediately |
+| **Adapter Lookup** | TriggerProcessor + AdapterRegistry | Poll for pending Triggers, discover matching Adapters, dispatch to each |
+| **Action Logging** | TriggerProcessor + TARLogger | Transform Trigger → Action via Adapter, insert Action to SQLite |
+| **Result Logging** | TriggerProcessor + TARLogger | Dispatch Action to target system, insert Result to SQLite |
+| **HTTP Adaptation** | RequestOrchestrator | Translate Fastify → business logic → HTTP response |
+| **Health Reporting** | HealthCheck | Monitor system health signals independently |
+
+---
+
+## Why This Decomposition
+
+### Hard to Reverse? **YES**
+- Once we separate HTTP adapter from business logic, we can't easily merge them back without losing testability and reusability.
+- The separation forces a clear contract between layers.
+
+### Surprising Without Context? **YES**
+- Future contributors will wonder why WebhookHandler doesn't dispatch to Adapters, or why there's both a RequestOrchestrator and a WebhookHandler.
+- This ADR explains the why.
+
+### Trade-off? **YES**
+- **Trade:** Synchronous ingestion (202 immediately) vs. fire-and-forget or waiting for Adapters
+- **Winner:** Synchronous ingestion with async dispatch. Webhook callers don't wait for our downstream work.
+- **Alternative considered:** Log Trigger and Actions synchronously within the HTTP handler, then dispatch in background. **Rejected:** couples Adapters to HTTP flow; makes HTTP slow if Adapters are slow.
+
+---
+
+## Consequences
+
+### Positive
+1. **Testability:** Each class tested in isolation without full Fastify instance
+2. **Reusability:** PayloadValidator, TARLogger, DeduplicationEngine used elsewhere
+3. **Clarity:** Clear ownership; each class has one reason to change
+4. **Performance:** Webhook handler returns 202 immediately; expensive work deferred to Bree
+5. **Fault isolation:** Adapter failure (in Bree worker) doesn't crash HTTP server
+6. **Extensibility:** Adding new Adapters doesn't touch HTTP handler; just self-register in Adapter Registry
+
+### Negative (Mitigated)
+1. **More files:** 8 classes instead of 1 monolith. **Mitigation:** Each class is simpler, smaller, more understandable.
+2. **Async coordination:** Trigger state transitions happen across two processes (HTTP handler + Bree). **Mitigation:** SQLite status field is the source of truth; updates are atomic.
+3. **Operational visibility:** Need to monitor Bree worker independently. **Mitigation:** HealthCheck class and observability hooks.
+
+---
+
+## Implementation Plan
+
+**Phase 1: Extract classes (preserve current behavior)**
+- Extract PayloadValidator, DeduplicationEngine, TARLogger, RequestOrchestrator into separate files
+- Refactor WebhookHandler to use injected dependencies
+- Update tests to cover new classes independently
+- Merge to `main`; no functional changes
+
+**Phase 2: Implement TriggerProcessor (async adapter dispatch)**
+- Create TriggerProcessor that polls and dispatches
+- Implement AdapterRegistry with self-registration
+- Create HealthCheck class
+- Refactor Bree worker configuration to load Adapters + Registry
+- Merge to `main`; Bree now processes Triggers asynchronously
+
+**Phase 3: Documentation**
+- Create `docs/architecture.md` (system overview, data flow diagrams)
+- Create `docs/webhooks.md` (webhook ingestion walkthrough)
+- Create `docs/adapters.md` (Adapter registration, testing, scaffolding)
+- Update `GLOSSARY.md` with implementation concepts
+
+---
+
+## Testing Strategy
+
+| Component | Test Level | Setup |
+|-----------|-----------|-------|
+| **PayloadValidator** | Unit | No dependencies |
+| **DeduplicationEngine** | Unit | In-memory SQLite |
+| **TARLogger** | Unit | In-memory SQLite |
+| **WebhookHandler** | Integration | Mock dependencies (validator, engine, logger); no Fastify |
+| **RequestOrchestrator** | Integration | Fastify instance + mocked WebhookHandler |
+| **TriggerProcessor** | Integration | In-memory SQLite + mocked Adapters + mocked HTTP calls |
+| **AdapterRegistry** | Unit | No dependencies |
+| **HealthCheck** | Unit | No dependencies |
+
+---
+
+## References
+
+- **ADR-0001:** Trigger-Action-Result Event Model & Adapter Registry Pattern
+- **ADR-0002:** SQLite as Primary Logging Store
+- **GLOSSARY.md:** Implementation Concepts section (RequestOrchestrator, WebhookHandler, TARLogger, etc.)
+- **docs/architecture.md** (to be created): System diagrams and data flow
+- **docs/webhooks.md** (to be created): Webhook ingestion walkthrough
+- **docs/adapters.md** (to be created): Adapter scaffolding and testing
+
+---
+
+**Decision:** Approved ✓
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
