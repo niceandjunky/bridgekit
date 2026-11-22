@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { randomUUID, createHmac } from 'crypto';
-import { ZellisWebhookHandler } from '../webhooks/handler.js';
+import { WebhookHandler } from '../webhooks/handler.js';
 import { MCPRPCDriver } from '../workers/shipping-drivers/mcp-rpc.js';
 
 const TEST_SECRET = 'test-webhook-secret';
@@ -23,8 +23,8 @@ const TEST_SECRET = 'test-webhook-secret';
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.zellis.hr.employee.joined',
-    source: 'https://zellis.example.com/hr',
+    type: 'com.hr.employee.joined',
+    source: 'https://example.com/hr',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
@@ -45,7 +45,7 @@ function signPayload(payload: unknown, secret: string): string {
 
 describe('Integration: Handler → Worker → Core Pipeline', () => {
   let db: Database.Database;
-  let handler: ZellisWebhookHandler;
+  let handler: WebhookHandler;
   let warnSpy: ReturnType<typeof vi.spyOn>;
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
@@ -118,8 +118,8 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     `);
 
     // Create handler
-    handler = new ZellisWebhookHandler(db, {
-      zellisSecurity: { webhookSecret: TEST_SECRET },
+    handler = new WebhookHandler(db, {
+      webhookSecrets: { hr: TEST_SECRET },
       hmacVerify: true,
     });
 
@@ -150,7 +150,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr-new-employee-joins', {
+    await handler.handleWebhook('hr', 'new-employee-joins', {
       body: payload,
       headers: { 'x-zip-signature': signature },
     } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
@@ -194,7 +194,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const signature = signPayload(payload, TEST_SECRET);
 
     const reply1 = { status: vi.fn().mockReturnThis(), send: vi.fn() };
-    await handler.handleWebhook('hr-new-employee-joins', {
+    await handler.handleWebhook('hr', 'new-employee-joins', {
       body: payload,
       headers: { 'x-zip-signature': signature },
     } as any, reply1 as any);
@@ -203,7 +203,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
 
     // 2. Send same event again (same employee ID)
     const reply2 = { status: vi.fn().mockReturnThis(), send: vi.fn() };
-    await handler.handleWebhook('hr-new-employee-joins', {
+    await handler.handleWebhook('hr', 'new-employee-joins', {
       body: payload,
       headers: { 'x-zip-signature': signature },
     } as any, reply2 as any);
@@ -235,7 +235,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr-new-employee-joins', {
+    await handler.handleWebhook('hr', 'new-employee-joins', {
       body: payload,
       headers: { 'x-zip-signature': signature },
     } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
@@ -291,7 +291,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr-new-employee-joins', {
+    await handler.handleWebhook('hr', 'new-employee-joins', {
       body: payload,
       headers: { 'x-zip-signature': signature },
     } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
@@ -333,7 +333,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr-new-employee-joins', {
+    await handler.handleWebhook('hr', 'new-employee-joins', {
       body: payload,
       headers: { 'x-zip-signature': signature },
     } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
@@ -383,7 +383,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr-new-employee-joins', {
+    await handler.handleWebhook('hr', 'new-employee-joins', {
       body: payload,
       headers: { 'x-zip-signature': signature },
     } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
@@ -547,7 +547,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
       payloads.push(payload);
       const signature = signPayload(payload, TEST_SECRET);
 
-      await handler.handleWebhook('hr-new-employee-joins', {
+      await handler.handleWebhook('hr', 'new-employee-joins', {
         body: payload,
         headers: { 'x-zip-signature': signature },
       } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);

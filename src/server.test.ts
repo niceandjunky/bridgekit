@@ -7,7 +7,7 @@
  * - GET /health endpoint returns { status: "ok" } with 200
  * - Database file created if missing
  * - Fastify listens on configured port
- * - POST /webhooks/hr-new-employee-joins ingests webhook end-to-end
+ * - POST /webhooks/hr/new-employee-joins ingests webhook end-to-end
  * - Trigger logged to SQLite fallback buffer
  * - HMAC_VERIFY=false skips signature validation
  * - HMAC_VERIFY=true requires valid signature
@@ -17,7 +17,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
 import { initializeDatabase, DatabaseConnection } from './db/database.js';
-import { ZellisWebhookHandler } from './webhooks/handler.js';
+import { WebhookHandler } from './webhooks/handler.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -26,8 +26,8 @@ const TEST_SECRET = 'test-webhook-secret';
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.zellis.hr.employee.joined',
-    source: 'https://zellis.example.com/hr',
+    type: 'com.hr.employee.joined',
+    source: 'https://example.com/hr',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
@@ -110,15 +110,7 @@ describe('Server Bootstrap', () => {
 
   describe('2. Health Endpoint', () => {
     it('should respond to /health with { status: "ok" } and 200', async () => {
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
 
       const fastify = handler.getFastifyInstance();
 
@@ -142,15 +134,7 @@ describe('Server Bootstrap', () => {
 
   describe('3. Fastify Port Listening', () => {
     it('should listen on configured port', async () => {
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
 
       const fastify = handler.getFastifyInstance();
 
@@ -174,29 +158,21 @@ describe('Server Bootstrap', () => {
 
   describe('4. Webhook Routes Registration', () => {
     it('should register all five webhook endpoints', async () => {
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
 
       const fastify = handler.getFastifyInstance();
 
       try {
-        const eventTypes = [
-          'hr-new-employee-joins',
-          'hr-employee-updated',
-          'hr-employee-post-changed',
-          'hr-employee-left',
-          'hr-rehired',
+        const webhooks = [
+          { system: 'hr', event: 'new-employee-joins' },
+          { system: 'hr', event: 'employee-updated' },
+          { system: 'hr', event: 'employee-role-changed' },
+          { system: 'hr', event: 'employee-left' },
+          { system: 'hr', event: 'employee-rehired' },
         ];
 
-        for (const eventType of eventTypes) {
-          const webhookPath = `/webhooks/${eventType}`;
+        for (const webhook of webhooks) {
+          const webhookPath = `/webhooks/${webhook.system}/${webhook.event}`;
           const response = await fastify.inject({
             method: 'POST',
             url: webhookPath,
@@ -216,15 +192,7 @@ describe('Server Bootstrap', () => {
     it('should accept valid CloudEvents payload with valid signature', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
 
       const fastify = handler.getFastifyInstance();
 
@@ -234,7 +202,7 @@ describe('Server Bootstrap', () => {
 
         const response = await fastify.inject({
           method: 'POST',
-          url: '/webhooks/hr-new-employee-joins',
+          url: '/webhooks/hr/new-employee-joins',
           payload,
           headers: {
             'x-zip-signature': signature,
@@ -257,15 +225,7 @@ describe('Server Bootstrap', () => {
     it('should log trigger to SQLite when webhook is accepted', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
 
       const fastify = handler.getFastifyInstance();
 
@@ -275,7 +235,7 @@ describe('Server Bootstrap', () => {
 
         await fastify.inject({
           method: 'POST',
-          url: '/webhooks/hr-new-employee-joins',
+          url: '/webhooks/hr/new-employee-joins',
           payload,
           headers: {
             'x-zip-signature': signature,
@@ -291,7 +251,7 @@ describe('Server Bootstrap', () => {
         expect(triggers.length).toBeGreaterThan(0);
 
         const trigger = triggers[0];
-        expect(trigger.event_type).toBe('hr-new-employee-joins');
+        expect(trigger.event_type).toBe('new-employee-joins');
         expect(trigger.status).toBe('pending');
 
         // Verify payload was stored
@@ -310,16 +270,8 @@ describe('Server Bootstrap', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       // Create handler with hmacVerify disabled via config
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-        hmacVerify: false, // Explicitly disable HMAC verification
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: false, // Explicitly disable HMAC verification
+       });
 
       const fastify = handler.getFastifyInstance();
 
@@ -329,7 +281,7 @@ describe('Server Bootstrap', () => {
         // Send request WITHOUT signature
         const response = await fastify.inject({
           method: 'POST',
-          url: '/webhooks/hr-new-employee-joins',
+          url: '/webhooks/hr/new-employee-joins',
           payload,
           headers: {
             'content-type': 'application/json',
@@ -351,16 +303,8 @@ describe('Server Bootstrap', () => {
     it('should reject webhook without signature when HMAC_VERIFY is enabled', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-        hmacVerify: true, // Explicitly enable HMAC verification
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true, // Explicitly enable HMAC verification
+       });
 
       const fastify = handler.getFastifyInstance();
 
@@ -370,7 +314,7 @@ describe('Server Bootstrap', () => {
         // Send request WITHOUT signature
         const response = await fastify.inject({
           method: 'POST',
-          url: '/webhooks/hr-new-employee-joins',
+          url: '/webhooks/hr/new-employee-joins',
           payload,
           headers: {
             'content-type': 'application/json',
@@ -388,16 +332,8 @@ describe('Server Bootstrap', () => {
     it('should reject webhook with invalid signature when HMAC_VERIFY is enabled', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-        hmacVerify: true,
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true,
+       });
 
       const fastify = handler.getFastifyInstance();
 
@@ -407,7 +343,7 @@ describe('Server Bootstrap', () => {
         // Send request with WRONG signature
         const response = await fastify.inject({
           method: 'POST',
-          url: '/webhooks/hr-new-employee-joins',
+          url: '/webhooks/hr/new-employee-joins',
           payload,
           headers: {
             'x-zip-signature': 'invalid-signature-hex',
@@ -426,16 +362,8 @@ describe('Server Bootstrap', () => {
     it('should accept webhook with valid signature when HMAC_VERIFY is enabled', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-        hmacVerify: true,
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true,
+       });
 
       const fastify = handler.getFastifyInstance();
 
@@ -445,7 +373,7 @@ describe('Server Bootstrap', () => {
 
         const response = await fastify.inject({
           method: 'POST',
-          url: '/webhooks/hr-new-employee-joins',
+          url: '/webhooks/hr/new-employee-joins',
           payload,
           headers: {
             'x-zip-signature': signature,
@@ -466,15 +394,7 @@ describe('Server Bootstrap', () => {
     it('should return 400 for malformed CloudEvents payload', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
 
       const fastify = handler.getFastifyInstance();
 
@@ -484,7 +404,7 @@ describe('Server Bootstrap', () => {
 
         const response = await fastify.inject({
           method: 'POST',
-          url: '/webhooks/hr-new-employee-joins',
+          url: '/webhooks/hr/new-employee-joins',
           payload: malformed,
           headers: {
             'x-zip-signature': signature,
@@ -504,15 +424,7 @@ describe('Server Bootstrap', () => {
     it('should return 400 for missing required CloudEvents fields', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
 
       const fastify = handler.getFastifyInstance();
 
@@ -526,7 +438,7 @@ describe('Server Bootstrap', () => {
 
         const response = await fastify.inject({
           method: 'POST',
-          url: '/webhooks/hr-new-employee-joins',
+          url: '/webhooks/hr/new-employee-joins',
           payload: incomplete,
           headers: {
             'x-zip-signature': signature,
@@ -544,15 +456,7 @@ describe('Server Bootstrap', () => {
 
   describe('Server Shutdown', () => {
     it('should close cleanly without errors', async () => {
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
 
       const fastify = handler.getFastifyInstance();
 
@@ -573,16 +477,8 @@ describe('Server Bootstrap', () => {
       vi.spyOn(console, 'log').mockImplementation(() => {});
       vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      const handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: undefined,
-          timeoutMs: 5000,
-        },
-        hmacVerify: true,
-      });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true,
+       });
 
       const fastify = handler.getFastifyInstance();
       fastify.get('/health', async (_request, reply) => {

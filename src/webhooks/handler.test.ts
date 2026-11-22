@@ -8,15 +8,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
-import { ZellisWebhookHandler, WebhookConfig } from './handler.js';
+import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.zellis.hr.employee.joined',
-    source: 'https://zellis.example.com/hr',
+    type: 'com.hr.employee.joined',
+    source: 'https://example.com/hr',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
@@ -35,8 +35,8 @@ function signPayload(payload: unknown, secret: string): string {
   return createHmac('sha256', secret).update(body).digest('hex');
 }
 
-describe('ZellisWebhookHandler', () => {
-  let handler: ZellisWebhookHandler;
+describe('WebhookHandler', () => {
+  let handler: WebhookHandler;
   let db: Database.Database;
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
@@ -112,13 +112,13 @@ describe('ZellisWebhookHandler', () => {
       )
     `);
 
-    const config: WebhookConfig = {
-      zellisSecurity: {
-        webhookSecret: TEST_SECRET,
+    const config: WebhookHandlerConfig = {
+      webhookSecrets: {
+        hr: TEST_SECRET,
       },
     };
 
-    handler = new ZellisWebhookHandler(db, config);
+    handler = new WebhookHandler(db, config);
   });
 
   afterEach(async () => {
@@ -127,14 +127,14 @@ describe('ZellisWebhookHandler', () => {
     db.close();
   });
 
-  describe('POST /webhooks/hr-new-employee-joins', () => {
+  describe('POST /webhooks/hr/new-employee-joins', () => {
     it('should accept valid payload and return 202 with transaction ID', async () => {
       const event = createValidCloudEvent();
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -157,7 +157,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': wrongSignature,
@@ -175,7 +175,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'content-type': 'application/json',
@@ -191,7 +191,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: malformed,
         headers: {
           'x-zip-signature': signature,
@@ -208,7 +208,7 @@ describe('ZellisWebhookHandler', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -222,21 +222,21 @@ describe('ZellisWebhookHandler', () => {
 
       const trigger = triggers[0] as any;
       expect(trigger.source_system).toBe('hr');
-      expect(trigger.event_type).toBe('hr-new-employee-joins');
+      expect(trigger.event_type).toBe('new-employee-joins');
       expect(trigger.status).toBe('pending');
     });
   });
 
-  describe('POST /webhooks/hr-employee-updates', () => {
+  describe('POST /webhooks/hr/employee-updated', () => {
     it('should accept valid payload to hr-employee-updates endpoint', async () => {
       const event = createValidCloudEvent({
-        type: 'com.zellis.hr.employee.updated',
+        type: 'com.hr.employee.updated',
       });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-employee-updated',
+        url: '/webhooks/hr/employee-updated',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -250,16 +250,16 @@ describe('ZellisWebhookHandler', () => {
     });
   });
 
-  describe('POST /webhooks/hr-employee-post-changed', () => {
+  describe('POST /webhooks/hr/employee-role-changed', () => {
     it('should accept valid payload to hr-employee-post-changed endpoint', async () => {
       const event = createValidCloudEvent({
-        type: 'com.zellis.hr.employee.role.changed',
+        type: 'com.hr.employee.role.changed',
       });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-employee-post-changed',
+        url: '/webhooks/hr/employee-role-changed',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -271,16 +271,16 @@ describe('ZellisWebhookHandler', () => {
     });
   });
 
-  describe('POST /webhooks/hr-employee-left', () => {
+  describe('POST /webhooks/hr/employee-left', () => {
     it('should accept valid payload to hr-employee-left endpoint', async () => {
       const event = createValidCloudEvent({
-        type: 'com.zellis.hr.employee.left',
+        type: 'com.hr.employee.left',
       });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-employee-left',
+        url: '/webhooks/hr/employee-left',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -292,16 +292,16 @@ describe('ZellisWebhookHandler', () => {
     });
   });
 
-  describe('POST /webhooks/hr-rehired', () => {
+  describe('POST /webhooks/hr/employee-rehired', () => {
     it('should accept valid payload to hr-rehired endpoint', async () => {
       const event = createValidCloudEvent({
-        type: 'com.zellis.hr.employee.rehired',
+        type: 'com.hr.employee.rehired',
       });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-rehired',
+        url: '/webhooks/hr/employee-rehired',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -320,7 +320,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': wrongSignature,
@@ -336,7 +336,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': 'not-valid-hex',
@@ -407,8 +407,8 @@ describe('ZellisWebhookHandler', () => {
         )
       `);
 
-      const toggleHandler = new ZellisWebhookHandler(toggleDb, {
-        zellisSecurity: { webhookSecret: TEST_SECRET },
+      const toggleHandler = new WebhookHandler(toggleDb, {
+        webhookSecrets: { hr: TEST_SECRET },
         hmacVerify: false,
       });
 
@@ -416,7 +416,7 @@ describe('ZellisWebhookHandler', () => {
       // Send without signature
       const response = await toggleHandler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'content-type': 'application/json',
@@ -490,8 +490,8 @@ describe('ZellisWebhookHandler', () => {
         )
       `);
 
-      const toggleHandler = new ZellisWebhookHandler(toggleDb, {
-        zellisSecurity: { webhookSecret: TEST_SECRET },
+      const toggleHandler = new WebhookHandler(toggleDb, {
+        webhookSecrets: { hr: TEST_SECRET },
         hmacVerify: false,
       });
 
@@ -500,7 +500,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await toggleHandler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -522,7 +522,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'content-type': 'application/json',
@@ -540,7 +540,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': invalidSignature,
@@ -559,7 +559,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -581,7 +581,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -595,8 +595,8 @@ describe('ZellisWebhookHandler', () => {
     it('should accept payload with optional CloudEvents fields', async () => {
       const event = {
         specversion: '1.0',
-        type: 'com.zellis.hr.employee.joined',
-        source: 'https://zellis.example.com/hr',
+        type: 'com.hr.employee.joined',
+        source: 'https://example.com/hr',
         id: randomUUID(),
         data: { employeeId: 'emp-123' },
       };
@@ -604,7 +604,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -625,7 +625,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -641,7 +641,7 @@ describe('ZellisWebhookHandler', () => {
 
       const trigger = db.prepare('SELECT * FROM triggers').get() as any;
       expect(trigger.source_system).toBe('hr');
-      expect(trigger.event_type).toBe('hr-new-employee-joins');
+      expect(trigger.event_type).toBe('new-employee-joins');
       expect(trigger.status).toBe('pending');
       expect(JSON.parse(trigger.raw_payload)).toEqual(event);
     });
@@ -655,7 +655,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -684,7 +684,7 @@ describe('ZellisWebhookHandler', () => {
       // First request - new event
       const response1 = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -701,7 +701,7 @@ describe('ZellisWebhookHandler', () => {
       // Second request - same event (duplicate)
       const response2 = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -737,7 +737,7 @@ describe('ZellisWebhookHandler', () => {
       // Send the webhook - should clean up stale entry and re-process
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -770,7 +770,7 @@ describe('ZellisWebhookHandler', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -784,7 +784,7 @@ describe('ZellisWebhookHandler', () => {
 
       const trigger = triggers[0] as any;
       expect(trigger.source_system).toBe('hr');
-      expect(trigger.event_type).toBe('hr-new-employee-joins');
+      expect(trigger.event_type).toBe('new-employee-joins');
       expect(trigger.status).toBe('pending');
     });
 
@@ -794,7 +794,7 @@ describe('ZellisWebhookHandler', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -817,7 +817,7 @@ describe('ZellisWebhookHandler', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -845,7 +845,7 @@ describe('ZellisWebhookHandler', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -915,20 +915,20 @@ describe('ZellisWebhookHandler', () => {
           FOREIGN KEY (action_id) REFERENCES actions(id)
         )
       `);
-      handler = new ZellisWebhookHandler(db, {
-        zellisSecurity: { webhookSecret: TEST_SECRET },
+      handler = new WebhookHandler(db, {
+        webhookSecrets: { hr: TEST_SECRET },
       });
     });
   });
 
   describe('All Event Types', () => {
     it('should accept hr-new-employee-joins event', async () => {
-      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.joined' });
+      const event = createValidCloudEvent({ type: 'com.hr.employee.joined' });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -937,17 +937,17 @@ describe('ZellisWebhookHandler', () => {
       });
 
       expect(response.statusCode).toBe(202);
-      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-new-employee-joins') as any;
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('new-employee-joins') as any;
       expect(triggers.count).toBe(1);
     });
 
     it('should accept hr-employee-updated event', async () => {
-      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.updated' });
+      const event = createValidCloudEvent({ type: 'com.hr.employee.updated' });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-employee-updated',
+        url: '/webhooks/hr/employee-updated',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -956,17 +956,17 @@ describe('ZellisWebhookHandler', () => {
       });
 
       expect(response.statusCode).toBe(202);
-      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-employee-updated') as any;
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('employee-updated') as any;
       expect(triggers.count).toBe(1);
     });
 
     it('should accept hr-employee-post-changed event', async () => {
-      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.role.changed' });
+      const event = createValidCloudEvent({ type: 'com.hr.employee.role.changed' });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-employee-post-changed',
+        url: '/webhooks/hr/employee-role-changed',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -975,17 +975,17 @@ describe('ZellisWebhookHandler', () => {
       });
 
       expect(response.statusCode).toBe(202);
-      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-employee-post-changed') as any;
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('employee-role-changed') as any;
       expect(triggers.count).toBe(1);
     });
 
     it('should accept hr-employee-left event', async () => {
-      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.left' });
+      const event = createValidCloudEvent({ type: 'com.hr.employee.left' });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-employee-left',
+        url: '/webhooks/hr/employee-left',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -994,17 +994,17 @@ describe('ZellisWebhookHandler', () => {
       });
 
       expect(response.statusCode).toBe(202);
-      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-employee-left') as any;
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('employee-left') as any;
       expect(triggers.count).toBe(1);
     });
 
     it('should accept hr-rehired event', async () => {
-      const event = createValidCloudEvent({ type: 'com.zellis.hr.employee.rehired' });
+      const event = createValidCloudEvent({ type: 'com.hr.employee.rehired' });
       const signature = signPayload(event, TEST_SECRET);
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-rehired',
+        url: '/webhooks/hr/employee-rehired',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -1013,7 +1013,7 @@ describe('ZellisWebhookHandler', () => {
       });
 
       expect(response.statusCode).toBe(202);
-      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('hr-rehired') as any;
+      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers WHERE event_type = ?').get('employee-rehired') as any;
       expect(triggers.count).toBe(1);
     });
   });

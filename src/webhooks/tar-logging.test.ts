@@ -11,15 +11,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
-import { ZellisWebhookHandler, WebhookConfig } from './handler.js';
+import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.zellis.hr.employee.joined',
-    source: 'https://zellis.example.com/hr',
+    type: 'com.hr.employee.joined',
+    source: 'https://example.com/hr',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
@@ -39,7 +39,7 @@ function signPayload(payload: unknown, secret: string): string {
 }
 
 describe('TAR Logging', () => {
-  let handler: ZellisWebhookHandler;
+  let handler: WebhookHandler;
   let db: Database.Database;
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
@@ -115,13 +115,13 @@ describe('TAR Logging', () => {
       )
     `);
 
-    const config: WebhookConfig = {
-      zellisSecurity: {
-        webhookSecret: TEST_SECRET,
+    const config: WebhookHandlerConfig = {
+      webhookSecrets: {
+        hr: TEST_SECRET,
       },
     };
 
-    handler = new ZellisWebhookHandler(db, config);
+    handler = new WebhookHandler(db, config);
   });
 
   afterEach(async () => {
@@ -137,7 +137,7 @@ describe('TAR Logging', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -155,7 +155,7 @@ describe('TAR Logging', () => {
         .get(transactionId) as any;
       expect(trigger).toBeDefined();
       expect(trigger.source_system).toBe('hr');
-      expect(trigger.event_type).toBe('hr-new-employee-joins');
+      expect(trigger.event_type).toBe('new-employee-joins');
       expect(trigger.status).toBe('pending');
 
       // Verify Action was logged to SQLite
@@ -182,7 +182,7 @@ describe('TAR Logging', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -214,7 +214,7 @@ describe('TAR Logging', () => {
       // First request
       const response1 = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -234,7 +234,7 @@ describe('TAR Logging', () => {
       // Second request with same event (duplicate)
       const response2 = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -264,7 +264,7 @@ describe('TAR Logging', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -287,7 +287,7 @@ describe('TAR Logging', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -308,7 +308,7 @@ describe('TAR Logging', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -329,7 +329,7 @@ describe('TAR Logging', () => {
 
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -355,7 +355,7 @@ describe('TAR Logging', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -376,7 +376,7 @@ describe('TAR Logging', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -394,7 +394,7 @@ describe('TAR Logging', () => {
 
       await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
@@ -413,7 +413,7 @@ describe('TAR Logging', () => {
       // Should not throw
       const response = await handler.getFastifyInstance().inject({
         method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
+        url: '/webhooks/hr/new-employee-joins',
         payload: event,
         headers: {
           'x-zip-signature': signature,
