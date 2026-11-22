@@ -57,19 +57,100 @@ cp .env.example .env
 |----------|------|---------|-------------|----------|
 | `HMAC_VERIFY` | `boolean` | `false` | Enable/disable HMAC-SHA256 signature validation on webhooks | No |
 | `ZELLIS_WEBHOOK_SECRET` | `string` | — | HMAC secret for signature validation (required if `HMAC_VERIFY=true`) | Conditional |
-| `CORE_MCP_URL` | `string` | — | Core MCP server URL for audit logging | No |
+| `CORE_MCP_URL` | `string` | — | Core MCP server URL for audit logging (deprecated, use `SHIPPING_URL`) | No |
 | `PORT` | `number` | `3000` | Fastify server port | No |
 | `NODE_ENV` | `string` | `development` | Runtime environment (`development`, `production`, `test`) | No |
+| `SHIPPING_URL` | `string` | — | URL endpoint for shipping logs to Core (e.g., `http://core:9000/rpc`) | No |
+| `SHIPPING_SECRET` | `string` | — | Secret key for shipping endpoint authentication | No |
+| `SHIPPING_INTERVAL_MS` | `number` | `60000` | How often the shipping worker polls for unshipped logs (milliseconds) | No |
+| `SHIPPING_DRIVER` | `string` | `mcp_rpc` | Driver for shipping logs: `mcp_rpc` or mock driver | No |
+| `RETENTION_DAYS_SHIPPED` | `number` | `7` | How many days to keep logs after they ship to Core | No |
+| `RETENTION_DAYS_UNSHIPPED` | `number` | `30` | How many days to keep logs that haven't shipped yet | No |
 
 **Example `.env` for local development:**
 
 ```
 HMAC_VERIFY=false
 ZELLIS_WEBHOOK_SECRET=test-webhook-secret-12345
-CORE_MCP_URL=
 PORT=3000
 NODE_ENV=development
+SHIPPING_INTERVAL_MS=60000
 ```
+
+**Example `.env` for production:**
+
+```
+HMAC_VERIFY=true
+ZELLIS_WEBHOOK_SECRET=<strong-random-secret>
+PORT=3000
+NODE_ENV=production
+SHIPPING_URL=https://core.example.com/rpc
+SHIPPING_SECRET=<shipping-auth-secret>
+SHIPPING_INTERVAL_MS=60000
+RETENTION_DAYS_SHIPPED=7
+RETENTION_DAYS_UNSHIPPED=30
+```
+
+## Architecture: Trigger Logging & Shipping
+
+Bridgekit uses a **two-phase logging model** (Approach 2):
+
+1. **Phase 1 (Synchronous):** Webhooks are logged to local SQLite immediately. Fastify returns `202 Accepted` to the sender without waiting for Core.
+2. **Phase 2 (Asynchronous):** A background shipping worker runs periodically and ships unshipped logs to Core via RPC. If Core is unreachable, logs buffer locally until it recovers.
+
+**Benefits:**
+- ✅ **Fast Response:** No network latency on webhook ingestion.
+- ✅ **Core Resilience:** Service continues if Core is temporarily unavailable.
+- ✅ **Causality:** Logs ship in FIFO order, preserving event causality.
+- ✅ **Idempotent:** Automatic deduplication if logs are shipped twice.
+
+**Monitoring the Shipping Backlog:**
+
+Check how many logs are waiting to be shipped:
+
+```bash
+./scripts/query-buffer.sh
+# Then: SELECT COUNT(*) FROM triggers WHERE shipped_to_core_at IS NULL;
+```
+
+If the count grows and stays >100 while `SHIPPING_URL` is set, the shipping worker may be blocked (Core unreachable, network error, or worker crashed). Check logs:
+
+```bash
+# Look for shipping worker errors
+npm run dev | grep -i shipping
+```
+
+**Troubleshooting Shipping Failures:**
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Backlog grows, `shipped_to_core_at` stays NULL | Core unreachable | Verify `SHIPPING_URL` is correct; check Core health |
+| Shipping worker never runs | Worker crashed or not started | Restart app: `npm run dev` |
+| Logs shipped but `shipped_to_core_at` not updated | Database issue | Check SQLite database permissions; ensure WAL mode is enabled |
+| Logs disappear before reaching Core | Retention cleaning too aggressive | Increase `RETENTION_DAYS_UNSHIPPED` |
+
+**Disaster Recovery: Backup & Restore**
+
+The SQLite database (`.data/core-fallback.db`) is the authoritative store for all Triggers. Back it up regularly:
+
+```bash
+# Backup the database (safe with WAL mode)
+cp .data/core-fallback.db .data/core-fallback.db.backup.$(date +%Y%m%d-%H%M%S)
+
+# Keep the backup in a safe location (cloud storage, etc.)
+```
+
+**Restore procedure:**
+1. Stop the application.
+2. Replace `.data/core-fallback.db` with your backup.
+3. Restart the application.
+4. Shipping worker will resume shipping any unshipped logs (idempotent, safe).
+
+**Performance Tuning:**
+
+- **Increase `SHIPPING_INTERVAL_MS`** if the shipping worker is too aggressive and hammering Core (e.g., set to `300000` for 5 minutes).
+- **Decrease `SHIPPING_INTERVAL_MS`** if logs are piling up and you need faster shipping (minimum recommended: `30000` for 30 seconds).
+- **Tune `RETENTION_DAYS_SHIPPED` and `RETENTION_DAYS_UNSHIPPED`** based on your compliance and storage requirements.
 
 ## Sending Test Webhooks
 
@@ -116,36 +197,50 @@ curl -X POST http://localhost:3000/webhooks/hr-new-employee-joins \
 
 For detailed webhook testing instructions, see [docs/examples/sample-webhooks.sh](./docs/examples/sample-webhooks.sh).
 
-## Querying the SQLite Buffer
+## Querying the SQLite Database
 
-Bridgekit maintains a local SQLite buffer (`.data/core-fallback.db`) for offline resilience. Query it using the helper script:
+Bridgekit maintains a local SQLite database (`.data/core-fallback.db`) as the **primary authoritative store for all Triggers**. All logged events are persisted here before being shipped to Core. Query it using the helper script:
 
 ```bash
 ./scripts/query-buffer.sh
 ```
 
-This opens an interactive SQLite shell with helpful query examples. The buffer contains:
-- **triggers**: Raw incoming webhooks and their transformations
+This opens an interactive SQLite shell with helpful query examples. The database contains:
+- **triggers**: Raw incoming webhooks, logged synchronously on ingestion
 - **dedup_cache**: Duplicate-detection cache for idempotent replay
+- **actions**: (Future) Transformed work units
+- **results**: (Future) Delivery outcomes
 
 ### Essential Queries
 
 **List all logged triggers (most recent first):**
 
 ```sql
-SELECT * FROM triggers ORDER BY created_at DESC LIMIT 10;
+SELECT id, source_system, event_type, created_at, shipped_to_core_at FROM triggers ORDER BY created_at DESC LIMIT 10;
 ```
 
-**Count triggers by status:**
+**Count triggers by shipping status:**
 
 ```sql
-SELECT status, COUNT(*) FROM triggers GROUP BY status;
+SELECT 
+  CASE WHEN shipped_to_core_at IS NULL THEN 'unshipped' ELSE 'shipped' END AS status,
+  COUNT(*) AS count
+FROM triggers
+GROUP BY status;
+```
+
+**Check for shipping backlog (unshipped triggers older than 5 minutes):**
+
+```sql
+SELECT COUNT(*) AS backlog_count FROM triggers 
+WHERE shipped_to_core_at IS NULL 
+AND created_at < datetime('now', '-5 minutes');
 ```
 
 **Get a specific transaction by ID:**
 
 ```sql
-SELECT * FROM triggers WHERE id = 'transaction-id-here';
+SELECT id, source_system, event_type, source_id, created_at, shipped_to_core_at FROM triggers WHERE id = 'transaction-id-here';
 ```
 
 **View database schema:**
@@ -154,13 +249,68 @@ SELECT * FROM triggers WHERE id = 'transaction-id-here';
 .schema triggers
 ```
 
-The database automatically flushes to Core when it becomes reachable again. For manual inspection without opening the shell:
+**Manual inspection without opening the shell:**
 
 ```bash
-sqlite3 .data/core-fallback.db "SELECT COUNT(*) FROM triggers;"
+sqlite3 .data/core-fallback.db "SELECT COUNT(*) as total_triggers, \
+  SUM(CASE WHEN shipped_to_core_at IS NULL THEN 1 ELSE 0 END) as unshipped \
+  FROM triggers;"
 ```
 
 ## Troubleshooting
+
+### Webhooks Not Being Logged
+
+If webhooks aren't appearing in the SQLite database:
+
+1. **Verify the app is running:**
+   ```bash
+   curl http://localhost:3000/health
+   ```
+   Should return: `{"status":"ok"}`
+
+2. **Check HMAC_VERIFY setting:**
+   - If `HMAC_VERIFY=true`, the webhook **must** include a valid signature or it will be rejected with 403.
+   - For testing, use `HMAC_VERIFY=false`.
+
+3. **Query the database directly:**
+   ```bash
+   ./scripts/query-buffer.sh
+   # Then: SELECT COUNT(*) FROM triggers WHERE created_at > datetime('now', '-5 minutes');
+   ```
+
+4. **Check application logs:**
+   ```bash
+   npm run dev | grep -i webhook
+   ```
+
+### Shipping Backlog Building Up
+
+If `SELECT COUNT(*) FROM triggers WHERE shipped_to_core_at IS NULL` grows continuously:
+
+1. **Verify SHIPPING_URL is configured:**
+   ```bash
+   echo $SHIPPING_URL
+   ```
+   Must point to a reachable Core instance (e.g., `http://core:9000/rpc`).
+
+2. **Check if Core is reachable:**
+   ```bash
+   curl $SHIPPING_URL
+   ```
+   Should get a response (not "Connection refused").
+
+3. **Verify shipping worker is running:**
+   ```bash
+   npm run dev | grep -i shipping
+   ```
+   Should see logs like: `[shipping-worker] Starting shipping worker`
+
+4. **Temporarily increase shipping verbosity:**
+   ```bash
+   SHIPPING_INTERVAL_MS=10000 npm run dev
+   # Shipping will run every 10 seconds instead of 60
+   ```
 
 ### Port 3000 Already in Use
 
@@ -178,7 +328,7 @@ curl http://localhost:4000/health
 
 ### Database Locked
 
-If the SQLite buffer shows "database is locked", restart the application:
+If the SQLite database shows "database is locked", restart the application:
 
 ```bash
 # Stop the app (Ctrl+C) and start again
@@ -187,41 +337,56 @@ npm run dev
 
 This typically happens after a hard crash. Restart will recover gracefully.
 
-### Core MCP Unreachable
+### Core Unreachable or Shipping Slow
 
-If `CORE_MCP_URL` is configured but unreachable:
+In Approach 2 (SQLite-primary), Core unreachability is **normal and expected**:
 
-- **Expected Behavior:** Bridgekit continues accepting webhooks and buffers them locally to SQLite.
-- **No Service Interruption:** Fastify returns 2xx responses to webhooks even if Core is down.
-- **Automatic Recovery:** Every 5 minutes, Bridgekit checks if Core is reachable. When it recovers, the buffer flushes automatically.
+- **Expected Behavior:** Bridgekit continues accepting webhooks and buffering to SQLite.
+- **No Service Interruption:** Fastify returns `202 Accepted` to webhooks even if Core is unreachable.
+- **Automatic Recovery:** The shipping worker checks Core availability on its regular interval. When Core recovers, unshipped logs flush automatically.
 
-Check the application logs to verify buffering:
+**Logs will accumulate in SQLite until Core recovers.** This is intentional and safe. Monitor the backlog:
 
 ```bash
-# Look for "Core unreachable" or "Buffering to SQLite" messages in logs
-npm run dev | grep -i core
+# Check unshipped log count
+./scripts/query-buffer.sh
+# Then: SELECT COUNT(*) FROM triggers WHERE shipped_to_core_at IS NULL;
 ```
 
-### Webhook Not Captured
+If the backlog grows large (>10,000 logs), consider:
+- Increasing storage capacity (logs are stored in `.data/core-fallback.db`)
+- Temporarily reducing `RETENTION_DAYS_SHIPPED` to free disk space
+- Ensuring Core is healthy and reachable at `SHIPPING_URL`
 
-If a webhook doesn't appear in the buffer or logs:
+### Webhook Validation Failures
 
-1. **Verify the app is running:**
+If a webhook is rejected (doesn't appear in the database):
+
+1. **Check HMAC validation:**
+   - If `HMAC_VERIFY=true`, webhook **must** include a valid `X-Zip-Signature` header.
+   - Signature must match: `HMAC-SHA256(payload, ZELLIS_WEBHOOK_SECRET)`
+   - If signature is wrong, the server returns `403 Forbidden` and doesn't log the trigger.
+   - For testing, use `HMAC_VERIFY=false`.
+
+2. **Verify event type is allowed:**
+   - Only these five event types are accepted from Zellis:
+     - `hr-new-employee-joins`
+     - `hr-employee-updated`
+     - `hr-employee-post-changed`
+     - `hr-employee-left`
+     - `hr-rehired`
+   - If you send a webhook to an unexpected path, it returns `400 Bad Request`.
+
+3. **Check CloudEvents v1.0 format:**
+   - Webhook must include required CloudEvents fields: `id`, `source`, `type`, `specversion`
+   - If validation fails, the server returns `400 Bad Request`.
+
+4. **Inspect the logs:**
    ```bash
-   curl http://localhost:3000/health
+   npm run dev | grep -i "error\|webhook\|reject"
    ```
 
-2. **Check HMAC_VERIFY setting:**
-   - If `HMAC_VERIFY=true`, the webhook **must** include a valid signature or it will be rejected with a 403.
-   - For testing, use `HMAC_VERIFY=false` to skip signature validation.
-
-3. **Inspect the logs:**
-   ```bash
-   npm run dev
-   # Look for POST request logs
-   ```
-
-4. **Query the buffer directly:**
+5. **Query the database to verify ingestion:**
    ```bash
    ./scripts/query-buffer.sh
    # Then: SELECT * FROM triggers WHERE created_at > datetime('now', '-5 minutes');
