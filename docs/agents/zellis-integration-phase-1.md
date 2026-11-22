@@ -3,7 +3,8 @@
 **Purpose:** Quick reference for Tier-2 AI agents scaffolding Phase 1 (webhook handler, SQLite migrations, unit tests).
 
 **Related:**
-- **ADR-0002:** `docs/adr/0002-zellis-phase-1-ingestion.md` (architecture decisions)
+- **[ADR-0002 (Archived)](../adr/archive/0002-zellis-phase-1-ingestion.md):** Phase 1 scope and rationale (historical)
+- **[ADR-0002 (Current)](../adr/0002-sqlite-primary-logging-architecture.md):** Current Approach 2 (SQLite-primary) architecture
 - **GLOSSARY.md:** Canonical domain names, event types, vendor mappings
 
 ---
