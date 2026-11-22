@@ -644,4 +644,112 @@ describe('Database Migrations', () => {
       fs.unlinkSync(dbPath);
     });
   });
+
+  describe('migration #5: triggers table with shipped_to_core_at', () => {
+    it('should add shipped_to_core_at column to triggers table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      // Verify shipped_to_core_at column exists
+      const columns = db.prepare('PRAGMA table_info(triggers)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('shipped_to_core_at');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying triggers with shipped_to_core_at', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '623e4567-e89b-12d3-a456-426614174999';
+      const shippedTime = new Date().toISOString();
+      const insert = db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status, shipped_to_core_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending',
+        shippedTime
+      );
+
+      const result = db
+        .prepare('SELECT * FROM triggers WHERE id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.id).toBe(transactionId);
+      expect(result.shipped_to_core_at).toBe(shippedTime);
+
+      db.close();
+    });
+
+    it('should allow shipped_to_core_at to be NULL initially', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '723e4567-e89b-12d3-a456-426614174999';
+      const insert = db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-456',
+        JSON.stringify({ name: 'Jane Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      const result = db
+        .prepare('SELECT * FROM triggers WHERE id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.shipped_to_core_at).toBeNull();
+
+      db.close();
+    });
+
+    it('should allow updating shipped_to_core_at after insertion', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '823e4567-e89b-12d3-a456-426614174999';
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-789',
+        JSON.stringify({ name: 'Bob Smith' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      const shippedTime = new Date().toISOString();
+      db.prepare('UPDATE triggers SET shipped_to_core_at = ? WHERE id = ?').run(
+        shippedTime,
+        transactionId
+      );
+
+      const result = db
+        .prepare('SELECT * FROM triggers WHERE id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result.shipped_to_core_at).toBe(shippedTime);
+
+      db.close();
+    });
+  });
 });

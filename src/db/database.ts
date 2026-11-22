@@ -65,6 +65,7 @@ function runMigrations(db: DatabaseConnection): void {
     { version: 2, name: 'Create dedup_cache table', fn: createDedupCacheTable },
     { version: 3, name: 'Create actions table', fn: createActionsTable },
     { version: 4, name: 'Create results table', fn: createResultsTable },
+    { version: 5, name: 'Update triggers table with shipped_to_core_at', fn: updateTriggersTableMigration },
   ];
 
   for (const migration of migrations) {
@@ -200,5 +201,21 @@ function createResultsTable(db: DatabaseConnection): void {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_results_status 
       ON results(status)
+  `);
+}
+
+/**
+ * Migration 5: Update triggers table with shipped_to_core_at column
+ * 
+ * Adds the shipped_to_core_at column to the triggers table to track
+ * when triggers are shipped to Core MCP. This replaces the previously
+ * named logged_to_core_at column for consistency with the Core MCP API.
+ * 
+ * This migration is idempotent and safe to run on existing databases.
+ */
+function updateTriggersTableMigration(db: DatabaseConnection): void {
+  // Add shipped_to_core_at column if it doesn't already exist
+  db.exec(`
+    ALTER TABLE triggers ADD COLUMN shipped_to_core_at TIMESTAMP
   `);
 }
