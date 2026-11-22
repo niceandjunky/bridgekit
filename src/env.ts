@@ -15,10 +15,6 @@ export const envSchema = z
     HR_WEBHOOK_SECRET: z
       .string()
       .optional(),
-    CORE_MCP_URL: z
-      .string()
-      .url()
-      .optional(),
     PORT: z
       .string()
       .default('3000')
@@ -33,8 +29,9 @@ export const envSchema = z
       .enum(['development', 'production', 'test'])
       .default('development'),
     SHIPPING_DRIVER: z
-      .enum(['mcp_rpc'])
-      .default('mcp_rpc'),
+      .enum(['mcp_rpc', 'none'])
+      .default('mcp_rpc')
+      .describe('Set to "none" to disable the shipping worker and keep records in SQLite indefinitely'),
     SHIPPING_URL: z
       .string()
       .url()
@@ -68,20 +65,22 @@ export const envSchema = z
       .transform((val) => {
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
-          throw new Error('RETENTION_DAYS_SHIPPED must be a positive integer');
+          throw new Error('RETENTION_DAYS_SHIPPED must be a positive integer (use a large value like 36500 for ~100 years if retention is not desired)');
         }
         return num;
-      }),
+      })
+      .describe('Number of days to retain shipped records. Must be positive; zero is not allowed. Use large values (e.g., 36500 ≈ 100 years) to effectively keep records indefinitely.'),
     RETENTION_DAYS_UNSHIPPED: z
       .string()
       .default('30')
       .transform((val) => {
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
-          throw new Error('RETENTION_DAYS_UNSHIPPED must be a positive integer');
+          throw new Error('RETENTION_DAYS_UNSHIPPED must be a positive integer (use a large value like 36500 for ~100 years if retention is not desired)');
         }
         return num;
-      }),
+      })
+      .describe('Number of days to retain unshipped records. Must be positive; zero is not allowed. Use large values (e.g., 36500 ≈ 100 years) to effectively keep records indefinitely.'),
   })
   .superRefine((data, ctx) => {
     // If HMAC_VERIFY is true, HR_WEBHOOK_SECRET is required
@@ -90,6 +89,15 @@ export const envSchema = z
         code: z.ZodIssueCode.custom,
         message: 'HR_WEBHOOK_SECRET is required when HMAC_VERIFY is true',
         path: ['HR_WEBHOOK_SECRET'],
+      });
+    }
+
+    // If SHIPPING_DRIVER is 'mcp_rpc', SHIPPING_URL is required
+    if (data.SHIPPING_DRIVER === 'mcp_rpc' && !data.SHIPPING_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'SHIPPING_URL is required when SHIPPING_DRIVER is set to "mcp_rpc"',
+        path: ['SHIPPING_URL'],
       });
     }
   });
@@ -119,7 +127,6 @@ export const config: Readonly<{
   hmacVerify: ConfigType['HMAC_VERIFY'];
   hrWebhookSecret: ConfigType['HR_WEBHOOK_SECRET'];
   webhookSecrets: Record<string, string>;
-  coreMcpUrl: ConfigType['CORE_MCP_URL'];
   port: ConfigType['PORT'];
   nodeEnv: ConfigType['NODE_ENV'];
   shippingDriver: ConfigType['SHIPPING_DRIVER'];
@@ -135,7 +142,6 @@ export const config: Readonly<{
   webhookSecrets: {
     hr: parsedEnv.HR_WEBHOOK_SECRET || '',
   },
-  coreMcpUrl: parsedEnv.CORE_MCP_URL,
   port: parsedEnv.PORT,
   nodeEnv: parsedEnv.NODE_ENV,
   shippingDriver: parsedEnv.SHIPPING_DRIVER,
