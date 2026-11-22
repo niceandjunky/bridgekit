@@ -205,6 +205,9 @@ For testing cycles driven by AI or local development, setting `MOCK_OUTBOUND=tru
 
 ## 7. Related Documents
 
+- **[webhooks.md](./webhooks.md):** Webhook architecture reference guide, routing, security, configuration, and troubleshooting
+  - **[webhooks-example.md](./webhooks-example.md):** Business-focused walkthrough of the `new-employee-joins` scenario with HR, Learning, and CMS systems
+  - **[webhooks-technical-walkthrough.md](./webhooks-technical-walkthrough.md):** Developer-focused deep-dive with TypeScript code examples (validators, adapters, TAR logging)
 - **[GLOSSARY.md](../GLOSSARY.md):** Trigger, Action, Result, Adapter, Registry, Event Type, and other domain vocabulary
 - **[README.md](../README.md):** Operational guide for DevOps/SRE teams (installation, configuration, troubleshooting, monitoring)
 - **[ADR-0001: TAR Model & Adapter Registry](./adr/0001-trigger-action-result-event-model.md):** Foundational architectural decision
