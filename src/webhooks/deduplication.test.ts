@@ -54,11 +54,11 @@ describe('Deduplication', () => {
 
   describe('extractDedupKey', () => {
     it('should extract source_system and source_id from CloudEvent', () => {
-      const event = createValidCloudEvent({ id: 'zellis-event-456' });
+      const event = createValidCloudEvent({ id: 'event-456' });
       const key = extractDedupKey('hr', event);
 
       expect(key.sourceSystem).toBe('hr');
-      expect(key.sourceId).toBe('zellis-event-456');
+      expect(key.sourceId).toBe('event-456');
     });
 
     it('should use CloudEvent id field as source_id', () => {

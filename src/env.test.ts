@@ -5,27 +5,27 @@ import { envSchema, formatValidationError } from './env.js';
 describe('env schema', () => {
   describe('defaults', () => {
     it('should apply default HMAC_VERIFY=true when not set', () => {
-      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ HR_WEBHOOK_SECRET: 'test' });
       expect(result.HMAC_VERIFY).toBe('true');
     });
 
     it('should apply default PORT=3000 when not set', () => {
-      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ HR_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(3000);
     });
 
     it('should apply default NODE_ENV=development when not set', () => {
-      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ HR_WEBHOOK_SECRET: 'test' });
       expect(result.NODE_ENV).toBe('development');
     });
 
-    it('should leave ZELLIS_WEBHOOK_SECRET undefined when not set and HMAC_VERIFY=false', () => {
+    it('should leave HR_WEBHOOK_SECRET undefined when not set and HMAC_VERIFY=false', () => {
       const result = envSchema.parse({ HMAC_VERIFY: 'false' });
-      expect(result.ZELLIS_WEBHOOK_SECRET).toBeUndefined();
+      expect(result.HR_WEBHOOK_SECRET).toBeUndefined();
     });
 
     it('should leave CORE_MCP_URL undefined when not set', () => {
-      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ HR_WEBHOOK_SECRET: 'test' });
       expect(result.CORE_MCP_URL).toBeUndefined();
     });
   });
@@ -39,7 +39,7 @@ describe('env schema', () => {
     it('should accept HMAC_VERIFY=true with secret', () => {
       const result = envSchema.parse({
         HMAC_VERIFY: 'true',
-        ZELLIS_WEBHOOK_SECRET: 'test-secret',
+        HR_WEBHOOK_SECRET: 'test-secret',
       });
       expect(result.HMAC_VERIFY).toBe('true');
     });
@@ -51,133 +51,133 @@ describe('env schema', () => {
     });
   });
 
-  describe('ZELLIS_WEBHOOK_SECRET validation', () => {
+  describe('HR_WEBHOOK_SECRET validation', () => {
     it('should allow undefined when HMAC_VERIFY=false', () => {
       const result = envSchema.parse({ HMAC_VERIFY: 'false' });
-      expect(result.ZELLIS_WEBHOOK_SECRET).toBeUndefined();
+      expect(result.HR_WEBHOOK_SECRET).toBeUndefined();
     });
 
     it('should require value when HMAC_VERIFY=true', () => {
       expect(() => {
         envSchema.parse({ HMAC_VERIFY: 'true' });
-      }).toThrow(/ZELLIS_WEBHOOK_SECRET is required when HMAC_VERIFY is true/);
+      }).toThrow(/HR_WEBHOOK_SECRET is required when HMAC_VERIFY is true/);
     });
 
     it('should require non-empty string when HMAC_VERIFY=true', () => {
       const result = envSchema.parse({
         HMAC_VERIFY: 'true',
-        ZELLIS_WEBHOOK_SECRET: 'my-secret-key',
+        HR_WEBHOOK_SECRET: 'my-secret-key',
       });
-      expect(result.ZELLIS_WEBHOOK_SECRET).toBe('my-secret-key');
+      expect(result.HR_WEBHOOK_SECRET).toBe('my-secret-key');
     });
 
-    it('should require ZELLIS_WEBHOOK_SECRET with empty string when HMAC_VERIFY=true', () => {
+    it('should require HR_WEBHOOK_SECRET with empty string when HMAC_VERIFY=true', () => {
       expect(() => {
-        envSchema.parse({ HMAC_VERIFY: 'true', ZELLIS_WEBHOOK_SECRET: '' });
-      }).toThrow(/ZELLIS_WEBHOOK_SECRET is required when HMAC_VERIFY is true/);
+        envSchema.parse({ HMAC_VERIFY: 'true', HR_WEBHOOK_SECRET: '' });
+      }).toThrow(/HR_WEBHOOK_SECRET is required when HMAC_VERIFY is true/);
     });
   });
 
   describe('PORT validation', () => {
     it('should coerce PORT string to number', () => {
-      const result = envSchema.parse({ PORT: '8080', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ PORT: '8080', HR_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(8080);
       expect(typeof result.PORT).toBe('number');
     });
 
     it('should reject PORT = 0', () => {
       expect(() => {
-        envSchema.parse({ PORT: '0', ZELLIS_WEBHOOK_SECRET: 'test' });
+        envSchema.parse({ PORT: '0', HR_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
 
     it('should reject negative PORT', () => {
       expect(() => {
-        envSchema.parse({ PORT: '-1', ZELLIS_WEBHOOK_SECRET: 'test' });
+        envSchema.parse({ PORT: '-1', HR_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
 
     it('should accept PORT > 0', () => {
-      const result = envSchema.parse({ PORT: '5000', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ PORT: '5000', HR_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(5000);
     });
 
     it('should use default PORT=3000 when not provided', () => {
-      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ HR_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(3000);
     });
 
     it('should reject PORT > 65535', () => {
       expect(() => {
-        envSchema.parse({ PORT: '65536', ZELLIS_WEBHOOK_SECRET: 'test' });
+        envSchema.parse({ PORT: '65536', HR_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
 
     it('should accept PORT at upper boundary 65535', () => {
-      const result = envSchema.parse({ PORT: '65535', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ PORT: '65535', HR_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(65535);
     });
 
     it('should accept PORT at lower boundary 1', () => {
-      const result = envSchema.parse({ PORT: '1', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ PORT: '1', HR_WEBHOOK_SECRET: 'test' });
       expect(result.PORT).toBe(1);
     });
 
     it('should fail validation with non-numeric PORT string', () => {
       expect(() => {
-        envSchema.parse({ PORT: 'not-a-number', ZELLIS_WEBHOOK_SECRET: 'test' });
+        envSchema.parse({ PORT: 'not-a-number', HR_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
 
     it('should fail validation with float PORT string', () => {
       expect(() => {
-        envSchema.parse({ PORT: '3000.5', ZELLIS_WEBHOOK_SECRET: 'test' });
+        envSchema.parse({ PORT: '3000.5', HR_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
   });
 
   describe('CORE_MCP_URL validation', () => {
     it('should accept valid URL', () => {
-      const result = envSchema.parse({ CORE_MCP_URL: 'http://localhost:9000', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ CORE_MCP_URL: 'http://localhost:9000', HR_WEBHOOK_SECRET: 'test' });
       expect(result.CORE_MCP_URL).toBe('http://localhost:9000');
     });
 
     it('should accept https URL', () => {
-      const result = envSchema.parse({ CORE_MCP_URL: 'https://core.example.com', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ CORE_MCP_URL: 'https://core.example.com', HR_WEBHOOK_SECRET: 'test' });
       expect(result.CORE_MCP_URL).toBe('https://core.example.com');
     });
 
     it('should leave undefined when not set', () => {
-      const result = envSchema.parse({ ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ HR_WEBHOOK_SECRET: 'test' });
       expect(result.CORE_MCP_URL).toBeUndefined();
     });
 
     it('should reject invalid URL', () => {
       expect(() => {
-        envSchema.parse({ CORE_MCP_URL: 'not-a-url', ZELLIS_WEBHOOK_SECRET: 'test' });
+        envSchema.parse({ CORE_MCP_URL: 'not-a-url', HR_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
   });
 
   describe('NODE_ENV validation', () => {
     it('should accept development', () => {
-      const result = envSchema.parse({ NODE_ENV: 'development', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ NODE_ENV: 'development', HR_WEBHOOK_SECRET: 'test' });
       expect(result.NODE_ENV).toBe('development');
     });
 
     it('should accept production', () => {
-      const result = envSchema.parse({ NODE_ENV: 'production', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ NODE_ENV: 'production', HR_WEBHOOK_SECRET: 'test' });
       expect(result.NODE_ENV).toBe('production');
     });
 
     it('should accept test', () => {
-      const result = envSchema.parse({ NODE_ENV: 'test', ZELLIS_WEBHOOK_SECRET: 'test' });
+      const result = envSchema.parse({ NODE_ENV: 'test', HR_WEBHOOK_SECRET: 'test' });
       expect(result.NODE_ENV).toBe('test');
     });
 
     it('should reject invalid NODE_ENV', () => {
       expect(() => {
-        envSchema.parse({ NODE_ENV: 'staging', ZELLIS_WEBHOOK_SECRET: 'test' });
+        envSchema.parse({ NODE_ENV: 'staging', HR_WEBHOOK_SECRET: 'test' });
       }).toThrow();
     });
   });
@@ -192,7 +192,7 @@ describe('env schema', () => {
       });
 
       expect(result.HMAC_VERIFY).toBe('false');
-      expect(result.ZELLIS_WEBHOOK_SECRET).toBeUndefined();
+      expect(result.HR_WEBHOOK_SECRET).toBeUndefined();
       expect(result.CORE_MCP_URL).toBe('http://core:9000');
       expect(result.PORT).toBe(3000);
       expect(result.NODE_ENV).toBe('development');
@@ -201,14 +201,14 @@ describe('env schema', () => {
     it('should validate a full configuration with HMAC_VERIFY=true', () => {
       const result = envSchema.parse({
         HMAC_VERIFY: 'true',
-        ZELLIS_WEBHOOK_SECRET: 'secret-key-12345',
+        HR_WEBHOOK_SECRET: 'secret-key-12345',
         CORE_MCP_URL: 'http://core:9000',
         PORT: '8080',
         NODE_ENV: 'production',
       });
 
       expect(result.HMAC_VERIFY).toBe('true');
-      expect(result.ZELLIS_WEBHOOK_SECRET).toBe('secret-key-12345');
+      expect(result.HR_WEBHOOK_SECRET).toBe('secret-key-12345');
       expect(result.CORE_MCP_URL).toBe('http://core:9000');
       expect(result.PORT).toBe(8080);
       expect(result.NODE_ENV).toBe('production');
@@ -244,7 +244,7 @@ describe('config object', () => {
     expect(config).toBeDefined();
     expect(typeof config).toBe('object');
     expect(config).toHaveProperty('hmacVerify');
-    expect(config).toHaveProperty('zellisWebhookSecret');
+    expect(config).toHaveProperty('hrWebhookSecret');
     expect(config).toHaveProperty('coreMcpUrl');
     expect(config).toHaveProperty('port');
     expect(config).toHaveProperty('nodeEnv');
@@ -300,12 +300,12 @@ describe('formatValidationError', () => {
       {
         code: z.ZodIssueCode.custom,
         message: 'Secret required',
-        path: ['ZELLIS_WEBHOOK_SECRET'],
+        path: ['HR_WEBHOOK_SECRET'],
         fatal: false,
       },
     ]);
     const result = formatValidationError(error);
-    expect(result).toBe('PORT: Invalid port; ZELLIS_WEBHOOK_SECRET: Secret required');
+    expect(result).toBe('PORT: Invalid port; HR_WEBHOOK_SECRET: Secret required');
   });
 
   it('should format nested path errors', () => {

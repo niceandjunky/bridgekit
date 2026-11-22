@@ -6,7 +6,7 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts'],
     env: {
-      ZELLIS_WEBHOOK_SECRET: 'test-secret-for-ci',
+      HR_WEBHOOK_SECRET: 'test-secret-for-ci',
     },
   },
 });

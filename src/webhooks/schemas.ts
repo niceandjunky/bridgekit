@@ -25,15 +25,9 @@ export const CloudEventSchema = z.object({
 export type CloudEvent = z.infer<typeof CloudEventSchema>;
 
 /**
- * Trigger event types from Zellis webhooks
- * See ADR-0002: Event Type Naming & Generic Domains
+ * Event type format validation
+ * Events are formatted as {system}-{name} (e.g., 'new-employee-joins', 'candidate-applied')
  */
-export const ZellisEventTypeSchema = z.enum([
-  'hr-new-employee-joins',
-  'hr-employee-updated',
-  'hr-employee-post-changed',
-  'hr-employee-left',
-  'hr-rehired',
-]);
+export const EventTypeSchema = z.string().min(1);
 
-export type ZellisEventType = z.infer<typeof ZellisEventTypeSchema>;
+export type EventType = z.infer<typeof EventTypeSchema>;
