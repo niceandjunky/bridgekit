@@ -200,3 +200,13 @@ For testing cycles driven by AI or local development, setting `MOCK_OUTBOUND=tru
 - After `core_log_action`, Trigger skips the actual HTTP call and simulates a `200 OK` response.
 - `core_log_result` is called with mocked status and response.
 - Adapters remain pure and testable in isolation; mocking is a Trigger-layer concern.
+
+---
+
+## 7. Related Documents
+
+- **[GLOSSARY.md](../GLOSSARY.md):** Trigger, Action, Result, Adapter, Registry, Event Type, and other domain vocabulary
+- **[README.md](../README.md):** Operational guide for DevOps/SRE teams (installation, configuration, troubleshooting, monitoring)
+- **[ADR-0001: TAR Model & Adapter Registry](./adr/0001-trigger-action-result-event-model.md):** Foundational architectural decision
+- **[ADR-0002: Approach 2 — SQLite-Primary Logging](./adr/0002-sqlite-primary-logging-architecture.md):** Why we chose async shipping instead of sync Core logging (rationale, tradeoffs)
+- **[docs/agents/zellis-integration-phase-1.md](./agents/zellis-integration-phase-1.md):** Agent guide for scaffolding Zellis webhook handlers (Phase 1 scope reference)
