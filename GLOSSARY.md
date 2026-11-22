@@ -173,18 +173,26 @@ A unique identifier for each MCP call, structured as: `${transactionId}#${action
 
 ---
 
-### **Fallback Buffer**
-A local SQLite database (`.data/core-fallback.db`) that temporarily stores MCP operations when the Core ledger is unreachable.
+### **SQLite Primary Store** (Approach 2)
+The local SQLite database (`.data/core-fallback.db`) is the **primary authoritative store for all Triggers**, not a fallback or buffer.
 
-**Purpose:**
-- Prevents data loss if Core is down.
-- Allows Fastify to continue accepting webhooks and buffering events locally.
-- Automatic flush to Core when it recovers.
+**Architecture (Approach 2):**
+1. Webhooks are logged to SQLite **synchronously** (immediate, fast).
+2. A background shipping worker **asynchronously** ships unshipped Triggers to Core via MCP RPC.
+3. If Core is unreachable, Triggers buffer locally until it recovers (automatic, transparent).
 
 **Guarantees:**
-- Strict FIFO order (preserves event causality).
-- Idempotency keys (prevents duplicates during flush).
-- Monitored (alerts if buffer grows >100 unacked ops).
+- **Fast Response:** Webhook ingestion returns `202 Accepted` without waiting for Core.
+- **Strict FIFO Order:** Triggers ship to Core in the order they arrived (preserves causality).
+- **Idempotent Recovery:** Idempotency keys prevent duplicates if Triggers are shipped twice.
+- **Core Resilience:** If Core is unreachable indefinitely, Triggers remain safely persisted in SQLite.
+- **Monitored:** Alerts if unshipped Triggers backlog grows or shipping worker fails.
+
+**Compared to Approach 1 (deprecated):**
+- **Approach 1:** Log Trigger synchronously to Core (blocked on Core availability; bottleneck if Core slow).
+- **Approach 2:** Log Trigger to SQLite, ship asynchronously (fast, resilient, decoupled).
+
+**Note:** Earlier versions of Bridgekit called this "fallback buffer" or "offline mode"; it is now the primary architecture.
 
 ---
 

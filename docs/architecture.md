@@ -40,25 +40,39 @@ Bridgekit is a stateless, highly resilient middleware bridge designed to orchest
 
 ---
 
-## 3. Data Lifecycle & The "Core" Audit Ledger
+## 3. Data Lifecycle & The "Core" Audit Ledger (Approach 2: SQLite-Primary)
 
-Every transaction processed by this middleware follows a strict **Trigger-Action-Result (TAR)** pattern. All states are logged to the **Core** audit ledger via the **Model Context Protocol (MCP)**. See [GLOSSARY.md](/workspaces/bridgekit/GLOSSARY.md) for detailed definitions of Trigger, Action, Adapter, and other core concepts.
+Every transaction processed by this middleware follows a strict **Trigger-Action-Result (TAR)** pattern. Bridgekit uses a **two-phase logging model**: Triggers are logged to local SQLite immediately (synchronous, fast), then asynchronously shipped to the **Core** audit ledger via the **Model Context Protocol (MCP)** by a background worker. This architecture provides resilience during Core outages while maintaining an immutable audit trail. See [GLOSSARY.md](/workspaces/bridgekit/GLOSSARY.md) for detailed definitions of Trigger, Action, Adapter, and other core concepts.
 
-### Step 1: The Trigger (Webhook Ingestion or Polling)
+### Why SQLite-Primary? (Approach 2 Benefits)
+- **Synchronous, Fast:** Webhook acknowledgment is instant (no waiting for remote Core RPC).
+- **Core Resilience:** If Core is unreachable, Triggers buffer locally and ship automatically when Core recovers.
+- **Causality Preservation:** SQLite FIFO order ensures strict event ordering across retries and replay.
+- **Offline Development:** Local developers can test the full Trigger-to-Action pipeline without Core connectivity.
+
+### Phase 1: Trigger Ingestion → SQLite (Synchronous)
 1. External system (e.g., Recruitment) sends a webhook to Nginx, or an internal Bree polling worker fetches data.
 2. Fastify handler or Bree worker assigns a unique `transactionId` (UUIDv4) and constructs a **Trigger** (immutable data container: `sourceSystem`, `eventType`, `rawPayload`, `transactionId`).
-3. **Core Integration:** Call `core_log_trigger` to record the raw, untransformed payload and event metadata.
+3. **SQLite Write (Synchronous):** Insert Trigger to `triggers` table with status `pending`. Return `202 Accepted` to external system immediately.
+4. **Deduplication:** Check `dedup_cache` for duplicate `(source_system, source_id)` pairs within 1 hour; skip duplicate triggers.
 
-### Step 2: Adapter Transformation & Action Generation
+### Phase 2: Trigger Shipping → Core (Asynchronous, Background Worker)
+- A background Bree worker ("shipping worker") runs periodically (default: every 1 minute, configured via `SHIPPING_INTERVAL_MS`).
+- Worker queries SQLite for all triggers with `shipped_to_core_at IS NULL`.
+- For each unshipped trigger, the worker calls `core_log_trigger` via MCP RPC to Core (or mock Core, if `MOCK_OUTBOUND=true`).
+- On success, update trigger status to `shipped` and record `shipped_to_core_at` timestamp.
+- On failure (Core unreachable), leave trigger in `pending` state; will retry on next worker cycle.
+
+### Phase 3: Adapter Transformation & Action Generation
 1. The Trigger is dispatched to the **Registry** to find all matching **Adapters** (pattern: `${sourceSystem}-${eventType}-to-${targetSystem}`).
 2. Each matched Adapter is a pure, deterministic transformation function that validates the Trigger's raw payload (Zod schema) and returns an **Action**: `{ targetSystem, transformedPayload }`.
-3. **Core Integration:** For each Action, call `core_log_action` to record the transformed payload *before* attempting delivery.
+3. **Action Logging:** Call `core_log_action` via MCP to record the transformed payload *before* attempting delivery.
 4. If an Adapter throws a validation exception, the Trigger layer catches it and logs a FAILED Action to Core.
 
-### Step 3: Delivery & Result Capture
+### Phase 4: Delivery & Result Capture
 1. For each successfully transformed Action, the system dispatches an HTTPS call to the destination system with the transformed payload.
 2. The destination system returns a response (e.g., `200 OK`, `401 Unauthorized`, `5xx Error`).
-3. **Core Integration:** Call `core_log_result` to log the HTTP status code, response body, and execution status:
+3. **Result Logging:** Call `core_log_result` via MCP to log the HTTP status code, response body, and execution status:
    - `SUCCESS` (2xx/3xx responses)
    - `FAILED` (4xx responses → terminal, do not retry)
    - `RETRY_PENDING` (5xx/timeout → eligible for retry)
@@ -167,14 +181,18 @@ A dedicated Bree retry worker periodically scans Core for Actions marked as `RET
 - **5xx/timeout:** Mark `RETRY_PENDING` (retryable, up to 3 attempts).
 - **4xx/validation error:** Mark `FAILED` (terminal, do not retry).
 
-### Core Outage Resilience (Fallback Buffer)
-If the Core audit ledger becomes unreachable:
+### Core Outage Resilience (SQLite Primary Storage)
+In Approach 2 (SQLite-primary), the local SQLite database (`.data/core-fallback.db`) is the **primary authoritative store for Triggers**, not a fallback buffer.
 
-1. **Local Buffering:** Fastify/Bree catches MCP call failures and writes failed operations to a local SQLite buffer (`.data/core-fallback.db`) in strict FIFO order.
-2. **Graceful Degradation:** The application continues accepting webhooks and buffering events locally. Fastify does not block or return 503 (no service interruption).
-3. **Automatic Flush:** A Bree worker checks Core availability every 5 minutes. If reachable, it flushes the buffer in FIFO order.
-4. **Idempotent Recovery:** Each buffered operation carries its idempotency key. Duplicates are skipped during flush.
-5. **Observability:** If the buffer grows >100 unacked operations and Core is unreachable after 10 minutes, emit a critical alert (email, Slack, PagerDuty).
+**Guarantees During Core Outage:**
+1. **No Service Interruption:** Fastify continues accepting webhooks and writing Triggers to SQLite. Returns `202 Accepted` immediately.
+2. **Automatic Shipping:** When Core becomes reachable again, the shipping worker automatically sends all unshipped Triggers to Core in FIFO order.
+3. **Data Preservation:** Triggers are persisted to SQLite disk with WAL mode enabled, guaranteeing durability across process crashes.
+4. **Causality Ordering:** Strict FIFO processing via `created_at` ordering ensures events are logged to Core in the same sequence they arrived.
+5. **Idempotent Recovery:** Each Trigger carries an idempotency key (`transactionId#trigger`). If the same Trigger is shipped to Core twice, Core deduplicates it automatically.
+6. **Operational Monitoring:** 
+   - Alert if `triggers.shipped_to_core_at IS NULL` count exceeds 1000 and Core is unreachable for >5 minutes (backlog building).
+   - Alert if shipping worker crashes or cannot connect to Core for >10 minutes.
 
 ### Mock Verification (Offline Mode)
 For testing cycles driven by AI or local development, setting `MOCK_OUTBOUND=true`:
