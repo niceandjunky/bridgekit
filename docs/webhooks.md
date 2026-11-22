@@ -4,6 +4,11 @@
 
 Bridgekit's webhook handler is designed to accept webhooks from **multiple upstream systems** (HR, recruitment, learning, CRM, etc.) and route them through a unified ingestion pipeline. This document explains the architecture, routing, and how to add new systems.
 
+### Quick Links
+
+- **[Business Example](./webhooks-example.md)** — Walk through the `new-employee-joins` scenario with HR, Learning, and CMS systems. Great for understanding end-to-end data flow without diving into code.
+- **[Technical Walkthrough](./webhooks-technical-walkthrough.md)** — Deep dive into the same scenario with TypeScript code examples (PayloadValidator, DeduplicationEngine, TARLogger, WebhookHandler, adapters). For developers and AI agents.
+
 ## Routing: `/webhooks/{system}/{event}`
 
 All webhooks follow this generic route pattern:
@@ -41,6 +46,53 @@ The handler will:
 3. Validate the `x-zip-signature` header against the secret
 4. Return `401 Unauthorized` if the secret is not configured for that system (when `HMAC_VERIFY=true`)
 5. Return `400 Bad Request` if the signature is invalid
+
+### Secret Rotation
+
+Webhook secrets should be rotated periodically as part of your security posture. Bridgekit supports gradual secret rotation without service interruption:
+
+#### Step 1: Add the New Secret
+
+Update `.env` with both old and new secrets (comma-separated):
+
+```bash
+# Old secret: accepts both old and new signatures
+HR_WEBHOOK_SECRET=old-secret-key,new-secret-key
+```
+
+Bridgekit tries each secret in order. The first one that validates the signature wins.
+
+#### Step 2: Notify Upstream Systems
+
+Give upstream systems time to rotate their webhook configuration:
+
+```
+"Please update your webhook signing secret from 'old-secret-key' to 'new-secret-key' 
+by [date]. We continue accepting both secrets until then."
+```
+
+#### Step 3: Remove the Old Secret
+
+Once all upstream systems have updated, remove the old secret:
+
+```bash
+# New secret only: old signatures will fail
+HR_WEBHOOK_SECRET=new-secret-key
+```
+
+#### Verification
+
+Test that webhooks from the new secret work:
+
+```bash
+# Start server with updated secret
+npm run dev
+
+# In another terminal, send a signed webhook with the new secret
+WEBHOOK_SECRET=new-secret-key ./docs/examples/sample-webhooks.sh signed
+```
+
+Expected response: `HTTP 202 Accepted`
 
 ## CloudEvents Payload Format
 
