@@ -69,6 +69,7 @@ export async function main(): Promise<void> {
     // 5b. Initialize Bree worker scheduler for shipping and cleanup
     console.log('[bootstrap] Initializing Bree worker scheduler...');
     bree = new Bree({
+      root: path.join(__dirname, 'workers'),
       jobs: [
         {
           name: 'shipping-worker',
