@@ -68,7 +68,7 @@ export async function main(): Promise<void> {
     const routesList = ['/health', ...eventTypes.map(t => `/webhooks/${t}`)];
     console.log(`[bootstrap] Routes registered: ${routesList.join(', ')}`);
 
-    // 5b. Initialize Bree worker scheduler for shipping
+    // 5b. Initialize Bree worker scheduler for shipping and cleanup
     console.log('[bootstrap] Initializing Bree worker scheduler...');
     bree = new Bree({
       jobs: [
@@ -77,11 +77,18 @@ export async function main(): Promise<void> {
           path: path.join(__dirname, 'workers/shipping-worker.js'),
           interval: config.shippingIntervalMs,
         },
+        {
+          name: 'cleanup-worker',
+          path: path.join(__dirname, 'workers/cleanup-worker.js'),
+          interval: config.cleanupIntervalMs,
+        },
       ],
     });
 
     await bree.start();
-    console.log(`[bootstrap] Bree worker scheduler started (interval: ${config.shippingIntervalMs}ms)`);
+    console.log(`[bootstrap] Bree worker scheduler started`);
+    console.log(`[bootstrap]   - shipping-worker: ${config.shippingIntervalMs}ms interval`);
+    console.log(`[bootstrap]   - cleanup-worker: ${config.cleanupIntervalMs}ms interval`);
 
     // 6. Start server on configured PORT
     console.log(`[bootstrap] Starting Fastify server on http://0.0.0.0:${config.port}...`);

@@ -52,6 +52,36 @@ export const envSchema = z
         }
         return num;
       }),
+    CLEANUP_INTERVAL_MS: z
+      .string()
+      .default('3600000')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error('CLEANUP_INTERVAL_MS must be a positive integer');
+        }
+        return num;
+      }),
+    RETENTION_DAYS_SHIPPED: z
+      .string()
+      .default('7')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error('RETENTION_DAYS_SHIPPED must be a positive integer');
+        }
+        return num;
+      }),
+    RETENTION_DAYS_UNSHIPPED: z
+      .string()
+      .default('30')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error('RETENTION_DAYS_UNSHIPPED must be a positive integer');
+        }
+        return num;
+      }),
   })
   .superRefine((data, ctx) => {
     // If HMAC_VERIFY is true, ZELLIS_WEBHOOK_SECRET is required
@@ -95,6 +125,9 @@ export const config: Readonly<{
   shippingUrl: ConfigType['SHIPPING_URL'];
   shippingSecret: ConfigType['SHIPPING_SECRET'];
   shippingIntervalMs: ConfigType['SHIPPING_INTERVAL_MS'];
+  cleanupIntervalMs: ConfigType['CLEANUP_INTERVAL_MS'];
+  retentionDaysShipped: ConfigType['RETENTION_DAYS_SHIPPED'];
+  retentionDaysUnshipped: ConfigType['RETENTION_DAYS_UNSHIPPED'];
 }> = {
   hmacVerify: parsedEnv.HMAC_VERIFY,
   zellisWebhookSecret: parsedEnv.ZELLIS_WEBHOOK_SECRET,
@@ -105,4 +138,7 @@ export const config: Readonly<{
   shippingUrl: parsedEnv.SHIPPING_URL,
   shippingSecret: parsedEnv.SHIPPING_SECRET,
   shippingIntervalMs: parsedEnv.SHIPPING_INTERVAL_MS,
+  cleanupIntervalMs: parsedEnv.CLEANUP_INTERVAL_MS,
+  retentionDaysShipped: parsedEnv.RETENTION_DAYS_SHIPPED,
+  retentionDaysUnshipped: parsedEnv.RETENTION_DAYS_UNSHIPPED,
 };
