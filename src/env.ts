@@ -12,7 +12,7 @@ export const envSchema = z
     HMAC_VERIFY: z
       .enum(['true', 'false'])
       .default('true'),
-    ZELLIS_WEBHOOK_SECRET: z
+    HR_WEBHOOK_SECRET: z
       .string()
       .optional(),
     CORE_MCP_URL: z
@@ -84,12 +84,12 @@ export const envSchema = z
       }),
   })
   .superRefine((data, ctx) => {
-    // If HMAC_VERIFY is true, ZELLIS_WEBHOOK_SECRET is required
-    if (data.HMAC_VERIFY === 'true' && !data.ZELLIS_WEBHOOK_SECRET) {
+    // If HMAC_VERIFY is true, HR_WEBHOOK_SECRET is required
+    if (data.HMAC_VERIFY === 'true' && !data.HR_WEBHOOK_SECRET) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'ZELLIS_WEBHOOK_SECRET is required when HMAC_VERIFY is true',
-        path: ['ZELLIS_WEBHOOK_SECRET'],
+        message: 'HR_WEBHOOK_SECRET is required when HMAC_VERIFY is true',
+        path: ['HR_WEBHOOK_SECRET'],
       });
     }
   });
@@ -117,7 +117,8 @@ try {
 
 export const config: Readonly<{
   hmacVerify: ConfigType['HMAC_VERIFY'];
-  zellisWebhookSecret: ConfigType['ZELLIS_WEBHOOK_SECRET'];
+  hrWebhookSecret: ConfigType['HR_WEBHOOK_SECRET'];
+  webhookSecrets: Record<string, string>;
   coreMcpUrl: ConfigType['CORE_MCP_URL'];
   port: ConfigType['PORT'];
   nodeEnv: ConfigType['NODE_ENV'];
@@ -130,7 +131,10 @@ export const config: Readonly<{
   retentionDaysUnshipped: ConfigType['RETENTION_DAYS_UNSHIPPED'];
 }> = {
   hmacVerify: parsedEnv.HMAC_VERIFY,
-  zellisWebhookSecret: parsedEnv.ZELLIS_WEBHOOK_SECRET,
+  hrWebhookSecret: parsedEnv.HR_WEBHOOK_SECRET,
+  webhookSecrets: {
+    hr: parsedEnv.HR_WEBHOOK_SECRET || '',
+  },
   coreMcpUrl: parsedEnv.CORE_MCP_URL,
   port: parsedEnv.PORT,
   nodeEnv: parsedEnv.NODE_ENV,

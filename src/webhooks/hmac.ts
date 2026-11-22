@@ -1,5 +1,5 @@
 /**
- * HMAC Signature Validation for Zellis Webhooks
+ * HMAC Signature Validation for Webhooks
  */
 
 import { createHmac, timingSafeEqual } from 'crypto';
@@ -9,7 +9,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
  * 
  * @param payload Raw request body as string or buffer
  * @param signature The X-Zip-Signature header value
- * @param secret The Zellis webhook secret
+ * @param secret The webhook secret
  * @returns true if signature is valid, false otherwise
  */
 export function validateHMACSignature(

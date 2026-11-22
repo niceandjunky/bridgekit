@@ -1,25 +1,10 @@
-/**
- * Bridgekit Server
- *
- * Application bootstrap entry point.
- * Responsibilities:
- * - Validate environment configuration
- * - Initialize the SQLite database
- * - Create and configure Fastify server
- * - Register /health endpoint
- * - Register webhook routes
- * - Initialize Bree worker scheduler
- * - Start listening on configured PORT
- * - Implement graceful shutdown on SIGTERM/SIGINT
- */
-
 import { FastifyRequest, FastifyReply } from 'fastify';
 import Bree from 'bree';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from './env.js';
 import { initializeDatabase } from './db/database.js';
-import { ZellisWebhookHandler } from './webhooks/handler.js';
+import { WebhookHandler } from './webhooks/handler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -38,14 +23,12 @@ export async function main(): Promise<void> {
     const db = initializeDatabase();
     console.log('[bootstrap] Database ready: .data/core-fallback.db');
 
-    // 3. & 4. & 5. Initialize ZellisWebhookHandler with environment config
+    // 3. & 4. & 5. Initialize WebhookHandler with environment config
     // This creates the Fastify instance and registers webhook routes
     console.log('[bootstrap] Creating Fastify server...');
     console.log('[bootstrap] Initializing webhook handler...');
-    const webhookHandler = new ZellisWebhookHandler(db, {
-      zellisSecurity: {
-        webhookSecret: config.zellisWebhookSecret || '',
-      },
+    const webhookHandler = new WebhookHandler(db, {
+      webhookSecrets: config.webhookSecrets,
       hmacVerify: config.hmacVerify === 'true',
     });
 
@@ -58,14 +41,7 @@ export async function main(): Promise<void> {
     });
 
     // Log registered routes
-    const eventTypes = [
-      'hr-new-employee-joins',
-      'hr-employee-updated',
-      'hr-employee-post-changed',
-      'hr-employee-left',
-      'hr-rehired',
-    ];
-    const routesList = ['/health', ...eventTypes.map(t => `/webhooks/${t}`)];
+    const routesList = ['/health', '/webhooks/{system}/{event}'];
     console.log(`[bootstrap] Routes registered: ${routesList.join(', ')}`);
 
     // 5b. Initialize Bree worker scheduler for shipping and cleanup
