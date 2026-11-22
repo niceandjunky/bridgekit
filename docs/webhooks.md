@@ -187,11 +187,34 @@ triggers (
 
 ## Testing Local Webhooks
 
-### Without Signature Validation
+Bridgekit includes a helper script for testing webhook ingestion. It supports both unsigned (for development) and signed (for production-like) testing.
+
+### Quick Start: Using the Helper Script
+
+**Start the server:**
+```bash
+npm run dev
+```
+
+**In another terminal, send an unsigned test webhook:**
+```bash
+./docs/examples/sample-webhooks.sh unsigned
+```
+
+**Or send a signed webhook (requires HMAC validation):**
+```bash
+./docs/examples/sample-webhooks.sh signed
+```
+
+The script validates prerequisites, generates a valid HMAC-SHA256 signature, and displays the curl command it executed.
+
+### Manual Testing: Without Signature Validation
 
 ```bash
+# Start server with HMAC verification disabled (development mode)
 HMAC_VERIFY=false npm run dev
 
+# In another terminal, send a test webhook
 curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
   -H "Content-Type: application/json" \
   -d '{
@@ -203,21 +226,58 @@ curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
   }'
 ```
 
-### With Signature Validation
+**Expected response:** `202 Accepted` with no body.
 
-Generate a valid signature using HMAC-SHA256 (hex-encoded):
+### Manual Testing: With Signature Validation
+
+Generate a valid HMAC-SHA256 signature (hex-encoded) over the **raw request body**:
 
 ```bash
-# Bash example
-export SECRET="your-secret-key"
-export BODY='{"specversion":"1.0",...}'
-export SIGNATURE=$(echo -n "$BODY" | openssl dgst -sha256 -hex -mac HMAC -macopt key:$SECRET)
+# Set up variables
+SERVER_URL="http://localhost:3000"
+WEBHOOK_SECRET="test-webhook-secret-12345"
+PAYLOAD_FILE="docs/examples/sample-payload.json"
 
-curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
+# Read payload and compute signature
+PAYLOAD=$(cat "$PAYLOAD_FILE")
+SIGNATURE=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hex -mac HMAC -macopt key:"$WEBHOOK_SECRET" | cut -d' ' -f2)
+
+# Send webhook with signature
+curl -X POST "$SERVER_URL/webhooks/hr/new-employee-joins" \
   -H "Content-Type: application/json" \
   -H "x-zip-signature: $SIGNATURE" \
-  -d "$BODY"
+  -d "$PAYLOAD"
 ```
+
+**Expected response:** `202 Accepted` with no body.
+
+### Customizing Test Webhooks
+
+The helper script reads from `docs/examples/sample-payload.json`. To test different events, edit this file or override the payload:
+
+```bash
+# Override the system and event being tested
+WEBHOOK_SYSTEM=recruitment WEBHOOK_EVENT=candidate-applied ./docs/examples/sample-webhooks.sh unsigned
+
+# Use a different payload file
+PAYLOAD_FILE=docs/examples/my-custom-payload.json ./docs/examples/sample-webhooks.sh unsigned
+
+# Use a custom server URL
+SERVER_URL=http://localhost:5000 ./docs/examples/sample-webhooks.sh unsigned
+```
+
+### Verifying Webhook Ingestion
+
+After sending a test webhook, check the SQLite database to confirm it was logged:
+
+```bash
+./scripts/query-buffer.sh
+
+# In the SQLite shell, run:
+SELECT id, source_system, event_type, created_at FROM triggers ORDER BY created_at DESC LIMIT 5;
+```
+
+You should see your test webhook(s) in the results.
 
 ## Troubleshooting
 

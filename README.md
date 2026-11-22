@@ -56,7 +56,7 @@ cp .env.example .env
 | Variable | Type | Default | Description | Required |
 |----------|------|---------|-------------|----------|
 | `HMAC_VERIFY` | `boolean` | `false` | Enable/disable HMAC-SHA256 signature validation on webhooks | No |
-| `ZELLIS_WEBHOOK_SECRET` | `string` | — | HMAC secret for signature validation (required if `HMAC_VERIFY=true`) | Conditional |
+| `HR_WEBHOOK_SECRET` | `string` | — | HMAC secret for signature validation from the HR system (required if `HMAC_VERIFY=true`) | Conditional |
 | `CORE_MCP_URL` | `string` | — | Core MCP server URL for audit logging (deprecated, use `SHIPPING_URL`) | No |
 | `PORT` | `number` | `3000` | Fastify server port | No |
 | `NODE_ENV` | `string` | `development` | Runtime environment (`development`, `production`, `test`) | No |
@@ -71,7 +71,7 @@ cp .env.example .env
 
 ```
 HMAC_VERIFY=false
-ZELLIS_WEBHOOK_SECRET=test-webhook-secret-12345
+HR_WEBHOOK_SECRET=test-webhook-secret-12345
 PORT=3000
 NODE_ENV=development
 SHIPPING_INTERVAL_MS=60000
@@ -81,7 +81,8 @@ SHIPPING_INTERVAL_MS=60000
 
 ```
 HMAC_VERIFY=true
-ZELLIS_WEBHOOK_SECRET=<strong-random-secret>
+HR_WEBHOOK_SECRET=<strong-random-secret>
+RECRUITMENT_WEBHOOK_SECRET=<strong-random-secret>
 PORT=3000
 NODE_ENV=production
 SHIPPING_URL=https://core.example.com/rpc
@@ -154,48 +155,19 @@ cp .data/core-fallback.db .data/core-fallback.db.backup.$(date +%Y%m%d-%H%M%S)
 
 ## Sending Test Webhooks
 
-Bridgekit accepts CloudEvents v1.0 webhooks. Test webhooks using the provided helper script:
+Bridgekit accepts CloudEvents v1.0 webhooks. For comprehensive webhook testing, routing, and integration documentation, see the **[Webhook Architecture Guide](./docs/webhooks.md)**.
 
-### Unsigned Webhooks (Development Mode)
-
-For local testing without HMAC signatures (requires `HMAC_VERIFY=false`):
+To quickly test webhooks locally:
 
 ```bash
+# Start the server
+npm run dev
+
+# In another terminal, send a test webhook
 ./docs/examples/sample-webhooks.sh unsigned
 ```
 
-This will send a sample webhook to the `/webhooks/hr-new-employee-joins` endpoint.
-
-**Manual curl command:**
-
-```bash
-curl -X POST http://localhost:3000/webhooks/hr-new-employee-joins \
-  -H "Content-Type: application/json" \
-  -d @docs/examples/sample-payload.json
-```
-
-### Signed Webhooks (Production-Like Mode)
-
-For testing with HMAC-SHA256 signatures (requires `HMAC_VERIFY=true`):
-
-```bash
-./docs/examples/sample-webhooks.sh signed
-```
-
-**Manual curl command:**
-
-```bash
-PAYLOAD=$(cat docs/examples/sample-payload.json)
-SECRET="test-webhook-secret-12345"
-SIGNATURE=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hex -mac HMAC -macopt key:"$SECRET" | cut -d' ' -f2)
-
-curl -X POST http://localhost:3000/webhooks/hr-new-employee-joins \
-  -H "Content-Type: application/json" \
-  -H "X-Zip-Signature: $SIGNATURE" \
-  -d "$PAYLOAD"
-```
-
-For detailed webhook testing instructions, see [docs/examples/sample-webhooks.sh](./docs/examples/sample-webhooks.sh).
+The guide includes helper scripts, manual curl examples, and troubleshooting for both signed and unsigned webhooks.
 
 ## Querying the SQLite Database
 
@@ -363,22 +335,18 @@ If the backlog grows large (>10,000 logs), consider:
 If a webhook is rejected (doesn't appear in the database):
 
 1. **Check HMAC validation:**
-   - If `HMAC_VERIFY=true`, webhook **must** include a valid `X-Zip-Signature` header.
-   - Signature must match: `HMAC-SHA256(payload, ZELLIS_WEBHOOK_SECRET)`
-   - If signature is wrong, the server returns `403 Forbidden` and doesn't log the trigger.
+   - If `HMAC_VERIFY=true`, webhook **must** include a valid `x-zip-signature` header.
+   - Signature must match: `HMAC-SHA256(payload, <SYSTEM>_WEBHOOK_SECRET)`
+   - If signature is wrong, the server returns `400 Bad Request` and doesn't log the trigger.
    - For testing, use `HMAC_VERIFY=false`.
 
-2. **Verify event type is allowed:**
-   - Only these five event types are accepted from Zellis:
-     - `hr-new-employee-joins`
-     - `hr-employee-updated`
-     - `hr-employee-post-changed`
-     - `hr-employee-left`
-     - `hr-rehired`
-   - If you send a webhook to an unexpected path, it returns `400 Bad Request`.
+2. **Verify event format:**
+   - Webhook must follow the `/webhooks/{system}/{event}` routing pattern.
+   - Both `{system}` and `{event}` must be non-empty URL path segments.
+   - If routing is invalid, the server returns `404 Not Found`.
 
 3. **Check CloudEvents v1.0 format:**
-   - Webhook must include required CloudEvents fields: `id`, `source`, `type`, `specversion`
+   - Webhook must include required CloudEvents fields: `specversion`, `type`, `source`, `id`
    - If validation fails, the server returns `400 Bad Request`.
 
 4. **Inspect the logs:**
