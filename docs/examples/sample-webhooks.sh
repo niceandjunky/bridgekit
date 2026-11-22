@@ -2,7 +2,7 @@
 
 # sample-webhooks.sh - Curl command examples for testing webhook ingestion
 # 
-# This script demonstrates how to test the HR webhook endpoint with curl.
+# This script demonstrates how to test HR webhooks with curl.
 # Supports both unsigned (HMAC_VERIFY=false) and signed (HMAC_VERIFY=true) requests.
 #
 # Prerequisites:
@@ -26,9 +26,11 @@ NC='\033[0m' # No Color
 
 # Configuration
 SERVER_URL="http://localhost:3000"
-WEBHOOK_ENDPOINT="/webhooks/hr-new-employee-joins"
+WEBHOOK_SYSTEM="hr"
+WEBHOOK_EVENT="new-employee-joins"
+WEBHOOK_ENDPOINT="/webhooks/$WEBHOOK_SYSTEM/$WEBHOOK_EVENT"
 PAYLOAD_FILE="docs/examples/sample-payload.json"
-WEBHOOK_SECRET="test-webhook-secret"
+WEBHOOK_SECRET="test-webhook-secret-12345"
 
 # Helper function to print colored output
 print_info() {
@@ -88,7 +90,7 @@ webhook_unsigned() {
 
 # Version 2: Send webhook with HMAC-SHA256 signature
 # Requires: HMAC_VERIFY=true in .env
-# Uses: ZELLIS_WEBHOOK_SECRET environment variable or $WEBHOOK_SECRET as fallback
+# Uses: HR_WEBHOOK_SECRET environment variable or $WEBHOOK_SECRET as fallback
 webhook_signed() {
     print_info "Sending signed webhook with HMAC-SHA256 (requires HMAC_VERIFY=true in .env)..."
     echo ""
@@ -113,14 +115,14 @@ webhook_signed() {
     echo "SIGNATURE=\$(echo -n \"\$PAYLOAD\" | openssl dgst -sha256 -hex -mac HMAC -macopt key:\"$WEBHOOK_SECRET\" | cut -d' ' -f2)"
     echo "curl -X POST $SERVER_URL$WEBHOOK_ENDPOINT \\"
     echo "  -H \"Content-Type: application/json\" \\"
-    echo "  -H \"X-Zip-Signature: \$SIGNATURE\" \\"
+    echo "  -H \"x-zip-signature: \$SIGNATURE\" \\"
     echo "  -d \"\$PAYLOAD\""
     echo ""
     
     print_info "Executing request..."
     curl -X POST "$SERVER_URL$WEBHOOK_ENDPOINT" \
         -H "Content-Type: application/json" \
-        -H "X-Zip-Signature: $SIGNATURE" \
+        -H "x-zip-signature: $SIGNATURE" \
         -d "$PAYLOAD" \
         -w "\nHTTP Status: %{http_code}\n"
     
@@ -142,9 +144,10 @@ Arguments:
 
 Environment Variables:
   SERVER_URL            Webhook server URL (default: http://localhost:3000)
-  WEBHOOK_ENDPOINT      Webhook endpoint path (default: /webhooks/hr-new-employee-joins)
+  WEBHOOK_SYSTEM        Webhook system name (default: hr)
+  WEBHOOK_EVENT         Webhook event name (default: new-employee-joins)
   PAYLOAD_FILE          Path to payload JSON file (default: docs/examples/sample-payload.json)
-  WEBHOOK_SECRET        Secret for HMAC signing (default: test-webhook-secret)
+  WEBHOOK_SECRET        Secret for HMAC signing (default: test-webhook-secret-12345)
 
 Examples:
   # Test unsigned webhook (local development)
@@ -155,6 +158,9 @@ Examples:
 
   # Use custom server URL
   SERVER_URL=http://localhost:5000 $0 unsigned
+
+  # Test a different system/event
+  WEBHOOK_SYSTEM=recruitment WEBHOOK_EVENT=candidate-applied $0 unsigned
 
 EOF
 }
