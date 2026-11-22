@@ -1,32 +1,31 @@
 /**
- * Zellis Webhook Handler
+ * Generic Webhook Handler
  * 
- * Accepts and validates CloudEvents v1.0 payloads from Zellis HR events.
+ * Accepts and validates CloudEvents v1.0 payloads from any system.
  * Logs triggers directly to SQLite (no synchronous Core RPC).
  * Prevents duplicate triggers using (source_system, source_id) deduplication.
+ * Routes to domain-specific adapters based on (system, event) pair.
  */
 
 import Fastify, { FastifyRequest, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
 import { DatabaseConnection } from '../db/database.js';
-import { CloudEventSchema, ZellisEventTypeSchema } from './schemas.js';
+import { CloudEventSchema, EventTypeSchema } from './schemas.js';
 import { validateHMACSignature } from './hmac.js';
 import { checkDeduplication, addToDeduplicationCache, extractDedupKey } from './deduplication.js';
 
-export interface WebhookConfig {
-  zellisSecurity: {
-    webhookSecret: string;
-  };
+export interface WebhookHandlerConfig {
+  webhookSecrets: Record<string, string>;
   hmacVerify?: boolean;
 }
 
-export class ZellisWebhookHandler {
+export class WebhookHandler {
   private fastify: ReturnType<typeof Fastify>;
   private db: DatabaseConnection;
-  private config: WebhookConfig;
+  private config: WebhookHandlerConfig;
   private routesRegistered: boolean = false;
 
-  constructor(db: DatabaseConnection, config: WebhookConfig) {
+  constructor(db: DatabaseConnection, config: WebhookHandlerConfig) {
     this.fastify = Fastify();
     this.db = db;
     this.config = config;
@@ -37,45 +36,49 @@ export class ZellisWebhookHandler {
       return;
     }
 
-    // Define the five Zellis webhook endpoints
-    const eventTypes = [
-      'hr-new-employee-joins',
-      'hr-employee-updated',
-      'hr-employee-post-changed',
-      'hr-employee-left',
-      'hr-rehired',
-    ];
-
-    for (const eventType of eventTypes) {
-      const path = `/webhooks/${eventType}`;
-      this.fastify.post(path, { bodyLimit: 1048576 }, async (request: FastifyRequest, reply: FastifyReply) => {
-        return this.handleWebhook(eventType, request, reply);
-      });
-    }
+    // Generic catch-all route: /webhooks/{system}/{event}
+    this.fastify.post(
+      '/webhooks/:system/:event',
+      { bodyLimit: 1048576 },
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        const { system, event } = request.params as Record<string, string>;
+        return this.handleWebhook(system, event, request, reply);
+      }
+    );
 
     this.routesRegistered = true;
   }
 
   private async handleWebhook(
-    eventType: string,
+    system: string,
+    event: string,
     request: FastifyRequest,
     reply: FastifyReply
   ): Promise<void> {
     try {
-      // 1. Validate HMAC signature against raw request body (if HMAC_VERIFY is enabled)
+      // 1. Get the secret for this system
+      const secret = this.config.webhookSecrets[system];
+      
+      // 2. Validate HMAC signature against raw request body (if HMAC_VERIFY is enabled)
       const hmacVerifyEnabled = this.config.hmacVerify !== false; // Default to true
       if (hmacVerifyEnabled) {
+        // If no secret is configured for this system, reject
+        if (!secret) {
+          reply.status(401).send({ error: 'Webhook secret not configured for system' });
+          return;
+        }
+
         const signature = request.headers['x-zip-signature'] as string | undefined;
         // Use JSON.stringify for consistency - the HMAC is computed on request body as sent
         const rawBody = JSON.stringify(request.body);
 
-        if (!validateHMACSignature(rawBody, signature, this.config.zellisSecurity.webhookSecret)) {
+        if (!validateHMACSignature(rawBody, signature, secret)) {
           reply.status(400).send({ error: 'Invalid signature' });
           return;
         }
       }
 
-      // 2. Validate CloudEvents v1.0 payload
+      // 3. Validate CloudEvents v1.0 payload
       const payloadResult = CloudEventSchema.safeParse(request.body);
       if (!payloadResult.success) {
         reply.status(400).send({ error: 'Invalid CloudEvents payload' });
@@ -83,15 +86,15 @@ export class ZellisWebhookHandler {
       }
       const payload = payloadResult.data;
 
-      // 3. Validate event type matches endpoint
-      const eventTypeResult = ZellisEventTypeSchema.safeParse(eventType);
+      // 4. Validate event type format
+      const eventTypeResult = EventTypeSchema.safeParse(event);
       if (!eventTypeResult.success) {
         reply.status(400).send({ error: 'Invalid event type' });
         return;
       }
 
-      // 4. Extract dedup key and check for duplicates
-      const dedupKey = extractDedupKey('hr', payload);
+      // 5. Extract dedup key and check for duplicates
+      const dedupKey = extractDedupKey(system, payload);
       const dedupResult = checkDeduplication(this.db, dedupKey.sourceSystem, dedupKey.sourceId);
 
       if (dedupResult.isDuplicate) {
@@ -100,10 +103,10 @@ export class ZellisWebhookHandler {
         return;
       }
 
-      // 5. Generate transaction ID
+      // 6. Generate transaction ID
       const transactionId = randomUUID();
 
-      // 6. Write directly to SQLite tables (no Core RPC calls)
+      // 7. Write directly to SQLite tables (no Core RPC calls)
       // TAR sequence: Trigger -> Action -> Result
 
       // Insert trigger
@@ -113,8 +116,8 @@ export class ZellisWebhookHandler {
         ) VALUES (?, ?, ?, ?, ?, ?)
       `).run(
         transactionId,
-        'hr',
-        eventType,
+        system,
+        event,
         dedupKey.sourceId,
         JSON.stringify(payload),
         'pending'
@@ -150,11 +153,12 @@ export class ZellisWebhookHandler {
         'Queued for processing'
       );
 
-      // 7. Return 202 Accepted immediately
+      // 8. Return 202 Accepted immediately
       reply.status(202).send({ accepted: true, transactionId });
     } catch (error) {
       console.error('Webhook processing error', {
-        eventType,
+        system,
+        event,
         error: error instanceof Error ? error.message : String(error),
       });
 
@@ -169,7 +173,7 @@ export class ZellisWebhookHandler {
   async start(port: number = 3000, host: string = '0.0.0.0'): Promise<void> {
     this.registerRoutes();
     await this.fastify.listen({ port, host });
-    console.log(`Zellis webhook server listening on ${host}:${port}`);
+    console.log(`Webhook server listening on ${host}:${port}`);
   }
 
   /**
