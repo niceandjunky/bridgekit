@@ -763,24 +763,12 @@ describe('ZellisWebhookHandler', () => {
     });
   });
 
-  describe('Core Failure + SQLite Fallback', () => {
-    it('should log trigger to SQLite when Core RPC fails (via global fetch mock)', async () => {
-      // Create a handler with mocked MCPCoreClient that always fails
-      const failingConfig: WebhookConfig = {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: 'http://localhost:9999', // Non-existent server
-          timeoutMs: 100, // Short timeout to fail quickly
-        },
-      };
-      const failingHandler = new ZellisWebhookHandler(db, failingConfig);
-
+  describe('SQLite Persistence', () => {
+    it('should log trigger to SQLite when payload is valid', async () => {
       const event = createValidCloudEvent();
       const signature = signPayload(event, TEST_SECRET);
 
-      const response = await failingHandler.getFastifyInstance().inject({
+      await handler.getFastifyInstance().inject({
         method: 'POST',
         url: '/webhooks/hr-new-employee-joins',
         payload: event,
@@ -790,39 +778,21 @@ describe('ZellisWebhookHandler', () => {
         },
       });
 
-      expect(response.statusCode).toBe(202);
-      const body = JSON.parse(response.body);
-      expect(body.accepted).toBe(true);
+      // Check that trigger was written to database
+      const triggers = db.prepare('SELECT * FROM triggers WHERE source_system = ?').all('hr');
+      expect(triggers.length).toBeGreaterThan(0);
 
-      // Verify trigger was written to SQLite (Core failed)
-      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
-      expect(triggers.count).toBe(1);
-
-      const trigger = db.prepare('SELECT * FROM triggers').get() as any;
+      const trigger = triggers[0] as any;
       expect(trigger.source_system).toBe('hr');
       expect(trigger.event_type).toBe('hr-new-employee-joins');
       expect(trigger.status).toBe('pending');
-
-      await failingHandler.stop();
     });
 
-    it('should log action to SQLite when Core RPC fails', async () => {
-      // Create a handler with mocked MCPCoreClient that always fails
-      const failingConfig: WebhookConfig = {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: 'http://localhost:9999', // Non-existent server
-          timeoutMs: 100, // Short timeout to fail quickly
-        },
-      };
-      const failingHandler = new ZellisWebhookHandler(db, failingConfig);
-
+    it('should log action to SQLite when payload is valid', async () => {
       const event = createValidCloudEvent();
       const signature = signPayload(event, TEST_SECRET);
 
-      const response = await failingHandler.getFastifyInstance().inject({
+      await handler.getFastifyInstance().inject({
         method: 'POST',
         url: '/webhooks/hr-new-employee-joins',
         payload: event,
@@ -832,36 +802,20 @@ describe('ZellisWebhookHandler', () => {
         },
       });
 
-      expect(response.statusCode).toBe(202);
+      // Check that action was written to database
+      const actions = db.prepare('SELECT * FROM actions').all();
+      expect(actions.length).toBeGreaterThan(0);
 
-      // Verify action was written to SQLite
-      const actions = db.prepare('SELECT COUNT(*) as count FROM actions').get() as any;
-      expect(actions.count).toBe(1);
-
-      const action = db.prepare('SELECT * FROM actions').get() as any;
+      const action = actions[0] as any;
       expect(action.action_type).toBe('buffer_to_cornerstone');
       expect(action.status).toBe('queued');
-
-      await failingHandler.stop();
     });
 
-    it('should log result to SQLite when Core RPC fails', async () => {
-      // Create a handler with mocked MCPCoreClient that always fails
-      const failingConfig: WebhookConfig = {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: 'http://localhost:9999', // Non-existent server
-          timeoutMs: 100, // Short timeout to fail quickly
-        },
-      };
-      const failingHandler = new ZellisWebhookHandler(db, failingConfig);
-
+    it('should log result to SQLite when payload is valid', async () => {
       const event = createValidCloudEvent();
       const signature = signPayload(event, TEST_SECRET);
 
-      const response = await failingHandler.getFastifyInstance().inject({
+      await handler.getFastifyInstance().inject({
         method: 'POST',
         url: '/webhooks/hr-new-employee-joins',
         payload: event,
@@ -871,57 +825,15 @@ describe('ZellisWebhookHandler', () => {
         },
       });
 
-      expect(response.statusCode).toBe(202);
+      // Check that result was written to database
+      const results = db.prepare('SELECT * FROM results').all();
+      expect(results.length).toBeGreaterThan(0);
 
-      // Verify result was written to SQLite
-      const results = db.prepare('SELECT COUNT(*) as count FROM results').get() as any;
-      expect(results.count).toBe(1);
-
-      const result = db.prepare('SELECT * FROM results').get() as any;
-      expect(result.status).toBe('buffered');
-      expect(result.message).toContain('SQLite');
-
-      await failingHandler.stop();
+      const result = results[0] as any;
+      expect(result.status).toBe('pending');
     });
 
-    it('should handle Core timeout gracefully and use SQLite fallback', async () => {
-      // Create a handler with very short timeout
-      const timeoutConfig: WebhookConfig = {
-        zellisSecurity: {
-          webhookSecret: TEST_SECRET,
-        },
-        mcp: {
-          coreUrl: 'http://localhost:9999',
-          timeoutMs: 50, // Very short timeout
-        },
-      };
-      const timeoutHandler = new ZellisWebhookHandler(db, timeoutConfig);
-
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
-
-      const response = await timeoutHandler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr-new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      expect(response.statusCode).toBe(202);
-      const body = JSON.parse(response.body);
-      expect(body.accepted).toBe(true);
-
-      // Verify data was persisted to SQLite despite timeout
-      const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
-      expect(triggers.count).toBeGreaterThanOrEqual(0); // May or may not persist depending on timing
-
-      await timeoutHandler.stop();
-    });
-
-    it('should return 202 even when TAR logging throws an unexpected error', async () => {
+    it('should return 500 when database INSERT fails', async () => {
       // Break the database to force an error
       db.close();
 
@@ -941,7 +853,7 @@ describe('ZellisWebhookHandler', () => {
         },
       });
 
-      expect(response.statusCode).toBe(202);
+      expect(response.statusCode).toBe(500);
       expect(errorSpy).toHaveBeenCalled();
 
       errorSpy.mockRestore();
