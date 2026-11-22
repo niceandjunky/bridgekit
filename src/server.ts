@@ -1,10 +1,16 @@
+import Fastify from 'fastify';
 import { FastifyRequest, FastifyReply } from 'fastify';
 import Bree from 'bree';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from './env.js';
 import { initializeDatabase } from './db/database.js';
-import { WebhookHandler } from './webhooks/handler.js';
+import { PayloadValidator } from './webhooks/payload-validator.js';
+import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
+import { TARLogger } from './webhooks/tar-logger.js';
+import { WebhookHandler } from './webhooks/handler-new.js';
+import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
+import { HealthCheck } from './webhooks/health-check.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -23,22 +29,38 @@ export async function main(): Promise<void> {
     const db = initializeDatabase();
     console.log('[bootstrap] Database ready: .data/core-fallback.db');
 
-    // 3. & 4. & 5. Initialize WebhookHandler with environment config
-    // This creates the Fastify instance and registers webhook routes
+    // 3. & 4. & 5. Initialize webhook handler with decomposed classes
     console.log('[bootstrap] Creating Fastify server...');
-    console.log('[bootstrap] Initializing webhook handler...');
+    console.log('[bootstrap] Initializing webhook handler components...');
+    
+    // Create Fastify instance
+    const fastify = Fastify();
+    
+    // Instantiate dependencies
+    const validator = new PayloadValidator();
+    const deduplicationEngine = new DeduplicationEngine();
+    const tarLogger = new TARLogger();
     const webhookHandler = new WebhookHandler(db, {
       webhookSecrets: config.webhookSecrets,
       hmacVerify: config.hmacVerify === 'true',
-    });
+    }, validator, deduplicationEngine, tarLogger);
+    const orchestrator = new RequestOrchestrator(webhookHandler);
+    const healthCheck = new HealthCheck(db);
 
-    // Get the Fastify instance from handler
-    const fastify = webhookHandler.getFastifyInstance();
-
-    // Register /health endpoint on the same instance
+    // Register /health endpoint
     fastify.get('/health', async (_request: FastifyRequest, reply: FastifyReply) => {
-      return reply.status(200).send({ status: 'ok' });
+      const status = healthCheck.check();
+      const statusCode = status.status === 'healthy' ? 200 : 503;
+      return reply.status(statusCode).send(status);
     });
+
+    // Register webhook handler route
+    fastify.post(
+      '/webhooks/:system/:event',
+      { bodyLimit: 1048576 },
+      (req: FastifyRequest, reply: FastifyReply) =>
+        orchestrator.handleWebhookRequest(req, reply)
+    );
 
     // Log registered routes
     const routesList = ['/health', '/webhooks/{system}/{event}'];
@@ -78,7 +100,7 @@ export async function main(): Promise<void> {
         if (bree) {
           await bree.stop();
         }
-        await webhookHandler.stop();
+        await fastify.close();
         db.close();
         console.log('[bootstrap] Server and database closed cleanly');
         process.exit(0);
