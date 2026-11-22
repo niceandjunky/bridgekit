@@ -32,6 +32,26 @@ export const envSchema = z
     NODE_ENV: z
       .enum(['development', 'production', 'test'])
       .default('development'),
+    SHIPPING_DRIVER: z
+      .enum(['mcp_rpc'])
+      .default('mcp_rpc'),
+    SHIPPING_URL: z
+      .string()
+      .url()
+      .optional(),
+    SHIPPING_SECRET: z
+      .string()
+      .optional(),
+    SHIPPING_INTERVAL_MS: z
+      .string()
+      .default('60000')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error('SHIPPING_INTERVAL_MS must be a positive integer');
+        }
+        return num;
+      }),
   })
   .superRefine((data, ctx) => {
     // If HMAC_VERIFY is true, ZELLIS_WEBHOOK_SECRET is required
@@ -71,10 +91,18 @@ export const config: Readonly<{
   coreMcpUrl: ConfigType['CORE_MCP_URL'];
   port: ConfigType['PORT'];
   nodeEnv: ConfigType['NODE_ENV'];
+  shippingDriver: ConfigType['SHIPPING_DRIVER'];
+  shippingUrl: ConfigType['SHIPPING_URL'];
+  shippingSecret: ConfigType['SHIPPING_SECRET'];
+  shippingIntervalMs: ConfigType['SHIPPING_INTERVAL_MS'];
 }> = {
   hmacVerify: parsedEnv.HMAC_VERIFY,
   zellisWebhookSecret: parsedEnv.ZELLIS_WEBHOOK_SECRET,
   coreMcpUrl: parsedEnv.CORE_MCP_URL,
   port: parsedEnv.PORT,
   nodeEnv: parsedEnv.NODE_ENV,
+  shippingDriver: parsedEnv.SHIPPING_DRIVER,
+  shippingUrl: parsedEnv.SHIPPING_URL,
+  shippingSecret: parsedEnv.SHIPPING_SECRET,
+  shippingIntervalMs: parsedEnv.SHIPPING_INTERVAL_MS,
 };
