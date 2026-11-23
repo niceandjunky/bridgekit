@@ -1,0 +1,303 @@
+import Bree from 'bree';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  SYSTEM_REGISTRY,
+  SYNC_POLICIES,
+  validatePolicies,
+  validateRegistry,
+  type SyncPolicy,
+  type SystemRegistryEntry,
+} from './registry.js';
+import {
+  config,
+  validateSystemConfigs,
+  type SystemConfig,
+  type SystemConfigs,
+} from '../env.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../db/database.js';
+
+export interface BootstrapContext {
+  config: ValidatedBootstrapConfig;
+  database: DatabaseConnection;
+  connections: Readonly<Record<string, SystemConnectionState>>;
+  workers: readonly BootstrapWorker[];
+  scheduler: WorkerScheduler;
+}
+
+export interface ValidatedBootstrapConfig {
+  registry: Readonly<Record<string, SystemRegistryEntry>>;
+  policies: readonly SyncPolicy[];
+  systems: SystemConfigs;
+}
+
+export type SystemConnectionState =
+  | {
+    status: 'connected';
+    connection: unknown;
+  }
+  | {
+    status: 'unavailable';
+    error: string;
+  };
+
+type BootstrapLogger = Pick<Console, 'info' | 'warn' | 'error'>;
+
+export interface BootstrapWorker {
+  name: string;
+  path: string;
+  interval: number;
+}
+
+export interface WorkerScheduler {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export interface WorkerSchedulerOptions {
+  root: string;
+  jobs: readonly BootstrapWorker[];
+}
+
+export interface BootstrapDependencies {
+  validateRegistry: (
+    registry?: Readonly<Record<string, SystemRegistryEntry>>,
+  ) => true;
+  validatePolicies: (
+    policies?: readonly SyncPolicy[],
+    registry?: Readonly<Record<string, SystemRegistryEntry>>,
+  ) => true;
+  validateSystemConfigs: (
+    environment?: Readonly<Record<string, string | undefined>>,
+    registry?: Readonly<Record<string, SystemRegistryEntry>>,
+  ) => SystemConfigs;
+  initializeDatabase: (dbPath?: string) => DatabaseConnection;
+  initializeSystemConnection: (
+    name: string,
+    config: SystemConfig,
+  ) => Promise<unknown>;
+  createWorkerScheduler: (
+    options: WorkerSchedulerOptions,
+  ) => WorkerScheduler;
+  logger: BootstrapLogger;
+}
+
+export interface BootstrapOptions {
+  registry?: Readonly<Record<string, SystemRegistryEntry>>;
+  policies?: readonly SyncPolicy[];
+  environment?: Readonly<Record<string, string | undefined>>;
+  workerJobs?: readonly BootstrapWorker[];
+  dependencies?: Partial<BootstrapDependencies>;
+}
+
+const modulePath = fileURLToPath(import.meta.url);
+const workerRoot = path.join(path.dirname(modulePath), '../workers');
+const workerExtension = path.extname(modulePath);
+
+function createDefaultWorkerJobs(): readonly BootstrapWorker[] {
+  const jobs: BootstrapWorker[] = [
+    {
+      name: 'cleanup-worker',
+      path: path.join(workerRoot, `cleanup-worker${workerExtension}`),
+      interval: config.cleanupIntervalMs,
+    },
+  ];
+
+  if (config.shippingDriver === 'mcp_rpc') {
+    jobs.unshift({
+      name: 'shipping-worker',
+      path: path.join(workerRoot, `shipping-worker${workerExtension}`),
+      interval: config.shippingIntervalMs,
+    });
+  }
+
+  return jobs;
+}
+
+const defaultDependencies: BootstrapDependencies = {
+  validateRegistry,
+  validatePolicies,
+  validateSystemConfigs,
+  initializeDatabase,
+  initializeSystemConnection: async (name, config) => {
+    if (config.type === 'sqlite') {
+      const database = initializeDatabase(config.connection);
+      database.prepare('SELECT 1').get();
+      return database;
+    }
+
+    throw new Error(
+      `No ${config.type} connection initializer is registered for ${name}`,
+    );
+  },
+  createWorkerScheduler: ({ root, jobs }) =>
+    new Bree({
+      root,
+      jobs: [...jobs],
+    }),
+  logger: console,
+};
+
+function bootstrapError(step: number, name: string, error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(`Bootstrap step ${step} (${name}) failed: ${message}`, {
+    cause: error,
+  });
+}
+
+export async function bootstrap(
+  options: BootstrapOptions = {},
+): Promise<BootstrapContext> {
+  const registry = options.registry ?? SYSTEM_REGISTRY;
+  const policies = options.policies ?? SYNC_POLICIES;
+  const dependencies = {
+    ...defaultDependencies,
+    ...options.dependencies,
+  };
+
+  try {
+    dependencies.validateRegistry(registry);
+    dependencies.validatePolicies(policies, registry);
+  } catch (error) {
+    throw bootstrapError(1, 'registry validation', error);
+  }
+
+  let systemConfigs: SystemConfigs;
+  try {
+    systemConfigs = dependencies.validateSystemConfigs(
+      options.environment,
+      registry,
+    );
+  } catch (error) {
+    throw bootstrapError(2, 'environment validation', error);
+  }
+
+  let database: DatabaseConnection | undefined;
+  try {
+    const appConfig = systemConfigs.app;
+    if (!appConfig) {
+      throw new Error('APP system configuration is required');
+    }
+    database = dependencies.initializeDatabase(appConfig.connection);
+    database.prepare('SELECT 1').get();
+  } catch (error) {
+    if (database !== undefined) {
+      try {
+        database.close();
+      } catch (closeError) {
+        dependencies.logger.error(
+          '[bootstrap] Failed to close APP database after connectivity failure:',
+          closeError,
+        );
+      }
+    }
+    throw bootstrapError(3, 'APP database initialization', error);
+  }
+  if (database === undefined) {
+    throw bootstrapError(
+      3,
+      'APP database initialization',
+      new Error('APP database was not initialized'),
+    );
+  }
+
+  const connections: Record<string, SystemConnectionState> = {};
+  for (const [name, systemConfig] of Object.entries(systemConfigs)) {
+    if (name === 'app') continue;
+
+    try {
+      const connection = await dependencies.initializeSystemConnection(
+        name,
+        systemConfig,
+      );
+      connections[name] = {
+        status: 'connected',
+        connection,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      connections[name] = {
+        status: 'unavailable',
+        error: message,
+      };
+      dependencies.logger.warn(
+        `[bootstrap] System ${name} is unavailable: ${message}`,
+      );
+    }
+  }
+
+  const workers = options.workerJobs ?? createDefaultWorkerJobs();
+  let scheduler: WorkerScheduler | undefined;
+  try {
+    scheduler = dependencies.createWorkerScheduler({
+      root: workerRoot,
+      jobs: workers,
+    });
+    await scheduler.start();
+  } catch (error) {
+    if (typeof scheduler !== 'undefined') {
+      try {
+        await scheduler.stop();
+      } catch (stopError) {
+        dependencies.logger.error(
+          '[bootstrap] Failed to stop worker scheduler after startup failure:',
+          stopError,
+        );
+      }
+    }
+    database.close();
+    throw bootstrapError(5, 'worker initialization', error);
+  }
+
+  if (scheduler === undefined) {
+    database.close();
+    throw bootstrapError(
+      5,
+      'worker initialization',
+      new Error('Worker scheduler was not created'),
+    );
+  }
+
+  const enabledSystems = Object.entries(registry)
+    .filter(([, system]) => system.enabled)
+    .map(([name]) => name);
+  const syncPolicies = policies.map(
+    (policy) => `${policy.source} -> ${policy.target} (${policy.entity})`,
+  );
+  dependencies.logger.info(
+    `[bootstrap] Enabled systems: ${enabledSystems.join(', ') || '(none)'}`,
+  );
+  dependencies.logger.info(
+    `[bootstrap] Sync policies: ${syncPolicies.join(', ') || '(none)'}`,
+  );
+  dependencies.logger.info(
+    `[bootstrap] System connections: ${Object.entries(connections)
+      .map(([name, connection]) => {
+        const suffix = connection.status === 'connected'
+          ? 'connected'
+          : `unavailable (${connection.error})`;
+        return `${name} ${suffix}`;
+      })
+      .join(', ') || '(none)'}`,
+  );
+  dependencies.logger.info(
+    `[bootstrap] Workers: ${workers
+      .map((worker) => `${worker.name} (${worker.interval}ms)`)
+      .join(', ') || '(none)'}`,
+  );
+
+  return {
+    config: {
+      registry,
+      policies,
+      systems: systemConfigs,
+    },
+    database,
+    connections,
+    workers,
+    scheduler,
+  };
+}

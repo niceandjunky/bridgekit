@@ -6,6 +6,13 @@
 
 export { initializeDatabase } from './db/database.js';
 export type { DatabaseConnection } from './db/database.js';
+export { bootstrap } from './systems/bootstrap.js';
+export type {
+  BootstrapContext,
+  BootstrapOptions,
+  BootstrapWorker,
+  ValidatedBootstrapConfig,
+} from './systems/bootstrap.js';
 
 // New decomposed classes (Phase 1)
 export { PayloadValidator, ValidationError } from './webhooks/payload-validator.js';

@@ -1,10 +1,8 @@
 import Fastify from 'fastify';
-import { FastifyRequest, FastifyReply } from 'fastify';
-import Bree from 'bree';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from './env.js';
-import { initializeDatabase } from './db/database.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
 import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
 import { TARLogger } from './webhooks/tar-logger.js';
@@ -12,32 +10,74 @@ import { WebhookHandler } from './webhooks/handler-new.js';
 import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 import { HealthCheck } from './webhooks/health-check.js';
 import { registerActionStatusRoute } from './actions/status-route.js';
+import {
+  bootstrap,
+  type BootstrapContext,
+} from './systems/bootstrap.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export interface MainOptions {
+  bootstrapApplication?: () => Promise<BootstrapContext>;
+  createServer?: () => FastifyInstance;
+  host?: string;
+  port?: number;
+  registerSignalHandlers?: boolean;
+}
+
+export interface ServerRuntime {
+  bootstrapContext: BootstrapContext;
+  fastify: FastifyInstance;
+  close(): Promise<void>;
+}
 
 /**
  * Main server initialization function
  */
-export async function main(): Promise<void> {
-  let bree: Bree | null = null;
+export async function main(
+  options: MainOptions = {},
+): Promise<ServerRuntime> {
+  const bootstrapContext = await (
+    options.bootstrapApplication ?? bootstrap
+  )();
+  const { database: db, scheduler } = bootstrapContext;
+  const fastify = (options.createServer ?? (() => Fastify()))();
+  let closePromise: Promise<void> | undefined;
+  let removeSignalHandlers = (): void => {};
+
+  const close = (): Promise<void> => {
+    closePromise ??= (async () => {
+      removeSignalHandlers();
+      const errors: unknown[] = [];
+
+      try {
+        await scheduler.stop();
+      } catch (error) {
+        errors.push(error);
+      }
+      try {
+        await fastify.close();
+      } catch (error) {
+        errors.push(error);
+      }
+      try {
+        db.close();
+      } catch (error) {
+        errors.push(error);
+      }
+
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, 'Failed to close all server resources');
+      }
+    })();
+    return closePromise;
+  };
 
   try {
-    // 1. Environment config is already validated in env.ts via import
-    console.log('[bootstrap] Environment configuration validated');
-
-    // 2. Initialize database
-    console.log('[bootstrap] Initializing database...');
-    const db = initializeDatabase();
-    console.log('[bootstrap] Database ready: .data/core-fallback.db');
-
-    // 3. & 4. & 5. Initialize webhook handler with decomposed classes
     console.log('[bootstrap] Creating Fastify server...');
     console.log('[bootstrap] Initializing webhook handler components...');
-    
-    // Create Fastify instance
-    const fastify = Fastify();
-    
-    // Instantiate dependencies
+
     const validator = new PayloadValidator();
     const deduplicationEngine = new DeduplicationEngine();
     const tarLogger = new TARLogger();
@@ -64,82 +104,64 @@ export async function main(): Promise<void> {
     );
     registerActionStatusRoute(fastify, db, config.actionOverrideToken);
 
-    // Log registered routes
     const routesList = ['/health', '/webhooks/{system}/{event}', '/actions/{id}/status'];
     console.log(`[bootstrap] Routes registered: ${routesList.join(', ')}`);
 
-    // 5b. Initialize Bree worker scheduler for shipping and cleanup
-    console.log('[bootstrap] Initializing Bree worker scheduler...');
-    const jobs = [
-      {
-        name: 'cleanup-worker',
-        path: path.join(__dirname, 'workers/cleanup-worker.ts'),
-        interval: config.cleanupIntervalMs,
-      },
-    ];
+    const host = options.host ?? '0.0.0.0';
+    const port = options.port ?? config.port;
+    console.log(`[bootstrap] Starting Fastify server on http://${host}:${port}...`);
+    await fastify.listen({ port, host });
+    console.log(`[bootstrap] Fastify server listening on http://${host}:${port}`);
 
-    // Only add shipping worker if shipping is enabled
-    if (config.shippingDriver === 'mcp_rpc') {
-      jobs.unshift({
-        name: 'shipping-worker',
-        path: path.join(__dirname, 'workers/shipping-worker.ts'),
-        interval: config.shippingIntervalMs,
-      });
-    }
-
-    bree = new Bree({
-      root: path.join(__dirname, 'workers'),
-      jobs,
-    });
-
-    await bree.start();
-    console.log(`[bootstrap] Bree worker scheduler started`);
-    if (config.shippingDriver === 'mcp_rpc') {
-      console.log(`[bootstrap]   - shipping-worker: ${config.shippingIntervalMs}ms interval`);
-    } else {
-      console.log(`[bootstrap]   - shipping-worker: disabled (SHIPPING_DRIVER=none)`);
-    }
-    console.log(`[bootstrap]   - cleanup-worker: ${config.cleanupIntervalMs}ms interval`);
-
-    // 6. Start server on configured PORT
-    console.log(`[bootstrap] Starting Fastify server on http://0.0.0.0:${config.port}...`);
-    await fastify.listen({ port: config.port, host: '0.0.0.0' });
-    console.log(`[bootstrap] Fastify server listening on http://0.0.0.0:${config.port}`);
-
-    // 7. Graceful shutdown handlers
-    const gracefulShutdown = async (signal: string): Promise<void> => {
-      console.log(`\n[bootstrap] Received ${signal}, shutting down gracefully...`);
-      try {
-        if (bree) {
-          await bree.stop();
+    if (options.registerSignalHandlers !== false) {
+      const gracefulShutdown = async (signal: string): Promise<void> => {
+        console.log(`\n[bootstrap] Received ${signal}, shutting down gracefully...`);
+        try {
+          await close();
+          console.log('[bootstrap] Server and database closed cleanly');
+          process.exit(0);
+        } catch (error) {
+          console.error('[bootstrap] Error during shutdown:', error);
+          process.exit(1);
         }
-        await fastify.close();
-        db.close();
-        console.log('[bootstrap] Server and database closed cleanly');
-        process.exit(0);
-      } catch (error) {
-        console.error('[bootstrap] Error during shutdown:', error);
-        process.exit(1);
-      }
-    };
-
-    process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-    process.on('SIGINT', () => gracefulShutdown('SIGINT'));
-  } catch (error) {
-    console.error('[bootstrap] Fatal error during initialization:', error);
-    if (bree) {
-      try {
-        await bree.stop();
-      } catch (stopError) {
-        console.error('[bootstrap] Error stopping Bree:', stopError);
-      }
+      };
+      const handleSigterm = (): void => {
+        void gracefulShutdown('SIGTERM');
+      };
+      const handleSigint = (): void => {
+        void gracefulShutdown('SIGINT');
+      };
+      process.on('SIGTERM', handleSigterm);
+      process.on('SIGINT', handleSigint);
+      removeSignalHandlers = (): void => {
+        process.off('SIGTERM', handleSigterm);
+        process.off('SIGINT', handleSigint);
+      };
     }
-    process.exit(1);
+
+    return {
+      bootstrapContext,
+      fastify,
+      close,
+    };
+  } catch (error) {
+    try {
+      await close();
+    } catch (closeError) {
+      throw new AggregateError(
+        [error, closeError],
+        'Server startup failed and cleanup also failed',
+        { cause: closeError },
+      );
+    }
+    throw error;
   }
 }
 
-// Run the server
-main().catch((error) => {
-  console.error('[bootstrap] Unhandled error:', error);
-  process.exit(1);
-});
+const modulePath = fileURLToPath(import.meta.url);
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(modulePath)) {
+  main().catch((error) => {
+    console.error('[bootstrap] Unhandled error:', error);
+    process.exit(1);
+  });
+}
