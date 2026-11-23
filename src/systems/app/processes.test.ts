@@ -805,7 +805,7 @@ describe('employee reconciliation process', () => {
 
     await expect(
       createEmployeeReconciliationProcess(appDb).run(),
-    ).rejects.toThrow('Employee reconciliation failed: mapping write failed');
+    ).resolves.toBeUndefined();
 
     expect(appDb.prepare(
       'SELECT COUNT(*) AS count FROM mappings',
@@ -862,7 +862,7 @@ describe('employee reconciliation process', () => {
       },
       syncPolicy: {
         fullCoverage: false,
-        exclusivity: false,
+        exclusive: false,
       },
     }, 5000).run();
 
@@ -937,5 +937,79 @@ describe('employee reconciliation process', () => {
       WHERE reconciliation_state = 'MAPPED'
         AND reconciled_at IS NOT NULL
     `).get()).toEqual({ count: 2 });
+  });
+
+  it('reviews a match that would reuse one system mapping twice', async () => {
+    insertSyncLog(appDb, {
+      id: 'hr-exclusive',
+      systemId: 'system-hr',
+      externalId: 'hr-exclusive-1',
+      payload: {
+        id: 'hr-exclusive-1',
+        firstName: 'Jane',
+        lastName: 'Doe',
+        email: 'exclusive@example.com',
+      },
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-existing-exclusive',
+      systemId: 'system-learning',
+      externalId: 'learning-existing-1',
+      payload: {
+        id: 'learning-existing-1',
+        firstName: 'Other',
+        lastName: 'Person',
+        email: 'other@example.com',
+      },
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-candidate-exclusive',
+      systemId: 'system-learning',
+      externalId: 'learning-candidate-1',
+      payload: {
+        id: 'learning-candidate-1',
+        firstName: 'Jane',
+        lastName: 'Doe',
+        email: 'exclusive@example.com',
+      },
+    });
+    const insertMapping = appDb.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES (?, 'entity-employee', ?, 'canonical-exclusive', ?, 'MAPPED')
+    `);
+    insertMapping.run(
+      'mapped-hr-exclusive',
+      'system-hr',
+      'hr-exclusive-1',
+    );
+    insertMapping.run(
+      'mapped-learning-existing-exclusive',
+      'system-learning',
+      'learning-existing-1',
+    );
+
+    await createEmployeeReconciliationProcess(appDb).run();
+
+    expect(appDb.prepare(`
+      SELECT external_id, state FROM mappings
+      WHERE system_id = 'system-learning'
+      ORDER BY external_id
+    `).all()).toEqual([
+      {
+        external_id: 'learning-candidate-1',
+        state: 'PENDING_MANUAL_REVIEW',
+      },
+      {
+        external_id: 'learning-existing-1',
+        state: 'MAPPED',
+      },
+    ]);
+    expect(appDb.prepare(`
+      SELECT reconciliation_state FROM sync_logs
+      WHERE id = 'learning-candidate-exclusive'
+    `).get()).toEqual({
+      reconciliation_state: 'PENDING_MANUAL_REVIEW',
+    });
   });
 });

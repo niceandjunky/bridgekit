@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { ReconciliationState } from '../../db/database.js';
+import type { SyncPolicy } from '../registry.js';
 import type { MatchingRules } from './entities/employee.matching-rules.js';
 import { matchRecords } from './entities/employee.matching-rules.js';
 
@@ -30,10 +31,8 @@ export type PollingWorkerInterface = PollingProcess;
 export type ReconciliationWorkerInterface = PollingProcess;
 export type ReconciliationProcessRegistry = PollingProcessRegistry;
 
-export interface ReconciliationSyncPolicy {
-  fullCoverage?: boolean;
-  exclusivity?: boolean;
-}
+export type ReconciliationSyncPolicy =
+  Partial<Pick<SyncPolicy, 'fullCoverage' | 'exclusive'>>;
 
 export interface ReconciliationProcessDependencies {
   appDatabase: Database.Database;
@@ -255,7 +254,11 @@ export function createReconciliationProcess(
     name: `reconcile-${dependencies.entityId}`,
     intervalMs,
     run: async () => {
-      await reconcileEmployeeRecords(dependencies);
+      try {
+        await reconcileEmployeeRecords(dependencies);
+      } catch {
+        // reconcileEmployeeRecords records the failure in reconciliation_runs.
+      }
     },
   };
 }
@@ -383,6 +386,31 @@ export async function reconcileEmployeeRecords(
             singleCandidate.target.log,
           ) ??
           randomUUID();
+        const violatesMappedExclusivity =
+          hasOtherMappedExternalRecord(
+            database,
+            dependencies,
+            group.source.log,
+            internalId,
+          ) ||
+          hasOtherMappedExternalRecord(
+            database,
+            dependencies,
+            singleCandidate.target.log,
+            internalId,
+          );
+
+        if (violatesMappedExclusivity) {
+          queuePendingGroup(
+            database,
+            dependencies,
+            [group.source, singleCandidate.target],
+            outcomes,
+            desiredMappings,
+          );
+          continue;
+        }
+
         queueMapping(
           desiredMappings,
           group.source.log,
@@ -823,10 +851,14 @@ function validateSyncPolicy(
   dependencies: ReconciliationProcessDependencies,
 ): boolean {
   const fullCoverage = policy?.fullCoverage ?? true;
-  const exclusivity = policy?.exclusivity ?? true;
+  const exclusive = policy?.exclusive ?? true;
   const coverageSatisfied = !fullCoverage ||
-    records.every((parsed) => outcomes.get(parsed.log.id) === 'MAPPED');
-  const exclusiveViolations = exclusivity
+    records
+      .filter((parsed) =>
+        parsed.log.system_id === dependencies.sourceSystemId,
+      )
+      .every((parsed) => outcomes.get(parsed.log.id) === 'MAPPED');
+  const exclusiveViolations = exclusive
     ? database.prepare(`
         SELECT COUNT(*) AS count
         FROM (
@@ -840,7 +872,14 @@ function validateSyncPolicy(
       `).get(dependencies.entityId) as { count: number }
     : { count: 0 };
 
-  return coverageSatisfied && exclusiveViolations.count === 0;
+  const targetCovered = !exclusive ||
+    records
+      .filter((parsed) =>
+        parsed.log.system_id === dependencies.targetSystemId,
+      )
+      .every((parsed) => outcomes.get(parsed.log.id) === 'MAPPED');
+
+  return coverageSatisfied && targetCovered && exclusiveViolations.count === 0;
 }
 
 function findMappedIdentity(
@@ -862,6 +901,29 @@ function findMappedIdentity(
   ) as { internal_id: string } | undefined;
 
   return mapping?.internal_id;
+}
+
+function hasOtherMappedExternalRecord(
+  database: Database.Database,
+  dependencies: ReconciliationProcessDependencies,
+  log: LatestSyncLog,
+  internalId: string,
+): boolean {
+  return database.prepare(`
+    SELECT 1
+    FROM mappings
+    WHERE entity_id = ?
+      AND system_id = ?
+      AND internal_id = ?
+      AND external_id != ?
+      AND state = 'MAPPED'
+    LIMIT 1
+  `).get(
+    dependencies.entityId,
+    log.system_id,
+    internalId,
+    log.external_id,
+  ) !== undefined;
 }
 
 function markSyncLogsState(
