@@ -39,6 +39,10 @@ export const envSchema = z
     SHIPPING_SECRET: z
       .string()
       .optional(),
+    ACTION_OVERRIDE_TOKEN: z
+      .string()
+      .min(1)
+      .optional(),
     SHIPPING_INTERVAL_MS: z
       .string()
       .default('60000')
@@ -46,6 +50,16 @@ export const envSchema = z
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
           throw new Error('SHIPPING_INTERVAL_MS must be a positive integer');
+        }
+        return num;
+      }),
+    STUCK_THRESHOLD_SECONDS: z
+      .string()
+      .default('300')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error('STUCK_THRESHOLD_SECONDS must be a positive integer');
         }
         return num;
       }),
@@ -132,7 +146,9 @@ export const config: Readonly<{
   shippingDriver: ConfigType['SHIPPING_DRIVER'];
   shippingUrl: ConfigType['SHIPPING_URL'];
   shippingSecret: ConfigType['SHIPPING_SECRET'];
+  actionOverrideToken: ConfigType['ACTION_OVERRIDE_TOKEN'];
   shippingIntervalMs: ConfigType['SHIPPING_INTERVAL_MS'];
+  stuckThresholdSeconds: ConfigType['STUCK_THRESHOLD_SECONDS'];
   cleanupIntervalMs: ConfigType['CLEANUP_INTERVAL_MS'];
   retentionDaysShipped: ConfigType['RETENTION_DAYS_SHIPPED'];
   retentionDaysUnshipped: ConfigType['RETENTION_DAYS_UNSHIPPED'];
@@ -147,7 +163,9 @@ export const config: Readonly<{
   shippingDriver: parsedEnv.SHIPPING_DRIVER,
   shippingUrl: parsedEnv.SHIPPING_URL,
   shippingSecret: parsedEnv.SHIPPING_SECRET,
+  actionOverrideToken: parsedEnv.ACTION_OVERRIDE_TOKEN,
   shippingIntervalMs: parsedEnv.SHIPPING_INTERVAL_MS,
+  stuckThresholdSeconds: parsedEnv.STUCK_THRESHOLD_SECONDS,
   cleanupIntervalMs: parsedEnv.CLEANUP_INTERVAL_MS,
   retentionDaysShipped: parsedEnv.RETENTION_DAYS_SHIPPED,
   retentionDaysUnshipped: parsedEnv.RETENTION_DAYS_UNSHIPPED,
