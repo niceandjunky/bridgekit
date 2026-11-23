@@ -14,10 +14,22 @@ import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import { migrateActionsStatus } from './migrations/006_add_actions_status.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export type DatabaseConnection = Database.Database;
+export type ActionStatus = 'PENDING' | 'SHIPPED' | 'FAILED' | 'PROCESSING';
+
+export interface ActionRecord {
+  id: string;
+  transaction_id: string;
+  action_type: string;
+  status: ActionStatus;
+  raw_payload: unknown;
+  created_at: string;
+  logged_to_core_at: string | null;
+}
 
 /**
  * Initialize the database with migrations.
@@ -66,6 +78,7 @@ function runMigrations(db: DatabaseConnection): void {
     { version: 3, name: 'Create actions table', fn: createActionsTable },
     { version: 4, name: 'Create results table', fn: createResultsTable },
     { version: 5, name: 'Update triggers table with shipped_to_core_at', fn: updateTriggersTableMigration },
+    { version: 6, name: 'Add action processing status', fn: migrateActionsStatus },
   ];
 
   for (const migration of migrations) {
@@ -150,7 +163,7 @@ function createActionsTable(db: DatabaseConnection): void {
       id TEXT PRIMARY KEY,
       transaction_id TEXT NOT NULL UNIQUE,
       action_type TEXT NOT NULL,
-      status TEXT DEFAULT 'queued',
+      status TEXT NOT NULL DEFAULT 'PENDING',
       raw_payload JSON,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       logged_to_core_at TIMESTAMP,
