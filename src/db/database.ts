@@ -16,6 +16,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { migrateActionsStatus } from './migrations/006_add_actions_status.js';
 import { migrateActionsUpdatedAt } from './migrations/007_add_actions_updated_at.js';
+import { migratePluggableArchitectureTables } from './migrations/008_add_pluggable_architecture_tables.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +32,87 @@ export interface ActionRecord {
   created_at: string;
   updated_at: string;
   logged_to_core_at: string | null;
+}
+
+export interface SystemRecord {
+  id: string;
+  name: string;
+  type: string;
+  enabled: number;
+  created_at: string;
+}
+
+export interface EntityRecord {
+  id: string;
+  name: string;
+  zod_schema: unknown;
+  created_at: string;
+}
+
+export type MappingState =
+  | 'UNMAPPED'
+  | 'PENDING_MANUAL_REVIEW'
+  | 'MAPPED'
+  | 'ARCHIVED';
+
+export interface MappingRecord {
+  id: string;
+  entity_id: string;
+  system_id: string;
+  internal_id: string;
+  external_id: string;
+  identifier: string | null;
+  state: MappingState;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ReconciliationState =
+  | 'UNMAPPED'
+  | 'PENDING_MANUAL_REVIEW'
+  | 'MAPPED';
+
+export interface SyncLogRecord {
+  id: string;
+  system_id: string;
+  entity_id: string;
+  external_id: string;
+  identifier: string | null;
+  payload: unknown;
+  sync_run_id: string;
+  reconciliation_state: ReconciliationState;
+  reconciled_at: string | null;
+  created_at: string;
+}
+
+export type PollingRunStatus = 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED';
+
+export interface PollingRunRecord {
+  id: string;
+  system_id: string;
+  entity_id: string | null;
+  started_at: string;
+  completed_at: string | null;
+  record_count: number;
+  error_message: string | null;
+  status: PollingRunStatus;
+}
+
+export type ReconciliationRunStatus = 'RUNNING' | 'SUCCESS' | 'PARTIAL';
+
+export interface ReconciliationRunRecord {
+  id: string;
+  source_system_id: string;
+  target_system_id: string;
+  entity_id: string;
+  started_at: string;
+  completed_at: string | null;
+  matched_count: number;
+  unmapped_count: number;
+  pending_manual_review_count: number;
+  status: ReconciliationRunStatus;
+  policy_satisfied: number | null;
+  status_message: string | null;
 }
 
 /**
@@ -53,6 +135,7 @@ export function initializeDatabase(dbPath?: string): DatabaseConnection {
   // Enable foreign keys and strict mode
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
+  db.pragma('foreign_keys = ON');
   
   // Run migrations
   runMigrations(db);
@@ -82,6 +165,7 @@ function runMigrations(db: DatabaseConnection): void {
     { version: 5, name: 'Update triggers table with shipped_to_core_at', fn: updateTriggersTableMigration },
     { version: 6, name: 'Add action processing status', fn: migrateActionsStatus },
     { version: 7, name: 'Add action updated timestamp', fn: migrateActionsUpdatedAt },
+    { version: 8, name: 'Add pluggable architecture tables', fn: migratePluggableArchitectureTables },
   ];
 
   for (const migration of migrations) {
@@ -231,8 +315,13 @@ function createResultsTable(db: DatabaseConnection): void {
  * This migration is idempotent and safe to run on existing databases.
  */
 function updateTriggersTableMigration(db: DatabaseConnection): void {
-  // Add shipped_to_core_at column if it doesn't already exist
-  db.exec(`
-    ALTER TABLE triggers ADD COLUMN shipped_to_core_at TIMESTAMP
-  `);
+  const columns = db.prepare('PRAGMA table_info(triggers)').all() as Array<{
+    name: string;
+  }>;
+
+  if (!columns.some((column) => column.name === 'shipped_to_core_at')) {
+    db.exec(`
+      ALTER TABLE triggers ADD COLUMN shipped_to_core_at TIMESTAMP
+    `);
+  }
 }
