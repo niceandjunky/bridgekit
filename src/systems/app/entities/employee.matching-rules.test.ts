@@ -1,0 +1,241 @@
+import { describe, expect, it } from 'vitest';
+import { ZodError } from 'zod';
+import {
+  EmployeeMatchingRules,
+  loadMatchingRules,
+  matchRecords,
+  type MatchingRules,
+} from './employee.matching-rules';
+
+describe('employee matching rules', () => {
+  it('configures the employee identity fields', () => {
+    expect(EmployeeMatchingRules).toEqual({
+      fullMatch: ['firstName', 'lastName', 'email'],
+      partialMatch: ['email'],
+    });
+  });
+
+  it('maps records when every full-match field is strictly equal', () => {
+    const recordA = {
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+    };
+    const recordB = { ...recordA };
+
+    expect(matchRecords(recordA, recordB, EmployeeMatchingRules)).toBe(
+      'MAPPED',
+    );
+  });
+
+  it('gives a full match precedence over a matching partial rule', () => {
+    const record = {
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+    };
+
+    expect(matchRecords(record, record, EmployeeMatchingRules)).toBe('MAPPED');
+  });
+
+  it('requests manual review when only an allowed partial field matches', () => {
+    const recordA = {
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+    };
+    const recordB = {
+      firstName: 'Augusta',
+      lastName: 'King',
+      email: 'ada@example.com',
+    };
+
+    expect(matchRecords(recordA, recordB, EmployeeMatchingRules)).toBe(
+      'PENDING_MANUAL_REVIEW',
+    );
+  });
+
+  it('returns unmapped when no full or partial field matches', () => {
+    const rules = {
+      fullMatch: ['employeeId', 'email'],
+      partialMatch: ['email'],
+    };
+
+    expect(
+      matchRecords(
+        { employeeId: 1, email: 'one@example.com' },
+        { employeeId: 2, email: 'two@example.com' },
+        rules,
+      ),
+    ).toBe('UNMAPPED');
+  });
+
+  it('requires every full-match field and only one partial-match field', () => {
+    const rules = {
+      fullMatch: ['employeeId', 'email'],
+      partialMatch: ['phone', 'employeeNumber'],
+    };
+
+    expect(
+      matchRecords(
+        { employeeId: 1, email: 'one@example.com', phone: '123' },
+        { employeeId: 1, email: 'one@example.com', phone: '456' },
+        rules,
+      ),
+    ).toBe('MAPPED');
+
+    expect(
+      matchRecords(
+        { employeeId: 1, email: 'one@example.com', phone: '123' },
+        { employeeId: 2, email: 'one@example.com', phone: '123' },
+        rules,
+      ),
+    ).toBe('PENDING_MANUAL_REVIEW');
+  });
+
+  it.each([
+    ['case', 'Ada@Example.com', 'ada@example.com'],
+    ['whitespace', 'ada@example.com', ' ada@example.com'],
+  ])('does not ignore %s differences', (_difference, valueA, valueB) => {
+    const rules = {
+      fullMatch: ['email'],
+      partialMatch: ['email'],
+    };
+
+    expect(
+      matchRecords({ email: valueA }, { email: valueB }, rules),
+    ).toBe('UNMAPPED');
+  });
+
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['object', { id: 1 }],
+    ['array', ['id']],
+  ])('does not match %s values even when both sides share them', (_type, value) => {
+    const rules = {
+      fullMatch: ['value'],
+      partialMatch: ['value'],
+    };
+
+    expect(matchRecords({ value }, { value }, rules)).toBe('UNMAPPED');
+  });
+
+  it('does not match missing fields or inherited fields', () => {
+    const rules = {
+      fullMatch: ['value'],
+      partialMatch: ['value'],
+    };
+    const inherited = {};
+    Object.setPrototypeOf(inherited, { value: 'same' });
+
+    expect(matchRecords({}, {}, rules)).toBe('UNMAPPED');
+    expect(matchRecords(inherited, inherited, rules)).toBe('UNMAPPED');
+  });
+
+  it.each([
+    ['string with special characters', `O'Neil+test@example.com`],
+    ['number', 42],
+    ['boolean', false],
+    ['bigint', 42n],
+  ])('matches the same primitive %s value strictly', (_type, value) => {
+    const rules = {
+      fullMatch: ['value'],
+      partialMatch: [],
+    };
+
+    expect(matchRecords({ value }, { value }, rules)).toBe('MAPPED');
+  });
+
+  it('does not coerce different primitive values', () => {
+    const rules = {
+      fullMatch: ['value'],
+      partialMatch: ['value'],
+    };
+
+    expect(matchRecords({ value: 42 }, { value: '42' }, rules)).toBe(
+      'UNMAPPED',
+    );
+    expect(matchRecords({ value: 1 }, { value: true }, rules)).toBe(
+      'UNMAPPED',
+    );
+  });
+
+  it('does not treat dotted field names as nested paths', () => {
+    const rules = {
+      fullMatch: ['profile.email'],
+      partialMatch: [],
+    };
+
+    expect(
+      matchRecords(
+        { profile: { email: 'same@example.com' } },
+        { profile: { email: 'same@example.com' } },
+        rules,
+      ),
+    ).toBe('UNMAPPED');
+  });
+
+  it('loads valid rules, including an empty partial-match list', () => {
+    expect(
+      loadMatchingRules({
+        fullMatch: ['email'],
+        partialMatch: [],
+      }),
+    ).toEqual({
+      fullMatch: ['email'],
+      partialMatch: [],
+    });
+  });
+
+  it('allows the same field in full and partial match lists', () => {
+    expect(
+      loadMatchingRules({
+        fullMatch: ['email'],
+        partialMatch: ['email'],
+      }),
+    ).toEqual({
+      fullMatch: ['email'],
+      partialMatch: ['email'],
+    });
+  });
+
+  it.each([
+    ['missing full-match fields', { partialMatch: [] }],
+    ['empty full-match fields', { fullMatch: [], partialMatch: [] }],
+    ['empty full-match name', { fullMatch: [''], partialMatch: [] }],
+    ['empty partial-match name', { fullMatch: ['email'], partialMatch: [''] }],
+    [
+      'duplicate full-match fields',
+      { fullMatch: ['email', 'email'], partialMatch: [] },
+    ],
+    [
+      'duplicate partial-match fields',
+      { fullMatch: ['email'], partialMatch: ['name', 'name'] },
+    ],
+    ['non-string field', { fullMatch: [1], partialMatch: [] }],
+    ['non-array fields', { fullMatch: 'email', partialMatch: [] }],
+  ])('throws a ZodError for %s', (_description, input) => {
+    expect(() => loadMatchingRules(input)).toThrow(ZodError);
+  });
+
+  it('does not mutate records or rules while matching', () => {
+    const recordA = Object.freeze({
+      email: 'ada@example.com',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+    });
+    const recordB = Object.freeze({ ...recordA });
+    const rules: MatchingRules = {
+      fullMatch: ['firstName', 'lastName', 'email'],
+      partialMatch: ['email'],
+    };
+    Object.freeze(rules.fullMatch);
+    Object.freeze(rules.partialMatch);
+    Object.freeze(rules);
+
+    expect(
+      matchRecords(recordA, recordB, rules),
+    ).toBe('MAPPED');
+  });
+});
