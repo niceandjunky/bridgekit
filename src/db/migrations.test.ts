@@ -334,6 +334,90 @@ describe('Database Migrations', () => {
   });
 
   describe('actions table', () => {
+    it('should migrate legacy queued actions to PENDING idempotently', () => {
+      const setupDb = initializeDatabase(testDbPath);
+      setupDb.exec(`
+        DROP TABLE actions;
+        CREATE TABLE actions (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL UNIQUE,
+          action_type TEXT NOT NULL,
+          status TEXT DEFAULT 'queued',
+          raw_payload JSON,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+        )
+      `);
+      setupDb.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload) VALUES (?, ?, ?, ?, ?)'
+      ).run(
+        'legacy-status-trigger',
+        'hr',
+        'legacy-event',
+        'legacy-source',
+        '{}'
+      );
+      setupDb.prepare(
+        'INSERT INTO actions (id, transaction_id, action_type, status) VALUES (?, ?, ?, ?)'
+      ).run('legacy-status-action', 'legacy-status-trigger', 'legacy_action', 'queued');
+      setupDb.prepare(
+        'DELETE FROM _schema_version WHERE version = ?'
+      ).run(6);
+      setupDb.close();
+
+      const db = initializeDatabase(testDbPath);
+      const action = db
+        .prepare('SELECT status FROM actions WHERE id = ?')
+        .get('legacy-status-action') as { status: string };
+
+      expect(action.status).toBe('PENDING');
+
+      const rerunDb = initializeDatabase(testDbPath);
+      const rerunAction = rerunDb
+        .prepare('SELECT status FROM actions WHERE id = ?')
+        .get('legacy-status-action') as { status: string };
+      expect(rerunAction.status).toBe('PENDING');
+
+      rerunDb.close();
+      db.close();
+    });
+
+    it('should default action status to PENDING and support processing states', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = 'status-action-transaction';
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload) VALUES (?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'status-event',
+        JSON.stringify({ name: 'Status Test' })
+      );
+
+      db.prepare(
+        'INSERT INTO actions (id, transaction_id, action_type) VALUES (?, ?, ?)'
+      ).run('status-action', transactionId, 'sync_to_hr');
+
+      const action = db
+        .prepare('SELECT status FROM actions WHERE id = ?')
+        .get('status-action') as { status: string };
+
+      expect(action.status).toBe('PENDING');
+
+      for (const status of ['PENDING', 'SHIPPED', 'FAILED', 'PROCESSING']) {
+        expect(() =>
+          db.prepare(
+            'UPDATE actions SET status = ? WHERE id = ?'
+          ).run(status, 'status-action')
+        ).not.toThrow();
+      }
+
+      db.close();
+    });
+
     it('should create actions table with correct columns', () => {
       const db = initializeDatabase(testDbPath);
 
