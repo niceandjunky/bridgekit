@@ -462,29 +462,36 @@ The centralized, mandatory system that holds the **mapping ledger** and **entity
 
 **Characteristics:**
 - **Database-agnostic connection:** Currently SQLite; can be refactored to PostgreSQL, MySQL, or MariaDB without changing application code.
-- **Mapping ledger:** Stores all cross-system identity mappings (e.g., HR#5 ↔ Learning#42).
+- **Canonical identity authority:** Gives one entity instance an APP-owned canonical ID and links that ID independently to each external system.
+- **Mapping ledger:** Stores APP canonical ID ↔ external system ID associations; it does not store direct HR ID ↔ Learning ID associations.
 - **Schema authority:** Contains Zod definitions for all transferable entity fields (e.g., Employee, Customer), but does *not* persist entity data—only metadata for routing.
 - **Always required:** Bridgekit cannot operate without APP (all adapters depend on it for mapping queries).
 - **System registry:** Contains configuration for all enabled systems.
 
-**Example:** An Employee record from HR must map to a user ID in Learning. APP stores the mapping `{ entity_id: 1, internal_id: 5, external_id: "LEARN-42", state: 'MAPPED' }`. It doesn't store the employee's name or contact info.
+**Example:** Employee Jane has canonical ID `employee-123` in APP. APP stores one mapping from `employee-123` to HR employee `5` and another from `employee-123` to Learning user `LEARN-42`. It derives the HR↔Learning relationship through the shared canonical ID and does not persist Jane's name or contact info.
 
 ---
 
 ### **System Mapping** / **Mapping**
-An identity linking record connecting an entity ID in one system to its ID in another.
+An identity linking record connecting an APP canonical entity ID to that entity's ID in one external system.
 
 **Structure:**
 - `entity_id` — which entity type (e.g., 1 = Employee, 2 = Customer).
-- `internal_id` — the entity's ID in its source/origin system (e.g., HR's employee#5).
-- `external_id` — the entity's ID in a destination system (e.g., Learning's user#42).
+- `system_id` — the external system in which `external_id` is valid.
+- `internal_id` — the APP-owned canonical ID for the entity instance.
+- `external_id` — the entity's ID in the external system identified by `system_id`.
 - `identifier` — human-readable reference for validation (e.g., "Jane Doe", "jane@example.com").
 - `state` — reconciliation state: `UNMAPPED`, `PENDING_MANUAL_REVIEW`, `MAPPED`, or `ARCHIVED`.
 - `created_at`, `updated_at` — audit trail.
 
-**Purpose:** Allows adapters to look up cross-system IDs at runtime (e.g., "find the Learning ID for this HR manager").
+**Purpose:** Allows APP to resolve one canonical identity across external systems. Adapters may use only a unique `MAPPED` association; `UNMAPPED`, `PENDING_MANUAL_REVIEW`, and `ARCHIVED` associations are not usable mappings.
 
-**Example:** When an HR webhook says "employee#5's manager is employee#7," an adapter queries APP: "What is employee#7's ID in Learning?" If the mapping exists, adapter uses it; if not, adapter fails (forcing reconciliation to happen first).
+**Example:** Canonical employee `employee-123` has `{ system_id: 'hr', internal_id: 'employee-123', external_id: '5', state: 'MAPPED' }` and `{ system_id: 'learning', internal_id: 'employee-123', external_id: 'LEARN-42', state: 'MAPPED' }`. The shared `internal_id` establishes that HR#5 and Learning#42 represent the same employee.
+
+**Invariants:**
+- One external record `(entity_id, system_id, external_id)` has at most one `MAPPED` canonical identity.
+- An existing `MAPPED` association is never automatically demoted or reassigned.
+- Partial or ambiguous reconciliation candidates may share a provisional canonical ID while their mappings are `PENDING_MANUAL_REVIEW`.
 
 ---
 
@@ -498,8 +505,8 @@ Raw polling data: one row per external system record fetched.
 - `identifier` — extracted from raw payload per entity's matching rules (e.g., "Jane Doe", "jane@example.com").
 - `payload` — full JSON record from the external system.
 - `sync_run_id` — batch ID for idempotency (prevents duplicate sync logs if polling crashes mid-run).
-- `reconciliation_state` — categorizes unmapped records: `orphaned_in_source`, `orphaned_in_target`, `unmatchable`, or `matched`.
-- `reconciled_at` — timestamp when reconciliation matched this record.
+- `reconciliation_state` — current outcome: `UNMAPPED`, `PENDING_MANUAL_REVIEW`, or `MAPPED`.
+- `reconciled_at` — timestamp when reconciliation reached `MAPPED`; otherwise `null`.
 
 **Purpose:** Serves as the input to reconciliation workers; also the audit trail for "what data existed in each system at time T."
 
@@ -528,20 +535,25 @@ A Bree worker that periodically fetches all records from an external system and 
 ---
 
 ### **Reconciliation Worker**
-A Bree worker that runs periodically, comparing unmapped records from two systems and creating high-confidence mappings.
+A Bree worker that runs periodically, comparing the latest record snapshot from two external systems and creating APP canonical identities plus system mappings.
 
 **Responsibilities:**
-- Read unmapped sync_logs from two systems (e.g., HR and Learning).
+- Read the latest sync log per `(system_id, entity_id, external_id)` from two systems (e.g., HR and Learning).
 - Apply matching rules per entity (e.g., "Employee matches if name + email both exact match").
-- Categorize results: `MAPPED` (high confidence), `PENDING_MANUAL_REVIEW` (partial match), `orphaned_in_source` / `orphaned_in_target` (exists in one system only).
-- Create mappings for high-confidence matches.
+- Categorize results as `MAPPED` (unique high-confidence match), `PENDING_MANUAL_REVIEW` (partial or ambiguous candidates), or `UNMAPPED` (no candidate).
+- Reuse an existing unambiguous canonical ID or create a new canonical UUID for a new identity.
+- Create one mapping per external system for a resolved identity; group partial or ambiguous candidates under a provisional canonical ID for review.
+- Promote reused pending mappings when a later unique full match resolves them and archive superseded pending candidates.
 - Run completeness check: verify that sync policies are satisfied (e.g., if HR→Learning requires fullCoverage, ensure all HR employees are mapped).
-- Log execution (matched count, unmapped count, policy satisfied) to `reconciliation_runs` audit table.
+- Record orphaned-in-source, orphaned-in-target, and unmatchable classifications as run-level reporting, not additional sync-log states.
+- Log execution (matched count, unmapped count, pending-review count, policy satisfied) to the `reconciliation_runs` audit table.
 
 **Characteristics:**
-- **Bidirectional:** A mapping HR#5 ↔ Learning#42 goes both directions; reconciliation discovers it once.
+- **Canonical:** HR#5 and Learning#42 are connected through a shared APP canonical ID, not by a direct cross-system mapping.
 - **Configurable:** Matching rules per entity define which fields must match for MAPPED vs. PENDING_MANUAL_REVIEW.
 - **Data quality enforcement:** If fullCoverage=true but some employees unmapped, it logs an error (but doesn't block adapters).
+- **Transactional and idempotent:** Mapping, sync-log, and run outcomes are committed together, reruns reuse existing rows, and existing `MAPPED` records are never demoted automatically.
+- **Adapter-safe:** Adapters ignore non-`MAPPED` associations and fail when no unique mapped target exists.
 
 **Example:** `src/systems/app/processes.ts` registers a reconciliation worker that runs every 1440 minutes (24 hours) for each active sync policy.
 
@@ -551,17 +563,20 @@ A Bree worker that runs periodically, comparing unmapped records from two system
 States a mapping transitions through as it moves from discovery to active use.
 
 **States:**
-1. **`UNMAPPED`** (confidence: 0%) — No matching record found in target system; entity exists only in source.
-2. **`PENDING_MANUAL_REVIEW`** (confidence: 0–99%) — Partial match found (e.g., email matches but name differs); requires human review to confirm it's the same entity.
+1. **`UNMAPPED`** (confidence: 0%) — No matching record found in the target snapshot; entity may exist only in the source or be unmatchable.
+2. **`PENDING_MANUAL_REVIEW`** (confidence: 0–99%) — A partial or ambiguous candidate set was found; human review must confirm one identity and reject the other candidates.
 3. **`MAPPED`** (confidence: 100%) — High-confidence match confirmed (all configured matching fields exact match); adapters can use this mapping.
 4. **`ARCHIVED`** (confidence: N/A) — Entity no longer active (employee left, customer deactivated); mapping kept for audit trail but adapters don't use it.
 
 **Transitions:**
 - `UNMAPPED` → `PENDING_MANUAL_REVIEW` (reconciliation finds partial match).
-- `PENDING_MANUAL_REVIEW` → `MAPPED` (high-confidence match achieved, or manual override applied).
+- `PENDING_MANUAL_REVIEW` → `MAPPED` (a later unique full match resolves the candidate, or a human approves it).
+- `PENDING_MANUAL_REVIEW` → `ARCHIVED` (the candidate is rejected or superseded).
 - Any state → `ARCHIVED` (entity deactivated in source or target system).
 
 **Purpose:** Allows adapters to safely assume any `MAPPED` mapping is correct; forces reconciliation to handle ambiguity upfront (not silently during adapter runs).
+
+`sync_logs.reconciliation_state` uses only `UNMAPPED`, `PENDING_MANUAL_REVIEW`, and `MAPPED`. `ARCHIVED` applies to mappings, not sync logs.
 
 ---
 
@@ -579,7 +594,12 @@ export const EmployeeMatchingRules = {
 **Semantics:**
 - **Full match:** All fields in `fullMatch` array must exactly match (case-sensitive, whitespace-sensitive).
 - **Partial match:** Any field in `partialMatch` array must exactly match (triggers reconciliation state = `PENDING_MANUAL_REVIEW`).
-- **No match:** Neither full nor partial criteria met → reconciliation state = `UNMAPPED` or `orphaned_in_*`.
+- **Precedence:** A full match wins when both full and partial criteria are satisfied.
+- **No match:** Neither full nor partial criteria are met → reconciliation state = `UNMAPPED`.
+- **Comparable values:** Only non-null primitive values (`string`, `number`, `boolean`, or `bigint`) are compared with strict equality. Missing fields, `null`, `undefined`, objects, and arrays never match.
+- **Field paths:** Rule fields are direct top-level keys. Polling or schema normalization must flatten nested payload fields before matching.
+- **Validation:** Rules require at least one `fullMatch` field, reject duplicate fields within either array, allow an empty `partialMatch`, and may reuse a field in both arrays. Invalid input fails with a Zod error.
+- **Function contract:** `matchRecords(recordA, recordB, rules)` is pure and returns only a reconciliation state. Candidate selection, ambiguity handling, persistence, and audit detail belong to the reconciliation worker.
 
 **Example:** HR and Learning both have an employee. Full match requires firstName + lastName + email to be identical. Partial match accepts just email. So:
 - Jane Doe, jane@example.com in HR, Jane Doe, jane@example.com in Learning → MAPPED (full match).
