@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { initializeDatabase } from '../db/database.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../db/database.js';
 import {
   AppDatabaseClient,
   MockAppClient,
 } from './app-client.js';
+
+function seedAppRegistry(database: DatabaseConnection): void {
+  database.prepare(`
+    INSERT INTO systems (id, name, type) VALUES (?, ?, ?)
+  `).run('learning', 'Learning', 'mysql');
+  database.prepare(`
+    INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
+  `).run('entity-employee', 'Employee', '{}');
+}
 
 describe('MockAppClient', () => {
   it('returns null for a mapping that does not exist', async () => {
@@ -80,12 +92,7 @@ describe('AppDatabaseClient', () => {
     const database = initializeDatabase(':memory:');
 
     try {
-      database.prepare(`
-        INSERT INTO systems (id, name, type) VALUES (?, ?, ?)
-      `).run('learning', 'Learning', 'mysql');
-      database.prepare(`
-        INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
-      `).run('entity-employee', 'Employee', '{}');
+      seedAppRegistry(database);
       database.prepare(`
         INSERT INTO mappings (
           id, entity_id, system_id, internal_id, external_id, state
@@ -116,12 +123,7 @@ describe('AppDatabaseClient', () => {
     const database = initializeDatabase(':memory:');
 
     try {
-      database.prepare(`
-        INSERT INTO systems (id, name, type) VALUES (?, ?, ?)
-      `).run('learning', 'Learning', 'mysql');
-      database.prepare(`
-        INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
-      `).run('entity-employee', 'Employee', '{}');
+      seedAppRegistry(database);
       database.prepare(`
         INSERT INTO mappings (
           id, entity_id, system_id, internal_id, external_id, state
@@ -152,12 +154,7 @@ describe('AppDatabaseClient', () => {
     const database = initializeDatabase(':memory:');
 
     try {
-      database.prepare(`
-        INSERT INTO systems (id, name, type) VALUES (?, ?, ?)
-      `).run('learning', 'Learning', 'mysql');
-      database.prepare(`
-        INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
-      `).run('entity-employee', 'Employee', '{}');
+      seedAppRegistry(database);
       const client = new AppDatabaseClient(database);
 
       await client.createMapping(
@@ -165,6 +162,38 @@ describe('AppDatabaseClient', () => {
         'employee-123',
         'learning',
         'LEARN-42',
+      );
+      await client.createMapping(
+        'entity-employee',
+        'employee-123',
+        'learning',
+        'LEARN-42',
+      );
+
+      await expect(
+        client.getMapping(
+          'entity-employee',
+          'employee-123',
+          'learning',
+        ),
+      ).resolves.toBe('LEARN-42');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('updates the external identifier for an existing mapping', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      seedAppRegistry(database);
+      const client = new AppDatabaseClient(database);
+
+      await client.createMapping(
+        'entity-employee',
+        'employee-123',
+        'learning',
+        'LEARN-41',
       );
       await client.createMapping(
         'entity-employee',
