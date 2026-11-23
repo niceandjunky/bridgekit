@@ -72,6 +72,20 @@ Bridgekit must reliably log every incoming webhook (Trigger) to an immutable aud
    - Shipping worker batches RPCs (100 Triggers per cycle), not 1 RPC per webhook
    - Shipping can be tuned independently (faster/slower intervals, batch sizes)
 
+### APP System: Same SQLite-Primary Approach
+
+ADR-0005 (Pluggable Multi-System Architecture) extends Bridgekit to support multiple system pairs (HR↔Learning, HR↔CRM, etc.) with a central APP system that:
+- Maintains identity mappings (HR#5 ↔ Learning#42) in `mappings` table
+- Logs polling audit trail in `sync_logs` and `polling_runs` tables
+- Logs reconciliation audit trail in `reconciliation_runs` table
+
+The APP system follows the **same SQLite-primary pattern** established in this ADR:
+- **Phase 1 (Synchronous):** Polling and Reconciliation Workers write directly to SQLite (no blocking on Core)
+- **Phase 2 (Asynchronous):** Shipping worker asynchronously ships audit records to Core MCP
+- **Fallback Buffer:** If Core is unreachable, APP audit trail buffers locally; flushes on recovery
+
+**Result:** Bridgekit's availability is decoupled from Core, Webhook system, Polling/Reconciliation system, and APP system all use the same resilience pattern.
+
 ---
 
 ## Tradeoffs & Consequences

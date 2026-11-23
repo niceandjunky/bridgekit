@@ -3,7 +3,7 @@
 **Date:** 2026-11-22  
 **Status:** Accepted  
 **Decision Makers:** @niceandjunky, Copilot  
-**Related:** ADR-0001 (Trigger-Action-Result Event Model), ADR-0002 (SQLite Primary Logging)
+**Related:** ADR-0001 (Trigger-Action-Result Event Model), ADR-0002 (SQLite Primary Logging), ADR-0005 (Pluggable Multi-System Architecture)
 
 ---
 
@@ -105,16 +105,26 @@ Bree polling wake-up (every N seconds)
 TriggerProcessor.poll()
      ├─ Query: SELECT * FROM triggers WHERE status='pending'
      ├─ For each trigger:
-     │  ├─ UPDATE status='processing'
+     │  ├─ UPDATE status='processing' (Triggers use: pending|processing|processed)
      │  ├─ AdapterRegistry.getAllMatching(system, event)
      │  ├─ For each matching adapter:
      │  │  ├─ adapter.transform(trigger) → Action
      │  │  ├─ TARLogger.logAction()
+     │  │  │   └─ actions.status = 'PENDING' (Actions use: PENDING|SHIPPED|FAILED|PROCESSING)
      │  │  ├─ HTTP POST (or mock) to target system
-     │  │  └─ TARLogger.logResult(status='SUCCESS' or 'FAILED')
+     │  │  └─ TARLogger.logResult(status='SHIPPED'|'FAILED')
+     │  │      (Note: 'PROCESSING' state added in ADR-0005 for handling stuck records)
      │  └─ UPDATE status='processed'
      └─ Sleep until next poll
 ```
+
+**Status Field Clarification (ADR-0005):**
+- **Triggers:** Use `status ∈ { pending, processing, processed }` (simple state machine for webhook ingestion)
+- **Actions:** Use `status ∈ { PENDING, SHIPPED, FAILED, PROCESSING }` (more granular for delivery tracking)
+  - `PENDING`: Action logged, not yet dispatched
+  - `SHIPPED`: Successfully delivered to target system
+  - `FAILED`: Delivery failed (terminal state, stop retrying)
+  - `PROCESSING`: Action in flight to target system; if stuck >THRESHOLD, requires manual review (ADR-0005 Ticket #61)
 
 ---
 
@@ -207,6 +217,7 @@ TriggerProcessor.poll()
 
 - **ADR-0001:** Trigger-Action-Result Event Model & Adapter Registry Pattern
 - **ADR-0002:** SQLite as Primary Logging Store
+- **ADR-0005:** Pluggable Multi-System Architecture. In multi-system flows, Adapters (Creation/Mutation) receive `AppClient` to query identity mappings. Polling and Reconciliation Workers extend the Bree worker pattern.
 - **GLOSSARY.md:** Implementation Concepts section (RequestOrchestrator, WebhookHandler, TARLogger, etc.)
 - **docs/architecture.md** (to be created): System diagrams and data flow
 - **docs/webhooks.md** (to be created): Webhook ingestion walkthrough
