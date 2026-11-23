@@ -9,10 +9,14 @@
  * - Handle failures gracefully without crashing
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { MCPRPCDriver } from './shipping-drivers/mcp-rpc.js';
+import { runShippingWorker } from './shipping-worker.js';
+import { initializeDatabase } from '../db/database.js';
 
 describe('Shipping Worker', () => {
   let db: Database.Database;
@@ -379,5 +383,156 @@ describe('MCPRPCDriver', () => {
     expect(tar.actions).toHaveLength(1);
     expect(tar.actions[0].actionId).toBeDefined();
     expect(tar.actions[0].resultId).toBeDefined();
+  });
+});
+
+describe('Shipping Worker status handling', () => {
+  const testDbPath = path.join(process.cwd(), `.test-data/shipping-worker-status-${process.pid}.db`);
+
+  beforeEach(() => {
+    fs.mkdirSync(path.dirname(testDbPath), { recursive: true });
+    fs.rmSync(testDbPath, { force: true });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ jsonrpc: '2.0', result: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    fs.rmSync(testDbPath, { force: true });
+  });
+
+  it('ships only pending and failed actions and leaves other statuses unchanged', async () => {
+    const db = initializeDatabase(testDbPath);
+    const statuses = ['PENDING', 'FAILED', 'SHIPPED', 'PROCESSING'] as const;
+    const actionIds = new Map<string, string>();
+
+    for (const status of statuses) {
+      const triggerId = randomUUID();
+      const actionId = randomUUID();
+      actionIds.set(status, actionId);
+
+      db.prepare(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(triggerId, 'hr', 'status-test', `${status}-${triggerId}`, '{}');
+      db.prepare(`
+        INSERT INTO actions (
+          id, transaction_id, action_type, status, raw_payload
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(actionId, triggerId, 'sync-to-hr', status, '{}');
+    }
+    db.close();
+
+    await runShippingWorker({
+      dbPath: testDbPath,
+      shippingUrl: 'http://core.test',
+      shippingIntervalMs: 1000,
+    });
+
+    const resultDb = initializeDatabase(testDbPath);
+    const resultStatuses = new Map<string, string>();
+    for (const [originalStatus, actionId] of actionIds) {
+      const action = resultDb
+        .prepare('SELECT status FROM actions WHERE id = ?')
+        .get(actionId) as { status: string };
+      resultStatuses.set(originalStatus, action.status);
+    }
+    resultDb.close();
+
+    expect(resultStatuses).toEqual(new Map([
+      ['PENDING', 'SHIPPED'],
+      ['FAILED', 'SHIPPED'],
+      ['SHIPPED', 'SHIPPED'],
+      ['PROCESSING', 'PROCESSING'],
+    ]));
+  });
+
+  it('warns with context only for processing actions older than the stuck threshold', async () => {
+    const db = initializeDatabase(testDbPath);
+    const stuckActionId = randomUUID();
+    const recentActionId = randomUUID();
+
+    for (const [actionId, sourceId] of [
+      [stuckActionId, 'stuck-source'],
+      [recentActionId, 'recent-source'],
+    ]) {
+      const triggerId = randomUUID();
+      db.prepare(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(triggerId, 'hr', 'stuck-test', sourceId, '{}');
+      db.prepare(`
+        INSERT INTO actions (
+          id, transaction_id, action_type, status, raw_payload
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(actionId, triggerId, 'sync-to-hr', 'PROCESSING', '{}');
+    }
+    db.prepare(`
+      UPDATE actions
+      SET updated_at = datetime('now', '-2 hours')
+      WHERE id = ?
+    `).run(stuckActionId);
+    db.close();
+
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await runShippingWorker({
+      dbPath: testDbPath,
+      shippingUrl: 'http://core.test',
+      shippingIntervalMs: 1000,
+      stuckThresholdSeconds: 60,
+    });
+
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(
+      '[shipping-worker] Stuck action detected',
+      expect.objectContaining({
+        actionId: stuckActionId,
+        stuckThresholdSeconds: 60,
+      })
+    );
+
+    const resultDb = initializeDatabase(testDbPath);
+    const actions = resultDb
+      .prepare('SELECT status FROM actions ORDER BY id')
+      .all() as Array<{ status: string }>;
+    resultDb.close();
+
+    expect(actions).toEqual([
+      { status: 'PROCESSING' },
+      { status: 'PROCESSING' },
+    ]);
+  });
+
+  it('continues to ship triggers that do not have an action record', async () => {
+    const db = initializeDatabase(testDbPath);
+    const triggerId = randomUUID();
+    db.prepare(`
+      INSERT INTO triggers (
+        id, source_system, event_type, source_id, raw_payload
+      ) VALUES (?, ?, ?, ?, ?)
+    `).run(triggerId, 'hr', 'trigger-only', randomUUID(), '{}');
+    db.close();
+
+    await runShippingWorker({
+      dbPath: testDbPath,
+      shippingUrl: 'http://core.test',
+      shippingIntervalMs: 1000,
+    });
+
+    const resultDb = initializeDatabase(testDbPath);
+    const trigger = resultDb
+      .prepare('SELECT shipped_to_core_at FROM triggers WHERE id = ?')
+      .get(triggerId) as { shipped_to_core_at: string | null };
+    resultDb.close();
+
+    expect(trigger.shipped_to_core_at).not.toBeNull();
   });
 });

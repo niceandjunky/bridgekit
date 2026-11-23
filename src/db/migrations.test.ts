@@ -443,6 +443,7 @@ describe('Database Migrations', () => {
       expect(columnNames).toContain('status');
       expect(columnNames).toContain('raw_payload');
       expect(columnNames).toContain('created_at');
+      expect(columnNames).toContain('updated_at');
       expect(columnNames).toContain('logged_to_core_at');
 
       db.close();
@@ -460,6 +461,7 @@ describe('Database Migrations', () => {
 
       expect(indexNames).toContain('idx_actions_transaction_id');
       expect(indexNames).toContain('idx_actions_status');
+      expect(indexNames).toContain('idx_actions_status_updated_at');
 
       db.close();
     });

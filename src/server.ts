@@ -11,6 +11,7 @@ import { TARLogger } from './webhooks/tar-logger.js';
 import { WebhookHandler } from './webhooks/handler-new.js';
 import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 import { HealthCheck } from './webhooks/health-check.js';
+import { registerActionStatusRoute } from './actions/status-route.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -61,9 +62,10 @@ export async function main(): Promise<void> {
       (req: FastifyRequest, reply: FastifyReply) =>
         orchestrator.handleWebhookRequest(req, reply)
     );
+    registerActionStatusRoute(fastify, db, config.actionOverrideToken);
 
     // Log registered routes
-    const routesList = ['/health', '/webhooks/{system}/{event}'];
+    const routesList = ['/health', '/webhooks/{system}/{event}', '/actions/{id}/status'];
     console.log(`[bootstrap] Routes registered: ${routesList.join(', ')}`);
 
     // 5b. Initialize Bree worker scheduler for shipping and cleanup

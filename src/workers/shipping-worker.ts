@@ -22,6 +22,7 @@ export interface WorkerData {
   shippingUrl: string;
   shippingSecret?: string;
   shippingIntervalMs: number;
+  stuckThresholdSeconds?: number;
 }
 
 /**
@@ -49,13 +50,44 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
       timeoutMs: 10000,
     });
 
-    // Query unshipped records
-    const unshippedTriggers = db
+    const stuckThresholdSeconds = configData?.stuckThresholdSeconds ?? config.stuckThresholdSeconds;
+    const stuckActions = db
       .prepare(`
-        SELECT id, source_system, event_type, raw_payload
-        FROM triggers
-        WHERE shipped_to_core_at IS NULL
-        ORDER BY created_at
+        SELECT id, transaction_id, updated_at
+        FROM actions
+        WHERE status = 'PROCESSING'
+          AND datetime(updated_at) <= datetime('now', ?)
+        ORDER BY updated_at
+      `)
+      .all(`-${stuckThresholdSeconds} seconds`) as Array<{
+        id: string;
+        transaction_id: string;
+        updated_at: string;
+      }>;
+
+    for (const action of stuckActions) {
+      console.warn('[shipping-worker] Stuck action detected', {
+        actionId: action.id,
+        transactionId: action.transaction_id,
+        updatedAt: action.updated_at,
+        stuckThresholdSeconds,
+      });
+    }
+
+    // Query only actions eligible for initial shipping or retry.
+    const eligibleRecords = db
+      .prepare(`
+        SELECT
+          t.id,
+          t.source_system,
+          t.event_type,
+          t.raw_payload,
+          a.id AS action_id
+        FROM triggers t
+        LEFT JOIN actions a ON a.transaction_id = t.id
+        WHERE t.shipped_to_core_at IS NULL
+          AND (a.id IS NULL OR a.status IN ('PENDING', 'FAILED'))
+        ORDER BY t.created_at
         LIMIT 100
       `)
       .all() as Array<{
@@ -63,28 +95,67 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
         source_system: string;
         event_type: string;
         raw_payload: string;
+        action_id: string | null;
       }>;
 
-    console.log(`[shipping-worker] Found ${unshippedTriggers.length} unshipped triggers`);
+    console.log(`[shipping-worker] Found ${eligibleRecords.length} unshipped records`);
 
-    // Process each unshipped trigger
-    for (const trigger of unshippedTriggers) {
+    // Process each eligible trigger/action pair
+    for (const trigger of eligibleRecords) {
       try {
-        const tar = buildTARSequence(db, trigger);
+        const tar = buildTARSequence(db, trigger, trigger.action_id);
+        if (trigger.action_id) {
+          const claimed = db
+            .prepare(`
+              UPDATE actions
+              SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
+              WHERE id = ?
+                AND status IN ('PENDING', 'FAILED')
+            `)
+            .run(trigger.action_id);
+
+          if (claimed.changes !== 1) {
+            continue;
+          }
+        }
+
         const statusCode = await driver.ship(tar);
 
         if (statusCode >= 200 && statusCode < 300) {
-          db.prepare(`
-            UPDATE triggers
-            SET shipped_to_core_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-          `).run(trigger.id);
+          db.transaction(() => {
+            if (trigger.action_id) {
+              db.prepare(`
+                UPDATE actions
+                SET status = 'SHIPPED', updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+              `).run(trigger.action_id);
+            }
+            const outstandingAction = trigger.action_id
+              ? db.prepare(`
+                  SELECT id
+                  FROM actions
+                  WHERE transaction_id = ?
+                    AND status != 'SHIPPED'
+                  LIMIT 1
+                `).get(trigger.id)
+              : undefined;
+
+            if (!outstandingAction) {
+              db.prepare(`
+                UPDATE triggers
+                SET shipped_to_core_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+              `).run(trigger.id);
+            }
+          })();
 
           console.log(`[shipping-worker] Successfully shipped trigger ${trigger.id}`);
         } else {
+          markActionFailed(db, trigger.action_id);
           console.error(`[shipping-worker] Failed to ship trigger ${trigger.id}: HTTP ${statusCode}`);
         }
       } catch (error) {
+        markActionFailed(db, trigger.action_id);
         console.error(`[shipping-worker] Error shipping trigger ${trigger.id}:`, error);
         // Continue processing other triggers
       }
@@ -98,6 +169,18 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
   }
 }
 
+function markActionFailed(db: Database.Database, actionId: string | null): void {
+  if (!actionId) {
+    return;
+  }
+
+  db.prepare(`
+    UPDATE actions
+    SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(actionId);
+}
+
 /**
  * Construct a TAR sequence from a trigger and its linked actions/results
  */
@@ -108,7 +191,8 @@ function buildTARSequence(
     source_system: string;
     event_type: string;
     raw_payload: string;
-  }
+  },
+  actionId: string | null
 ): TARSequence {
   // Parse raw payload
   let rawPayload: unknown;
@@ -119,14 +203,14 @@ function buildTARSequence(
   }
 
   // Fetch linked actions
-  const actions = db
-    .prepare(`
-      SELECT id, action_type, status, raw_payload
-      FROM actions
-      WHERE transaction_id = ?
-      ORDER BY created_at
-    `)
-    .all(trigger.id) as Array<{
+  const actions = (actionId
+    ? db.prepare(`
+        SELECT id, action_type, status, raw_payload
+        FROM actions
+        WHERE transaction_id = ? AND id = ?
+        ORDER BY created_at
+      `).all(trigger.id, actionId)
+    : []) as Array<{
       id: string;
       action_type: string;
       status: string;
