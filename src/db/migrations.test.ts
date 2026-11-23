@@ -961,6 +961,23 @@ describe('Database Migrations', () => {
           'SUCCESS',
           1
         );
+
+      rerunDb
+        .prepare("UPDATE mappings SET state = 'PENDING_MANUAL_REVIEW' WHERE id = ?")
+        .run('mapping-1');
+      const updatedMapping = rerunDb
+        .prepare('SELECT state FROM mappings WHERE id = ?')
+        .get('mapping-1') as { state: string };
+      expect(updatedMapping.state).toBe('PENDING_MANUAL_REVIEW');
+
+      rerunDb
+        .prepare('DELETE FROM sync_logs WHERE id = ?')
+        .run('sync-1');
+      const deletedSyncLog = rerunDb
+        .prepare('SELECT id FROM sync_logs WHERE id = ?')
+        .get('sync-1');
+      expect(deletedSyncLog).toBeUndefined();
+
       rerunDb.close();
 
       const verifyDb = initializeDatabase(testDbPath);
@@ -985,6 +1002,27 @@ describe('Database Migrations', () => {
         .prepare('PRAGMA foreign_key_list(mappings)')
         .all() as Array<{ table: string }>;
       expect(mappingForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const syncLogForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(sync_logs)')
+        .all() as Array<{ table: string }>;
+      expect(syncLogForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const pollingRunForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(polling_runs)')
+        .all() as Array<{ table: string }>;
+      expect(pollingRunForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const reconciliationForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(reconciliation_runs)')
+        .all() as Array<{ table: string }>;
+      expect(reconciliationForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
         expect.arrayContaining(['entities', 'systems'])
       );
 
