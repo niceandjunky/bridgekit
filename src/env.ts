@@ -1,6 +1,11 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
-import { SYSTEM_REGISTRY, validateRegistry, type DatabaseType } from './systems/registry.js';
+import {
+  SYSTEM_REGISTRY,
+  validateRegistry,
+  type DatabaseType,
+  type SystemRegistryEntry,
+} from './systems/registry.js';
 
 // Load environment variables from .env file if it exists and not in test mode
 // In test mode, dotenv will not override environment variables set by vitest
@@ -144,8 +149,9 @@ export function getRequiredEnvVars(
 
 export function validateSystemConfigs(
   environment: Readonly<Record<string, string | undefined>> = process.env,
+  registry: Readonly<Record<string, SystemRegistryEntry>> = SYSTEM_REGISTRY,
 ): SystemConfigs {
-  validateRegistry();
+  validateRegistry(registry);
   const systems: Record<string, SystemConfig> = {};
   const defaultPollIntervals: Record<string, number> = {
     app: 360,
@@ -153,7 +159,7 @@ export function validateSystemConfigs(
     learning: 60,
   };
 
-  for (const [name, system] of Object.entries(SYSTEM_REGISTRY)) {
+  for (const [name, system] of Object.entries(registry)) {
     if (!system.enabled) continue;
 
     const prefix = name.toUpperCase();
