@@ -9,6 +9,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
+import { MockAppClient, type AppClient } from './app-client.js';
+import { registerAdapter } from '../adapters/registry.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 
@@ -149,6 +151,152 @@ describe('WebhookHandler', () => {
       expect(body.transactionId).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
       );
+    });
+
+    it('injects the configured AppClient and target system into adapters', async () => {
+      const appClient = new MockAppClient();
+      let receivedAppClient: AppClient | undefined;
+      let receivedTargetSystem: string | undefined;
+
+      registerAdapter('hr', 'app-client-context', {
+        name: 'learning',
+        targetSystem: 'learning',
+        async handle(_payload, context) {
+          receivedAppClient = context.appClient;
+          receivedTargetSystem = context.targetSystem;
+        },
+      });
+
+      handler = new WebhookHandler(db, {
+        webhookSecrets: { hr: TEST_SECRET },
+        appClient,
+      });
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr/app-client-context',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      expect(receivedAppClient).toBe(appClient);
+      expect(receivedTargetSystem).toBe('learning');
+    });
+
+    it('logs adapter AppClient failures and fails the request', async () => {
+      const appClient: AppClient = {
+        async getMapping() {
+          throw new Error('mapping database unavailable');
+        },
+        async createMapping() {},
+      };
+      registerAdapter('hr', 'app-client-failure', {
+        name: 'learning',
+        targetSystem: 'learning',
+        async handle(_payload, context) {
+          await context.appClient.getMapping('employee', 'emp-123', context.targetSystem);
+        },
+      });
+
+      handler = new WebhookHandler(db, {
+        webhookSecrets: { hr: TEST_SECRET },
+        appClient,
+      });
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr/app-client-failure',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      const action = db.prepare('SELECT status, raw_payload FROM actions').get() as {
+        status: string;
+        raw_payload: string;
+      };
+      const result = db.prepare('SELECT status, message FROM results').get() as {
+        status: string;
+        message: string;
+      };
+
+      expect(response.statusCode).toBe(500);
+      expect(action.status).toBe('FAILED');
+      expect(JSON.parse(action.raw_payload)).toEqual({
+        error: 'mapping database unavailable',
+      });
+      expect(result).toEqual({
+        status: 'FAILED',
+        message: 'mapping database unavailable',
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Adapter processing error',
+        expect.objectContaining({
+          targetSystem: 'learning',
+          error: 'mapping database unavailable',
+        }),
+      );
+      errorSpy.mockRestore();
+    });
+
+    it('lets a real adapter create and query mappings with the default AppClient', async () => {
+      db.exec(`
+        CREATE TABLE mappings (
+          id TEXT PRIMARY KEY,
+          entity_id TEXT NOT NULL,
+          system_id TEXT NOT NULL,
+          internal_id TEXT NOT NULL,
+          external_id TEXT NOT NULL,
+          state TEXT NOT NULL,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(entity_id, system_id, internal_id, external_id)
+        )
+      `);
+      let observedExternalId: string | number | null = null;
+
+      registerAdapter('hr', 'app-client-mapping', {
+        name: 'learning',
+        targetSystem: 'learning',
+        async handle(_payload, context) {
+          await context.appClient.createMapping(
+            'employee',
+            'emp-123',
+            context.targetSystem,
+            'learning-456',
+          );
+          observedExternalId = await context.appClient.getMapping(
+            'employee',
+            'emp-123',
+            context.targetSystem,
+          );
+        },
+      });
+
+      const event = createValidCloudEvent();
+      const signature = signPayload(event, TEST_SECRET);
+      const response = await handler.getFastifyInstance().inject({
+        method: 'POST',
+        url: '/webhooks/hr/app-client-mapping',
+        payload: event,
+        headers: {
+          'x-zip-signature': signature,
+          'content-type': 'application/json',
+        },
+      });
+
+      expect(response.statusCode).toBe(202);
+      expect(observedExternalId).toBe('learning-456');
     });
 
     it('should reject request with invalid HMAC signature', async () => {

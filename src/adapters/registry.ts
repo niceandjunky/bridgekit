@@ -10,9 +10,20 @@
  *   findAdapters('unknown', 'unknown') -> []
  */
 
+import type { AppClient } from '../webhooks/app-client.js';
+
+export interface WebhookAdapterContext {
+  system: string;
+  event: string;
+  transactionId: string;
+  appClient: AppClient;
+  targetSystem: string;
+}
+
 export interface WebhookAdapter {
   name: string;
-  handle(payload: unknown, context: { system: string; event: string; transactionId: string }): Promise<void>;
+  targetSystem?: string;
+  handle(payload: unknown, context: WebhookAdapterContext): Promise<void>;
 }
 
 type AdapterRegistry = Record<string, Record<string, WebhookAdapter[]>>;

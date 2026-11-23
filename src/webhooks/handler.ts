@@ -13,22 +13,27 @@ import { DatabaseConnection } from '../db/database.js';
 import { CloudEventSchema, EventTypeSchema } from './schemas.js';
 import { validateHMACSignature } from './hmac.js';
 import { checkDeduplication, addToDeduplicationCache, extractDedupKey } from './deduplication.js';
+import { AppDatabaseClient, type AppClient } from './app-client.js';
+import { findAdapters } from '../adapters/registry.js';
 
 export interface WebhookHandlerConfig {
   webhookSecrets: Record<string, string>;
   hmacVerify?: boolean;
+  appClient?: AppClient;
 }
 
 export class WebhookHandler {
   private fastify: ReturnType<typeof Fastify>;
   private db: DatabaseConnection;
   private config: WebhookHandlerConfig;
+  private appClient: AppClient;
   private routesRegistered: boolean = false;
 
   constructor(db: DatabaseConnection, config: WebhookHandlerConfig) {
     this.fastify = Fastify();
     this.db = db;
     this.config = config;
+    this.appClient = config.appClient ?? new AppDatabaseClient(db);
   }
 
   private registerRoutes(): void {
@@ -152,6 +157,49 @@ export class WebhookHandler {
         'pending',
         'Queued for processing'
       );
+
+      const adapters = findAdapters(system, event);
+      for (const adapter of adapters) {
+        const targetSystem = adapter.targetSystem ?? adapter.name;
+        try {
+          await adapter.handle(payload, {
+            system,
+            event,
+            transactionId,
+            appClient: this.appClient,
+            targetSystem,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.db.prepare(`
+            UPDATE actions
+            SET status = ?, raw_payload = ?
+            WHERE id = ?
+          `).run(
+            'FAILED',
+            JSON.stringify({ error: message }),
+            actionId,
+          );
+          this.db.prepare(`
+            UPDATE results
+            SET status = ?, message = ?, raw_payload = ?
+            WHERE id = ?
+          `).run(
+            'FAILED',
+            message,
+            JSON.stringify({ error: message }),
+            resultId,
+          );
+          console.error('Adapter processing error', {
+            system,
+            event,
+            transactionId,
+            targetSystem,
+            error: message,
+          });
+          throw error;
+        }
+      }
 
       // 8. Return 202 Accepted immediately
       reply.status(202).send({ accepted: true, transactionId });
