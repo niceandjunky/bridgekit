@@ -6,6 +6,10 @@
 - Make clean, atomic commits as you complete each step of the vertical slice.
 - Once all acceptance criteria and tests pass, push the branch and ensure a Pull Request exists with `Closes #<number>` in the description.
 
+## GitHub CLI & Git Rules
+- Never attempt to sign comments, commits, or tags with GPG (`gpg` is not configured).
+- When commenting on GitHub issues or PRs via the terminal, always use `gh issue comment <number> --body "..."` directly without GPG signing flags or wrappers.
+
 ## Tech Stack & Architecture
 - **Runtime:** Node.js (`>=20.0.0`) with strict TypeScript (`strict: true`, `module: "ESNext"`, `moduleResolution: "node"`) running as **ES Modules (`"type": "module"`)**. Always use `import`/`export` syntax with extensionless relative imports; **NEVER** use CommonJS `require()` or `module.exports`.
 - **HTTP Server:** Fastify v5 for webhook ingestion.
