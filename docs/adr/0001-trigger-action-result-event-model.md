@@ -193,24 +193,30 @@ When `MOCK_OUTBOUND=true`:
 
 ### 7. Worker Thread Isolation & Guarantees
 
-Each Bree worker (polling, retry, health check) runs in an isolated Node.js Worker Thread:
+Each Bree worker (polling, retry, health check, reconciliation) runs in an isolated Node.js Worker Thread:
 
 ```typescript
 // Inside Bree worker
 try {
-  // 1. Fetch data or query Core
+  // 1. Fetch data or query external system
   // 2. Create Trigger, follow TAR flow
-  // 3. Log results to Core
+  // 3. Log results to SQLite
 } catch (error) {
-  // 4. Log FAILED status to Core
+  // 4. Log FAILED status to SQLite
   // 5. Exit cleanly
 }
 ```
 
 **Guarantees:**
 - If a worker crashes (OOM, unhandled exception), it does *not* crash the parent Fastify app.
-- All exceptions are caught; a FAILED result is logged to Core before the worker exits.
+- All exceptions are caught; a FAILED result is logged to SQLite before the worker exits.
 - The parent process detects the worker exit and can optionally restart it (Bree's default behavior).
+- In multi-system flows (ADR-0005), Polling Workers and Reconciliation Workers follow the same isolation pattern.
+
+**Multi-System Extension (ADR-0005):**
+- **Polling Workers:** Fetch records from external systems (HR, Learning, CRM), write to `sync_logs` table with idempotent `sync_run_id`.
+- **Reconciliation Workers:** Match records across systems using sync_logs, create/update mappings in APP system, log to `reconciliation_runs` table.
+- **Adapter Context:** Adapters (Creation/Mutation) receive `AppClient` injected so they can query the mapping ledger for identity resolution (e.g., "what is manager's Learning ID?").
 
 ---
 
@@ -266,6 +272,8 @@ try {
 - **GLOSSARY.md:** Defines all terms (Trigger, Action, Adapter, TAR, eventType, etc.).
 - **docs/agents/domain.md:** References this ADR when defining domain vocabulary.
 - **src/adapters/template.adapter.ts:** Scaffolding for new adapters (AI-agent-ready).
+- **ADR-0005:** Pluggable Multi-System Architecture. Extends TAR to multi-system context with Polling Workers, Reconciliation Workers, and AppClient for identity mapping lookups.
+- **ADR-0002:** SQLite Primary Logging. TAR events are logged to local SQLite before shipping to Core.
 
 ---
 

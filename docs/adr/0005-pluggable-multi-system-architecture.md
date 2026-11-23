@@ -1,6 +1,6 @@
 # ADR-0005: Pluggable Multi-System Architecture with Centralized Mapping Ledger
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-11-23  
 **Authors:** @niceandjunky  
 **Stakeholders:** Integration developers, operations team, system architects
@@ -344,7 +344,7 @@ LEARNING_POLL_INTERVAL_MINUTES=60
 
 **Author:** @niceandjunky  
 **Date:** 2026-11-23  
-**Status:** Proposed (awaiting team review and Q&A)
+**Status:** Accepted
 
 ---
 
