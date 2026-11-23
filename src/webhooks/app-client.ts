@@ -64,21 +64,40 @@ export class AppDatabaseClient implements AppClient {
     target_system: string,
     external_id: AppIdentifier,
   ): Promise<void> {
-    this.database.prepare(`
-      INSERT INTO mappings (
-        id, entity_id, system_id, internal_id, external_id, state
-      ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-      ON CONFLICT(entity_id, system_id, internal_id, external_id)
-      DO UPDATE SET
-        state = 'MAPPED',
-        updated_at = CURRENT_TIMESTAMP
-    `).run(
-      randomUUID(),
-      String(entity_id),
-      target_system,
-      String(internal_id),
-      String(external_id),
-    );
+    const entityId = String(entity_id);
+    const internalId = String(internal_id);
+    const externalId = String(external_id);
+
+    this.database.transaction(() => {
+      const updated = this.database.prepare(`
+        UPDATE mappings
+        SET external_id = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND internal_id = ?
+          AND state = 'MAPPED'
+      `).run(externalId, entityId, target_system, internalId);
+
+      if (updated.changes > 0) {
+        return;
+      }
+
+      this.database.prepare(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
+        ON CONFLICT(entity_id, system_id, internal_id, external_id)
+        DO UPDATE SET
+          state = 'MAPPED',
+          updated_at = CURRENT_TIMESTAMP
+      `).run(
+        randomUUID(),
+        entityId,
+        target_system,
+        internalId,
+        externalId,
+      );
+    })();
   }
 }
 
