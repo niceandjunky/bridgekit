@@ -1058,6 +1058,26 @@ describe('Database Migrations', () => {
         `).run();
       }).toThrow();
 
+      db.prepare(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (
+          'pending-other-external',
+          'entity-employee',
+          'system-hr',
+          'canonical-1',
+          'hr-2',
+          'PENDING_MANUAL_REVIEW'
+        )
+      `).run();
+      expect(() => {
+        db.prepare(`
+          UPDATE mappings
+          SET state = 'MAPPED'
+          WHERE id = 'pending-other-external'
+        `).run();
+      }).toThrow();
+
       db.close();
     });
   });
