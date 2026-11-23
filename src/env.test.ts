@@ -4,6 +4,7 @@ import { envSchema, formatValidationError, getRequiredEnvVars, validateSystemCon
 
 describe('per-system environment configuration', () => {
   it('returns database-specific required variables', () => {
+    expect(getRequiredEnvVars('sqlite')).toEqual(['APP_DB_CONNECTION']);
     expect(getRequiredEnvVars('sqlite', 'app')).toEqual(['APP_DB_CONNECTION']);
     expect(getRequiredEnvVars('postgres', 'hr')).toEqual(['HR_DB_CONNECTION']);
     expect(getRequiredEnvVars('mysql', 'learning')).toEqual(['LEARNING_DB_CONNECTION']);
