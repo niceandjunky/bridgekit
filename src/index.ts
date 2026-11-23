@@ -23,6 +23,16 @@ export type { WebhookHandlerConfig, WebhookResult } from './webhooks/handler-new
 export { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 export { HealthCheck } from './webhooks/health-check.js';
 export type { HealthStatus } from './webhooks/health-check.js';
+export { AppDatabaseClient, MockAppClient } from './webhooks/app-client.js';
+export type {
+  AppClient,
+  AppIdentifier,
+  AppMappingFixture,
+} from './webhooks/app-client.js';
+export type {
+  WebhookAdapter,
+  WebhookAdapterContext,
+} from './adapters/registry.js';
 
 export { mcpCoreClient } from './webhooks/mcp-client.js';
 export type { TriggerLogPayload } from './webhooks/mcp-client.js';
