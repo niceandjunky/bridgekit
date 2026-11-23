@@ -130,14 +130,11 @@ export interface SystemConfig {
 export type SystemConfigs = Readonly<Record<string, SystemConfig>>;
 
 export function getRequiredEnvVars(
-  type: DatabaseType,
-  systemName?: string,
+  _type: DatabaseType,
+  systemName: string,
 ): readonly string[] {
-  const name = systemName ?? ({ sqlite: 'APP', postgres: 'HR', mysql: 'LEARNING', mariadb: 'LEARNING' })[type];
-  if (type === 'sqlite') {
-    return [`${name}_DB_CONNECTION`];
-  }
-  return [`${name}_DB_CONNECTION`];
+  const prefix = systemName.toUpperCase();
+  return [`${prefix}_DB_CONNECTION`];
 }
 
 export function validateSystemConfigs(
@@ -155,30 +152,49 @@ export function validateSystemConfigs(
     if (!system.enabled) continue;
 
     const prefix = name.toUpperCase();
-    const connectionVar = `${prefix}_DB_CONNECTION`;
-    const connection = environment[connectionVar];
-    if (!connection?.trim()) {
+    const connectionVar = getRequiredEnvVars(system.type, name)[0];
+    const pollVar = `${prefix}_POLL_INTERVAL_MINUTES`;
+    const sslVar = `${prefix}_DB_SSL`;
+    const caVar = `${prefix}_DB_SSL_CA_PATH`;
+
+    const connectionResult = z.string()
+      .trim()
+      .min(1, `${connectionVar} is required for enabled system ${name}`)
+      .safeParse(environment[connectionVar]);
+    if (!connectionResult.success) {
       throw new Error(`${connectionVar} is required for enabled system ${name}`);
     }
 
-    const sslValue = environment[`${prefix}_DB_SSL`] ?? environment.DB_SSL ?? 'false';
-    if (!['true', 'false'].includes(sslValue)) {
-      throw new Error(`${prefix}_DB_SSL must be "true" or "false"`);
-    }
+    const systemSchema = z.object({
+      connection: z.string().trim().min(1),
+      ssl: z.enum(['true', 'false']).default('false'),
+      sslCaPath: z.string().optional(),
+      pollIntervalMinutes: z
+        .string()
+        .default(String(defaultPollIntervals[name] ?? 360))
+        .transform((value, ctx) => {
+          const parsed = Number(value);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            ctx.addIssue({ code: 'custom', message: `${pollVar} must be a positive integer` });
+            return z.NEVER;
+          }
+          return parsed;
+        }),
+    });
 
-    const pollVar = `${prefix}_POLL_INTERVAL_MINUTES`;
-    const pollValue = environment[pollVar] ?? String(defaultPollIntervals[name] ?? 360);
-    const pollIntervalMinutes = Number(pollValue);
-    if (!Number.isInteger(pollIntervalMinutes) || pollIntervalMinutes <= 0) {
-      throw new Error(`${pollVar} must be a positive integer`);
-    }
+    const parsed = systemSchema.parse({
+      connection: connectionResult.data,
+      ssl: environment[sslVar] ?? environment.DB_SSL,
+      sslCaPath: environment[caVar] ?? environment.DB_SSL_CA_PATH,
+      pollIntervalMinutes: environment[pollVar],
+    });
 
     systems[name] = {
       type: system.type,
-      connection,
-      ssl: sslValue === 'true',
-      sslCaPath: environment[`${prefix}_DB_SSL_CA_PATH`] ?? environment.DB_SSL_CA_PATH,
-      pollIntervalMinutes,
+      connection: parsed.connection,
+      ssl: parsed.ssl === 'true',
+      sslCaPath: parsed.sslCaPath,
+      pollIntervalMinutes: parsed.pollIntervalMinutes,
     };
   }
 
