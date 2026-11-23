@@ -15,6 +15,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { migrateActionsStatus } from './migrations/006_add_actions_status.js';
+import { migrateActionsUpdatedAt } from './migrations/007_add_actions_updated_at.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -28,6 +29,7 @@ export interface ActionRecord {
   status: ActionStatus;
   raw_payload: unknown;
   created_at: string;
+  updated_at: string;
   logged_to_core_at: string | null;
 }
 
@@ -79,6 +81,7 @@ function runMigrations(db: DatabaseConnection): void {
     { version: 4, name: 'Create results table', fn: createResultsTable },
     { version: 5, name: 'Update triggers table with shipped_to_core_at', fn: updateTriggersTableMigration },
     { version: 6, name: 'Add action processing status', fn: migrateActionsStatus },
+    { version: 7, name: 'Add action updated timestamp', fn: migrateActionsUpdatedAt },
   ];
 
   for (const migration of migrations) {
@@ -166,6 +169,7 @@ function createActionsTable(db: DatabaseConnection): void {
       status TEXT NOT NULL DEFAULT 'PENDING',
       raw_payload JSON,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       logged_to_core_at TIMESTAMP,
       FOREIGN KEY (transaction_id) REFERENCES triggers(id)
     )
