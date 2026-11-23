@@ -1029,4 +1029,36 @@ describe('Database Migrations', () => {
       verifyDb.close();
     });
   });
+
+  describe('migration #9: mapped identity uniqueness', () => {
+    it('allows pending ambiguity but rejects a second mapped external identity', () => {
+      const db = initializeDatabase(testDbPath);
+      db.prepare(
+        'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+      ).run('system-hr', 'HR', 'postgres');
+      db.prepare(
+        'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+      ).run('entity-employee', 'Employee', '{}');
+
+      const insert = db.prepare(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (?, 'entity-employee', 'system-hr', ?, 'hr-1', ?)
+      `);
+
+      insert.run('pending-1', 'canonical-1', 'PENDING_MANUAL_REVIEW');
+      insert.run('pending-2', 'canonical-2', 'PENDING_MANUAL_REVIEW');
+      db.prepare(`
+        UPDATE mappings SET state = 'MAPPED' WHERE id = 'pending-1'
+      `).run();
+
+      expect(() => {
+        db.prepare(`
+          UPDATE mappings SET state = 'MAPPED' WHERE id = 'pending-2'
+        `).run();
+      }).toThrow();
+
+      db.close();
+    });
+  });
 });
