@@ -1,0 +1,147 @@
+import type Database from 'better-sqlite3';
+import { randomUUID } from 'crypto';
+
+export type AppIdentifier = string | number;
+
+export interface AppMappingFixture {
+  entity_id: AppIdentifier;
+  internal_id: AppIdentifier;
+  target_system: string;
+  external_id: AppIdentifier;
+}
+
+export interface AppClient {
+  getMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+  ): Promise<AppIdentifier | null>;
+
+  createMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
+  ): Promise<void>;
+}
+
+function mappingKey(
+  entityId: AppIdentifier,
+  internalId: AppIdentifier,
+  targetSystem: string,
+): string {
+  return JSON.stringify([String(entityId), String(internalId), targetSystem]);
+}
+
+export class AppDatabaseClient implements AppClient {
+  public constructor(private readonly database: Database.Database) {}
+
+  public async getMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+  ): Promise<AppIdentifier | null> {
+    const mapping = this.database.prepare(`
+      SELECT external_id
+      FROM mappings
+      WHERE entity_id = ?
+        AND system_id = ?
+        AND internal_id = ?
+        AND state = 'MAPPED'
+      LIMIT 1
+    `).get(
+      String(entity_id),
+      target_system,
+      String(internal_id),
+    ) as { external_id: string } | undefined;
+
+    return mapping?.external_id ?? null;
+  }
+
+  public async createMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
+  ): Promise<void> {
+    const entityId = String(entity_id);
+    const internalId = String(internal_id);
+    const externalId = String(external_id);
+
+    this.database.transaction(() => {
+      const updated = this.database.prepare(`
+        UPDATE mappings
+        SET external_id = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND internal_id = ?
+          AND state = 'MAPPED'
+      `).run(externalId, entityId, target_system, internalId);
+
+      if (updated.changes > 0) {
+        return;
+      }
+
+      this.database.prepare(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
+        ON CONFLICT(entity_id, system_id, internal_id, external_id)
+        DO UPDATE SET
+          state = 'MAPPED',
+          updated_at = CURRENT_TIMESTAMP
+      `).run(
+        randomUUID(),
+        entityId,
+        target_system,
+        internalId,
+        externalId,
+      );
+    })();
+  }
+}
+
+export class MockAppClient implements AppClient {
+  private readonly mappings = new Map<string, AppIdentifier>();
+
+  public constructor(fixtures: readonly AppMappingFixture[] = []) {
+    for (const fixture of fixtures) {
+      this.setMapping(fixture);
+    }
+  }
+
+  public async getMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+  ): Promise<AppIdentifier | null> {
+    return this.mappings.get(
+      mappingKey(entity_id, internal_id, target_system),
+    ) ?? null;
+  }
+
+  public async createMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
+  ): Promise<void> {
+    this.setMapping({
+      entity_id,
+      internal_id,
+      target_system,
+      external_id,
+    });
+  }
+
+  private setMapping(fixture: AppMappingFixture): void {
+    this.mappings.set(
+      mappingKey(
+        fixture.entity_id,
+        fixture.internal_id,
+        fixture.target_system,
+      ),
+      fixture.external_id,
+    );
+  }
+}
