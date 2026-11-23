@@ -455,6 +455,239 @@ Lightweight health reporting for operational visibility. Extendible for multiple
 
 ---
 
+## Multi-System Architecture (Pluggable Systems, Phase 2+)
+
+### **APP System**
+The centralized, mandatory system that holds the **mapping ledger** and **entity schema authority**.
+
+**Characteristics:**
+- **Database-agnostic connection:** Currently SQLite; can be refactored to PostgreSQL, MySQL, or MariaDB without changing application code.
+- **Mapping ledger:** Stores all cross-system identity mappings (e.g., HR#5 ↔ Learning#42).
+- **Schema authority:** Contains Zod definitions for all transferable entity fields (e.g., Employee, Customer), but does *not* persist entity data—only metadata for routing.
+- **Always required:** Bridgekit cannot operate without APP (all adapters depend on it for mapping queries).
+- **System registry:** Contains configuration for all enabled systems.
+
+**Example:** An Employee record from HR must map to a user ID in Learning. APP stores the mapping `{ entity_id: 1, internal_id: 5, external_id: "LEARN-42", state: 'MAPPED' }`. It doesn't store the employee's name or contact info.
+
+---
+
+### **System Mapping** / **Mapping**
+An identity linking record connecting an entity ID in one system to its ID in another.
+
+**Structure:**
+- `entity_id` — which entity type (e.g., 1 = Employee, 2 = Customer).
+- `internal_id` — the entity's ID in its source/origin system (e.g., HR's employee#5).
+- `external_id` — the entity's ID in a destination system (e.g., Learning's user#42).
+- `identifier` — human-readable reference for validation (e.g., "Jane Doe", "jane@example.com").
+- `state` — reconciliation state: `UNMAPPED`, `PENDING_MANUAL_REVIEW`, `MAPPED`, or `ARCHIVED`.
+- `created_at`, `updated_at` — audit trail.
+
+**Purpose:** Allows adapters to look up cross-system IDs at runtime (e.g., "find the Learning ID for this HR manager").
+
+**Example:** When an HR webhook says "employee#5's manager is employee#7," an adapter queries APP: "What is employee#7's ID in Learning?" If the mapping exists, adapter uses it; if not, adapter fails (forcing reconciliation to happen first).
+
+---
+
+### **Sync Log**
+Raw polling data: one row per external system record fetched.
+
+**Structure:**
+- `system_id` — which system (HR, Learning, etc.).
+- `entity_id` — which entity type (Employee, Customer, etc.).
+- `external_id` — the entity's ID in that external system.
+- `identifier` — extracted from raw payload per entity's matching rules (e.g., "Jane Doe", "jane@example.com").
+- `payload` — full JSON record from the external system.
+- `sync_run_id` — batch ID for idempotency (prevents duplicate sync logs if polling crashes mid-run).
+- `reconciliation_state` — categorizes unmapped records: `orphaned_in_source`, `orphaned_in_target`, `unmatchable`, or `matched`.
+- `reconciled_at` — timestamp when reconciliation matched this record.
+
+**Purpose:** Serves as the input to reconciliation workers; also the audit trail for "what data existed in each system at time T."
+
+**Example:** Polling HR fetches 100 employees. Each becomes one sync_log row: `{ system_id: 1 (HR), entity_id: 1 (Employee), external_id: "5", identifier: "Jane Doe", payload: {...}, sync_run_id: 123 }`.
+
+---
+
+### **Polling Worker**
+A Bree worker that periodically fetches all records from an external system and writes them to the APP sync log.
+
+**Responsibilities:**
+- Connect to external system (HR, Learning, CRM, etc.) via configured database/API.
+- Fetch all entities of a type (or entities modified since last sync).
+- Extract `identifier` fields per entity's Zod schema (e.g., firstName + lastName for Employee).
+- Write rows to `sync_logs` table with unique `sync_run_id` per polling run.
+- Log execution (success/failure) to `polling_runs` audit table.
+
+**Characteristics:**
+- **Scheduled:** Runs on a fixed interval per system (e.g., HR polls every 6 hours, Learning polls every 1 hour).
+- **Idempotent:** If polling crashes and restarts, `UNIQUE(system_id, entity_id, external_id, sync_run_id)` prevents duplicate rows.
+- **Fetch-only:** Does not create mappings or modify external systems; purely ingests data.
+- **Independent:** Runs in parallel with adapters; webhook arrival does not block polling.
+
+**Example:** `src/systems/hr/processes.ts` registers a polling worker named `sync-employees` that runs every 360 minutes (6 hours).
+
+---
+
+### **Reconciliation Worker**
+A Bree worker that runs periodically, comparing unmapped records from two systems and creating high-confidence mappings.
+
+**Responsibilities:**
+- Read unmapped sync_logs from two systems (e.g., HR and Learning).
+- Apply matching rules per entity (e.g., "Employee matches if name + email both exact match").
+- Categorize results: `MAPPED` (high confidence), `PENDING_MANUAL_REVIEW` (partial match), `orphaned_in_source` / `orphaned_in_target` (exists in one system only).
+- Create mappings for high-confidence matches.
+- Run completeness check: verify that sync policies are satisfied (e.g., if HR→Learning requires fullCoverage, ensure all HR employees are mapped).
+- Log execution (matched count, unmapped count, policy satisfied) to `reconciliation_runs` audit table.
+
+**Characteristics:**
+- **Bidirectional:** A mapping HR#5 ↔ Learning#42 goes both directions; reconciliation discovers it once.
+- **Configurable:** Matching rules per entity define which fields must match for MAPPED vs. PENDING_MANUAL_REVIEW.
+- **Data quality enforcement:** If fullCoverage=true but some employees unmapped, it logs an error (but doesn't block adapters).
+
+**Example:** `src/systems/app/processes.ts` registers a reconciliation worker that runs every 1440 minutes (24 hours) for each active sync policy.
+
+---
+
+### **Reconciliation State Machine**
+States a mapping transitions through as it moves from discovery to active use.
+
+**States:**
+1. **`UNMAPPED`** (confidence: 0%) — No matching record found in target system; entity exists only in source.
+2. **`PENDING_MANUAL_REVIEW`** (confidence: 0–99%) — Partial match found (e.g., email matches but name differs); requires human review to confirm it's the same entity.
+3. **`MAPPED`** (confidence: 100%) — High-confidence match confirmed (all configured matching fields exact match); adapters can use this mapping.
+4. **`ARCHIVED`** (confidence: N/A) — Entity no longer active (employee left, customer deactivated); mapping kept for audit trail but adapters don't use it.
+
+**Transitions:**
+- `UNMAPPED` → `PENDING_MANUAL_REVIEW` (reconciliation finds partial match).
+- `PENDING_MANUAL_REVIEW` → `MAPPED` (high-confidence match achieved, or manual override applied).
+- Any state → `ARCHIVED` (entity deactivated in source or target system).
+
+**Purpose:** Allows adapters to safely assume any `MAPPED` mapping is correct; forces reconciliation to handle ambiguity upfront (not silently during adapter runs).
+
+---
+
+### **Matching Rules**
+Configuration specifying how records in two systems are considered "the same entity."
+
+**Structure (per entity):**
+```typescript
+export const EmployeeMatchingRules = {
+  fullMatch: ['firstName', 'lastName', 'email'],     // All must match exactly → MAPPED
+  partialMatch: ['email']                             // Any one must match → PENDING_MANUAL_REVIEW
+};
+```
+
+**Semantics:**
+- **Full match:** All fields in `fullMatch` array must exactly match (case-sensitive, whitespace-sensitive).
+- **Partial match:** Any field in `partialMatch` array must exactly match (triggers reconciliation state = `PENDING_MANUAL_REVIEW`).
+- **No match:** Neither full nor partial criteria met → reconciliation state = `UNMAPPED` or `orphaned_in_*`.
+
+**Example:** HR and Learning both have an employee. Full match requires firstName + lastName + email to be identical. Partial match accepts just email. So:
+- Jane Doe, jane@example.com in HR, Jane Doe, jane@example.com in Learning → MAPPED (full match).
+- Jane Doe, jane@example.com in HR, Jane Doe-Smith, jane@example.com in Learning → PENDING_MANUAL_REVIEW (email matches, name differs).
+- Jane Doe, jane@example.com in HR, Jane Smith, jane@example.com in Learning → PENDING_MANUAL_REVIEW (email matches, name differs).
+
+---
+
+### **Sync Policy**
+A per-system-pair contract specifying which entities must sync and in what direction.
+
+**Structure:**
+```typescript
+{
+  source: 'hr',
+  target: 'learning',
+  entity: 'Employee',
+  fullCoverage: true,       // Must HR have *all* employees that Learning has?
+  exclusive: true           // Can Learning have employees *outside* HR?
+}
+```
+
+**Coverage & Exclusivity:**
+- **`fullCoverage: true`** — All source entities must map to target (reconciliation error if not).
+- **`fullCoverage: false`** — Target may have fewer entities than source (some source records OK to be unmapped).
+- **`exclusive: true`** — Target must *only* have entities from source (target orphan = error).
+- **`exclusive: false`** — Target can have additional entities (target orphan = OK).
+
+**Examples:**
+- HR→Learning, `fullCoverage=true, exclusive=true` — Learning has *exactly* the employees in HR.
+- HR→CRM, `fullCoverage=false, exclusive=false` — CRM may have subset of HR employees + additional customers.
+- HR→Finance, `fullCoverage=true, exclusive=false` — Finance has all HR employees (but maybe also contractors).
+
+**Purpose:** Reconciliation uses policies to validate completeness. Adapters don't need to know policies; they just fail if a mapping is missing (which is correct regardless of policy).
+
+---
+
+### **Adapter Patterns: Creation vs. Mutation**
+
+#### **Creation Adapter**
+Triggered when a *new* primary entity is created in the source system.
+
+**Workflow:**
+1. Receives Trigger: "New employee#5 in HR."
+2. Looks up referenced entities (manager#7) in APP mappings. If mapping doesn't exist → adapter fails (manager must be pre-synced).
+3. Calls target system API to create the new entity.
+4. Receives `external_id` from target system (e.g., Learning user#42).
+5. Stores mapping in APP: `{ entity_id: 1, internal_id: 5, external_id: 42, state: 'MAPPED' }`.
+6. Logs Action + Result to TAR.
+
+**Idempotency:** Relies on `(transactionId, adapter)` Trigger deduplication + target system's ability to handle retries gracefully (target rejects exact duplicate creates).
+
+**Example:** `src/systems/learning/adapters/creation.ts` exports `hrEmployeeCreatedAdapter`.
+
+---
+
+#### **Mutation Adapter**
+Triggered when an existing primary entity is modified in the source system.
+
+**Workflow:**
+1. Receives Trigger: "Employee#5 in HR updated (name changed)."
+2. Looks up mapping for employee#5 in APP. If mapping doesn't exist → adapter fails (employee must exist in target).
+3. Looks up referenced entities (new manager#7) in APP mappings. If mapping doesn't exist → adapter fails.
+4. Calls target system API to update the entity (using external_id from mapping).
+5. Logs Action + Result to TAR.
+
+**Idempotency:** No new mapping created; relies on update-by-ID semantics (calling update twice with same data = idempotent).
+
+**Example:** `src/systems/learning/adapters/mutation.ts` exports `hrEmployeeUpdatedAdapter`.
+
+---
+
+### **AppClient**
+Injected interface that adapters use to query APP for mappings at runtime.
+
+**Interface:**
+```typescript
+interface AppClient {
+  getMapping(entity_id: number, internal_id: string | number, target_system: string): Promise<string | number | null>;
+  createMapping(entity_id: number, internal_id: string | number, target_system: string, external_id: string | number): Promise<void>;
+}
+```
+
+**Semantics:**
+- `getMapping()` returns `external_id` or `null` (if no mapping exists).
+- `createMapping()` stores a new mapping (idempotent; doesn't error if mapping already exists with same values).
+- Both are async (may query APP database or call a service).
+
+**Usage in adapters:**
+```typescript
+const learningId = await appClient.getMapping('Employee', 5, 'learning');
+if (!learningId) throw new Error('Employee#5 not mapped to Learning; reconciliation required.');
+```
+
+---
+
+### **Primary Entity vs. Referenced Entity**
+Distinction used by adapters to decide error handling.
+
+- **Primary entity:** The entity being created/updated by the current adapter. Creation adapters create new primary entities; mutation adapters update existing ones.
+- **Referenced entity:** Entities pointed to by the primary (e.g., manager, department). Referenced entities must already be mapped.
+
+**Adapter rule:** Missing primary mapping = OK (creation will create it). Missing referenced mapping = ERROR (manager must exist first).
+
+---
+
+---
+
 ## Related Documents
 
 - **ADR-0001:** "Trigger-Action-Result Event Model & Adapter Registry Pattern" — the architectural decision and rationale.
