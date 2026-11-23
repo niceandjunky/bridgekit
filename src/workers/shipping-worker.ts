@@ -151,23 +151,11 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
 
           console.log(`[shipping-worker] Successfully shipped trigger ${trigger.id}`);
         } else {
-          if (trigger.action_id) {
-            db.prepare(`
-              UPDATE actions
-              SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
-              WHERE id = ?
-            `).run(trigger.action_id);
-          }
+          markActionFailed(db, trigger.action_id);
           console.error(`[shipping-worker] Failed to ship trigger ${trigger.id}: HTTP ${statusCode}`);
         }
       } catch (error) {
-        if (trigger.action_id) {
-          db.prepare(`
-            UPDATE actions
-            SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-          `).run(trigger.action_id);
-        }
+        markActionFailed(db, trigger.action_id);
         console.error(`[shipping-worker] Error shipping trigger ${trigger.id}:`, error);
         // Continue processing other triggers
       }
@@ -179,6 +167,18 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     console.error('[shipping-worker] Fatal error in shipping worker:', error);
     throw error;
   }
+}
+
+function markActionFailed(db: Database.Database, actionId: string | null): void {
+  if (!actionId) {
+    return;
+  }
+
+  db.prepare(`
+    UPDATE actions
+    SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(actionId);
 }
 
 /**
