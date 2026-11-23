@@ -75,7 +75,7 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     }
 
     // Query only actions eligible for initial shipping or retry.
-    const unshippedTriggers = db
+    const eligibleRecords = db
       .prepare(`
         SELECT
           t.id,
@@ -98,12 +98,12 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
         action_id: string | null;
       }>;
 
-    console.log(`[shipping-worker] Found ${unshippedTriggers.length} unshipped triggers`);
+    console.log(`[shipping-worker] Found ${eligibleRecords.length} unshipped records`);
 
-    // Process each unshipped trigger
-    for (const trigger of unshippedTriggers) {
+    // Process each eligible trigger/action pair
+    for (const trigger of eligibleRecords) {
       try {
-        const tar = buildTARSequence(db, trigger);
+        const tar = buildTARSequence(db, trigger, trigger.action_id);
         if (trigger.action_id) {
           const claimed = db
             .prepare(`
@@ -130,11 +130,23 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
                 WHERE id = ?
               `).run(trigger.action_id);
             }
-            db.prepare(`
-              UPDATE triggers
-              SET shipped_to_core_at = CURRENT_TIMESTAMP
-              WHERE id = ?
-            `).run(trigger.id);
+            const outstandingAction = trigger.action_id
+              ? db.prepare(`
+                  SELECT id
+                  FROM actions
+                  WHERE transaction_id = ?
+                    AND status != 'SHIPPED'
+                  LIMIT 1
+                `).get(trigger.id)
+              : undefined;
+
+            if (!outstandingAction) {
+              db.prepare(`
+                UPDATE triggers
+                SET shipped_to_core_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+              `).run(trigger.id);
+            }
           })();
 
           console.log(`[shipping-worker] Successfully shipped trigger ${trigger.id}`);
@@ -179,7 +191,8 @@ function buildTARSequence(
     source_system: string;
     event_type: string;
     raw_payload: string;
-  }
+  },
+  actionId: string | null
 ): TARSequence {
   // Parse raw payload
   let rawPayload: unknown;
@@ -190,14 +203,14 @@ function buildTARSequence(
   }
 
   // Fetch linked actions
-  const actions = db
-    .prepare(`
-      SELECT id, action_type, status, raw_payload
-      FROM actions
-      WHERE transaction_id = ?
-      ORDER BY created_at
-    `)
-    .all(trigger.id) as Array<{
+  const actions = (actionId
+    ? db.prepare(`
+        SELECT id, action_type, status, raw_payload
+        FROM actions
+        WHERE transaction_id = ? AND id = ?
+        ORDER BY created_at
+      `).all(trigger.id, actionId)
+    : []) as Array<{
       id: string;
       action_type: string;
       status: string;
