@@ -838,4 +838,195 @@ describe('Database Migrations', () => {
       db.close();
     });
   });
+
+  describe('migration #8: pluggable architecture tables', () => {
+    it('should create tables, foreign keys, indices, and enforce basic CRUD constraints', () => {
+      const db = initializeDatabase(testDbPath);
+      db.close();
+
+      const rerunDb = initializeDatabase(testDbPath);
+
+      const requiredTables = [
+        'systems',
+        'entities',
+        'mappings',
+        'sync_logs',
+        'polling_runs',
+        'reconciliation_runs',
+      ];
+      const tableNames = rerunDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all() as Array<{ name: string }>;
+      for (const tableName of requiredTables) {
+        expect(tableNames.map((table) => table.name)).toContain(tableName);
+      }
+
+      const systemId = 'sys-hr';
+      rerunDb
+        .prepare(
+          'INSERT INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
+        )
+        .run(systemId, 'HR', 'postgres', 1);
+
+      rerunDb
+        .prepare(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)'
+        )
+        .run('entity-employee', 'Employee', JSON.stringify({
+          type: 'object',
+          properties: { email: { type: 'string' } },
+        }));
+
+      rerunDb
+        .prepare(
+          'INSERT INTO mappings (id, entity_id, system_id, internal_id, external_id, identifier, state) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(
+          'mapping-1',
+          'entity-employee',
+          systemId,
+          'hr-5',
+          'learning-42',
+          'jane@example.com',
+          'MAPPED'
+        );
+
+      expect(() => {
+        rerunDb
+          .prepare(
+            'INSERT INTO mappings (id, entity_id, system_id, internal_id, external_id) VALUES (?, ?, ?, ?, ?)'
+          )
+          .run(
+            'mapping-duplicate',
+            'entity-employee',
+            systemId,
+            'hr-5',
+            'learning-42'
+          );
+      }).toThrow();
+
+      rerunDb
+        .prepare(
+          'INSERT INTO sync_logs (id, system_id, entity_id, external_id, identifier, payload, sync_run_id, reconciliation_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(
+          'sync-1',
+          systemId,
+          'entity-employee',
+          'hr-5',
+          'jane@example.com',
+          JSON.stringify({ email: 'jane@example.com' }),
+          'run-1',
+          'UNMAPPED'
+        );
+
+      expect(() => {
+        rerunDb
+          .prepare(
+            'INSERT INTO sync_logs (id, system_id, entity_id, external_id, sync_run_id) VALUES (?, ?, ?, ?, ?)'
+          )
+          .run(
+            'sync-duplicate',
+            systemId,
+            'entity-employee',
+            'hr-5',
+            'run-1'
+          );
+      }).toThrow();
+
+      rerunDb
+        .prepare(
+          'INSERT INTO polling_runs (id, system_id, entity_id, record_count, status) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run('poll-1', systemId, 'entity-employee', 1, 'SUCCESS');
+
+      rerunDb
+        .prepare(
+          'INSERT INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
+        )
+        .run('sys-learning', 'Learning', 'mysql', 1);
+
+      rerunDb
+        .prepare(
+          'INSERT INTO reconciliation_runs (id, source_system_id, target_system_id, entity_id, matched_count, unmapped_count, pending_manual_review_count, status, policy_satisfied) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(
+          'reconcile-1',
+          systemId,
+          'sys-learning',
+          'entity-employee',
+          1,
+          0,
+          0,
+          'SUCCESS',
+          1
+        );
+
+      rerunDb
+        .prepare("UPDATE mappings SET state = 'PENDING_MANUAL_REVIEW' WHERE id = ?")
+        .run('mapping-1');
+      const updatedMapping = rerunDb
+        .prepare('SELECT state FROM mappings WHERE id = ?')
+        .get('mapping-1') as { state: string };
+      expect(updatedMapping.state).toBe('PENDING_MANUAL_REVIEW');
+
+      rerunDb
+        .prepare('DELETE FROM sync_logs WHERE id = ?')
+        .run('sync-1');
+      const deletedSyncLog = rerunDb
+        .prepare('SELECT id FROM sync_logs WHERE id = ?')
+        .get('sync-1');
+      expect(deletedSyncLog).toBeUndefined();
+
+      rerunDb.close();
+
+      const verifyDb = initializeDatabase(testDbPath);
+
+      const requiredIndices = [
+        'idx_mappings_entity',
+        'idx_mappings_system',
+        'idx_mappings_lookup',
+        'idx_sync_logs_run',
+        'idx_sync_logs_lookup',
+        'idx_polling_runs_system',
+        'idx_reconciliation_runs_entity',
+      ];
+      const indices = verifyDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+        .all() as Array<{ name: string }>;
+      for (const indexName of requiredIndices) {
+        expect(indices.map((index) => index.name)).toContain(indexName);
+      }
+
+      const mappingForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(mappings)')
+        .all() as Array<{ table: string }>;
+      expect(mappingForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const syncLogForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(sync_logs)')
+        .all() as Array<{ table: string }>;
+      expect(syncLogForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const pollingRunForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(polling_runs)')
+        .all() as Array<{ table: string }>;
+      expect(pollingRunForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const reconciliationForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(reconciliation_runs)')
+        .all() as Array<{ table: string }>;
+      expect(reconciliationForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      verifyDb.close();
+    });
+  });
 });
