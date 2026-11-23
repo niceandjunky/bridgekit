@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { SYSTEM_REGISTRY, validateRegistry, type DatabaseType } from './systems/registry.js';
 
 // Load environment variables from .env file if it exists and not in test mode
 // In test mode, dotenv will not override environment variables set by vitest
@@ -118,6 +119,72 @@ export const envSchema = z
 
 type ConfigType = z.infer<typeof envSchema>;
 
+export interface SystemConfig {
+  type: DatabaseType;
+  connection: string;
+  ssl: boolean;
+  sslCaPath?: string;
+  pollIntervalMinutes: number;
+}
+
+export type SystemConfigs = Readonly<Record<string, SystemConfig>>;
+
+export function getRequiredEnvVars(
+  type: DatabaseType,
+  systemName?: string,
+): readonly string[] {
+  const name = systemName ?? ({ sqlite: 'APP', postgres: 'HR', mysql: 'LEARNING', mariadb: 'LEARNING' })[type];
+  if (type === 'sqlite') {
+    return [`${name}_DB_CONNECTION`];
+  }
+  return [`${name}_DB_CONNECTION`];
+}
+
+export function validateSystemConfigs(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): SystemConfigs {
+  validateRegistry();
+  const systems: Record<string, SystemConfig> = {};
+  const defaultPollIntervals: Record<string, number> = {
+    app: 360,
+    hr: 360,
+    learning: 60,
+  };
+
+  for (const [name, system] of Object.entries(SYSTEM_REGISTRY)) {
+    if (!system.enabled) continue;
+
+    const prefix = name.toUpperCase();
+    const connectionVar = `${prefix}_DB_CONNECTION`;
+    const connection = environment[connectionVar];
+    if (!connection?.trim()) {
+      throw new Error(`${connectionVar} is required for enabled system ${name}`);
+    }
+
+    const sslValue = environment[`${prefix}_DB_SSL`] ?? environment.DB_SSL ?? 'false';
+    if (!['true', 'false'].includes(sslValue)) {
+      throw new Error(`${prefix}_DB_SSL must be "true" or "false"`);
+    }
+
+    const pollVar = `${prefix}_POLL_INTERVAL_MINUTES`;
+    const pollValue = environment[pollVar] ?? String(defaultPollIntervals[name] ?? 360);
+    const pollIntervalMinutes = Number(pollValue);
+    if (!Number.isInteger(pollIntervalMinutes) || pollIntervalMinutes <= 0) {
+      throw new Error(`${pollVar} must be a positive integer`);
+    }
+
+    systems[name] = {
+      type: system.type,
+      connection,
+      ssl: sslValue === 'true',
+      sslCaPath: environment[`${prefix}_DB_SSL_CA_PATH`] ?? environment.DB_SSL_CA_PATH,
+      pollIntervalMinutes,
+    };
+  }
+
+  return systems;
+}
+
 export function formatValidationError(error: unknown): string {
   if (error instanceof z.ZodError) {
     return error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ');
@@ -137,6 +204,19 @@ try {
   process.exit(1);
 }
 
+let systemConfigs: SystemConfigs;
+try {
+  systemConfigs = validateSystemConfigs(process.env);
+} catch (error) {
+  if (process.env.NODE_ENV === 'test') {
+    systemConfigs = {};
+  } else {
+    const message = formatValidationError(error);
+    console.error(`[env] Configuration validation failed: ${message}`);
+    process.exit(1);
+  }
+}
+
 export const config: Readonly<{
   hmacVerify: ConfigType['HMAC_VERIFY'];
   hrWebhookSecret: ConfigType['HR_WEBHOOK_SECRET'];
@@ -152,6 +232,7 @@ export const config: Readonly<{
   cleanupIntervalMs: ConfigType['CLEANUP_INTERVAL_MS'];
   retentionDaysShipped: ConfigType['RETENTION_DAYS_SHIPPED'];
   retentionDaysUnshipped: ConfigType['RETENTION_DAYS_UNSHIPPED'];
+  systemConfigs: SystemConfigs;
 }> = {
   hmacVerify: parsedEnv.HMAC_VERIFY,
   hrWebhookSecret: parsedEnv.HR_WEBHOOK_SECRET,
@@ -169,4 +250,5 @@ export const config: Readonly<{
   cleanupIntervalMs: parsedEnv.CLEANUP_INTERVAL_MS,
   retentionDaysShipped: parsedEnv.RETENTION_DAYS_SHIPPED,
   retentionDaysUnshipped: parsedEnv.RETENTION_DAYS_UNSHIPPED,
+  systemConfigs,
 };
