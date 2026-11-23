@@ -1,6 +1,56 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { envSchema, formatValidationError } from './env.js';
+import { envSchema, formatValidationError, getRequiredEnvVars, validateSystemConfigs } from './env.js';
+
+describe('per-system environment configuration', () => {
+  it('returns database-specific required variables', () => {
+    expect(getRequiredEnvVars('sqlite')).toEqual(['APP_DB_CONNECTION']);
+    expect(getRequiredEnvVars('sqlite', 'app')).toEqual(['APP_DB_CONNECTION']);
+    expect(getRequiredEnvVars('postgres', 'hr')).toEqual(['HR_DB_CONNECTION']);
+    expect(getRequiredEnvVars('mysql', 'learning')).toEqual(['LEARNING_DB_CONNECTION']);
+    expect(getRequiredEnvVars('mariadb', 'learning')).toEqual(['LEARNING_DB_CONNECTION']);
+  });
+
+  it('validates enabled systems and exports their config', () => {
+    const systems = validateSystemConfigs({
+      APP_DB_CONNECTION: './data/app.db',
+      HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
+      LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+      HR_POLL_INTERVAL_MINUTES: '360',
+    });
+
+    expect(systems.app.connection).toBe('./data/app.db');
+    expect(systems.hr.connection).toBe('postgresql://hr.example.test/bridge');
+    expect(systems.learning.pollIntervalMinutes).toBe(60);
+  });
+
+  it('fails fast with clear missing-variable messages', () => {
+    expect(() => validateSystemConfigs({
+      APP_DB_CONNECTION: './data/app.db',
+    })).toThrow(/HR_DB_CONNECTION.*required/);
+  });
+
+  it('supports SSL and polling defaults', () => {
+    const systems = validateSystemConfigs({
+      APP_DB_CONNECTION: './data/app.db',
+      HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
+      LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+    });
+
+    expect(systems.hr.ssl).toBe(false);
+    expect(systems.hr.pollIntervalMinutes).toBe(360);
+  });
+
+  it('skips disabled systems', () => {
+    const systems = validateSystemConfigs({
+      APP_DB_CONNECTION: './data/app.db',
+      HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
+      LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+    });
+
+    expect(systems).not.toHaveProperty('crm');
+  });
+});
 
 describe('env schema', () => {
   describe('defaults', () => {
@@ -364,6 +414,11 @@ describe('config object', () => {
     expect(config).toHaveProperty('port');
     expect(config).toHaveProperty('nodeEnv');
     expect(config).toHaveProperty('shippingDriver');
+  });
+
+  it('should expose validated per-system configuration', async () => {
+    const { config } = await import('./env.js');
+    expect(config).toHaveProperty('systemConfigs');
   });
 
   it('should have correct types for config properties', async () => {
