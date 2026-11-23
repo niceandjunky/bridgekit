@@ -130,11 +130,16 @@ export interface SystemConfig {
 export type SystemConfigs = Readonly<Record<string, SystemConfig>>;
 
 export function getRequiredEnvVars(
-  _type: DatabaseType,
-  systemName: string,
+  type: DatabaseType,
+  systemName?: string,
 ): readonly string[] {
-  const prefix = systemName.toUpperCase();
-  return [`${prefix}_DB_CONNECTION`];
+  const name = systemName ?? ({
+    sqlite: 'APP',
+    postgres: 'HR',
+    mysql: 'LEARNING',
+    mariadb: 'LEARNING',
+  })[type];
+  return [`${name.toUpperCase()}_DB_CONNECTION`];
 }
 
 export function validateSystemConfigs(
