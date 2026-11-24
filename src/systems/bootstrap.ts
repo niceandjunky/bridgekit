@@ -50,6 +50,7 @@ export interface BootstrapWorker {
   name: string;
   path: string;
   interval: number;
+  workerData?: Readonly<Record<string, string | number | boolean>>;
 }
 
 export interface WorkerScheduler {
@@ -97,17 +98,39 @@ const modulePath = fileURLToPath(import.meta.url);
 const workerRoot = path.join(path.dirname(modulePath), '../workers');
 const workerExtension = path.extname(modulePath);
 
-function createDefaultWorkerJobs(): readonly BootstrapWorker[] {
+function createDefaultWorkerJobs(
+  systemConfigs: SystemConfigs,
+): readonly BootstrapWorker[] {
+  const appConnection = systemConfigs.app?.connection;
+  if (!appConnection) {
+    throw new Error('APP system configuration is required for worker data');
+  }
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
       path: path.join(workerRoot, `processing-worker${workerExtension}`),
       interval: config.processingIntervalMs,
+      workerData: {
+        dbPath: appConnection,
+        ...(config.learningApiUrl
+          ? { learningApiUrl: config.learningApiUrl }
+          : {}),
+        ...(config.learningApiToken
+          ? { learningApiToken: config.learningApiToken }
+          : {}),
+        mockOutbound: config.mockOutbound === 'true',
+      },
     },
     {
       name: 'cleanup-worker',
       path: path.join(workerRoot, `cleanup-worker${workerExtension}`),
       interval: config.cleanupIntervalMs,
+      workerData: {
+        dbPath: appConnection,
+        retentionDaysShipped: config.retentionDaysShipped,
+        retentionDaysUnshipped: config.retentionDaysUnshipped,
+        cleanupIntervalMs: config.cleanupIntervalMs,
+      },
     },
   ];
 
@@ -116,6 +139,15 @@ function createDefaultWorkerJobs(): readonly BootstrapWorker[] {
       name: 'shipping-worker',
       path: path.join(workerRoot, `shipping-worker${workerExtension}`),
       interval: config.shippingIntervalMs,
+      workerData: {
+        dbPath: appConnection,
+        shippingUrl: config.shippingUrl ?? '',
+        ...(config.shippingSecret
+          ? { shippingSecret: config.shippingSecret }
+          : {}),
+        shippingIntervalMs: config.shippingIntervalMs,
+        stuckThresholdSeconds: config.stuckThresholdSeconds,
+      },
     });
   }
 
@@ -234,7 +266,7 @@ export async function bootstrap(
     }
   }
 
-  const workers = options.workerJobs ?? createDefaultWorkerJobs();
+  const workers = options.workerJobs ?? createDefaultWorkerJobs(systemConfigs);
   let scheduler: WorkerScheduler | undefined;
   try {
     scheduler = dependencies.createWorkerScheduler({
