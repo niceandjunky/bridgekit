@@ -12,7 +12,8 @@ import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { parentPort } from 'worker_threads';
+import { parentPort, workerData } from 'worker_threads';
+import { z } from 'zod';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { HttpLearningClient } from '../targets/learning-client.js';
@@ -27,6 +28,13 @@ export interface ProcessingWorkerData {
   learningApiToken?: string;
   mockOutbound?: boolean;
 }
+
+const processingWorkerDataSchema = z.object({
+  dbPath: z.string().min(1),
+  learningApiUrl: z.url().optional(),
+  learningApiToken: z.string().min(1).optional(),
+  mockOutbound: z.boolean().optional(),
+});
 
 /**
  * Main worker function executed by Bree on each interval.
@@ -105,7 +113,11 @@ export { runProcessingWorker };
 
 // When run as a Bree worker, execute once per interval and never crash the parent.
 if (parentPort) {
-  runProcessingWorker().catch((error) => {
+  Promise.resolve()
+    .then(() => runProcessingWorker(
+      processingWorkerDataSchema.parse(workerData),
+    ))
+    .catch((error) => {
     console.error('[processing-worker] FAILED while processing triggers:', error);
   });
 }

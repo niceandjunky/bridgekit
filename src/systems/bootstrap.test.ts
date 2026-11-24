@@ -255,7 +255,7 @@ describe('bootstrap', () => {
 
     const jobs = createWorkerScheduler.mock.calls[0][0].jobs;
     for (const worker of jobs) {
-      expect(worker.workerData).toEqual(expect.objectContaining({
+      expect(worker.worker.workerData).toEqual(expect.objectContaining({
         dbPath: '/data/custom-bridgekit.db',
       }));
     }

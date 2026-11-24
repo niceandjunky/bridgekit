@@ -15,7 +15,8 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { parentPort } from 'worker_threads';
+import { parentPort, workerData } from 'worker_threads';
+import { z } from 'zod';
 import { config } from '../env.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,6 +27,13 @@ export interface WorkerData {
   retentionDaysUnshipped: number;
   cleanupIntervalMs: number;
 }
+
+const cleanupWorkerDataSchema = z.object({
+  dbPath: z.string().min(1),
+  retentionDaysShipped: z.number().int().positive(),
+  retentionDaysUnshipped: z.number().int().positive(),
+  cleanupIntervalMs: z.number().int().positive(),
+});
 
 /**
  * Main worker function executed by Bree
@@ -92,8 +100,11 @@ export { runCleanupWorker };
 
 // When run as a Bree worker, execute the worker function
 if (parentPort) {
-  runCleanupWorker().catch((error) => {
+  Promise.resolve()
+    .then(() => runCleanupWorker(
+      cleanupWorkerDataSchema.parse(workerData),
+    ))
+    .catch((error) => {
     console.error('[cleanup-worker] Unhandled error:', error);
-    process.exit(1);
   });
 }
