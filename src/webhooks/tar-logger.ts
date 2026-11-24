@@ -59,7 +59,8 @@ export class TARLogger {
   }
 
   /**
-   * Log an Action to SQLite.
+   * Log an Action to SQLite. Idempotent: re-logging the same
+   * (transactionId, actionIndex) returns the existing Action ID.
    * 
    * @param db - Database connection
    * @param transactionId - The transaction ID (references Trigger)
@@ -77,23 +78,24 @@ export class TARLogger {
     transformedPayload: unknown
   ): string {
     try {
-      const actionId = randomUUID();
-      const stmt = db.prepare(`
-        INSERT INTO actions (
+      const idempotencyKey = `${transactionId}#${actionIndex}#action`;
+      db.prepare(`
+        INSERT OR IGNORE INTO actions (
           id, transaction_id, action_index, target_system, transformed_payload, status, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      `);
-      const idempotencyKey = `${transactionId}#${actionIndex}#action`;
-      stmt.run(
-        actionId,
+      `).run(
+        randomUUID(),
         transactionId,
         actionIndex,
         targetSystem,
         JSON.stringify(transformedPayload),
-        'pending',
+        'PENDING',
         idempotencyKey
       );
-      return actionId;
+      const row = db
+        .prepare('SELECT id FROM actions WHERE idempotency_key = ?')
+        .get(idempotencyKey) as { id: string };
+      return row.id;
     } catch (error) {
       throw new TriggerLogError(
         `Failed to log action: ${error instanceof Error ? error.message : String(error)}`
@@ -102,43 +104,88 @@ export class TARLogger {
   }
 
   /**
-   * Log a Result to SQLite.
+   * Log a Result to SQLite. Idempotent per (transactionId, actionIndex).
    * 
    * @param db - Database connection
    * @param transactionId - The transaction ID
    * @param actionIndex - The action index
-   * @param httpStatus - The HTTP status code from the target system
-   * @param responsePayload - The response payload from the target system
+   * @param httpStatus - The HTTP status code from the target system, or null if no response
+   * @param responsePayload - The response payload from the target system, or null
    * @param status - The result status ('SUCCESS', 'FAILED', 'RETRY_PENDING')
+   * @param message - Optional failure detail
    * @throws TriggerLogError on database errors
    */
   logResult(
     db: Database.Database,
     transactionId: string,
     actionIndex: number,
-    httpStatus: number,
+    httpStatus: number | null,
     responsePayload: unknown,
-    status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING'
+    status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING',
+    message: string | null = null
   ): void {
     try {
-      const stmt = db.prepare(`
-        INSERT INTO results (
-          id, transaction_id, action_index, http_status, response_payload, status, idempotency_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      `);
       const idempotencyKey = `${transactionId}#${actionIndex}#result`;
-      stmt.run(
+      db.prepare(`
+        INSERT OR IGNORE INTO results (
+          id, transaction_id, action_index, http_status, response_payload, status, message, idempotency_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
         randomUUID(),
         transactionId,
         actionIndex,
         httpStatus,
-        JSON.stringify(responsePayload),
+        responsePayload === null || responsePayload === undefined
+          ? null
+          : JSON.stringify(responsePayload),
         status,
+        message,
         idempotencyKey
       );
     } catch (error) {
       throw new TriggerLogError(
         `Failed to log result: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  /**
+   * Update the status of an Action within a Trigger.
+   *
+   * @throws TriggerLogError on database errors
+   */
+  updateActionStatus(
+    db: Database.Database,
+    transactionId: string,
+    actionIndex: number,
+    status: 'PENDING' | 'SHIPPED' | 'FAILED' | 'PROCESSING'
+  ): void {
+    try {
+      db.prepare(
+        'UPDATE actions SET status = ? WHERE transaction_id = ? AND action_index = ?'
+      ).run(status, transactionId, actionIndex);
+    } catch (error) {
+      throw new TriggerLogError(
+        `Failed to update action status: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  /**
+   * Atomically claim a pending Trigger for processing.
+   *
+   * @returns true if this caller won the claim
+   * @throws TriggerLogError on database errors
+   */
+  claimTrigger(db: Database.Database, transactionId: string): boolean {
+    try {
+      const result = db
+        .prepare("UPDATE triggers SET status = 'processing' WHERE id = ? AND status = 'pending'")
+        .run(transactionId);
+      return result.changes === 1;
+    } catch (error) {
+      throw new TriggerLogError(
+        `Failed to claim trigger: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
