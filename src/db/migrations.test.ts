@@ -507,7 +507,7 @@ describe('Database Migrations', () => {
       db.close();
     });
 
-    it('should enforce unique constraint on transaction_id', () => {
+    it('should enforce unique constraint on (transaction_id, action_index)', () => {
       const db = initializeDatabase(testDbPath);
 
       const transactionId = '823e4567-e89b-12d3-a456-426614174000';
@@ -651,7 +651,7 @@ describe('Database Migrations', () => {
       db.close();
     });
 
-    it('should enforce unique constraint on transaction_id', () => {
+    it('should enforce unique constraint on (transaction_id, action_index)', () => {
       const db = initializeDatabase(testDbPath);
 
       const transactionId = 'e23e4567-e89b-12d3-a456-426614174000';
@@ -1078,6 +1078,97 @@ describe('Database Migrations', () => {
         `).run();
       }).toThrow();
 
+      db.close();
+    });
+  });
+
+  describe('migration #10: canonical TAR action and result tables', () => {
+    const legacyActionsDdl = `
+      CREATE TABLE actions (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE,
+        action_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        raw_payload JSON,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP,
+        logged_to_core_at TIMESTAMP,
+        FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+      )
+    `;
+    const legacyResultsDdl = `
+      CREATE TABLE results (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE,
+        action_id TEXT NOT NULL,
+        status TEXT DEFAULT 'pending',
+        message TEXT,
+        raw_payload JSON,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        logged_to_core_at TIMESTAMP,
+        FOREIGN KEY (transaction_id) REFERENCES triggers(id),
+        FOREIGN KEY (action_id) REFERENCES actions(id)
+      )
+    `;
+
+    it('upgrades legacy single-Action rows to action_index 0 and allows multiple Actions per Trigger', () => {
+      const db = initializeDatabase(testDbPath);
+      const transactionId = 'f23e4567-e89b-12d3-a456-426614174000';
+      db.prepare(
+        "INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, 'hr', 'new-employee-joins', 'src-1', '{}', ?, 'pending')"
+      ).run(transactionId, `${transactionId}#trigger`);
+
+      db.exec('DROP TABLE results');
+      db.exec('DROP TABLE actions');
+      db.exec(legacyActionsDdl);
+      db.exec(legacyResultsDdl);
+      db.prepare(
+        "INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES ('legacy-action', ?, 'buffer_to_cornerstone', 'SHIPPED', '{}')"
+      ).run(transactionId);
+      db.prepare(
+        "INSERT INTO results (id, transaction_id, action_id, status) VALUES ('legacy-result', ?, 'legacy-action', 'SUCCESS')"
+      ).run(transactionId);
+      db.prepare("DELETE FROM _schema_version WHERE version = 10").run();
+      db.close();
+
+      const upgraded = initializeDatabase(testDbPath);
+      const action = upgraded
+        .prepare("SELECT action_index, status FROM actions WHERE id = 'legacy-action'")
+        .get() as { action_index: number; status: string };
+      expect(action).toEqual({ action_index: 0, status: 'SHIPPED' });
+
+      const result = upgraded
+        .prepare("SELECT action_index, action_id FROM results WHERE id = 'legacy-result'")
+        .get() as { action_index: number; action_id: string };
+      expect(result).toEqual({ action_index: 0, action_id: 'legacy-action' });
+
+      upgraded
+        .prepare(
+          "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('second-action', ?, 1, 'learning', '{}', 'PENDING')"
+        )
+        .run(transactionId);
+      expect(() =>
+        upgraded
+          .prepare(
+            "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('dup-action', ?, 1, 'learning', '{}', 'PENDING')"
+          )
+          .run(transactionId)
+      ).toThrow();
+
+      const resultFk = upgraded.prepare('PRAGMA foreign_key_list(results)').all() as Array<{
+        table: string;
+        from: string;
+      }>;
+      expect(resultFk).toContainEqual(expect.objectContaining({ table: 'actions', from: 'action_id' }));
+
+      upgraded.close();
+    });
+
+    it('is idempotent when initialization runs again', () => {
+      initializeDatabase(testDbPath).close();
+      const db = initializeDatabase(testDbPath);
+      const columns = db.prepare('PRAGMA table_info(actions)').all() as Array<{ name: string }>;
+      expect(columns.map((c) => c.name)).toContain('action_index');
       db.close();
     });
   });

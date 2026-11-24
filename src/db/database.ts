@@ -18,6 +18,7 @@ import { migrateActionsStatus } from './migrations/006_add_actions_status.js';
 import { migrateActionsUpdatedAt } from './migrations/007_add_actions_updated_at.js';
 import { migratePluggableArchitectureTables } from './migrations/008_add_pluggable_architecture_tables.js';
 import { enforceMappedIdentityUniqueness } from './migrations/009_enforce_mapped_identity_uniqueness.js';
+import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action_results.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -168,6 +169,7 @@ function runMigrations(db: DatabaseConnection): void {
     { version: 7, name: 'Add action updated timestamp', fn: migrateActionsUpdatedAt },
     { version: 8, name: 'Add pluggable architecture tables', fn: migratePluggableArchitectureTables },
     { version: 9, name: 'Enforce mapped identity uniqueness', fn: enforceMappedIdentityUniqueness },
+    { version: 10, name: 'Canonical TAR action and result tables', fn: migrateCanonicalTarTables },
   ];
 
   for (const migration of migrations) {
