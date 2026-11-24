@@ -15,6 +15,7 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { MCPRPCDriver, TARSequence, TARAction } from './shipping-drivers/mcp-rpc.js';
 import { config } from '../env.js';
+import { recordWorkerFailureBestEffort } from './worker-failure.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,6 +41,7 @@ const shippingWorkerDataSchema = z.object({
  * This function is called on each interval and receives worker data.
  */
 async function runShippingWorker(configData?: WorkerData): Promise<void> {
+  let db: Database.Database | undefined;
   try {
     console.log('[shipping-worker] Starting shipping worker');
 
@@ -49,8 +51,9 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/core-fallback.db');
 
     // Open database connection
-    const db = new Database(dbPath);
-    db.pragma('journal_mode = WAL');
+    const database = new Database(dbPath);
+    db = database;
+    database.pragma('journal_mode = WAL');
 
     // Initialize driver
     const driver = new MCPRPCDriver({
@@ -60,7 +63,7 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     });
 
     const stuckThresholdSeconds = configData?.stuckThresholdSeconds ?? config.stuckThresholdSeconds;
-    const stuckActions = db
+    const stuckActions = database
       .prepare(`
         SELECT id, transaction_id, updated_at
         FROM actions
@@ -84,7 +87,7 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     }
 
     // Only processed Triggers are eligible: pending Triggers may still gain Actions.
-    const eligibleRecords = db
+    const eligibleRecords = database
       .prepare(`
         SELECT t.id, t.source_system, t.event_type, t.raw_payload
         FROM triggers t
@@ -113,25 +116,25 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     for (const trigger of eligibleRecords) {
       let claimedActionIds: string[] = [];
       try {
-        const claimed = claimOutstandingActions(db, trigger.id);
+        const claimed = claimOutstandingActions(database, trigger.id);
         if (claimed === null) {
           continue;
         }
         claimedActionIds = claimed;
 
-        const tar = buildTARSequence(db, trigger, claimedActionIds);
+        const tar = buildTARSequence(database, trigger, claimedActionIds);
         const statusCode = await driver.ship(tar);
 
         if (statusCode >= 200 && statusCode < 300) {
-          db.transaction(() => {
+          database.transaction(() => {
             for (const actionId of claimedActionIds) {
-              db.prepare(`
+              database.prepare(`
                 UPDATE actions
                 SET status = 'SHIPPED', updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
               `).run(actionId);
             }
-            const outstandingAction = db
+            const outstandingAction = database
               .prepare(`
                 SELECT id
                 FROM actions
@@ -142,7 +145,7 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
               .get(trigger.id);
 
             if (!outstandingAction) {
-              db.prepare(`
+              database.prepare(`
                 UPDATE triggers
                 SET shipped_to_core_at = CURRENT_TIMESTAMP
                 WHERE id = ?
@@ -152,22 +155,26 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
 
           console.log(`[shipping-worker] Successfully shipped trigger ${trigger.id}`);
         } else {
-          markActionsFailed(db, claimedActionIds);
+          markActionsFailed(database, claimedActionIds);
           console.error(`[shipping-worker] Failed to ship trigger ${trigger.id}: HTTP ${statusCode}`);
         }
       } catch (error) {
-        markActionsFailed(db, claimedActionIds);
+        markActionsFailed(database, claimedActionIds);
         console.error(`[shipping-worker] Error shipping trigger ${trigger.id}:`, error);
         // Continue processing other triggers
       }
     }
 
 
-    db.close();
     console.log('[shipping-worker] Shipping worker completed');
   } catch (error) {
     console.error('[shipping-worker] Fatal error in shipping worker:', error);
+    if (db) {
+      recordWorkerFailureBestEffort(db, 'shipping', error);
+    }
     throw error;
+  } finally {
+    db?.close();
   }
 }
 
