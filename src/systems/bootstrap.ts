@@ -100,6 +100,11 @@ const workerExtension = path.extname(modulePath);
 function createDefaultWorkerJobs(): readonly BootstrapWorker[] {
   const jobs: BootstrapWorker[] = [
     {
+      name: 'processing-worker',
+      path: path.join(workerRoot, `processing-worker${workerExtension}`),
+      interval: config.processingIntervalMs,
+    },
+    {
       name: 'cleanup-worker',
       path: path.join(workerRoot, `cleanup-worker${workerExtension}`),
       interval: config.cleanupIntervalMs,
