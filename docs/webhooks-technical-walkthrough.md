@@ -293,7 +293,7 @@ console.log(`\n✓ Trigger ${triggerId} → 2 Actions → 2 Results`);
 Combines validation, deduplication, and logging in a single business logic method.
 
 ```typescript
-import { WebhookHandler } from './webhooks/handler.js';
+import { WebhookHandler } from './webhooks/handler-new.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
 import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
 import { TARLogger } from './webhooks/tar-logger.js';
@@ -359,7 +359,7 @@ Wraps WebhookHandler with Fastify request/response handling.
 
 ```typescript
 import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
-import { WebhookHandler } from './webhooks/handler.js';
+import { WebhookHandler } from './webhooks/handler-new.js';
 import Fastify from 'fastify';
 
 const fastify = Fastify();
@@ -577,7 +577,7 @@ try {
 
 ## References
 
-- **Handler:** `src/webhooks/handler.ts`
+- **Handler:** `src/webhooks/handler-new.ts`
 - **Validator:** `src/webhooks/payload-validator.ts`
 - **Deduplication:** `src/webhooks/deduplication-engine.ts`
 - **Logging:** `src/webhooks/tar-logger.ts`
