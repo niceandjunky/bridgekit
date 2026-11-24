@@ -63,6 +63,7 @@ cp .env.example .env
 | `SHIPPING_URL` | `string` | — | URL endpoint for shipping logs to Core (e.g., `http://core:9000/rpc`) | No |
 | `SHIPPING_SECRET` | `string` | — | Secret key for shipping endpoint authentication | No |
 | `SHIPPING_INTERVAL_MS` | `number` | `60000` | How often the shipping worker polls for unshipped logs (milliseconds) | No |
+| `PROCESSING_INTERVAL_MS` | `number` | `10000` | How often the processing worker claims pending Triggers and runs their Adapters (milliseconds) | No |
 | `SHIPPING_DRIVER` | `string` | `mcp_rpc` | Driver for shipping logs: `mcp_rpc` or mock driver | No |
 | `RETENTION_DAYS_SHIPPED` | `number` | `7` | How many days to keep logs after they ship to Core | No |
 | `RETENTION_DAYS_UNSHIPPED` | `number` | `30` | How many days to keep logs that haven't shipped yet | No |

@@ -22,8 +22,8 @@ describe('PUT /actions/:id/status', () => {
     actionId = randomUUID();
     routeDb.prepare(`
       INSERT INTO triggers (
-        id, source_system, event_type, source_id, raw_payload
-      ) VALUES (?, ?, ?, ?, ?)
+        id, source_system, event_type, source_id, raw_payload, status
+      ) VALUES (?, ?, ?, ?, ?, 'processed')
     `).run(transactionId, 'hr', 'override-test', randomUUID(), '{}');
     routeDb.prepare(`
       INSERT INTO actions (
