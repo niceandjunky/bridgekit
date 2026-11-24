@@ -54,6 +54,7 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     const database = new Database(dbPath);
     db = database;
     database.pragma('journal_mode = WAL');
+    database.pragma('busy_timeout = 5000');
 
     // Initialize driver
     const driver = new MCPRPCDriver({
