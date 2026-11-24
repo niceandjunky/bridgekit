@@ -11,7 +11,8 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { parentPort } from 'worker_threads';
+import { parentPort, workerData } from 'worker_threads';
+import { z } from 'zod';
 import { MCPRPCDriver, TARSequence, TARAction } from './shipping-drivers/mcp-rpc.js';
 import { config } from '../env.js';
 
@@ -25,6 +26,14 @@ export interface WorkerData {
   stuckThresholdSeconds?: number;
 }
 
+const shippingWorkerDataSchema = z.object({
+  dbPath: z.string().min(1),
+  shippingUrl: z.url(),
+  shippingSecret: z.string().min(1).optional(),
+  shippingIntervalMs: z.number().int().positive(),
+  stuckThresholdSeconds: z.number().int().positive().optional(),
+});
+
 /**
  * Main worker function executed by Bree
  * 
@@ -35,8 +44,8 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     console.log('[shipping-worker] Starting shipping worker');
 
     // Use provided config or fallback to environment config
-    const shippingUrl = configData?.shippingUrl || config.shippingUrl || process.env.SHIPPING_URL || 'http://localhost:3000';
-    const shippingSecret = configData?.shippingSecret || config.shippingSecret || process.env.SHIPPING_SECRET;
+    const shippingUrl = configData?.shippingUrl || config.shippingUrl || 'http://localhost:3000';
+    const shippingSecret = configData?.shippingSecret || config.shippingSecret;
     const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/core-fallback.db');
 
     // Open database connection
@@ -305,8 +314,11 @@ export { runShippingWorker };
 
 // When run as a Bree worker, execute the worker function
 if (parentPort) {
-  runShippingWorker().catch((error) => {
+  Promise.resolve()
+    .then(() => runShippingWorker(
+      shippingWorkerDataSchema.parse(workerData),
+    ))
+    .catch((error) => {
     console.error('[shipping-worker] Unhandled error:', error);
-    process.exit(1);
   });
 }
