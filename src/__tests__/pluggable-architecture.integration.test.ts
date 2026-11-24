@@ -1,0 +1,513 @@
+import Database from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { initializeDatabase } from '../db/database.js';
+import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules.js';
+import {
+  pollHrEmployees,
+  reconcileEmployeeRecords,
+} from '../systems/app/processes.js';
+import { InMemoryLearningClient } from '../targets/learning-client.js';
+import { AppClientError, AppDatabaseClient } from '../webhooks/app-client.js';
+import { DeduplicationEngine } from '../webhooks/deduplication-engine.js';
+import { WebhookHandler } from '../webhooks/handler.js';
+import { PayloadValidator } from '../webhooks/payload-validator.js';
+import { TARLogger } from '../webhooks/tar-logger.js';
+import { TriggerProcessor } from '../webhooks/trigger-processor.js';
+
+const HR_SYSTEM_ID = 'system-hr';
+const LEARNING_SYSTEM_ID = 'learning';
+const EMPLOYEE_ENTITY_ID = 'entity-employee';
+
+function createWebhookHandler(database: Database.Database): WebhookHandler {
+  return new WebhookHandler(
+    database,
+    { webhookSecrets: {}, hmacVerify: false },
+    new PayloadValidator(),
+    new DeduplicationEngine(),
+    new TARLogger(),
+  );
+}
+
+function seedHrDatabase(employees: Array<Record<string, unknown>>): Database.Database {
+  const database = new Database(':memory:');
+  database.exec(`
+    CREATE TABLE employees (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      firstName TEXT NOT NULL,
+      lastName TEXT NOT NULL
+    )
+  `);
+  const insert = database.prepare(`
+    INSERT INTO employees (id, email, firstName, lastName)
+    VALUES (?, ?, ?, ?)
+  `);
+  for (const employee of employees) {
+    insert.run(
+      employee.id,
+      employee.email,
+      employee.firstName,
+      employee.lastName,
+    );
+  }
+  return database;
+}
+
+function seedLearningSnapshot(
+  database: Database.Database,
+  externalId: string,
+  employee: Record<string, unknown>,
+): void {
+  database.prepare(`
+    INSERT INTO systems (id, name, type, enabled)
+    VALUES (?, 'Learning', 'mysql', 1)
+    ON CONFLICT(id) DO NOTHING
+  `).run(LEARNING_SYSTEM_ID);
+  database.prepare(`
+    INSERT INTO sync_logs (
+      id, system_id, entity_id, external_id, identifier, payload, sync_run_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    `learning-${externalId}`,
+    LEARNING_SYSTEM_ID,
+    EMPLOYEE_ENTITY_ID,
+    externalId,
+    employee.email,
+    JSON.stringify(employee),
+    'learning-snapshot-1',
+  );
+}
+
+function cloudEvent(
+  id: string,
+  data: Record<string, unknown>,
+  type = 'hr.event',
+) {
+  return {
+    specversion: '1.0' as const,
+    type,
+    source: 'hr',
+    id,
+    data,
+  };
+}
+
+describe('pluggable architecture integration', () => {
+  let database: Database.Database;
+  let hrDatabase: Database.Database;
+
+  beforeEach(() => {
+    database = initializeDatabase(':memory:');
+  });
+
+  afterEach(() => {
+    hrDatabase?.close();
+    database.close();
+  });
+
+  it('categorizes reconciliation matches and records sync-policy outcomes', async () => {
+    const employees = [
+      {
+        id: 'exact-hr',
+        email: 'exact@example.test',
+        firstName: 'Exact',
+        lastName: 'Match',
+      },
+      {
+        id: 'partial-hr',
+        email: 'partial@example.test',
+        firstName: 'Partial',
+        lastName: 'Source',
+      },
+      {
+        id: 'conflict-hr',
+        email: 'conflict@example.test',
+        firstName: 'Conflicting',
+        lastName: 'Match',
+      },
+      {
+        id: 'unmatched-hr',
+        email: 'unmatched@example.test',
+        firstName: 'No',
+        lastName: 'Target',
+      },
+    ];
+    hrDatabase = seedHrDatabase(employees);
+    await pollHrEmployees({
+      appDatabase: database,
+      hrDatabase,
+      syncRunId: 'hr-poll-categorization',
+    });
+
+    seedLearningSnapshot(database, 'exact-learning', employees[0]);
+    seedLearningSnapshot(database, 'partial-learning', {
+      ...employees[1],
+      id: 'partial-learning',
+      lastName: 'Different',
+    });
+    seedLearningSnapshot(database, 'conflict-learning-a', {
+      ...employees[2],
+      id: 'conflict-learning-a',
+    });
+    seedLearningSnapshot(database, 'conflict-learning-b', {
+      ...employees[2],
+      id: 'conflict-learning-b',
+    });
+
+    const result = await reconcileEmployeeRecords({
+      appDatabase: database,
+      sourceSystemId: HR_SYSTEM_ID,
+      targetSystemId: LEARNING_SYSTEM_ID,
+      entityId: EMPLOYEE_ENTITY_ID,
+      matchingRules: EmployeeMatchingRules,
+      syncPolicy: {
+        fullCoverage: true,
+        exclusive: true,
+      },
+    });
+
+    expect(result).toMatchObject({
+      matchedCount: 2,
+      unmappedCount: 1,
+      pendingManualReviewCount: 5,
+      policySatisfied: false,
+      status: 'PARTIAL',
+    });
+    expect(database.prepare(`
+      SELECT reconciliation_state, COUNT(*) AS count
+      FROM sync_logs
+      GROUP BY reconciliation_state
+      ORDER BY reconciliation_state
+    `).all()).toEqual([
+      { reconciliation_state: 'MAPPED', count: 2 },
+      { reconciliation_state: 'PENDING_MANUAL_REVIEW', count: 5 },
+      { reconciliation_state: 'UNMAPPED', count: 1 },
+    ]);
+    expect(database.prepare(`
+      SELECT external_id, reconciliation_state
+      FROM sync_logs
+      ORDER BY external_id
+    `).all()).toEqual([
+      {
+        external_id: 'conflict-hr',
+        reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      },
+      {
+        external_id: 'conflict-learning-a',
+        reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      },
+      {
+        external_id: 'conflict-learning-b',
+        reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      },
+      {
+        external_id: 'exact-hr',
+        reconciliation_state: 'MAPPED',
+      },
+      {
+        external_id: 'exact-learning',
+        reconciliation_state: 'MAPPED',
+      },
+      {
+        external_id: 'partial-hr',
+        reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      },
+      {
+        external_id: 'partial-learning',
+        reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      },
+      {
+        external_id: 'unmatched-hr',
+        reconciliation_state: 'UNMAPPED',
+      },
+    ]);
+    expect(database.prepare(`
+      SELECT policy_satisfied, status
+      FROM reconciliation_runs
+      WHERE id = ?
+    `).get(result.runId)).toEqual({
+      policy_satisfied: 0,
+      status: 'PARTIAL',
+    });
+  });
+
+  it('records a satisfied policy for complete exclusive reconciliation', async () => {
+    const employee = {
+      id: 'complete-hr',
+      email: 'complete@example.test',
+      firstName: 'Complete',
+      lastName: 'Mapping',
+    };
+    hrDatabase = seedHrDatabase([employee]);
+    await pollHrEmployees({
+      appDatabase: database,
+      hrDatabase,
+      syncRunId: 'hr-poll-complete',
+    });
+    seedLearningSnapshot(database, 'complete-learning', employee);
+
+    const result = await reconcileEmployeeRecords({
+      appDatabase: database,
+      sourceSystemId: HR_SYSTEM_ID,
+      targetSystemId: LEARNING_SYSTEM_ID,
+      entityId: EMPLOYEE_ENTITY_ID,
+      matchingRules: EmployeeMatchingRules,
+      syncPolicy: {
+        fullCoverage: true,
+        exclusive: true,
+      },
+    });
+
+    expect(result).toMatchObject({
+      matchedCount: 2,
+      unmappedCount: 0,
+      pendingManualReviewCount: 0,
+      policySatisfied: true,
+      status: 'SUCCESS',
+    });
+    expect(database.prepare(`
+      SELECT policy_satisfied, status
+      FROM reconciliation_runs
+      WHERE id = ?
+    `).get(result.runId)).toEqual({
+      policy_satisfied: 1,
+      status: 'SUCCESS',
+    });
+  });
+
+  it('uses reconciled identities through delivery, retry, and mutation', async () => {
+    const manager = {
+      id: 'manager-7',
+      email: 'manager@example.test',
+      firstName: 'Morgan',
+      lastName: 'Manager',
+    };
+    hrDatabase = seedHrDatabase([manager]);
+    await pollHrEmployees({
+      appDatabase: database,
+      hrDatabase,
+      syncRunId: 'hr-poll-1',
+    });
+    seedLearningSnapshot(database, 'learning-manager-9', manager);
+    await reconcileEmployeeRecords({
+      appDatabase: database,
+      sourceSystemId: HR_SYSTEM_ID,
+      targetSystemId: LEARNING_SYSTEM_ID,
+      entityId: EMPLOYEE_ENTITY_ID,
+      matchingRules: EmployeeMatchingRules,
+    });
+
+    const learningClient = new InMemoryLearningClient('learning-employee-42');
+    const logTrigger = vi.spyOn(TARLogger.prototype, 'logTrigger');
+    const logAction = vi.spyOn(TARLogger.prototype, 'logAction');
+    const logResult = vi.spyOn(TARLogger.prototype, 'logResult');
+    const webhookHandler = createWebhookHandler(database);
+    const event = cloudEvent('event-employee-42', {
+      employeeId: 'employee-42',
+      email: 'employee42@example.test',
+      firstName: 'Avery',
+      lastName: 'Stone',
+      managerId: manager.id,
+    }, 'hr.new-employee-joins');
+    const result = await webhookHandler.handleWebhook(
+      'hr',
+      'new-employee-joins',
+      event,
+    );
+
+    expect(result.statusCode).toBe(202);
+    expect(database.prepare(`
+      SELECT status FROM triggers WHERE id = ?
+    `).get(result.transactionId)).toEqual({ status: 'pending' });
+    expect(learningClient.requests).toEqual([]);
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({ count: 0 });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count FROM results WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({ count: 0 });
+
+    const appClient = new AppDatabaseClient(database);
+    vi.spyOn(appClient, 'createMapping').mockRejectedValueOnce(
+      new AppClientError(
+        'createMapping',
+        'DATABASE_UNAVAILABLE',
+        new Error('temporary APP write failure'),
+      ),
+    );
+    const processor = new TriggerProcessor(database, {
+      appClient,
+      learningClient,
+    });
+
+    expect(await processor.processPending()).toBe(1);
+    expect(database.prepare(`
+      SELECT status, http_status, response_payload
+      FROM results
+      WHERE transaction_id = ? AND action_index = 0
+    `).get(result.transactionId)).toMatchObject({
+      status: 'RETRY_PENDING',
+      http_status: 201,
+    });
+    expect(database.prepare(`
+      SELECT status FROM triggers WHERE id = ?
+    `).get(result.transactionId)).toEqual({ status: 'pending' });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM mappings
+      WHERE entity_id = ?
+        AND internal_id = 'employee-42'
+        AND system_id = ?
+        AND state = 'MAPPED'
+    `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 0 });
+
+    expect(await processor.processPending()).toBe(1);
+    expect(learningClient.requests).toHaveLength(1);
+    expect(learningClient.requests).toEqual([{
+      payload: {
+        employeeId: 'employee-42',
+        email: 'employee42@example.test',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        managerId: 'learning-manager-9',
+      },
+      idempotencyKey: `${result.transactionId}#0`,
+    }]);
+    expect(database.prepare(`
+      SELECT status FROM triggers WHERE id = ?
+    `).get(result.transactionId)).toEqual({ status: 'processed' });
+    expect(await appClient.getMapping(
+      EMPLOYEE_ENTITY_ID,
+      'employee-42',
+      LEARNING_SYSTEM_ID,
+    )).toBe('learning-employee-42');
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM mappings
+      WHERE entity_id = ?
+        AND internal_id = 'employee-42'
+        AND system_id = ?
+        AND state = 'MAPPED'
+    `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 1 });
+
+    const tar = database.prepare(`
+      SELECT
+        trigger_log.idempotency_key AS trigger_key,
+        action_log.action_index,
+        action_log.idempotency_key AS action_key,
+        result_log.idempotency_key AS result_key,
+        result_log.http_status,
+        result_log.status
+      FROM triggers AS trigger_log
+      JOIN actions AS action_log
+        ON action_log.transaction_id = trigger_log.id
+      JOIN results AS result_log
+        ON result_log.transaction_id = trigger_log.id
+        AND result_log.action_index = action_log.action_index
+      WHERE trigger_log.id = ?
+    `).get(result.transactionId);
+    expect(tar).toEqual({
+      trigger_key: `${result.transactionId}#trigger`,
+      action_index: 0,
+      action_key: `${result.transactionId}#0#action`,
+      result_key: `${result.transactionId}#0#result`,
+      http_status: 201,
+      status: 'SUCCESS',
+    });
+    expect(database.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM actions WHERE transaction_id = ?) AS actions,
+        (SELECT COUNT(*) FROM results WHERE transaction_id = ?) AS results
+    `).get(result.transactionId, result.transactionId)).toEqual({
+      actions: 1,
+      results: 1,
+    });
+    expect(logTrigger.mock.invocationCallOrder[0]).toBeLessThan(
+      logAction.mock.invocationCallOrder[0],
+    );
+    expect(logAction.mock.invocationCallOrder[0]).toBeLessThan(
+      logResult.mock.invocationCallOrder[0],
+    );
+
+    const updateResult = await webhookHandler.handleWebhook(
+      'hr',
+      'employee-updated',
+      cloudEvent('event-employee-42-update', {
+        employeeId: 'employee-42',
+        department: 'Platform',
+        managerId: manager.id,
+      }, 'hr.employee-updated'),
+    );
+    expect(updateResult.statusCode).toBe(202);
+    expect(await processor.processPending()).toBe(1);
+    expect(learningClient.updateRequests).toEqual([{
+      employeeId: 'learning-employee-42',
+      payload: {
+        department: 'Platform',
+        managerId: 'learning-manager-9',
+      },
+      idempotencyKey: `${updateResult.transactionId}#0`,
+    }]);
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM mappings
+      WHERE entity_id = ?
+        AND internal_id = 'employee-42'
+        AND system_id = ?
+        AND state = 'MAPPED'
+    `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 1 });
+  });
+
+  it('records canonical pre-delivery failure without delivering a missing-manager event', async () => {
+    const webhookHandler = createWebhookHandler(database);
+    database.prepare(`
+      INSERT INTO systems (id, name, type, enabled)
+      VALUES (?, 'Learning', 'mysql', 1)
+      ON CONFLICT(id) DO NOTHING
+    `).run(LEARNING_SYSTEM_ID);
+    const event = cloudEvent('event-missing-manager', {
+      employeeId: 'employee-without-manager-mapping',
+      email: 'orphan@example.test',
+      firstName: 'Orphan',
+      lastName: 'Employee',
+      managerId: 'missing-manager',
+    }, 'hr.new-employee-joins');
+    const result = await webhookHandler.handleWebhook(
+      'hr',
+      'new-employee-joins',
+      event,
+    );
+    const learningClient = new InMemoryLearningClient();
+
+    expect(await new TriggerProcessor(database, {
+      appClient: new AppDatabaseClient(database),
+      learningClient,
+    }).processPending()).toBe(1);
+
+    expect(learningClient.requests).toEqual([]);
+    expect(database.prepare(`
+      SELECT status FROM triggers WHERE id = ?
+    `).get(result.transactionId)).toEqual({ status: 'processed' });
+    expect(database.prepare(`
+      SELECT action_index, transformed_payload, status, idempotency_key
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({
+      action_index: 0,
+      transformed_payload: null,
+      status: 'PENDING',
+      idempotency_key: `${result.transactionId}#0#action`,
+    });
+    expect(database.prepare(`
+      SELECT http_status, response_payload, status, message, idempotency_key
+      FROM results
+      WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({
+      http_status: null,
+      response_payload: null,
+      status: 'FAILED',
+      message: expect.stringContaining('No Learning mapping exists for manager missing-manager'),
+      idempotency_key: `${result.transactionId}#0#result`,
+    });
+  });
+});

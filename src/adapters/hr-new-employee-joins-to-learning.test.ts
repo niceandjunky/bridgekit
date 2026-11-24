@@ -50,7 +50,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
   it('resolves the manager mapping and transforms deterministically', async () => {
     const appClient = new MockAppClient([{
-      entity_id: 'Employee',
+      entity_id: 'entity-employee',
       internal_id: 'manager-7',
       target_system: 'learning',
       external_id: 'learning-manager-9',
@@ -74,7 +74,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
         managerId: 'learning-manager-9',
       },
       mappingIntent: {
-        entityId: 'Employee',
+        entityId: 'entity-employee',
         internalId: 'employee-42',
         targetSystem: 'learning',
       },
