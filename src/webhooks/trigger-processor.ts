@@ -61,7 +61,7 @@ type FailureCategory =
   | 'TRANSFORMATION'
   | 'APP_CLIENT'
   | 'DELIVERY'
-  | 'DELIVERY_AMBIGUOUS'
+  | 'MAPPING_PERSISTENCE'
   | 'INTERNAL';
 
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -99,6 +99,15 @@ function formatSqlTimestamp(date: Date): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function appClientFailureOutcome(
+  error: unknown,
+): 'FAILED' | 'RETRY_PENDING' {
+  return error instanceof AppClientError &&
+    error.reason === 'DATABASE_UNAVAILABLE'
+    ? 'RETRY_PENDING'
+    : 'FAILED';
 }
 
 /**
@@ -234,10 +243,7 @@ export class TriggerProcessor {
       prepared = await adapter.prepare(trigger, context);
     } catch (error) {
       const category = error instanceof AppClientError ? 'APP_CLIENT' : 'INTERNAL';
-      const outcome =
-        error instanceof AppClientError && error.reason === 'DATABASE_UNAVAILABLE'
-          ? 'RETRY_PENDING'
-          : 'FAILED';
+      const outcome = appClientFailureOutcome(error);
       return this.failBeforeDelivery(
         trigger,
         adapter,
@@ -285,8 +291,10 @@ export class TriggerProcessor {
       return this.fail(
         trigger,
         actionIndex,
-        ambiguous ? 'DELIVERY_AMBIGUOUS' : 'DELIVERY',
-        error,
+        'DELIVERY',
+        ambiguous
+          ? `AMBIGUOUS: ${errorMessage(error)}`
+          : error,
         null,
         ambiguous ? 'RETRY_PENDING' : 'FAILED',
       );
@@ -362,11 +370,7 @@ export class TriggerProcessor {
         intent.externalId,
       );
     } catch (error) {
-      const outcome =
-        error instanceof AppClientError &&
-        error.reason === 'DATABASE_UNAVAILABLE'
-          ? 'RETRY_PENDING'
-          : 'FAILED';
+      const outcome = appClientFailureOutcome(error);
       this.tarLogger.logResult(
         this.db,
         trigger.transactionId,

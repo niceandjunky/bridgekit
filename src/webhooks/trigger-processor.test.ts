@@ -151,7 +151,7 @@ describe('TriggerProcessor', () => {
 
     expect(triggerStatus(id)).toBe('pending');
     expect(results(id).map(({ status }) => status)).toEqual(['SUCCESS', 'RETRY_PENDING']);
-    expect(results(id)[1].message).toBe('DELIVERY_AMBIGUOUS: payroll offline');
+    expect(results(id)[1].message).toBe('DELIVERY: AMBIGUOUS: payroll offline');
   });
 
   it('isolates a non-serializable adapter payload from unrelated adapters', async () => {
@@ -348,6 +348,12 @@ describe('TriggerProcessor', () => {
 
     expect(triggerStatus(id)).toBe('processed');
     expect(results(id)[0].status).toBe('SUCCESS');
+    const action = db.prepare(`
+      SELECT transformed_payload
+      FROM actions
+      WHERE transaction_id = ? AND action_index = 0
+    `).get(id) as { transformed_payload: string | null };
+    expect(JSON.parse(action.transformed_payload ?? 'null')).toEqual({ ok: true });
   });
 
   it('releases the claim of a failing Trigger and still processes the rest of the batch', async () => {

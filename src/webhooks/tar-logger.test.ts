@@ -35,10 +35,11 @@ describe('TARLogger', () => {
         transaction_id TEXT NOT NULL,
         action_index INTEGER NOT NULL,
         target_system TEXT NOT NULL,
-        transformed_payload JSON NOT NULL,
+        transformed_payload JSON,
         status TEXT DEFAULT 'pending',
         idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(transaction_id, action_index)
       )
     `);
 

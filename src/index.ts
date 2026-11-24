@@ -42,6 +42,3 @@ export type {
   WebhookAdapter,
   WebhookAdapterContext,
 } from './adapters/registry.js';
-
-export { mcpCoreClient } from './webhooks/mcp-client.js';
-export type { TriggerLogPayload } from './webhooks/mcp-client.js';
