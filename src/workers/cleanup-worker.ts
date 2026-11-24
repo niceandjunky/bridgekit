@@ -54,6 +54,7 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     // Open database connection
     db = new Database(dbPath);
     db.pragma('journal_mode = WAL');
+    db.pragma('busy_timeout = 5000');
 
     // Execute cleanup query
     // Delete shipped records older than RETENTION_DAYS_SHIPPED

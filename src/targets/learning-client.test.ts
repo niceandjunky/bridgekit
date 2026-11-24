@@ -95,4 +95,45 @@ describe('HttpLearningClient', () => {
       body: 'invalid employee',
     });
   });
+
+  it('short-circuits non-loopback outbound calls in mock mode', async () => {
+    const client = new HttpLearningClient({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: true,
+    });
+
+    await expect(client.createEmployee(
+      { employeeId: 'employee-42' },
+      'transaction-1#0',
+    )).resolves.toEqual({
+      httpStatus: 200,
+      body: { id: 'mock-transaction-1#0', mock: true },
+      externalId: 'mock-transaction-1#0',
+    });
+  });
+
+  it('allows controlled loopback boundaries in mock mode', async () => {
+    const fetchRequest = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({ id: 'learning-local-42' }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const client = new HttpLearningClient({
+      baseUrl: 'http://127.0.0.1:4567/api',
+      token: 'secret',
+      mockOutbound: true,
+    });
+
+    await expect(client.createEmployee(
+      { employeeId: 'employee-42' },
+      'transaction-1#0',
+    )).resolves.toEqual({
+      httpStatus: 201,
+      body: { id: 'learning-local-42' },
+      externalId: 'learning-local-42',
+    });
+    expect(fetchRequest).toHaveBeenCalledOnce();
+  });
 });

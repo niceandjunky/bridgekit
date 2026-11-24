@@ -32,6 +32,13 @@ const learningEmployeeResponseSchema = z.object({
   id: z.union([z.string(), z.number()]).transform(String),
 }).passthrough();
 
+function isLoopbackUrl(url: string): boolean {
+  const hostname = new URL(url).hostname;
+  return hostname === 'localhost'
+    || hostname === '127.0.0.1'
+    || hostname === '[::1]';
+}
+
 export class HttpLearningClient implements LearningClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch | undefined;
@@ -41,13 +48,18 @@ export class HttpLearningClient implements LearningClient {
     this.fetchImpl = options.fetch;
   }
 
+  private shouldMockOutbound(): boolean {
+    return (this.options.mockOutbound ?? config.mockOutbound === 'true')
+      && !isLoopbackUrl(this.baseUrl);
+  }
+
   public async createEmployee(
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse> {
     if (
       !this.fetchImpl &&
-      (this.options.mockOutbound ?? config.mockOutbound === 'true')
+      this.shouldMockOutbound()
     ) {
       return {
         httpStatus: 200,
@@ -89,7 +101,7 @@ export class HttpLearningClient implements LearningClient {
   ): Promise<LearningDeliveryResponse> {
     if (
       !this.fetchImpl &&
-      (this.options.mockOutbound ?? config.mockOutbound === 'true')
+      this.shouldMockOutbound()
     ) {
       return {
         httpStatus: 200,
