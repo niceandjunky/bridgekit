@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest';
+import { MockAppClient } from '../webhooks/app-client.js';
+import {
+  HrEmployeeUpdatedToLearningAdapter,
+} from './hr-employee-updated-to-learning.adapter.js';
+import type {
+  WebhookAdapterContext,
+  WebhookTrigger,
+} from './registry.js';
+import { findAdapters } from './registry.js';
+
+function trigger(): WebhookTrigger {
+  return {
+    transactionId: 'transaction-1',
+    system: 'hr',
+    event: 'employee-updated',
+    payload: {
+      specversion: '1.0',
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        email: 'avery.stone@example.test',
+        managerId: 'manager-7',
+      },
+    },
+  };
+}
+
+function context(appClient: MockAppClient): WebhookAdapterContext {
+  return {
+    transactionId: 'transaction-1',
+    system: 'hr',
+    event: 'employee-updated',
+    actionIndex: 0,
+    targetSystem: 'learning',
+    appClient,
+  };
+}
+
+describe('HrEmployeeUpdatedToLearningAdapter', () => {
+  it('is registered for production HR employee-updated events', () => {
+    expect(
+      findAdapters('hr', 'employee-updated').map(({ adapter }) => adapter.name),
+    ).toEqual(['hr-employee-updated-to-learning']);
+  });
+
+  it('resolves identities and transforms an update without a mapping intent', async () => {
+    const appClient = new MockAppClient([
+      {
+        entity_id: 'Employee',
+        internal_id: 'employee-42',
+        target_system: 'learning',
+        external_id: 'learning-employee-42',
+      },
+      {
+        entity_id: 'Employee',
+        internal_id: 'manager-7',
+        target_system: 'learning',
+        external_id: 'learning-manager-9',
+      },
+    ]);
+    const adapter = new HrEmployeeUpdatedToLearningAdapter();
+    const source = trigger();
+    const adapterContext = context(appClient);
+
+    const prepared = await adapter.prepare(source, adapterContext);
+    const operation = adapter.transform(source, prepared, adapterContext);
+
+    expect(operation).toEqual({
+      operation: 'updateEmployee',
+      targetId: 'learning-employee-42',
+      payload: {
+        firstName: 'Avery',
+        email: 'avery.stone@example.test',
+        managerId: 'learning-manager-9',
+      },
+    });
+  });
+
+  it('fails preparation when the employee mapping is missing', async () => {
+    const adapter = new HrEmployeeUpdatedToLearningAdapter();
+    const source = trigger();
+    const adapterContext = context(new MockAppClient());
+
+    await expect(adapter.prepare(source, adapterContext)).rejects.toMatchObject({
+      name: 'AppClientError',
+      operation: 'getMapping',
+      reason: 'MAPPING_NOT_FOUND',
+    });
+  });
+
+  it('fails preparation when a referenced manager mapping is missing', async () => {
+    const appClient = new MockAppClient([{
+      entity_id: 'Employee',
+      internal_id: 'employee-42',
+      target_system: 'learning',
+      external_id: 'learning-employee-42',
+    }]);
+    const adapter = new HrEmployeeUpdatedToLearningAdapter();
+
+    await expect(adapter.prepare(
+      trigger(),
+      context(appClient),
+    )).rejects.toMatchObject({
+      name: 'AppClientError',
+      operation: 'getMapping',
+      reason: 'MAPPING_NOT_FOUND',
+    });
+  });
+
+  it('rejects an update payload without changed fields', async () => {
+    const adapter = new HrEmployeeUpdatedToLearningAdapter();
+    const source = trigger();
+    source.payload = {
+      data: {
+        employeeId: 'employee-42',
+      },
+    };
+
+    await expect(adapter.prepare(
+      source,
+      context(new MockAppClient()),
+    )).rejects.toMatchObject({
+      name: 'ZodError',
+    });
+  });
+});

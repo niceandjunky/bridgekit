@@ -68,6 +68,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
   ): TransformedOperation {
     const { managerId: _managerId, ...employee } = prepared.employee;
     return {
+      operation: 'createEmployee',
       payload: {
         ...employee,
         ...(prepared.managerLearningId

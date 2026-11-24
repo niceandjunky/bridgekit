@@ -88,12 +88,16 @@ describe('TriggerProcessor', () => {
     db.close();
   });
 
-  function insertTrigger(system: string, event: string): string {
+  function insertTrigger(
+    system: string,
+    event: string,
+    payload: unknown = { id: 'src-1' },
+  ): string {
     const id = randomUUID();
     db.prepare(`
       INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key)
       VALUES (?, ?, ?, 'src-1', ?, ?)
-    `).run(id, system, event, JSON.stringify({ id: 'src-1' }), `${id}-key`);
+    `).run(id, system, event, JSON.stringify(payload), `${id}-key`);
     return id;
   }
 
@@ -232,6 +236,164 @@ describe('TriggerProcessor', () => {
     expect(calls.map((call) => call.idempotencyKey)).toEqual([
       `${id}#0`,
       `${id}#0`,
+    ]);
+  });
+
+  it('records a missing employee update mapping as a terminal APP_CLIENT failure', async () => {
+    const id = insertTrigger('hr', 'employee-updated', {
+      data: {
+        employeeId: 'missing-employee',
+        firstName: 'Avery',
+      },
+    });
+    const calls: DeliveryRequest[] = [];
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver: okDelivery(calls),
+    }).processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(results(id)[0]).toEqual({
+      action_index: 0,
+      status: 'FAILED',
+      message: 'APP_CLIENT: AppClient getMapping failed (MAPPING_NOT_FOUND): No Learning mapping exists for employee missing-employee',
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('records invalid update source data as a terminal TRANSFORMATION failure', async () => {
+    const id = insertTrigger('hr', 'employee-updated', {
+      data: {
+        employeeId: 'employee-42',
+      },
+    });
+    const calls: DeliveryRequest[] = [];
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver: okDelivery(calls),
+    }).processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(results(id)[0]).toMatchObject({
+      action_index: 0,
+      status: 'FAILED',
+      message: expect.stringContaining('TRANSFORMATION:'),
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('records a missing update manager mapping as a terminal APP_CLIENT failure', async () => {
+    const id = insertTrigger('hr', 'employee-updated', {
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        managerId: 'missing-manager',
+      },
+    });
+    const calls: DeliveryRequest[] = [];
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient([{
+        entity_id: 'Employee',
+        internal_id: 'employee-42',
+        target_system: 'learning',
+        external_id: 'learning-employee-42',
+      }]),
+      deliver: okDelivery(calls),
+    }).processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(results(id)[0]).toEqual({
+      action_index: 0,
+      status: 'FAILED',
+      message: 'APP_CLIENT: AppClient getMapping failed (MAPPING_NOT_FOUND): No Learning mapping exists for manager missing-manager',
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('classifies an update 4xx as terminal and identifies the target operation', async () => {
+    const id = insertTrigger('hr', 'employee-updated', {
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+      },
+    });
+    const calls: DeliveryRequest[] = [];
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient([{
+        entity_id: 'Employee',
+        internal_id: 'employee-42',
+        target_system: 'learning',
+        external_id: 'learning-employee-42',
+      }]),
+      deliver: async (request) => {
+        calls.push(request);
+        return { httpStatus: 422, body: { error: 'invalid update' } };
+      },
+    }).processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(results(id)[0]).toEqual({
+      action_index: 0,
+      status: 'FAILED',
+      message: 'DELIVERY: target responded with HTTP 422',
+    });
+    expect(calls).toEqual([{
+      targetSystem: 'learning',
+      operation: 'updateEmployee',
+      targetId: 'learning-employee-42',
+      payload: { firstName: 'Avery' },
+      idempotencyKey: `${id}#0`,
+    }]);
+  });
+
+  it('retries an update 5xx with the same operation target and idempotency key', async () => {
+    const id = insertTrigger('hr', 'employee-updated', {
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+      },
+    });
+    const calls: DeliveryRequest[] = [];
+    const processor = new TriggerProcessor(db, {
+      appClient: new MockAppClient([{
+        entity_id: 'Employee',
+        internal_id: 'employee-42',
+        target_system: 'learning',
+        external_id: 'learning-employee-42',
+      }]),
+      deliver: async (request) => {
+        calls.push(request);
+        return calls.length === 1
+          ? { httpStatus: 503, body: { error: 'offline' } }
+          : { httpStatus: 200, body: { ok: true } };
+      },
+    });
+
+    await processor.processPending();
+    expect(triggerStatus(id)).toBe('pending');
+    expect(results(id)[0].status).toBe('RETRY_PENDING');
+
+    await processor.processPending();
+    expect(triggerStatus(id)).toBe('processed');
+    expect(calls).toEqual([
+      {
+        targetSystem: 'learning',
+        operation: 'updateEmployee',
+        targetId: 'learning-employee-42',
+        payload: { firstName: 'Avery' },
+        idempotencyKey: `${id}#0`,
+      },
+      {
+        targetSystem: 'learning',
+        operation: 'updateEmployee',
+        targetId: 'learning-employee-42',
+        payload: { firstName: 'Avery' },
+        idempotencyKey: `${id}#0`,
+      },
     ]);
   });
 
@@ -527,6 +689,79 @@ describe('default HR to Learning processing', () => {
         'employee-42',
         'learning',
       )).resolves.toBe('learning-employee-42');
+    } finally {
+      productionDb.close();
+    }
+  });
+
+  it('delivers an HR employee update with resolved IDs and no mapping intent', async () => {
+    const productionDb = initializeDatabase(':memory:');
+    productionDb.prepare(`
+      INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
+    `).run();
+    productionDb.prepare(`
+      INSERT INTO entities (id, name, zod_schema) VALUES ('Employee', 'Employee', '{}')
+    `).run();
+    productionDb.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES
+        ('employee-map', 'Employee', 'learning', 'employee-42', 'learning-employee-42', 'MAPPED'),
+        ('manager-map', 'Employee', 'learning', 'manager-7', 'learning-manager-9', 'MAPPED')
+    `).run();
+    const transactionId = randomUUID();
+    productionDb.prepare(`
+      INSERT INTO triggers (
+        id, source_system, event_type, source_id, raw_payload, idempotency_key, status
+      ) VALUES (?, 'hr', 'employee-updated', 'event-43', ?, ?, 'pending')
+    `).run(
+      transactionId,
+      JSON.stringify({
+        specversion: '1.0',
+        data: {
+          employeeId: 'employee-42',
+          firstName: 'Avery',
+          email: 'avery.stone@example.test',
+          managerId: 'manager-7',
+        },
+      }),
+      `${transactionId}#trigger`,
+    );
+    const learningClient = new InMemoryLearningClient();
+    const appClient = new AppDatabaseClient(productionDb);
+
+    try {
+      const processed = await new TriggerProcessor(productionDb, {
+        appClient,
+        learningClient,
+      }).processPending();
+
+      expect(processed).toBe(1);
+      expect(learningClient.requests).toEqual([{
+        employeeId: 'learning-employee-42',
+        payload: {
+          firstName: 'Avery',
+          email: 'avery.stone@example.test',
+          managerId: 'learning-manager-9',
+        },
+        idempotencyKey: `${transactionId}#0`,
+      }]);
+      expect(learningClient.updateRequests).toEqual([{
+        employeeId: 'learning-employee-42',
+        payload: {
+          firstName: 'Avery',
+          email: 'avery.stone@example.test',
+          managerId: 'learning-manager-9',
+        },
+        idempotencyKey: `${transactionId}#0`,
+      }]);
+      expect(
+        productionDb.prepare(`
+          SELECT COUNT(*) AS count
+          FROM mappings
+          WHERE entity_id = 'Employee' AND system_id = 'learning'
+        `).get(),
+      ).toEqual({ count: 2 });
     } finally {
       productionDb.close();
     }

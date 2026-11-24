@@ -63,6 +63,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
     const operation = adapter.transform(source, prepared, adapterContext);
 
     expect(operation).toEqual({
+      operation: 'createEmployee',
       payload: {
         employeeId: 'employee-42',
         firstName: 'Avery',

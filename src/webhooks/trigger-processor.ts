@@ -1,7 +1,9 @@
 import type Database from 'better-sqlite3';
+import { ZodError } from 'zod';
 import {
   findAdapters,
   type MappingIntent,
+  type TargetOperation,
   type TransformedOperation,
   type WebhookAdapter,
   type WebhookAdapterContext,
@@ -15,6 +17,8 @@ import { isSuccessHttpStatus } from '../targets/http-status.js';
 
 export interface DeliveryRequest {
   targetSystem: string;
+  operation: TargetOperation;
+  targetId?: string;
   payload: unknown;
   idempotencyKey: string;
 }
@@ -75,9 +79,18 @@ function createDefaultDeliver(
   learningClient?: LearningClient,
   mockOutbound = false,
 ): DeliveryFn {
-  return async ({ targetSystem, payload, idempotencyKey }) => {
+  return async ({ targetSystem, operation, targetId, payload, idempotencyKey }) => {
     if (targetSystem === 'learning' && learningClient) {
-      return learningClient.createEmployee(payload, idempotencyKey);
+      if (operation === 'createEmployee') {
+        return learningClient.createEmployee(payload, idempotencyKey);
+      }
+      if (!targetId) {
+        throw new DeliveryError(
+          'Learning employee update requires a resolved target identifier',
+          false,
+        );
+      }
+      return learningClient.updateEmployee(targetId, payload, idempotencyKey);
     }
     if (mockOutbound) {
       return {
@@ -242,7 +255,11 @@ export class TriggerProcessor {
     try {
       prepared = await adapter.prepare(trigger, context);
     } catch (error) {
-      const category = error instanceof AppClientError ? 'APP_CLIENT' : 'INTERNAL';
+      const category = error instanceof AppClientError
+        ? 'APP_CLIENT'
+        : error instanceof ZodError
+          ? 'TRANSFORMATION'
+          : 'INTERNAL';
       const outcome = appClientFailureOutcome(error);
       return this.failBeforeDelivery(
         trigger,
@@ -283,6 +300,10 @@ export class TriggerProcessor {
     try {
       response = await this.deliver({
         targetSystem: adapter.targetSystem,
+        operation: operation.operation,
+        ...(operation.operation === 'updateEmployee'
+          ? { targetId: operation.targetId }
+          : {}),
         payload: operation.payload,
         idempotencyKey: `${trigger.transactionId}#${actionIndex}`,
       });
