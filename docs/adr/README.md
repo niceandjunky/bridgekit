@@ -18,6 +18,18 @@ This directory contains **active** Architecture Decision Records that guide curr
   - Policy for keeping dependencies current and secure
   - Guidance for agents and contributors generating code
 
+- **[ADR-0004](./0004-webhook-handler-decomposition.md):** Webhook Handler Decomposition
+  - Separates synchronous webhook ingestion from asynchronous Trigger processing
+  - Establishes RequestOrchestrator, WebhookHandler, TARLogger, and TriggerProcessor ownership
+
+- **[ADR-0005](./0005-pluggable-multi-system-architecture.md):** Pluggable Multi-System Architecture
+  - Establishes the centralized mapping ledger and system-pair integration model
+  - Defines creation and mutation workflows for multi-system identity resolution
+
+- **[ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md):** Async Trigger Processing and Identity-Aware Adapter Preparation
+  - Clarifies Adapter preparation versus deterministic transformation
+  - Defines per-Adapter TAR persistence, delivery, retry, and mapping-creation ownership
+
 ## Archived ADRs
 
 Historical ADRs are moved to `./archive/` when they describe completed phases or superseded decisions. They're preserved for context but not referenced in active decision-making.
