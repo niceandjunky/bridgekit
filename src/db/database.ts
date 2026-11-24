@@ -33,7 +33,6 @@ export interface ActionRecord {
   target_system: string | null;
   transformed_payload: unknown;
   status: ActionStatus;
-  raw_payload: unknown;
   created_at: string;
   updated_at: string;
   logged_to_core_at: string | null;

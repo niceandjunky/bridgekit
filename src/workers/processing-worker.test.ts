@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { initializeDatabase } from '../db/database.js';
 import { runProcessingWorker } from './processing-worker.js';
+import { TARLogger } from '../webhooks/tar-logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
@@ -12,6 +13,7 @@ const testDbPath = path.join(
 );
 
 afterEach(() => {
+  vi.restoreAllMocks();
   fs.rmSync(testDbPath, { force: true });
 });
 
@@ -63,5 +65,31 @@ describe('runProcessingWorker', () => {
     expect(processed).toBe(1);
     expect(trigger.status).toBe('processed');
     expect(mapping.external_id).toBe('mock-transaction-1#0');
+  });
+
+  it('records a FAILED TAR state before rethrowing worker errors', async () => {
+    initializeDatabase(testDbPath).close();
+    vi.spyOn(TARLogger.prototype, 'listPendingTriggers')
+      .mockImplementation(() => {
+        throw new Error('worker dependency unavailable');
+      });
+
+    await expect(runProcessingWorker({
+      dbPath: testDbPath,
+    })).rejects.toThrow('worker dependency unavailable');
+
+    const resultDb = initializeDatabase(testDbPath);
+    const result = resultDb.prepare(`
+      SELECT r.status, r.message
+      FROM results r
+      JOIN triggers t ON t.id = r.transaction_id
+      WHERE t.event_type = 'processing-worker-failed'
+    `).get() as { status: string; message: string };
+    resultDb.close();
+
+    expect(result).toEqual({
+      status: 'FAILED',
+      message: 'PROCESSING_WORKER: FAILED',
+    });
   });
 });

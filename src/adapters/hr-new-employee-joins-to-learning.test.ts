@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MockAppClient } from '../webhooks/app-client.js';
 import {
   HrNewEmployeeJoinsToLearningAdapter,
-} from './hr-new-employee-joins-to-learning.js';
+} from './hr-new-employee-joins-to-learning.adapter.js';
 import type {
   WebhookAdapterContext,
   WebhookTrigger,

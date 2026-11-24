@@ -10,6 +10,8 @@ import {
 import { AppClientError, type AppClient } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
 import type { LearningClient } from '../targets/learning-client.js';
+import { config } from '../env.js';
+import { isSuccessHttpStatus } from '../targets/http-status.js';
 
 export interface DeliveryRequest {
   targetSystem: string;
@@ -69,12 +71,15 @@ const DEFAULT_BATCH_SIZE = 25;
  * Deliver to a target system. With MOCK_OUTBOUND=true the call is short-circuited
  * and a simulated 200 is returned. Without a configured client, delivery fails.
  */
-function createDefaultDeliver(learningClient?: LearningClient): DeliveryFn {
+function createDefaultDeliver(
+  learningClient?: LearningClient,
+  mockOutbound = false,
+): DeliveryFn {
   return async ({ targetSystem, payload, idempotencyKey }) => {
     if (targetSystem === 'learning' && learningClient) {
       return learningClient.createEmployee(payload, idempotencyKey);
     }
-    if (process.env.MOCK_OUTBOUND === 'true') {
+    if (mockOutbound) {
       return {
         httpStatus: 200,
         body: { mock: true, targetSystem },
@@ -90,10 +95,6 @@ function createDefaultDeliver(learningClient?: LearningClient): DeliveryFn {
 
 function formatSqlTimestamp(date: Date): string {
   return date.toISOString().replace('T', ' ').slice(0, 19);
-}
-
-function isSuccessStatus(httpStatus: number): boolean {
-  return httpStatus >= 200 && httpStatus < 300;
 }
 
 function errorMessage(error: unknown): string {
@@ -117,7 +118,10 @@ export class TriggerProcessor {
     private readonly options: TriggerProcessorOptions,
   ) {
     this.tarLogger = options.tarLogger ?? new TARLogger();
-    this.deliver = options.deliver ?? createDefaultDeliver(options.learningClient);
+    this.deliver = options.deliver ?? createDefaultDeliver(
+      options.learningClient,
+      config.mockOutbound === 'true',
+    );
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = options.now ?? (() => new Date());
@@ -178,7 +182,16 @@ export class TriggerProcessor {
     const matched = findAdapters(trigger.system, trigger.event);
     let retryPending = false;
     for (const { adapter, actionIndex } of matched) {
-      const outcome = await this.processAdapter(trigger, adapter, actionIndex);
+      let outcome: AdapterOutcome;
+      try {
+        outcome = await this.processAdapter(trigger, adapter, actionIndex);
+      } catch (error) {
+        console.error(
+          `[trigger-processor] FAILED to persist adapter ${adapter.name} for trigger ${trigger.transactionId}`,
+          error,
+        );
+        outcome = 'RETRY_PENDING';
+      }
       if (outcome === 'RETRY_PENDING') {
         retryPending = true;
       }
@@ -242,13 +255,23 @@ export class TriggerProcessor {
       return this.failBeforeDelivery(trigger, adapter, actionIndex, 'TRANSFORMATION', error);
     }
 
-    this.tarLogger.logAction(
-      this.db,
-      trigger.transactionId,
-      actionIndex,
-      adapter.targetSystem,
-      operation.payload,
-    );
+    try {
+      this.tarLogger.logAction(
+        this.db,
+        trigger.transactionId,
+        actionIndex,
+        adapter.targetSystem,
+        operation.payload,
+      );
+    } catch (error) {
+      return this.failBeforeDelivery(
+        trigger,
+        adapter,
+        actionIndex,
+        'INTERNAL',
+        error,
+      );
+    }
 
     let response: DeliveryResponse;
     try {
@@ -269,7 +292,7 @@ export class TriggerProcessor {
       );
     }
 
-    if (!isSuccessStatus(response.httpStatus)) {
+    if (!isSuccessHttpStatus(response.httpStatus)) {
       return this.fail(
         trigger,
         actionIndex,
@@ -339,22 +362,21 @@ export class TriggerProcessor {
         intent.externalId,
       );
     } catch (error) {
+      const outcome =
+        error instanceof AppClientError &&
+        error.reason === 'DATABASE_UNAVAILABLE'
+          ? 'RETRY_PENDING'
+          : 'FAILED';
       this.tarLogger.logResult(
         this.db,
         trigger.transactionId,
         actionIndex,
         httpStatus,
         state,
-        error instanceof AppClientError &&
-        error.reason !== 'DATABASE_UNAVAILABLE'
-          ? 'FAILED'
-          : 'RETRY_PENDING',
+        outcome,
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
       );
-      return error instanceof AppClientError &&
-        error.reason !== 'DATABASE_UNAVAILABLE'
-        ? 'FAILED'
-        : 'RETRY_PENDING';
+      return outcome;
     }
 
     this.tarLogger.logResult(this.db, trigger.transactionId, actionIndex, httpStatus, state, 'SUCCESS');
