@@ -7,7 +7,7 @@
  */
 
 import { FastifyRequest, FastifyReply } from 'fastify';
-import { WebhookHandler } from './handler-new.js';
+import { WebhookHandler } from './handler.js';
 import { ValidationError } from './payload-validator.js';
 import { TriggerLogError } from './tar-logger.js';
 

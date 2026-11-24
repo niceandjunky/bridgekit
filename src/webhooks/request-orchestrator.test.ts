@@ -7,7 +7,7 @@ import { randomUUID, createHmac } from 'crypto';
 import { FastifyInstance } from 'fastify';
 import Fastify from 'fastify';
 import { RequestOrchestrator } from './request-orchestrator.js';
-import { WebhookHandler } from './handler-new.js';
+import { WebhookHandler } from './handler.js';
 import { ValidationError } from './payload-validator.js';
 import { TriggerLogError } from './tar-logger.js';
 
