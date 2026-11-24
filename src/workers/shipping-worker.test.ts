@@ -585,6 +585,40 @@ describe('Shipping Worker status handling', () => {
     expect(trigger.shipped_to_core_at).not.toBeNull();
   });
 
+  it('ships results keyed by action_index and the transformed action payload', async () => {
+    const db = initializeDatabase(testDbPath);
+    const triggerId = randomUUID();
+    db.prepare(`
+      INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, status)
+      VALUES (?, 'hr', 'result-linkage', ?, '{}', 'processed')
+    `).run(triggerId, randomUUID());
+    db.prepare(`
+      INSERT INTO actions (id, transaction_id, action_index, action_type, status, transformed_payload)
+      VALUES (?, ?, 0, 'sync-to-learning', 'PENDING', '{"employeeId":"e-1"}')
+    `).run(randomUUID(), triggerId);
+    db.prepare(`
+      INSERT INTO results (id, transaction_id, action_index, status, message, response_payload)
+      VALUES (?, ?, 0, 'SUCCESS', 'ok', '{"http":200}')
+    `).run(randomUUID(), triggerId);
+    db.close();
+
+    await runShippingWorker({
+      dbPath: testDbPath,
+      shippingUrl: 'http://core.test',
+      shippingIntervalMs: 1000,
+    });
+
+    const rpcCalls = vi.mocked(fetch).mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)) as { method: string; params: Record<string, unknown> }
+    );
+    const actionCall = rpcCalls.find((call) => call.method === 'core_log_action');
+    const resultCall = rpcCalls.find((call) => call.method === 'core_log_result');
+
+    expect(actionCall?.params).toEqual(expect.objectContaining({ raw_payload: { employeeId: 'e-1' } }));
+    expect(resultCall).toBeDefined();
+    expect(resultCall?.params).toEqual(expect.objectContaining({ raw_payload: { http: 200 } }));
+  });
+
   it('does not ship triggers that are still pending processing', async () => {
     const db = initializeDatabase(testDbPath);
     const triggerId = randomUUID();
