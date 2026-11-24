@@ -232,46 +232,47 @@ function buildTARSequence(
   const actions = actionIds.length === 0
     ? []
     : (db.prepare(`
-        SELECT id, action_type, status, raw_payload
+        SELECT id, action_index, action_type, status, transformed_payload
         FROM actions
         WHERE transaction_id = ? AND id IN (${actionIds.map(() => '?').join(', ')})
         ORDER BY action_index
       `).all(trigger.id, ...actionIds) as Array<{
         id: string;
+        action_index: number;
         action_type: string;
         status: string;
-        raw_payload: string | null;
+        transformed_payload: string | null;
       }>);
 
-  // For each action, fetch its result
+  // Results are keyed by (transaction_id, action_index), not action_id
   const tarActions: TARAction[] = actions.map((action) => {
     const result = db
       .prepare(`
-        SELECT id, status, message, raw_payload
+        SELECT id, status, message, response_payload
         FROM results
-        WHERE action_id = ?
+        WHERE transaction_id = ? AND action_index = ?
         LIMIT 1
       `)
-      .get(action.id) as {
+      .get(trigger.id, action.action_index) as {
         id: string;
         status: string;
         message: string | null;
-        raw_payload: string | null;
+        response_payload: string | null;
       } | undefined;
 
     let actionRawPayload: unknown;
     try {
-      actionRawPayload = action.raw_payload ? JSON.parse(action.raw_payload) : undefined;
+      actionRawPayload = action.transformed_payload ? JSON.parse(action.transformed_payload) : undefined;
     } catch {
-      actionRawPayload = action.raw_payload;
+      actionRawPayload = action.transformed_payload;
     }
 
     let resultRawPayload: unknown;
     if (result) {
       try {
-        resultRawPayload = result.raw_payload ? JSON.parse(result.raw_payload) : undefined;
+        resultRawPayload = result.response_payload ? JSON.parse(result.response_payload) : undefined;
       } catch {
-        resultRawPayload = result.raw_payload;
+        resultRawPayload = result.response_payload;
       }
     }
 
