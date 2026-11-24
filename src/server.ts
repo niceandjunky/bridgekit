@@ -49,12 +49,12 @@ export async function main(
       const errors: unknown[] = [];
 
       try {
-        await scheduler.stop();
+        await fastify.close();
       } catch (error) {
         errors.push(error);
       }
       try {
-        await fastify.close();
+        await scheduler.stop();
       } catch (error) {
         errors.push(error);
       }

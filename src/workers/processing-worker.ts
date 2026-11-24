@@ -43,6 +43,7 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
   const db = new Database(dbPath);
   try {
     db.pragma('journal_mode = WAL');
+    db.pragma('busy_timeout = 5000');
     const learningApiUrl = configData?.learningApiUrl ?? config.learningApiUrl;
     const learningApiToken = configData?.learningApiToken ?? config.learningApiToken;
     const processor = new TriggerProcessor(db, {

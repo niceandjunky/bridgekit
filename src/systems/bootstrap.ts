@@ -51,6 +51,7 @@ export interface BootstrapWorker {
   path: string;
   interval: number;
   worker?: {
+    execArgv?: string[];
     workerData: Readonly<Record<string, string | number | boolean>>;
   };
 }
@@ -113,6 +114,7 @@ function createDefaultWorkerJobs(
       path: path.join(workerRoot, `processing-worker${workerExtension}`),
       interval: config.processingIntervalMs,
       worker: {
+        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
           ...(config.learningApiUrl
@@ -130,6 +132,7 @@ function createDefaultWorkerJobs(
       path: path.join(workerRoot, `cleanup-worker${workerExtension}`),
       interval: config.cleanupIntervalMs,
       worker: {
+        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
           retentionDaysShipped: config.retentionDaysShipped,
@@ -146,6 +149,7 @@ function createDefaultWorkerJobs(
       path: path.join(workerRoot, `shipping-worker${workerExtension}`),
       interval: config.shippingIntervalMs,
       worker: {
+        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
           shippingUrl: config.shippingUrl ?? '',
