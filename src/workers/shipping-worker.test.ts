@@ -655,4 +655,3 @@ describe('Shipping Worker status handling', () => {
     expect(trigger.shipped_to_core_at).toBeNull();
   });
 });
-
