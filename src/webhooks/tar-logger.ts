@@ -132,9 +132,14 @@ export class TARLogger {
     try {
       const idempotencyKey = `${transactionId}#${actionIndex}#action`;
       db.prepare(`
-        INSERT OR IGNORE INTO actions (
+        INSERT INTO actions (
           id, transaction_id, action_index, target_system, transformed_payload, status, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(transaction_id, action_index) DO UPDATE SET
+          target_system = excluded.target_system,
+          transformed_payload = excluded.transformed_payload,
+          status = excluded.status,
+          idempotency_key = excluded.idempotency_key
       `).run(
         randomUUID(),
         transactionId,

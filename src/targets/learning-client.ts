@@ -19,6 +19,7 @@ export interface HttpLearningClientOptions {
   baseUrl: string;
   token: string;
   timeoutMs?: number;
+  mockOutbound?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -39,7 +40,10 @@ export class HttpLearningClient implements LearningClient {
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse> {
-    if (!this.fetchImpl && config.mockOutbound === 'true') {
+    if (
+      !this.fetchImpl &&
+      (this.options.mockOutbound ?? config.mockOutbound === 'true')
+    ) {
       return {
         httpStatus: 200,
         body: { id: `mock-${idempotencyKey}`, mock: true },

@@ -25,6 +25,7 @@ export interface ProcessingWorkerData {
   dbPath: string;
   learningApiUrl?: string;
   learningApiToken?: string;
+  mockOutbound?: boolean;
 }
 
 /**
@@ -44,6 +45,8 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
             learningClient: new HttpLearningClient({
               baseUrl: learningApiUrl,
               token: learningApiToken,
+              mockOutbound: configData?.mockOutbound ??
+                config.mockOutbound === 'true',
             }),
           }
         : {}),

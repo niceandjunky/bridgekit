@@ -47,6 +47,7 @@ describe('runProcessingWorker', () => {
       dbPath: testDbPath,
       learningApiUrl: 'https://learning.example.test/api',
       learningApiToken: 'test-token',
+      mockOutbound: true,
     });
 
     const resultDb = initializeDatabase(testDbPath);
