@@ -43,7 +43,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
     }
 
     const managerLearningId = await context.appClient.getMapping(
-      'Employee',
+      'entity-employee',
       employee.managerId,
       this.targetSystem,
     );
@@ -76,7 +76,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
           : {}),
       },
       mappingIntent: {
-        entityId: 'Employee',
+        entityId: 'entity-employee',
         internalId: prepared.employee.employeeId,
         targetSystem: this.targetSystem,
       },
