@@ -49,6 +49,7 @@ describe('TARLogger', () => {
         http_status INTEGER NOT NULL,
         response_payload JSON NOT NULL,
         status TEXT,
+        message TEXT,
         idempotency_key TEXT UNIQUE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
@@ -115,7 +116,7 @@ describe('TARLogger', () => {
       expect(row.transaction_id).toBe(transactionId);
       expect(row.action_index).toBe(0);
       expect(row.target_system).toBe('cornerstone');
-      expect(row.status).toBe('pending');
+      expect(row.status).toBe('PENDING');
       expect(row.idempotency_key).toBe(`${transactionId}#0#action`);
     });
 
@@ -129,6 +130,17 @@ describe('TARLogger', () => {
       expect(JSON.parse(row.transformed_payload)).toEqual(payload);
     });
 
+    it('returns the existing action ID when re-logged for the same index', () => {
+      const transactionId = randomUUID();
+
+      const first = logger.logAction(db, transactionId, 1, 'cornerstone', { a: 1 });
+      const second = logger.logAction(db, transactionId, 1, 'cornerstone', { a: 1 });
+
+      expect(second).toBe(first);
+      const count = db.prepare('SELECT COUNT(*) AS n FROM actions WHERE transaction_id = ?').get(transactionId);
+      expect(count.n).toBe(1);
+    });
+
     it('throws TriggerLogError on database error', () => {
       const closedDb = new Database(':memory:');
       closedDb.close();
@@ -136,6 +148,36 @@ describe('TARLogger', () => {
       expect(() =>
         logger.logAction(closedDb, randomUUID(), 0, 'target', {})
       ).toThrow(TriggerLogError);
+    });
+  });
+
+  describe('updateActionStatus()', () => {
+    it('updates only the Action with the matching index', () => {
+      const transactionId = randomUUID();
+      logger.logAction(db, transactionId, 0, 'a', {});
+      logger.logAction(db, transactionId, 1, 'b', {});
+
+      logger.updateActionStatus(db, transactionId, 1, 'SHIPPED');
+
+      const rows = db
+        .prepare('SELECT action_index, status FROM actions WHERE transaction_id = ? ORDER BY action_index')
+        .all(transactionId);
+      expect(rows).toEqual([
+        { action_index: 0, status: 'PENDING' },
+        { action_index: 1, status: 'SHIPPED' },
+      ]);
+    });
+  });
+
+  describe('claimTrigger()', () => {
+    it('lets only one caller claim a pending trigger', () => {
+      const transactionId = randomUUID();
+      logger.logTrigger(db, transactionId, 'hr', 'new-employee-joins', 'src', {});
+
+      expect(logger.claimTrigger(db, transactionId)).toBe(true);
+      expect(logger.claimTrigger(db, transactionId)).toBe(false);
+      const row = db.prepare('SELECT status FROM triggers WHERE id = ?').get(transactionId);
+      expect(row.status).toBe('processing');
     });
   });
 
