@@ -4,6 +4,7 @@ import {
   type DatabaseConnection,
 } from '../db/database.js';
 import {
+  AppClientError,
   AppDatabaseClient,
   MockAppClient,
 } from './app-client.js';
@@ -66,6 +67,49 @@ describe('MockAppClient', () => {
         'learning',
       ),
     ).resolves.toBe('LEARN-42');
+  });
+});
+
+describe('AppDatabaseClient errors', () => {
+  it('classifies unreadable mappings as DATABASE_UNAVAILABLE', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      database.exec('DROP TABLE mappings');
+      const client = new AppDatabaseClient(database);
+
+      const error = await client
+        .getMapping('entity-employee', 'employee-123', 'learning')
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(AppClientError);
+      expect(error).toMatchObject({
+        operation: 'getMapping',
+        reason: 'DATABASE_UNAVAILABLE',
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('classifies constraint failures as CONSTRAINT_VIOLATION', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      const client = new AppDatabaseClient(database);
+
+      const error = await client
+        .createMapping('entity-employee', 'employee-123', 'unknown-system', 'LEARN-42')
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(AppClientError);
+      expect(error).toMatchObject({
+        operation: 'createMapping',
+        reason: 'CONSTRAINT_VIOLATION',
+      });
+    } finally {
+      database.close();
+    }
   });
 });
 
