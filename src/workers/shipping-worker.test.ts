@@ -337,7 +337,6 @@ describe('Shipping Worker', () => {
     expect(parsed).toEqual({ name: 'John' });
   });
 });
-
 describe('MCPRPCDriver', () => {
   it('should construct RPC calls correctly', async () => {
     const driver = new MCPRPCDriver({
@@ -367,10 +366,12 @@ describe('MCPRPCDriver', () => {
       actions: [
         {
           actionId: randomUUID(),
-          actionType: 'sync-to-hr',
+          actionIndex: 0,
+          targetSystem: 'hr',
           status: 'queued',
           rawPayload: { hrId: 'emp-456', firstName: 'Jane', lastName: 'Doe' },
           resultId: randomUUID(),
+          resultHttpStatus: 201,
           resultStatus: 'success',
           resultMessage: 'Employee created in HR system',
           resultPayload: { hrSystemId: 'emp-456', createdAt: new Date().toISOString() },
@@ -418,14 +419,14 @@ describe('Shipping Worker status handling', () => {
 
       db.prepare(`
         INSERT INTO triggers (
-          id, source_system, event_type, source_id, raw_payload
-        ) VALUES (?, ?, ?, ?, ?)
+          id, source_system, event_type, source_id, raw_payload, status
+        ) VALUES (?, ?, ?, ?, ?, 'processed')
       `).run(triggerId, 'hr', 'status-test', `${status}-${triggerId}`, '{}');
       db.prepare(`
         INSERT INTO actions (
-          id, transaction_id, action_type, status, raw_payload
-        ) VALUES (?, ?, ?, ?, ?)
-      `).run(actionId, triggerId, 'sync-to-hr', status, '{}');
+          id, transaction_id, action_index, target_system, status, transformed_payload
+        ) VALUES (?, ?, 0, ?, ?, ?)
+      `).run(actionId, triggerId, 'hr', status, '{}');
     }
     db.close();
 
@@ -470,9 +471,9 @@ describe('Shipping Worker status handling', () => {
       `).run(triggerId, 'hr', 'stuck-test', sourceId, '{}');
       db.prepare(`
         INSERT INTO actions (
-          id, transaction_id, action_type, status, raw_payload
-        ) VALUES (?, ?, ?, ?, ?)
-      `).run(actionId, triggerId, 'sync-to-hr', 'PROCESSING', '{}');
+          id, transaction_id, action_index, target_system, status, transformed_payload
+        ) VALUES (?, ?, 0, ?, ?, ?)
+      `).run(actionId, triggerId, 'hr', 'PROCESSING', '{}');
     }
     db.prepare(`
       UPDATE actions
@@ -516,8 +517,8 @@ describe('Shipping Worker status handling', () => {
     const triggerId = randomUUID();
     db.prepare(`
       INSERT INTO triggers (
-        id, source_system, event_type, source_id, raw_payload
-      ) VALUES (?, ?, ?, ?, ?)
+        id, source_system, event_type, source_id, raw_payload, status
+      ) VALUES (?, ?, ?, ?, ?, 'processed')
     `).run(triggerId, 'hr', 'trigger-only', randomUUID(), '{}');
     db.close();
 
@@ -534,5 +535,123 @@ describe('Shipping Worker status handling', () => {
     resultDb.close();
 
     expect(trigger.shipped_to_core_at).not.toBeNull();
+  });
+
+  it('ships every outstanding action of a trigger in one sequence', async () => {
+    const db = initializeDatabase(testDbPath);
+    const triggerId = randomUUID();
+    const outstandingIds = [randomUUID(), randomUUID()];
+    const shippedId = randomUUID();
+    db.prepare(`
+      INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, status)
+      VALUES (?, 'hr', 'multi-action', ?, '{}', 'processed')
+    `).run(triggerId, randomUUID());
+    db.prepare(`
+      INSERT INTO actions (id, transaction_id, action_index, target_system, status, transformed_payload)
+      VALUES (?, ?, 0, 'hr', 'PENDING', '{}'),
+             (?, ?, 1, 'learning', 'FAILED', '{}'),
+             (?, ?, 2, 'old', 'SHIPPED', '{}')
+    `).run(
+      outstandingIds[0], triggerId,
+      outstandingIds[1], triggerId,
+      shippedId, triggerId
+    );
+    db.close();
+
+    await runShippingWorker({
+      dbPath: testDbPath,
+      shippingUrl: 'http://core.test',
+      shippingIntervalMs: 1000,
+    });
+
+    const fetchMock = vi.mocked(fetch);
+    const rpcCalls = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)) as {
+        method: string;
+        params: { action_index?: number; target_system?: string };
+      }
+    );
+    const loggedActionTypes = rpcCalls
+      .filter((call) => call.method === 'core_log_action')
+      .map((call) => call.params.target_system);
+
+    const resultDb = initializeDatabase(testDbPath);
+    const statuses = resultDb
+      .prepare('SELECT id, status FROM actions WHERE transaction_id = ?')
+      .all(triggerId) as Array<{ id: string; status: string }>;
+    const trigger = resultDb
+      .prepare('SELECT shipped_to_core_at FROM triggers WHERE id = ?')
+      .get(triggerId) as { shipped_to_core_at: string | null };
+    resultDb.close();
+
+    expect(loggedActionTypes).toEqual(['hr', 'learning']);
+    expect(statuses.every((action) => action.status === 'SHIPPED')).toBe(true);
+    expect(trigger.shipped_to_core_at).not.toBeNull();
+  });
+
+  it('ships results keyed by action_index and the transformed action payload', async () => {
+    const db = initializeDatabase(testDbPath);
+    const triggerId = randomUUID();
+    db.prepare(`
+      INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, status)
+      VALUES (?, 'hr', 'result-linkage', ?, '{}', 'processed')
+    `).run(triggerId, randomUUID());
+    db.prepare(`
+      INSERT INTO actions (id, transaction_id, action_index, target_system, status, transformed_payload)
+      VALUES (?, ?, 0, 'learning', 'PENDING', '{"employeeId":"e-1"}')
+    `).run(randomUUID(), triggerId);
+    db.prepare(`
+      INSERT INTO results (id, transaction_id, action_index, status, message, response_payload)
+      VALUES (?, ?, 0, 'SUCCESS', 'ok', '{"http":200}')
+    `).run(randomUUID(), triggerId);
+    db.close();
+
+    await runShippingWorker({
+      dbPath: testDbPath,
+      shippingUrl: 'http://core.test',
+      shippingIntervalMs: 1000,
+    });
+
+    const rpcCalls = vi.mocked(fetch).mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)) as { method: string; params: Record<string, unknown> }
+    );
+    const actionCall = rpcCalls.find((call) => call.method === 'core_log_action');
+    const resultCall = rpcCalls.find((call) => call.method === 'core_log_result');
+
+    expect(actionCall?.params).toEqual(expect.objectContaining({
+      action_index: 0,
+      target_system: 'learning',
+      transformed_payload: { employeeId: 'e-1' },
+    }));
+    expect(resultCall).toBeDefined();
+    expect(resultCall?.params).toEqual(expect.objectContaining({
+      action_index: 0,
+      response_payload: { http: 200 },
+    }));
+  });
+
+  it('does not ship triggers that are still pending processing', async () => {
+    const db = initializeDatabase(testDbPath);
+    const triggerId = randomUUID();
+    db.prepare(`
+      INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, status)
+      VALUES (?, 'hr', 'not-yet-processed', ?, '{}', 'pending')
+    `).run(triggerId, randomUUID());
+    db.close();
+
+    await runShippingWorker({
+      dbPath: testDbPath,
+      shippingUrl: 'http://core.test',
+      shippingIntervalMs: 1000,
+    });
+
+    const resultDb = initializeDatabase(testDbPath);
+    const trigger = resultDb
+      .prepare('SELECT shipped_to_core_at FROM triggers WHERE id = ?')
+      .get(triggerId) as { shipped_to_core_at: string | null };
+    resultDb.close();
+
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    expect(trigger.shipped_to_core_at).toBeNull();
   });
 });

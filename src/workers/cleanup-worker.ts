@@ -15,8 +15,10 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { parentPort } from 'worker_threads';
+import { parentPort, workerData } from 'worker_threads';
+import { z } from 'zod';
 import { config } from '../env.js';
+import { recordWorkerFailureBestEffort } from './worker-failure.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,12 +29,20 @@ export interface WorkerData {
   cleanupIntervalMs: number;
 }
 
+const cleanupWorkerDataSchema = z.object({
+  dbPath: z.string().min(1),
+  retentionDaysShipped: z.number().int().positive(),
+  retentionDaysUnshipped: z.number().int().positive(),
+  cleanupIntervalMs: z.number().int().positive(),
+});
+
 /**
  * Main worker function executed by Bree
  * 
  * This function is called on each interval and deletes aged records.
  */
 async function runCleanupWorker(configData?: WorkerData): Promise<void> {
+  let db: Database.Database | undefined;
   try {
     console.log('[cleanup-worker] Starting cleanup worker');
 
@@ -42,7 +52,7 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/core-fallback.db');
 
     // Open database connection
-    const db = new Database(dbPath);
+    db = new Database(dbPath);
     db.pragma('journal_mode = WAL');
 
     // Execute cleanup query
@@ -80,10 +90,14 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
       console.log(`[cleanup-worker] Remaining records: ${shippedCount.count} shipped, ${unshippedCount.count} unshipped`);
     }
 
-    db.close();
   } catch (error) {
     console.error('[cleanup-worker] Fatal error in cleanup worker:', error);
+    if (db) {
+      recordWorkerFailureBestEffort(db, 'cleanup', error);
+    }
     throw error;
+  } finally {
+    db?.close();
   }
 }
 
@@ -92,8 +106,11 @@ export { runCleanupWorker };
 
 // When run as a Bree worker, execute the worker function
 if (parentPort) {
-  runCleanupWorker().catch((error) => {
+  Promise.resolve()
+    .then(() => runCleanupWorker(
+      cleanupWorkerDataSchema.parse(workerData),
+    ))
+    .catch((error) => {
     console.error('[cleanup-worker] Unhandled error:', error);
-    process.exit(1);
   });
 }

@@ -230,6 +230,37 @@ describe('bootstrap', () => {
     );
   });
 
+  it('passes the validated APP database path to default workers', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const createWorkerScheduler = vi.fn().mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    await bootstrap({
+      environment: {
+        APP_DB_CONNECTION: '/data/custom-bridgekit.db',
+        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
+        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+      },
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        initializeSystemConnection: vi.fn().mockResolvedValue({}),
+        createWorkerScheduler,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    const jobs = createWorkerScheduler.mock.calls[0][0].jobs;
+    for (const worker of jobs) {
+      expect(worker.worker.workerData).toEqual(expect.objectContaining({
+        dbPath: '/data/custom-bridgekit.db',
+      }));
+    }
+  });
+
   it('closes the APP database when worker initialization fails', async () => {
     const close = vi.fn();
     const database = {

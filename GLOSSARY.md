@@ -41,26 +41,20 @@ A validated, transformed work unit ready to be delivered to a single destination
 ---
 
 ### **Adapter**
-A pure, deterministic transformation function that converts a Trigger's raw payload into an Action (or throws if validation fails).
+A domain translation that prepares resolved references and deterministically converts one Trigger into one destination Action.
 
 **Characteristics:**
-- Knows only about transformation logic; completely unaware of retries, mocking, workers, or Core logging.
+- Preparation may use `AppClient` to resolve identity mappings required by the destination operation.
+- Transformation is synchronous, deterministic, and free of I/O.
+- Does not own delivery, retries, mocking, mapping creation after delivery, or TAR persistence.
 - Registry key: `${sourceSystem}-${eventType}-to-${targetSystem}` (e.g., `recruitment-candidate-hired-to-hr`).
-- Scaffolded with Zod schema, unit tests, and CI hooks (AI-agent-ready).
-- May throw exceptions on bad input; Trigger layer catches and logs as FAILED.
 
 **Relationship to Trigger & Action:**
-- Takes a Trigger as input, returns an Action.
-- Called once per matching (sourceSystem, eventType, targetSystem) triplet.
+- Called once per matching `(sourceSystem, eventType, targetSystem)` triplet.
+- Preparation produces resolved context; transformation produces the Action payload, target operation, and optional mapping intent.
+- The TriggerProcessor owns everything after Action construction.
 
-**Contract:**
-```typescript
-interface Adapter {
-  transform(trigger: Trigger): Action | void;  // Returns Action or throws
-}
-```
-
-**Example:** Adapter `recruitment-candidate-hired-to-hr` reads trigger.rawPayload, validates it against a Zod schema, extracts `name`, `role`, `startDate`, and returns an Action shaped for the HR API.
+**Example:** A creation adapter for HR → Learning resolves the manager's Learning ID during preparation, then deterministically transforms the employee data into a Learning create-employee operation.
 
 ---
 
@@ -401,23 +395,22 @@ Validates CloudEvents format and event type slug syntax. Pure validation logic.
 ---
 
 ### **TriggerProcessor**
-Background Bree worker that polls pending Triggers and dispatches them to Adapters. Orchestrates async handoff.
+The asynchronous owner of Adapter execution and destination delivery for a persisted Trigger.
 
 **Responsibilities:**
-- Polls SQLite for Triggers with `status='pending'`
-- Sets Trigger status to `'processing'`
-- Looks up matching Adapters from Registry
-- For each Adapter: transform Trigger → Action, log Action, dispatch (HTTP call or mock)
-- Logs Result for each Action (SUCCESS, FAILED, RETRY_PENDING)
-- Sets Trigger status to `'processed'` when all Adapters complete (or on first failure)
+- Claims pending Triggers atomically and reclaims stale processing claims.
+- Resolves matching Adapters in stable target/name order.
+- Runs preparation and transformation, then logs one Action/Result pair per Adapter through `TARLogger`.
+- Delivers Actions through target clients, persists successful identity mappings, and records independent retryable or terminal outcomes.
+- Continues processing other Adapters after one fails, marks terminal outcomes `FAILED`, and keeps only retryable outcomes pending.
 
 **Characteristics:**
-- Runs in isolated Bree Worker Thread
-- Catches all exceptions; logs FAILED status before exiting
-- Idempotent: processing the same Trigger twice is safe (Adapters are deterministic)
-- Independent of Fastify; zero HTTP concerns
+- Runs independently of Fastify in an isolated Bree worker.
+- Uses `actionIndex` and target-client idempotency keys to make recovery safe.
+- Retries ambiguous delivery and `5xx` outcomes with the same key; retries mapping persistence without redelivery after a successful target response.
+- A Trigger with no matching Adapters completes without producing Actions.
 
-**Example:** Worker polls, finds 10 pending Triggers, processes each, then sleeps until next poll interval.
+**Example:** A processor claims an HR Trigger, prepares Learning and CRM Actions, records both outcomes independently, and completes the Trigger once no action remains retryable.
 
 ---
 
@@ -640,59 +633,28 @@ A per-system-pair contract specifying which entities must sync and in what direc
 ### **Adapter Patterns: Creation vs. Mutation**
 
 #### **Creation Adapter**
-Triggered when a *new* primary entity is created in the source system.
+An Adapter for creating a new primary entity in a destination system.
 
-**Workflow:**
-1. Receives Trigger: "New employee#5 in HR."
-2. Looks up referenced entities (manager#7) in APP mappings. If mapping doesn't exist → adapter fails (manager must be pre-synced).
-3. Calls target system API to create the new entity.
-4. Receives `external_id` from target system (e.g., Learning user#42).
-5. Stores mapping in APP: `{ entity_id: 1, internal_id: 5, external_id: 42, state: 'MAPPED' }`.
-6. Logs Action + Result to TAR.
-
-**Idempotency:** Relies on `(transactionId, adapter)` Trigger deduplication + target system's ability to handle retries gracefully (target rejects exact duplicate creates).
-
-**Example:** `src/systems/learning/adapters/creation.ts` exports `hrEmployeeCreatedAdapter`.
+Its preparation phase resolves referenced mappings, and its deterministic transform phase returns the target creation operation plus a mapping intent. After delivery succeeds, the TriggerProcessor persists the new mapping. A mapping-persistence retry never performs the target creation again.
 
 ---
 
 #### **Mutation Adapter**
-Triggered when an existing primary entity is modified in the source system.
+An Adapter for updating an existing primary entity in a destination system.
 
-**Workflow:**
-1. Receives Trigger: "Employee#5 in HR updated (name changed)."
-2. Looks up mapping for employee#5 in APP. If mapping doesn't exist → adapter fails (employee must exist in target).
-3. Looks up referenced entities (new manager#7) in APP mappings. If mapping doesn't exist → adapter fails.
-4. Calls target system API to update the entity (using external_id from mapping).
-5. Logs Action + Result to TAR.
-
-**Idempotency:** No new mapping created; relies on update-by-ID semantics (calling update twice with same data = idempotent).
-
-**Example:** `src/systems/learning/adapters/mutation.ts` exports `hrEmployeeUpdatedAdapter`.
+Its preparation phase requires the primary entity and any referenced entities to be mapped. Its deterministic transform phase returns an update operation addressed by the resolved destination IDs.
 
 ---
 
 ### **AppClient**
-Injected interface that adapters use to query APP for mappings at runtime.
+The identity-ledger interface used during Adapter preparation and processor-owned post-delivery mapping persistence.
 
-**Interface:**
-```typescript
-interface AppClient {
-  getMapping(entity_id: number, internal_id: string | number, target_system: string): Promise<string | number | null>;
-  createMapping(entity_id: number, internal_id: string | number, target_system: string, external_id: string | number): Promise<void>;
-}
-```
+`getMapping` returns a mapped external identifier or `null`. `createMapping` idempotently records a newly created external identity. Operations use canonical entity and target-system identifiers and classify failures with `operation`, `reason`, and `cause` so retry policy is explicit.
 
-**Semantics:**
-- `getMapping()` returns `external_id` or `null` (if no mapping exists).
-- `createMapping()` stores a new mapping (idempotent; doesn't error if mapping already exists with same values).
-- Both are async (may query APP database or call a service).
+`MAPPING_NOT_FOUND` and `CONSTRAINT_VIOLATION` are terminal. `DATABASE_UNAVAILABLE` is retryable. The default production implementation is `AppDatabaseClient`; tests may use `MockAppClient`.
 
-**Usage in adapters:**
-```typescript
-const learningId = await appClient.getMapping('Employee', 5, 'learning');
-if (!learningId) throw new Error('Employee#5 not mapped to Learning; reconciliation required.');
-```
+### **LearningClient**
+The injected destination boundary for Learning employee creation. The HTTP implementation sends the processor's stable `Idempotency-Key`; the in-memory implementation records requests for tests. Both return an external identifier that becomes the post-delivery mapping intent.
 
 ---
 
@@ -712,6 +674,7 @@ Distinction used by adapters to decide error handling.
 
 - **ADR-0001:** "Trigger-Action-Result Event Model & Adapter Registry Pattern" — the architectural decision and rationale.
 - **ADR-0004:** "Webhook Handler Decomposition: RequestOrchestrator, TARLogger, and TriggerProcessor" — separates concerns for testability and maintainability.
+- **ADR-0006:** "Async Trigger Processing and Identity-Aware Adapter Preparation" — defines the preparation, delivery, TAR, and retry ownership boundary.
 - **docs/agents/domain.md:** How engineering skills should use this glossary when exploring the codebase.
 - **docs/architecture.md:** High-level system design and data flow (to be created).
 - **docs/webhooks.md:** Webhook ingestion patterns and request flow (to be created).
@@ -722,7 +685,7 @@ Distinction used by adapters to decide error handling.
 
 ## Versioning
 
-**Last Updated:** 2026-11-22  
+**Last Updated:** 2026-11-24
 **Version:** 2.0 (added Implementation Concepts section)  
 **Next Review:** When adding System D or if terms need refinement.
 

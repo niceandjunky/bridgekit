@@ -13,6 +13,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { initializeDatabase } from './database.js';
+import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
+import Database from 'better-sqlite3';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(__dirname, '../../.test-data/test-core-fallback.db');
@@ -398,8 +400,8 @@ describe('Database Migrations', () => {
       );
 
       db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type) VALUES (?, ?, ?)'
-      ).run('status-action', transactionId, 'sync_to_hr');
+        'INSERT INTO actions (id, transaction_id, target_system) VALUES (?, ?, ?)'
+      ).run('status-action', transactionId, 'hr');
 
       const action = db
         .prepare('SELECT status FROM actions WHERE id = ?')
@@ -439,9 +441,11 @@ describe('Database Migrations', () => {
 
       expect(columnNames).toContain('id');
       expect(columnNames).toContain('transaction_id');
-      expect(columnNames).toContain('action_type');
+      expect(columnNames).toContain('action_index');
+      expect(columnNames).toContain('target_system');
+      expect(columnNames).toContain('transformed_payload');
       expect(columnNames).toContain('status');
-      expect(columnNames).toContain('raw_payload');
+      expect(columnNames).toContain('idempotency_key');
       expect(columnNames).toContain('created_at');
       expect(columnNames).toContain('updated_at');
       expect(columnNames).toContain('logged_to_core_at');
@@ -486,13 +490,13 @@ describe('Database Migrations', () => {
       );
       
       const insert = db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES (?, ?, ?, ?, ?)'
+        'INSERT INTO actions (id, transaction_id, target_system, status, transformed_payload) VALUES (?, ?, ?, ?, ?)'
       );
       insert.run(
         actionId,
         transactionId,
-        'buffer_to_cornerstone',
-        'queued',
+        'learning',
+        'PENDING',
         JSON.stringify({ bufferType: 'mock' })
       );
 
@@ -501,13 +505,13 @@ describe('Database Migrations', () => {
         .get(transactionId) as Record<string, unknown>;
 
       expect(result).toBeDefined();
-      expect(result.action_type).toBe('buffer_to_cornerstone');
-      expect(result.status).toBe('queued');
+      expect(result.target_system).toBe('learning');
+      expect(result.status).toBe('PENDING');
 
       db.close();
     });
 
-    it('should enforce unique constraint on transaction_id', () => {
+    it('should enforce unique constraint on (transaction_id, action_index)', () => {
       const db = initializeDatabase(testDbPath);
 
       const transactionId = '823e4567-e89b-12d3-a456-426614174000';
@@ -526,24 +530,24 @@ describe('Database Migrations', () => {
       );
       
       const insert = db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES (?, ?, ?, ?, ?)'
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
       );
 
       insert.run(
         '923e4567-e89b-12d3-a456-426614174000',
         transactionId,
-        'buffer_to_cornerstone',
-        'queued',
-        null
+        0,
+        'learning',
+        'PENDING'
       );
 
       expect(() => {
         insert.run(
           'a23e4567-e89b-12d3-a456-426614174000',
           transactionId,
-          'buffer_to_cornerstone',
-          'queued',
-          null
+          0,
+          'learning',
+          'PENDING'
         );
       }).toThrow();
 
@@ -573,10 +577,12 @@ describe('Database Migrations', () => {
 
       expect(columnNames).toContain('id');
       expect(columnNames).toContain('transaction_id');
-      expect(columnNames).toContain('action_id');
+      expect(columnNames).toContain('action_index');
+      expect(columnNames).toContain('http_status');
+      expect(columnNames).toContain('response_payload');
       expect(columnNames).toContain('status');
       expect(columnNames).toContain('message');
-      expect(columnNames).toContain('raw_payload');
+      expect(columnNames).toContain('idempotency_key');
       expect(columnNames).toContain('created_at');
       expect(columnNames).toContain('logged_to_core_at');
 
@@ -620,21 +626,22 @@ describe('Database Migrations', () => {
       );
 
       db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type, status) VALUES (?, ?, ?, ?)'
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
       ).run(
         actionId,
         transactionId,
-        'buffer_to_cornerstone',
-        'queued'
+        0,
+        'learning',
+        'PENDING'
       );
 
       const insert = db.prepare(
-        'INSERT INTO results (id, transaction_id, action_id, status, message, raw_payload) VALUES (?, ?, ?, ?, ?, ?)'
+        'INSERT INTO results (id, transaction_id, action_index, status, message, response_payload) VALUES (?, ?, ?, ?, ?, ?)'
       );
       insert.run(
         resultId,
         transactionId,
-        actionId,
+        0,
         'success',
         'Action logged to Core successfully',
         null
@@ -651,7 +658,7 @@ describe('Database Migrations', () => {
       db.close();
     });
 
-    it('should enforce unique constraint on transaction_id', () => {
+    it('should enforce unique constraint on (transaction_id, action_index)', () => {
       const db = initializeDatabase(testDbPath);
 
       const transactionId = 'e23e4567-e89b-12d3-a456-426614174000';
@@ -671,22 +678,23 @@ describe('Database Migrations', () => {
 
       const actionId1 = 'g23e4567-e89b-12d3-a456-426614174000';
       db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type, status) VALUES (?, ?, ?, ?)'
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
       ).run(
         actionId1,
         transactionId,
-        'buffer_to_cornerstone',
-        'queued'
+        0,
+        'learning',
+        'PENDING'
       );
       
       const insert = db.prepare(
-        'INSERT INTO results (id, transaction_id, action_id, status, message, raw_payload) VALUES (?, ?, ?, ?, ?, ?)'
+        'INSERT INTO results (id, transaction_id, action_index, status, message, response_payload) VALUES (?, ?, ?, ?, ?, ?)'
       );
 
       insert.run(
         'f23e4567-e89b-12d3-a456-426614174000',
         transactionId,
-        actionId1,
+        0,
         'success',
         'First result',
         null
@@ -696,7 +704,7 @@ describe('Database Migrations', () => {
         insert.run(
           'h23e4567-e89b-12d3-a456-426614174000',
           transactionId,
-          'i23e4567-e89b-12d3-a456-426614174000',
+          0,
           'success',
           'Second result',
           null
@@ -1079,6 +1087,142 @@ describe('Database Migrations', () => {
       }).toThrow();
 
       db.close();
+    });
+  });
+
+  describe('migration #10: canonical TAR action and result tables', () => {
+    const legacyActionsDdl = `
+      CREATE TABLE actions (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE,
+        action_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        raw_payload JSON,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP,
+        logged_to_core_at TIMESTAMP,
+        FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+      )
+    `;
+    const legacyResultsDdl = `
+      CREATE TABLE results (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE,
+        action_id TEXT NOT NULL,
+        status TEXT DEFAULT 'pending',
+        message TEXT,
+        raw_payload JSON,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        logged_to_core_at TIMESTAMP,
+        FOREIGN KEY (transaction_id) REFERENCES triggers(id),
+        FOREIGN KEY (action_id) REFERENCES actions(id)
+      )
+    `;
+
+    it('upgrades legacy single-Action rows to action_index 0 and allows multiple Actions per Trigger', () => {
+      const db = initializeDatabase(testDbPath);
+      const transactionId = 'f23e4567-e89b-12d3-a456-426614174000';
+      db.prepare(
+        "INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, 'hr', 'new-employee-joins', 'src-1', '{}', ?, 'pending')"
+      ).run(transactionId, `${transactionId}#trigger`);
+
+      db.exec('DROP TABLE results');
+      db.exec('DROP TABLE actions');
+      db.exec(legacyActionsDdl);
+      db.exec(legacyResultsDdl);
+      db.prepare(
+        "INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES ('legacy-action', ?, 'buffer_to_cornerstone', 'SHIPPED', '{}')"
+      ).run(transactionId);
+      db.prepare(
+        "INSERT INTO results (id, transaction_id, action_id, status) VALUES ('legacy-result', ?, 'legacy-action', 'SUCCESS')"
+      ).run(transactionId);
+      db.prepare("DELETE FROM _schema_version WHERE version = 10").run();
+      db.close();
+
+      const upgraded = initializeDatabase(testDbPath);
+      const action = upgraded
+        .prepare("SELECT action_index, status FROM actions WHERE id = 'legacy-action'")
+        .get() as { action_index: number; status: string };
+      expect(action).toEqual({ action_index: 0, status: 'SHIPPED' });
+
+      const result = upgraded
+        .prepare("SELECT action_index, status FROM results WHERE id = 'legacy-result'")
+        .get() as { action_index: number; status: string };
+      expect(result).toEqual({ action_index: 0, status: 'SUCCESS' });
+
+      upgraded
+        .prepare(
+          "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('second-action', ?, 1, 'learning', '{}', 'PENDING')"
+        )
+        .run(transactionId);
+      expect(() =>
+        upgraded
+          .prepare(
+            "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('dup-action', ?, 1, 'learning', '{}', 'PENDING')"
+          )
+          .run(transactionId)
+      ).toThrow();
+
+      upgraded.close();
+    });
+
+    it('creates canonical Action and Result columns without retained legacy fields', () => {
+      const db = initializeDatabase(testDbPath);
+      const actionColumns = db
+        .prepare('PRAGMA table_info(actions)')
+        .all() as Array<{ name: string }>;
+      const resultColumns = db
+        .prepare('PRAGMA table_info(results)')
+        .all() as Array<{ name: string }>;
+
+      expect(actionColumns.map((column) => column.name)).toEqual([
+        'id',
+        'transaction_id',
+        'action_index',
+        'target_system',
+        'transformed_payload',
+        'status',
+        'idempotency_key',
+        'created_at',
+        'updated_at',
+        'logged_to_core_at',
+      ]);
+      expect(resultColumns.map((column) => column.name)).toEqual([
+        'id',
+        'transaction_id',
+        'action_index',
+        'http_status',
+        'response_payload',
+        'status',
+        'message',
+        'idempotency_key',
+        'created_at',
+        'logged_to_core_at',
+      ]);
+
+      db.close();
+    });
+
+    it('is idempotent when initialization runs again', () => {
+      initializeDatabase(testDbPath).close();
+      const db = initializeDatabase(testDbPath);
+      const columns = db.prepare('PRAGMA table_info(actions)').all() as Array<{ name: string }>;
+      expect(columns.map((c) => c.name)).toContain('action_index');
+      db.close();
+    });
+  });
+
+  describe('migration 11: trigger processing claim', () => {
+    it('adds processing_started_at to a legacy triggers table and is idempotent', () => {
+      const legacy = new Database(':memory:');
+      legacy.exec('CREATE TABLE triggers (id TEXT PRIMARY KEY, status TEXT)');
+
+      addTriggerProcessingClaim(legacy);
+      addTriggerProcessingClaim(legacy);
+
+      const columns = legacy.prepare('PRAGMA table_info(triggers)').all() as Array<{ name: string }>;
+      expect(columns.filter((c) => c.name === 'processing_started_at')).toHaveLength(1);
+      legacy.close();
     });
   });
 });

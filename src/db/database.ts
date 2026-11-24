@@ -18,6 +18,8 @@ import { migrateActionsStatus } from './migrations/006_add_actions_status.js';
 import { migrateActionsUpdatedAt } from './migrations/007_add_actions_updated_at.js';
 import { migratePluggableArchitectureTables } from './migrations/008_add_pluggable_architecture_tables.js';
 import { enforceMappedIdentityUniqueness } from './migrations/009_enforce_mapped_identity_uniqueness.js';
+import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action_results.js';
+import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,9 +29,10 @@ export type ActionStatus = 'PENDING' | 'SHIPPED' | 'FAILED' | 'PROCESSING';
 export interface ActionRecord {
   id: string;
   transaction_id: string;
-  action_type: string;
+  action_index: number;
+  target_system: string | null;
+  transformed_payload: unknown;
   status: ActionStatus;
-  raw_payload: unknown;
   created_at: string;
   updated_at: string;
   logged_to_core_at: string | null;
@@ -168,6 +171,8 @@ function runMigrations(db: DatabaseConnection): void {
     { version: 7, name: 'Add action updated timestamp', fn: migrateActionsUpdatedAt },
     { version: 8, name: 'Add pluggable architecture tables', fn: migratePluggableArchitectureTables },
     { version: 9, name: 'Enforce mapped identity uniqueness', fn: enforceMappedIdentityUniqueness },
+    { version: 10, name: 'Canonical TAR action and result tables', fn: migrateCanonicalTarTables },
+    { version: 11, name: 'Trigger processing claim timestamp', fn: addTriggerProcessingClaim },
   ];
 
   for (const migration of migrations) {

@@ -11,9 +11,11 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { parentPort } from 'worker_threads';
+import { parentPort, workerData } from 'worker_threads';
+import { z } from 'zod';
 import { MCPRPCDriver, TARSequence, TARAction } from './shipping-drivers/mcp-rpc.js';
 import { config } from '../env.js';
+import { recordWorkerFailureBestEffort } from './worker-failure.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -25,23 +27,33 @@ export interface WorkerData {
   stuckThresholdSeconds?: number;
 }
 
+const shippingWorkerDataSchema = z.object({
+  dbPath: z.string().min(1),
+  shippingUrl: z.url(),
+  shippingSecret: z.string().min(1).optional(),
+  shippingIntervalMs: z.number().int().positive(),
+  stuckThresholdSeconds: z.number().int().positive().optional(),
+});
+
 /**
  * Main worker function executed by Bree
  * 
  * This function is called on each interval and receives worker data.
  */
 async function runShippingWorker(configData?: WorkerData): Promise<void> {
+  let db: Database.Database | undefined;
   try {
     console.log('[shipping-worker] Starting shipping worker');
 
     // Use provided config or fallback to environment config
-    const shippingUrl = configData?.shippingUrl || config.shippingUrl || process.env.SHIPPING_URL || 'http://localhost:3000';
-    const shippingSecret = configData?.shippingSecret || config.shippingSecret || process.env.SHIPPING_SECRET;
+    const shippingUrl = configData?.shippingUrl || config.shippingUrl || 'http://localhost:3000';
+    const shippingSecret = configData?.shippingSecret || config.shippingSecret;
     const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/core-fallback.db');
 
     // Open database connection
-    const db = new Database(dbPath);
-    db.pragma('journal_mode = WAL');
+    const database = new Database(dbPath);
+    db = database;
+    database.pragma('journal_mode = WAL');
 
     // Initialize driver
     const driver = new MCPRPCDriver({
@@ -51,7 +63,7 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
     });
 
     const stuckThresholdSeconds = configData?.stuckThresholdSeconds ?? config.stuckThresholdSeconds;
-    const stuckActions = db
+    const stuckActions = database
       .prepare(`
         SELECT id, transaction_id, updated_at
         FROM actions
@@ -74,19 +86,20 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
       });
     }
 
-    // Query only actions eligible for initial shipping or retry.
-    const eligibleRecords = db
+    // Only processed Triggers are eligible: pending Triggers may still gain Actions.
+    const eligibleRecords = database
       .prepare(`
-        SELECT
-          t.id,
-          t.source_system,
-          t.event_type,
-          t.raw_payload,
-          a.id AS action_id
+        SELECT t.id, t.source_system, t.event_type, t.raw_payload
         FROM triggers t
-        LEFT JOIN actions a ON a.transaction_id = t.id
         WHERE t.shipped_to_core_at IS NULL
-          AND (a.id IS NULL OR a.status IN ('PENDING', 'FAILED'))
+          AND t.status = 'processed'
+          AND (
+            NOT EXISTS (SELECT 1 FROM actions a WHERE a.transaction_id = t.id)
+            OR EXISTS (
+              SELECT 1 FROM actions a
+              WHERE a.transaction_id = t.id AND a.status IN ('PENDING', 'FAILED')
+            )
+          )
         ORDER BY t.created_at
         LIMIT 100
       `)
@@ -95,53 +108,44 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
         source_system: string;
         event_type: string;
         raw_payload: string;
-        action_id: string | null;
       }>;
 
     console.log(`[shipping-worker] Found ${eligibleRecords.length} unshipped records`);
 
-    // Process each eligible trigger/action pair
+    // Process each eligible trigger with all of its outstanding actions
     for (const trigger of eligibleRecords) {
+      let claimedActionIds: string[] = [];
       try {
-        const tar = buildTARSequence(db, trigger, trigger.action_id);
-        if (trigger.action_id) {
-          const claimed = db
-            .prepare(`
-              UPDATE actions
-              SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
-              WHERE id = ?
-                AND status IN ('PENDING', 'FAILED')
-            `)
-            .run(trigger.action_id);
-
-          if (claimed.changes !== 1) {
-            continue;
-          }
+        const claimed = claimOutstandingActions(database, trigger.id);
+        if (claimed === null) {
+          continue;
         }
+        claimedActionIds = claimed;
 
+        const tar = buildTARSequence(database, trigger, claimedActionIds);
         const statusCode = await driver.ship(tar);
 
         if (statusCode >= 200 && statusCode < 300) {
-          db.transaction(() => {
-            if (trigger.action_id) {
-              db.prepare(`
+          database.transaction(() => {
+            for (const actionId of claimedActionIds) {
+              database.prepare(`
                 UPDATE actions
                 SET status = 'SHIPPED', updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-              `).run(trigger.action_id);
+              `).run(actionId);
             }
-            const outstandingAction = trigger.action_id
-              ? db.prepare(`
-                  SELECT id
-                  FROM actions
-                  WHERE transaction_id = ?
-                    AND status != 'SHIPPED'
-                  LIMIT 1
-                `).get(trigger.id)
-              : undefined;
+            const outstandingAction = database
+              .prepare(`
+                SELECT id
+                FROM actions
+                WHERE transaction_id = ?
+                  AND status != 'SHIPPED'
+                LIMIT 1
+              `)
+              .get(trigger.id);
 
             if (!outstandingAction) {
-              db.prepare(`
+              database.prepare(`
                 UPDATE triggers
                 SET shipped_to_core_at = CURRENT_TIMESTAMP
                 WHERE id = ?
@@ -151,38 +155,76 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
 
           console.log(`[shipping-worker] Successfully shipped trigger ${trigger.id}`);
         } else {
-          markActionFailed(db, trigger.action_id);
+          markActionsFailed(database, claimedActionIds);
           console.error(`[shipping-worker] Failed to ship trigger ${trigger.id}: HTTP ${statusCode}`);
         }
       } catch (error) {
-        markActionFailed(db, trigger.action_id);
+        markActionsFailed(database, claimedActionIds);
         console.error(`[shipping-worker] Error shipping trigger ${trigger.id}:`, error);
         // Continue processing other triggers
       }
     }
 
-    db.close();
+
     console.log('[shipping-worker] Shipping worker completed');
   } catch (error) {
     console.error('[shipping-worker] Fatal error in shipping worker:', error);
+    if (db) {
+      recordWorkerFailureBestEffort(db, 'shipping', error);
+    }
     throw error;
+  } finally {
+    db?.close();
   }
-}
-
-function markActionFailed(db: Database.Database, actionId: string | null): void {
-  if (!actionId) {
-    return;
-  }
-
-  db.prepare(`
-    UPDATE actions
-    SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `).run(actionId);
 }
 
 /**
- * Construct a TAR sequence from a trigger and its linked actions/results
+ * Claims a Trigger's outstanding Actions (PENDING or FAILED) as PROCESSING.
+ * Returns the claimed Action IDs, or null when the Trigger has Actions but none
+ * remain to ship (another run has already handled them).
+ */
+function claimOutstandingActions(db: Database.Database, transactionId: string): string[] | null {
+  return db.transaction((): string[] | null => {
+    const totalActions = db
+      .prepare('SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?')
+      .get(transactionId) as { count: number };
+
+    const outstanding = db
+      .prepare(`
+        SELECT id FROM actions
+        WHERE transaction_id = ? AND status IN ('PENDING', 'FAILED')
+        ORDER BY action_index
+      `)
+      .all(transactionId) as Array<{ id: string }>;
+
+    if (totalActions.count > 0 && outstanding.length === 0) {
+      return null;
+    }
+
+    for (const action of outstanding) {
+      db.prepare(`
+        UPDATE actions
+        SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(action.id);
+    }
+
+    return outstanding.map((action) => action.id);
+  })();
+}
+
+function markActionsFailed(db: Database.Database, actionIds: string[]): void {
+  for (const actionId of actionIds) {
+    db.prepare(`
+      UPDATE actions
+      SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(actionId);
+  }
+}
+
+/**
+ * Construct a TAR sequence from a trigger and the given actions/results
  */
 function buildTARSequence(
   db: Database.Database,
@@ -192,7 +234,7 @@ function buildTARSequence(
     event_type: string;
     raw_payload: string;
   },
-  actionId: string | null
+  actionIds: string[]
 ): TARSequence {
   // Parse raw payload
   let rawPayload: unknown;
@@ -203,58 +245,62 @@ function buildTARSequence(
   }
 
   // Fetch linked actions
-  const actions = (actionId
-    ? db.prepare(`
-        SELECT id, action_type, status, raw_payload
+  const actions = actionIds.length === 0
+    ? []
+    : (db.prepare(`
+        SELECT id, action_index, target_system, status, transformed_payload
         FROM actions
-        WHERE transaction_id = ? AND id = ?
-        ORDER BY created_at
-      `).all(trigger.id, actionId)
-    : []) as Array<{
-      id: string;
-      action_type: string;
-      status: string;
-      raw_payload: string | null;
-    }>;
+        WHERE transaction_id = ? AND id IN (${actionIds.map(() => '?').join(', ')})
+        ORDER BY action_index
+      `).all(trigger.id, ...actionIds) as Array<{
+        id: string;
+        action_index: number;
+        target_system: string | null;
+        status: string;
+        transformed_payload: string | null;
+      }>);
 
-  // For each action, fetch its result
+  // Results are keyed by (transaction_id, action_index), not action_id
   const tarActions: TARAction[] = actions.map((action) => {
     const result = db
       .prepare(`
-        SELECT id, status, message, raw_payload
+        SELECT id, status, message, http_status, response_payload
         FROM results
-        WHERE action_id = ?
+        WHERE transaction_id = ? AND action_index = ?
         LIMIT 1
       `)
-      .get(action.id) as {
+      .get(trigger.id, action.action_index) as {
         id: string;
         status: string;
         message: string | null;
-        raw_payload: string | null;
+        http_status: number | null;
+        response_payload: string | null;
       } | undefined;
 
     let actionRawPayload: unknown;
     try {
-      actionRawPayload = action.raw_payload ? JSON.parse(action.raw_payload) : undefined;
+      actionRawPayload = action.transformed_payload ? JSON.parse(action.transformed_payload) : undefined;
     } catch {
-      actionRawPayload = action.raw_payload;
+      actionRawPayload = action.transformed_payload;
     }
 
     let resultRawPayload: unknown;
     if (result) {
       try {
-        resultRawPayload = result.raw_payload ? JSON.parse(result.raw_payload) : undefined;
+        resultRawPayload = result.response_payload ? JSON.parse(result.response_payload) : undefined;
       } catch {
-        resultRawPayload = result.raw_payload;
+        resultRawPayload = result.response_payload;
       }
     }
 
     return {
       actionId: action.id,
-      actionType: action.action_type,
+      actionIndex: action.action_index,
+      targetSystem: action.target_system ?? 'legacy',
       status: action.status,
       rawPayload: actionRawPayload,
       resultId: result?.id,
+      resultHttpStatus: result?.http_status,
       resultStatus: result?.status,
       resultMessage: result?.message || undefined,
       resultPayload: resultRawPayload,
@@ -275,8 +321,11 @@ export { runShippingWorker };
 
 // When run as a Bree worker, execute the worker function
 if (parentPort) {
-  runShippingWorker().catch((error) => {
+  Promise.resolve()
+    .then(() => runShippingWorker(
+      shippingWorkerDataSchema.parse(workerData),
+    ))
+    .catch((error) => {
     console.error('[shipping-worker] Unhandled error:', error);
-    process.exit(1);
   });
 }

@@ -1,0 +1,53 @@
+import type Database from 'better-sqlite3';
+import { randomUUID } from 'crypto';
+import { TARLogger } from '../webhooks/tar-logger.js';
+
+export function recordWorkerFailure(
+  db: Database.Database,
+  workerName: string,
+  error: unknown,
+): void {
+  const transactionId = randomUUID();
+  const tarLogger = new TARLogger();
+  const message = error instanceof Error ? error.message : String(error);
+  tarLogger.logTrigger(
+    db,
+    transactionId,
+    'bridgekit',
+    `${workerName}-worker-failed`,
+    transactionId,
+    { message },
+  );
+  tarLogger.logAction(
+    db,
+    transactionId,
+    0,
+    'core-worker-status',
+    null,
+  );
+  tarLogger.logResult(
+    db,
+    transactionId,
+    0,
+    null,
+    { error: message },
+    'FAILED',
+    `${workerName.toUpperCase()}_WORKER: FAILED`,
+  );
+  tarLogger.updateTriggerStatus(db, transactionId, 'processed');
+}
+
+export function recordWorkerFailureBestEffort(
+  db: Database.Database,
+  workerName: string,
+  error: unknown,
+): void {
+  try {
+    recordWorkerFailure(db, workerName, error);
+  } catch (reportingError) {
+    console.error(
+      `[${workerName}-worker] FAILED to record Core worker failure state:`,
+      reportingError,
+    );
+  }
+}

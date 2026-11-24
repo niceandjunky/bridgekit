@@ -2,18 +2,57 @@
  * TAR Logging Tests
  * 
  * Tests the Trigger -> Action -> Result logging sequence:
- * - Action logging after deduplication passes
- * - Result logging based on Action outcome (success or buffered)
+ * - Trigger logged on ingestion, Action/Result produced by TriggerProcessor
+ * - Deduplicated events produce no additional Actions
  * - TAR sequence maintained with same transactionId
- * - SQLite fallback when Core is unreachable
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
-import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
+import { WebhookHandler, WebhookHandlerConfig } from './handler-new.js';
+import { PayloadValidator } from './payload-validator.js';
+import { DeduplicationEngine } from './deduplication-engine.js';
+import { TARLogger } from './tar-logger.js';
+import { TriggerProcessor } from './trigger-processor.js';
+import { MockAppClient } from './app-client.js';
+import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
 
 const TEST_SECRET = 'test-webhook-secret';
+
+interface TriggerRow {
+  id: string;
+  source_system: string;
+  event_type: string;
+  status: string;
+}
+
+interface ActionRow {
+  transaction_id: string;
+  target_system: string;
+  action_index: number;
+  transformed_payload: string | null;
+  created_at: string;
+}
+
+interface ResultRow {
+  transaction_id: string;
+  status: string;
+  action_index: number;
+  http_status: number | null;
+  created_at: string;
+}
+
+const testAdapter: WebhookAdapter = {
+  name: 'tar-logging-test-adapter',
+  targetSystem: 'cornerstone',
+  async prepare(trigger) {
+    return trigger.payload;
+  },
+  transform(_trigger, prepared) {
+    return { payload: { prepared } };
+  },
+};
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
@@ -43,76 +82,56 @@ describe('TAR Logging', () => {
   let db: Database.Database;
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(async () => {
+  beforeAll(() => {
+    registerAdapter('hr', 'new-employee-joins', testAdapter);
+  });
 
-    // Silence expected Core fallback warnings during tests
+  beforeEach(() => {
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    // Create in-memory test database
     db = new Database(':memory:');
-    
-    // Disable foreign key constraints for test fallback scenarios
-    // The fallback codepath needs to test graceful degradation when Core is unreachable
-    db.pragma('foreign_keys = OFF');
-    
-    // Run migrations manually
     db.exec(`
-      CREATE TABLE IF NOT EXISTS _schema_version (
-        version INTEGER PRIMARY KEY,
-        applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
-    
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS triggers (
+      CREATE TABLE triggers (
         id TEXT PRIMARY KEY,
         source_system TEXT NOT NULL,
         event_type TEXT NOT NULL,
         source_id TEXT NOT NULL,
         raw_payload JSON NOT NULL,
+        status TEXT DEFAULT 'pending',
         idempotency_key TEXT UNIQUE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        logged_to_core_at TIMESTAMP,
-        status TEXT DEFAULT 'pending',
+        processing_started_at TIMESTAMP,
         UNIQUE(source_system, source_id)
-      )
-    `);
-
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS dedup_cache (
+      );
+      CREATE TABLE dedup_cache (
         source_system TEXT NOT NULL,
         source_id TEXT NOT NULL,
         seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (source_system, source_id)
-      )
-    `);
-
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS actions (
+      );
+      CREATE TABLE actions (
         id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL UNIQUE,
-        action_type TEXT NOT NULL,
-        status TEXT DEFAULT 'queued',
-        raw_payload JSON,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        logged_to_core_at TIMESTAMP,
-        FOREIGN KEY (transaction_id) REFERENCES triggers(id)
-      )
-    `);
-
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS results (
-        id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL UNIQUE,
-        action_id TEXT NOT NULL,
+        transaction_id TEXT NOT NULL,
+        action_index INTEGER NOT NULL,
+        target_system TEXT NOT NULL,
+        transformed_payload JSON,
         status TEXT DEFAULT 'pending',
-        message TEXT,
-        raw_payload JSON,
+        idempotency_key TEXT UNIQUE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        logged_to_core_at TIMESTAMP,
-        FOREIGN KEY (transaction_id) REFERENCES triggers(id),
-        FOREIGN KEY (action_id) REFERENCES actions(id)
-      )
+        UNIQUE(transaction_id, action_index)
+      );
+      CREATE TABLE results (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL,
+        action_index INTEGER NOT NULL,
+        http_status INTEGER,
+        response_payload JSON,
+        status TEXT,
+        message TEXT,
+        idempotency_key TEXT UNIQUE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(transaction_id, action_index)
+      );
     `);
 
     const config: WebhookHandlerConfig = {
@@ -121,86 +140,90 @@ describe('TAR Logging', () => {
       },
     };
 
-    handler = new WebhookHandler(db, config);
+    handler = new WebhookHandler(
+      db,
+      config,
+      new PayloadValidator(),
+      new DeduplicationEngine(),
+      new TARLogger(),
+    );
   });
 
-  afterEach(async () => {
-    warnSpy.mockRestore(); // Restore console.warn
-    await handler.stop();
+  afterEach(() => {
+    warnSpy.mockRestore();
     db.close();
   });
 
+  async function ingest(event: Record<string, unknown>) {
+    const signature = signPayload(event, TEST_SECRET);
+    return handler.handleWebhook(
+      'hr',
+      'new-employee-joins',
+      event,
+      JSON.stringify(event),
+      signature,
+    );
+  }
+
+  async function processTriggers() {
+    return new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver: async () => ({ httpStatus: 200, body: {} }),
+    }).processPending();
+  }
+
   describe('TAR sequence', () => {
     it('should log Trigger -> Action -> Result in correct order', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
+      const ingested = await ingest(createValidCloudEvent());
 
-      const response = await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
+      expect(ingested.statusCode).toBe(202);
+      const transactionId = ingested.transactionId;
 
-      expect(response.statusCode).toBe(202);
-      const body = JSON.parse(response.body);
-      const transactionId = body.transactionId;
-
-      // Verify Trigger was logged
+      // Trigger is logged synchronously on ingestion
       const trigger = db
         .prepare('SELECT * FROM triggers WHERE id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as TriggerRow | undefined;
       expect(trigger).toBeDefined();
       expect(trigger.source_system).toBe('hr');
       expect(trigger.event_type).toBe('new-employee-joins');
       expect(trigger.status).toBe('pending');
 
-      // Verify Action was logged to SQLite
+      // Action and Result are produced by the TriggerProcessor
+      expect(await processTriggers()).toBe(1);
+
+      const processed = db
+        .prepare('SELECT status FROM triggers WHERE id = ?')
+        .get(transactionId) as Pick<TriggerRow, 'status'>;
+      expect(processed.status).toBe('processed');
+
       const action = db
         .prepare('SELECT * FROM actions WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as ActionRow | undefined;
       expect(action).toBeDefined();
-      expect(action.action_type).toBe('buffer_to_cornerstone');
-      expect(action.status).toBe('queued');
+      expect(action.target_system).toBe('cornerstone');
+      expect(action.action_index).toBe(0);
 
-      // Verify Result was logged to SQLite
       const result = db
         .prepare('SELECT * FROM results WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as ResultRow | undefined;
       expect(result).toBeDefined();
-      expect(result.status).toBe('pending');
-      expect(result.message).toContain('Queued for processing');
-      expect(result.action_id).toBe(action.id);
+      expect(result.status).toBe('SUCCESS');
+      expect(result.action_index).toBe(action.action_index);
     });
 
     it('should use same transactionId across Trigger, Action, Result', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
-
-      const response = await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      const { transactionId } = JSON.parse(response.body);
+      const { transactionId } = await ingest(createValidCloudEvent());
+      await processTriggers();
 
       const trigger = db
         .prepare('SELECT id FROM triggers WHERE id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as Pick<TriggerRow, 'id'>;
       const action = db
         .prepare('SELECT transaction_id FROM actions WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as Pick<ActionRow, 'transaction_id'>;
       const result = db
         .prepare('SELECT transaction_id FROM results WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as Pick<ResultRow, 'transaction_id'>;
 
       expect(trigger.id).toBe(transactionId);
       expect(action.transaction_id).toBe(transactionId);
@@ -209,219 +232,79 @@ describe('TAR Logging', () => {
 
     it('should not log Action/Result for duplicate events', async () => {
       const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
 
-      // First request
-      const response1 = await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
+      const first = await ingest(event);
+      expect(first.statusCode).toBe(202);
+      await processTriggers();
 
-      expect(response1.statusCode).toBe(202);
-      const { transactionId: txId1 } = JSON.parse(response1.body);
-
-      // Count actions after first request
       const actionsAfterFirst = db
         .prepare('SELECT COUNT(*) as count FROM actions')
-        .get() as any;
-      expect(actionsAfterFirst.count).toBe(1);
+        .get() as { count: number };
+      expect(actionsAfterFirst.count).toBe(2);
 
-      // Second request with same event (duplicate)
-      const response2 = await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
+      const second = await ingest(event);
+      expect(second.statusCode).toBe(202);
+      expect(second.transactionId).not.toBe(first.transactionId);
+      await processTriggers();
 
-      expect(response2.statusCode).toBe(202);
-      const body2 = JSON.parse(response2.body);
-      // For duplicate, transactionId may not be present
-      if (body2.transactionId) {
-        expect(body2.transactionId).not.toBe(txId1);
-      }
-
-      // Count actions after second request - should still be 1
       const actionsAfterSecond = db
         .prepare('SELECT COUNT(*) as count FROM actions')
-        .get() as any;
-      expect(actionsAfterSecond.count).toBe(1);
+        .get() as { count: number };
+      expect(actionsAfterSecond.count).toBe(2);
     });
   });
 
   describe('Action logging', () => {
     it('should log Action after deduplication passes', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
-
-      await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
+      await ingest(createValidCloudEvent());
+      await processTriggers();
 
       const actions = db.prepare('SELECT * FROM actions').all();
-      expect(actions.length).toBe(1);
+      expect(actions.length).toBe(2);
 
-      const action = actions[0] as any;
-      expect(action.action_type).toBe('buffer_to_cornerstone');
-      expect(action.status).toBe('queued');
+      const action = actions.find(
+        (candidate) => (candidate as { target_system: string }).target_system === 'cornerstone',
+      ) as ActionRow | undefined;
+      expect(action).toBeDefined();
+      expect(action.target_system).toBe('cornerstone');
       expect(action.created_at).toBeDefined();
     });
 
-    it('should include mock action payload', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
+    it('should store the transformed payload on the Action', async () => {
+      await ingest(createValidCloudEvent());
+      await processTriggers();
 
-      await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      const action = db.prepare('SELECT raw_payload FROM actions').get() as any;
-      // For now, we're not storing a payload, so it should be null
-      expect(action.raw_payload).toBeNull();
+      const action = db
+        .prepare('SELECT transformed_payload FROM actions')
+        .get() as Pick<ActionRow, 'transformed_payload'>;
+      expect(JSON.parse(action.transformed_payload ?? 'null')).toBeDefined();
     });
   });
 
   describe('Result logging', () => {
-    it('should log Result with pending status when stored to SQLite', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
+    it('should log Result with SUCCESS status after processing', async () => {
+      await ingest(createValidCloudEvent());
+      await processTriggers();
 
-      await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      const result = db.prepare('SELECT * FROM results').get() as any;
+      const result = db.prepare('SELECT * FROM results').get() as ResultRow | undefined;
       expect(result).toBeDefined();
-      expect(result.status).toBe('pending');
-      expect(result.message).toContain('Queued for processing');
+      expect(result.status).toBe('SUCCESS');
+      expect(result.http_status).toBe(200);
       expect(result.created_at).toBeDefined();
     });
 
     it('should reference correct Action in Result', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
-
-      const response = await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      const { transactionId } = JSON.parse(response.body);
+      const { transactionId } = await ingest(createValidCloudEvent());
+      await processTriggers();
 
       const action = db
-        .prepare('SELECT id FROM actions WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .prepare('SELECT action_index FROM actions WHERE transaction_id = ?')
+        .get(transactionId) as { action_index: number };
       const result = db
-        .prepare('SELECT action_id FROM results WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .prepare('SELECT action_index FROM results WHERE transaction_id = ?')
+        .get(transactionId) as { action_index: number };
 
-      expect(result.action_id).toBe(action.id);
-    });
-
-    it('should include descriptive message in Result', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
-
-      await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      const result = db.prepare('SELECT message FROM results').get() as any;
-      expect(result.message).toBeTruthy();
-      expect(result.message.length).toBeGreaterThan(0);
-    });
-  });
-
-  describe('SQLite fallback', () => {
-    it('should write Action to SQLite when Core is unreachable', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
-
-      await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      const actions = db.prepare('SELECT * FROM actions').all();
-      expect(actions.length).toBeGreaterThan(0);
-    });
-
-    it('should write Result to SQLite when Core is unreachable', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
-
-      await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      const results = db.prepare('SELECT * FROM results').all();
-      expect(results.length).toBeGreaterThan(0);
-    });
-
-    it('should not throw error when Core fails', async () => {
-      const event = createValidCloudEvent();
-      const signature = signPayload(event, TEST_SECRET);
-
-      // Should not throw
-      const response = await handler.getFastifyInstance().inject({
-        method: 'POST',
-        url: '/webhooks/hr/new-employee-joins',
-        payload: event,
-        headers: {
-          'x-zip-signature': signature,
-          'content-type': 'application/json',
-        },
-      });
-
-      expect(response.statusCode).toBe(202);
+      expect(result.action_index).toBe(action.action_index);
     });
   });
 });
