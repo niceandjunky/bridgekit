@@ -3,6 +3,39 @@ import { randomUUID } from 'crypto';
 
 export type AppIdentifier = string | number;
 
+export type AppClientErrorReason =
+  | 'MAPPING_NOT_FOUND'
+  | 'DATABASE_UNAVAILABLE'
+  | 'CONSTRAINT_VIOLATION';
+
+export class AppClientError extends Error {
+  public readonly cause: unknown;
+
+  public constructor(
+    public readonly operation: 'getMapping' | 'createMapping',
+    public readonly reason: AppClientErrorReason,
+    cause: unknown,
+  ) {
+    super(
+      `AppClient ${operation} failed (${reason}): ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+    this.name = 'AppClientError';
+    this.cause = cause;
+  }
+}
+
+function toAppClientError(
+  operation: 'getMapping' | 'createMapping',
+  error: unknown,
+): AppClientError {
+  const code = (error as { code?: unknown } | null)?.code;
+  const reason: AppClientErrorReason =
+    typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT')
+      ? 'CONSTRAINT_VIOLATION'
+      : 'DATABASE_UNAVAILABLE';
+  return new AppClientError(operation, reason, error);
+}
+
 export interface AppMappingFixture {
   entity_id: AppIdentifier;
   internal_id: AppIdentifier;
@@ -41,21 +74,25 @@ export class AppDatabaseClient implements AppClient {
     internal_id: AppIdentifier,
     target_system: string,
   ): Promise<AppIdentifier | null> {
-    const mapping = this.database.prepare(`
-      SELECT external_id
-      FROM mappings
-      WHERE entity_id = ?
-        AND system_id = ?
-        AND internal_id = ?
-        AND state = 'MAPPED'
-      LIMIT 1
-    `).get(
-      String(entity_id),
-      target_system,
-      String(internal_id),
-    ) as { external_id: string } | undefined;
+    try {
+      const mapping = this.database.prepare(`
+        SELECT external_id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND internal_id = ?
+          AND state = 'MAPPED'
+        LIMIT 1
+      `).get(
+        String(entity_id),
+        target_system,
+        String(internal_id),
+      ) as { external_id: string } | undefined;
 
-    return mapping?.external_id ?? null;
+      return mapping?.external_id ?? null;
+    } catch (error) {
+      throw toAppClientError('getMapping', error);
+    }
   }
 
   public async createMapping(
@@ -68,7 +105,8 @@ export class AppDatabaseClient implements AppClient {
     const internalId = String(internal_id);
     const externalId = String(external_id);
 
-    this.database.transaction(() => {
+    try {
+      this.database.transaction(() => {
       const updated = this.database.prepare(`
         UPDATE mappings
         SET external_id = ?, updated_at = CURRENT_TIMESTAMP
@@ -97,7 +135,10 @@ export class AppDatabaseClient implements AppClient {
         internalId,
         externalId,
       );
-    })();
+      })();
+    } catch (error) {
+      throw toAppClientError('createMapping', error);
+    }
   }
 }
 
