@@ -644,7 +644,9 @@ function buildTARSequence(
         WHERE transaction_id = ? AND action_index = ?
         LIMIT 1
       `)
-      .get(trigger.id, action.action_index) as any;
+      .get(trigger.id, action.action_index) as
+      | { id: string; status: string; message: string | null; response_payload: string | null }
+      | undefined;
 
     let actionRawPayload: unknown;
     try {
