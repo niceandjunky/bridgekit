@@ -43,6 +43,6 @@ export { runProcessingWorker };
 // When run as a Bree worker, execute once per interval and never crash the parent.
 if (parentPort) {
   runProcessingWorker().catch((error) => {
-    console.error('[processing-worker] Error while processing triggers:', error);
+    console.error('[processing-worker] FAILED while processing triggers:', error);
   });
 }

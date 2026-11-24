@@ -23,6 +23,17 @@ export interface DeliveryResponse {
 
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryResponse>;
 
+/**
+ * Thrown by a DeliveryFn. `ambiguous` is true when the request may have reached
+ * the target system; any other delivery error is treated as ambiguous.
+ */
+export class DeliveryError extends Error {
+  public constructor(message: string, public readonly ambiguous: boolean) {
+    super(message);
+    this.name = 'DeliveryError';
+  }
+}
+
 export interface TriggerProcessorOptions {
   appClient: AppClient;
   deliver?: DeliveryFn;
@@ -54,6 +65,13 @@ interface StoredResult {
 
 type AdapterOutcome = 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
 
+type FailureCategory =
+  | 'TRANSFORMATION'
+  | 'APP_CLIENT'
+  | 'DELIVERY'
+  | 'DELIVERY_AMBIGUOUS'
+  | 'INTERNAL';
+
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_BATCH_SIZE = 25;
 
@@ -66,7 +84,7 @@ function createDefaultDeliver(): DeliveryFn {
     if (process.env.MOCK_OUTBOUND === 'true') {
       return { httpStatus: 200, body: { mock: true, targetSystem } };
     }
-    throw new Error(`No delivery client configured for target system ${targetSystem}`);
+  throw new DeliveryError(`No delivery client configured for target system ${targetSystem}`, false);
   };
 }
 
@@ -123,10 +141,24 @@ export class TriggerProcessor {
       if (!this.tarLogger.claimTrigger(this.db, candidate.id, staleBefore)) {
         continue;
       }
-      await this.processTrigger(candidate);
-      processed += 1;
+      try {
+        await this.processTrigger(candidate);
+        processed += 1;
+      } catch (error) {
+        console.error(`[trigger-processor] FAILED to process trigger ${candidate.id}; releasing claim for retry`, error);
+        this.releaseClaim(candidate.id);
+      }
     }
     return processed;
+  }
+
+  /** Returns a claimed Trigger to `pending` so the next run retries it without waiting for the claim timeout. */
+  private releaseClaim(transactionId: string): void {
+    try {
+      this.tarLogger.updateTriggerStatus(this.db, transactionId, 'pending');
+    } catch (error) {
+      console.error(`[trigger-processor] Could not release claim for trigger ${transactionId}`, error);
+    }
   }
 
   private async processTrigger(candidate: PendingTrigger): Promise<void> {
@@ -179,14 +211,14 @@ export class TriggerProcessor {
       prepared = await adapter.prepare(trigger, context);
     } catch (error) {
       const category = error instanceof AppClientError ? 'APP_CLIENT' : 'INTERNAL';
-      return this.fail(trigger, actionIndex, category, error);
+      return this.failBeforeDelivery(trigger, adapter, actionIndex, category, error);
     }
 
     let operation: TransformedOperation;
     try {
       operation = adapter.transform(trigger, prepared, context);
     } catch (error) {
-      return this.fail(trigger, actionIndex, 'TRANSFORMATION', error);
+      return this.failBeforeDelivery(trigger, adapter, actionIndex, 'TRANSFORMATION', error);
     }
 
     this.tarLogger.logAction(
@@ -205,7 +237,8 @@ export class TriggerProcessor {
         idempotencyKey: `${trigger.transactionId}#${actionIndex}`,
       });
     } catch (error) {
-      return this.fail(trigger, actionIndex, 'DELIVERY', error);
+      const ambiguous = !(error instanceof DeliveryError) || error.ambiguous;
+      return this.fail(trigger, actionIndex, ambiguous ? 'DELIVERY_AMBIGUOUS' : 'DELIVERY', error);
     }
 
     if (!operation.mappingIntent) {
@@ -262,10 +295,25 @@ export class TriggerProcessor {
     return 'SUCCESS';
   }
 
+  /**
+   * Records a failure before any outbound request. An Action with a null payload is
+   * logged first so Core ships the failed Result with its Action.
+   */
+  private failBeforeDelivery(
+    trigger: WebhookTrigger,
+    adapter: WebhookAdapter,
+    actionIndex: number,
+    category: FailureCategory,
+    error: unknown,
+  ): AdapterOutcome {
+    this.tarLogger.logAction(this.db, trigger.transactionId, actionIndex, adapter.targetSystem, null);
+    return this.fail(trigger, actionIndex, category, error);
+  }
+
   private fail(
     trigger: WebhookTrigger,
     actionIndex: number,
-    category: 'TRANSFORMATION' | 'APP_CLIENT' | 'DELIVERY' | 'INTERNAL',
+    category: FailureCategory,
     error: unknown,
   ): AdapterOutcome {
     this.tarLogger.logResult(
