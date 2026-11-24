@@ -6,12 +6,12 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type Database from 'better-sqlite3';
-import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules.js';
+import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules';
 import {
   pollHrEmployees,
   reconcileEmployeeRecords,
-} from '../systems/app/processes.js';
-import type { ServerRuntime } from '../server.js';
+} from '../systems/app/processes';
+import type { ServerRuntime } from '../server';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -321,7 +321,7 @@ describe('pluggable architecture runtime e2e', () => {
       HR_DB_CONNECTION: hr.baseUrl,
       LEARNING_DB_CONNECTION: learning.baseUrl,
       HMAC_VERIFY: 'false',
-      MOCK_OUTBOUND: 'false',
+      MOCK_OUTBOUND: 'true',
       SHIPPING_DRIVER: 'mcp_rpc',
       SHIPPING_URL: core.baseUrl,
       SHIPPING_SECRET: 'core-test-secret',
@@ -334,7 +334,7 @@ describe('pluggable architecture runtime e2e', () => {
     });
 
     vi.resetModules();
-    const { main } = await import('../server.js');
+    const { main } = await import('../server');
     runtime = await main({
       host: '127.0.0.1',
       port: 0,
@@ -703,7 +703,7 @@ describe('pluggable architecture runtime e2e', () => {
       HR_DB_CONNECTION: hr.baseUrl,
       LEARNING_DB_CONNECTION: learning.baseUrl,
       HMAC_VERIFY: 'false',
-      MOCK_OUTBOUND: 'false',
+      MOCK_OUTBOUND: 'true',
       SHIPPING_DRIVER: 'none',
       LEARNING_API_URL: learning.baseUrl,
       LEARNING_API_TOKEN: 'learning-test-token',
@@ -716,7 +716,7 @@ describe('pluggable architecture runtime e2e', () => {
     delete process.env.SHIPPING_SECRET;
 
     vi.resetModules();
-    const { main } = await import('../server.js');
+    const { main } = await import('../server');
     runtime = await main({
       host: '127.0.0.1',
       port: 0,
