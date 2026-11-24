@@ -47,13 +47,13 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
   it('resolves identities and transforms an update without a mapping intent', async () => {
     const appClient = new MockAppClient([
       {
-        entity_id: 'Employee',
+        entity_id: 'entity-employee',
         internal_id: 'employee-42',
         target_system: 'learning',
         external_id: 'learning-employee-42',
       },
       {
-        entity_id: 'Employee',
+        entity_id: 'entity-employee',
         internal_id: 'manager-7',
         target_system: 'learning',
         external_id: 'learning-manager-9',
@@ -91,7 +91,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
 
   it('fails preparation when a referenced manager mapping is missing', async () => {
     const appClient = new MockAppClient([{
-      entity_id: 'Employee',
+      entity_id: 'entity-employee',
       internal_id: 'employee-42',
       target_system: 'learning',
       external_id: 'learning-employee-42',

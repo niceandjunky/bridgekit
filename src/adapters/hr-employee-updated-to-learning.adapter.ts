@@ -45,7 +45,7 @@ export class HrEmployeeUpdatedToLearningAdapter
   ): Promise<PreparedEmployeeUpdate> {
     const { data: update } = employeeUpdateEventSchema.parse(trigger.payload);
     const learningEmployeeId = await context.appClient.getMapping(
-      'Employee',
+      'entity-employee',
       update.employeeId,
       this.targetSystem,
     );
@@ -65,7 +65,7 @@ export class HrEmployeeUpdatedToLearningAdapter
     }
 
     const managerLearningId = await context.appClient.getMapping(
-      'Employee',
+      'entity-employee',
       update.managerId,
       this.targetSystem,
     );
