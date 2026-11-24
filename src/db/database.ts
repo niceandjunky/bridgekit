@@ -29,7 +29,9 @@ export type ActionStatus = 'PENDING' | 'SHIPPED' | 'FAILED' | 'PROCESSING';
 export interface ActionRecord {
   id: string;
   transaction_id: string;
-  action_type: string;
+  action_index: number;
+  target_system: string | null;
+  transformed_payload: unknown;
   status: ActionStatus;
   raw_payload: unknown;
   created_at: string;

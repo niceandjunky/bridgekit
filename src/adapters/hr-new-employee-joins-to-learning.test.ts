@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { MockAppClient } from '../webhooks/app-client.js';
+import {
+  HrNewEmployeeJoinsToLearningAdapter,
+} from './hr-new-employee-joins-to-learning.js';
+import type {
+  WebhookAdapterContext,
+  WebhookTrigger,
+} from './registry.js';
+import { findAdapters } from './registry.js';
+
+function trigger(overrides: Record<string, unknown> = {}): WebhookTrigger {
+  return {
+    transactionId: 'transaction-1',
+    system: 'hr',
+    event: 'new-employee-joins',
+    payload: {
+      specversion: '1.0',
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+        department: 'Engineering',
+        startDate: '2026-11-24',
+        managerId: 'manager-7',
+        ...overrides,
+      },
+    },
+  };
+}
+
+function context(appClient: MockAppClient): WebhookAdapterContext {
+  return {
+    transactionId: 'transaction-1',
+    system: 'hr',
+    event: 'new-employee-joins',
+    actionIndex: 0,
+    targetSystem: 'learning',
+    appClient,
+  };
+}
+
+describe('HrNewEmployeeJoinsToLearningAdapter', () => {
+  it('is registered for production HR new-employee-joins events', () => {
+    expect(
+      findAdapters('hr', 'new-employee-joins').map(({ adapter }) => adapter.name),
+    ).toEqual(['hr-new-employee-joins-to-learning']);
+  });
+
+  it('resolves the manager mapping and transforms deterministically', async () => {
+    const appClient = new MockAppClient([{
+      entity_id: 'Employee',
+      internal_id: 'manager-7',
+      target_system: 'learning',
+      external_id: 'learning-manager-9',
+    }]);
+    const adapter = new HrNewEmployeeJoinsToLearningAdapter();
+    const source = trigger();
+    const adapterContext = context(appClient);
+
+    const prepared = await adapter.prepare(source, adapterContext);
+    const operation = adapter.transform(source, prepared, adapterContext);
+
+    expect(operation).toEqual({
+      payload: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+        department: 'Engineering',
+        startDate: '2026-11-24',
+        managerId: 'learning-manager-9',
+      },
+      mappingIntent: {
+        entityId: 'Employee',
+        internalId: 'employee-42',
+        targetSystem: 'learning',
+      },
+    });
+  });
+});

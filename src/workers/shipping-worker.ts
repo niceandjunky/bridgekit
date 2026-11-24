@@ -232,14 +232,14 @@ function buildTARSequence(
   const actions = actionIds.length === 0
     ? []
     : (db.prepare(`
-        SELECT id, action_index, action_type, status, transformed_payload
+        SELECT id, action_index, target_system, status, transformed_payload
         FROM actions
         WHERE transaction_id = ? AND id IN (${actionIds.map(() => '?').join(', ')})
         ORDER BY action_index
       `).all(trigger.id, ...actionIds) as Array<{
         id: string;
         action_index: number;
-        action_type: string;
+        target_system: string | null;
         status: string;
         transformed_payload: string | null;
       }>);
@@ -248,7 +248,7 @@ function buildTARSequence(
   const tarActions: TARAction[] = actions.map((action) => {
     const result = db
       .prepare(`
-        SELECT id, status, message, response_payload
+        SELECT id, status, message, http_status, response_payload
         FROM results
         WHERE transaction_id = ? AND action_index = ?
         LIMIT 1
@@ -257,6 +257,7 @@ function buildTARSequence(
         id: string;
         status: string;
         message: string | null;
+        http_status: number | null;
         response_payload: string | null;
       } | undefined;
 
@@ -278,10 +279,12 @@ function buildTARSequence(
 
     return {
       actionId: action.id,
-      actionType: action.action_type,
+      actionIndex: action.action_index,
+      targetSystem: action.target_system ?? 'legacy',
       status: action.status,
       rawPayload: actionRawPayload,
       resultId: result?.id,
+      resultHttpStatus: result?.http_status,
       resultStatus: result?.status,
       resultMessage: result?.message || undefined,
       resultPayload: resultRawPayload,

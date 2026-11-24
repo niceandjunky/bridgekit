@@ -11,6 +11,7 @@
  */
 
 import type { AppClient } from '../webhooks/app-client.js';
+import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.js';
 
 export interface WebhookTrigger {
   transactionId: string;
@@ -32,7 +33,7 @@ export interface MappingIntent {
   entityId: string;
   internalId: string;
   targetSystem: string;
-  externalId: string;
+  externalId?: string;
 }
 
 export interface TransformedOperation {
@@ -61,7 +62,7 @@ type AdapterRegistry = Record<string, Record<string, WebhookAdapter[]>>;
 const registry: AdapterRegistry = {
   // HR system adapters
   hr: {
-    'new-employee-joins': [],
+    'new-employee-joins': [new HrNewEmployeeJoinsToLearningAdapter()],
     'employee-updated': [],
     'employee-role-changed': [],
     'employee-left': [],

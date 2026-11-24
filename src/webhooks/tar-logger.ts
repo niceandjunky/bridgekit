@@ -15,7 +15,59 @@ export class TriggerLogError extends Error {
   }
 }
 
+export interface PendingTrigger {
+  id: string;
+  source_system: string;
+  event_type: string;
+  raw_payload: string;
+}
+
+export interface StoredResult {
+  status: string;
+  http_status: number | null;
+  response_payload: string | null;
+}
+
 export class TARLogger {
+  public listPendingTriggers(
+    db: Database.Database,
+    staleBefore: string,
+    limit: number,
+  ): PendingTrigger[] {
+    try {
+      return db.prepare(`
+        SELECT id, source_system, event_type, raw_payload
+        FROM triggers
+        WHERE status = 'pending'
+          OR (status = 'processing' AND processing_started_at < ?)
+        ORDER BY created_at
+        LIMIT ?
+      `).all(staleBefore, limit) as PendingTrigger[];
+    } catch (error) {
+      throw new TriggerLogError(
+        `Failed to list pending triggers: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  public loadResult(
+    db: Database.Database,
+    transactionId: string,
+    actionIndex: number,
+  ): StoredResult | undefined {
+    try {
+      return db.prepare(`
+        SELECT status, http_status, response_payload
+        FROM results
+        WHERE transaction_id = ? AND action_index = ?
+      `).get(transactionId, actionIndex) as StoredResult | undefined;
+    } catch (error) {
+      throw new TriggerLogError(
+        `Failed to load result: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   /**
    * Log a Trigger to SQLite.
    * 

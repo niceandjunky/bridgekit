@@ -17,7 +17,8 @@ export interface TriggerLogPayload {
 
 export interface ActionLogPayload {
   transactionId: string;
-  actionType: string;
+  actionIndex: number;
+  targetSystem: string;
   status: string;
   rawPayload?: unknown;
 }
@@ -29,7 +30,8 @@ export interface ActionLogResult {
 
 export interface ResultLogPayload {
   transactionId: string;
-  actionId: string;
+  actionIndex: number;
+  httpStatus: number | null;
   status: string;
   message?: string;
   rawPayload?: unknown;
@@ -136,9 +138,10 @@ export class MCPCoreClient {
           method: 'core_log_action',
           params: {
             transaction_id: payload.transactionId,
-            action_type: payload.actionType,
+            action_index: payload.actionIndex,
+            target_system: payload.targetSystem,
             status: payload.status,
-            raw_payload: payload.rawPayload,
+            transformed_payload: payload.rawPayload,
           },
           id: randomUUID(),
         }),
@@ -161,12 +164,13 @@ export class MCPCoreClient {
         try {
           fallbackDb.prepare(`
             INSERT OR IGNORE INTO actions (
-              id, transaction_id, action_type, status, raw_payload
-            ) VALUES (?, ?, ?, ?, ?)
+              id, transaction_id, action_index, target_system, status, transformed_payload
+            ) VALUES (?, ?, ?, ?, ?, ?)
           `).run(
             actionId,
             payload.transactionId,
-            payload.actionType,
+            payload.actionIndex,
+            payload.targetSystem,
             payload.status,
             payload.rawPayload ? JSON.stringify(payload.rawPayload) : null
           );
@@ -204,10 +208,11 @@ export class MCPCoreClient {
           method: 'core_log_result',
           params: {
             transaction_id: payload.transactionId,
-            action_id: payload.actionId,
+            action_index: payload.actionIndex,
+            http_status: payload.httpStatus,
             status: payload.status,
             message: payload.message,
-            raw_payload: payload.rawPayload,
+            response_payload: payload.rawPayload,
           },
           id: randomUUID(),
         }),
@@ -231,12 +236,13 @@ export class MCPCoreClient {
           const resultId = randomUUID();
           fallbackDb.prepare(`
             INSERT OR IGNORE INTO results (
-              id, transaction_id, action_id, status, message, raw_payload
-            ) VALUES (?, ?, ?, ?, ?, ?)
+              id, transaction_id, action_index, http_status, status, message, response_payload
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
           `).run(
             resultId,
             payload.transactionId,
-            payload.actionId,
+            payload.actionIndex,
+            payload.httpStatus,
             payload.status,
             payload.message || null,
             payload.rawPayload ? JSON.stringify(payload.rawPayload) : null

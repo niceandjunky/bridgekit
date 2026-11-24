@@ -6,7 +6,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
-import { MockAppClient, type AppClient } from './app-client.js';
+import { InMemoryLearningClient } from '../targets/learning-client.js';
+import { initializeDatabase } from '../db/database.js';
+import {
+  AppDatabaseClient,
+  AppClientError,
+  MockAppClient,
+  type AppClient,
+} from './app-client.js';
 import { TriggerProcessor, DeliveryError, type DeliveryFn, type DeliveryRequest } from './trigger-processor.js';
 
 let systemSequence = 0;
@@ -142,25 +149,56 @@ describe('TriggerProcessor', () => {
 
     await new TriggerProcessor(db, { appClient: new MockAppClient(), deliver }).processPending();
 
-    expect(triggerStatus(id)).toBe('processed');
-    expect(results(id).map(({ status }) => status)).toEqual(['SUCCESS', 'FAILED']);
+    expect(triggerStatus(id)).toBe('pending');
+    expect(results(id).map(({ status }) => status)).toEqual(['SUCCESS', 'RETRY_PENDING']);
     expect(results(id)[1].message).toBe('DELIVERY_AMBIGUOUS: payroll offline');
   });
 
-  it('records a non-2xx response as a failed DELIVERY with its HTTP status and creates no mapping', async () => {
+  it('records a 4xx response as a failed DELIVERY with its HTTP status and creates no mapping', async () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', makeAdapter('payroll', { entityId: 'e1', internalId: 'i1', externalId: 'x1' }));
     const id = insertTrigger(system, 'created');
     const appClient = new MockAppClient();
     const createMapping = vi.spyOn(appClient, 'createMapping');
-    const deliver: DeliveryFn = async () => ({ httpStatus: 500, body: { error: 'boom' } });
+    const deliver: DeliveryFn = async () => ({ httpStatus: 422, body: { error: 'invalid' } });
 
     await new TriggerProcessor(db, { appClient, deliver }).processPending();
 
     expect(results(id)[0].status).toBe('FAILED');
-    expect(results(id)[0].message).toBe('DELIVERY: target responded with HTTP 500');
-    expect((db.prepare('SELECT http_status FROM results WHERE transaction_id = ?').get(id) as { http_status: number }).http_status).toBe(500);
+    expect(results(id)[0].message).toBe('DELIVERY: target responded with HTTP 422');
+    expect((db.prepare('SELECT http_status FROM results WHERE transaction_id = ?').get(id) as { http_status: number }).http_status).toBe(422);
     expect(createMapping).not.toHaveBeenCalled();
+  });
+
+  it('retries a target 5xx response with the same idempotency key', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', makeAdapter('learning'));
+    const id = insertTrigger(system, 'created');
+    const calls: DeliveryRequest[] = [];
+    const deliver: DeliveryFn = async (request) => {
+      calls.push(request);
+      return {
+        httpStatus: calls.length === 1 ? 503 : 201,
+        body: { attempt: calls.length },
+      };
+    };
+    const processor = new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver,
+    });
+
+    await processor.processPending();
+
+    expect(triggerStatus(id)).toBe('pending');
+    expect(results(id)[0].status).toBe('RETRY_PENDING');
+
+    await processor.processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(calls.map((call) => call.idempotencyKey)).toEqual([
+      `${id}#0`,
+      `${id}#0`,
+    ]);
   });
 
   it('records a non-ambiguous DeliveryError as DELIVERY', async () => {
@@ -174,6 +212,37 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, { appClient: new MockAppClient(), deliver }).processPending();
 
     expect(results(id)[0].message).toBe('DELIVERY: rejected before send');
+  });
+
+  it('retries ambiguous delivery with the same idempotency key', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', makeAdapter('learning'));
+    const id = insertTrigger(system, 'created');
+    const calls: DeliveryRequest[] = [];
+    const deliver: DeliveryFn = async (request) => {
+      calls.push(request);
+      if (calls.length === 1) {
+        throw new Error('connection closed after sending request');
+      }
+      return { httpStatus: 200, body: { ok: true } };
+    };
+    const processor = new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver,
+    });
+
+    await processor.processPending();
+
+    expect(triggerStatus(id)).toBe('pending');
+    expect(results(id)[0].status).toBe('RETRY_PENDING');
+
+    await processor.processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(calls.map((call) => call.idempotencyKey)).toEqual([
+      `${id}#0`,
+      `${id}#0`,
+    ]);
   });
 
   it('records an Action with a null payload for a pre-delivery failure so it can ship', async () => {
@@ -201,6 +270,50 @@ describe('TriggerProcessor', () => {
       'SELECT target_system, transformed_payload FROM actions WHERE transaction_id = ?',
     ).get(id) as { target_system: string; transformed_payload: string | null };
     expect(action).toEqual({ target_system: 'learning', transformed_payload: null });
+  });
+
+  it('retries a preparation failure caused by an unavailable mapping database', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', {
+      name: 'mapping-adapter',
+      targetSystem: 'learning',
+      async prepare(_trigger, context) {
+        await context.appClient.getMapping('Employee', 'manager-1', 'learning');
+        return {};
+      },
+      transform() {
+        return { payload: { ok: true } };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+    let failures = 1;
+    const appClient: AppClient = {
+      async getMapping() {
+        if (failures-- > 0) {
+          throw new AppClientError(
+            'getMapping',
+            'DATABASE_UNAVAILABLE',
+            new Error('database locked'),
+          );
+        }
+        return 'learning-manager-1';
+      },
+      async createMapping() {},
+    };
+    const processor = new TriggerProcessor(db, {
+      appClient,
+      deliver: okDelivery([]),
+    });
+
+    await processor.processPending();
+
+    expect(triggerStatus(id)).toBe('pending');
+    expect(results(id)[0].status).toBe('RETRY_PENDING');
+
+    await processor.processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(results(id)[0].status).toBe('SUCCESS');
   });
 
   it('releases the claim of a failing Trigger and still processes the rest of the batch', async () => {
@@ -284,5 +397,69 @@ describe('TriggerProcessor', () => {
     expect(processed).toBe(1);
     expect(triggerStatus(staleId)).toBe('processed');
     expect(triggerStatus(freshId)).toBe('processing');
+  });
+});
+
+describe('default HR to Learning processing', () => {
+  it('uses AppDatabaseClient for manager lookup and post-delivery mapping creation', async () => {
+    const productionDb = initializeDatabase(':memory:');
+    productionDb.prepare(`
+      INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
+    `).run();
+    productionDb.prepare(`
+      INSERT INTO entities (id, name, zod_schema) VALUES ('Employee', 'Employee', '{}')
+    `).run();
+    productionDb.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES ('manager-map', 'Employee', 'learning', 'manager-7', 'learning-manager-9', 'MAPPED')
+    `).run();
+    const transactionId = randomUUID();
+    productionDb.prepare(`
+      INSERT INTO triggers (
+        id, source_system, event_type, source_id, raw_payload, idempotency_key, status
+      ) VALUES (?, 'hr', 'new-employee-joins', 'event-42', ?, ?, 'pending')
+    `).run(
+      transactionId,
+      JSON.stringify({
+        specversion: '1.0',
+        data: {
+          employeeId: 'employee-42',
+          firstName: 'Avery',
+          lastName: 'Stone',
+          email: 'avery@example.test',
+          managerId: 'manager-7',
+        },
+      }),
+      `${transactionId}#trigger`,
+    );
+    const learningClient = new InMemoryLearningClient('learning-employee-42');
+    const appClient = new AppDatabaseClient(productionDb);
+
+    try {
+      const processed = await new TriggerProcessor(productionDb, {
+        appClient,
+        learningClient,
+      }).processPending();
+
+      expect(processed).toBe(1);
+      expect(learningClient.requests).toEqual([{
+        payload: {
+          employeeId: 'employee-42',
+          firstName: 'Avery',
+          lastName: 'Stone',
+          email: 'avery@example.test',
+          managerId: 'learning-manager-9',
+        },
+        idempotencyKey: `${transactionId}#0`,
+      }]);
+      await expect(appClient.getMapping(
+        'Employee',
+        'employee-42',
+        'learning',
+      )).resolves.toBe('learning-employee-42');
+    } finally {
+      productionDb.close();
+    }
   });
 });

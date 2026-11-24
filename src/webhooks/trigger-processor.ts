@@ -9,6 +9,7 @@ import {
 } from '../adapters/registry.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
+import type { LearningClient } from '../targets/learning-client.js';
 
 export interface DeliveryRequest {
   targetSystem: string;
@@ -19,6 +20,7 @@ export interface DeliveryRequest {
 export interface DeliveryResponse {
   httpStatus: number;
   body: unknown;
+  externalId?: string;
 }
 
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryResponse>;
@@ -37,6 +39,7 @@ export class DeliveryError extends Error {
 export interface TriggerProcessorOptions {
   appClient: AppClient;
   deliver?: DeliveryFn;
+  learningClient?: LearningClient;
   tarLogger?: TARLogger;
   claimTimeoutMs?: number;
   batchSize?: number;
@@ -48,19 +51,6 @@ interface ResultState {
   targetSystem: string;
   mappingIntent?: MappingIntent;
   body?: unknown;
-}
-
-interface PendingTrigger {
-  id: string;
-  source_system: string;
-  event_type: string;
-  raw_payload: string;
-}
-
-interface StoredResult {
-  status: string;
-  http_status: number | null;
-  response_payload: string | null;
 }
 
 type AdapterOutcome = 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
@@ -79,12 +69,22 @@ const DEFAULT_BATCH_SIZE = 25;
  * Deliver to a target system. With MOCK_OUTBOUND=true the call is short-circuited
  * and a simulated 200 is returned. Without a configured client, delivery fails.
  */
-function createDefaultDeliver(): DeliveryFn {
-  return async ({ targetSystem }) => {
-    if (process.env.MOCK_OUTBOUND === 'true') {
-      return { httpStatus: 200, body: { mock: true, targetSystem } };
+function createDefaultDeliver(learningClient?: LearningClient): DeliveryFn {
+  return async ({ targetSystem, payload, idempotencyKey }) => {
+    if (targetSystem === 'learning' && learningClient) {
+      return learningClient.createEmployee(payload, idempotencyKey);
     }
-  throw new DeliveryError(`No delivery client configured for target system ${targetSystem}`, false);
+    if (process.env.MOCK_OUTBOUND === 'true') {
+      return {
+        httpStatus: 200,
+        body: { mock: true, targetSystem },
+        externalId: `mock-${idempotencyKey}`,
+      };
+    }
+    throw new DeliveryError(
+      `No delivery client configured for target system ${targetSystem}`,
+      false,
+    );
   };
 }
 
@@ -117,7 +117,7 @@ export class TriggerProcessor {
     private readonly options: TriggerProcessorOptions,
   ) {
     this.tarLogger = options.tarLogger ?? new TARLogger();
-    this.deliver = options.deliver ?? createDefaultDeliver();
+    this.deliver = options.deliver ?? createDefaultDeliver(options.learningClient);
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = options.now ?? (() => new Date());
@@ -131,14 +131,11 @@ export class TriggerProcessor {
     const staleBefore = formatSqlTimestamp(
       new Date(this.now().getTime() - this.claimTimeoutMs),
     );
-    const candidates = this.db.prepare(`
-      SELECT id, source_system, event_type, raw_payload
-      FROM triggers
-      WHERE status = 'pending'
-        OR (status = 'processing' AND processing_started_at < ?)
-      ORDER BY created_at
-      LIMIT ?
-    `).all(staleBefore, this.batchSize) as PendingTrigger[];
+    const candidates = this.tarLogger.listPendingTriggers(
+      this.db,
+      staleBefore,
+      this.batchSize,
+    );
 
     let processed = 0;
     for (const candidate of candidates) {
@@ -165,7 +162,12 @@ export class TriggerProcessor {
     }
   }
 
-  private async processTrigger(candidate: PendingTrigger): Promise<void> {
+  private async processTrigger(candidate: {
+    id: string;
+    source_system: string;
+    event_type: string;
+    raw_payload: string;
+  }): Promise<void> {
     const trigger: WebhookTrigger = {
       transactionId: candidate.id,
       system: candidate.source_system,
@@ -199,7 +201,11 @@ export class TriggerProcessor {
       appClient: this.options.appClient,
     };
 
-    const stored = this.loadResult(trigger.transactionId, actionIndex);
+    const stored = this.tarLogger.loadResult(
+      this.db,
+      trigger.transactionId,
+      actionIndex,
+    );
     if (stored?.status === 'SUCCESS' || stored?.status === 'FAILED') {
       return stored.status;
     }
@@ -215,7 +221,18 @@ export class TriggerProcessor {
       prepared = await adapter.prepare(trigger, context);
     } catch (error) {
       const category = error instanceof AppClientError ? 'APP_CLIENT' : 'INTERNAL';
-      return this.failBeforeDelivery(trigger, adapter, actionIndex, category, error);
+      const outcome =
+        error instanceof AppClientError && error.reason === 'DATABASE_UNAVAILABLE'
+          ? 'RETRY_PENDING'
+          : 'FAILED';
+      return this.failBeforeDelivery(
+        trigger,
+        adapter,
+        actionIndex,
+        category,
+        error,
+        outcome,
+      );
     }
 
     let operation: TransformedOperation;
@@ -242,7 +259,14 @@ export class TriggerProcessor {
       });
     } catch (error) {
       const ambiguous = !(error instanceof DeliveryError) || error.ambiguous;
-      return this.fail(trigger, actionIndex, ambiguous ? 'DELIVERY_AMBIGUOUS' : 'DELIVERY', error);
+      return this.fail(
+        trigger,
+        actionIndex,
+        ambiguous ? 'DELIVERY_AMBIGUOUS' : 'DELIVERY',
+        error,
+        null,
+        ambiguous ? 'RETRY_PENDING' : 'FAILED',
+      );
     }
 
     if (!isSuccessStatus(response.httpStatus)) {
@@ -252,6 +276,9 @@ export class TriggerProcessor {
         'DELIVERY',
         `target responded with HTTP ${response.httpStatus}`,
         response.httpStatus,
+        response.httpStatus >= 500 && response.httpStatus <= 599
+          ? 'RETRY_PENDING'
+          : 'FAILED',
       );
     }
 
@@ -270,7 +297,14 @@ export class TriggerProcessor {
     return await this.persistMapping(
       trigger,
       actionIndex,
-      { targetSystem: adapter.targetSystem, mappingIntent: operation.mappingIntent, body: response.body },
+      {
+        targetSystem: adapter.targetSystem,
+        mappingIntent: {
+          ...operation.mappingIntent,
+          externalId: operation.mappingIntent.externalId ?? response.externalId,
+        },
+        body: response.body,
+      },
       response.httpStatus,
     );
   }
@@ -284,6 +318,18 @@ export class TriggerProcessor {
     const intent = state.mappingIntent;
     if (!intent) {
       throw new Error('persistMapping requires a mapping intent');
+    }
+    if (!intent.externalId) {
+      this.tarLogger.logResult(
+        this.db,
+        trigger.transactionId,
+        actionIndex,
+        httpStatus,
+        state,
+        'FAILED',
+        'DELIVERY: target response did not provide an external identifier',
+      );
+      return 'FAILED';
     }
     try {
       await this.options.appClient.createMapping(
@@ -299,10 +345,16 @@ export class TriggerProcessor {
         actionIndex,
         httpStatus,
         state,
-        'RETRY_PENDING',
+        error instanceof AppClientError &&
+        error.reason !== 'DATABASE_UNAVAILABLE'
+          ? 'FAILED'
+          : 'RETRY_PENDING',
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
       );
-      return 'RETRY_PENDING';
+      return error instanceof AppClientError &&
+        error.reason !== 'DATABASE_UNAVAILABLE'
+        ? 'FAILED'
+        : 'RETRY_PENDING';
     }
 
     this.tarLogger.logResult(this.db, trigger.transactionId, actionIndex, httpStatus, state, 'SUCCESS');
@@ -319,9 +371,10 @@ export class TriggerProcessor {
     actionIndex: number,
     category: FailureCategory,
     error: unknown,
+    outcome: 'FAILED' | 'RETRY_PENDING' = 'FAILED',
   ): AdapterOutcome {
     this.tarLogger.logAction(this.db, trigger.transactionId, actionIndex, adapter.targetSystem, null);
-    return this.fail(trigger, actionIndex, category, error);
+    return this.fail(trigger, actionIndex, category, error, null, outcome);
   }
 
   private fail(
@@ -330,6 +383,7 @@ export class TriggerProcessor {
     category: FailureCategory,
     error: unknown,
     httpStatus: number | null = null,
+    outcome: 'FAILED' | 'RETRY_PENDING' = 'FAILED',
   ): AdapterOutcome {
     this.tarLogger.logResult(
       this.db,
@@ -337,18 +391,10 @@ export class TriggerProcessor {
       actionIndex,
       httpStatus,
       null,
-      'FAILED',
+      outcome,
       `${category}: ${errorMessage(error)}`,
     );
-    return 'FAILED';
-  }
-
-  private loadResult(transactionId: string, actionIndex: number): StoredResult | undefined {
-    return this.db.prepare(`
-      SELECT status, http_status, response_payload
-      FROM results
-      WHERE transaction_id = ? AND action_index = ?
-    `).get(transactionId, actionIndex) as StoredResult | undefined;
+    return outcome;
   }
 
   private parseState(payload: string | null): ResultState | undefined {

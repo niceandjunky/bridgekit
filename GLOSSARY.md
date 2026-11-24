@@ -402,14 +402,15 @@ The asynchronous owner of Adapter execution and destination delivery for a persi
 - Resolves matching Adapters in stable target/name order.
 - Runs preparation and transformation, then logs one Action/Result pair per Adapter through `TARLogger`.
 - Delivers Actions through target clients, persists successful identity mappings, and records independent retryable or terminal outcomes.
-- Continues processing other Adapters after one fails, then marks the Trigger `processed` after all outcomes are durable.
+- Continues processing other Adapters after one fails, marks terminal outcomes `FAILED`, and keeps only retryable outcomes pending.
 
 **Characteristics:**
 - Runs independently of Fastify in an isolated Bree worker.
 - Uses `actionIndex` and target-client idempotency keys to make recovery safe.
+- Retries ambiguous delivery and `5xx` outcomes with the same key; retries mapping persistence without redelivery after a successful target response.
 - A Trigger with no matching Adapters completes without producing Actions.
 
-**Example:** A processor claims an HR Trigger, prepares Learning and CRM Actions, records both outcomes independently, and completes the Trigger even when one destination fails.
+**Example:** A processor claims an HR Trigger, prepares Learning and CRM Actions, records both outcomes independently, and completes the Trigger once no action remains retryable.
 
 ---
 
@@ -649,6 +650,11 @@ Its preparation phase requires the primary entity and any referenced entities to
 The identity-ledger interface used during Adapter preparation and processor-owned post-delivery mapping persistence.
 
 `getMapping` returns a mapped external identifier or `null`. `createMapping` idempotently records a newly created external identity. Operations use canonical entity and target-system identifiers and classify failures with `operation`, `reason`, and `cause` so retry policy is explicit.
+
+`MAPPING_NOT_FOUND` and `CONSTRAINT_VIOLATION` are terminal. `DATABASE_UNAVAILABLE` is retryable. The default production implementation is `AppDatabaseClient`; tests may use `MockAppClient`.
+
+### **LearningClient**
+The injected destination boundary for Learning employee creation. The HTTP implementation sends the processor's stable `Idempotency-Key`; the in-memory implementation records requests for tests. Both return an external identifier that becomes the post-delivery mapping intent.
 
 ---
 

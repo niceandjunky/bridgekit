@@ -34,6 +34,9 @@ export const envSchema = z
     NODE_ENV: z
       .enum(['development', 'production', 'test'])
       .default('development'),
+    MOCK_OUTBOUND: z
+      .enum(['true', 'false'])
+      .default('false'),
     SHIPPING_DRIVER: z
       .enum(['mcp_rpc', 'none'])
       .default('mcp_rpc')
@@ -44,6 +47,14 @@ export const envSchema = z
       .optional(),
     SHIPPING_SECRET: z
       .string()
+      .optional(),
+    LEARNING_API_URL: z
+      .string()
+      .url()
+      .optional(),
+    LEARNING_API_TOKEN: z
+      .string()
+      .min(1)
       .optional(),
     ACTION_OVERRIDE_TOKEN: z
       .string()
@@ -129,6 +140,27 @@ export const envSchema = z
         message: 'SHIPPING_URL is required when SHIPPING_DRIVER is set to "mcp_rpc"',
         path: ['SHIPPING_URL'],
       });
+    }
+
+    if (
+      data.NODE_ENV === 'production' &&
+      data.MOCK_OUTBOUND !== 'true' &&
+      (!data.LEARNING_API_URL || !data.LEARNING_API_TOKEN)
+    ) {
+      if (!data.LEARNING_API_URL) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'LEARNING_API_URL is required for production outbound processing',
+          path: ['LEARNING_API_URL'],
+        });
+      }
+      if (!data.LEARNING_API_TOKEN) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'LEARNING_API_TOKEN is required for production outbound processing',
+          path: ['LEARNING_API_TOKEN'],
+        });
+      }
     }
   });
 
@@ -260,9 +292,12 @@ export const config: Readonly<{
   webhookSecrets: Record<string, string>;
   port: ConfigType['PORT'];
   nodeEnv: ConfigType['NODE_ENV'];
+  mockOutbound: ConfigType['MOCK_OUTBOUND'];
   shippingDriver: ConfigType['SHIPPING_DRIVER'];
   shippingUrl: ConfigType['SHIPPING_URL'];
   shippingSecret: ConfigType['SHIPPING_SECRET'];
+  learningApiUrl: ConfigType['LEARNING_API_URL'];
+  learningApiToken: ConfigType['LEARNING_API_TOKEN'];
   actionOverrideToken: ConfigType['ACTION_OVERRIDE_TOKEN'];
   shippingIntervalMs: ConfigType['SHIPPING_INTERVAL_MS'];
   processingIntervalMs: ConfigType['PROCESSING_INTERVAL_MS'];
@@ -279,9 +314,12 @@ export const config: Readonly<{
   },
   port: parsedEnv.PORT,
   nodeEnv: parsedEnv.NODE_ENV,
+  mockOutbound: parsedEnv.MOCK_OUTBOUND,
   shippingDriver: parsedEnv.SHIPPING_DRIVER,
   shippingUrl: parsedEnv.SHIPPING_URL,
   shippingSecret: parsedEnv.SHIPPING_SECRET,
+  learningApiUrl: parsedEnv.LEARNING_API_URL,
+  learningApiToken: parsedEnv.LEARNING_API_TOKEN,
   actionOverrideToken: parsedEnv.ACTION_OVERRIDE_TOKEN,
   shippingIntervalMs: parsedEnv.SHIPPING_INTERVAL_MS,
   processingIntervalMs: parsedEnv.PROCESSING_INTERVAL_MS,

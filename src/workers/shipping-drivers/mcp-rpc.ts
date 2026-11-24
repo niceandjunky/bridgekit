@@ -21,10 +21,12 @@ export interface TARSequence {
 
 export interface TARAction {
   actionId: string;
-  actionType: string;
+  actionIndex: number;
+  targetSystem: string;
   status: string;
   rawPayload?: unknown;
   resultId?: string;
+  resultHttpStatus?: number | null;
   resultStatus?: string;
   resultMessage?: string;
   resultPayload?: unknown;
@@ -58,7 +60,8 @@ export class MCPRPCDriver {
       for (const action of tar.actions) {
         await this.logAction(
           tar.triggerId,
-          action.actionType,
+          action.actionIndex,
+          action.targetSystem,
           action.status,
           action.rawPayload
         );
@@ -66,8 +69,9 @@ export class MCPRPCDriver {
         if (action.resultId) {
           await this.logResult(
             tar.triggerId,
-            action.actionId,
+            action.actionIndex,
             action.resultStatus || 'pending',
+            action.resultHttpStatus ?? null,
             action.resultMessage,
             action.resultPayload
           );
@@ -99,31 +103,35 @@ export class MCPRPCDriver {
 
   private async logAction(
     transactionId: string,
-    actionType: string,
+    actionIndex: number,
+    targetSystem: string,
     status: string,
     rawPayload?: unknown
   ): Promise<void> {
     await this.rpc('core_log_action', {
       transaction_id: transactionId,
-      action_type: actionType,
+      action_index: actionIndex,
+      target_system: targetSystem,
       status,
-      raw_payload: rawPayload,
+      transformed_payload: rawPayload,
     });
   }
 
   private async logResult(
     transactionId: string,
-    actionId: string,
+    actionIndex: number,
     status: string,
+    httpStatus: number | null,
     message?: string,
     rawPayload?: unknown
   ): Promise<void> {
     await this.rpc('core_log_result', {
       transaction_id: transactionId,
-      action_id: actionId,
+      action_index: actionIndex,
+      http_status: httpStatus,
       status,
       message,
-      raw_payload: rawPayload,
+      response_payload: rawPayload,
     });
   }
 
