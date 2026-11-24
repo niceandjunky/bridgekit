@@ -74,19 +74,20 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
       });
     }
 
-    // Query only actions eligible for initial shipping or retry.
+    // Only processed Triggers are eligible: pending Triggers may still gain Actions.
     const eligibleRecords = db
       .prepare(`
-        SELECT
-          t.id,
-          t.source_system,
-          t.event_type,
-          t.raw_payload,
-          a.id AS action_id
+        SELECT t.id, t.source_system, t.event_type, t.raw_payload
         FROM triggers t
-        LEFT JOIN actions a ON a.transaction_id = t.id
         WHERE t.shipped_to_core_at IS NULL
-          AND (a.id IS NULL OR a.status IN ('PENDING', 'FAILED'))
+          AND t.status = 'processed'
+          AND (
+            NOT EXISTS (SELECT 1 FROM actions a WHERE a.transaction_id = t.id)
+            OR EXISTS (
+              SELECT 1 FROM actions a
+              WHERE a.transaction_id = t.id AND a.status IN ('PENDING', 'FAILED')
+            )
+          )
         ORDER BY t.created_at
         LIMIT 100
       `)
@@ -95,50 +96,41 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
         source_system: string;
         event_type: string;
         raw_payload: string;
-        action_id: string | null;
       }>;
 
     console.log(`[shipping-worker] Found ${eligibleRecords.length} unshipped records`);
 
-    // Process each eligible trigger/action pair
+    // Process each eligible trigger with all of its outstanding actions
     for (const trigger of eligibleRecords) {
+      let claimedActionIds: string[] = [];
       try {
-        const tar = buildTARSequence(db, trigger, trigger.action_id);
-        if (trigger.action_id) {
-          const claimed = db
-            .prepare(`
-              UPDATE actions
-              SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
-              WHERE id = ?
-                AND status IN ('PENDING', 'FAILED')
-            `)
-            .run(trigger.action_id);
-
-          if (claimed.changes !== 1) {
-            continue;
-          }
+        const claimed = claimOutstandingActions(db, trigger.id);
+        if (claimed === null) {
+          continue;
         }
+        claimedActionIds = claimed;
 
+        const tar = buildTARSequence(db, trigger, claimedActionIds);
         const statusCode = await driver.ship(tar);
 
         if (statusCode >= 200 && statusCode < 300) {
           db.transaction(() => {
-            if (trigger.action_id) {
+            for (const actionId of claimedActionIds) {
               db.prepare(`
                 UPDATE actions
                 SET status = 'SHIPPED', updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-              `).run(trigger.action_id);
+              `).run(actionId);
             }
-            const outstandingAction = trigger.action_id
-              ? db.prepare(`
-                  SELECT id
-                  FROM actions
-                  WHERE transaction_id = ?
-                    AND status != 'SHIPPED'
-                  LIMIT 1
-                `).get(trigger.id)
-              : undefined;
+            const outstandingAction = db
+              .prepare(`
+                SELECT id
+                FROM actions
+                WHERE transaction_id = ?
+                  AND status != 'SHIPPED'
+                LIMIT 1
+              `)
+              .get(trigger.id);
 
             if (!outstandingAction) {
               db.prepare(`
@@ -151,15 +143,16 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
 
           console.log(`[shipping-worker] Successfully shipped trigger ${trigger.id}`);
         } else {
-          markActionFailed(db, trigger.action_id);
+          markActionsFailed(db, claimedActionIds);
           console.error(`[shipping-worker] Failed to ship trigger ${trigger.id}: HTTP ${statusCode}`);
         }
       } catch (error) {
-        markActionFailed(db, trigger.action_id);
+        markActionsFailed(db, claimedActionIds);
         console.error(`[shipping-worker] Error shipping trigger ${trigger.id}:`, error);
         // Continue processing other triggers
       }
     }
+
 
     db.close();
     console.log('[shipping-worker] Shipping worker completed');
@@ -169,20 +162,53 @@ async function runShippingWorker(configData?: WorkerData): Promise<void> {
   }
 }
 
-function markActionFailed(db: Database.Database, actionId: string | null): void {
-  if (!actionId) {
-    return;
-  }
+/**
+ * Claims a Trigger's outstanding Actions (PENDING or FAILED) as PROCESSING.
+ * Returns the claimed Action IDs, or null when the Trigger has Actions but none
+ * remain to ship (another run has already handled them).
+ */
+function claimOutstandingActions(db: Database.Database, transactionId: string): string[] | null {
+  return db.transaction((): string[] | null => {
+    const totalActions = db
+      .prepare('SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?')
+      .get(transactionId) as { count: number };
 
-  db.prepare(`
-    UPDATE actions
-    SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `).run(actionId);
+    const outstanding = db
+      .prepare(`
+        SELECT id FROM actions
+        WHERE transaction_id = ? AND status IN ('PENDING', 'FAILED')
+        ORDER BY action_index
+      `)
+      .all(transactionId) as Array<{ id: string }>;
+
+    if (totalActions.count > 0 && outstanding.length === 0) {
+      return null;
+    }
+
+    for (const action of outstanding) {
+      db.prepare(`
+        UPDATE actions
+        SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(action.id);
+    }
+
+    return outstanding.map((action) => action.id);
+  })();
+}
+
+function markActionsFailed(db: Database.Database, actionIds: string[]): void {
+  for (const actionId of actionIds) {
+    db.prepare(`
+      UPDATE actions
+      SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(actionId);
+  }
 }
 
 /**
- * Construct a TAR sequence from a trigger and its linked actions/results
+ * Construct a TAR sequence from a trigger and the given actions/results
  */
 function buildTARSequence(
   db: Database.Database,
@@ -192,7 +218,7 @@ function buildTARSequence(
     event_type: string;
     raw_payload: string;
   },
-  actionId: string | null
+  actionIds: string[]
 ): TARSequence {
   // Parse raw payload
   let rawPayload: unknown;
@@ -203,19 +229,19 @@ function buildTARSequence(
   }
 
   // Fetch linked actions
-  const actions = (actionId
-    ? db.prepare(`
+  const actions = actionIds.length === 0
+    ? []
+    : (db.prepare(`
         SELECT id, action_type, status, raw_payload
         FROM actions
-        WHERE transaction_id = ? AND id = ?
-        ORDER BY created_at
-      `).all(trigger.id, actionId)
-    : []) as Array<{
-      id: string;
-      action_type: string;
-      status: string;
-      raw_payload: string | null;
-    }>;
+        WHERE transaction_id = ? AND id IN (${actionIds.map(() => '?').join(', ')})
+        ORDER BY action_index
+      `).all(trigger.id, ...actionIds) as Array<{
+        id: string;
+        action_type: string;
+        status: string;
+        raw_payload: string | null;
+      }>);
 
   // For each action, fetch its result
   const tarActions: TARAction[] = actions.map((action) => {
