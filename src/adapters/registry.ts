@@ -11,6 +11,7 @@
  */
 
 import type { AppClient } from '../webhooks/app-client.js';
+import { HrEmployeeUpdatedToLearningAdapter } from './hr-employee-updated-to-learning.adapter.js';
 import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.adapter.js';
 
 export interface WebhookTrigger {
@@ -36,10 +37,21 @@ export interface MappingIntent {
   externalId?: string;
 }
 
-export interface TransformedOperation {
+export type TargetOperation = 'createEmployee' | 'updateEmployee';
+
+export type TransformedOperation = {
   payload: unknown;
-  mappingIntent?: MappingIntent;
-}
+} & (
+  | {
+    operation: Extract<TargetOperation, 'createEmployee'>;
+    mappingIntent?: MappingIntent;
+  }
+  | {
+    operation: Extract<TargetOperation, 'updateEmployee'>;
+    targetId: string;
+    mappingIntent?: never;
+  }
+);
 
 export interface WebhookAdapter<Prepared = unknown> {
   name: string;
@@ -63,7 +75,7 @@ const registry: AdapterRegistry = {
   // HR system adapters
   hr: {
     'new-employee-joins': [new HrNewEmployeeJoinsToLearningAdapter()],
-    'employee-updated': [],
+    'employee-updated': [new HrEmployeeUpdatedToLearningAdapter()],
     'employee-role-changed': [],
     'employee-left': [],
     'employee-rehired': [],
