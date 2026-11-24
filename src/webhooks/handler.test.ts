@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID, createHmac } from 'crypto';
 import Database from 'better-sqlite3';
-import { WebhookHandler, WebhookHandlerConfig } from './handler-new.js';
+import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
 import { PayloadValidator } from './payload-validator.js';
 import { DeduplicationEngine } from './deduplication-engine.js';
 import { TARLogger } from './tar-logger.js';
