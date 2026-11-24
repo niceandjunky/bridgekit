@@ -374,5 +374,5 @@ Replace `<SYSTEM>` with the system name in uppercase (e.g., `RECRUITMENT_WEBHOOK
 
 - [CloudEvents Specification](https://cloudevents.io/)
 - Adapter Registry: [`src/adapters/registry.ts`](/src/adapters/registry.ts)
-- Handler Implementation: [`src/webhooks/handler-new.ts`](/src/webhooks/handler-new.ts)
+- Handler Implementation: [`src/webhooks/handler.ts`](/src/webhooks/handler.ts)
 - Environment Configuration: [`src/env.ts`](/src/env.ts)

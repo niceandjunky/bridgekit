@@ -18,8 +18,8 @@ export type {
 export { PayloadValidator, ValidationError } from './webhooks/payload-validator.js';
 export { DeduplicationEngine, DeduplicationError } from './webhooks/deduplication-engine.js';
 export { TARLogger, TriggerLogError } from './webhooks/tar-logger.js';
-export { WebhookHandler } from './webhooks/handler-new.js';
-export type { WebhookHandlerConfig, WebhookResult } from './webhooks/handler-new.js';
+export { WebhookHandler } from './webhooks/handler.js';
+export type { WebhookHandlerConfig, WebhookResult } from './webhooks/handler.js';
 export { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 export { HealthCheck } from './webhooks/health-check.js';
 export type { HealthStatus } from './webhooks/health-check.js';
