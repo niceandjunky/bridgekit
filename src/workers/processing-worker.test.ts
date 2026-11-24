@@ -24,7 +24,7 @@ describe('runProcessingWorker', () => {
       INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
     `).run();
     db.prepare(`
-      INSERT INTO entities (id, name, zod_schema) VALUES ('Employee', 'Employee', '{}')
+      INSERT INTO entities (id, name, zod_schema) VALUES ('entity-employee', 'Employee', '{}')
     `).run();
     db.prepare(`
       INSERT INTO triggers (
@@ -58,7 +58,7 @@ describe('runProcessingWorker', () => {
       .prepare(`
         SELECT external_id
         FROM mappings
-        WHERE entity_id = 'Employee' AND internal_id = 'employee-1'
+        WHERE entity_id = 'entity-employee' AND internal_id = 'employee-1'
       `)
       .get() as { external_id: string };
     resultDb.close();

@@ -296,7 +296,7 @@ describe('TriggerProcessor', () => {
 
     await new TriggerProcessor(db, {
       appClient: new MockAppClient([{
-        entity_id: 'Employee',
+        entity_id: 'entity-employee',
         internal_id: 'employee-42',
         target_system: 'learning',
         external_id: 'learning-employee-42',
@@ -324,7 +324,7 @@ describe('TriggerProcessor', () => {
 
     await new TriggerProcessor(db, {
       appClient: new MockAppClient([{
-        entity_id: 'Employee',
+        entity_id: 'entity-employee',
         internal_id: 'employee-42',
         target_system: 'learning',
         external_id: 'learning-employee-42',
@@ -360,7 +360,7 @@ describe('TriggerProcessor', () => {
     const calls: DeliveryRequest[] = [];
     const processor = new TriggerProcessor(db, {
       appClient: new MockAppClient([{
-        entity_id: 'Employee',
+        entity_id: 'entity-employee',
         internal_id: 'employee-42',
         target_system: 'learning',
         external_id: 'learning-employee-42',
@@ -638,12 +638,12 @@ describe('default HR to Learning processing', () => {
       INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
     `).run();
     productionDb.prepare(`
-      INSERT INTO entities (id, name, zod_schema) VALUES ('Employee', 'Employee', '{}')
+      INSERT INTO entities (id, name, zod_schema) VALUES ('entity-employee', 'Employee', '{}')
     `).run();
     productionDb.prepare(`
       INSERT INTO mappings (
         id, entity_id, system_id, internal_id, external_id, state
-      ) VALUES ('manager-map', 'Employee', 'learning', 'manager-7', 'learning-manager-9', 'MAPPED')
+      ) VALUES ('manager-map', 'entity-employee', 'learning', 'manager-7', 'learning-manager-9', 'MAPPED')
     `).run();
     const transactionId = randomUUID();
     productionDb.prepare(`
@@ -685,7 +685,7 @@ describe('default HR to Learning processing', () => {
         idempotencyKey: `${transactionId}#0`,
       }]);
       await expect(appClient.getMapping(
-        'Employee',
+        'entity-employee',
         'employee-42',
         'learning',
       )).resolves.toBe('learning-employee-42');
@@ -700,14 +700,14 @@ describe('default HR to Learning processing', () => {
       INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
     `).run();
     productionDb.prepare(`
-      INSERT INTO entities (id, name, zod_schema) VALUES ('Employee', 'Employee', '{}')
+      INSERT INTO entities (id, name, zod_schema) VALUES ('entity-employee', 'Employee', '{}')
     `).run();
     productionDb.prepare(`
       INSERT INTO mappings (
         id, entity_id, system_id, internal_id, external_id, state
       ) VALUES
-        ('employee-map', 'Employee', 'learning', 'employee-42', 'learning-employee-42', 'MAPPED'),
-        ('manager-map', 'Employee', 'learning', 'manager-7', 'learning-manager-9', 'MAPPED')
+        ('employee-map', 'entity-employee', 'learning', 'employee-42', 'learning-employee-42', 'MAPPED'),
+        ('manager-map', 'entity-employee', 'learning', 'manager-7', 'learning-manager-9', 'MAPPED')
     `).run();
     const transactionId = randomUUID();
     productionDb.prepare(`
@@ -759,7 +759,7 @@ describe('default HR to Learning processing', () => {
         productionDb.prepare(`
           SELECT COUNT(*) AS count
           FROM mappings
-          WHERE entity_id = 'Employee' AND system_id = 'learning'
+          WHERE entity_id = 'entity-employee' AND system_id = 'learning'
         `).get(),
       ).toEqual({ count: 2 });
     } finally {
