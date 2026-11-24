@@ -88,7 +88,9 @@ export class TARLogger {
         transactionId,
         actionIndex,
         targetSystem,
-        JSON.stringify(transformedPayload),
+        transformedPayload === null || transformedPayload === undefined
+          ? null
+          : JSON.stringify(transformedPayload),
         'PENDING',
         idempotencyKey
       );
@@ -104,7 +106,7 @@ export class TARLogger {
   }
 
   /**
-   * Log a Result to SQLite. Idempotent per (transactionId, actionIndex).
+   * Record the current-state Result for (transactionId, actionIndex). Repeated calls overwrite the previous state.
    * 
    * @param db - Database connection
    * @param transactionId - The transaction ID
@@ -127,9 +129,15 @@ export class TARLogger {
     try {
       const idempotencyKey = `${transactionId}#${actionIndex}#result`;
       db.prepare(`
-        INSERT OR IGNORE INTO results (
+        INSERT INTO results (
           id, transaction_id, action_index, http_status, response_payload, status, message, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(transaction_id, action_index) DO UPDATE SET
+          http_status = excluded.http_status,
+          response_payload = excluded.response_payload,
+          status = excluded.status,
+          message = excluded.message,
+          idempotency_key = excluded.idempotency_key
       `).run(
         randomUUID(),
         transactionId,
@@ -172,16 +180,22 @@ export class TARLogger {
   }
 
   /**
-   * Atomically claim a pending Trigger for processing.
+   * Atomically claim a pending Trigger for processing, or reclaim a Trigger whose
+   * processing claim started before `staleBefore` (SQLite CURRENT_TIMESTAMP format).
    *
    * @returns true if this caller won the claim
    * @throws TriggerLogError on database errors
    */
-  claimTrigger(db: Database.Database, transactionId: string): boolean {
+  claimTrigger(db: Database.Database, transactionId: string, staleBefore?: string): boolean {
     try {
       const result = db
-        .prepare("UPDATE triggers SET status = 'processing' WHERE id = ? AND status = 'pending'")
-        .run(transactionId);
+        .prepare(`
+          UPDATE triggers
+          SET status = 'processing', processing_started_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+            AND (status = 'pending' OR (status = 'processing' AND processing_started_at < ?))
+        `)
+        .run(transactionId, staleBefore ?? '');
       return result.changes === 1;
     } catch (error) {
       throw new TriggerLogError(
