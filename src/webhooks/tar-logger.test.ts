@@ -24,7 +24,8 @@ describe('TARLogger', () => {
         raw_payload JSON NOT NULL,
         status TEXT DEFAULT 'pending',
         idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        processing_started_at TIMESTAMP
       )
     `);
 
@@ -46,12 +47,13 @@ describe('TARLogger', () => {
         id TEXT PRIMARY KEY,
         transaction_id TEXT NOT NULL,
         action_index INTEGER NOT NULL,
-        http_status INTEGER NOT NULL,
-        response_payload JSON NOT NULL,
+        http_status INTEGER,
+        response_payload JSON,
         status TEXT,
         message TEXT,
         idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(transaction_id, action_index)
       )
     `);
 
@@ -179,6 +181,24 @@ describe('TARLogger', () => {
       const row = db.prepare('SELECT status FROM triggers WHERE id = ?').get(transactionId);
       expect(row.status).toBe('processing');
     });
+
+    it('reclaims a processing claim that started before the stale cutoff', () => {
+      const transactionId = randomUUID();
+      logger.logTrigger(db, transactionId, 'hr', 'new-employee-joins', 'src', {});
+      logger.claimTrigger(db, transactionId);
+      db.prepare("UPDATE triggers SET processing_started_at = '2000-01-01 00:00:00' WHERE id = ?")
+        .run(transactionId);
+
+      expect(logger.claimTrigger(db, transactionId, '2001-01-01 00:00:00')).toBe(true);
+    });
+
+    it('does not reclaim a fresh processing claim', () => {
+      const transactionId = randomUUID();
+      logger.logTrigger(db, transactionId, 'hr', 'new-employee-joins', 'src', {});
+      logger.claimTrigger(db, transactionId);
+
+      expect(logger.claimTrigger(db, transactionId, '2000-01-01 00:00:00')).toBe(false);
+    });
   });
 
   describe('logResult()', () => {
@@ -205,6 +225,29 @@ describe('TARLogger', () => {
 
       const row = db.prepare('SELECT * FROM results WHERE transaction_id = ?').get(transactionId);
       expect(JSON.parse(row.response_payload)).toEqual(responsePayload);
+    });
+
+    it('overwrites the current-state Result for the same action index', () => {
+      const transactionId = randomUUID();
+
+      logger.logResult(db, transactionId, 0, null, null, 'RETRY_PENDING', 'mapping failed');
+      logger.logResult(db, transactionId, 0, 200, { externalId: 'LEARN-42' }, 'SUCCESS');
+
+      const rows = db.prepare('SELECT * FROM results WHERE transaction_id = ?').all(transactionId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].status).toBe('SUCCESS');
+      expect(rows[0].http_status).toBe(200);
+      expect(rows[0].message).toBeNull();
+    });
+
+    it('stores a null response payload as SQL NULL', () => {
+      const transactionId = randomUUID();
+
+      logger.logResult(db, transactionId, 0, null, null, 'FAILED', 'transform failed');
+
+      const row = db.prepare('SELECT * FROM results WHERE transaction_id = ?').get(transactionId);
+      expect(row.response_payload).toBeNull();
+      expect(row.message).toBe('transform failed');
     });
 
     it('throws TriggerLogError on database error', () => {

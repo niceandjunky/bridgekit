@@ -13,6 +13,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { initializeDatabase } from './database.js';
+import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
+import Database from 'better-sqlite3';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(__dirname, '../../.test-data/test-core-fallback.db');
@@ -1170,6 +1172,20 @@ describe('Database Migrations', () => {
       const columns = db.prepare('PRAGMA table_info(actions)').all() as Array<{ name: string }>;
       expect(columns.map((c) => c.name)).toContain('action_index');
       db.close();
+    });
+  });
+
+  describe('migration 11: trigger processing claim', () => {
+    it('adds processing_started_at to a legacy triggers table and is idempotent', () => {
+      const legacy = new Database(':memory:');
+      legacy.exec('CREATE TABLE triggers (id TEXT PRIMARY KEY, status TEXT)');
+
+      addTriggerProcessingClaim(legacy);
+      addTriggerProcessingClaim(legacy);
+
+      const columns = legacy.prepare('PRAGMA table_info(triggers)').all() as Array<{ name: string }>;
+      expect(columns.filter((c) => c.name === 'processing_started_at')).toHaveLength(1);
+      legacy.close();
     });
   });
 });
