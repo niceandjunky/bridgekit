@@ -6,7 +6,7 @@ import { config } from './env.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
 import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
 import { TARLogger } from './webhooks/tar-logger.js';
-import { WebhookHandler } from './webhooks/handler-new.js';
+import { WebhookHandler } from './webhooks/handler.js';
 import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 import { HealthCheck } from './webhooks/health-check.js';
 import { registerActionStatusRoute } from './actions/status-route.js';

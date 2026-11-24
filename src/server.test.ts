@@ -18,7 +18,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
 import { initializeDatabase, DatabaseConnection } from './db/database.js';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { WebhookHandler } from './webhooks/handler-new.js';
+import { WebhookHandler } from './webhooks/handler.js';
 import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
 import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
