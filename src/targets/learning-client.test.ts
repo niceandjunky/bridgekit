@@ -38,6 +38,45 @@ describe('HttpLearningClient', () => {
     });
   });
 
+  it('updates an employee at the resolved Learning ID with the stable idempotency key', async () => {
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ ok: true }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const client = new HttpLearningClient({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      fetch: fetchRequest,
+    });
+
+    const result = await client.updateEmployee(
+      'learning-42',
+      { firstName: 'Avery', managerId: 'learning-manager-9' },
+      'transaction-1#0',
+    );
+
+    expect(fetchRequest).toHaveBeenCalledOnce();
+    expect(fetchRequest).toHaveBeenCalledWith(
+      'https://learning.example.test/api/employees/learning-42',
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: {
+          'Authorization': 'Bearer secret',
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'transaction-1#0',
+        },
+        body: JSON.stringify({
+          firstName: 'Avery',
+          managerId: 'learning-manager-9',
+        }),
+      }),
+    );
+    expect(result).toEqual({
+      httpStatus: 200,
+      body: { ok: true },
+    });
+  });
+
   it('preserves a known non-JSON HTTP response for status classification', async () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',

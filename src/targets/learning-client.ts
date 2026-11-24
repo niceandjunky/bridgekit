@@ -13,6 +13,11 @@ export interface LearningClient {
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse>;
+  updateEmployee(
+    employeeId: string,
+    payload: unknown,
+    idempotencyKey: string,
+  ): Promise<LearningDeliveryResponse>;
 }
 
 export interface HttpLearningClientOptions {
@@ -76,6 +81,42 @@ export class HttpLearningClient implements LearningClient {
       ...(parsed?.success ? { externalId: parsed.data.id } : {}),
     };
   }
+
+  public async updateEmployee(
+    employeeId: string,
+    payload: unknown,
+    idempotencyKey: string,
+  ): Promise<LearningDeliveryResponse> {
+    if (
+      !this.fetchImpl &&
+      (this.options.mockOutbound ?? config.mockOutbound === 'true')
+    ) {
+      return {
+        httpStatus: 200,
+        body: { id: employeeId, mock: true },
+      };
+    }
+
+    const response = await (this.fetchImpl ?? globalThis.fetch)(
+      `${this.baseUrl}/employees/${encodeURIComponent(employeeId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `Bearer ${this.options.token}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 10_000),
+      },
+    );
+    const responseText = await response.text();
+
+    return {
+      httpStatus: response.status,
+      body: parseResponseBody(responseText),
+    };
+  }
 }
 
 function parseResponseBody(responseText: string): unknown {
@@ -94,6 +135,12 @@ function parseResponseBody(responseText: string): unknown {
 
 export class InMemoryLearningClient implements LearningClient {
   public readonly requests: Array<{
+    employeeId?: string;
+    payload: unknown;
+    idempotencyKey: string;
+  }> = [];
+  public readonly updateRequests: Array<{
+    employeeId: string;
     payload: unknown;
     idempotencyKey: string;
   }> = [];
@@ -109,6 +156,20 @@ export class InMemoryLearningClient implements LearningClient {
       httpStatus: 201,
       body: { id: this.nextExternalId },
       externalId: this.nextExternalId,
+    };
+  }
+
+  public async updateEmployee(
+    employeeId: string,
+    payload: unknown,
+    idempotencyKey: string,
+  ): Promise<LearningDeliveryResponse> {
+    const request = { employeeId, payload, idempotencyKey };
+    this.requests.push(request);
+    this.updateRequests.push(request);
+    return {
+      httpStatus: 200,
+      body: { id: employeeId },
     };
   }
 }
