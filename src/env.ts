@@ -49,6 +49,16 @@ export const envSchema = z
       .string()
       .min(1)
       .optional(),
+    PROCESSING_INTERVAL_MS: z
+      .string()
+      .default('10000')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error('PROCESSING_INTERVAL_MS must be a positive integer');
+        }
+        return num;
+      }),
     SHIPPING_INTERVAL_MS: z
       .string()
       .default('60000')
@@ -255,6 +265,7 @@ export const config: Readonly<{
   shippingSecret: ConfigType['SHIPPING_SECRET'];
   actionOverrideToken: ConfigType['ACTION_OVERRIDE_TOKEN'];
   shippingIntervalMs: ConfigType['SHIPPING_INTERVAL_MS'];
+  processingIntervalMs: ConfigType['PROCESSING_INTERVAL_MS'];
   stuckThresholdSeconds: ConfigType['STUCK_THRESHOLD_SECONDS'];
   cleanupIntervalMs: ConfigType['CLEANUP_INTERVAL_MS'];
   retentionDaysShipped: ConfigType['RETENTION_DAYS_SHIPPED'];
@@ -273,6 +284,7 @@ export const config: Readonly<{
   shippingSecret: parsedEnv.SHIPPING_SECRET,
   actionOverrideToken: parsedEnv.ACTION_OVERRIDE_TOKEN,
   shippingIntervalMs: parsedEnv.SHIPPING_INTERVAL_MS,
+  processingIntervalMs: parsedEnv.PROCESSING_INTERVAL_MS,
   stuckThresholdSeconds: parsedEnv.STUCK_THRESHOLD_SECONDS,
   cleanupIntervalMs: parsedEnv.CLEANUP_INTERVAL_MS,
   retentionDaysShipped: parsedEnv.RETENTION_DAYS_SHIPPED,
