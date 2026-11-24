@@ -17,11 +17,28 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
 import { initializeDatabase, DatabaseConnection } from './db/database.js';
-import { WebhookHandler } from './webhooks/handler.js';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { WebhookHandler } from './webhooks/handler-new.js';
+import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
+import { PayloadValidator } from './webhooks/payload-validator.js';
+import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
+import { TARLogger } from './webhooks/tar-logger.js';
 import fs from 'fs';
 import path from 'path';
 
 const TEST_SECRET = 'test-webhook-secret';
+const validator = new PayloadValidator();
+const deduplicationEngine = new DeduplicationEngine();
+const tarLogger = new TARLogger();
+
+/** Mirrors the webhook route registration in src/server.ts. */
+function createFastify(handler: WebhookHandler): FastifyInstance {
+  const fastify = Fastify();
+  const orchestrator = new RequestOrchestrator(handler);
+  fastify.post('/webhooks/:system/:event', { bodyLimit: 1048576 },
+    (req, reply) => orchestrator.handleWebhookRequest(req, reply));
+  return fastify;
+}
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
@@ -110,9 +127,9 @@ describe('Server Bootstrap', () => {
 
   describe('2. Health Endpoint', () => {
     it('should respond to /health with { status: "ok" } and 200', async () => {
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       fastify.get('/health', async (_request, reply) => {
         return reply.status(200).send({ status: 'ok' });
@@ -134,9 +151,9 @@ describe('Server Bootstrap', () => {
 
   describe('3. Fastify Port Listening', () => {
     it('should listen on configured port', async () => {
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       fastify.get('/health', async (_request, reply) => {
         return reply.status(200).send({ status: 'ok' });
@@ -158,9 +175,9 @@ describe('Server Bootstrap', () => {
 
   describe('4. Webhook Routes Registration', () => {
     it('should register all five webhook endpoints', async () => {
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const webhooks = [
@@ -192,9 +209,9 @@ describe('Server Bootstrap', () => {
     it('should accept valid CloudEvents payload with valid signature', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const payload = createValidCloudEvent();
@@ -225,9 +242,9 @@ describe('Server Bootstrap', () => {
     it('should log trigger to SQLite when webhook is accepted', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const payload = createValidCloudEvent();
@@ -270,10 +287,9 @@ describe('Server Bootstrap', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       // Create handler with hmacVerify disabled via config
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: false, // Explicitly disable HMAC verification
-       });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: false }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const payload = createValidCloudEvent();
@@ -303,10 +319,9 @@ describe('Server Bootstrap', () => {
     it('should reject webhook without signature when HMAC_VERIFY is enabled', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true, // Explicitly enable HMAC verification
-       });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const payload = createValidCloudEvent();
@@ -332,10 +347,9 @@ describe('Server Bootstrap', () => {
     it('should reject webhook with invalid signature when HMAC_VERIFY is enabled', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true,
-       });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const payload = createValidCloudEvent();
@@ -362,10 +376,9 @@ describe('Server Bootstrap', () => {
     it('should accept webhook with valid signature when HMAC_VERIFY is enabled', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true,
-       });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const payload = createValidCloudEvent();
@@ -394,9 +407,9 @@ describe('Server Bootstrap', () => {
     it('should return 400 for malformed CloudEvents payload', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const malformed = { invalid: 'payload' };
@@ -424,9 +437,9 @@ describe('Server Bootstrap', () => {
     it('should return 400 for missing required CloudEvents fields', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         const incomplete = {
@@ -456,9 +469,9 @@ describe('Server Bootstrap', () => {
 
   describe('Server Shutdown', () => {
     it('should close cleanly without errors', async () => {
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET } }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
 
       try {
         await fastify.listen({ port: 0, host: '127.0.0.1' });
@@ -477,10 +490,9 @@ describe('Server Bootstrap', () => {
       vi.spyOn(console, 'log').mockImplementation(() => {});
       vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true,
-       });
+      const handler = new WebhookHandler(db, { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true }, validator, deduplicationEngine, tarLogger);
 
-      const fastify = handler.getFastifyInstance();
+      const fastify = createFastify(handler);
       fastify.get('/health', async (_request, reply) => {
         return reply.status(200).send({ status: 'ok' });
       });

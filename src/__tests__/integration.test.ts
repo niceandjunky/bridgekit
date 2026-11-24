@@ -2,7 +2,7 @@
  * Integration Tests: Handler → Worker → Core Pipeline
  * 
  * Tests the full event pipeline:
- * - Event arrives → handler inserts to SQLite → worker ships to Core → shipped_to_core_at set
+ * - Event arrives → handler inserts to SQLite → processor records Action/Result → worker ships to Core → shipped_to_core_at set
  * - Duplicate detection (dedup_cache checked)
  * - Core downtime and recovery
  * - Core 5xx errors with retry
@@ -12,13 +12,30 @@
  * - Multiple sequential events
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { randomUUID, createHmac } from 'crypto';
-import { WebhookHandler } from '../webhooks/handler.js';
+import { WebhookHandler } from '../webhooks/handler-new.js';
+import { PayloadValidator } from '../webhooks/payload-validator.js';
+import { DeduplicationEngine } from '../webhooks/deduplication-engine.js';
+import { TARLogger } from '../webhooks/tar-logger.js';
+import { TriggerProcessor } from '../webhooks/trigger-processor.js';
+import { MockAppClient } from '../webhooks/app-client.js';
+import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
 import { MCPRPCDriver } from '../workers/shipping-drivers/mcp-rpc.js';
 
 const TEST_SECRET = 'test-webhook-secret';
+
+const testAdapter: WebhookAdapter = {
+  name: 'integration-test-adapter',
+  targetSystem: 'cornerstone',
+  async prepare(trigger) {
+    return trigger.payload;
+  },
+  transform(_trigger, prepared) {
+    return { payload: { prepared } };
+  },
+};
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
@@ -49,6 +66,10 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
   let warnSpy: ReturnType<typeof vi.spyOn>;
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
+  beforeAll(() => {
+    registerAdapter('hr', 'new-employee-joins', testAdapter);
+  });
+
   beforeEach(async () => {
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     
@@ -74,6 +95,7 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
         raw_payload JSON NOT NULL,
         idempotency_key TEXT UNIQUE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        processing_started_at TIMESTAMP,
         shipped_to_core_at TIMESTAMP,
         status TEXT DEFAULT 'pending',
         UNIQUE(source_system, source_id)
@@ -92,36 +114,40 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS actions (
         id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL UNIQUE,
-        action_type TEXT NOT NULL,
-        status TEXT DEFAULT 'queued',
-        raw_payload JSON,
+        transaction_id TEXT NOT NULL,
+        action_index INTEGER NOT NULL,
+        target_system TEXT NOT NULL,
+        transformed_payload JSON,
+        status TEXT DEFAULT 'pending',
+        idempotency_key TEXT UNIQUE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        logged_to_core_at TIMESTAMP,
-        FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+        UNIQUE(transaction_id, action_index)
       )
     `);
 
     db.exec(`
       CREATE TABLE IF NOT EXISTS results (
         id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL UNIQUE,
-        action_id TEXT NOT NULL,
-        status TEXT DEFAULT 'pending',
+        transaction_id TEXT NOT NULL,
+        action_index INTEGER NOT NULL,
+        http_status INTEGER,
+        response_payload JSON,
+        status TEXT,
         message TEXT,
-        raw_payload JSON,
+        idempotency_key TEXT UNIQUE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        logged_to_core_at TIMESTAMP,
-        FOREIGN KEY (transaction_id) REFERENCES triggers(id),
-        FOREIGN KEY (action_id) REFERENCES actions(id)
+        UNIQUE(transaction_id, action_index)
       )
     `);
 
     // Create handler
-    handler = new WebhookHandler(db, {
-      webhookSecrets: { hr: TEST_SECRET },
-      hmacVerify: true,
-    });
+    handler = new WebhookHandler(
+      db,
+      { webhookSecrets: { hr: TEST_SECRET }, hmacVerify: true },
+      new PayloadValidator(),
+      new DeduplicationEngine(),
+      new TARLogger(),
+    );
 
     // Mock fetch for shipping
     fetchSpy = vi.spyOn(global, 'fetch' as any);
@@ -134,6 +160,13 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     warnSpy.mockRestore();
     fetchSpy.mockRestore();
   });
+
+  async function processTriggers(): Promise<number> {
+    return new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver: async () => ({ httpStatus: 200, body: {} }),
+    }).processPending();
+  }
 
   it('AC1: Fresh event - handler inserts, worker ships, Core ACKs, shipped_to_core_at set', async () => {
     // Setup: Mock Core to accept the ship request
@@ -150,10 +183,8 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr', 'new-employee-joins', {
-      body: payload,
-      headers: { 'x-zip-signature': signature },
-    } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
+    await handler.handleWebhook('hr', 'new-employee-joins', payload, JSON.stringify(payload), signature);
+    await processTriggers();
 
     // Verify event was inserted
     const triggers = db.prepare('SELECT * FROM triggers').all();
@@ -193,23 +224,14 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    const reply1 = { status: vi.fn().mockReturnThis(), send: vi.fn() };
-    await handler.handleWebhook('hr', 'new-employee-joins', {
-      body: payload,
-      headers: { 'x-zip-signature': signature },
-    } as any, reply1 as any);
-
-    expect(reply1.status).toHaveBeenCalledWith(202);
+    const first = await handler.handleWebhook('hr', 'new-employee-joins', payload, JSON.stringify(payload), signature);
+    expect(first.statusCode).toBe(202);
 
     // 2. Send same event again (same employee ID)
-    const reply2 = { status: vi.fn().mockReturnThis(), send: vi.fn() };
-    await handler.handleWebhook('hr', 'new-employee-joins', {
-      body: payload,
-      headers: { 'x-zip-signature': signature },
-    } as any, reply2 as any);
+    const second = await handler.handleWebhook('hr', 'new-employee-joins', payload, JSON.stringify(payload), signature);
 
     // Should return 202 immediately without inserting
-    expect(reply2.status).toHaveBeenCalledWith(202);
+    expect(second.statusCode).toBe(202);
 
     // Verify only one trigger was inserted
     const triggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
@@ -235,10 +257,8 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr', 'new-employee-joins', {
-      body: payload,
-      headers: { 'x-zip-signature': signature },
-    } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
+    await handler.handleWebhook('hr', 'new-employee-joins', payload, JSON.stringify(payload), signature);
+    await processTriggers();
 
     const triggers = db.prepare('SELECT * FROM triggers').all();
     expect(triggers).toHaveLength(1);
@@ -291,10 +311,8 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr', 'new-employee-joins', {
-      body: payload,
-      headers: { 'x-zip-signature': signature },
-    } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
+    await handler.handleWebhook('hr', 'new-employee-joins', payload, JSON.stringify(payload), signature);
+    await processTriggers();
 
     const triggers = db.prepare('SELECT * FROM triggers').all();
     const triggerId = (triggers[0] as any).id;
@@ -333,10 +351,8 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr', 'new-employee-joins', {
-      body: payload,
-      headers: { 'x-zip-signature': signature },
-    } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
+    await handler.handleWebhook('hr', 'new-employee-joins', payload, JSON.stringify(payload), signature);
+    await processTriggers();
 
     const triggers = db.prepare('SELECT * FROM triggers').all();
     const triggerId = (triggers[0] as any).id;
@@ -383,10 +399,8 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
     const payload = createValidCloudEvent();
     const signature = signPayload(payload, TEST_SECRET);
 
-    await handler.handleWebhook('hr', 'new-employee-joins', {
-      body: payload,
-      headers: { 'x-zip-signature': signature },
-    } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
+    await handler.handleWebhook('hr', 'new-employee-joins', payload, JSON.stringify(payload), signature);
+    await processTriggers();
 
     const triggers = db.prepare('SELECT * FROM triggers').all();
     const triggerId = (triggers[0] as any).id;
@@ -547,16 +561,15 @@ describe('Integration: Handler → Worker → Core Pipeline', () => {
       payloads.push(payload);
       const signature = signPayload(payload, TEST_SECRET);
 
-      await handler.handleWebhook('hr', 'new-employee-joins', {
-        body: payload,
-        headers: { 'x-zip-signature': signature },
-      } as any, { status: (_code: number) => ({ send: vi.fn() }) } as any);
+      await handler.handleWebhook('hr', 'new-employee-joins', payload, JSON.stringify(payload), signature);
 
       // source_id IS the CloudEvent id, not the employee ID
       const triggers = db.prepare('SELECT * FROM triggers WHERE source_id = ?').all(payload.id) as any[];
       expect(triggers.length).toBeGreaterThan(0);
       triggerIds.push(triggers[0].id);
     }
+
+    await processTriggers();
 
     // 2. Verify all three are inserted
     const allTriggers = db.prepare('SELECT COUNT(*) as count FROM triggers').get() as any;
@@ -616,42 +629,42 @@ function buildTARSequence(
 
   const actions = db
     .prepare(`
-      SELECT id, action_type, status, raw_payload
+      SELECT id, action_index, target_system, status, transformed_payload
       FROM actions
       WHERE transaction_id = ?
-      ORDER BY created_at
+      ORDER BY action_index
     `)
     .all(trigger.id) as Array<any>;
 
   const tarActions = actions.map((action) => {
     const result = db
       .prepare(`
-        SELECT id, status, message, raw_payload
+        SELECT id, status, message, response_payload
         FROM results
-        WHERE action_id = ?
+        WHERE transaction_id = ? AND action_index = ?
         LIMIT 1
       `)
-      .get(action.id) as any;
+      .get(trigger.id, action.action_index) as any;
 
     let actionRawPayload: unknown;
     try {
-      actionRawPayload = action.raw_payload ? JSON.parse(action.raw_payload) : undefined;
+      actionRawPayload = action.transformed_payload ? JSON.parse(action.transformed_payload) : undefined;
     } catch {
-      actionRawPayload = action.raw_payload;
+      actionRawPayload = action.transformed_payload;
     }
 
     let resultRawPayload: unknown;
     if (result) {
       try {
-        resultRawPayload = result.raw_payload ? JSON.parse(result.raw_payload) : undefined;
+        resultRawPayload = result.response_payload ? JSON.parse(result.response_payload) : undefined;
       } catch {
-        resultRawPayload = result.raw_payload;
+        resultRawPayload = result.response_payload;
       }
     }
 
     return {
       actionId: action.id,
-      actionType: action.action_type,
+      actionType: action.target_system,
       status: action.status,
       rawPayload: actionRawPayload,
       resultId: result?.id,

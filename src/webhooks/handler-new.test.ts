@@ -2,7 +2,7 @@
  * WebhookHandler Tests (Refactored - Business Logic Only)
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID, createHmac } from 'crypto';
 import Database from 'better-sqlite3';
 import { WebhookHandler, WebhookHandlerConfig } from './handler-new.js';
@@ -10,8 +10,6 @@ import { PayloadValidator } from './payload-validator.js';
 import { DeduplicationEngine } from './deduplication-engine.js';
 import { TARLogger } from './tar-logger.js';
 import { ValidationError } from './payload-validator.js';
-import { MockAppClient, type AppClient } from './app-client.js';
-import { registerAdapter } from '../adapters/registry.js';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
@@ -122,96 +120,6 @@ describe('WebhookHandler (Business Logic)', () => {
       expect(result.statusCode).toBe(202);
       expect(result.transactionId).toBeDefined();
       expect(result.transactionId).not.toBe('duplicate');
-    });
-
-    it('injects the configured AppClient and target system into adapters', async () => {
-      const appClient: AppClient = new MockAppClient();
-      let receivedAppClient: AppClient | undefined;
-      let receivedTargetSystem: string | undefined;
-      registerAdapter('hr', 'refactored-app-client-context', {
-        name: 'learning',
-        targetSystem: 'learning',
-        async handle(_payload, context) {
-          receivedAppClient = context.appClient;
-          receivedTargetSystem = context.targetSystem;
-        },
-      });
-      handler = new WebhookHandler(
-        db,
-        { ...config, hmacVerify: false, appClient },
-        validator,
-        deduplicationEngine,
-        tarLogger,
-      );
-      const payload = createValidCloudEvent();
-
-      const result = await handler.handleWebhook(
-        'hr',
-        'refactored-app-client-context',
-        payload,
-        undefined,
-        undefined,
-      );
-
-      expect(result.statusCode).toBe(202);
-      expect(receivedAppClient).toBe(appClient);
-      expect(receivedTargetSystem).toBe('learning');
-    });
-
-    it('logs a failed Action result when AppClient throws', async () => {
-      const appClient: AppClient = {
-        async getMapping() {
-          throw new Error('mapping lookup failed');
-        },
-        async createMapping() {},
-      };
-      registerAdapter('hr', 'refactored-app-client-failure', {
-        name: 'learning',
-        targetSystem: 'learning',
-        async handle(_payload, context) {
-          await context.appClient.getMapping('employee', 'emp-123', context.targetSystem);
-        },
-      });
-      handler = new WebhookHandler(
-        db,
-        { ...config, hmacVerify: false, appClient },
-        validator,
-        deduplicationEngine,
-        tarLogger,
-      );
-      const payload = createValidCloudEvent();
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      await expect(handler.handleWebhook(
-        'hr',
-        'refactored-app-client-failure',
-        payload,
-      )).rejects.toThrow('mapping lookup failed');
-
-      const action = db.prepare(
-        'SELECT target_system FROM actions',
-      ).get() as { target_system: string };
-      const result = db.prepare(
-        'SELECT http_status, response_payload, status FROM results',
-      ).get() as {
-        http_status: number;
-        response_payload: string;
-        status: string;
-      };
-      expect(action.target_system).toBe('learning');
-      expect(result).toEqual({
-        http_status: 500,
-        response_payload: JSON.stringify({ error: 'mapping lookup failed' }),
-        status: 'FAILED',
-      });
-      expect(errorSpy).toHaveBeenCalledWith(
-        'Adapter processing error',
-        expect.objectContaining({
-          targetSystem: 'learning',
-          error: 'mapping lookup failed',
-        }),
-      );
-      errorSpy.mockRestore();
     });
 
     it('logs trigger to database', async () => {
