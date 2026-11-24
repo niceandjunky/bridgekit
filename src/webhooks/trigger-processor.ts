@@ -92,6 +92,10 @@ function formatSqlTimestamp(date: Date): string {
   return date.toISOString().replace('T', ' ').slice(0, 19);
 }
 
+function isSuccessStatus(httpStatus: number): boolean {
+  return httpStatus >= 200 && httpStatus < 300;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -241,6 +245,16 @@ export class TriggerProcessor {
       return this.fail(trigger, actionIndex, ambiguous ? 'DELIVERY_AMBIGUOUS' : 'DELIVERY', error);
     }
 
+    if (!isSuccessStatus(response.httpStatus)) {
+      return this.fail(
+        trigger,
+        actionIndex,
+        'DELIVERY',
+        `target responded with HTTP ${response.httpStatus}`,
+        response.httpStatus,
+      );
+    }
+
     if (!operation.mappingIntent) {
       this.tarLogger.logResult(
         this.db,
@@ -315,12 +329,13 @@ export class TriggerProcessor {
     actionIndex: number,
     category: FailureCategory,
     error: unknown,
+    httpStatus: number | null = null,
   ): AdapterOutcome {
     this.tarLogger.logResult(
       this.db,
       trigger.transactionId,
       actionIndex,
-      null,
+      httpStatus,
       null,
       'FAILED',
       `${category}: ${errorMessage(error)}`,

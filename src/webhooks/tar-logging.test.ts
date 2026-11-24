@@ -271,10 +271,10 @@ describe('TAR Logging', () => {
 
       const action = db
         .prepare('SELECT action_index FROM actions WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as { action_index: number };
       const result = db
         .prepare('SELECT action_index FROM results WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as { action_index: number };
 
       expect(result.action_index).toBe(action.action_index);
     });

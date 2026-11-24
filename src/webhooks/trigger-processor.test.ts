@@ -2,7 +2,7 @@
  * Trigger Processor Tests
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
@@ -145,6 +145,22 @@ describe('TriggerProcessor', () => {
     expect(triggerStatus(id)).toBe('processed');
     expect(results(id).map(({ status }) => status)).toEqual(['SUCCESS', 'FAILED']);
     expect(results(id)[1].message).toBe('DELIVERY_AMBIGUOUS: payroll offline');
+  });
+
+  it('records a non-2xx response as a failed DELIVERY with its HTTP status and creates no mapping', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', makeAdapter('payroll', { entityId: 'e1', internalId: 'i1', externalId: 'x1' }));
+    const id = insertTrigger(system, 'created');
+    const appClient = new MockAppClient();
+    const createMapping = vi.spyOn(appClient, 'createMapping');
+    const deliver: DeliveryFn = async () => ({ httpStatus: 500, body: { error: 'boom' } });
+
+    await new TriggerProcessor(db, { appClient, deliver }).processPending();
+
+    expect(results(id)[0].status).toBe('FAILED');
+    expect(results(id)[0].message).toBe('DELIVERY: target responded with HTTP 500');
+    expect((db.prepare('SELECT http_status FROM results WHERE transaction_id = ?').get(id) as { http_status: number }).http_status).toBe(500);
+    expect(createMapping).not.toHaveBeenCalled();
   });
 
   it('records a non-ambiguous DeliveryError as DELIVERY', async () => {
