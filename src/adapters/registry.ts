@@ -10,9 +10,51 @@
  *   findAdapters('unknown', 'unknown') -> []
  */
 
-export interface WebhookAdapter {
+import type { AppClient } from '../webhooks/app-client.js';
+import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.adapter.js';
+
+export interface WebhookTrigger {
+  transactionId: string;
+  system: string;
+  event: string;
+  payload: unknown;
+}
+
+export interface WebhookAdapterContext {
+  transactionId: string;
+  system: string;
+  event: string;
+  actionIndex: number;
+  targetSystem: string;
+  appClient: AppClient;
+}
+
+export interface MappingIntent {
+  entityId: string;
+  internalId: string;
+  targetSystem: string;
+  externalId?: string;
+}
+
+export interface TransformedOperation {
+  payload: unknown;
+  mappingIntent?: MappingIntent;
+}
+
+export interface WebhookAdapter<Prepared = unknown> {
   name: string;
-  handle(payload: unknown, context: { system: string; event: string; transactionId: string }): Promise<void>;
+  targetSystem: string;
+  prepare(trigger: WebhookTrigger, context: WebhookAdapterContext): Promise<Prepared>;
+  transform(
+    trigger: WebhookTrigger,
+    prepared: Prepared,
+    context: WebhookAdapterContext,
+  ): TransformedOperation;
+}
+
+export interface MatchedAdapter {
+  adapter: WebhookAdapter;
+  actionIndex: number;
 }
 
 type AdapterRegistry = Record<string, Record<string, WebhookAdapter[]>>;
@@ -20,7 +62,7 @@ type AdapterRegistry = Record<string, Record<string, WebhookAdapter[]>>;
 const registry: AdapterRegistry = {
   // HR system adapters
   hr: {
-    'new-employee-joins': [],
+    'new-employee-joins': [new HrNewEmployeeJoinsToLearningAdapter()],
     'employee-updated': [],
     'employee-role-changed': [],
     'employee-left': [],
@@ -35,20 +77,20 @@ const registry: AdapterRegistry = {
 
 /**
  * Find adapters for a given (system, event) combination.
+ * Adapters are sorted by targetSystem then name; each receives a zero-based actionIndex.
  * Returns an empty array if no adapters are registered.
- * 
+ *
  * @param system The source system (e.g., 'hr', 'recruitment')
  * @param event The event type (e.g., 'new-employee-joins')
- * @returns Array of adapters to execute, or empty array if none found
+ * @returns Matched adapters with their stable action indexes
  */
-export function findAdapters(system: string, event: string): WebhookAdapter[] {
-  if (!registry[system]) {
-    return [];
-  }
-  if (!registry[system][event]) {
-    return [];
-  }
-  return registry[system][event] || [];
+export function findAdapters(system: string, event: string): MatchedAdapter[] {
+  const adapters = registry[system]?.[event] ?? [];
+  return [...adapters]
+    .sort((a, b) =>
+      a.targetSystem.localeCompare(b.targetSystem) || a.name.localeCompare(b.name),
+    )
+    .map((adapter, actionIndex) => ({ adapter, actionIndex }));
 }
 
 /**
