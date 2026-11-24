@@ -37,4 +37,23 @@ describe('HttpLearningClient', () => {
       externalId: 'learning-42',
     });
   });
+
+  it('preserves a known non-JSON HTTP response for status classification', async () => {
+    const client = new HttpLearningClient({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
+        'invalid employee',
+        { status: 422 },
+      )),
+    });
+
+    await expect(client.createEmployee(
+      { employeeId: 'employee-42' },
+      'transaction-1#0',
+    )).resolves.toEqual({
+      httpStatus: 422,
+      body: 'invalid employee',
+    });
+  });
 });

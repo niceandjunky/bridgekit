@@ -11,7 +11,7 @@
  */
 
 import type { AppClient } from '../webhooks/app-client.js';
-import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.js';
+import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.adapter.js';
 
 export interface WebhookTrigger {
   transactionId: string;

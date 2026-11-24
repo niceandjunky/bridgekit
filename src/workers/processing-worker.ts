@@ -9,6 +9,7 @@
  */
 
 import Database from 'better-sqlite3';
+import { randomUUID } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parentPort } from 'worker_threads';
@@ -16,6 +17,7 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { HttpLearningClient } from '../targets/learning-client.js';
 import { config } from '../env.js';
+import { TARLogger } from '../webhooks/tar-logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -49,9 +51,51 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
     const processed = await processor.processPending();
     console.log(`[processing-worker] Processed ${processed} trigger(s)`);
     return processed;
+  } catch (error) {
+    console.error('[processing-worker] FAILED while processing triggers:', error);
+    try {
+      recordWorkerFailure(db, error);
+    } catch (reportingError) {
+      console.error(
+        '[processing-worker] FAILED to record Core worker failure state:',
+        reportingError,
+      );
+    }
+    throw error;
   } finally {
     db.close();
   }
+}
+
+function recordWorkerFailure(db: Database.Database, error: unknown): void {
+  const transactionId = randomUUID();
+  const tarLogger = new TARLogger();
+  const message = error instanceof Error ? error.message : String(error);
+  tarLogger.logTrigger(
+    db,
+    transactionId,
+    'bridgekit',
+    'processing-worker-failed',
+    transactionId,
+    { message },
+  );
+  tarLogger.logAction(
+    db,
+    transactionId,
+    0,
+    'core-worker-status',
+    null,
+  );
+  tarLogger.logResult(
+    db,
+    transactionId,
+    0,
+    null,
+    { error: message },
+    'FAILED',
+    'PROCESSING_WORKER: FAILED',
+  );
+  tarLogger.updateTriggerStatus(db, transactionId, 'processed');
 }
 
 export { runProcessingWorker };

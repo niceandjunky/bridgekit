@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { config } from '../env.js';
+import { isSuccessHttpStatus } from './http-status.js';
 
 export interface LearningDeliveryResponse {
   httpStatus: number;
@@ -37,7 +39,7 @@ export class HttpLearningClient implements LearningClient {
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse> {
-    if (!this.fetchImpl && process.env.MOCK_OUTBOUND === 'true') {
+    if (!this.fetchImpl && config.mockOutbound === 'true') {
       return {
         httpStatus: 200,
         body: { id: `mock-${idempotencyKey}`, mock: true },
@@ -58,14 +60,11 @@ export class HttpLearningClient implements LearningClient {
         signal: AbortSignal.timeout(this.options.timeoutMs ?? 10_000),
       },
     );
-    const body: unknown = await response.json();
-    const parsed = isSuccessStatus(response.status)
+    const responseText = await response.text();
+    const body: unknown = parseResponseBody(responseText);
+    const parsed = isSuccessHttpStatus(response.status)
       ? learningEmployeeResponseSchema.safeParse(body)
       : undefined;
-
-    if (isSuccessStatus(response.status) && !parsed?.success) {
-      throw new Error('Learning employee response is missing a valid id');
-    }
 
     return {
       httpStatus: response.status,
@@ -75,8 +74,18 @@ export class HttpLearningClient implements LearningClient {
   }
 }
 
-function isSuccessStatus(httpStatus: number): boolean {
-  return httpStatus >= 200 && httpStatus < 300;
+function parseResponseBody(responseText: string): unknown {
+  if (!responseText) {
+    return null;
+  }
+  try {
+    return JSON.parse(responseText) as unknown;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return responseText;
+    }
+    throw error;
+  }
 }
 
 export class InMemoryLearningClient implements LearningClient {

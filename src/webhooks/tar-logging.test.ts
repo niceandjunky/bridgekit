@@ -20,6 +20,29 @@ import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 
+interface TriggerRow {
+  id: string;
+  source_system: string;
+  event_type: string;
+  status: string;
+}
+
+interface ActionRow {
+  transaction_id: string;
+  target_system: string;
+  action_index: number;
+  transformed_payload: string | null;
+  created_at: string;
+}
+
+interface ResultRow {
+  transaction_id: string;
+  status: string;
+  action_index: number;
+  http_status: number | null;
+  created_at: string;
+}
+
 const testAdapter: WebhookAdapter = {
   name: 'tar-logging-test-adapter',
   targetSystem: 'cornerstone',
@@ -159,7 +182,7 @@ describe('TAR Logging', () => {
       // Trigger is logged synchronously on ingestion
       const trigger = db
         .prepare('SELECT * FROM triggers WHERE id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as TriggerRow | undefined;
       expect(trigger).toBeDefined();
       expect(trigger.source_system).toBe('hr');
       expect(trigger.event_type).toBe('new-employee-joins');
@@ -170,19 +193,19 @@ describe('TAR Logging', () => {
 
       const processed = db
         .prepare('SELECT status FROM triggers WHERE id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as Pick<TriggerRow, 'status'>;
       expect(processed.status).toBe('processed');
 
       const action = db
         .prepare('SELECT * FROM actions WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as ActionRow | undefined;
       expect(action).toBeDefined();
       expect(action.target_system).toBe('cornerstone');
       expect(action.action_index).toBe(0);
 
       const result = db
         .prepare('SELECT * FROM results WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as ResultRow | undefined;
       expect(result).toBeDefined();
       expect(result.status).toBe('SUCCESS');
       expect(result.action_index).toBe(action.action_index);
@@ -194,13 +217,13 @@ describe('TAR Logging', () => {
 
       const trigger = db
         .prepare('SELECT id FROM triggers WHERE id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as Pick<TriggerRow, 'id'>;
       const action = db
         .prepare('SELECT transaction_id FROM actions WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as Pick<ActionRow, 'transaction_id'>;
       const result = db
         .prepare('SELECT transaction_id FROM results WHERE transaction_id = ?')
-        .get(transactionId) as any;
+        .get(transactionId) as Pick<ResultRow, 'transaction_id'>;
 
       expect(trigger.id).toBe(transactionId);
       expect(action.transaction_id).toBe(transactionId);
@@ -216,7 +239,7 @@ describe('TAR Logging', () => {
 
       const actionsAfterFirst = db
         .prepare('SELECT COUNT(*) as count FROM actions')
-        .get() as any;
+        .get() as { count: number };
       expect(actionsAfterFirst.count).toBe(2);
 
       const second = await ingest(event);
@@ -226,7 +249,7 @@ describe('TAR Logging', () => {
 
       const actionsAfterSecond = db
         .prepare('SELECT COUNT(*) as count FROM actions')
-        .get() as any;
+        .get() as { count: number };
       expect(actionsAfterSecond.count).toBe(2);
     });
   });
@@ -241,7 +264,7 @@ describe('TAR Logging', () => {
 
       const action = actions.find(
         (candidate) => (candidate as { target_system: string }).target_system === 'cornerstone',
-      ) as any;
+      ) as ActionRow | undefined;
       expect(action).toBeDefined();
       expect(action.target_system).toBe('cornerstone');
       expect(action.created_at).toBeDefined();
@@ -251,8 +274,10 @@ describe('TAR Logging', () => {
       await ingest(createValidCloudEvent());
       await processTriggers();
 
-      const action = db.prepare('SELECT transformed_payload FROM actions').get() as any;
-      expect(JSON.parse(action.transformed_payload)).toBeDefined();
+      const action = db
+        .prepare('SELECT transformed_payload FROM actions')
+        .get() as Pick<ActionRow, 'transformed_payload'>;
+      expect(JSON.parse(action.transformed_payload ?? 'null')).toBeDefined();
     });
   });
 
@@ -261,7 +286,7 @@ describe('TAR Logging', () => {
       await ingest(createValidCloudEvent());
       await processTriggers();
 
-      const result = db.prepare('SELECT * FROM results').get() as any;
+      const result = db.prepare('SELECT * FROM results').get() as ResultRow | undefined;
       expect(result).toBeDefined();
       expect(result.status).toBe('SUCCESS');
       expect(result.http_status).toBe(200);

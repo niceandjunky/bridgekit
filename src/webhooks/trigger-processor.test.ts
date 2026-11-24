@@ -154,6 +154,40 @@ describe('TriggerProcessor', () => {
     expect(results(id)[1].message).toBe('DELIVERY_AMBIGUOUS: payroll offline');
   });
 
+  it('isolates a non-serializable adapter payload from unrelated adapters', async () => {
+    const system = uniqueSystem();
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    registerAdapter(system, 'created', {
+      name: 'bad-serialization',
+      targetSystem: 'a-invalid',
+      async prepare() {
+        return {};
+      },
+      transform() {
+        return { payload: circular };
+      },
+    });
+    registerAdapter(system, 'created', makeAdapter('b-learning'));
+    const calls: DeliveryRequest[] = [];
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver: okDelivery(calls),
+    }).processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(results(id).map(({ action_index, status }) => ({
+      action_index,
+      status,
+    }))).toEqual([
+      { action_index: 0, status: 'FAILED' },
+      { action_index: 1, status: 'SUCCESS' },
+    ]);
+    expect(calls.map((call) => call.targetSystem)).toEqual(['b-learning']);
+  });
+
   it('records a 4xx response as a failed DELIVERY with its HTTP status and creates no mapping', async () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', makeAdapter('payroll', { entityId: 'e1', internalId: 'i1', externalId: 'x1' }));
@@ -364,7 +398,11 @@ describe('TriggerProcessor', () => {
       createMapping: async () => {
         if (mappingFailures > 0) {
           mappingFailures -= 1;
-          throw new Error('database is locked');
+          throw new AppClientError(
+            'createMapping',
+            'DATABASE_UNAVAILABLE',
+            new Error('database is locked'),
+          );
         }
       },
     };
@@ -373,12 +411,37 @@ describe('TriggerProcessor', () => {
     await processor.processPending();
     expect(triggerStatus(id)).toBe('pending');
     expect(results(id)[0].status).toBe('RETRY_PENDING');
-    expect(results(id)[0].message).toBe('MAPPING_PERSISTENCE: database is locked');
+    expect(results(id)[0].message).toContain('MAPPING_PERSISTENCE: AppClient createMapping failed');
 
     await processor.processPending();
     expect(triggerStatus(id)).toBe('processed');
     expect(results(id)[0].status).toBe('SUCCESS');
     expect(calls).toHaveLength(1);
+  });
+
+  it('does not retry an unclassified mapping persistence failure', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', makeAdapter('learning', {
+      entityId: 'emp-1',
+      internalId: 'int-1',
+      externalId: 'ext-1',
+    }));
+    const id = insertTrigger(system, 'created');
+    const appClient: AppClient = {
+      getMapping: async () => null,
+      createMapping: async () => {
+        throw new Error('invalid in-memory state');
+      },
+    };
+
+    await new TriggerProcessor(db, {
+      appClient,
+      deliver: okDelivery([]),
+    }).processPending();
+
+    expect(triggerStatus(id)).toBe('processed');
+    expect(results(id)[0].status).toBe('FAILED');
+    expect(results(id)[0].message).toContain('MAPPING_PERSISTENCE');
   });
 
   it('reclaims stale processing claims and leaves fresh claims alone', async () => {
