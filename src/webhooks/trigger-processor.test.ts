@@ -7,7 +7,7 @@ import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
 import { MockAppClient, type AppClient } from './app-client.js';
-import { TriggerProcessor, type DeliveryFn, type DeliveryRequest } from './trigger-processor.js';
+import { TriggerProcessor, DeliveryError, type DeliveryFn, type DeliveryRequest } from './trigger-processor.js';
 
 let systemSequence = 0;
 function uniqueSystem(): string {
@@ -144,7 +144,67 @@ describe('TriggerProcessor', () => {
 
     expect(triggerStatus(id)).toBe('processed');
     expect(results(id).map(({ status }) => status)).toEqual(['SUCCESS', 'FAILED']);
-    expect(results(id)[1].message).toBe('DELIVERY: payroll offline');
+    expect(results(id)[1].message).toBe('DELIVERY_AMBIGUOUS: payroll offline');
+  });
+
+  it('records a non-ambiguous DeliveryError as DELIVERY', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', makeAdapter('payroll'));
+    const id = insertTrigger(system, 'created');
+    const deliver: DeliveryFn = async () => {
+      throw new DeliveryError('rejected before send', false);
+    };
+
+    await new TriggerProcessor(db, { appClient: new MockAppClient(), deliver }).processPending();
+
+    expect(results(id)[0].message).toBe('DELIVERY: rejected before send');
+  });
+
+  it('records an Action with a null payload for a pre-delivery failure so it can ship', async () => {
+    const system = uniqueSystem();
+    const failing: WebhookAdapter = {
+      name: 'failing-adapter',
+      targetSystem: 'learning',
+      async prepare() {
+        throw new Error('lookup exploded');
+      },
+      transform() {
+        throw new Error('unreachable');
+      },
+    };
+    registerAdapter(system, 'created', failing);
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver: okDelivery([]),
+    }).processPending();
+
+    expect(results(id)).toEqual([{ action_index: 0, status: 'FAILED', message: 'INTERNAL: lookup exploded' }]);
+    const action = db.prepare(
+      'SELECT target_system, transformed_payload FROM actions WHERE transaction_id = ?',
+    ).get(id) as { target_system: string; transformed_payload: string | null };
+    expect(action).toEqual({ target_system: 'learning', transformed_payload: null });
+  });
+
+  it('releases the claim of a failing Trigger and still processes the rest of the batch', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', makeAdapter('learning'));
+    const badId = randomUUID();
+    db.prepare(`
+      INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key)
+      VALUES (?, ?, 'created', 'src-bad', 'not-json', ?)
+    `).run(badId, system, `${badId}-key`);
+    const goodId = insertTrigger(system, 'created');
+
+    const processed = await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      deliver: okDelivery([]),
+    }).processPending();
+
+    expect(processed).toBe(1);
+    expect(triggerStatus(badId)).toBe('pending');
+    expect(triggerStatus(goodId)).toBe('processed');
   });
 
   it('marks a Trigger with no matching adapters as processed without Actions or Results', async () => {
