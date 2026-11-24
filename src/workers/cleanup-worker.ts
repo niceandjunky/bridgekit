@@ -18,6 +18,7 @@ import { fileURLToPath } from 'url';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { config } from '../env.js';
+import { recordWorkerFailureBestEffort } from './worker-failure.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -41,6 +42,7 @@ const cleanupWorkerDataSchema = z.object({
  * This function is called on each interval and deletes aged records.
  */
 async function runCleanupWorker(configData?: WorkerData): Promise<void> {
+  let db: Database.Database | undefined;
   try {
     console.log('[cleanup-worker] Starting cleanup worker');
 
@@ -50,7 +52,7 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/core-fallback.db');
 
     // Open database connection
-    const db = new Database(dbPath);
+    db = new Database(dbPath);
     db.pragma('journal_mode = WAL');
 
     // Execute cleanup query
@@ -88,10 +90,14 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
       console.log(`[cleanup-worker] Remaining records: ${shippedCount.count} shipped, ${unshippedCount.count} unshipped`);
     }
 
-    db.close();
   } catch (error) {
     console.error('[cleanup-worker] Fatal error in cleanup worker:', error);
+    if (db) {
+      recordWorkerFailureBestEffort(db, 'cleanup', error);
+    }
     throw error;
+  } finally {
+    db?.close();
   }
 }
 
