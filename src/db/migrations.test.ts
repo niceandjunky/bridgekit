@@ -400,8 +400,8 @@ describe('Database Migrations', () => {
       );
 
       db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type) VALUES (?, ?, ?)'
-      ).run('status-action', transactionId, 'sync_to_hr');
+        'INSERT INTO actions (id, transaction_id, target_system) VALUES (?, ?, ?)'
+      ).run('status-action', transactionId, 'hr');
 
       const action = db
         .prepare('SELECT status FROM actions WHERE id = ?')
@@ -441,9 +441,11 @@ describe('Database Migrations', () => {
 
       expect(columnNames).toContain('id');
       expect(columnNames).toContain('transaction_id');
-      expect(columnNames).toContain('action_type');
+      expect(columnNames).toContain('action_index');
+      expect(columnNames).toContain('target_system');
+      expect(columnNames).toContain('transformed_payload');
       expect(columnNames).toContain('status');
-      expect(columnNames).toContain('raw_payload');
+      expect(columnNames).toContain('idempotency_key');
       expect(columnNames).toContain('created_at');
       expect(columnNames).toContain('updated_at');
       expect(columnNames).toContain('logged_to_core_at');
@@ -488,13 +490,13 @@ describe('Database Migrations', () => {
       );
       
       const insert = db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES (?, ?, ?, ?, ?)'
+        'INSERT INTO actions (id, transaction_id, target_system, status, transformed_payload) VALUES (?, ?, ?, ?, ?)'
       );
       insert.run(
         actionId,
         transactionId,
-        'buffer_to_cornerstone',
-        'queued',
+        'learning',
+        'PENDING',
         JSON.stringify({ bufferType: 'mock' })
       );
 
@@ -503,8 +505,8 @@ describe('Database Migrations', () => {
         .get(transactionId) as Record<string, unknown>;
 
       expect(result).toBeDefined();
-      expect(result.action_type).toBe('buffer_to_cornerstone');
-      expect(result.status).toBe('queued');
+      expect(result.target_system).toBe('learning');
+      expect(result.status).toBe('PENDING');
 
       db.close();
     });
@@ -528,24 +530,24 @@ describe('Database Migrations', () => {
       );
       
       const insert = db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES (?, ?, ?, ?, ?)'
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
       );
 
       insert.run(
         '923e4567-e89b-12d3-a456-426614174000',
         transactionId,
-        'buffer_to_cornerstone',
-        'queued',
-        null
+        0,
+        'learning',
+        'PENDING'
       );
 
       expect(() => {
         insert.run(
           'a23e4567-e89b-12d3-a456-426614174000',
           transactionId,
-          'buffer_to_cornerstone',
-          'queued',
-          null
+          0,
+          'learning',
+          'PENDING'
         );
       }).toThrow();
 
@@ -575,10 +577,12 @@ describe('Database Migrations', () => {
 
       expect(columnNames).toContain('id');
       expect(columnNames).toContain('transaction_id');
-      expect(columnNames).toContain('action_id');
+      expect(columnNames).toContain('action_index');
+      expect(columnNames).toContain('http_status');
+      expect(columnNames).toContain('response_payload');
       expect(columnNames).toContain('status');
       expect(columnNames).toContain('message');
-      expect(columnNames).toContain('raw_payload');
+      expect(columnNames).toContain('idempotency_key');
       expect(columnNames).toContain('created_at');
       expect(columnNames).toContain('logged_to_core_at');
 
@@ -622,21 +626,22 @@ describe('Database Migrations', () => {
       );
 
       db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type, status) VALUES (?, ?, ?, ?)'
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
       ).run(
         actionId,
         transactionId,
-        'buffer_to_cornerstone',
-        'queued'
+        0,
+        'learning',
+        'PENDING'
       );
 
       const insert = db.prepare(
-        'INSERT INTO results (id, transaction_id, action_id, status, message, raw_payload) VALUES (?, ?, ?, ?, ?, ?)'
+        'INSERT INTO results (id, transaction_id, action_index, status, message, response_payload) VALUES (?, ?, ?, ?, ?, ?)'
       );
       insert.run(
         resultId,
         transactionId,
-        actionId,
+        0,
         'success',
         'Action logged to Core successfully',
         null
@@ -673,22 +678,23 @@ describe('Database Migrations', () => {
 
       const actionId1 = 'g23e4567-e89b-12d3-a456-426614174000';
       db.prepare(
-        'INSERT INTO actions (id, transaction_id, action_type, status) VALUES (?, ?, ?, ?)'
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
       ).run(
         actionId1,
         transactionId,
-        'buffer_to_cornerstone',
-        'queued'
+        0,
+        'learning',
+        'PENDING'
       );
       
       const insert = db.prepare(
-        'INSERT INTO results (id, transaction_id, action_id, status, message, raw_payload) VALUES (?, ?, ?, ?, ?, ?)'
+        'INSERT INTO results (id, transaction_id, action_index, status, message, response_payload) VALUES (?, ?, ?, ?, ?, ?)'
       );
 
       insert.run(
         'f23e4567-e89b-12d3-a456-426614174000',
         transactionId,
-        actionId1,
+        0,
         'success',
         'First result',
         null
@@ -698,7 +704,7 @@ describe('Database Migrations', () => {
         insert.run(
           'h23e4567-e89b-12d3-a456-426614174000',
           transactionId,
-          'i23e4567-e89b-12d3-a456-426614174000',
+          0,
           'success',
           'Second result',
           null
@@ -1140,9 +1146,9 @@ describe('Database Migrations', () => {
       expect(action).toEqual({ action_index: 0, status: 'SHIPPED' });
 
       const result = upgraded
-        .prepare("SELECT action_index, action_id FROM results WHERE id = 'legacy-result'")
-        .get() as { action_index: number; action_id: string };
-      expect(result).toEqual({ action_index: 0, action_id: 'legacy-action' });
+        .prepare("SELECT action_index, status FROM results WHERE id = 'legacy-result'")
+        .get() as { action_index: number; status: string };
+      expect(result).toEqual({ action_index: 0, status: 'SUCCESS' });
 
       upgraded
         .prepare(
@@ -1157,13 +1163,44 @@ describe('Database Migrations', () => {
           .run(transactionId)
       ).toThrow();
 
-      const resultFk = upgraded.prepare('PRAGMA foreign_key_list(results)').all() as Array<{
-        table: string;
-        from: string;
-      }>;
-      expect(resultFk).toContainEqual(expect.objectContaining({ table: 'actions', from: 'action_id' }));
-
       upgraded.close();
+    });
+
+    it('creates canonical Action and Result columns without retained legacy fields', () => {
+      const db = initializeDatabase(testDbPath);
+      const actionColumns = db
+        .prepare('PRAGMA table_info(actions)')
+        .all() as Array<{ name: string }>;
+      const resultColumns = db
+        .prepare('PRAGMA table_info(results)')
+        .all() as Array<{ name: string }>;
+
+      expect(actionColumns.map((column) => column.name)).toEqual([
+        'id',
+        'transaction_id',
+        'action_index',
+        'target_system',
+        'transformed_payload',
+        'status',
+        'idempotency_key',
+        'created_at',
+        'updated_at',
+        'logged_to_core_at',
+      ]);
+      expect(resultColumns.map((column) => column.name)).toEqual([
+        'id',
+        'transaction_id',
+        'action_index',
+        'http_status',
+        'response_payload',
+        'status',
+        'message',
+        'idempotency_key',
+        'created_at',
+        'logged_to_core_at',
+      ]);
+
+      db.close();
     });
 
     it('is idempotent when initialization runs again', () => {

@@ -24,11 +24,20 @@ export { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 export { HealthCheck } from './webhooks/health-check.js';
 export type { HealthStatus } from './webhooks/health-check.js';
 export { AppDatabaseClient, MockAppClient } from './webhooks/app-client.js';
+export {
+  HttpLearningClient,
+  InMemoryLearningClient,
+} from './targets/learning-client.js';
 export type {
   AppClient,
   AppIdentifier,
   AppMappingFixture,
 } from './webhooks/app-client.js';
+export type {
+  LearningClient,
+  LearningDeliveryResponse,
+  HttpLearningClientOptions,
+} from './targets/learning-client.js';
 export type {
   WebhookAdapter,
   WebhookAdapterContext,

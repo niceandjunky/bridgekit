@@ -27,9 +27,9 @@ describe('PUT /actions/:id/status', () => {
     `).run(transactionId, 'hr', 'override-test', randomUUID(), '{}');
     routeDb.prepare(`
       INSERT INTO actions (
-        id, transaction_id, action_type, status, raw_payload
-      ) VALUES (?, ?, ?, ?, ?)
-    `).run(actionId, transactionId, 'sync-to-hr', 'PROCESSING', '{}');
+        id, transaction_id, action_index, target_system, status, transformed_payload
+      ) VALUES (?, ?, 0, ?, ?, ?)
+    `).run(actionId, transactionId, 'hr', 'PROCESSING', '{}');
 
     fastify = Fastify();
     registerActionStatusRoute(fastify, routeDb, 'override-secret');

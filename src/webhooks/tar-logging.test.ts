@@ -217,7 +217,7 @@ describe('TAR Logging', () => {
       const actionsAfterFirst = db
         .prepare('SELECT COUNT(*) as count FROM actions')
         .get() as any;
-      expect(actionsAfterFirst.count).toBe(1);
+      expect(actionsAfterFirst.count).toBe(2);
 
       const second = await ingest(event);
       expect(second.statusCode).toBe(202);
@@ -227,7 +227,7 @@ describe('TAR Logging', () => {
       const actionsAfterSecond = db
         .prepare('SELECT COUNT(*) as count FROM actions')
         .get() as any;
-      expect(actionsAfterSecond.count).toBe(1);
+      expect(actionsAfterSecond.count).toBe(2);
     });
   });
 
@@ -237,9 +237,12 @@ describe('TAR Logging', () => {
       await processTriggers();
 
       const actions = db.prepare('SELECT * FROM actions').all();
-      expect(actions.length).toBe(1);
+      expect(actions.length).toBe(2);
 
-      const action = actions[0] as any;
+      const action = actions.find(
+        (candidate) => (candidate as { target_system: string }).target_system === 'cornerstone',
+      ) as any;
+      expect(action).toBeDefined();
       expect(action.target_system).toBe('cornerstone');
       expect(action.created_at).toBeDefined();
     });

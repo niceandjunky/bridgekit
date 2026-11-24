@@ -96,6 +96,26 @@ describe('env schema', () => {
       expect(result.HMAC_VERIFY).toBe('false');
     });
 
+    describe('Learning HTTP validation', () => {
+      it('requires delivery credentials for production outbound processing', () => {
+        expect(() => envSchema.parse({
+          HMAC_VERIFY: 'false',
+          NODE_ENV: 'production',
+          SHIPPING_DRIVER: 'none',
+          MOCK_OUTBOUND: 'false',
+        })).toThrow(/LEARNING_API_URL/);
+      });
+
+      it('allows production mock mode without Learning credentials', () => {
+        expect(() => envSchema.parse({
+          HMAC_VERIFY: 'false',
+          NODE_ENV: 'production',
+          SHIPPING_DRIVER: 'none',
+          MOCK_OUTBOUND: 'true',
+        })).not.toThrow();
+      });
+    });
+
     it('should accept HMAC_VERIFY=true with secret', () => {
       const result = envSchema.parse({
         HMAC_VERIFY: 'true',
@@ -205,7 +225,12 @@ describe('env schema', () => {
     });
 
     it('should accept production', () => {
-      const result = envSchema.parse({ NODE_ENV: 'production', HR_WEBHOOK_SECRET: 'test', SHIPPING_URL: 'http://localhost:3000' });
+      const result = envSchema.parse({
+        NODE_ENV: 'production',
+        MOCK_OUTBOUND: 'true',
+        HR_WEBHOOK_SECRET: 'test',
+        SHIPPING_URL: 'http://localhost:3000',
+      });
       expect(result.NODE_ENV).toBe('production');
     });
 
@@ -343,6 +368,18 @@ describe('env schema', () => {
   });
 
   describe('full valid configurations', () => {
+    it('accepts Learning HTTP delivery configuration', () => {
+      const result = envSchema.parse({
+        HMAC_VERIFY: 'false',
+        SHIPPING_DRIVER: 'none',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
+      });
+
+      expect(result.LEARNING_API_URL).toBe('https://learning.example.test/api');
+      expect(result.LEARNING_API_TOKEN).toBe('learning-token');
+    });
+
     it('should validate a full configuration with HMAC_VERIFY=false and shipping disabled', () => {
       const result = envSchema.parse({
         HMAC_VERIFY: 'false',
@@ -364,6 +401,7 @@ describe('env schema', () => {
         HR_WEBHOOK_SECRET: 'secret-key-12345',
         PORT: '8080',
         NODE_ENV: 'production',
+        MOCK_OUTBOUND: 'true',
         SHIPPING_DRIVER: 'mcp_rpc',
         SHIPPING_URL: 'https://core.example.com/rpc',
         RETENTION_DAYS_SHIPPED: '14',

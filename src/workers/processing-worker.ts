@@ -14,11 +14,15 @@ import { fileURLToPath } from 'url';
 import { parentPort } from 'worker_threads';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
+import { HttpLearningClient } from '../targets/learning-client.js';
+import { config } from '../env.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ProcessingWorkerData {
   dbPath: string;
+  learningApiUrl?: string;
+  learningApiToken?: string;
 }
 
 /**
@@ -29,7 +33,19 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
   const db = new Database(dbPath);
   try {
     db.pragma('journal_mode = WAL');
-    const processor = new TriggerProcessor(db, { appClient: new AppDatabaseClient(db) });
+    const learningApiUrl = configData?.learningApiUrl ?? config.learningApiUrl;
+    const learningApiToken = configData?.learningApiToken ?? config.learningApiToken;
+    const processor = new TriggerProcessor(db, {
+      appClient: new AppDatabaseClient(db),
+      ...(learningApiUrl && learningApiToken
+        ? {
+            learningClient: new HttpLearningClient({
+              baseUrl: learningApiUrl,
+              token: learningApiToken,
+            }),
+          }
+        : {}),
+    });
     const processed = await processor.processPending();
     console.log(`[processing-worker] Processed ${processed} trigger(s)`);
     return processed;

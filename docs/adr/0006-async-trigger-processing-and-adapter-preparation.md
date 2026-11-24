@@ -1,8 +1,8 @@
 # ADR-0006: Async Trigger Processing and Identity-Aware Adapter Preparation
 
-**Status:** Accepted  
-**Date:** 2026-11-24  
-**Authors:** @niceandjunky, Copilot  
+**Status:** Accepted
+**Date:** 2026-11-24
+**Authors:** @niceandjunky, Copilot
 **Related:** ADR-0001, ADR-0004, ADR-0005
 
 ---
@@ -16,7 +16,7 @@ Adapters use a breaking, identity-aware contract with two distinct phases:
 - `prepare(trigger, context)` may read the mapping ledger through an injected `AppClient` and resolve target dependencies.
 - `transform(trigger, prepared, context)` is synchronous and deterministic, producing an Action payload, target operation, and optional mapping intent.
 
-The processor injects canonical `AppClient` identifiers, resolves target clients by `targetSystem`, and keeps all persistence behind `TARLogger`. Webhook handlers and Adapters do not write TAR tables directly.
+The processor injects canonical `AppClient` identifiers, resolves target clients by `targetSystem`, and keeps TAR reads and writes behind `TARLogger`. `TARLogger` is the SQLite outbox boundary; Core receives canonical TAR records later through the shipping worker. Webhook handlers and Adapters do not write TAR tables directly.
 
 ## Multi-Adapter TAR Model
 
@@ -32,8 +32,8 @@ A Trigger with no matching Adapters is marked `processed`. Otherwise, the proces
 
 Failure categories are `TRANSFORMATION`, `APP_CLIENT`, `DELIVERY`, `MAPPING_PERSISTENCE`, and `INTERNAL`:
 
-- Missing or invalid source data and missing mappings are terminal unless a documented retry policy says otherwise.
-- Transient database and target failures are retryable.
+- Missing or invalid source data, missing referenced mappings, and constraint violations are terminal unless a documented retry policy says otherwise.
+- Unavailable mapping databases, `5xx` responses, and ambiguous network failures are retryable.
 - A delivery error that may have reached the target is marked ambiguous and uses the target client's stable idempotency key.
 - If delivery succeeds but `createMapping` fails, processing retries mapping persistence only and must not redeliver.
 
@@ -41,7 +41,7 @@ Failure categories are `TRANSFORMATION`, `APP_CLIENT`, `DELIVERY`, `MAPPING_PERS
 
 `AppClient` accepts canonical entity and system identifiers and raises `AppClientError` with `operation`, `reason`, and `cause`. Reasons distinguish `MAPPING_NOT_FOUND`, `DATABASE_UNAVAILABLE`, and `CONSTRAINT_VIOLATION` so retry policy is not inferred from generic error text.
 
-The first production Adapter is HR `new-employee-joins` to Learning. It may resolve an optional manager mapping, transforms the employee into a Learning creation operation, and records a mapping intent. `TriggerProcessor` delivers through an injected `LearningClient`, then calls `createMapping` after success. The production client is HTTP-based and reads its endpoint and token from environment configuration; tests use an in-memory client with the default `AppDatabaseClient`.
+The first production Adapter is HR `new-employee-joins` to Learning. It may resolve an optional manager mapping, transforms the employee into a Learning creation operation, and records a mapping intent. `TriggerProcessor` delivers through an injected `LearningClient`, then calls `createMapping` after success. The production client is HTTP-based, sends `Idempotency-Key`, and reads `LEARNING_API_URL` plus `LEARNING_API_TOKEN`; tests use an in-memory client with the default `AppDatabaseClient`. Real production outbound mode rejects missing Learning credentials.
 
 ## Worker and Persistence Consequences
 

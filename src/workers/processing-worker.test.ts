@@ -1,0 +1,67 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { initializeDatabase } from '../db/database.js';
+import { runProcessingWorker } from './processing-worker.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const testDbPath = path.join(
+  __dirname,
+  '../../.test-data/processing-worker.db',
+);
+
+afterEach(() => {
+  fs.rmSync(testDbPath, { force: true });
+});
+
+describe('runProcessingWorker', () => {
+  it('processes a production HR trigger with the default database client in mock mode', async () => {
+    const db = initializeDatabase(testDbPath);
+    db.prepare(`
+      INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
+    `).run();
+    db.prepare(`
+      INSERT INTO entities (id, name, zod_schema) VALUES ('Employee', 'Employee', '{}')
+    `).run();
+    db.prepare(`
+      INSERT INTO triggers (
+        id, source_system, event_type, source_id, raw_payload, idempotency_key
+      ) VALUES (
+        'transaction-1', 'hr', 'new-employee-joins', 'event-1', ?, 'transaction-1#trigger'
+      )
+    `).run(JSON.stringify({
+      specversion: '1.0',
+      data: {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+    }));
+    db.close();
+
+    const processed = await runProcessingWorker({
+      dbPath: testDbPath,
+      learningApiUrl: 'https://learning.example.test/api',
+      learningApiToken: 'test-token',
+    });
+
+    const resultDb = initializeDatabase(testDbPath);
+    const trigger = resultDb
+      .prepare('SELECT status FROM triggers WHERE id = ?')
+      .get('transaction-1') as { status: string };
+    const mapping = resultDb
+      .prepare(`
+        SELECT external_id
+        FROM mappings
+        WHERE entity_id = 'Employee' AND internal_id = 'employee-1'
+      `)
+      .get() as { external_id: string };
+    resultDb.close();
+
+    expect(processed).toBe(1);
+    expect(trigger.status).toBe('processed');
+    expect(mapping.external_id).toBe('mock-transaction-1#0');
+  });
+});
