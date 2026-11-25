@@ -37,6 +37,9 @@ export const envSchema = z
     MOCK_OUTBOUND: z
       .enum(['true', 'false'])
       .default('false'),
+    APP_DB_DRIVER: z
+      .enum(['sqlite', 'postgres', 'mysql', 'mariadb'])
+      .default('sqlite'),
     LEARNING_API_URL: z
       .string()
       .url()
@@ -141,6 +144,14 @@ export const envSchema = z
         });
       }
     }
+
+    if (data.APP_DB_DRIVER !== 'sqlite') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `APP_DB_DRIVER=${data.APP_DB_DRIVER} is Planned; the only Current APP Database driver is sqlite`,
+        path: ['APP_DB_DRIVER'],
+      });
+    }
   });
 
 type ConfigType = z.infer<typeof envSchema>;
@@ -173,6 +184,12 @@ export function validateSystemConfigs(
   registry: Readonly<Record<string, SystemRegistryEntry>> = SYSTEM_REGISTRY,
 ): SystemConfigs {
   validateRegistry(registry);
+  const selectedAppDriver = environment.APP_DB_DRIVER ?? registry.app?.type ?? 'sqlite';
+  if (selectedAppDriver !== 'sqlite') {
+    throw new Error(
+      `APP_DB_DRIVER=${selectedAppDriver} is Planned; the only Current APP Database driver is sqlite`,
+    );
+  }
   const systems: Record<string, SystemConfig> = {};
   const defaultPollIntervals: Record<string, number> = {
     app: 360,
@@ -272,6 +289,7 @@ export const config: Readonly<{
   port: ConfigType['PORT'];
   nodeEnv: ConfigType['NODE_ENV'];
   mockOutbound: ConfigType['MOCK_OUTBOUND'];
+  appDatabaseDriver: ConfigType['APP_DB_DRIVER'];
   learningApiUrl: ConfigType['LEARNING_API_URL'];
   learningApiToken: ConfigType['LEARNING_API_TOKEN'];
   processingIntervalMs: ConfigType['PROCESSING_INTERVAL_MS'];
@@ -290,6 +308,7 @@ export const config: Readonly<{
   port: parsedEnv.PORT,
   nodeEnv: parsedEnv.NODE_ENV,
   mockOutbound: parsedEnv.MOCK_OUTBOUND,
+  appDatabaseDriver: parsedEnv.APP_DB_DRIVER,
   learningApiUrl: parsedEnv.LEARNING_API_URL,
   learningApiToken: parsedEnv.LEARNING_API_TOKEN,
   processingIntervalMs: parsedEnv.PROCESSING_INTERVAL_MS,

@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parentPort, workerData } from 'worker_threads';
@@ -8,11 +7,13 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { HttpLearningClient } from '../targets/learning-client.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
+import { initializeAppPersistence } from '../db/database.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ActionDeliveryWorkerData {
   dbPath: string;
+  driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   learningApiUrl?: string;
   learningApiToken?: string;
   mockOutbound?: boolean;
@@ -20,6 +21,7 @@ export interface ActionDeliveryWorkerData {
 
 const actionDeliveryWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
+  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   learningApiUrl: z.url().optional(),
   learningApiToken: z.string().min(1).optional(),
   mockOutbound: z.boolean().optional(),
@@ -30,10 +32,11 @@ export async function runActionDeliveryWorker(
 ): Promise<number> {
   const dbPath = configData?.dbPath
     || path.join(__dirname, '../../.data/app.db');
-  const db = new Database(dbPath);
+  const db = initializeAppPersistence({
+    connection: dbPath,
+    driver: configData?.driver ?? 'sqlite',
+  });
   try {
-    db.pragma('journal_mode = WAL');
-    db.pragma('busy_timeout = 5000');
     const learningApiUrl =
       configData?.learningApiUrl ?? config.learningApiUrl;
     const learningApiToken =

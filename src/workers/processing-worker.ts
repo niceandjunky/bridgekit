@@ -8,7 +8,6 @@
  * All errors are caught and logged; worker never crashes the parent.
  */
 
-import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parentPort, workerData } from 'worker_threads';
@@ -17,15 +16,18 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
+import { initializeAppPersistence } from '../db/database.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ProcessingWorkerData {
   dbPath: string;
+  driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
 }
 
 const processingWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
+  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
 });
 
 /**
@@ -33,10 +35,11 @@ const processingWorkerDataSchema = z.object({
  */
 async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<number> {
   const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
-  const db = new Database(dbPath);
+  const db = initializeAppPersistence({
+    connection: dbPath,
+    driver: configData?.driver ?? 'sqlite',
+  });
   try {
-    db.pragma('journal_mode = WAL');
-    db.pragma('busy_timeout = 5000');
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       maxAttempts: config.triggerProcessingMaxAttempts,

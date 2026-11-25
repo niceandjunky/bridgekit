@@ -12,7 +12,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
-import { initializeDatabase } from './database.js';
+import {
+  initializeAppPersistence,
+  initializeDatabase,
+} from './database.js';
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import Database from 'better-sqlite3';
@@ -38,6 +41,34 @@ describe('Database Migrations', () => {
     if (fs.existsSync(testDbPath)) {
       fs.unlinkSync(testDbPath);
     }
+  });
+
+  describe('APP persistence driver selection', () => {
+    it('rejects a Planned driver without creating or migrating its database', () => {
+      const nonSqlitePath = path.join(
+        path.dirname(testDbPath),
+        'planned-postgres.db',
+      );
+
+      expect(() => initializeAppPersistence({
+        driver: 'postgres',
+        connection: nonSqlitePath,
+      })).toThrow(
+        'APP Database driver postgres is Planned; the only Current driver is sqlite',
+      );
+      expect(fs.existsSync(nonSqlitePath)).toBe(false);
+    });
+
+    it('initializes and exposes the selected SQLite persistence driver', () => {
+      const persistence = initializeAppPersistence({
+        driver: 'sqlite',
+        connection: testDbPath,
+      });
+
+      expect(persistence.driver).toBe('sqlite');
+      expect(() => persistence.checkHealth()).not.toThrow();
+      persistence.close();
+    });
   });
 
   describe('triggers table', () => {

@@ -3,6 +3,29 @@ import { z } from 'zod';
 import { envSchema, formatValidationError, getRequiredEnvVars, validateSystemConfigs } from './env.js';
 
 describe('per-system environment configuration', () => {
+  it('selects only the Current SQLite APP Database driver', () => {
+    expect(validateSystemConfigs({
+      APP_DB_DRIVER: 'sqlite',
+      APP_DB_CONNECTION: './data/app.db',
+      HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
+      LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+    }).app).toMatchObject({
+      type: 'sqlite',
+      connection: './data/app.db',
+    });
+
+    for (const driver of ['postgres', 'mysql', 'mariadb'] as const) {
+      expect(() => validateSystemConfigs({
+        APP_DB_DRIVER: driver,
+        APP_DB_CONNECTION: './data/app.db',
+        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
+        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+      })).toThrow(
+        `APP_DB_DRIVER=${driver} is Planned; the only Current APP Database driver is sqlite`,
+      );
+    }
+  });
+
   it('returns database-specific required variables', () => {
     expect(getRequiredEnvVars('sqlite')).toEqual(['APP_DB_CONNECTION']);
     expect(getRequiredEnvVars('sqlite', 'app')).toEqual(['APP_DB_CONNECTION']);

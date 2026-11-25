@@ -32,6 +32,7 @@ Important runtime settings:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `APP_DB_DRIVER` | `sqlite` | APP Database driver; only SQLite is Current |
 | `APP_DB_CONNECTION` | Required | SQLite APP Database path |
 | `HR_DB_CONNECTION` | Required | HR system database connection |
 | `LEARNING_DB_CONNECTION` | Required | Learning system database connection |
@@ -88,7 +89,7 @@ When `HMAC_VERIFY=true`, include a valid `x-zip-signature` header.
 
 Webhook ingestion writes a pending Trigger synchronously, and the processing worker later writes the complete set of destination Actions and their Results. No external Core ledger is contacted or backfilled.
 
-The default direct-initialization path is `.data/app.db`; production startup uses `APP_DB_CONNECTION`.
+The default direct-initialization path is `.data/app.db`; production startup uses `APP_DB_DRIVER` and `APP_DB_CONNECTION`. `APP_DB_DRIVER=sqlite` is the only Current selection. PostgreSQL, MySQL, and MariaDB are Planned and fail configuration validation without opening or migrating their configured connection.
 
 Inspect a configured SQLite database with:
 

@@ -3,25 +3,18 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import Database from 'better-sqlite3';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../db/database.js';
 import { DeduplicationEngine, DeduplicationError } from './deduplication-engine.js';
 
 describe('DeduplicationEngine', () => {
   let engine: DeduplicationEngine;
-  let db: Database.Database;
+  let db: DatabaseConnection;
 
   beforeEach(() => {
-    db = new Database(':memory:');
-    
-    // Create dedup_cache table
-    db.exec(`
-      CREATE TABLE dedup_cache (
-        source_system TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (source_system, source_id)
-      )
-    `);
+    db = initializeDatabase(':memory:');
 
     engine = new DeduplicationEngine();
   });
@@ -92,7 +85,7 @@ describe('DeduplicationEngine', () => {
 
   describe('error handling', () => {
     it('throws DeduplicationError when database is closed', () => {
-      const closedDb = new Database(':memory:');
+      const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
       expect(() => engine.checkDup(closedDb, 'hr', 'event-123')).toThrow(

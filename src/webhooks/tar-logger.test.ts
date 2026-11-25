@@ -4,13 +4,15 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID } from 'crypto';
-import Database from 'better-sqlite3';
 import { TARLogger, TriggerLogError } from './tar-logger.js';
-import { initializeDatabase } from '../db/database.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../db/database.js';
 
 describe('TARLogger', () => {
   let logger: TARLogger;
-  let db: Database.Database;
+  let db: DatabaseConnection;
 
   beforeEach(() => {
     db = initializeDatabase(':memory:');
@@ -64,7 +66,7 @@ describe('TARLogger', () => {
     });
 
     it('throws TriggerLogError on database error', () => {
-      const closedDb = new Database(':memory:');
+      const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
       expect(() =>
@@ -115,7 +117,7 @@ describe('TARLogger', () => {
     });
 
     it('throws TriggerLogError on database error', () => {
-      const closedDb = new Database(':memory:');
+      const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
       expect(() =>
@@ -231,7 +233,7 @@ describe('TARLogger', () => {
     });
 
     it('throws TriggerLogError on database error', () => {
-      const closedDb = new Database(':memory:');
+      const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
       expect(() =>
@@ -252,7 +254,7 @@ describe('TARLogger', () => {
     });
 
     it('throws TriggerLogError on database error', () => {
-      const closedDb = new Database(':memory:');
+      const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
       expect(() =>

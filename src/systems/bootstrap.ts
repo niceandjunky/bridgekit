@@ -16,13 +16,14 @@ import {
   type SystemConfigs,
 } from '../env.js';
 import {
+  checkAppPersistenceHealth,
   initializeDatabase,
-  type DatabaseConnection,
+  type AppPersistence,
 } from '../db/database.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
-  database: DatabaseConnection;
+  database: AppPersistence;
   connections: Readonly<Record<string, SystemConnectionState>>;
   workers: readonly BootstrapWorker[];
   scheduler: WorkerScheduler;
@@ -78,7 +79,7 @@ export interface BootstrapDependencies {
     environment?: Readonly<Record<string, string | undefined>>,
     registry?: Readonly<Record<string, SystemRegistryEntry>>,
   ) => SystemConfigs;
-  initializeDatabase: (dbPath?: string) => DatabaseConnection;
+  initializeDatabase: (dbPath?: string) => AppPersistence;
   initializeSystemConnection: (
     name: string,
     config: SystemConfig,
@@ -104,10 +105,11 @@ const workerExtension = path.extname(modulePath);
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
 ): readonly BootstrapWorker[] {
-  const appConnection = systemConfigs.app?.connection;
-  if (!appConnection) {
+  const appConfig = systemConfigs.app;
+  if (!appConfig) {
     throw new Error('APP system configuration is required for worker data');
   }
+  const appConnection = appConfig.connection;
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
@@ -117,6 +119,7 @@ function createDefaultWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
+          driver: appConfig.type,
         },
       },
     },
@@ -131,6 +134,7 @@ function createDefaultWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
+          driver: appConfig.type,
           ...(config.learningApiUrl
             ? { learningApiUrl: config.learningApiUrl }
             : {}),
@@ -149,6 +153,7 @@ function createDefaultWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
+          driver: appConfig.type,
           retentionDays: config.retentionDays,
           cleanupIntervalMs: config.cleanupIntervalMs,
         },
@@ -167,7 +172,7 @@ const defaultDependencies: BootstrapDependencies = {
   initializeSystemConnection: async (name, config) => {
     if (config.type === 'sqlite') {
       const database = initializeDatabase(config.connection);
-      database.prepare('SELECT 1').get();
+      checkAppPersistenceHealth(database);
       return database;
     }
 
@@ -217,14 +222,14 @@ export async function bootstrap(
     throw bootstrapError(2, 'environment validation', error);
   }
 
-  let database: DatabaseConnection | undefined;
+  let database: AppPersistence | undefined;
   try {
     const appConfig = systemConfigs.app;
     if (!appConfig) {
       throw new Error('APP system configuration is required');
     }
     database = dependencies.initializeDatabase(appConfig.connection);
-    database.prepare('SELECT 1').get();
+    checkAppPersistenceHealth(database);
   } catch (error) {
     if (database !== undefined) {
       try {

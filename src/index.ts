@@ -4,8 +4,15 @@
  * Main entry point for the application.
  */
 
-export { initializeDatabase } from './db/database.js';
-export type { DatabaseConnection } from './db/database.js';
+export {
+  initializeAppPersistence,
+  initializeDatabase,
+} from './db/database.js';
+export type {
+  AppPersistence,
+  AppPersistenceOptions,
+  DatabaseConnection,
+} from './db/database.js';
 export { bootstrap } from './systems/bootstrap.js';
 export type {
   BootstrapContext,

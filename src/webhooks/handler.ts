@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import Database from 'better-sqlite3';
+import type { AppPersistence } from '../db/database.js';
 import { validateHMACSignature } from './hmac.js';
 import { PayloadValidator, ValidationError } from './payload-validator.js';
 import { DeduplicationEngine } from './deduplication-engine.js';
@@ -32,7 +32,7 @@ export interface WebhookResult {
 
 export class WebhookHandler {
   constructor(
-    private db: Database.Database,
+    private db: AppPersistence,
     private config: WebhookHandlerConfig,
     private validator: PayloadValidator,
     private deduplicationEngine: DeduplicationEngine,

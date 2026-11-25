@@ -1,5 +1,5 @@
-import type Database from 'better-sqlite3';
 import { ZodError } from 'zod';
+import type { AppPersistence } from '../db/database.js';
 import {
   findAdapters,
   type TransformedOperation,
@@ -52,7 +52,7 @@ export class TriggerProcessor {
   private readonly maxAttempts: number;
 
   public constructor(
-    private readonly db: Database.Database,
+    private readonly db: AppPersistence,
     private readonly options: TriggerProcessorOptions,
   ) {
     this.tarLogger = options.tarLogger ?? new TARLogger();
@@ -148,8 +148,10 @@ export class TriggerProcessor {
     }
 
     this.db.transaction(() => {
-      this.tarLogger.logActionSet(this.db, trigger.transactionId, actions.map(
-        ({ operation, ...action }) => ({
+      this.tarLogger.logActionSet(
+        this.db,
+        trigger.transactionId,
+        actions.map(({ operation, ...action }) => ({
           ...action,
           operation: operation.operation,
           transformedPayload: operation.payload,
@@ -159,9 +161,13 @@ export class TriggerProcessor {
           ...(operation.mappingIntent
             ? { mappingIntent: operation.mappingIntent }
             : {}),
-        }),
-      ));
-      this.tarLogger.updateTriggerStatus(this.db, trigger.transactionId, 'processed');
+        })),
+      );
+      this.tarLogger.updateTriggerStatus(
+        this.db,
+        trigger.transactionId,
+        'processed',
+      );
     })();
   }
 
