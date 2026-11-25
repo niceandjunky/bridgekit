@@ -1,9 +1,9 @@
 /**
- * Database initialization and migrations for the fallback buffer
+ * Database initialization and migrations for the authoritative APP Database.
  * 
  * This module manages SQLite schema creation and upgrades,
  * following ADR-0002 requirements:
- * - triggers table: stores Trigger objects for the fallback buffer
+ * - triggers table: stores authoritative Trigger objects
  * - dedup_cache table: stores recently seen event IDs for deduplication
  * 
  * All migrations are idempotent; they can be run multiple times
@@ -20,11 +20,12 @@ import { migratePluggableArchitectureTables } from './migrations/008_add_pluggab
 import { enforceMappedIdentityUniqueness } from './migrations/009_enforce_mapped_identity_uniqueness.js';
 import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action_results.js';
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
+import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export type DatabaseConnection = Database.Database;
-export type ActionStatus = 'PENDING' | 'SHIPPED' | 'FAILED' | 'PROCESSING';
+export type ActionStatus = 'PENDING' | 'FAILED' | 'PROCESSING';
 
 export interface ActionRecord {
   id: string;
@@ -35,7 +36,6 @@ export interface ActionRecord {
   status: ActionStatus;
   created_at: string;
   updated_at: string;
-  logged_to_core_at: string | null;
 }
 
 export interface SystemRecord {
@@ -122,11 +122,11 @@ export interface ReconciliationRunRecord {
 /**
  * Initialize the database with migrations.
  * 
- * @param dbPath - Path to the SQLite database file (defaults to .data/core-fallback.db)
+ * @param dbPath - Path to the SQLite database file (defaults to .data/app.db)
  * @returns An open Database connection ready for queries
  */
 export function initializeDatabase(dbPath?: string): DatabaseConnection {
-  const finalPath = dbPath || path.join(__dirname, '../../.data/core-fallback.db');
+  const finalPath = dbPath || path.join(__dirname, '../../.data/app.db');
   
   // Create parent directory if it doesn't exist
   const dir = path.dirname(finalPath);
@@ -174,6 +174,7 @@ function runMigrations(db: DatabaseConnection): void {
     { version: 9, name: 'Enforce mapped identity uniqueness', fn: enforceMappedIdentityUniqueness },
     { version: 10, name: 'Canonical TAR action and result tables', fn: migrateCanonicalTarTables },
     { version: 11, name: 'Trigger processing claim timestamp', fn: addTriggerProcessingClaim },
+    { version: 12, name: 'Remove Core shipping metadata', fn: removeShippingMetadata },
   ];
 
   for (const migration of migrations) {
@@ -191,7 +192,7 @@ function runMigrations(db: DatabaseConnection): void {
 /**
  * Migration 1: Create triggers table
  * 
- * Stores Trigger objects from the fallback buffer.
+ * Stores authoritative Trigger objects.
  * Schema matches ADR-0002 requirements.
  */
 function createTriggersTable(db: DatabaseConnection): void {

@@ -215,14 +215,8 @@ RECRUITMENT_WEBHOOK_SECRET=<your-secret>
 PORT=3000
 NODE_ENV=development|production|test
 
-# Shipping (sending logs to Core)
-SHIPPING_URL=http://localhost:9000/rpc
-SHIPPING_SECRET=<your-core-secret>
-SHIPPING_INTERVAL_MS=60000
-
 # Cleanup (retention policy)
-RETENTION_DAYS_SHIPPED=7
-RETENTION_DAYS_UNSHIPPED=30
+RETENTION_DAYS=30
 ```
 
 ## Database Schema
@@ -236,9 +230,8 @@ triggers (
   event_type TEXT,             -- e.g., 'new-employee-joins'
   source_id TEXT,              -- CloudEvents id (for dedup)
   raw_payload JSON,            -- Full CloudEvents payload
-  status TEXT,                 -- 'pending', 'shipped', etc.
-  created_at TIMESTAMP,
-  logged_to_core_at TIMESTAMP
+  status TEXT,                 -- pending | processing | processed
+  created_at TIMESTAMP
 )
 ```
 

@@ -223,7 +223,7 @@ export class TARLogger {
     db: Database.Database,
     transactionId: string,
     actionIndex: number,
-    status: 'PENDING' | 'SHIPPED' | 'FAILED' | 'PROCESSING'
+    status: 'PENDING' | 'FAILED' | 'PROCESSING'
   ): void {
     try {
       db.prepare(

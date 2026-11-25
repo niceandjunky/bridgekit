@@ -132,30 +132,9 @@ A Bree worker periodically scans Core for Actions marked `FAILED` or `RETRY_PEND
 
 **Key Insight:** Retries are *not* re-invocations of the original Trigger. They are **new Trigger events** replaying the previously-transformed payload. This guarantees idempotency at the HTTP level (you can replay safely) and keeps workers stateless (they don't need to reconstruct or deserialize original Trigger state).
 
-### 5. Resilience: Core MCP Downtime
+### 5. Resilience: Authoritative APP Persistence
 
-If the Core audit ledger (accessed via MCP) becomes unreachable:
-
-#### **Fallback Buffer (SQLite)**
-- Fastify/Bree catches MCP call failures (network error, Core DB down).
-- Instead of crashing, the app writes failed MCP operations to a local SQLite buffer (`.data/core-fallback.db`).
-- Operations are written in **strict FIFO order** to maintain event causality.
-- Each buffered operation is **assigned an idempotency key** (same as the original MCP call).
-
-#### **Background Flush**
-- A Bree worker runs every 5 minutes: "is Core reachable?"
-- If yes, flush the buffer to Core in FIFO order.
-- If a flush MCP call fails, re-queue it; retry up to 10 times.
-- If a MCP call in the buffer has an idempotency key that already exists in Core, skip it (deduplication).
-
-#### **Observability**
-- If the buffer has >100 unacked operations and Core is still unreachable after 10 minutes, emit a critical alert (email, Slack, PagerDuty).
-- Fastify continues accepting webhooks and buffering; it does not block or return 503 (graceful degradation).
-
-#### **Recovery**
-- Once Core is reachable, the buffer flushes automatically.
-- Full audit trail is reconstructed in Core; the system resumes normal operation.
-- An incident report is generated (transaction count, duration of outage, any operations flushed).
+The APP Database is the authoritative TAR store. Trigger ingestion, Action durability, and Result persistence do not depend on a remote audit service. Fastify returns an explicit error only when the APP Database cannot durably accept a Trigger.
 
 ### 6. Adapter Contract & Error Handling
 
@@ -261,8 +240,8 @@ try {
 
 ### Negative / Tradeoffs
 - ⚠️ Adapters must be pure functions; complex multi-step transformations must be decomposed into smaller adapters or extracted to helper functions.
-- ⚠️ Fallback buffer adds a local SQLite dependency; requires monitoring and cleanup if the buffer grows too large.
-- ⚠️ TAR logging creates 3 MCP calls per Action; this is intentional (audit trail fidelity) but requires careful MCP error handling.
+- ⚠️ The APP Database requires monitoring, backup, and retention management.
+- ⚠️ TAR logging creates multiple local database writes per Action and must preserve durability.
 - ⚠️ Event-type routing via pattern matching is powerful but requires discipline (adapter naming conventions must be enforced).
 
 ---
@@ -273,7 +252,7 @@ try {
 - **docs/agents/domain.md:** References this ADR when defining domain vocabulary.
 - **src/adapters/template.adapter.ts:** Scaffolding for new adapters (AI-agent-ready).
 - **ADR-0005:** Pluggable Multi-System Architecture. Extends TAR to multi-system context with Polling Workers, Reconciliation Workers, and AppClient for identity mapping lookups.
-- **ADR-0002:** SQLite Primary Logging. TAR events are logged to local SQLite before shipping to Core.
+- **ADR-0002:** The APP Database is the sole authoritative TAR store.
 
 ---
 
@@ -282,7 +261,6 @@ try {
 - **Multi-destination Actions:** If an Action needs to target multiple systems, decompose into separate Actions (one per destination) for clarity. Each Action is retried independently.
 - **Event Transformation Pipeline:** If Trigger-to-Action transformation requires multiple steps, extract helper functions or intermediate adapters (e.g., `recruitment-candidate-hired-to-common-schema`, then `common-schema-to-hr`).
 - **Adaptive Retry Strategy:** Currently, retries follow a fixed 3-attempt limit. Future: add configurable backoff, circuit breakers, or dead-letter queues per adapter.
-- **MCP Streaming:** If Core audit ledger logs become very large, consider streaming pagination via `core_get_transaction` queries.
 
 ---
 

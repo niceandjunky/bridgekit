@@ -16,7 +16,7 @@ Adapters use a breaking, identity-aware contract with two distinct phases:
 - `prepare(trigger, context)` may read the mapping ledger through an injected `AppClient` and resolve target dependencies.
 - `transform(trigger, prepared, context)` is synchronous and deterministic, producing an Action payload, target operation, and optional mapping intent.
 
-The processor injects canonical `AppClient` identifiers, resolves target clients by `targetSystem`, and keeps TAR reads and writes behind `TARLogger`. `TARLogger` is the SQLite outbox boundary; Core receives canonical TAR records later through the shipping worker. Webhook handlers and Adapters do not write TAR tables directly.
+The processor injects canonical `AppClient` identifiers, resolves target clients by `targetSystem`, and keeps authoritative TAR reads and writes behind `TARLogger`. Webhook handlers and Adapters do not write TAR tables directly.
 
 ## Multi-Adapter TAR Model
 
@@ -28,7 +28,7 @@ The local schema supports one-to-many Actions and Results. Preparation and trans
 
 A Trigger with no matching Adapters is marked `processed`. Otherwise, the processor claims each pending Trigger as `processing`, attempts every matching Adapter, and marks the Trigger `processed` after all per-Action outcomes are durable. Stale processing claims are reclaimable after a configured timeout.
 
-`Action.status` uses `PENDING`, `PROCESSING`, `SHIPPED`, and `FAILED`. Result metadata carries failure category, retryability, ambiguity, attempt details, and the preserved external ID when mapping persistence must be retried.
+`Action.status` uses `PENDING`, `PROCESSING`, and `FAILED`. Result metadata carries delivery outcome, failure category, retryability, ambiguity, attempt details, and the preserved external ID when mapping persistence must be retried.
 
 Failure categories are `TRANSFORMATION`, `APP_CLIENT`, `DELIVERY`, `MAPPING_PERSISTENCE`, and `INTERNAL`:
 
@@ -45,9 +45,9 @@ The first production Adapter is HR `new-employee-joins` to Learning. It may reso
 
 ## Worker and Persistence Consequences
 
-Bootstrap always schedules a trigger-processing Bree worker independently of Core shipping. The worker uses its own `PROCESSING_INTERVAL_MS` setting and opens its own configured dependencies per worker process. `SHIPPING_DRIVER` controls Core transport only; it does not disable destination processing.
+Bootstrap schedules a trigger-processing Bree worker and an APP record cleanup worker. The processing worker uses `PROCESSING_INTERVAL_MS` and opens its configured dependencies per worker process.
 
-Core shipping remains asynchronous. It ships the Trigger independently, then each completed Action/Result pair, and marks the Trigger as shipped only after every applicable local TAR record has been shipped. Schema migration must rebuild legacy single-Action tables, assign existing rows `action_index = 0`, and enforce uniqueness on `(transaction_id, action_index)`.
+The APP Database remains authoritative after delivery. Schema migration rebuilds legacy TAR tables, assigns existing rows `action_index = 0`, enforces uniqueness on `(transaction_id, action_index)`, and removes obsolete shipping metadata without deleting records.
 
 ## Rationale
 

@@ -74,7 +74,7 @@ We decompose the monolith into five focused classes:
 
 ### 8. **HealthCheck** (Operational)
 - **Owns:** Health reporting for observability
-- **Does:** Aggregates health signals (SQLite, Bree, Core MCP); returns `{ status, details }`
+- **Does:** Aggregates APP Database and worker health signals; returns `{ status, details }`
 - **Benefit:** Extendible without changing HTTP layer; independent of webhook flow
 
 ---
