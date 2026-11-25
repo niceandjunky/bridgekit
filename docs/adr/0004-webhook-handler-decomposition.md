@@ -74,7 +74,7 @@ We decompose the monolith into five focused classes:
 
 ### 8. **HealthCheck** (Operational)
 - **Owns:** Health reporting for observability
-- **Does:** Aggregates health signals (SQLite, Bree, Core MCP); returns `{ status, details }`
+- **Does:** Aggregates APP Database and worker health signals; returns `{ status, details }`
 - **Benefit:** Extendible without changing HTTP layer; independent of webhook flow
 
 ---
@@ -110,9 +110,9 @@ TriggerProcessor.poll()
      │  ├─ For each matching adapter:
      │  │  ├─ adapter.transform(trigger) → Action
      │  │  ├─ TARLogger.logAction()
-     │  │  │   └─ actions.status = 'PENDING' (Actions use: PENDING|SHIPPED|FAILED|PROCESSING)
+     │  │  │   └─ actions.status = 'PENDING' (Actions use: PENDING|FAILED|PROCESSING)
      │  │  ├─ HTTP POST (or mock) to target system
-     │  │  └─ TARLogger.logResult(status='SHIPPED'|'FAILED')
+     │  │  └─ TARLogger.logResult(status='SUCCESS'|'FAILED'|'RETRY_PENDING')
      │  │      (Note: 'PROCESSING' state added in ADR-0005 for handling stuck records)
      │  └─ UPDATE status='processed'
      └─ Sleep until next poll
@@ -120,9 +120,8 @@ TriggerProcessor.poll()
 
 **Status Field Clarification (ADR-0005):**
 - **Triggers:** Use `status ∈ { pending, processing, processed }` (simple state machine for webhook ingestion)
-- **Actions:** Use `status ∈ { PENDING, SHIPPED, FAILED, PROCESSING }` (more granular for delivery tracking)
+- **Actions:** Use `status ∈ { PENDING, FAILED, PROCESSING }`; Result status owns delivery outcome
   - `PENDING`: Action logged, not yet dispatched
-  - `SHIPPED`: Successfully delivered to target system
   - `FAILED`: Delivery failed (terminal state, stop retrying)
   - `PROCESSING`: Action in flight to target system; if stuck >THRESHOLD, requires manual review (ADR-0005 Ticket #61)
 

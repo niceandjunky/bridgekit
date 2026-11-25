@@ -135,33 +135,12 @@ function createDefaultWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
-          retentionDaysShipped: config.retentionDaysShipped,
-          retentionDaysUnshipped: config.retentionDaysUnshipped,
+          retentionDays: config.retentionDays,
           cleanupIntervalMs: config.cleanupIntervalMs,
         },
       },
     },
   ];
-
-  if (config.shippingDriver === 'mcp_rpc') {
-    jobs.unshift({
-      name: 'shipping-worker',
-      path: path.join(workerRoot, `shipping-worker${workerExtension}`),
-      interval: config.shippingIntervalMs,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: appConnection,
-          shippingUrl: config.shippingUrl ?? '',
-          ...(config.shippingSecret
-            ? { shippingSecret: config.shippingSecret }
-            : {}),
-          shippingIntervalMs: config.shippingIntervalMs,
-          stuckThresholdSeconds: config.stuckThresholdSeconds,
-        },
-      },
-    });
-  }
 
   return jobs;
 }

@@ -39,7 +39,7 @@ const processingWorkerDataSchema = z.object({
  * Main worker function executed by Bree on each interval.
  */
 async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<number> {
-  const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/core-fallback.db');
+  const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
   const db = new Database(dbPath);
   try {
     db.pragma('journal_mode = WAL');

@@ -17,7 +17,7 @@ import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_c
 import Database from 'better-sqlite3';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const testDbPath = path.join(__dirname, '../../.test-data/test-core-fallback.db');
+const testDbPath = path.join(__dirname, '../../.test-data/test-app.db');
 
 describe('Database Migrations', () => {
   beforeEach(() => {
@@ -66,8 +66,9 @@ describe('Database Migrations', () => {
       expect(columnNames).toContain('raw_payload');
       expect(columnNames).toContain('idempotency_key');
       expect(columnNames).toContain('created_at');
-      expect(columnNames).toContain('logged_to_core_at');
       expect(columnNames).toContain('status');
+      expect(columnNames).not.toContain('logged_to_core_at');
+      expect(columnNames).not.toContain('shipped_to_core_at');
 
       db.close();
     });
@@ -409,7 +410,7 @@ describe('Database Migrations', () => {
 
       expect(action.status).toBe('PENDING');
 
-      for (const status of ['PENDING', 'SHIPPED', 'FAILED', 'PROCESSING']) {
+      for (const status of ['PENDING', 'FAILED', 'PROCESSING']) {
         expect(() =>
           db.prepare(
             'UPDATE actions SET status = ? WHERE id = ?'
@@ -448,7 +449,7 @@ describe('Database Migrations', () => {
       expect(columnNames).toContain('idempotency_key');
       expect(columnNames).toContain('created_at');
       expect(columnNames).toContain('updated_at');
-      expect(columnNames).toContain('logged_to_core_at');
+      expect(columnNames).not.toContain('logged_to_core_at');
 
       db.close();
     });
@@ -584,7 +585,7 @@ describe('Database Migrations', () => {
       expect(columnNames).toContain('message');
       expect(columnNames).toContain('idempotency_key');
       expect(columnNames).toContain('created_at');
-      expect(columnNames).toContain('logged_to_core_at');
+      expect(columnNames).not.toContain('logged_to_core_at');
 
       db.close();
     });
@@ -716,8 +717,8 @@ describe('Database Migrations', () => {
   });
 
   describe('database file location', () => {
-    it('should create database at correct location (.data/core-fallback.db)', () => {
-      const dbPath = path.join(__dirname, '../../.data/core-fallback.db');
+    it('should create database at the default APP Database location', () => {
+      const dbPath = path.join(__dirname, '../../.data/app.db');
       const dataDir = path.dirname(dbPath);
 
       // Clean up if exists
@@ -736,114 +737,6 @@ describe('Database Migrations', () => {
 
       // Clean up
       fs.unlinkSync(dbPath);
-    });
-  });
-
-  describe('migration #5: triggers table with shipped_to_core_at', () => {
-    it('should add shipped_to_core_at column to triggers table', () => {
-      const db = initializeDatabase(testDbPath);
-
-      // Verify shipped_to_core_at column exists
-      const columns = db.prepare('PRAGMA table_info(triggers)').all() as Array<{
-        name: string;
-        type: string;
-        notnull: number;
-        dflt_value: string | null;
-        pk: number;
-      }>;
-      const columnNames = columns.map((col) => col.name);
-
-      expect(columnNames).toContain('shipped_to_core_at');
-
-      db.close();
-    });
-
-    it('should allow inserting and querying triggers with shipped_to_core_at', () => {
-      const db = initializeDatabase(testDbPath);
-
-      const transactionId = '623e4567-e89b-12d3-a456-426614174999';
-      const shippedTime = new Date().toISOString();
-      const insert = db.prepare(
-        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status, shipped_to_core_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      insert.run(
-        transactionId,
-        'hr',
-        'new-employee-joins',
-        'zellis-event-123',
-        JSON.stringify({ name: 'John Doe' }),
-        `${transactionId}#trigger`,
-        'pending',
-        shippedTime
-      );
-
-      const result = db
-        .prepare('SELECT * FROM triggers WHERE id = ?')
-        .get(transactionId) as Record<string, unknown>;
-
-      expect(result).toBeDefined();
-      expect(result.id).toBe(transactionId);
-      expect(result.shipped_to_core_at).toBe(shippedTime);
-
-      db.close();
-    });
-
-    it('should allow shipped_to_core_at to be NULL initially', () => {
-      const db = initializeDatabase(testDbPath);
-
-      const transactionId = '723e4567-e89b-12d3-a456-426614174999';
-      const insert = db.prepare(
-        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      );
-      insert.run(
-        transactionId,
-        'hr',
-        'new-employee-joins',
-        'zellis-event-456',
-        JSON.stringify({ name: 'Jane Doe' }),
-        `${transactionId}#trigger`,
-        'pending'
-      );
-
-      const result = db
-        .prepare('SELECT * FROM triggers WHERE id = ?')
-        .get(transactionId) as Record<string, unknown>;
-
-      expect(result).toBeDefined();
-      expect(result.shipped_to_core_at).toBeNull();
-
-      db.close();
-    });
-
-    it('should allow updating shipped_to_core_at after insertion', () => {
-      const db = initializeDatabase(testDbPath);
-
-      const transactionId = '823e4567-e89b-12d3-a456-426614174999';
-      db.prepare(
-        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(
-        transactionId,
-        'hr',
-        'new-employee-joins',
-        'zellis-event-789',
-        JSON.stringify({ name: 'Bob Smith' }),
-        `${transactionId}#trigger`,
-        'pending'
-      );
-
-      const shippedTime = new Date().toISOString();
-      db.prepare('UPDATE triggers SET shipped_to_core_at = ? WHERE id = ?').run(
-        shippedTime,
-        transactionId
-      );
-
-      const result = db
-        .prepare('SELECT * FROM triggers WHERE id = ?')
-        .get(transactionId) as Record<string, unknown>;
-
-      expect(result.shipped_to_core_at).toBe(shippedTime);
-
-      db.close();
     });
   });
 
@@ -1185,7 +1078,6 @@ describe('Database Migrations', () => {
         'idempotency_key',
         'created_at',
         'updated_at',
-        'logged_to_core_at',
       ]);
       expect(resultColumns.map((column) => column.name)).toEqual([
         'id',
@@ -1197,7 +1089,6 @@ describe('Database Migrations', () => {
         'message',
         'idempotency_key',
         'created_at',
-        'logged_to_core_at',
       ]);
 
       db.close();
@@ -1223,6 +1114,132 @@ describe('Database Migrations', () => {
       const columns = legacy.prepare('PRAGMA table_info(triggers)').all() as Array<{ name: string }>;
       expect(columns.filter((c) => c.name === 'processing_started_at')).toHaveLength(1);
       legacy.close();
+    });
+  });
+
+  describe('migration 12: authoritative APP storage', () => {
+    it('removes shipping metadata while preserving legacy TAR and mapping records', () => {
+      const legacy = new Database(testDbPath);
+      legacy.exec(`
+        CREATE TABLE _schema_version (
+          version INTEGER PRIMARY KEY,
+          applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO _schema_version (version)
+        VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11);
+        CREATE TABLE triggers (
+          id TEXT PRIMARY KEY,
+          source_system TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          raw_payload JSON NOT NULL,
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          status TEXT DEFAULT 'pending',
+          shipped_to_core_at TIMESTAMP,
+          processing_started_at TIMESTAMP
+        );
+        CREATE TABLE actions (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL,
+          action_index INTEGER NOT NULL,
+          target_system TEXT,
+          transformed_payload JSON,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP
+        );
+        CREATE TABLE results (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL,
+          action_index INTEGER NOT NULL,
+          http_status INTEGER,
+          response_payload JSON,
+          status TEXT,
+          message TEXT,
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP
+        );
+        CREATE TABLE mappings (
+          id TEXT PRIMARY KEY,
+          internal_id TEXT NOT NULL,
+          external_id TEXT NOT NULL
+        );
+      `);
+      legacy.prepare(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload,
+          logged_to_core_at, shipped_to_core_at, status
+        ) VALUES (
+          'legacy-trigger', 'hr', 'employee-created', 'source-1', '{"employeeId":"1"}',
+          CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'processed'
+        )
+      `).run();
+      legacy.prepare(`
+        INSERT INTO actions (
+          id, transaction_id, action_index, target_system, transformed_payload,
+          status, logged_to_core_at
+        ) VALUES (
+          'legacy-action', 'legacy-trigger', 0, 'learning', '{"employeeId":"1"}',
+          'SHIPPED', CURRENT_TIMESTAMP
+        )
+      `).run();
+      legacy.prepare(`
+        INSERT INTO results (
+          id, transaction_id, action_index, http_status, response_payload,
+          status, logged_to_core_at
+        ) VALUES (
+          'legacy-result', 'legacy-trigger', 0, 200, '{"id":"learning-1"}',
+          'SUCCESS', CURRENT_TIMESTAMP
+        )
+      `).run();
+      legacy.prepare(`
+        INSERT INTO mappings (id, internal_id, external_id)
+        VALUES ('legacy-mapping', 'employee-1', 'learning-1')
+      `).run();
+      legacy.close();
+
+      const migrated = initializeDatabase(testDbPath);
+
+      expect(migrated.prepare(
+        'SELECT id, status FROM triggers WHERE id = ?',
+      ).get('legacy-trigger')).toEqual({
+        id: 'legacy-trigger',
+        status: 'processed',
+      });
+      expect(migrated.prepare(
+        'SELECT id, transformed_payload, status FROM actions WHERE id = ?',
+      ).get('legacy-action')).toEqual({
+        id: 'legacy-action',
+        transformed_payload: '{"employeeId":"1"}',
+        status: 'PENDING',
+      });
+      expect(migrated.prepare(
+        'SELECT id, response_payload, status FROM results WHERE id = ?',
+      ).get('legacy-result')).toEqual({
+        id: 'legacy-result',
+        response_payload: '{"id":"learning-1"}',
+        status: 'SUCCESS',
+      });
+      expect(migrated.prepare(
+        'SELECT * FROM mappings WHERE id = ?',
+      ).get('legacy-mapping')).toEqual({
+        id: 'legacy-mapping',
+        internal_id: 'employee-1',
+        external_id: 'learning-1',
+      });
+      for (const table of ['triggers', 'actions', 'results']) {
+        const columns = migrated.prepare(`PRAGMA table_info(${table})`)
+          .all() as Array<{ name: string }>;
+        expect(columns.map(({ name }) => name)).not.toContain('logged_to_core_at');
+        expect(columns.map(({ name }) => name)).not.toContain('shipped_to_core_at');
+      }
+
+      migrated.close();
     });
   });
 });

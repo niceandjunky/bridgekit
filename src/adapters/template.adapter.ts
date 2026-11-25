@@ -236,7 +236,7 @@ describe('TemplateSyncAdapter', () => {
  * When MOCK_OUTBOUND=true (testing mode), the Trigger layer automatically:
  * 1. Calls this adapter.transform() (unchanged)
  * 2. Skips the actual HTTP call to the destination system
- * 3. Logs a fake 200 OK response to Core
+ * 3. Writes a simulated 200 OK Result to the APP Database
  *
  * Your adapter doesn't need to know about mocking.
  * This keeps adapters pure and testable in isolation.
