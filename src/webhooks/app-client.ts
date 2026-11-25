@@ -1,5 +1,5 @@
-import type Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
+import type { AppPersistence } from '../db/database.js';
 
 export type AppIdentifier = string | number;
 
@@ -67,7 +67,7 @@ function mappingKey(
 }
 
 export class AppDatabaseClient implements AppClient {
-  public constructor(private readonly database: Database.Database) {}
+  public constructor(private readonly database: AppPersistence) {}
 
   public async getMapping(
     entity_id: AppIdentifier,

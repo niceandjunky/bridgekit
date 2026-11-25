@@ -5,7 +5,7 @@
  * Prevents duplicate Trigger records from retries or accidental webhook duplicates.
  */
 
-import { DatabaseConnection } from '../db/database.js';
+import type { AppPersistence } from '../db/database.js';
 import { CloudEvent } from './schemas.js';
 
 export interface DeduplicationResult {
@@ -39,7 +39,7 @@ export function extractDedupKey(sourceSystem: string, cloudEvent: CloudEvent): {
  * @returns DeduplicationResult with isDuplicate flag and wasCached indicator
  */
 export function checkDeduplication(
-  db: DatabaseConnection,
+  db: AppPersistence,
   sourceSystem: string,
   sourceId: string
 ): DeduplicationResult {
@@ -66,7 +66,7 @@ export function checkDeduplication(
  * @param sourceId - The source event ID
  */
 export function addToDeduplicationCache(
-  db: DatabaseConnection,
+  db: AppPersistence,
   sourceSystem: string,
   sourceId: string
 ): void {

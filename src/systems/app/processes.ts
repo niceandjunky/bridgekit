@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
-import type Database from 'better-sqlite3';
 import { z } from 'zod';
+import type { AppPersistence } from '../../db/database.js';
 import type { ReconciliationState } from '../../db/database.js';
 import type { SyncPolicy } from '../registry.js';
 import type { MatchingRules } from './entities/employee.matching-rules.js';
@@ -35,7 +35,7 @@ export type ReconciliationSyncPolicy =
   Partial<Pick<SyncPolicy, 'fullCoverage' | 'exclusive'>>;
 
 export interface ReconciliationProcessDependencies {
-  appDatabase: Database.Database;
+  appDatabase: AppPersistence;
   sourceSystemId: string;
   targetSystemId: string;
   entityId: string;
@@ -78,7 +78,7 @@ export interface HrDatabase {
 }
 
 export interface PollHrEmployeesOptions {
-  appDatabase: Database.Database;
+  appDatabase: AppPersistence;
   hrDatabase: HrDatabase;
   syncRunId?: string;
 }
@@ -90,7 +90,7 @@ export interface PollHrEmployeesResult {
 }
 
 export interface HrEmployeePollingDependencies {
-  appDatabase: Database.Database;
+  appDatabase: AppPersistence;
   hrDatabase: HrDatabase;
   syncRunId?: string;
 }
@@ -98,7 +98,7 @@ export interface HrEmployeePollingDependencies {
 const HR_SYSTEM_ID = 'system-hr';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
 
-function ensureAppEntityRecords(appDatabase: Database.Database): void {
+function ensureAppEntityRecords(appDatabase: AppPersistence): void {
   appDatabase.prepare(`
     INSERT INTO systems (id, name, type, enabled)
     VALUES (?, 'HR', 'postgres', 1)
@@ -563,7 +563,7 @@ export async function reconcileEmployeeRecords(
 }
 
 function selectLatestSyncLogs(
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   source: boolean,
 ): LatestSyncLog[] {
@@ -603,7 +603,7 @@ function parseEmployeeSyncLog(
 }
 
 function queuePendingGroup(
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
@@ -669,7 +669,7 @@ function setOutcome(
 }
 
 function upsertMapping(
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: LatestSyncLog,
   internalId: string,
@@ -748,7 +748,7 @@ function upsertMapping(
 }
 
 function findActiveIdentity(
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: LatestSyncLog,
 ): string | undefined {
@@ -775,7 +775,7 @@ function findActiveIdentity(
 }
 
 function findUnmappedIdentity(
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: LatestSyncLog,
 ): string | undefined {
@@ -798,7 +798,7 @@ function findUnmappedIdentity(
 }
 
 function archiveSupersededPendingMappings(
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   desiredMappings: Map<string, Array<{
@@ -847,7 +847,7 @@ function validateSyncPolicy(
   policy: ReconciliationSyncPolicy | undefined,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
 ): boolean {
   const fullCoverage = policy?.fullCoverage ?? true;
@@ -883,7 +883,7 @@ function validateSyncPolicy(
 }
 
 function findMappedIdentity(
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: LatestSyncLog,
 ): string | undefined {
@@ -904,7 +904,7 @@ function findMappedIdentity(
 }
 
 function hasOtherMappedExternalRecord(
-  database: Database.Database,
+  database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: LatestSyncLog,
   internalId: string,
@@ -927,7 +927,7 @@ function hasOtherMappedExternalRecord(
 }
 
 function markSyncLogsState(
-  database: Database.Database,
+  database: AppPersistence,
   logs: LatestSyncLog[],
   state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
 ): void {

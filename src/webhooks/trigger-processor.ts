@@ -1,5 +1,5 @@
-import type Database from 'better-sqlite3';
 import { ZodError } from 'zod';
+import type { AppPersistence } from '../db/database.js';
 import {
   findAdapters,
   type TransformedOperation,
@@ -52,7 +52,7 @@ export class TriggerProcessor {
   private readonly maxAttempts: number;
 
   public constructor(
-    private readonly db: Database.Database,
+    private readonly db: AppPersistence,
     private readonly options: TriggerProcessorOptions,
   ) {
     this.tarLogger = options.tarLogger ?? new TARLogger();

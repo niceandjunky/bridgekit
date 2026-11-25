@@ -273,6 +273,7 @@ describe('bootstrap', () => {
       (worker: { name: string }) => worker.name === 'cleanup-worker',
     ).worker.workerData).toEqual({
       dbPath: '/data/custom-bridgekit.db',
+      driver: 'sqlite',
       retentionDays: 30,
       cleanupIntervalMs: 3600000,
     });
