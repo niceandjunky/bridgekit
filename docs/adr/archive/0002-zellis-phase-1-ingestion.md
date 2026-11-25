@@ -271,8 +271,13 @@ This is not part of Phase 1; Phase 1 just buffers and waits.
 
 - **ADR-0001:** "Trigger-Action-Result Event Model & Adapter Registry Pattern" (foundation for this ADR).
 - **GLOSSARY.md:** Defines generic domain names, Zellis vendor mapping, event types, and extensible schema design.
-- **docs/architecture.md:** System topology and MCP contract details.
-- **docs/agents/zellis-integration-phase-1.md:** Quick reference for agents scaffolding Phase 1 (Fastify handler, SQLite migrations, tests).
+- [ADR-0002](../0002-sqlite-primary-logging-architecture.md): Current authoritative APP persistence decision.
+- [ADR-0006](../0006-async-trigger-processing-and-adapter-preparation.md): Current asynchronous processing decision.
+- [Technical architecture](../../technical/architecture.md): Current system topology and integration mechanics.
+
+## Archived agent implementation notes
+
+The Phase 1 agent guide has been consolidated into this archive and removed from active agent guidance. Its original task boundary was to exercise the public webhook seam, validate CloudEvents and HMAC, deduplicate source events, persist a Trigger, return `202` before adapter or destination work, and verify accepted, rejected, duplicate, and asynchronous outcomes. Those instructions are historical only; use the [runtime guide](../../technical/runtime.md), [webhook contract](../../technical/webhooks.md), and [agent documentation index](../../agents/README.md) for Current work.
 
 ---
 
