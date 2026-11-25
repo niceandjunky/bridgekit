@@ -117,6 +117,20 @@ function createDefaultWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
+        },
+      },
+    },
+    {
+      name: 'action-delivery-worker',
+      path: path.join(
+        workerRoot,
+        `action-delivery-worker${workerExtension}`,
+      ),
+      interval: config.processingIntervalMs,
+      worker: {
+        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
+        workerData: {
+          dbPath: appConnection,
           ...(config.learningApiUrl
             ? { learningApiUrl: config.learningApiUrl }
             : {}),

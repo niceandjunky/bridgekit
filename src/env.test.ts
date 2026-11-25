@@ -53,6 +53,25 @@ describe('per-system environment configuration', () => {
 });
 
 describe('env schema', () => {
+  it('validates separate processing and delivery attempt caps', () => {
+    expect(envSchema.parse({ HMAC_VERIFY: 'false' })).toMatchObject({
+      TRIGGER_PROCESSING_MAX_ATTEMPTS: 5,
+      ACTION_DELIVERY_MAX_ATTEMPTS: 5,
+    });
+    expect(envSchema.parse({
+      HMAC_VERIFY: 'false',
+      TRIGGER_PROCESSING_MAX_ATTEMPTS: '3',
+      ACTION_DELIVERY_MAX_ATTEMPTS: '8',
+    })).toMatchObject({
+      TRIGGER_PROCESSING_MAX_ATTEMPTS: 3,
+      ACTION_DELIVERY_MAX_ATTEMPTS: 8,
+    });
+    expect(() => envSchema.parse({
+      HMAC_VERIFY: 'false',
+      ACTION_DELIVERY_MAX_ATTEMPTS: '0',
+    })).toThrow(/ACTION_DELIVERY_MAX_ATTEMPTS must be a positive integer/);
+  });
+
   it('applies one retention policy to authoritative APP records', () => {
     expect(envSchema.parse({ HMAC_VERIFY: 'false' }).RETENTION_DAYS).toBe(30);
     expect(envSchema.parse({

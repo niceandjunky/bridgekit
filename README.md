@@ -39,6 +39,8 @@ Important runtime settings:
 | `HMAC_VERIFY` | `true` | Require valid webhook signatures |
 | `PORT` | `3000` | Fastify port |
 | `PROCESSING_INTERVAL_MS` | `10000` | Trigger processing interval |
+| `TRIGGER_PROCESSING_MAX_ATTEMPTS` | `5` | Whole-stage retry cap for Trigger Processing |
+| `ACTION_DELIVERY_MAX_ATTEMPTS` | `5` | Independent retry cap per Action |
 | `CLEANUP_INTERVAL_MS` | `3600000` | APP record cleanup interval |
 | `RETENTION_DAYS` | `30` | Uniform retention for authoritative APP records |
 | `MOCK_OUTBOUND` | `false` | Simulate external target delivery |

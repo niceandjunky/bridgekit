@@ -61,6 +61,14 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
       const cutoff = `-${retentionDays}`;
       database.prepare(`DELETE FROM results WHERE transaction_id IN (${expiredTriggers})`)
         .run(cutoff);
+      database.prepare(`
+        DELETE FROM action_delivery_attempts
+        WHERE action_id IN (
+          SELECT id
+          FROM actions
+          WHERE transaction_id IN (${expiredTriggers})
+        )
+      `).run(cutoff);
       database.prepare(`DELETE FROM actions WHERE transaction_id IN (${expiredTriggers})`)
         .run(cutoff);
       return database.prepare(`

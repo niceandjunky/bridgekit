@@ -6,64 +6,31 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { TARLogger, TriggerLogError } from './tar-logger.js';
+import { initializeDatabase } from '../db/database.js';
 
 describe('TARLogger', () => {
   let logger: TARLogger;
   let db: Database.Database;
 
   beforeEach(() => {
-    db = new Database(':memory:');
-    
-    // Create tables
-    db.exec(`
-      CREATE TABLE triggers (
-        id TEXT PRIMARY KEY,
-        source_system TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        raw_payload JSON NOT NULL,
-        status TEXT DEFAULT 'pending',
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        processing_started_at TIMESTAMP
-      )
-    `);
-
-    db.exec(`
-      CREATE TABLE actions (
-        id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL,
-        action_index INTEGER NOT NULL,
-        target_system TEXT NOT NULL,
-        transformed_payload JSON,
-        status TEXT DEFAULT 'pending',
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(transaction_id, action_index)
-      )
-    `);
-
-    db.exec(`
-      CREATE TABLE results (
-        id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL,
-        action_index INTEGER NOT NULL,
-        http_status INTEGER,
-        response_payload JSON,
-        status TEXT,
-        message TEXT,
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(transaction_id, action_index)
-      )
-    `);
-
+    db = initializeDatabase(':memory:');
     logger = new TARLogger();
   });
 
   afterEach(() => {
     db.close();
   });
+
+  function logTrigger(transactionId: string): void {
+    logger.logTrigger(
+      db,
+      transactionId,
+      'hr',
+      'created',
+      transactionId,
+      {},
+    );
+  }
 
   describe('logTrigger()', () => {
     it('inserts trigger record', () => {
@@ -110,6 +77,7 @@ describe('TARLogger', () => {
     it('inserts action record and returns action ID', () => {
       const transactionId = randomUUID();
       const payload = { action: 'transform' };
+      logTrigger(transactionId);
 
       const actionId = logger.logAction(db, transactionId, 0, 'cornerstone', payload);
 
@@ -126,6 +94,7 @@ describe('TARLogger', () => {
     it('stores transformed payload as JSON', () => {
       const transactionId = randomUUID();
       const payload = { key: 'value' };
+      logTrigger(transactionId);
 
       const actionId = logger.logAction(db, transactionId, 0, 'target', payload);
 
@@ -135,6 +104,7 @@ describe('TARLogger', () => {
 
     it('returns the existing action ID when re-logged for the same index', () => {
       const transactionId = randomUUID();
+      logTrigger(transactionId);
 
       const first = logger.logAction(db, transactionId, 1, 'cornerstone', { a: 1 });
       const second = logger.logAction(db, transactionId, 1, 'cornerstone', { a: 1 });
@@ -157,6 +127,7 @@ describe('TARLogger', () => {
   describe('updateActionStatus()', () => {
     it('updates only the Action with the matching index', () => {
       const transactionId = randomUUID();
+      logTrigger(transactionId);
       logger.logAction(db, transactionId, 0, 'a', {});
       logger.logAction(db, transactionId, 1, 'b', {});
 
@@ -206,6 +177,8 @@ describe('TARLogger', () => {
     it('inserts result record', () => {
       const transactionId = randomUUID();
       const responsePayload = { status: 'ok' };
+      logTrigger(transactionId);
+      logger.logAction(db, transactionId, 0, 'learning', {});
 
       logger.logResult(db, transactionId, 0, 200, responsePayload, 'SUCCESS');
 
@@ -221,6 +194,8 @@ describe('TARLogger', () => {
     it('stores response payload as JSON', () => {
       const transactionId = randomUUID();
       const responsePayload = { error: 'invalid' };
+      logTrigger(transactionId);
+      logger.logAction(db, transactionId, 0, 'learning', {});
 
       logger.logResult(db, transactionId, 0, 400, responsePayload, 'FAILED');
 
@@ -230,6 +205,8 @@ describe('TARLogger', () => {
 
     it('overwrites the current-state Result for the same action index', () => {
       const transactionId = randomUUID();
+      logTrigger(transactionId);
+      logger.logAction(db, transactionId, 0, 'learning', {});
 
       logger.logResult(db, transactionId, 0, null, null, 'RETRY_PENDING', 'mapping failed');
       logger.logResult(db, transactionId, 0, 200, { externalId: 'LEARN-42' }, 'SUCCESS');
@@ -243,6 +220,8 @@ describe('TARLogger', () => {
 
     it('stores a null response payload as SQL NULL', () => {
       const transactionId = randomUUID();
+      logTrigger(transactionId);
+      logger.logAction(db, transactionId, 0, 'learning', {});
 
       logger.logResult(db, transactionId, 0, null, null, 'FAILED', 'transform failed');
 

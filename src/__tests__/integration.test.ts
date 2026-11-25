@@ -9,6 +9,7 @@ import { WebhookHandler } from '../webhooks/handler.js';
 import { PayloadValidator } from '../webhooks/payload-validator.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
+import { ActionDelivery } from '../webhooks/action-delivery.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 const SOURCE_SYSTEM = 'integration-local';
@@ -54,6 +55,7 @@ describe('local TAR integration', () => {
   let database: Database.Database;
   let handler: WebhookHandler;
   let processor: TriggerProcessor;
+  let delivery: ActionDelivery;
 
   beforeAll(() => {
     registerAdapter(SOURCE_SYSTEM, EVENT_TYPE, testAdapter);
@@ -69,6 +71,9 @@ describe('local TAR integration', () => {
       new TARLogger(),
     );
     processor = new TriggerProcessor(database, {
+      appClient: new MockAppClient(),
+    });
+    delivery = new ActionDelivery(database, {
       appClient: new MockAppClient(),
       deliver: async () => ({
         httpStatus: 200,
@@ -93,6 +98,7 @@ describe('local TAR integration', () => {
 
     expect(accepted).toMatchObject({ statusCode: 202 });
     await processor.processPending();
+    await delivery.processPending();
 
     const trigger = database.prepare(
       'SELECT id, status FROM triggers WHERE id = ?',
@@ -145,6 +151,7 @@ describe('local TAR integration', () => {
       payloadSignature,
     );
     await processor.processPending();
+    await delivery.processPending();
 
     expect(first.statusCode).toBe(202);
     expect(duplicate).toEqual({
@@ -180,6 +187,7 @@ describe('local TAR integration', () => {
     }
 
     expect(await processor.processPending()).toBe(3);
+    expect(await delivery.processPending()).toBe(3);
     for (const transactionId of transactionIds) {
       expect(database.prepare(`
         SELECT COUNT(*) AS count
