@@ -1,88 +1,33 @@
-# Webhook Ingestion: HR New Employee
+# HR Webhook Integration
 
-## Current scenario
+> **Audience:** Product owners, HR and Learning stakeholders, and operators who need the business outcome without implementation details.
 
-When a new employee joins HR, the registered Current integration prepares a Learning employee-creation Action. No CMS integration is registered.
+## Current scenario: new employee
 
-## Request
+When HR reports that a new employee has joined, Bridgekit acknowledges the event and, for the registered Current integration, prepares a Learning employee-creation outcome. The result is durable and independently trackable so Learning availability does not force HR to retry immediately.
 
-HR sends:
+Bridgekit protects this flow by:
 
-```http
-POST /webhooks/hr/new-employee-joins
-Content-Type: application/json
-x-zip-signature: <hex HMAC-SHA256>
-```
+- validating that the source event is well formed;
+- suppressing duplicate delivery of the same source event;
+- recording the accepted event before acknowledging it;
+- separating destination delivery from source acknowledgement;
+- retaining failures for operator investigation.
 
-Example CloudEvent:
+No CMS integration is registered.
 
-```json
-{
-  "specversion": "1.0",
-  "type": "com.example.hr.employee.joined",
-  "source": "https://hr.example.com",
-  "id": "emp-join-550e8400-e29b-41d4",
-  "time": "2026-11-22T14:30:00Z",
-  "data": {
-    "employeeId": "EMP-12345",
-    "firstName": "Jane",
-    "lastName": "Doe",
-    "email": "jane.doe@example.com",
-    "department": "Engineering",
-    "startDate": "2026-11-22"
-  }
-}
-```
+## Current scenario: employee update
 
-## What Bridgekit does
+When HR reports an employee update, the registered Current integration prepares a Learning update. It requires an existing identity mapping; if the mapping is absent, the update cannot safely target a Learning record.
 
-1. Validates the CloudEvents envelope.
-2. When `HMAC_VERIFY=true`, verifies the `x-zip-signature` as an HMAC-SHA256 hex digest using `HR_WEBHOOK_SECRET`.
-3. Deduplicates by `(system, CloudEvents id)` for one hour.
-4. Persists a pending Trigger in the APP Database.
-5. Returns `202 Accepted`.
-6. Trigger Processing later creates the Learning Action atomically.
-7. Action Delivery calls Learning and records the Result independently.
+## Business result and escalation
 
-The response body for a new event contains `accepted` and `transactionId`. A duplicate contains `accepted: true` and `isDuplicate: true`. Duplicates do not create another Trigger.
+A source receives an acknowledgement only after Bridgekit has durably accepted the event. Destination failure does not erase that record. Transient failures may be retried within configured operational limits; terminal or exhausted failures require operator review.
 
-For a valid request to an unregistered event or source, the HTTP route still returns `202`; Trigger Processing then succeeds with zero Actions. This is route acceptance, not a registered business flow.
+An accepted event with no registered integration is **not** a completed business outcome. It is accepted for processing and can finish with no destination action.
 
-## Employee update flow
+## Planned scope
 
-`POST /webhooks/hr/employee-updated` is the second registered Current flow. It requires an existing HR-employee-to-Learning mapping so Trigger Processing can address the correct Learning record. It creates one Learning update Action.
+Recruitment, CRM, booking, polling, reconciliation, and other destination flows are **Planned** until registered implementations and verification establish Current support.
 
-## Retry behavior
-
-Trigger Processing and Action Delivery have independent configured caps. Defaults:
-
-- `TRIGGER_PROCESSING_MAX_ATTEMPTS=5`
-- `ACTION_DELIVERY_MAX_ATTEMPTS=5`
-
-Both workers run on the fixed `PROCESSING_INTERVAL_MS` schedule, currently `10000` milliseconds by default. A terminal validation or target error is not retried. Retryable destination and ambiguous network failures can be retried; ambiguous delivery reuses a stable idempotency key. If Learning accepts an employee creation but mapping persistence fails, Bridgekit retries only the mapping write and does not redeliver the external create.
-
-## Operational checks
-
-Inspect the APP Database when Jane does not appear in Learning:
-
-```sql
-SELECT id, source_system, event_type, status, processing_attempts, processing_error
-FROM triggers
-ORDER BY created_at DESC
-LIMIT 10;
-
-SELECT id, transaction_id, target_system, operation, status, delivery_attempts
-FROM actions
-ORDER BY created_at DESC
-LIMIT 10;
-```
-
-Verify:
-
-- `HR_WEBHOOK_SECRET` and `HMAC_VERIFY`;
-- the route and event are spelled exactly;
-- the Action exists and identify its status;
-- required employee mapping exists for update events;
-- `LEARNING_API_URL` and `LEARNING_API_TOKEN` are configured in real outbound mode.
-
-For the exact HTTP contract and configuration, see [the technical webhook guide](../technical/webhooks.md).
+For request payloads, routes, retry limits, configuration, database queries, and troubleshooting, use the canonical [technical webhook guide](../technical/webhooks.md).
