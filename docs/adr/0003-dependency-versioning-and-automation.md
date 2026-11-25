@@ -1,5 +1,7 @@
 # ADR-0003: Dependency Versioning & Automated Updates
 
+> **Audience:** Maintainers responsible for dependency lifecycle and automation.
+
 **Status:** Accepted  
 **Date:** 2026-11-21  
 **Author:** Copilot  

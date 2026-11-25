@@ -1,5 +1,7 @@
 # ADR-0002: APP Database Is Authoritative
 
+> **Audience:** Maintainers and operators responsible for APP persistence decisions.
+
 **Status:** Accepted
 **Date:** 2026-11-25
 **Authors:** @niceandjunky, Copilot

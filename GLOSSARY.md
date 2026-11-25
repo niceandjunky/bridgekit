@@ -160,22 +160,3 @@ The domain policy describing which identity fields establish a full match, a par
 The per-system-pair policy describing which entities must be represented across source and target systems.
 
 These reconciliation terms describe a Planned capability; current code must not present them as implemented until verified.
-
-## Naming Conventions
-
-- Adapter names use source, event type, and target system, for example `hr-new-employee-joins-to-learning`.
-- Prefer generic domain names (`hr`, `learning`) over vendor names (`zellis`, `cornerstone`) in domain code and discussion.
-- Use the [root status vocabulary](./README.md#status-language) for Current and Planned claims.
-
-## Canonical Sources
-
-- [Business outcomes](./docs/business/overview.md)
-- [Technical runtime](./docs/technical/runtime.md)
-- [Webhook contract](./docs/technical/webhooks.md)
-- [Technical architecture](./docs/technical/architecture.md)
-- [Agent domain navigation](./docs/agents/domain.md)
-- [Active and archived decisions](./docs/adr/README.md)
-
-## Versioning
-
-Last updated: 2026-11-25
