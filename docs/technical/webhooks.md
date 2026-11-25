@@ -58,6 +58,13 @@ Example:
 }
 ```
 
+For the registered `employee-updated` flow, `data` requires:
+
+- `employeeId`: a string or number;
+- at least one changed field among `firstName`, `lastName`, `email`, `department`, `startDate`, or `managerId`.
+
+`firstName`, `lastName`, `department`, and `startDate` must be non-empty strings. `email` must be a valid email address. `managerId` accepts a string or number. The employee mapping and any supplied manager mapping must already exist for successful preparation.
+
 ## HMAC behavior
 
 When `HMAC_VERIFY=true`:
