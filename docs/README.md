@@ -1,10 +1,24 @@
 # Bridgekit Documentation
 
-The documentation is organized by audience:
+> **Audience:** Anyone looking for the authoritative source for a Bridgekit concern.
 
-- [`adr/`](./adr/) — Architecture Decision Records for maintainers and contributors who need the context, tradeoffs, and history behind major technical choices.
-- [`agents/`](./agents/) — Workflow and implementation guidance for AI agents contributing to Bridgekit.
-- [`business/`](./business/) — Business scenarios, outcomes, and end-to-end flows for product and non-technical stakeholders.
-- [`technical/`](./technical/) — Architecture, webhook integration, operations, and developer walkthroughs for engineers and operators.
+Documentation is separated by audience and ownership:
 
-Shared domain terminology is documented in the root [`GLOSSARY.md`](../GLOSSARY.md).
+| Directory | Audience | Authoritative concern |
+| --- | --- | --- |
+| [`business/`](./business/) | Product and non-technical stakeholders | Outcomes, safeguards, escalation, and capability status under the root status vocabulary |
+| [`technical/`](./technical/) | Engineers, integrators, and operators | Current routes, configuration, schemas, persistence, workers, deployment, debugging, and integration mechanics |
+| [`agents/`](./agents/) | AI agents contributing to the repository | Repository workflow, issue policy, triage policy, and documentation navigation |
+| [`adr/`](./adr/) | Maintainers and contributors | Active architectural decisions, tradeoffs, and archived superseded decisions |
+
+Shared domain terminology belongs in the root [`GLOSSARY.md`](../GLOSSARY.md); it is not an implementation scratch pad.
+
+## Ownership rules
+
+- Keep product definition, the status-label vocabulary, navigation, and installation choice in the root [`README.md`](../README.md). Business documents apply that vocabulary to capabilities in their audience's context.
+- Keep business documents free of schemas, TypeScript examples, environment-variable tables, and implementation troubleshooting unless a detail is essential to a business safeguard.
+- Put verified runtime facts in one technical document and link to that document from other audiences.
+- Put agent-specific policy in `agents/`; do not copy runtime or product claims there.
+- Keep active, forward-looking decisions in `adr/`. Superseded decisions belong in [`adr/archive/`](./adr/archive/) and point to active replacements.
+
+Use the [root status vocabulary](../README.md#status-language) whenever a document distinguishes implemented behavior from future capability.

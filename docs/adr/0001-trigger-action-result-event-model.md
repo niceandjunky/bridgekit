@@ -1,5 +1,7 @@
 # ADR-0001: Trigger-Action-Result Event Model
 
+> **Audience:** Maintainers and contributors implementing TAR lifecycle and Adapter behavior.
+
 **Status:** Accepted  
 **Date:** 2026-11-20  
 **Authors:** @niceandjunky  

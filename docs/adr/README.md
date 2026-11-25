@@ -1,5 +1,9 @@
 # Architecture Decision Records
 
+> **Audience:** Maintainers and contributors resolving architectural questions.
+>
+> Active ADRs are forward-looking implementation constraints. Superseded ADRs are historical evidence and are never Current guidance.
+
 ## Active implementation guidance
 
 - [ADR-0001](./0001-trigger-action-result-event-model.md): TAR event and Adapter model.
@@ -18,4 +22,6 @@ Superseded Core-era and obsolete phase decisions live under [archive](./archive/
 
 - [Archived ADR-0002](./archive/0002-zellis-phase-1-ingestion.md): superseded Core fallback and Phase 1 design.
 
-When a decision is superseded, mark its status and link to the replacement. Update active technical documents rather than silently rewriting historical archived behavior.
+When a decision is superseded, mark its status and link to the replacement. Keep the old material in one archive location and update active technical documents rather than silently rewriting historical behavior.
+
+Verified Current behavior belongs in the [technical runtime](../technical/runtime.md) and [webhook contract](../technical/webhooks.md); glossary definitions belong in [`GLOSSARY.md`](../../GLOSSARY.md).

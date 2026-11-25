@@ -1,5 +1,7 @@
 # ADR-0004: Webhook Handler Decomposition
 
+> **Audience:** Maintainers and contributors changing webhook ingestion boundaries.
+
 **Date:** 2026-11-22  
 **Status:** Accepted  
 **Decision Makers:** @niceandjunky, Copilot  
