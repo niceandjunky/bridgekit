@@ -15,7 +15,7 @@ HTTP ingestion -> APP Database
                   Bree workers
                    /       \
                   v         v
-       Trigger Processing  Maintenance
+       Trigger Processing     Cleanup
                   |
               durable Actions
                   |
