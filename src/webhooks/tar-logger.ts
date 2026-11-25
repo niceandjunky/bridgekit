@@ -5,8 +5,8 @@
  * Handles idempotency keys to ensure transactional integrity.
  */
 
-import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
+import type { AppPersistence } from '../db/database.js';
 import type {
   MappingIntent,
   TargetOperation,
@@ -85,7 +85,7 @@ export interface DeliveryAttemptRecord {
 
 export class TARLogger {
   public listPendingTriggers(
-    db: Database.Database,
+    db: AppPersistence,
     staleBefore: string,
     limit: number,
   ): PendingTrigger[] {
@@ -106,7 +106,7 @@ export class TARLogger {
   }
 
   public loadResult(
-    db: Database.Database,
+    db: AppPersistence,
     transactionId: string,
     actionIndex: number,
   ): StoredResult | undefined {
@@ -124,7 +124,7 @@ export class TARLogger {
   }
 
   public logActionSet(
-    db: Database.Database,
+    db: AppPersistence,
     transactionId: string,
     actions: readonly ActionDefinition[],
   ): void {
@@ -156,7 +156,7 @@ export class TARLogger {
    * @throws TriggerLogError on database errors
    */
   logTrigger(
-    db: Database.Database,
+    db: AppPersistence,
     transactionId: string,
     sourceSystem: string,
     eventType: string,
@@ -199,7 +199,7 @@ export class TARLogger {
    * @throws TriggerLogError on database errors
    */
   logAction(
-    db: Database.Database,
+    db: AppPersistence,
     transactionId: string,
     actionIndex: number,
     targetSystem: string,
@@ -249,7 +249,7 @@ export class TARLogger {
   }
 
   public listPendingActions(
-      db: Database.Database,
+      db: AppPersistence,
       staleBefore: string,
       limit: number,
     ): PendingAction[] {
@@ -277,7 +277,7 @@ export class TARLogger {
   }
 
   public claimAction(
-      db: Database.Database,
+      db: AppPersistence,
       actionId: string,
       staleBefore = '',
     ): boolean {
@@ -306,7 +306,7 @@ export class TARLogger {
   }
 
   public loadAction(
-      db: Database.Database,
+      db: AppPersistence,
       actionId: string,
     ): PendingAction | undefined {
       return db.prepare(`
@@ -321,7 +321,7 @@ export class TARLogger {
   }
 
   public recordDeliveryAttempt(
-      db: Database.Database,
+      db: AppPersistence,
       record: DeliveryAttemptRecord,
     ): void {
       const message = record.message ?? null;
@@ -385,7 +385,7 @@ export class TARLogger {
   }
 
   public markActionDeliveryExhausted(
-    db: Database.Database,
+    db: AppPersistence,
     action: PendingAction,
   ): void {
     const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
@@ -422,7 +422,7 @@ export class TARLogger {
    * @throws TriggerLogError on database errors
    */
   logResult(
-    db: Database.Database,
+    db: AppPersistence,
     transactionId: string,
     actionIndex: number,
     httpStatus: number | null,
@@ -467,7 +467,7 @@ export class TARLogger {
    * @throws TriggerLogError on database errors
    */
   updateActionStatus(
-    db: Database.Database,
+    db: AppPersistence,
     transactionId: string,
     actionIndex: number,
     status: 'PENDING' | 'FAILED' | 'PROCESSING' | 'SUCCESS'
@@ -490,7 +490,7 @@ export class TARLogger {
    * @returns true if this caller won the claim
    * @throws TriggerLogError on database errors
    */
-  claimTrigger(db: Database.Database, transactionId: string, staleBefore?: string): boolean {
+  claimTrigger(db: AppPersistence, transactionId: string, staleBefore?: string): boolean {
     try {
       const result = db
         .prepare(`
@@ -520,7 +520,7 @@ export class TARLogger {
    * @throws TriggerLogError on database errors
    */
   updateTriggerStatus(
-    db: Database.Database,
+    db: AppPersistence,
     transactionId: string,
     status: 'pending' | 'processing' | 'processed' | 'failed',
     error?: string,

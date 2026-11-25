@@ -16,6 +16,7 @@ import {
   type SystemConfigs,
 } from '../env.js';
 import {
+  checkAppPersistenceHealth,
   initializeDatabase,
   type DatabaseConnection,
 } from '../db/database.js';
@@ -104,10 +105,11 @@ const workerExtension = path.extname(modulePath);
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
 ): readonly BootstrapWorker[] {
-  const appConnection = systemConfigs.app?.connection;
-  if (!appConnection) {
+  const appConfig = systemConfigs.app;
+  if (!appConfig) {
     throw new Error('APP system configuration is required for worker data');
   }
+  const appConnection = appConfig.connection;
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
@@ -117,6 +119,7 @@ function createDefaultWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
+          driver: appConfig.type,
         },
       },
     },
@@ -131,6 +134,7 @@ function createDefaultWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
+          driver: appConfig.type,
           ...(config.learningApiUrl
             ? { learningApiUrl: config.learningApiUrl }
             : {}),
@@ -149,6 +153,7 @@ function createDefaultWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
+          driver: appConfig.type,
           retentionDays: config.retentionDays,
           cleanupIntervalMs: config.cleanupIntervalMs,
         },
@@ -167,7 +172,7 @@ const defaultDependencies: BootstrapDependencies = {
   initializeSystemConnection: async (name, config) => {
     if (config.type === 'sqlite') {
       const database = initializeDatabase(config.connection);
-      database.prepare('SELECT 1').get();
+      checkAppPersistenceHealth(database);
       return database;
     }
 
@@ -224,7 +229,7 @@ export async function bootstrap(
       throw new Error('APP system configuration is required');
     }
     database = dependencies.initializeDatabase(appConfig.connection);
-    database.prepare('SELECT 1').get();
+    checkAppPersistenceHealth(database);
   } catch (error) {
     if (database !== undefined) {
       try {

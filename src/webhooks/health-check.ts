@@ -5,18 +5,22 @@
  * Independent of webhook flow; extendible for future health signals.
  */
 
-import Database from 'better-sqlite3';
+import {
+  checkAppPersistenceHealth,
+  type AppPersistence,
+} from '../db/database.js';
 
 export interface HealthStatus {
   status: 'healthy' | 'degraded' | 'unhealthy';
   details: {
+    appDatabase?: boolean;
     sqlite?: boolean;
   };
   timestamp: string;
 }
 
 export class HealthCheck {
-  constructor(private db: Database.Database) {}
+  constructor(private db: AppPersistence) {}
 
   /**
    * Check the health of critical systems.
@@ -25,13 +29,23 @@ export class HealthCheck {
    */
   check(): HealthStatus {
     const details: HealthStatus['details'] = {};
+    const driver = (this.db as { driver?: string }).driver;
 
-    // Check SQLite connectivity
     try {
-      this.db.prepare('SELECT 1').get();
-      details.sqlite = true;
+      checkAppPersistenceHealth(this.db);
+      details.appDatabase = true;
+      details.sqlite = driver !== 'postgres'
+        && driver !== 'mysql'
+        && driver !== 'mariadb'
+        ? true
+        : undefined;
     } catch {
-      details.sqlite = false;
+      details.appDatabase = false;
+      details.sqlite = driver !== 'postgres'
+        && driver !== 'mysql'
+        && driver !== 'mariadb'
+        ? false
+        : undefined;
     }
 
     // Determine overall status

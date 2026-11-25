@@ -5,7 +5,7 @@
  * Prevents duplicate Trigger records from retries or accidental webhook duplicates.
  */
 
-import Database from 'better-sqlite3';
+import type { AppPersistence } from '../db/database.js';
 
 export class DeduplicationError extends Error {
   constructor(message: string) {
@@ -33,7 +33,7 @@ export class DeduplicationEngine {
    * @throws DeduplicationError on database errors
    */
   checkDup(
-    db: Database.Database,
+    db: AppPersistence,
     sourceSystem: string,
     sourceId: string
   ): DedupResult {
@@ -73,7 +73,7 @@ export class DeduplicationEngine {
    * @throws DeduplicationError on database errors
    */
   addToCache(
-    db: Database.Database,
+    db: AppPersistence,
     sourceSystem: string,
     sourceId: string
   ): void {

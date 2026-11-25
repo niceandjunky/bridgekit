@@ -1,5 +1,5 @@
-import type Database from 'better-sqlite3';
 import { z } from 'zod';
+import type { AppPersistence } from '../db/database.js';
 import type {
   MappingIntent,
   TargetOperation,
@@ -66,7 +66,7 @@ export class ActionDelivery {
   private readonly now: () => Date;
 
   public constructor(
-    private readonly db: Database.Database,
+    private readonly db: AppPersistence,
     private readonly options: ActionDeliveryOptions,
   ) {
     this.tarLogger = options.tarLogger ?? new TARLogger();

@@ -25,7 +25,34 @@ import { separateProcessingAndDelivery } from './migrations/013_separate_process
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export type DatabaseConnection = Database.Database;
+export interface PersistenceRunResult {
+  changes: number;
+  lastInsertRowid: number | bigint;
+}
+
+export interface PersistenceStatement {
+  run(...parameters: unknown[]): PersistenceRunResult;
+  get(...parameters: unknown[]): unknown;
+  all(...parameters: unknown[]): unknown[];
+}
+
+export interface AppPersistence {
+  readonly driver: 'sqlite';
+  readonly open: boolean;
+  prepare(sql: string): PersistenceStatement;
+  transaction<T>(operation: () => T): () => T;
+  exec(sql: string): this;
+  pragma(statement: string, options?: { simple?: boolean }): unknown;
+  checkHealth(): void;
+  close(): void;
+}
+
+export type DatabaseConnection = AppPersistence;
+
+export interface AppPersistenceOptions {
+  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  connection: string;
+}
 export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
 
 export interface ActionRecord {
@@ -126,7 +153,7 @@ export interface ReconciliationRunRecord {
  * @param dbPath - Path to the SQLite database file (defaults to .data/app.db)
  * @returns An open Database connection ready for queries
  */
-export function initializeDatabase(dbPath?: string): DatabaseConnection {
+export function initializeDatabase(dbPath?: string): AppPersistence {
   const finalPath = dbPath || path.join(__dirname, '../../.data/app.db');
   
   // Create parent directory if it doesn't exist
@@ -146,14 +173,78 @@ export function initializeDatabase(dbPath?: string): DatabaseConnection {
   // Run migrations
   runMigrations(db);
   
-  return db;
+  return new SqliteAppPersistence(db);
+}
+
+export function initializeAppPersistence(
+  options: AppPersistenceOptions,
+): AppPersistence {
+  if (options.driver !== 'sqlite') {
+    throw new Error(
+      `APP Database driver ${options.driver} is Planned; the only Current driver is sqlite`,
+    );
+  }
+  return initializeDatabase(options.connection);
+}
+
+export function checkAppPersistenceHealth(
+  persistence: AppPersistence,
+): void {
+  if (typeof persistence.checkHealth === 'function') {
+    persistence.checkHealth();
+    return;
+  }
+  persistence.prepare('SELECT 1').get();
+}
+
+class SqliteAppPersistence implements AppPersistence {
+  public readonly driver = 'sqlite';
+
+  public constructor(private readonly database: Database.Database) {}
+
+  public get open(): boolean {
+    return this.database.open;
+  }
+
+  public prepare(sql: string): PersistenceStatement {
+    const statement = this.database.prepare(sql);
+    return {
+      run: (...parameters) => statement.run(...parameters),
+      get: (...parameters) => statement.get(...parameters),
+      all: (...parameters) => statement.all(...parameters),
+    };
+  }
+
+  public transaction<T>(operation: () => T): () => T {
+    return this.database.transaction(operation);
+  }
+
+  public exec(sql: string): this {
+    this.database.exec(sql);
+    return this;
+  }
+
+  public pragma(
+    statement: string,
+    options?: { simple?: boolean },
+  ): unknown {
+    return this.database.pragma(statement, options);
+  }
+
+  public checkHealth(): void {
+    this.database.prepare('SELECT 1').get();
+  }
+
+  public close(): void {
+    this.database.close();
+  }
 }
 
 /**
  * Run all pending migrations.
  * This function is idempotent and safe to call multiple times.
  */
-function runMigrations(db: DatabaseConnection): void {
+function runMigrations(db: Database.Database): void {
   // Create a schema version table if it doesn't exist
   db.exec(`
     CREATE TABLE IF NOT EXISTS _schema_version (
@@ -201,7 +292,7 @@ function runMigrations(db: DatabaseConnection): void {
  * Stores authoritative Trigger objects.
  * Schema matches ADR-0002 requirements.
  */
-function createTriggersTable(db: DatabaseConnection): void {
+function createTriggersTable(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS triggers (
       id TEXT PRIMARY KEY,
@@ -236,7 +327,7 @@ function createTriggersTable(db: DatabaseConnection): void {
  * 24-hour TTL is enforced by the application layer.
  * Schema matches ADR-0002 requirements.
  */
-function createDedupCacheTable(db: DatabaseConnection): void {
+function createDedupCacheTable(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS dedup_cache (
       source_system TEXT NOT NULL,
@@ -259,7 +350,7 @@ function createDedupCacheTable(db: DatabaseConnection): void {
  * Stores Action objects from the TAR logging chain.
  * TAR sequence: Trigger -> Action -> Result
  */
-function createActionsTable(db: DatabaseConnection): void {
+function createActionsTable(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS actions (
       id TEXT PRIMARY KEY,
@@ -292,7 +383,7 @@ function createActionsTable(db: DatabaseConnection): void {
  * Stores Result objects from the TAR logging chain.
  * TAR sequence: Trigger -> Action -> Result
  */
-function createResultsTable(db: DatabaseConnection): void {
+function createResultsTable(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS results (
       id TEXT PRIMARY KEY,
@@ -329,7 +420,7 @@ function createResultsTable(db: DatabaseConnection): void {
  * 
  * This migration is idempotent and safe to run on existing databases.
  */
-function updateTriggersTableMigration(db: DatabaseConnection): void {
+function updateTriggersTableMigration(db: Database.Database): void {
   const columns = db.prepare('PRAGMA table_info(triggers)').all() as Array<{
     name: string;
   }>;

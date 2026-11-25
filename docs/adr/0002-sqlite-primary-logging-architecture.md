@@ -10,6 +10,8 @@ The selected APP Database is the sole authoritative store for Triggers, Actions,
 
 SQLite is the Current APP Database driver. Other drivers remain Planned until Bridgekit implements and validates their migration, configuration, connectivity, and operational contracts.
 
+Application and worker code depends on the driver-neutral `AppPersistence` boundary. Driver selection occurs before initialization, and non-SQLite selections fail explicitly without opening a connection, running migrations, or falling back to SQLite. SQLite-specific driver construction and migrations remain behind that boundary.
+
 ## Migration from the prior shipping design
 
 Migration 12 rebuilds legacy TAR tables without shipping timestamps. Existing Trigger, Action, Result, mapping, and retry records remain readable in the APP Database. Migration does not contact an external Core service and does not backfill one.

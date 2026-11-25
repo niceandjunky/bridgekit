@@ -1,9 +1,9 @@
-import type Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
+import type { AppPersistence } from '../db/database.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 
 export function recordWorkerFailure(
-  db: Database.Database,
+  db: AppPersistence,
   workerName: string,
   error: unknown,
 ): void {
@@ -39,7 +39,7 @@ export function recordWorkerFailure(
 }
 
 export function recordWorkerFailureBestEffort(
-  db: Database.Database,
+  db: AppPersistence,
   workerName: string,
   error: unknown,
 ): void {

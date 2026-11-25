@@ -35,6 +35,10 @@ The APP Database is the sole authoritative store for:
 
 SQLite is the Current driver. Other APP Database engines remain Planned until their driver, migrations, configuration, and operational contract are implemented.
 
+The `AppPersistence` interface is the runtime boundary for all durable APP operations. The SQLite implementation owns driver construction and migrations; higher-level modules do not open or type against `better-sqlite3`. `APP_DB_DRIVER=postgres`, `APP_DB_DRIVER=mysql`, and `APP_DB_DRIVER=mariadb` are rejected before connection setup instead of silently falling back to SQLite.
+
+APP Database configuration is independent from external system configuration. HR, Learning, CRM, and other system connections may use their own drivers; their availability and schemas are not part of the authoritative APP Database.
+
 No external Core ledger is contacted, replicated, or backfilled.
 
 ## TAR lifecycle
