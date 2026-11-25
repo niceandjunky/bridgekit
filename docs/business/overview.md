@@ -4,9 +4,9 @@
 
 ## Purpose
 
-Bridgekit is a CLI-operated integration runtime. It accepts business events, provides a prompt acknowledgement, and completes registered destination work asynchronously with an authoritative audit history.
+Bridgekit's role in the integration workflow is to accept a business event, acknowledge it durably, and keep each registered destination outcome independently visible. See the [product definition](../../README.md) for installation scope and top-level boundaries.
 
-Bridgekit does not provide an everyday management UI or an extra HTTP API. Operator interaction is configuration plus deliberate APP Database maintenance.
+This document owns the business outcomes and safeguards of that role; runtime mechanics belong in the [technical runtime guide](../technical/runtime.md).
 
 ## Capability status
 

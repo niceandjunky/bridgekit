@@ -1,5 +1,7 @@
 # Technical Walkthrough: HR Webhook to Learning
 
+> **Audience:** Engineers tracing the implemented HR-to-Learning flow through public boundaries.
+
 This walkthrough follows the implemented `hr/new-employee-joins` flow from Fastify ingestion through Learning delivery. The related business description is [here](../business/webhooks.md).
 
 ## 1. Validate the payload

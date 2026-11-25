@@ -1,5 +1,7 @@
 # Bridgekit Architecture
 
+> **Audience:** Engineers and maintainers reviewing the system topology and component boundaries.
+
 Bridgekit ingests webhook events, atomically prepares durable destination Actions, delivers those Actions, and retains the resulting TAR history.
 
 ## Runtime topology
