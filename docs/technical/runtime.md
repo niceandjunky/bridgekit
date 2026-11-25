@@ -22,7 +22,13 @@ Configuration is validated at bootstrap. Start from `.env.example` and supply:
 | `APP_DB_CONNECTION` | Required | SQLite database path |
 | `HR_DB_CONNECTION` | Required | HR system connection string validated at bootstrap |
 | `LEARNING_DB_CONNECTION` | Required | Learning system connection string validated at bootstrap |
+| `NODE_ENV` | `development` | `development`, `production`, or `test` |
 | `PORT` | `3000` | Fastify listener |
+| `<SYSTEM>_POLL_INTERVAL_MINUTES` | `APP`/`HR` 360; `LEARNING` 60 | Parsed registry configuration; no Current polling worker consumes it |
+| `DB_SSL` | `false` | Global fallback for enabled-system database SSL |
+| `<SYSTEM>_DB_SSL` | `DB_SSL` | Per-system override for `APP`, `HR`, or `LEARNING` |
+| `DB_SSL_CA_PATH` | none | Global CA path fallback |
+| `<SYSTEM>_DB_SSL_CA_PATH` | `DB_SSL_CA_PATH` | Per-system CA path override |
 | `PROCESSING_INTERVAL_MS` | `10000` | Trigger Processing and Action Delivery schedule |
 | `TRIGGER_PROCESSING_MAX_ATTEMPTS` | `5` | Trigger Processing retry cap |
 | `ACTION_DELIVERY_MAX_ATTEMPTS` | `5` | Action Delivery retry cap |

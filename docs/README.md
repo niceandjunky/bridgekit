@@ -21,6 +21,4 @@ Shared domain terminology belongs in the root [`GLOSSARY.md`](../GLOSSARY.md); i
 - Put agent-specific policy in `agents/`; do not copy runtime or product claims there.
 - Keep active, forward-looking decisions in `adr/`. Superseded decisions belong in [`adr/archive/`](./adr/archive/) and point to active replacements.
 
-## Status language
-
-Use **Current** for implemented and verified behavior and **Planned** for intended but unimplemented behavior. Keep the status label next to the claim.
+Use the [root status vocabulary](../README.md#status-language) whenever a document distinguishes implemented behavior from future capability.

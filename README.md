@@ -11,6 +11,10 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 - **Planned:** Additional APP Database drivers and integrations beyond HR to Learning.
 - **Current boundary:** Bridgekit is CLI-only. It does not provide a management UI or an additional HTTP management API. A separate project may provide the everyday front end. Operators interact through configuration and deliberate APP Database maintenance.
 
+## Status language
+
+**Current** means implemented and verified. **Planned** means intended but not implemented. Both labels must stay next to the claim they qualify.
+
 ## Documentation
 
 - [Business outcomes and safeguards](./docs/business/overview.md)
