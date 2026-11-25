@@ -27,3 +27,14 @@ Agent documents define repository workflow. They link to canonical product and r
 - Do not recreate historical runbooks in `docs/agents/`.
 
 Historical Phase 1 Zellis instructions are preserved only under the [ADR archive](../adr/archive/).
+
+## Engineering and workflow policy
+
+- Use Node.js 20 or newer, ESM, strict TypeScript, Fastify 5, Zod 4, Bree worker isolation, and Vitest.
+- Use caret ranges for direct dependencies.
+- Do not introduce CommonJS, `any`, or direct database drivers in application code.
+- Preserve the TAR, worker-isolation, and offline-outbound guarantees described by the canonical technical and ADR sources.
+- Tests must use ESM imports and explicit Vitest helpers. Run affected tests with `MOCK_OUTBOUND=true`, then run `npm run type-check` and `npm run lint`.
+- Never commit directly to `master` or `main`; use an issue branch.
+- Make clean, atomic commits and include the configured Co-authored-by trailer.
+- Follow the [issue workflow](./issue-tracker.md), [triage labels](./triage-labels.md), and any matching local skill.
