@@ -300,8 +300,11 @@ describe('pluggable architecture integration', () => {
 
     const learningClient = new InMemoryLearningClient('learning-employee-42');
     const logTrigger = vi.spyOn(TARLogger.prototype, 'logTrigger');
-    const logAction = vi.spyOn(TARLogger.prototype, 'logAction');
-    const logResult = vi.spyOn(TARLogger.prototype, 'logResult');
+    const logActionSet = vi.spyOn(TARLogger.prototype, 'logActionSet');
+    const recordDeliveryAttempt = vi.spyOn(
+      TARLogger.prototype,
+      'recordDeliveryAttempt',
+    );
     const webhookHandler = createWebhookHandler(database);
     const event = cloudEvent('event-employee-42', {
       employeeId: 'employee-42',
@@ -428,10 +431,10 @@ describe('pluggable architecture integration', () => {
       results: 1,
     });
     expect(logTrigger.mock.invocationCallOrder[0]).toBeLessThan(
-      logAction.mock.invocationCallOrder[0],
+      logActionSet.mock.invocationCallOrder[0],
     );
-    expect(logAction.mock.invocationCallOrder[0]).toBeLessThan(
-      logResult.mock.invocationCallOrder[0],
+    expect(logActionSet.mock.invocationCallOrder[0]).toBeLessThan(
+      recordDeliveryAttempt.mock.invocationCallOrder[0],
     );
 
     const updateResult = await webhookHandler.handleWebhook(

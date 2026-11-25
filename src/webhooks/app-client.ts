@@ -1,4 +1,3 @@
-import { randomUUID } from 'crypto';
 import type { AppPersistence } from '../db/database.js';
 
 export type AppIdentifier = string | number;
@@ -75,29 +74,11 @@ export class AppDatabaseClient implements AppClient {
     target_system: string,
   ): Promise<AppIdentifier | null> {
     try {
-      const mapping = this.database.prepare(`
-        SELECT target.external_id
-        FROM mappings AS source
-        INNER JOIN mappings AS target
-          ON target.entity_id = source.entity_id
-          AND target.internal_id = source.internal_id
-          AND target.system_id = ?
-          AND target.state = 'MAPPED'
-        WHERE source.entity_id = ?
-          AND (
-            source.internal_id = ?
-            OR source.external_id = ?
-          )
-          AND source.state = 'MAPPED'
-        LIMIT 1
-      `).get(
-        target_system,
+      return this.database.findMapping(
         String(entity_id),
         String(internal_id),
-        String(internal_id),
-      ) as { external_id: string } | undefined;
-
-      return mapping?.external_id ?? null;
+        target_system,
+      ) ?? null;
     } catch (error) {
       throw toAppClientError('getMapping', error);
     }
@@ -114,36 +95,12 @@ export class AppDatabaseClient implements AppClient {
     const externalId = String(external_id);
 
     try {
-      this.database.transaction(() => {
-      const updated = this.database.prepare(`
-        UPDATE mappings
-        SET external_id = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ?
-          AND system_id = ?
-          AND internal_id = ?
-          AND state = 'MAPPED'
-      `).run(externalId, entityId, target_system, internalId);
-
-      if (updated.changes > 0) {
-        return;
-      }
-
-      this.database.prepare(`
-        INSERT INTO mappings (
-          id, entity_id, system_id, internal_id, external_id, state
-        ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-        ON CONFLICT(entity_id, system_id, internal_id, external_id)
-        DO UPDATE SET
-          state = 'MAPPED',
-          updated_at = CURRENT_TIMESTAMP
-      `).run(
-        randomUUID(),
+      this.database.upsertMapping(
         entityId,
-        target_system,
         internalId,
+        target_system,
         externalId,
       );
-      })();
     } catch (error) {
       throw toAppClientError('createMapping', error);
     }

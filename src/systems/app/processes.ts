@@ -1,6 +1,9 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import type { AppPersistence } from '../../db/database.js';
+import type {
+  AppPersistence,
+  PersistedSyncLog,
+} from '../../db/database.js';
 import type { ReconciliationState } from '../../db/database.js';
 import type { SyncPolicy } from '../registry.js';
 import type { MatchingRules } from './entities/employee.matching-rules.js';
@@ -53,16 +56,8 @@ export interface ReconciliationResult {
   status: 'SUCCESS' | 'PARTIAL';
 }
 
-interface LatestSyncLog {
-  id: string;
-  system_id: string;
-  external_id: string;
-  identifier: string | null;
-  payload: string;
-}
-
 interface ParsedSyncLog {
-  log: LatestSyncLog;
+  log: PersistedSyncLog;
   record: Record<string, unknown>;
 }
 
@@ -98,26 +93,6 @@ export interface HrEmployeePollingDependencies {
 const HR_SYSTEM_ID = 'system-hr';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
 
-function ensureAppEntityRecords(appDatabase: AppPersistence): void {
-  appDatabase.prepare(`
-    INSERT INTO systems (id, name, type, enabled)
-    VALUES (?, 'HR', 'postgres', 1)
-    ON CONFLICT(id) DO NOTHING
-  `).run(HR_SYSTEM_ID);
-
-  appDatabase.prepare(`
-    INSERT INTO entities (id, name, zod_schema)
-    VALUES (?, 'Employee', ?)
-    ON CONFLICT(id) DO NOTHING
-  `).run(
-    EMPLOYEE_ENTITY_ID,
-    JSON.stringify({
-      identifierFields: ['email'],
-      externalIdField: 'id',
-    }),
-  );
-}
-
 export async function pollHrEmployees(
   options: PollHrEmployeesOptions,
 ): Promise<PollHrEmployeesResult> {
@@ -129,13 +104,12 @@ export async function pollHrEmployees(
       throw new Error('APP database is unavailable');
     }
 
-    ensureAppEntityRecords(options.appDatabase);
-
-    options.appDatabase.prepare(`
-      INSERT INTO polling_runs (
-        id, system_id, entity_id, record_count, status
-      ) VALUES (?, ?, ?, 0, 'RUNNING')
-    `).run(pollingRunId, HR_SYSTEM_ID, EMPLOYEE_ENTITY_ID);
+    options.appDatabase.ensurePollingEntities();
+    options.appDatabase.beginPollingRun(
+      pollingRunId,
+      HR_SYSTEM_ID,
+      EMPLOYEE_ENTITY_ID,
+    );
 
     const rows = options.hrDatabase.prepare(
       'SELECT * FROM employees',
@@ -148,34 +122,18 @@ export async function pollHrEmployees(
       lastName: row.lastName ?? row.last_name,
     }));
 
-    const insertSyncLog = options.appDatabase.prepare(`
-      INSERT INTO sync_logs (
-        id, system_id, entity_id, external_id, identifier, payload, sync_run_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(system_id, entity_id, external_id, sync_run_id)
-      DO NOTHING
-    `);
-
-    const writeRun = options.appDatabase.transaction(() => {
-      for (const employee of employees) {
-        insertSyncLog.run(
-          randomUUID(),
-          HR_SYSTEM_ID,
-          EMPLOYEE_ENTITY_ID,
-          employee.id,
-          employee.email ?? null,
-          JSON.stringify(employee),
-          syncRunId,
-        );
-      }
-
-      options.appDatabase.prepare(`
-        UPDATE polling_runs
-        SET record_count = ?, status = 'SUCCESS', completed_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(employees.length, pollingRunId);
-    });
-    writeRun();
+    options.appDatabase.completePollingRun(
+      pollingRunId,
+      HR_SYSTEM_ID,
+      EMPLOYEE_ENTITY_ID,
+      syncRunId,
+      employees.map((employee) => ({
+        id: randomUUID(),
+        externalId: employee.id,
+        identifier: employee.email ?? null,
+        payload: employee,
+      })),
+    );
 
     return {
       syncRunId,
@@ -191,13 +149,10 @@ export async function pollHrEmployees(
 
     if (options.appDatabase.open) {
       try {
-        options.appDatabase.prepare(`
-          UPDATE polling_runs
-          SET status = 'FAILED',
-              error_message = ?,
-              completed_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `).run(pollingError.message, pollingRunId);
+        options.appDatabase.failPollingRun(
+          pollingRunId,
+          pollingError.message,
+        );
       } catch {
         // Preserve the original polling failure if APP logging also fails.
       }
@@ -283,11 +238,7 @@ export async function reconcileEmployeeRecords(
   const runId = randomUUID();
   const database = dependencies.appDatabase;
 
-  database.prepare(`
-    INSERT INTO reconciliation_runs (
-      id, source_system_id, target_system_id, entity_id
-    ) VALUES (?, ?, ?, ?)
-  `).run(
+  database.beginReconciliationRun(
     runId,
     dependencies.sourceSystemId,
     dependencies.targetSystemId,
@@ -318,7 +269,7 @@ export async function reconcileEmployeeRecords(
     }));
     const outcomes = new Map<string, ReconciliationState>();
     const desiredMappings = new Map<string, Array<{
-      log: LatestSyncLog;
+      log: PersistedSyncLog;
       internalId: string;
       state: ReconciliationState;
     }>>();
@@ -510,31 +461,13 @@ export async function reconcileEmployeeRecords(
         );
       }
 
-      database.prepare(`
-        UPDATE reconciliation_runs
-        SET completed_at = CURRENT_TIMESTAMP,
-            matched_count = ?,
-            unmapped_count = ?,
-            pending_manual_review_count = ?,
-            status = ?,
-            policy_satisfied = ?,
-            status_message = ?
-        WHERE id = ?
-      `).run(
+      database.completeReconciliationRun(runId, {
         matchedCount,
         unmappedCount,
         pendingManualReviewCount,
         status,
-        policySatisfied ? 1 : 0,
-        policySatisfied
-          ? `Reconciliation completed: ${matchedCount} matched, ` +
-            `${unmappedCount} unmapped, ` +
-            `${pendingManualReviewCount} pending manual review; policy satisfied`
-          : `Reconciliation completed: ${matchedCount} matched, ` +
-            `${unmappedCount} unmapped, ` +
-            `${pendingManualReviewCount} pending manual review; policy unsatisfied`,
-        runId,
-      );
+        policySatisfied,
+      });
     });
     reconcile();
 
@@ -548,14 +481,7 @@ export async function reconcileEmployeeRecords(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    database.prepare(`
-      UPDATE reconciliation_runs
-      SET completed_at = CURRENT_TIMESTAMP,
-          status = 'PARTIAL',
-          policy_satisfied = 0,
-          status_message = ?
-      WHERE id = ?
-    `).run(`Reconciliation failed: ${message}`, runId);
+    database.failReconciliationRun(runId, message);
     throw new Error(`Employee reconciliation failed: ${message}`, {
       cause: error,
     });
@@ -566,34 +492,15 @@ function selectLatestSyncLogs(
   database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   source: boolean,
-): LatestSyncLog[] {
-  return database.prepare(`
-    WITH ranked AS (
-      SELECT
-        id,
-        system_id,
-        external_id,
-        identifier,
-        payload,
-        ROW_NUMBER() OVER (
-          PARTITION BY system_id, entity_id, external_id
-          ORDER BY created_at DESC, rowid DESC
-        ) AS rank
-      FROM sync_logs
-      WHERE system_id = ?
-        AND entity_id = ?
-    )
-    SELECT id, system_id, external_id, identifier, payload
-    FROM ranked
-    WHERE rank = 1
-  `).all(
+): PersistedSyncLog[] {
+  return database.listLatestSyncLogs(
     source ? dependencies.sourceSystemId : dependencies.targetSystemId,
     dependencies.entityId,
-  ) as LatestSyncLog[];
+  );
 }
 
 function parseEmployeeSyncLog(
-  log: LatestSyncLog,
+  log: PersistedSyncLog,
   recordSchema: z.ZodType<Record<string, unknown>> = EmployeeSchema,
 ): ParsedSyncLog {
   return {
@@ -608,7 +515,7 @@ function queuePendingGroup(
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
   desiredMappings: Map<string, Array<{
-    log: LatestSyncLog;
+    log: PersistedSyncLog;
     internalId: string;
     state: ReconciliationState;
   }>>,
@@ -636,11 +543,11 @@ function queuePendingGroup(
 
 function queueMapping(
   desiredMappings: Map<string, Array<{
-    log: LatestSyncLog;
+    log: PersistedSyncLog;
     internalId: string;
     state: ReconciliationState;
   }>>,
-  log: LatestSyncLog,
+  log: PersistedSyncLog,
   internalId: string,
   state: ReconciliationState,
 ): void {
@@ -671,130 +578,39 @@ function setOutcome(
 function upsertMapping(
   database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
-  log: LatestSyncLog,
+  log: PersistedSyncLog,
   internalId: string,
   state: ReconciliationState,
 ): void {
-  const existingMapped = database.prepare(`
-    SELECT internal_id
-    FROM mappings
-    WHERE entity_id = ?
-      AND system_id = ?
-      AND external_id = ?
-      AND state = 'MAPPED'
-  `).get(
-    dependencies.entityId,
-    log.system_id,
-    log.external_id,
-  ) as { internal_id: string } | undefined;
-
-  if (existingMapped) {
-    if (state === 'MAPPED' && existingMapped.internal_id !== internalId) {
-      throw new Error(
-        `Mapped identity conflict for ${log.system_id}:${log.external_id}`,
-      );
-    }
-    return;
-  }
-
-  const reusable = database.prepare(`
-    SELECT id, state, identifier
-    FROM mappings
-    WHERE entity_id = ?
-      AND system_id = ?
-      AND external_id = ?
-      AND internal_id = ?
-      AND (
-        (? = 'MAPPED' AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED'))
-        OR (? = 'PENDING_MANUAL_REVIEW'
-          AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED'))
-        OR (? = 'UNMAPPED' AND state = 'UNMAPPED')
-      )
-    LIMIT 1
-  `).get(
-    dependencies.entityId,
-    log.system_id,
-    log.external_id,
+  database.upsertReconciliationMapping(dependencies.entityId, {
+    log,
     internalId,
     state,
-    state,
-    state,
-  ) as {
-    id: string;
-    state: ReconciliationState | 'ARCHIVED';
-    identifier: string | null;
-  } | undefined;
-
-  if (reusable) {
-    if (reusable.state === state && reusable.identifier === log.identifier) {
-      return;
-    }
-    database.prepare(`
-      UPDATE mappings
-      SET state = ?, identifier = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(state, log.identifier, reusable.id);
-    return;
-  }
-
-  database.prepare(`
-    INSERT INTO mappings (
-      id, entity_id, system_id, internal_id, external_id, identifier, state
-    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    randomUUID(), dependencies.entityId, log.system_id, internalId,
-    log.external_id, log.identifier, state,
-  );
+  });
 }
 
 function findActiveIdentity(
   database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
-  log: LatestSyncLog,
+  log: PersistedSyncLog,
 ): string | undefined {
-  const mapping = database.prepare(`
-    SELECT internal_id
-    FROM mappings
-    WHERE entity_id = ?
-      AND system_id = ?
-      AND external_id = ?
-      AND state != 'ARCHIVED'
-    ORDER BY CASE state
-      WHEN 'MAPPED' THEN 0
-      WHEN 'PENDING_MANUAL_REVIEW' THEN 1
-      ELSE 2
-    END, updated_at DESC
-    LIMIT 1
-  `).get(
+  return database.findReconciliationIdentity(
     dependencies.entityId,
-    log.system_id,
-    log.external_id,
-  ) as { internal_id: string } | undefined;
-
-  return mapping?.internal_id;
+    log,
+    'ACTIVE',
+  );
 }
 
 function findUnmappedIdentity(
   database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
-  log: LatestSyncLog,
+  log: PersistedSyncLog,
 ): string | undefined {
-  const mapping = database.prepare(`
-    SELECT internal_id
-    FROM mappings
-    WHERE entity_id = ?
-      AND system_id = ?
-      AND external_id = ?
-      AND state = 'UNMAPPED'
-    ORDER BY updated_at DESC
-    LIMIT 1
-  `).get(
+  return database.findReconciliationIdentity(
     dependencies.entityId,
-    log.system_id,
-    log.external_id,
-  ) as { internal_id: string } | undefined;
-
-  return mapping?.internal_id;
+    log,
+    'UNMAPPED',
+  );
 }
 
 function archiveSupersededPendingMappings(
@@ -802,45 +618,18 @@ function archiveSupersededPendingMappings(
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   desiredMappings: Map<string, Array<{
+    log: PersistedSyncLog;
     internalId: string;
     state: ReconciliationState;
   }>>,
   outcomes: Map<string, ReconciliationState>,
 ): void {
-  const archive = database.prepare(`
-    UPDATE mappings
-    SET state = 'ARCHIVED', updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `);
-
-  for (const { log } of records) {
-    const pendingRows = database.prepare(`
-      SELECT id, internal_id
-      FROM mappings
-      WHERE entity_id = ?
-        AND system_id = ?
-        AND external_id = ?
-        AND state = 'PENDING_MANUAL_REVIEW'
-    `).all(
-      dependencies.entityId,
-      log.system_id,
-      log.external_id,
-    ) as Array<{ id: string; internal_id: string }>;
-    const desiredPending = new Set(
-      (desiredMappings.get(log.id) ?? [])
-        .filter((mapping) => mapping.state === 'PENDING_MANUAL_REVIEW')
-        .map((mapping) => mapping.internalId),
-    );
-
-    for (const mapping of pendingRows) {
-      if (
-        outcomes.get(log.id) !== 'PENDING_MANUAL_REVIEW' ||
-        !desiredPending.has(mapping.internal_id)
-      ) {
-        archive.run(mapping.id);
-      }
-    }
-  }
+  database.archiveSupersededPendingMappings(
+    dependencies.entityId,
+    records.map(({ log }) => log),
+    desiredMappings,
+    outcomes,
+  );
 }
 
 function validateSyncPolicy(
@@ -859,18 +648,8 @@ function validateSyncPolicy(
       )
       .every((parsed) => outcomes.get(parsed.log.id) === 'MAPPED');
   const exclusiveViolations = exclusive
-    ? database.prepare(`
-        SELECT COUNT(*) AS count
-        FROM (
-          SELECT internal_id
-          FROM mappings
-          WHERE entity_id = ?
-            AND state = 'MAPPED'
-          GROUP BY system_id, internal_id
-          HAVING COUNT(*) > 1
-        )
-      `).get(dependencies.entityId) as { count: number }
-    : { count: 0 };
+    ? database.countExclusiveMappingViolations(dependencies.entityId)
+    : 0;
 
   const targetCovered = !exclusive ||
     records
@@ -879,70 +658,40 @@ function validateSyncPolicy(
       )
       .every((parsed) => outcomes.get(parsed.log.id) === 'MAPPED');
 
-  return coverageSatisfied && targetCovered && exclusiveViolations.count === 0;
+  return coverageSatisfied && targetCovered && exclusiveViolations === 0;
 }
 
 function findMappedIdentity(
   database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
-  log: LatestSyncLog,
+  log: PersistedSyncLog,
 ): string | undefined {
-  const mapping = database.prepare(`
-    SELECT internal_id
-    FROM mappings
-    WHERE entity_id = ?
-      AND system_id = ?
-      AND external_id = ?
-      AND state = 'MAPPED'
-  `).get(
+  return database.findReconciliationIdentity(
     dependencies.entityId,
-    log.system_id,
-    log.external_id,
-  ) as { internal_id: string } | undefined;
-
-  return mapping?.internal_id;
+    log,
+    'MAPPED',
+  );
 }
 
 function hasOtherMappedExternalRecord(
   database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
-  log: LatestSyncLog,
+  log: PersistedSyncLog,
   internalId: string,
 ): boolean {
-  return database.prepare(`
-    SELECT 1
-    FROM mappings
-    WHERE entity_id = ?
-      AND system_id = ?
-      AND internal_id = ?
-      AND external_id != ?
-      AND state = 'MAPPED'
-    LIMIT 1
-  `).get(
+  return database.hasOtherMappedExternalRecord(
     dependencies.entityId,
-    log.system_id,
+    log,
     internalId,
-    log.external_id,
-  ) !== undefined;
+  );
 }
 
 function markSyncLogsState(
   database: AppPersistence,
-  logs: LatestSyncLog[],
+  logs: PersistedSyncLog[],
   state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
 ): void {
-  const update = database.prepare(`
-    UPDATE sync_logs
-    SET reconciliation_state = ?,
-        reconciled_at = CASE
-          WHEN ? = 'MAPPED' THEN COALESCE(reconciled_at, CURRENT_TIMESTAMP)
-          ELSE NULL
-        END
-    WHERE id = ?
-  `);
-  for (const log of logs) {
-    update.run(state, state, log.id);
-  }
+  database.markSyncLogsState(logs, state);
 }
 
 function validateReconciliationInterval(intervalMs: number): void {

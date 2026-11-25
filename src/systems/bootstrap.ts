@@ -18,12 +18,12 @@ import {
 import {
   checkAppPersistenceHealth,
   initializeDatabase,
-  type DatabaseConnection,
+  type AppPersistence,
 } from '../db/database.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
-  database: DatabaseConnection;
+  database: AppPersistence;
   connections: Readonly<Record<string, SystemConnectionState>>;
   workers: readonly BootstrapWorker[];
   scheduler: WorkerScheduler;
@@ -79,7 +79,7 @@ export interface BootstrapDependencies {
     environment?: Readonly<Record<string, string | undefined>>,
     registry?: Readonly<Record<string, SystemRegistryEntry>>,
   ) => SystemConfigs;
-  initializeDatabase: (dbPath?: string) => DatabaseConnection;
+  initializeDatabase: (dbPath?: string) => AppPersistence;
   initializeSystemConnection: (
     name: string,
     config: SystemConfig,
@@ -222,7 +222,7 @@ export async function bootstrap(
     throw bootstrapError(2, 'environment validation', error);
   }
 
-  let database: DatabaseConnection | undefined;
+  let database: AppPersistence | undefined;
   try {
     const appConfig = systemConfigs.app;
     if (!appConfig) {

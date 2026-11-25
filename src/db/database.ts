@@ -11,6 +11,7 @@
  */
 
 import Database from 'better-sqlite3';
+import { randomUUID } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
@@ -22,6 +23,19 @@ import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
+import { SqliteTarRepository } from './sqlite-tar-repository.js';
+
+type WithoutDatabase<F> = F extends (
+  database: Database.Database,
+  ...arguments_: infer Arguments
+) => infer Result
+  ? (...arguments_: Arguments) => Result
+  : never;
+
+export type TarPersistence = {
+  [Method in keyof SqliteTarRepository]:
+    WithoutDatabase<SqliteTarRepository[Method]>;
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -36,18 +50,113 @@ export interface PersistenceStatement {
   all(...parameters: unknown[]): unknown[];
 }
 
+export interface PersistedSyncLog {
+  id: string;
+  system_id: string;
+  external_id: string;
+  identifier: string | null;
+  payload: string;
+}
+
+export interface ReconciliationMappingUpdate {
+  log: PersistedSyncLog;
+  internalId: string;
+  state: ReconciliationState;
+}
+
+export interface PollingRecord {
+  id: string;
+  externalId: string;
+  identifier: string | null;
+  payload: unknown;
+}
+
 export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
-  prepare(sql: string): PersistenceStatement;
+  readonly tar: TarPersistence;
   transaction<T>(operation: () => T): () => T;
-  exec(sql: string): this;
-  pragma(statement: string, options?: { simple?: boolean }): unknown;
+  findMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): string | undefined;
+  upsertMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    externalId: string,
+  ): void;
+  isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
+  cacheEvent(sourceSystem: string, sourceId: string): void;
+  deleteExpiredRecords(retentionDays: number): number;
+  ensurePollingEntities(): void;
+  beginPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): void;
+  completePollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+    records: readonly PollingRecord[],
+  ): void;
+  failPollingRun(pollingRunId: string, message: string): void;
+  beginReconciliationRun(
+    runId: string,
+    sourceSystemId: string,
+    targetSystemId: string,
+    entityId: string,
+  ): void;
+  listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
+  findReconciliationIdentity(
+    entityId: string,
+    log: PersistedSyncLog,
+    state: ReconciliationState | 'ACTIVE',
+  ): string | undefined;
+  upsertReconciliationMapping(
+    entityId: string,
+    mapping: ReconciliationMappingUpdate,
+  ): void;
+  archiveSupersededPendingMappings(
+    entityId: string,
+    logs: readonly PersistedSyncLog[],
+    desiredMappings: ReadonlyMap<string, readonly ReconciliationMappingUpdate[]>,
+    outcomes: ReadonlyMap<string, ReconciliationState>,
+  ): void;
+  countExclusiveMappingViolations(entityId: string): number;
+  hasOtherMappedExternalRecord(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): boolean;
+  markSyncLogsState(
+    logs: readonly PersistedSyncLog[],
+    state: ReconciliationState,
+  ): void;
+  completeReconciliationRun(
+    runId: string,
+    result: {
+      matchedCount: number;
+      unmappedCount: number;
+      pendingManualReviewCount: number;
+      status: 'SUCCESS' | 'PARTIAL';
+      policySatisfied: boolean;
+    },
+  ): void;
+  failReconciliationRun(runId: string, message: string): void;
   checkHealth(): void;
   close(): void;
 }
 
-export type DatabaseConnection = AppPersistence;
+export interface DatabaseConnection extends AppPersistence {
+  prepare(sql: string): PersistenceStatement;
+  transaction<T>(operation: () => T): () => T;
+  exec(sql: string): this;
+  pragma(statement: string, options?: { simple?: boolean }): unknown;
+}
 
 export interface AppPersistenceOptions {
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
@@ -153,7 +262,7 @@ export interface ReconciliationRunRecord {
  * @param dbPath - Path to the SQLite database file (defaults to .data/app.db)
  * @returns An open Database connection ready for queries
  */
-export function initializeDatabase(dbPath?: string): AppPersistence {
+export function initializeDatabase(dbPath?: string): DatabaseConnection {
   const finalPath = dbPath || path.join(__dirname, '../../.data/app.db');
   
   // Create parent directory if it doesn't exist
@@ -194,13 +303,104 @@ export function checkAppPersistenceHealth(
     persistence.checkHealth();
     return;
   }
-  persistence.prepare('SELECT 1').get();
+  const legacy = persistence as AppPersistence & {
+    prepare?: (sql: string) => { get(): unknown };
+  };
+  if (legacy.prepare) {
+    legacy.prepare('SELECT 1').get();
+    return;
+  }
+  throw new Error('APP persistence health check is not implemented');
 }
 
 class SqliteAppPersistence implements AppPersistence {
   public readonly driver = 'sqlite';
+  public readonly tar: TarPersistence;
 
-  public constructor(private readonly database: Database.Database) {}
+  public constructor(private readonly database: Database.Database) {
+    const repository = new SqliteTarRepository();
+    this.tar = {
+      listPendingTriggers: (staleBefore, limit) =>
+        repository.listPendingTriggers(database, staleBefore, limit),
+      loadResult: (transactionId, actionIndex) =>
+        repository.loadResult(database, transactionId, actionIndex),
+      logActionSet: (transactionId, actions) =>
+        repository.logActionSet(database, transactionId, actions),
+      logTrigger: (
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        rawPayload,
+      ) => repository.logTrigger(
+        database,
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        rawPayload,
+      ),
+      logAction: (
+        transactionId,
+        actionIndex,
+        targetSystem,
+        transformedPayload,
+        operation,
+        targetId,
+        mappingIntent,
+      ) => repository.logAction(
+        database,
+        transactionId,
+        actionIndex,
+        targetSystem,
+        transformedPayload,
+        operation,
+        targetId,
+        mappingIntent,
+      ),
+      listPendingActions: (staleBefore, limit) =>
+        repository.listPendingActions(database, staleBefore, limit),
+      claimAction: (actionId, staleBefore) =>
+        repository.claimAction(database, actionId, staleBefore),
+      loadAction: (actionId) => repository.loadAction(database, actionId),
+      recordDeliveryAttempt: (record) =>
+        repository.recordDeliveryAttempt(database, record),
+      markActionDeliveryExhausted: (action) =>
+        repository.markActionDeliveryExhausted(database, action),
+      logResult: (
+        transactionId,
+        actionIndex,
+        httpStatus,
+        responsePayload,
+        status,
+        message,
+      ) => repository.logResult(
+        database,
+        transactionId,
+        actionIndex,
+        httpStatus,
+        responsePayload,
+        status,
+        message,
+      ),
+      updateActionStatus: (transactionId, actionIndex, status) =>
+        repository.updateActionStatus(
+          database,
+          transactionId,
+          actionIndex,
+          status,
+        ),
+      claimTrigger: (transactionId, staleBefore) =>
+        repository.claimTrigger(database, transactionId, staleBefore),
+      updateTriggerStatus: (transactionId, status, error) =>
+        repository.updateTriggerStatus(
+          database,
+          transactionId,
+          status,
+          error,
+        ),
+    };
+  }
 
   public get open(): boolean {
     return this.database.open;
@@ -222,6 +422,460 @@ class SqliteAppPersistence implements AppPersistence {
   public exec(sql: string): this {
     this.database.exec(sql);
     return this;
+  }
+
+  public findMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): string | undefined {
+    const mapping = this.database.prepare(`
+      SELECT target.external_id
+      FROM mappings AS source
+      INNER JOIN mappings AS target
+        ON target.entity_id = source.entity_id
+        AND target.internal_id = source.internal_id
+        AND target.system_id = ?
+        AND target.state = 'MAPPED'
+      WHERE source.entity_id = ?
+        AND (source.internal_id = ? OR source.external_id = ?)
+        AND source.state = 'MAPPED'
+      LIMIT 1
+    `).get(
+      targetSystem,
+      entityId,
+      internalId,
+      internalId,
+    ) as { external_id: string } | undefined;
+    return mapping?.external_id;
+  }
+
+  public upsertMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    externalId: string,
+  ): void {
+    this.database.transaction(() => {
+      const updated = this.database.prepare(`
+        UPDATE mappings
+        SET external_id = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND internal_id = ?
+          AND state = 'MAPPED'
+      `).run(externalId, entityId, targetSystem, internalId);
+      if (updated.changes > 0) return;
+      this.database.prepare(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
+        ON CONFLICT(entity_id, system_id, internal_id, external_id)
+        DO UPDATE SET
+          state = 'MAPPED',
+          updated_at = CURRENT_TIMESTAMP
+      `).run(randomUUID(), entityId, targetSystem, internalId, externalId);
+    })();
+  }
+
+  public isDuplicate(
+    sourceSystem: string,
+    sourceId: string,
+    ttlMs: number,
+  ): boolean {
+    this.database.prepare(`
+      DELETE FROM dedup_cache
+      WHERE julianday(seen_at) < julianday(?)
+    `).run(new Date(Date.now() - ttlMs).toISOString());
+    const cached = this.database.prepare(`
+      SELECT seen_at
+      FROM dedup_cache
+      WHERE source_system = ? AND source_id = ?
+    `).get(sourceSystem, sourceId);
+    return cached !== undefined;
+  }
+
+  public cacheEvent(sourceSystem: string, sourceId: string): void {
+    this.database.prepare(`
+      INSERT OR REPLACE INTO dedup_cache (source_system, source_id, seen_at)
+      VALUES (?, ?, CURRENT_TIMESTAMP)
+    `).run(sourceSystem, sourceId);
+  }
+
+  public deleteExpiredRecords(retentionDays: number): number {
+    return this.database.transaction(() => {
+      const expiredTriggers = `
+        SELECT id
+        FROM triggers
+        WHERE created_at < datetime('now', ? || ' days')
+      `;
+      const cutoff = `-${retentionDays}`;
+      this.database.prepare(
+        `DELETE FROM results WHERE transaction_id IN (${expiredTriggers})`,
+      ).run(cutoff);
+      this.database.prepare(`
+        DELETE FROM action_delivery_attempts
+        WHERE action_id IN (
+          SELECT id
+          FROM actions
+          WHERE transaction_id IN (${expiredTriggers})
+        )
+      `).run(cutoff);
+      this.database.prepare(
+        `DELETE FROM actions WHERE transaction_id IN (${expiredTriggers})`,
+      ).run(cutoff);
+      return this.database.prepare(`
+        DELETE FROM triggers
+        WHERE created_at < datetime('now', ? || ' days')
+      `).run(cutoff).changes;
+    })();
+  }
+
+  public ensurePollingEntities(): void {
+    this.database.prepare(`
+      INSERT INTO systems (id, name, type, enabled)
+      VALUES ('system-hr', 'HR', 'postgres', 1)
+      ON CONFLICT(id) DO NOTHING
+    `).run();
+    this.database.prepare(`
+      INSERT INTO entities (id, name, zod_schema)
+      VALUES ('entity-employee', 'Employee', ?)
+      ON CONFLICT(id) DO NOTHING
+    `).run(JSON.stringify({
+      identifierFields: ['email'],
+      externalIdField: 'id',
+    }));
+  }
+
+  public beginPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): void {
+    this.database.prepare(`
+      INSERT INTO polling_runs (
+        id, system_id, entity_id, record_count, status
+      ) VALUES (?, ?, ?, 0, 'RUNNING')
+    `).run(pollingRunId, systemId, entityId);
+  }
+
+  public completePollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+    records: readonly PollingRecord[],
+  ): void {
+    this.database.transaction(() => {
+      const insert = this.database.prepare(`
+        INSERT INTO sync_logs (
+          id, system_id, entity_id, external_id, identifier, payload, sync_run_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(system_id, entity_id, external_id, sync_run_id)
+        DO NOTHING
+      `);
+      for (const record of records) {
+        insert.run(
+          record.id,
+          systemId,
+          entityId,
+          record.externalId,
+          record.identifier,
+          JSON.stringify(record.payload),
+          syncRunId,
+        );
+      }
+      this.database.prepare(`
+        UPDATE polling_runs
+        SET record_count = ?, status = 'SUCCESS',
+            completed_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(records.length, pollingRunId);
+    })();
+  }
+
+  public failPollingRun(pollingRunId: string, message: string): void {
+    this.database.prepare(`
+      UPDATE polling_runs
+      SET status = 'FAILED',
+          error_message = ?,
+          completed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(message, pollingRunId);
+  }
+
+  public beginReconciliationRun(
+    runId: string,
+    sourceSystemId: string,
+    targetSystemId: string,
+    entityId: string,
+  ): void {
+    this.database.prepare(`
+      INSERT INTO reconciliation_runs (
+        id, source_system_id, target_system_id, entity_id
+      ) VALUES (?, ?, ?, ?)
+    `).run(runId, sourceSystemId, targetSystemId, entityId);
+  }
+
+  public listLatestSyncLogs(
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[] {
+    return this.database.prepare(`
+      WITH ranked AS (
+        SELECT id, system_id, external_id, identifier, payload,
+          ROW_NUMBER() OVER (
+            PARTITION BY system_id, entity_id, external_id
+            ORDER BY created_at DESC, rowid DESC
+          ) AS rank
+        FROM sync_logs
+        WHERE system_id = ? AND entity_id = ?
+      )
+      SELECT id, system_id, external_id, identifier, payload
+      FROM ranked
+      WHERE rank = 1
+    `).all(systemId, entityId) as PersistedSyncLog[];
+  }
+
+  public findReconciliationIdentity(
+    entityId: string,
+    log: PersistedSyncLog,
+    state: ReconciliationState | 'ACTIVE',
+  ): string | undefined {
+    const stateFilter = state === 'ACTIVE'
+      ? "state != 'ARCHIVED'"
+      : 'state = ?';
+    const order = state === 'ACTIVE'
+      ? `ORDER BY CASE state
+          WHEN 'MAPPED' THEN 0
+          WHEN 'PENDING_MANUAL_REVIEW' THEN 1
+          ELSE 2
+        END, updated_at DESC`
+      : 'ORDER BY updated_at DESC';
+    const parameters: unknown[] = [entityId, log.system_id, log.external_id];
+    if (state !== 'ACTIVE') parameters.push(state);
+    const mapping = this.database.prepare(`
+      SELECT internal_id
+      FROM mappings
+      WHERE entity_id = ?
+        AND system_id = ?
+        AND external_id = ?
+        AND ${stateFilter}
+      ${order}
+      LIMIT 1
+    `).get(...parameters) as { internal_id: string } | undefined;
+    return mapping?.internal_id;
+  }
+
+  public upsertReconciliationMapping(
+    entityId: string,
+    mapping: ReconciliationMappingUpdate,
+  ): void {
+    const { log, internalId, state } = mapping;
+    const existingMapped = this.database.prepare(`
+      SELECT internal_id
+      FROM mappings
+      WHERE entity_id = ?
+        AND system_id = ?
+        AND external_id = ?
+        AND state = 'MAPPED'
+    `).get(entityId, log.system_id, log.external_id) as
+      | { internal_id: string }
+      | undefined;
+    if (existingMapped) {
+      if (state === 'MAPPED' && existingMapped.internal_id !== internalId) {
+        throw new Error(
+          `Mapped identity conflict for ${log.system_id}:${log.external_id}`,
+        );
+      }
+      return;
+    }
+    const reusable = this.database.prepare(`
+      SELECT id, state, identifier
+      FROM mappings
+      WHERE entity_id = ?
+        AND system_id = ?
+        AND external_id = ?
+        AND internal_id = ?
+        AND (
+          (? = 'MAPPED' AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED'))
+          OR (? = 'PENDING_MANUAL_REVIEW'
+            AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED'))
+          OR (? = 'UNMAPPED' AND state = 'UNMAPPED')
+        )
+      LIMIT 1
+    `).get(
+      entityId,
+      log.system_id,
+      log.external_id,
+      internalId,
+      state,
+      state,
+      state,
+    ) as {
+      id: string;
+      state: ReconciliationState | 'ARCHIVED';
+      identifier: string | null;
+    } | undefined;
+    if (reusable) {
+      if (reusable.state === state && reusable.identifier === log.identifier) {
+        return;
+      }
+      this.database.prepare(`
+        UPDATE mappings
+        SET state = ?, identifier = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(state, log.identifier, reusable.id);
+      return;
+    }
+    this.database.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, identifier, state
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      randomUUID(),
+      entityId,
+      log.system_id,
+      internalId,
+      log.external_id,
+      log.identifier,
+      state,
+    );
+  }
+
+  public archiveSupersededPendingMappings(
+    entityId: string,
+    logs: readonly PersistedSyncLog[],
+    desiredMappings: ReadonlyMap<string, readonly ReconciliationMappingUpdate[]>,
+    outcomes: ReadonlyMap<string, ReconciliationState>,
+  ): void {
+    const archive = this.database.prepare(`
+      UPDATE mappings
+      SET state = 'ARCHIVED', updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `);
+    for (const log of logs) {
+      const pending = this.database.prepare(`
+        SELECT id, internal_id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND external_id = ?
+          AND state = 'PENDING_MANUAL_REVIEW'
+      `).all(
+        entityId,
+        log.system_id,
+        log.external_id,
+      ) as Array<{ id: string; internal_id: string }>;
+      const desiredPending = new Set(
+        (desiredMappings.get(log.id) ?? [])
+          .filter((mapping) => mapping.state === 'PENDING_MANUAL_REVIEW')
+          .map((mapping) => mapping.internalId),
+      );
+      for (const mapping of pending) {
+        if (
+          outcomes.get(log.id) !== 'PENDING_MANUAL_REVIEW' ||
+          !desiredPending.has(mapping.internal_id)
+        ) {
+          archive.run(mapping.id);
+        }
+      }
+    }
+  }
+
+  public countExclusiveMappingViolations(entityId: string): number {
+    const row = this.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM (
+        SELECT internal_id
+        FROM mappings
+        WHERE entity_id = ? AND state = 'MAPPED'
+        GROUP BY system_id, internal_id
+        HAVING COUNT(*) > 1
+      )
+    `).get(entityId) as { count: number };
+    return row.count;
+  }
+
+  public hasOtherMappedExternalRecord(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): boolean {
+    return this.database.prepare(`
+      SELECT 1
+      FROM mappings
+      WHERE entity_id = ?
+        AND system_id = ?
+        AND internal_id = ?
+        AND external_id != ?
+        AND state = 'MAPPED'
+      LIMIT 1
+    `).get(entityId, log.system_id, internalId, log.external_id) !== undefined;
+  }
+
+  public markSyncLogsState(
+    logs: readonly PersistedSyncLog[],
+    state: ReconciliationState,
+  ): void {
+    const update = this.database.prepare(`
+      UPDATE sync_logs
+      SET reconciliation_state = ?,
+          reconciled_at = CASE
+            WHEN ? = 'MAPPED' THEN COALESCE(reconciled_at, CURRENT_TIMESTAMP)
+            ELSE NULL
+          END
+      WHERE id = ?
+    `);
+    for (const log of logs) update.run(state, state, log.id);
+  }
+
+  public completeReconciliationRun(
+    runId: string,
+    result: {
+      matchedCount: number;
+      unmappedCount: number;
+      pendingManualReviewCount: number;
+      status: 'SUCCESS' | 'PARTIAL';
+      policySatisfied: boolean;
+    },
+  ): void {
+    this.database.prepare(`
+      UPDATE reconciliation_runs
+      SET completed_at = CURRENT_TIMESTAMP,
+          matched_count = ?,
+          unmapped_count = ?,
+          pending_manual_review_count = ?,
+          status = ?,
+          policy_satisfied = ?,
+          status_message = ?
+      WHERE id = ?
+    `).run(
+      result.matchedCount,
+      result.unmappedCount,
+      result.pendingManualReviewCount,
+      result.status,
+      result.policySatisfied ? 1 : 0,
+      result.policySatisfied
+        ? `Reconciliation completed: ${result.matchedCount} matched, ` +
+          `${result.unmappedCount} unmapped, ` +
+          `${result.pendingManualReviewCount} pending manual review; policy satisfied`
+        : `Reconciliation completed: ${result.matchedCount} matched, ` +
+          `${result.unmappedCount} unmapped, ` +
+          `${result.pendingManualReviewCount} pending manual review; policy unsatisfied`,
+      runId,
+    );
+  }
+
+  public failReconciliationRun(runId: string, message: string): void {
+    this.database.prepare(`
+      UPDATE reconciliation_runs
+      SET completed_at = CURRENT_TIMESTAMP,
+          status = 'PARTIAL',
+          policy_satisfied = 0,
+          status_message = ?
+      WHERE id = ?
+    `).run(`Reconciliation failed: ${message}`, runId);
   }
 
   public pragma(
