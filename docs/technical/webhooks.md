@@ -6,8 +6,8 @@ Bridgekit's webhook handler is designed to accept webhooks from **multiple upstr
 
 ### Quick Links
 
-- **[Business Example](./webhooks-example.md)** — Walk through the `new-employee-joins` scenario with HR, Learning, and CMS systems. Great for understanding end-to-end data flow without diving into code.
-- **[Technical Walkthrough](./webhooks-technical-walkthrough.md)** — Deep dive into the same scenario with TypeScript code examples (PayloadValidator, DeduplicationEngine, TARLogger, WebhookHandler, adapters). For developers and AI agents.
+- **[Business Example](../business/webhooks.md)** — Walk through the `new-employee-joins` scenario with HR, Learning, and CMS systems. Great for understanding end-to-end data flow without diving into code.
+- **[Technical Walkthrough](./webhooks-walkthrough.md)** — Deep dive into the same scenario with TypeScript code examples (PayloadValidator, DeduplicationEngine, TARLogger, WebhookHandler, adapters). For developers and AI agents.
 
 ## Routing: `/webhooks/{system}/{event}`
 
@@ -89,7 +89,12 @@ Test that webhooks from the new secret work:
 npm run dev
 
 # In another terminal, send a signed webhook with the new secret
-WEBHOOK_SECRET=new-secret-key ./docs/examples/sample-webhooks.sh signed
+PAYLOAD='{"specversion":"1.0","type":"com.example.hr.employee.joined","source":"https://example.com/hr","id":"test-event-123","data":{"employeeId":"emp123"}}'
+SIGNATURE=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hex -hmac new-secret-key | cut -d' ' -f2)
+curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
+  -H "Content-Type: application/json" \
+  -H "x-zip-signature: $SIGNATURE" \
+  -d "$PAYLOAD"
 ```
 
 Expected response: `HTTP 202 Accepted`
@@ -239,26 +244,21 @@ triggers (
 
 ## Testing Local Webhooks
 
-Bridgekit includes a helper script for testing webhook ingestion. It supports both unsigned (for development) and signed (for production-like) testing.
+Use `curl` to test webhook ingestion in development and production-like environments.
 
-### Quick Start: Using the Helper Script
+### Quick Start: Without Signature Validation
 
 **Start the server:**
 ```bash
-npm run dev
+HMAC_VERIFY=false npm run dev
 ```
 
 **In another terminal, send an unsigned test webhook:**
 ```bash
-./docs/examples/sample-webhooks.sh unsigned
+curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
+  -H "Content-Type: application/json" \
+  -d '{"specversion":"1.0","type":"com.example.hr.employee.joined","source":"https://example.com/hr","id":"test-event-123","data":{"employeeId":"emp123"}}'
 ```
-
-**Or send a signed webhook (requires HMAC validation):**
-```bash
-./docs/examples/sample-webhooks.sh signed
-```
-
-The script validates prerequisites, generates a valid HMAC-SHA256 signature, and displays the curl command it executed.
 
 ### Manual Testing: Without Signature Validation
 
@@ -285,14 +285,10 @@ curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
 Generate a valid HMAC-SHA256 signature (hex-encoded) over the **raw request body**:
 
 ```bash
-# Set up variables
 SERVER_URL="http://localhost:3000"
 WEBHOOK_SECRET="test-webhook-secret-12345"
-PAYLOAD_FILE="docs/examples/sample-payload.json"
-
-# Read payload and compute signature
-PAYLOAD=$(cat "$PAYLOAD_FILE")
-SIGNATURE=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hex -mac HMAC -macopt key:"$WEBHOOK_SECRET" | cut -d' ' -f2)
+PAYLOAD='{"specversion":"1.0","type":"com.example.hr.employee.joined","source":"https://example.com/hr","id":"test-event-123","data":{"employeeId":"emp123"}}'
+SIGNATURE=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hex -hmac "$WEBHOOK_SECRET" | cut -d' ' -f2)
 
 # Send webhook with signature
 curl -X POST "$SERVER_URL/webhooks/hr/new-employee-joins" \
@@ -305,17 +301,15 @@ curl -X POST "$SERVER_URL/webhooks/hr/new-employee-joins" \
 
 ### Customizing Test Webhooks
 
-The helper script reads from `docs/examples/sample-payload.json`. To test different events, edit this file or override the payload:
+Change the path, payload values, and server URL in the `curl` commands to test different events:
 
 ```bash
-# Override the system and event being tested
-WEBHOOK_SYSTEM=recruitment WEBHOOK_EVENT=candidate-applied ./docs/examples/sample-webhooks.sh unsigned
+SERVER_URL=http://localhost:5000
+PAYLOAD='{"specversion":"1.0","type":"com.example.recruitment.candidate.applied","source":"https://example.com/recruitment","id":"candidate-applied-123","data":{"candidateId":"candidate123"}}'
 
-# Use a different payload file
-PAYLOAD_FILE=docs/examples/my-custom-payload.json ./docs/examples/sample-webhooks.sh unsigned
-
-# Use a custom server URL
-SERVER_URL=http://localhost:5000 ./docs/examples/sample-webhooks.sh unsigned
+curl -X POST "$SERVER_URL/webhooks/recruitment/candidate-applied" \
+  -H "Content-Type: application/json" \
+  -d "$PAYLOAD"
 ```
 
 ### Verifying Webhook Ingestion
