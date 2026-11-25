@@ -1,6 +1,6 @@
 # Technical Walkthrough: Webhook Ingestion with Code
 
-This document provides a detailed technical walkthrough of the same `new-employee-joins` scenario with TypeScript code examples. For the business-focused version, see [webhooks-example.md](./webhooks-example.md).
+This document provides a detailed technical walkthrough of the same `new-employee-joins` scenario with TypeScript code examples. For the business-focused version, see [webhooks.md](../business/webhooks.md).
 
 ## Scenario
 
@@ -583,4 +583,4 @@ try {
 - **Orchestrator:** `src/webhooks/request-orchestrator.ts`
 - **Adapters:** `src/adapters/registry.ts`, `src/adapters/learning.ts`, `src/adapters/cms.ts`
 - **Configuration:** `src/env.ts`
-- **Business Overview:** [webhooks-example.md](./webhooks-example.md)
+- **Business Overview:** [webhooks.md](../business/webhooks.md)

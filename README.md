@@ -14,7 +14,15 @@ Bridgekit is a webhook ingestion + fallback buffering middleware. It accepts Clo
 - **Offline Resilience:** SQLite buffer with automatic flush when Core becomes reachable again
 - **Type Safety:** Full TypeScript with Zod validation on all payloads
 
-For comprehensive architecture details, see [docs/architecture.md](./docs/architecture.md).
+For comprehensive architecture details, see [docs/technical/architecture.md](./docs/technical/architecture.md).
+
+## Documentation
+
+- [Business overview](./docs/business/) — Product scenarios and end-to-end business flows
+- [Technical documentation](./docs/technical/) — Architecture, operations, integration, and developer guides
+- [Architecture Decision Records](./docs/adr/) — Historical and active architectural decisions
+- [Agent guidance](./docs/agents/) — Repository workflow and implementation instructions for AI agents
+- [Glossary](./GLOSSARY.md) — Shared domain and implementation terminology
 
 ## Installation
 
@@ -156,7 +164,7 @@ cp .data/core-fallback.db .data/core-fallback.db.backup.$(date +%Y%m%d-%H%M%S)
 
 ## Sending Test Webhooks
 
-Bridgekit accepts CloudEvents v1.0 webhooks. For comprehensive webhook testing, routing, and integration documentation, see the **[Webhook Architecture Guide](./docs/webhooks.md)**.
+Bridgekit accepts CloudEvents v1.0 webhooks. For comprehensive webhook testing, routing, and integration documentation, see the **[Webhook Architecture Guide](./docs/technical/webhooks.md)**.
 
 To quickly test webhooks locally:
 
@@ -165,7 +173,15 @@ To quickly test webhooks locally:
 npm run dev
 
 # In another terminal, send a test webhook
-./docs/examples/sample-webhooks.sh unsigned
+curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
+  -H "Content-Type: application/json" \
+  -d '{
+    "specversion": "1.0",
+    "type": "com.example.hr.employee.joined",
+    "source": "https://example.com/hr",
+    "id": "test-event-123",
+    "data": {"employeeId": "emp123"}
+  }'
 ```
 
 The guide includes helper scripts, manual curl examples, and troubleshooting for both signed and unsigned webhooks.
@@ -412,7 +428,7 @@ Output is in the `dist/` directory.
 ## Next Steps
 
 - **[GLOSSARY.md](./GLOSSARY.md)** — Learn domain terminology: Trigger, Action, Adapter, Registry, TAR pattern
-- **[docs/architecture.md](./docs/architecture.md)** — Deep dive into system design, MCP contract, and resilience patterns
+- **[docs/technical/architecture.md](./docs/technical/architecture.md)** — Deep dive into system design, MCP contract, and resilience patterns
 - **[docs/adr/](./docs/adr/)** — Architecture Decision Records explaining design choices
 - **[GitHub Issues](https://github.com/niceandjunky/bridgekit/issues)** — Report bugs or request features
 

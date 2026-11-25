@@ -42,7 +42,7 @@ Bridgekit is a stateless, highly resilient middleware bridge designed to orchest
 
 ## 3. Data Lifecycle & The "Core" Audit Ledger (Approach 2: SQLite-Primary)
 
-Every transaction processed by this middleware follows a strict **Trigger-Action-Result (TAR)** pattern. Bridgekit uses a **two-phase logging model**: Triggers are logged to local SQLite immediately (synchronous, fast), then asynchronously shipped to the **Core** audit ledger via the **Model Context Protocol (MCP)** by a background worker. This architecture provides resilience during Core outages while maintaining an immutable audit trail. See [GLOSSARY.md](/workspaces/bridgekit/GLOSSARY.md) for detailed definitions of Trigger, Action, Adapter, and other core concepts.
+Every transaction processed by this middleware follows a strict **Trigger-Action-Result (TAR)** pattern. Bridgekit uses a **two-phase logging model**: Triggers are logged to local SQLite immediately (synchronous, fast), then asynchronously shipped to the **Core** audit ledger via the **Model Context Protocol (MCP)** by a background worker. This architecture provides resilience during Core outages while maintaining an immutable audit trail. See [GLOSSARY.md](../../GLOSSARY.md) for detailed definitions of Trigger, Action, Adapter, and other core concepts.
 
 ### Why SQLite-Primary? (Approach 2 Benefits)
 - **Synchronous, Fast:** Webhook acknowledgment is instant (no waiting for remote Core RPC).
@@ -206,10 +206,10 @@ For testing cycles driven by AI or local development, setting `MOCK_OUTBOUND=tru
 ## 7. Related Documents
 
 - **[webhooks.md](./webhooks.md):** Webhook architecture reference guide, routing, security, configuration, and troubleshooting
-  - **[webhooks-example.md](./webhooks-example.md):** Business-focused walkthrough of the `new-employee-joins` scenario with HR, Learning, and CMS systems
-  - **[webhooks-technical-walkthrough.md](./webhooks-technical-walkthrough.md):** Developer-focused deep-dive with TypeScript code examples (validators, adapters, TAR logging)
-- **[GLOSSARY.md](../GLOSSARY.md):** Trigger, Action, Result, Adapter, Registry, Event Type, and other domain vocabulary
-- **[README.md](../README.md):** Operational guide for DevOps/SRE teams (installation, configuration, troubleshooting, monitoring)
-- **[ADR-0001: TAR Model & Adapter Registry](./adr/0001-trigger-action-result-event-model.md):** Foundational architectural decision
-- **[ADR-0002: Approach 2 — SQLite-Primary Logging](./adr/0002-sqlite-primary-logging-architecture.md):** Why we chose async shipping instead of sync Core logging (rationale, tradeoffs)
-- **[docs/agents/zellis-integration-phase-1.md](./agents/zellis-integration-phase-1.md):** Agent guide for scaffolding Zellis webhook handlers (Phase 1 scope reference)
+  - **[Business webhook example](../business/webhooks.md):** Business-focused walkthrough of the `new-employee-joins` scenario with HR, Learning, and CMS systems
+  - **[webhooks-walkthrough.md](./webhooks-walkthrough.md):** Developer-focused deep-dive with TypeScript code examples (validators, adapters, TAR logging)
+- **[GLOSSARY.md](../../GLOSSARY.md):** Trigger, Action, Result, Adapter, Registry, Event Type, and other domain vocabulary
+- **[README.md](../../README.md):** Operational guide for DevOps/SRE teams (installation, configuration, troubleshooting, monitoring)
+- **[ADR-0001: TAR Model & Adapter Registry](../adr/0001-trigger-action-result-event-model.md):** Foundational architectural decision
+- **[ADR-0002: Approach 2 — SQLite-Primary Logging](../adr/0002-sqlite-primary-logging-architecture.md):** Why we chose async shipping instead of sync Core logging (rationale, tradeoffs)
+- **[docs/agents/zellis-integration-phase-1.md](../agents/zellis-integration-phase-1.md):** Agent guide for scaffolding Zellis webhook handlers (Phase 1 scope reference)

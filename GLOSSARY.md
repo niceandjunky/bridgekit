@@ -676,8 +676,8 @@ Distinction used by adapters to decide error handling.
 - **ADR-0004:** "Webhook Handler Decomposition: RequestOrchestrator, TARLogger, and TriggerProcessor" — separates concerns for testability and maintainability.
 - **ADR-0006:** "Async Trigger Processing and Identity-Aware Adapter Preparation" — defines the preparation, delivery, TAR, and retry ownership boundary.
 - **docs/agents/domain.md:** How engineering skills should use this glossary when exploring the codebase.
-- **docs/architecture.md:** High-level system design and data flow (to be created).
-- **docs/webhooks.md:** Webhook ingestion patterns and request flow (to be created).
+- **docs/technical/architecture.md:** High-level system design and data flow.
+- **docs/technical/webhooks.md:** Webhook ingestion patterns and request flow.
 - **docs/adapters.md:** Adapter registration, testing, and scaffolding (to be created).
 - **src/adapters/template.adapter.ts:** Scaffolding template (copy this to create System C adapters).
 

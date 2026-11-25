@@ -169,7 +169,7 @@ Ops must monitor:
 
 ## Related Documents
 
-- **[docs/architecture.md](../architecture.md):** System architecture overview, two-phase logging model
+- **[docs/technical/architecture.md](../technical/architecture.md):** System architecture overview, two-phase logging model
 - **[GLOSSARY.md](../../GLOSSARY.md):** Trigger, Action, Result, Adapter, Registry definitions
 - **[README.md](../../README.md):** Operational guide with monitoring queries and troubleshooting
 - **[Archive: ADR-0002 (Zellis Phase 1)](./archive/0002-zellis-phase-1-ingestion.md):** Historical context (Phase 1 scope)
