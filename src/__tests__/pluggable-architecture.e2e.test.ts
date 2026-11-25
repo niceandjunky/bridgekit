@@ -46,13 +46,9 @@ const runtimeEnvKeys = [
   'LEARNING_DB_CONNECTION',
   'HMAC_VERIFY',
   'MOCK_OUTBOUND',
-  'SHIPPING_DRIVER',
-  'SHIPPING_URL',
-  'SHIPPING_SECRET',
   'LEARNING_API_URL',
   'LEARNING_API_TOKEN',
   'PROCESSING_INTERVAL_MS',
-  'SHIPPING_INTERVAL_MS',
   'STUCK_THRESHOLD_SECONDS',
   'CLEANUP_INTERVAL_MS',
 ] as const;
@@ -250,7 +246,7 @@ describe('pluggable architecture runtime e2e', () => {
     vi.resetModules();
   });
 
-  it('ingests, processes, persists mappings, and ships TAR records with Bree', async () => {
+  it('ingests, processes, and persists mappings with Bree', async () => {
     const manager = {
       id: 'manager-7',
       email: 'manager@example.test',
@@ -311,24 +307,15 @@ describe('pluggable architecture runtime e2e', () => {
       return { status: 404, body: { error: 'Not found' } };
     });
     servers.push(learning);
-    const core = await startTestServer(() => ({
-      body: { jsonrpc: '2.0', result: { accepted: true } },
-    }));
-    servers.push(core);
-
     Object.assign(process.env, {
       APP_DB_CONNECTION: databasePath,
       HR_DB_CONNECTION: hr.baseUrl,
       LEARNING_DB_CONNECTION: learning.baseUrl,
       HMAC_VERIFY: 'false',
       MOCK_OUTBOUND: 'true',
-      SHIPPING_DRIVER: 'mcp_rpc',
-      SHIPPING_URL: core.baseUrl,
-      SHIPPING_SECRET: 'core-test-secret',
       LEARNING_API_URL: learning.baseUrl,
       LEARNING_API_TOKEN: 'learning-test-token',
       PROCESSING_INTERVAL_MS: '1000',
-      SHIPPING_INTERVAL_MS: '1000',
       STUCK_THRESHOLD_SECONDS: '300',
       CLEANUP_INTERVAL_MS: '600000',
     });
@@ -383,17 +370,6 @@ describe('pluggable architecture runtime e2e', () => {
         | undefined;
       return row?.status === 'processed' ? row : undefined;
     });
-    await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
-        SELECT shipped_to_core_at
-        FROM triggers
-        WHERE id = ?
-      `).get(ingestionBody.transactionId) as
-        | { shipped_to_core_at: string | null }
-        | undefined;
-      return row?.shipped_to_core_at ? row : undefined;
-    });
-
     const learningRequests = learning.requests.filter(
       (request) => request.method === 'POST' && request.path === '/employees',
     );
@@ -408,15 +384,6 @@ describe('pluggable architecture runtime e2e', () => {
     expect(learningRequests[0]?.headers['idempotency-key']).toBe(
       `${ingestionBody.transactionId}#0`,
     );
-
-    const methods = core.requests.map(
-      (request) => (request.body as { method?: string }).method,
-    );
-    expect(methods).toEqual([
-      'core_log_trigger',
-      'core_log_action',
-      'core_log_result',
-    ]);
 
     const updateResponse = await fetch(
       `${runtimeUrl(runtime)}/webhooks/hr/employee-updated`,
@@ -449,16 +416,6 @@ describe('pluggable architecture runtime e2e', () => {
     expect(updateRequest.headers['idempotency-key']).toBe(
       `${updateBody.transactionId}#0`,
     );
-    await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
-        SELECT shipped_to_core_at
-        FROM triggers
-        WHERE id = ?
-      `).get(updateBody.transactionId) as
-        | { shipped_to_core_at: string | null }
-        | undefined;
-      return row?.shipped_to_core_at ? row : undefined;
-    });
     expect(runtime.bootstrapContext.database.prepare(`
       SELECT COUNT(*) AS count
       FROM mappings
@@ -467,17 +424,6 @@ describe('pluggable architecture runtime e2e', () => {
         AND system_id = ?
         AND state = 'MAPPED'
     `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 1 });
-    expect(core.requests.map(
-      (request) => (request.body as { method?: string }).method,
-    )).toEqual([
-      'core_log_trigger',
-      'core_log_action',
-      'core_log_result',
-      'core_log_trigger',
-      'core_log_action',
-      'core_log_result',
-    ]);
-
     const missingManagerResponse = await fetch(
       `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
       {
@@ -508,16 +454,6 @@ describe('pluggable architecture runtime e2e', () => {
         | { status: string; message: string | null }
         | undefined;
       return row?.status === 'FAILED' ? row : undefined;
-    });
-    await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
-        SELECT shipped_to_core_at
-        FROM triggers
-        WHERE id = ?
-      `).get(missingManagerBody.transactionId) as
-        | { shipped_to_core_at: string | null }
-        | undefined;
-      return row?.shipped_to_core_at ? row : undefined;
     });
     expect(learning.requests.filter(
       (request) =>
@@ -558,13 +494,13 @@ describe('pluggable architecture runtime e2e', () => {
 
     await waitFor(() => {
       const row = runtime?.bootstrapContext.database.prepare(`
-        SELECT shipped_to_core_at
-        FROM triggers
-        WHERE id = ?
+        SELECT status
+        FROM results
+        WHERE transaction_id = ?
       `).get(retryLearningBody.transactionId) as
-        | { shipped_to_core_at: string | null }
+        | { status: string }
         | undefined;
-      return row?.shipped_to_core_at ? row : undefined;
+      return row?.status === 'SUCCESS' ? row : undefined;
     });
     const retryLearningRequests = learning.requests.filter(
       (request) =>
@@ -622,13 +558,13 @@ describe('pluggable architecture runtime e2e', () => {
 
     await waitFor(() => {
       const row = runtime?.bootstrapContext.database.prepare(`
-        SELECT shipped_to_core_at
-        FROM triggers
-        WHERE id = ?
+        SELECT status
+        FROM results
+        WHERE transaction_id = ?
       `).get(mappingRetryBody.transactionId) as
-        | { shipped_to_core_at: string | null }
+        | { status: string }
         | undefined;
-      return row?.shipped_to_core_at ? row : undefined;
+      return row?.status === 'SUCCESS' ? row : undefined;
     });
     expect(learning.requests.filter(
       (request) =>
@@ -654,26 +590,31 @@ describe('pluggable architecture runtime e2e', () => {
       mappingRetryBody.transactionId,
     ];
     for (const transactionId of completedTransactions) {
-      expect(core.requests
-        .filter((request) =>
-          (request.body as { params?: { transaction_id?: string } }).params
-            ?.transaction_id === transactionId
-        )
-        .map((request) => (request.body as { method?: string }).method)
-      ).toEqual([
-        'core_log_trigger',
-        'core_log_action',
-        'core_log_result',
-      ]);
+      expect(runtime.bootstrapContext.database.prepare(`
+        SELECT trigger_log.status AS trigger_status,
+               action_log.id AS action_id,
+               result_log.id AS result_id
+        FROM triggers AS trigger_log
+        INNER JOIN actions AS action_log
+          ON action_log.transaction_id = trigger_log.id
+        INNER JOIN results AS result_log
+          ON result_log.transaction_id = trigger_log.id
+          AND result_log.action_index = action_log.action_index
+        WHERE trigger_log.id = ?
+      `).get(transactionId)).toMatchObject({
+        trigger_status: 'processed',
+        action_id: expect.any(String),
+        result_id: expect.any(String),
+      });
     }
   }, 30_000);
 
-  it('processes destination delivery when Core shipping is disabled', async () => {
+  it('persists destination delivery in the local APP Database', async () => {
     const manager = {
-      id: 'manager-no-shipping',
-      email: 'manager-no-shipping@example.test',
-      firstName: 'No',
-      lastName: 'Shipping',
+      id: 'manager-local',
+      email: 'manager-local@example.test',
+      firstName: 'Local',
+      lastName: 'Manager',
     };
     const hr = await startTestServer((request) => {
       if (request.method === 'GET' && request.path === '/employees') {
@@ -687,12 +628,12 @@ describe('pluggable architecture runtime e2e', () => {
         return {
           body: [{
             ...manager,
-            id: 'learning-manager-no-shipping',
+            id: 'learning-manager-local',
           }],
         };
       }
       if (request.method === 'POST' && request.path === '/employees') {
-        return { status: 201, body: { id: 'learning-employee-no-shipping' } };
+        return { status: 201, body: { id: 'learning-employee-local' } };
       }
       return { status: 404, body: { error: 'Not found' } };
     });
@@ -704,16 +645,12 @@ describe('pluggable architecture runtime e2e', () => {
       LEARNING_DB_CONNECTION: learning.baseUrl,
       HMAC_VERIFY: 'false',
       MOCK_OUTBOUND: 'true',
-      SHIPPING_DRIVER: 'none',
       LEARNING_API_URL: learning.baseUrl,
       LEARNING_API_TOKEN: 'learning-test-token',
       PROCESSING_INTERVAL_MS: '1000',
-      SHIPPING_INTERVAL_MS: '1000',
       STUCK_THRESHOLD_SECONDS: '300',
       CLEANUP_INTERVAL_MS: '600000',
     });
-    delete process.env.SHIPPING_URL;
-    delete process.env.SHIPPING_SECRET;
 
     vi.resetModules();
     const { main } = await import('../server');
@@ -725,9 +662,6 @@ describe('pluggable architecture runtime e2e', () => {
     runtime.bootstrapContext.database.pragma('busy_timeout = 5000');
     expect(runtime.bootstrapContext.workers.map(({ name }) => name)).toEqual(
       expect.arrayContaining(['processing-worker', 'cleanup-worker']),
-    );
-    expect(runtime.bootstrapContext.workers.map(({ name }) => name)).not.toContain(
-      'shipping-worker',
     );
     await configureIdentityMappings(
       runtime.bootstrapContext.database,
@@ -742,10 +676,10 @@ describe('pluggable architecture runtime e2e', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cloudEvent('hr.new-employee-joins', {
-          employeeId: 'employee-no-shipping',
-          email: 'no-shipping@example.test',
-          firstName: 'No',
-          lastName: 'Shipping',
+          employeeId: 'employee-local',
+          email: 'local@example.test',
+          firstName: 'Local',
+          lastName: 'Employee',
           managerId: manager.id,
         })),
       },
@@ -761,13 +695,12 @@ describe('pluggable architecture runtime e2e', () => {
       (request) =>
         request.method === 'POST'
         && (request.body as { employeeId?: string }).employeeId
-          === 'employee-no-shipping',
+          === 'employee-local',
     ));
     const localState = await waitFor(() => {
       const row = runtime?.bootstrapContext.database.prepare(`
         SELECT trigger_log.status AS trigger_status,
-               result_log.status AS result_status,
-               trigger_log.shipped_to_core_at
+               result_log.status AS result_status
         FROM triggers AS trigger_log
         INNER JOIN results AS result_log
           ON result_log.transaction_id = trigger_log.id
@@ -776,7 +709,6 @@ describe('pluggable architecture runtime e2e', () => {
         | {
           trigger_status: string;
           result_status: string;
-          shipped_to_core_at: string | null;
         }
         | undefined;
       return row?.trigger_status === 'processed' ? row : undefined;
@@ -784,7 +716,6 @@ describe('pluggable architecture runtime e2e', () => {
     expect(localState).toEqual({
       trigger_status: 'processed',
       result_status: 'SUCCESS',
-      shipped_to_core_at: null,
     });
   }, 15_000);
 });

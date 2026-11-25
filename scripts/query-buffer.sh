@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-DB_PATH=".data/core-fallback.db"
+DB_PATH="${APP_DB_CONNECTION:-.data/app.db}"
 
 if [[ ! -f "$DB_PATH" ]]; then
   echo "Database not found. Have you started the app with 'npm run dev'?"
@@ -17,7 +17,7 @@ cat > "$STARTUP_COMMANDS" << 'EOF'
 .mode column
 .headers on
 
-SELECT 'Connected to .data/core-fallback.db' as 'Status';
+SELECT 'Connected to APP Database' as 'Status';
 SELECT '' as '';
 SELECT 'Useful queries:' as '';
 SELECT '  SELECT * FROM triggers ORDER BY created_at DESC LIMIT 10;' as '';
