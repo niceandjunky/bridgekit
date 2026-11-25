@@ -1,5 +1,7 @@
 # ADR-0002: Zellis HR Webhook Ingestion & Phase 1 Scope
 
+> **Audience:** Maintainers and historians investigating superseded Zellis Phase 1 decisions.
+
 **Status:** Superseded and archived
 **Date:** 2026-11-20  
 **Authors:** @niceandjunky  

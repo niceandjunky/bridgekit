@@ -107,3 +107,24 @@ npm run build
 npm start
 curl http://localhost:3000/health
 ```
+
+## Deployment
+
+Run Bridgekit as a long-lived Node.js 20+ process:
+
+1. Install production dependencies.
+2. Provide the validated environment and system connection configuration.
+3. Run `npm run build`.
+4. Start the compiled process with `npm start`.
+5. Persist and back up the configured APP Database location.
+6. Terminate or proxy inbound transport according to the hosting environment; Bridgekit itself provides the Fastify HTTP listener.
+
+Pending database migrations run during each startup. Keep the APP Database file available across process replacements.
+
+## Debugging
+
+- Check `GET /health` for the Fastify and APP Database state.
+- Read startup validation errors before investigating downstream worker behavior.
+- Inspect workers' process output for Trigger Processing, Action Delivery, and Cleanup failures.
+- Use `./scripts/query-buffer.sh` to inspect the authoritative APP Database.
+- Use the [webhook troubleshooting section](./webhooks.md#troubleshooting) for request, HMAC, Trigger, and Action symptoms.

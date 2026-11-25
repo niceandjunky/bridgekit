@@ -10,8 +10,8 @@ Agent documents define repository workflow. They link to canonical product and r
 | --- | --- |
 | Product scope, Current/Planned status, and installation choice | [Root README](../../README.md) |
 | Business outcomes, safeguards, and escalation | [Business overview](../business/overview.md) |
-| Routes, webhook schemas, configuration, HMAC, deduplication, and responses | [Webhook runtime contract](../technical/webhooks.md) |
-| Startup, APP Database, worker lifecycle, retention, and maintenance | [Runtime guide](../technical/runtime.md) |
+| Routes, webhook schemas, HMAC, deduplication, and HTTP responses | [Webhook runtime contract](../technical/webhooks.md) |
+| Startup, configuration, APP Database, worker lifecycle, retention, deployment, and debugging | [Runtime guide](../technical/runtime.md) |
 | Architecture and integration mechanics | [Technical architecture](../technical/architecture.md) |
 | Domain terms and avoided terminology | [GLOSSARY](../../GLOSSARY.md) |
 | Active and superseded architecture decisions | [ADR index](../adr/README.md) |
