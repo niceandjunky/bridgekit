@@ -184,7 +184,7 @@ curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
   }'
 ```
 
-The guide includes helper scripts, manual curl examples, and troubleshooting for both signed and unsigned webhooks.
+The guide includes manual `curl` examples and troubleshooting for both signed and unsigned webhooks.
 
 ## Querying the SQLite Database
 
