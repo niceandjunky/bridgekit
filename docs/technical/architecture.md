@@ -12,7 +12,7 @@ Source systems -> Fastify webhooks -> APP Database
                               Adapters and target systems
 ```
 
-Fastify owns HTTP ingestion. The Bree processing worker owns asynchronous Trigger processing and destination delivery. The cleanup worker owns retention of expired authoritative APP records.
+Fastify owns HTTP ingestion. Separate Bree workers own Trigger Processing and Action Delivery; the cleanup worker owns retention of expired authoritative APP records.
 
 ## HTTP surface
 
@@ -29,7 +29,7 @@ The APP Database is the sole authoritative store for:
 
 - Triggers and deduplication state;
 - durable Actions;
-- delivery Results and retry state;
+- delivery Results, attempt history, and retry state;
 - identity mappings;
 - polling and reconciliation audit records.
 
@@ -43,7 +43,7 @@ No external Core ledger is contacted, replicated, or backfilled.
 2. **Action:** the processing worker resolves matching Adapters and records their complete Action set.
 3. **Result:** each delivery outcome is stored independently with explicit retry semantics.
 
-Adapters prepare resolved identity context and deterministically transform a Trigger into a target operation. Trigger processing owns Action construction and delivery; the HTTP handler returns before either occurs.
+Adapters prepare resolved identity context and deterministically transform a Trigger into a target operation. Trigger Processing owns only atomic Action construction. Action Delivery owns destination calls and mapping creation after delivery; the HTTP handler returns before either stage runs.
 
 ## Asynchronous processing
 
@@ -51,17 +51,16 @@ The processing worker:
 
 1. Claims a pending Trigger.
 2. Finds every matching Adapter in stable order.
-3. Records each Action durably.
-4. Delivers each Action to its target.
-5. Records a Result with `SUCCESS`, `FAILED`, or `RETRY_PENDING`.
-6. Persists any mapping intent.
-7. Marks the Trigger `processed` when no retryable work remains.
+3. Prepares and transforms every matched Adapter.
+4. Atomically records the complete Action set.
+5. Marks the Trigger `processed` once, even if later delivery fails.
 
-`MOCK_OUTBOUND=true` short-circuits the outbound target call after the Action is recorded and writes a simulated successful Result.
+The action-delivery worker independently claims each durable Action, records an attempt, performs the target operation, persists any mapping intent, and updates the current Result. One Action's retries do not restart another Action or its Trigger. `MOCK_OUTBOUND=true` short-circuits the outbound call only after the Action is durable.
 
 ## Resilience
 
 - A Trigger claim is reclaimable after its timeout.
+- Trigger Processing and Action Delivery have separate attempt caps.
 - Ambiguous delivery uses stable idempotency keys.
 - Retryable delivery and mapping-persistence failures remain local.
 - Bree workers catch failures and exit without crashing Fastify.

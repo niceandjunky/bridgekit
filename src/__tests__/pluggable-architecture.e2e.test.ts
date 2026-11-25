@@ -447,13 +447,13 @@ describe('pluggable architecture runtime e2e', () => {
 
     await waitFor(() => {
       const row = runtime?.bootstrapContext.database.prepare(`
-        SELECT status, message
-        FROM results
-        WHERE transaction_id = ?
+        SELECT status, processing_error
+        FROM triggers
+        WHERE id = ?
       `).get(missingManagerBody.transactionId) as
-        | { status: string; message: string | null }
+        | { status: string; processing_error: string | null }
         | undefined;
-      return row?.status === 'FAILED' ? row : undefined;
+      return row?.status === 'failed' ? row : undefined;
     });
     expect(learning.requests.filter(
       (request) =>
@@ -461,15 +461,24 @@ describe('pluggable architecture runtime e2e', () => {
         && (request.body as { employeeId?: string }).employeeId === 'employee-without-manager',
     )).toHaveLength(0);
     const missingManagerResult = runtime.bootstrapContext.database.prepare(`
-      SELECT http_status, status, message
-      FROM results
-      WHERE transaction_id = ?
+      SELECT status, processing_error
+      FROM triggers
+      WHERE id = ?
     `).get(missingManagerBody.transactionId);
     expect(missingManagerResult).toMatchObject({
-      http_status: null,
-      status: 'FAILED',
-      message: expect.stringContaining('APP_CLIENT'),
+      status: 'failed',
+      processing_error: expect.stringContaining('APP_CLIENT'),
     });
+    expect(runtime.bootstrapContext.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(missingManagerBody.transactionId)).toEqual({ count: 0 });
+    expect(runtime.bootstrapContext.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM results
+      WHERE transaction_id = ?
+    `).get(missingManagerBody.transactionId)).toEqual({ count: 0 });
 
     const retryLearningResponse = await fetch(
       `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
@@ -585,7 +594,6 @@ describe('pluggable architecture runtime e2e', () => {
     const completedTransactions = [
       ingestionBody.transactionId,
       updateBody.transactionId,
-      missingManagerBody.transactionId,
       retryLearningBody.transactionId,
       mappingRetryBody.transactionId,
     ];

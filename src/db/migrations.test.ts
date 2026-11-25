@@ -14,6 +14,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { initializeDatabase } from './database.js';
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
+import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import Database from 'better-sqlite3';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1068,7 +1069,7 @@ describe('Database Migrations', () => {
         .prepare('PRAGMA table_info(results)')
         .all() as Array<{ name: string }>;
 
-      expect(actionColumns.map((column) => column.name)).toEqual([
+      expect(actionColumns.map((column) => column.name).slice(0, 9)).toEqual([
         'id',
         'transaction_id',
         'action_index',
@@ -1240,6 +1241,72 @@ describe('Database Migrations', () => {
       }
 
       migrated.close();
+    });
+  });
+
+  describe('migration 13: independent processing and delivery retries', () => {
+    it('adds separate Trigger and Action attempt state plus Action attempt history', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const triggerColumns = db.prepare('PRAGMA table_info(triggers)')
+        .all() as Array<{ name: string }>;
+      const actionColumns = db.prepare('PRAGMA table_info(actions)')
+        .all() as Array<{ name: string }>;
+      const attemptTable = db.prepare(`
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'action_delivery_attempts'
+      `).get();
+
+      expect(triggerColumns.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'processing_attempts',
+          'processing_error',
+        ]),
+      );
+      expect(actionColumns.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'operation',
+          'target_id',
+          'mapping_intent',
+          'delivery_attempts',
+          'delivery_started_at',
+          'delivery_phase',
+          'delivery_completed_at',
+          'delivery_http_status',
+          'delivery_external_id',
+          'delivery_response_payload',
+          'delivery_error',
+        ]),
+      );
+      expect(attemptTable).toEqual({ name: 'action_delivery_attempts' });
+
+      db.close();
+    });
+
+    it('backfills the claim time of pre-existing processing Actions', () => {
+      const db = initializeDatabase(testDbPath);
+      db.exec(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload
+        ) VALUES ('processing-trigger', 'hr', 'created', 'source', '{}');
+        INSERT INTO actions (
+          id, transaction_id, action_index, target_system, status,
+          delivery_started_at, updated_at
+        ) VALUES (
+          'processing-action', 'processing-trigger', 0, 'learning',
+          'PROCESSING', NULL, '2026-01-01 00:00:00'
+        );
+      `);
+
+      separateProcessingAndDelivery(db);
+
+      expect(db.prepare(`
+        SELECT delivery_started_at
+        FROM actions
+        WHERE id = 'processing-action'
+      `).get()).toEqual({ delivery_started_at: '2026-01-01 00:00:00' });
+      db.close();
     });
   });
 });

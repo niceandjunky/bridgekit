@@ -13,6 +13,7 @@ import { WebhookHandler } from '../webhooks/handler.js';
 import { PayloadValidator } from '../webhooks/payload-validator.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
+import { ActionDelivery } from '../webhooks/action-delivery.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -337,10 +338,14 @@ describe('pluggable architecture integration', () => {
     );
     const processor = new TriggerProcessor(database, {
       appClient,
+    });
+    const delivery = new ActionDelivery(database, {
+      appClient,
       learningClient,
     });
 
     expect(await processor.processPending()).toBe(1);
+    expect(await delivery.processPending()).toBe(1);
     expect(database.prepare(`
       SELECT status, http_status, response_payload
       FROM results
@@ -351,7 +356,7 @@ describe('pluggable architecture integration', () => {
     });
     expect(database.prepare(`
       SELECT status FROM triggers WHERE id = ?
-    `).get(result.transactionId)).toEqual({ status: 'pending' });
+    `).get(result.transactionId)).toEqual({ status: 'processed' });
     expect(database.prepare(`
       SELECT COUNT(*) AS count
       FROM mappings
@@ -361,7 +366,7 @@ describe('pluggable architecture integration', () => {
         AND state = 'MAPPED'
     `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 0 });
 
-    expect(await processor.processPending()).toBe(1);
+    expect(await delivery.processPending()).toBe(1);
     expect(learningClient.requests).toHaveLength(1);
     expect(learningClient.requests).toEqual([{
       payload: {
@@ -440,6 +445,7 @@ describe('pluggable architecture integration', () => {
     );
     expect(updateResult.statusCode).toBe(202);
     expect(await processor.processPending()).toBe(1);
+    expect(await delivery.processPending()).toBe(1);
     expect(learningClient.updateRequests).toEqual([{
       employeeId: 'learning-employee-42',
       payload: {
@@ -481,33 +487,21 @@ describe('pluggable architecture integration', () => {
 
     expect(await new TriggerProcessor(database, {
       appClient: new AppDatabaseClient(database),
-      learningClient,
-    }).processPending()).toBe(1);
+    }).processPending()).toBe(0);
 
     expect(learningClient.requests).toEqual([]);
     expect(database.prepare(`
       SELECT status FROM triggers WHERE id = ?
-    `).get(result.transactionId)).toEqual({ status: 'processed' });
+    `).get(result.transactionId)).toEqual({ status: 'failed' });
     expect(database.prepare(`
-      SELECT action_index, transformed_payload, status, idempotency_key
+      SELECT COUNT(*) AS count
       FROM actions
       WHERE transaction_id = ?
-    `).get(result.transactionId)).toEqual({
-      action_index: 0,
-      transformed_payload: null,
-      status: 'PENDING',
-      idempotency_key: `${result.transactionId}#0#action`,
-    });
+    `).get(result.transactionId)).toEqual({ count: 0 });
     expect(database.prepare(`
-      SELECT http_status, response_payload, status, message, idempotency_key
+      SELECT COUNT(*) AS count
       FROM results
       WHERE transaction_id = ?
-    `).get(result.transactionId)).toEqual({
-      http_status: null,
-      response_payload: null,
-      status: 'FAILED',
-      message: expect.stringContaining('No Learning mapping exists for manager missing-manager'),
-      idempotency_key: `${result.transactionId}#0#result`,
-    });
+    `).get(result.transactionId)).toEqual({ count: 0 });
   });
 });

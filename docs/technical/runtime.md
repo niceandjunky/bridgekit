@@ -9,6 +9,7 @@ Bootstrap validates the system registry and sync policies, probes configured sys
 The default workers are:
 
 - `processing-worker`, scheduled by `PROCESSING_INTERVAL_MS`;
+- `action-delivery-worker`, scheduled by `PROCESSING_INTERVAL_MS`;
 - `cleanup-worker`, scheduled by `CLEANUP_INTERVAL_MS`.
 
 No separate shipping worker is started.
@@ -22,9 +23,13 @@ Fastify registers:
 
 Webhook ingestion validates the CloudEvent, verifies HMAC when enabled, checks deduplication, persists a pending Trigger, and returns `202 Accepted`.
 
-## Processing
+## Trigger Processing
 
-The processing worker claims pending Triggers, runs matching Adapters, persists Actions and Results, and delivers to target systems. It records mapping state in the APP Database and retries only outcomes classified as retryable.
+The processing worker claims pending Triggers, runs all matching Adapters, and atomically persists the complete Action set. A Trigger with no matching Adapter completes with zero Actions. `TRIGGER_PROCESSING_MAX_ATTEMPTS` bounds whole-stage retries, and a terminal or exhausted Trigger becomes `failed`.
+
+## Action Delivery
+
+The action-delivery worker claims durable Actions independently. It records every delivery attempt and current Result, applies terminal/retryable classification, and uses `ACTION_DELIVERY_MAX_ATTEMPTS` as the per-Action cap. Mapping-persistence retries reuse the completed destination response and never redeliver the external operation.
 
 ## Cleanup
 
