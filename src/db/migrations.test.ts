@@ -1216,7 +1216,7 @@ describe('Database Migrations', () => {
       ).get('legacy-action')).toEqual({
         id: 'legacy-action',
         transformed_payload: '{"employeeId":"1"}',
-        status: 'SHIPPED',
+        status: 'PENDING',
       });
       expect(migrated.prepare(
         'SELECT id, response_payload, status FROM results WHERE id = ?',

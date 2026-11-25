@@ -83,11 +83,13 @@ function rebuildActions(db: Database.Database): void {
   db.exec(`
     INSERT INTO actions (
       id, transaction_id, action_index, target_system, transformed_payload,
-      status, idempotency_key, created_at, updated_at
+      status,
+      idempotency_key, created_at, updated_at
     )
     SELECT
       id, transaction_id, action_index, target_system, transformed_payload,
-      status, idempotency_key, created_at, updated_at
+      CASE WHEN upper(status) = 'SHIPPED' THEN 'PENDING' ELSE status END,
+      idempotency_key, created_at, updated_at
     FROM actions_shipping_migration_legacy
   `);
   db.exec('DROP TABLE actions_shipping_migration_legacy');
