@@ -30,22 +30,17 @@ export class HealthCheck {
   check(): HealthStatus {
     const details: HealthStatus['details'] = {};
     const driver = (this.db as { driver?: string }).driver;
+    const reportsSqlite = driver !== 'postgres'
+      && driver !== 'mysql'
+      && driver !== 'mariadb';
 
     try {
       checkAppPersistenceHealth(this.db);
       details.appDatabase = true;
-      details.sqlite = driver !== 'postgres'
-        && driver !== 'mysql'
-        && driver !== 'mariadb'
-        ? true
-        : undefined;
+      details.sqlite = reportsSqlite ? true : undefined;
     } catch {
       details.appDatabase = false;
-      details.sqlite = driver !== 'postgres'
-        && driver !== 'mysql'
-        && driver !== 'mariadb'
-        ? false
-        : undefined;
+      details.sqlite = reportsSqlite ? false : undefined;
     }
 
     // Determine overall status

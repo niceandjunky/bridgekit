@@ -58,30 +58,7 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     });
     db = database;
 
-    const rowsDeleted = database.transaction(() => {
-      const expiredTriggers = `
-        SELECT id
-        FROM triggers
-        WHERE created_at < datetime('now', ? || ' days')
-      `;
-      const cutoff = `-${retentionDays}`;
-      database.prepare(`DELETE FROM results WHERE transaction_id IN (${expiredTriggers})`)
-        .run(cutoff);
-      database.prepare(`
-        DELETE FROM action_delivery_attempts
-        WHERE action_id IN (
-          SELECT id
-          FROM actions
-          WHERE transaction_id IN (${expiredTriggers})
-        )
-      `).run(cutoff);
-      database.prepare(`DELETE FROM actions WHERE transaction_id IN (${expiredTriggers})`)
-        .run(cutoff);
-      return database.prepare(`
-        DELETE FROM triggers
-        WHERE created_at < datetime('now', ? || ' days')
-      `).run(cutoff).changes;
-    })();
+    const rowsDeleted = database.deleteExpiredRecords(retentionDays);
 
     console.log(
       `[cleanup-worker] Cleanup completed: deleted ${rowsDeleted} aged records`,

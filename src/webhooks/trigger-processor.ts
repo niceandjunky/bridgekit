@@ -148,8 +148,10 @@ export class TriggerProcessor {
     }
 
     this.db.transaction(() => {
-      this.tarLogger.logActionSet(this.db, trigger.transactionId, actions.map(
-        ({ operation, ...action }) => ({
+      this.tarLogger.logActionSet(
+        this.db,
+        trigger.transactionId,
+        actions.map(({ operation, ...action }) => ({
           ...action,
           operation: operation.operation,
           transformedPayload: operation.payload,
@@ -159,9 +161,13 @@ export class TriggerProcessor {
           ...(operation.mappingIntent
             ? { mappingIntent: operation.mappingIntent }
             : {}),
-        }),
-      ));
-      this.tarLogger.updateTriggerStatus(this.db, trigger.transactionId, 'processed');
+        })),
+      );
+      this.tarLogger.updateTriggerStatus(
+        this.db,
+        trigger.transactionId,
+        'processed',
+      );
     })();
   }
 

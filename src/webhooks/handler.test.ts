@@ -4,7 +4,10 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID, createHmac } from 'crypto';
-import Database from 'better-sqlite3';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../db/database.js';
 import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
 import { PayloadValidator } from './payload-validator.js';
 import { DeduplicationEngine } from './deduplication-engine.js';
@@ -36,63 +39,14 @@ function signPayload(payload: unknown, secret: string): string {
 
 describe('WebhookHandler (Business Logic)', () => {
   let handler: WebhookHandler;
-  let db: Database.Database;
+  let db: DatabaseConnection;
   let validator: PayloadValidator;
   let deduplicationEngine: DeduplicationEngine;
   let tarLogger: TARLogger;
   let config: WebhookHandlerConfig;
 
   beforeEach(() => {
-    db = new Database(':memory:');
-    
-    // Create tables
-    db.exec(`
-      CREATE TABLE dedup_cache (
-        source_system TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (source_system, source_id)
-      )
-    `);
-
-    db.exec(`
-      CREATE TABLE triggers (
-        id TEXT PRIMARY KEY,
-        source_system TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        raw_payload JSON NOT NULL,
-        status TEXT DEFAULT 'pending',
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
-
-    db.exec(`
-      CREATE TABLE actions (
-        id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL,
-        action_index INTEGER NOT NULL,
-        target_system TEXT NOT NULL,
-        transformed_payload JSON NOT NULL,
-        status TEXT DEFAULT 'pending',
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
-
-    db.exec(`
-      CREATE TABLE results (
-        id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL,
-        action_index INTEGER NOT NULL,
-        http_status INTEGER NOT NULL,
-        response_payload JSON NOT NULL,
-        status TEXT,
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
+    db = initializeDatabase(':memory:');
 
     validator = new PayloadValidator();
     deduplicationEngine = new DeduplicationEngine();
@@ -212,7 +166,7 @@ describe('WebhookHandler (Business Logic)', () => {
     });
 
     it('throws an error when database is closed during checks', async () => {
-      const closedDb = new Database(':memory:');
+      const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
       const badHandler = new WebhookHandler(closedDb, config, validator, deduplicationEngine, tarLogger);

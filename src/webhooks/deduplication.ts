@@ -43,18 +43,15 @@ export function checkDeduplication(
   sourceSystem: string,
   sourceId: string
 ): DeduplicationResult {
-  // Clean up stale cache entries (older than 24 hours)
-  const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  db.prepare('DELETE FROM dedup_cache WHERE seen_at < ?').run(twentyFourHoursAgo);
-
-  // Check if this (source_system, source_id) pair was seen recently
-  const cached = db
-    .prepare('SELECT seen_at FROM dedup_cache WHERE source_system = ? AND source_id = ?')
-    .get(sourceSystem, sourceId) as { seen_at: string } | undefined;
+  const cached = db.isDuplicate(
+    sourceSystem,
+    sourceId,
+    24 * 60 * 60 * 1000,
+  );
 
   return {
-    isDuplicate: !!cached,
-    wasCached: !!cached,
+    isDuplicate: cached,
+    wasCached: cached,
   };
 }
 
@@ -70,7 +67,5 @@ export function addToDeduplicationCache(
   sourceSystem: string,
   sourceId: string
 ): void {
-  db.prepare(
-    'INSERT OR REPLACE INTO dedup_cache (source_system, source_id, seen_at) VALUES (?, ?, CURRENT_TIMESTAMP)'
-  ).run(sourceSystem, sourceId);
+  db.cacheEvent(sourceSystem, sourceId);
 }

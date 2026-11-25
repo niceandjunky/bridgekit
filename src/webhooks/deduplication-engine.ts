@@ -38,22 +38,8 @@ export class DeduplicationEngine {
     sourceId: string
   ): DedupResult {
     try {
-      const stmt = db.prepare(`
-        SELECT seen_at FROM dedup_cache
-        WHERE source_system = ? AND source_id = ?
-      `);
-      const row = stmt.get(sourceSystem, sourceId) as { seen_at: string } | undefined;
-
-      if (!row) {
-        return { isDuplicate: false, sourceSystem, sourceId };
-      }
-
-      const seenAt = new Date(row.seen_at).getTime();
-      const now = Date.now();
-      const isExpired = (now - seenAt) > this.ttlMs;
-
       return {
-        isDuplicate: !isExpired,
+        isDuplicate: db.isDuplicate(sourceSystem, sourceId, this.ttlMs),
         sourceSystem,
         sourceId,
       };
@@ -78,11 +64,7 @@ export class DeduplicationEngine {
     sourceId: string
   ): void {
     try {
-      const stmt = db.prepare(`
-        INSERT OR REPLACE INTO dedup_cache (source_system, source_id, seen_at)
-        VALUES (?, ?, CURRENT_TIMESTAMP)
-      `);
-      stmt.run(sourceSystem, sourceId);
+      db.cacheEvent(sourceSystem, sourceId);
     } catch (error) {
       throw new DeduplicationError(
         `Failed to add to dedup cache: ${error instanceof Error ? error.message : String(error)}`
