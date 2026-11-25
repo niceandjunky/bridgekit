@@ -6,6 +6,10 @@
 
 Bootstrap validates the system registry and sync policies, probes configured systems, and starts Bree. An unavailable non-APP system is reported as a warning; APP Database initialization failures stop startup.
 
+`APP_DB_DRIVER` selects the APP Database implementation. Only `sqlite` is Current. Selecting `postgres`, `mysql`, or `mariadb` is a configuration error and occurs before any driver opens a connection or runs migrations. Migrations are therefore tied to the selected driver and never run against an unselected engine.
+
+Application code consumes the `AppPersistence` boundary. `better-sqlite3` construction and SQLite migrations stay inside the database implementation; HTTP ingestion, workers, mappings, reconciliation, health checks, and retention use the boundary. `APP_DB_CONNECTION` identifies this authoritative APP Database and is distinct from HR, Learning, CRM, or other external system connection settings.
+
 The default workers are:
 
 - `processing-worker`, scheduled by `PROCESSING_INTERVAL_MS`;

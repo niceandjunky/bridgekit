@@ -10,24 +10,29 @@
  * All errors are caught and logged; worker never crashes the parent.
  */
 
-import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
+import {
+  initializeAppPersistence,
+  type AppPersistence,
+} from '../db/database.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface WorkerData {
   dbPath: string;
+  driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   retentionDays: number;
   cleanupIntervalMs: number;
 }
 
 const cleanupWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
+  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   retentionDays: z.number().int().positive(),
   cleanupIntervalMs: z.number().int().positive(),
 });
@@ -38,7 +43,7 @@ const cleanupWorkerDataSchema = z.object({
  * This function is called on each interval and deletes aged records.
  */
 async function runCleanupWorker(configData?: WorkerData): Promise<void> {
-  let db: Database.Database | undefined;
+  let db: AppPersistence | undefined;
   try {
     console.log('[cleanup-worker] Starting cleanup worker');
 
@@ -47,35 +52,13 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
 
     // Open database connection
-    const database = new Database(dbPath);
+    const database = initializeAppPersistence({
+      connection: dbPath,
+      driver: configData?.driver ?? 'sqlite',
+    });
     db = database;
-    database.pragma('journal_mode = WAL');
-    database.pragma('busy_timeout = 5000');
 
-    const rowsDeleted = database.transaction(() => {
-      const expiredTriggers = `
-        SELECT id
-        FROM triggers
-        WHERE created_at < datetime('now', ? || ' days')
-      `;
-      const cutoff = `-${retentionDays}`;
-      database.prepare(`DELETE FROM results WHERE transaction_id IN (${expiredTriggers})`)
-        .run(cutoff);
-      database.prepare(`
-        DELETE FROM action_delivery_attempts
-        WHERE action_id IN (
-          SELECT id
-          FROM actions
-          WHERE transaction_id IN (${expiredTriggers})
-        )
-      `).run(cutoff);
-      database.prepare(`DELETE FROM actions WHERE transaction_id IN (${expiredTriggers})`)
-        .run(cutoff);
-      return database.prepare(`
-        DELETE FROM triggers
-        WHERE created_at < datetime('now', ? || ' days')
-      `).run(cutoff).changes;
-    })();
+    const rowsDeleted = database.deleteExpiredRecords(retentionDays);
 
     console.log(
       `[cleanup-worker] Cleanup completed: deleted ${rowsDeleted} aged records`,

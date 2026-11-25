@@ -6,7 +6,10 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import Database from 'better-sqlite3';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../db/database.js';
 import { checkDeduplication, addToDeduplicationCache, extractDedupKey } from './deduplication.js';
 import { CloudEvent } from './schemas.js';
 
@@ -26,26 +29,11 @@ function createValidCloudEvent(overrides: Record<string, unknown> = {}): CloudEv
 }
 
 describe('Deduplication', () => {
-  let db: Database.Database;
+  let db: DatabaseConnection;
 
   beforeEach(async () => {
     // Create in-memory test database
-    db = new Database(':memory:');
-
-    // Create dedup_cache table (mimicking migrations)
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS dedup_cache (
-        source_system TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (source_system, source_id)
-      )
-    `);
-
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_dedup_cache_seen_at 
-        ON dedup_cache(seen_at)
-    `);
+    db = initializeDatabase(':memory:');
   });
 
   afterEach(async () => {
