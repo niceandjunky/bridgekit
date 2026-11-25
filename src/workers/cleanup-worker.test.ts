@@ -49,6 +49,11 @@ describe('cleanup worker', () => {
       ) VALUES
         ('expired-result', 'expired', 0, 'SUCCESS'),
         ('retained-result', 'retained', 0, 'SUCCESS');
+      INSERT INTO action_delivery_attempts (
+        id, action_id, attempt_number, phase, status
+      ) VALUES
+        ('expired-attempt', 'expired-action', 1, 'DELIVERY', 'SUCCESS'),
+        ('retained-attempt', 'retained-action', 1, 'DELIVERY', 'SUCCESS');
     `);
     database.close();
 
@@ -68,6 +73,9 @@ describe('cleanup worker', () => {
     expect(cleaned.prepare(
       'SELECT id FROM results ORDER BY id',
     ).all()).toEqual([{ id: 'retained-result' }]);
+    expect(cleaned.prepare(
+      'SELECT id FROM action_delivery_attempts ORDER BY id',
+    ).all()).toEqual([{ id: 'retained-attempt' }]);
     cleaned.close();
   });
 

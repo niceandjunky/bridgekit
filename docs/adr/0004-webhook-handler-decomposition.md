@@ -64,7 +64,7 @@ We decompose the monolith into five focused classes:
 
 ### 6. **TriggerProcessor** (Async Worker: Adapter Dispatch)
 - **Owns:** Asynchronous trigger-to-adapter handoff (runs in Bree worker)
-- **Does:** Polls SQLite for `status='pending'` Triggers, looks up Adapters from Registry, transforms and dispatches Actions, logs Results, updates Trigger status to `'processed'`
+- **Does:** Polls SQLite for `status='pending'` Triggers, looks up Adapters from the Registry, atomically logs the complete Action set, and updates Trigger status to `'processed'`
 - **Benefit:** Keeps HTTP handler fast (202 returns immediately); isolates expensive operations; independent of Fastify
 
 ### 7. **AdapterRegistry** (Module Singleton)
@@ -100,27 +100,30 @@ Webhook caller returns immediately (not blocked)
 
 ### Asynchronous (Bree Worker)
 ```
-Bree polling wake-up (every N seconds)
+Bree Trigger Processing wake-up
      ↓
 TriggerProcessor.poll()
      ├─ Query: SELECT * FROM triggers WHERE status='pending'
      ├─ For each trigger:
-     │  ├─ UPDATE status='processing' (Triggers use: pending|processing|processed)
+     │  ├─ UPDATE status='processing'
      │  ├─ AdapterRegistry.getAllMatching(system, event)
-     │  ├─ For each matching adapter:
-     │  │  ├─ adapter.transform(trigger) → Action
-     │  │  ├─ TARLogger.logAction()
-     │  │  │   └─ actions.status = 'PENDING' (Actions use: PENDING|FAILED|PROCESSING)
-     │  │  ├─ HTTP POST (or mock) to target system
-     │  │  └─ TARLogger.logResult(status='SUCCESS'|'FAILED'|'RETRY_PENDING')
-     │  │      (Note: 'PROCESSING' state added in ADR-0005 for handling stuck records)
+     │  ├─ Prepare and transform every Adapter
+     │  ├─ Atomically persist the complete Action set
      │  └─ UPDATE status='processed'
      └─ Sleep until next poll
+
+Bree Action Delivery wake-up
+     ↓
+ActionDelivery.poll()
+     ├─ Claim one durable PENDING Action
+     ├─ Deliver or resume mapping persistence
+     ├─ Record append-only attempt history and current Result
+     └─ Update only that Action
 ```
 
-**Status Field Clarification (ADR-0005):**
-- **Triggers:** Use `status ∈ { pending, processing, processed }` (simple state machine for webhook ingestion)
-- **Actions:** Use `status ∈ { PENDING, FAILED, PROCESSING }`; Result status owns delivery outcome
+**Status Field Clarification:**
+- **Triggers:** Use `status ∈ { pending, processing, processed, failed }`.
+- **Actions:** Use `status ∈ { PENDING, PROCESSING, SUCCESS, FAILED }`; Result status owns the latest delivery outcome.
   - `PENDING`: Action logged, not yet dispatched
   - `FAILED`: Delivery failed (terminal state, stop retrying)
   - `PROCESSING`: Action in flight to target system; if stuck >THRESHOLD, requires manual review (ADR-0005 Ticket #61)
@@ -134,7 +137,7 @@ TriggerProcessor.poll()
 | **Trigger Logging** | WebhookHandler + TARLogger | Validate, deduplicate, insert to SQLite, return 202 immediately |
 | **Adapter Lookup** | TriggerProcessor + AdapterRegistry | Poll for pending Triggers, discover matching Adapters, dispatch to each |
 | **Action Logging** | TriggerProcessor + TARLogger | Transform Trigger → Action via Adapter, insert Action to SQLite |
-| **Result Logging** | TriggerProcessor + TARLogger | Dispatch Action to target system, insert Result to SQLite |
+| **Action Delivery** | ActionDelivery + TARLogger | Deliver one Action, record attempts/Result, and persist mapping intent |
 | **HTTP Adaptation** | RequestOrchestrator | Translate Fastify → business logic → HTTP response |
 | **Health Reporting** | HealthCheck | Monitor system health signals independently |
 

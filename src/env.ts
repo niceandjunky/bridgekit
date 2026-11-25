@@ -55,6 +55,30 @@ export const envSchema = z
         }
         return num;
       }),
+    TRIGGER_PROCESSING_MAX_ATTEMPTS: z
+      .string()
+      .default('5')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error(
+            'TRIGGER_PROCESSING_MAX_ATTEMPTS must be a positive integer',
+          );
+        }
+        return num;
+      }),
+    ACTION_DELIVERY_MAX_ATTEMPTS: z
+      .string()
+      .default('5')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error(
+            'ACTION_DELIVERY_MAX_ATTEMPTS must be a positive integer',
+          );
+        }
+        return num;
+      }),
     STUCK_THRESHOLD_SECONDS: z
       .string()
       .default('300')
@@ -251,6 +275,8 @@ export const config: Readonly<{
   learningApiUrl: ConfigType['LEARNING_API_URL'];
   learningApiToken: ConfigType['LEARNING_API_TOKEN'];
   processingIntervalMs: ConfigType['PROCESSING_INTERVAL_MS'];
+  triggerProcessingMaxAttempts: ConfigType['TRIGGER_PROCESSING_MAX_ATTEMPTS'];
+  actionDeliveryMaxAttempts: ConfigType['ACTION_DELIVERY_MAX_ATTEMPTS'];
   stuckThresholdSeconds: ConfigType['STUCK_THRESHOLD_SECONDS'];
   cleanupIntervalMs: ConfigType['CLEANUP_INTERVAL_MS'];
   retentionDays: ConfigType['RETENTION_DAYS'];
@@ -267,6 +293,8 @@ export const config: Readonly<{
   learningApiUrl: parsedEnv.LEARNING_API_URL,
   learningApiToken: parsedEnv.LEARNING_API_TOKEN,
   processingIntervalMs: parsedEnv.PROCESSING_INTERVAL_MS,
+  triggerProcessingMaxAttempts: parsedEnv.TRIGGER_PROCESSING_MAX_ATTEMPTS,
+  actionDeliveryMaxAttempts: parsedEnv.ACTION_DELIVERY_MAX_ATTEMPTS,
   stuckThresholdSeconds: parsedEnv.STUCK_THRESHOLD_SECONDS,
   cleanupIntervalMs: parsedEnv.CLEANUP_INTERVAL_MS,
   retentionDays: parsedEnv.RETENTION_DAYS,

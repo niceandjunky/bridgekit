@@ -1,0 +1,83 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { initializeDatabase } from '../db/database.js';
+import { TARLogger } from '../webhooks/tar-logger.js';
+import { runActionDeliveryWorker } from './action-delivery-worker.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const testDbPath = path.join(
+  __dirname,
+  '../../.test-data/action-delivery-worker.db',
+);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(testDbPath, { force: true });
+});
+
+describe('runActionDeliveryWorker', () => {
+  it('delivers durable Actions independently of Trigger Processing', async () => {
+    const db = initializeDatabase(testDbPath);
+    const logger = new TARLogger();
+    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logAction(
+      db,
+      'transaction-1',
+      0,
+      'learning',
+      { employeeId: 'employee-1' },
+      'createEmployee',
+    );
+    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.close();
+
+    expect(await runActionDeliveryWorker({
+      dbPath: testDbPath,
+      mockOutbound: true,
+    })).toBe(1);
+
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT status, delivery_attempts
+      FROM actions
+      WHERE transaction_id = ?
+    `).get('transaction-1')).toEqual({
+      status: 'SUCCESS',
+      delivery_attempts: 1,
+    });
+    expect(resultDb.prepare(`
+      SELECT status
+      FROM triggers
+      WHERE id = ?
+    `).get('transaction-1')).toEqual({ status: 'processed' });
+    resultDb.close();
+  });
+
+  it('records a FAILED TAR state before rethrowing worker errors', async () => {
+    initializeDatabase(testDbPath).close();
+    vi.spyOn(TARLogger.prototype, 'listPendingActions')
+      .mockImplementation(() => {
+        throw new Error('delivery worker dependency unavailable');
+      });
+
+    await expect(runActionDeliveryWorker({
+      dbPath: testDbPath,
+    })).rejects.toThrow('delivery worker dependency unavailable');
+
+    const resultDb = initializeDatabase(testDbPath);
+    const result = resultDb.prepare(`
+      SELECT r.status, r.message
+      FROM results r
+      JOIN triggers t ON t.id = r.transaction_id
+      WHERE t.event_type = 'action-delivery-worker-failed'
+    `).get() as { status: string; message: string };
+    resultDb.close();
+
+    expect(result).toEqual({
+      status: 'FAILED',
+      message: 'ACTION-DELIVERY_WORKER: FAILED',
+    });
+  });
+});
