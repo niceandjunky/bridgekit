@@ -21,11 +21,12 @@ import { enforceMappedIdentityUniqueness } from './migrations/009_enforce_mapped
 import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action_results.js';
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
+import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export type DatabaseConnection = Database.Database;
-export type ActionStatus = 'PENDING' | 'FAILED' | 'PROCESSING';
+export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
 
 export interface ActionRecord {
   id: string;
@@ -175,6 +176,11 @@ function runMigrations(db: DatabaseConnection): void {
     { version: 10, name: 'Canonical TAR action and result tables', fn: migrateCanonicalTarTables },
     { version: 11, name: 'Trigger processing claim timestamp', fn: addTriggerProcessingClaim },
     { version: 12, name: 'Remove Core shipping metadata', fn: removeShippingMetadata },
+    {
+      version: 13,
+      name: 'Separate Trigger Processing and Action Delivery state',
+      fn: separateProcessingAndDelivery,
+    },
   ];
 
   for (const migration of migrations) {

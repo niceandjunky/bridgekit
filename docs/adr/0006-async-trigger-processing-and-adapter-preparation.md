@@ -9,7 +9,7 @@
 
 ## Decision
 
-Webhook ingestion remains synchronous only through durable Trigger persistence. It validates and deduplicates the event, logs the Trigger as `pending`, and returns `202 Accepted` without invoking Adapters. A Bree `TriggerProcessor` later claims pending Triggers and owns Adapter preparation, Action/Result TAR logging, target delivery, and post-delivery mapping persistence.
+Webhook ingestion remains synchronous only through durable Trigger persistence. It validates and deduplicates the event, logs the Trigger as `pending`, and returns `202 Accepted` without invoking Adapters. A Bree `TriggerProcessor` later claims pending Triggers and atomically persists the complete set of prepared Actions. A separate `ActionDelivery` stage owns destination calls, Results, retries, and post-delivery mapping persistence.
 
 Adapters use a breaking, identity-aware contract with two distinct phases:
 
@@ -20,32 +20,32 @@ The processor injects canonical `AppClient` identifiers, resolves target clients
 
 ## Multi-Adapter TAR Model
 
-Each matching Adapter receives a stable zero-based `actionIndex`, sorted by `targetSystem` and Adapter `name`. Every matched Adapter produces one Action and one current-state Result keyed by `(transaction_id, action_index)`. Adapter-local failures do not prevent other matching Adapters from being attempted.
+Each matching Adapter receives a stable zero-based `actionIndex`, sorted by `targetSystem` and Adapter `name`. A matched Trigger either durably commits every Action or commits none. Each durable Action later acquires one current-state Result keyed by `(transaction_id, action_index)` plus append-only delivery-attempt history.
 
-The local schema supports one-to-many Actions and Results. Preparation and transformation failures use nullable transformed payloads and nullable HTTP status values because no outbound request occurred. `TARLogger` creates or updates Action/Result records idempotently, including failure and retry state.
+The local schema supports one-to-many Actions and Results. Preparation and transformation failures leave no partial Action set. `TARLogger` is the authoritative persistence boundary for Trigger, Action, Result, and delivery-attempt records.
 
 ## Processing and Retry Semantics
 
-A Trigger with no matching Adapters is marked `processed`. Otherwise, the processor claims each pending Trigger as `processing`, attempts every matching Adapter, and marks the Trigger `processed` after all per-Action outcomes are durable. Stale processing claims are reclaimable after a configured timeout.
+A Trigger with no matching Adapters is marked `processed`. Otherwise, the processor claims each pending Trigger as `processing`, prepares every matching Adapter, commits all Actions in one transaction, and marks the Trigger `processed`. A retryable processing failure leaves the complete stage retryable up to `TRIGGER_PROCESSING_MAX_ATTEMPTS`; terminal or exhausted processing failures become `failed`. Stale processing claims are reclaimable after a configured timeout.
 
-`Action.status` uses `PENDING`, `PROCESSING`, and `FAILED`. Result metadata carries delivery outcome, failure category, retryability, ambiguity, attempt details, and the preserved external ID when mapping persistence must be retried.
+`Action.status` uses `PENDING`, `PROCESSING`, `SUCCESS`, and `FAILED`. Action Delivery has its own `ACTION_DELIVERY_MAX_ATTEMPTS` counter and attempt history. Trigger completion never depends on any later Action outcome.
 
 Failure categories are `TRANSFORMATION`, `APP_CLIENT`, `DELIVERY`, `MAPPING_PERSISTENCE`, and `INTERNAL`:
 
 - Missing or invalid source data, missing referenced mappings, and constraint violations are terminal unless a documented retry policy says otherwise.
 - Unavailable mapping databases, `5xx` responses, and ambiguous network failures are retryable.
-- A delivery error that may have reached the target is marked ambiguous and uses the target client's stable idempotency key.
-- If delivery succeeds but `createMapping` fails, processing retries mapping persistence only and must not redeliver.
+- A delivery error that may have reached the target is marked ambiguous and is redelivered only with the Action's stable idempotency key.
+- If delivery succeeds but `createMapping` fails, delivery retries mapping persistence only and must not redeliver.
 
 ## AppClient and Real Integration
 
 `AppClient` accepts canonical entity and system identifiers and raises `AppClientError` with `operation`, `reason`, and `cause`. Reasons distinguish `MAPPING_NOT_FOUND`, `DATABASE_UNAVAILABLE`, and `CONSTRAINT_VIOLATION` so retry policy is not inferred from generic error text.
 
-The first production Adapter is HR `new-employee-joins` to Learning. It may resolve an optional manager mapping, transforms the employee into a Learning creation operation, and records a mapping intent. `TriggerProcessor` delivers through an injected `LearningClient`, then calls `createMapping` after success. The production client is HTTP-based, sends `Idempotency-Key`, and reads `LEARNING_API_URL` plus `LEARNING_API_TOKEN`; tests use an in-memory client with the default `AppDatabaseClient`. Real production outbound mode rejects missing Learning credentials.
+The first production Adapter is HR `new-employee-joins` to Learning. It may resolve an optional manager mapping, transforms the employee into a Learning creation operation, and records a mapping intent. `ActionDelivery` later delivers through an injected `LearningClient`, then calls `createMapping` after success. The production client is HTTP-based, sends `Idempotency-Key`, and reads `LEARNING_API_URL` plus `LEARNING_API_TOKEN`; tests use an in-memory client with the default `AppDatabaseClient`. Real production outbound mode rejects missing Learning credentials.
 
 ## Worker and Persistence Consequences
 
-Bootstrap schedules a trigger-processing Bree worker and an APP record cleanup worker. The processing worker uses `PROCESSING_INTERVAL_MS` and opens its configured dependencies per worker process.
+Bootstrap schedules separate trigger-processing and action-delivery Bree workers, both using `PROCESSING_INTERVAL_MS`, plus the APP record cleanup worker. Each worker opens its configured dependencies per worker process and catches top-level failures.
 
 The APP Database remains authoritative after delivery. Schema migration rebuilds legacy TAR tables, assigns existing rows `action_index = 0`, enforces uniqueness on `(transaction_id, action_index)`, and removes obsolete shipping metadata without deleting records.
 

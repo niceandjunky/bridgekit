@@ -1,0 +1,360 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'crypto';
+import type Database from 'better-sqlite3';
+import { initializeDatabase } from '../db/database.js';
+import {
+  AppClientError,
+  MockAppClient,
+  type AppClient,
+} from './app-client.js';
+import {
+  ActionDelivery,
+  DeliveryError,
+  type DeliveryRequest,
+} from './action-delivery.js';
+import { TARLogger } from './tar-logger.js';
+
+describe('ActionDelivery', () => {
+  let db: Database.Database;
+
+  beforeEach(() => {
+    db = initializeDatabase(':memory:');
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  function addAction(
+    logger: TARLogger,
+    options: {
+      targetSystem?: string;
+      operation?: 'createEmployee' | 'updateEmployee';
+      targetId?: string;
+      payload?: unknown;
+      mappingIntent?: {
+        entityId: string;
+        internalId: string;
+        targetSystem: string;
+      };
+      transactionId?: string;
+    } = {},
+  ): string {
+    const transactionId = options.transactionId ?? randomUUID();
+    logger.logTrigger(db, transactionId, 'hr', 'created', transactionId, {});
+    logger.logAction(
+      db,
+      transactionId,
+      0,
+      options.targetSystem ?? 'learning',
+      options.payload ?? { employeeId: 'employee-1' },
+      options.operation ?? 'createEmployee',
+      options.targetId,
+      options.mappingIntent,
+    );
+    logger.updateTriggerStatus(db, transactionId, 'processed');
+    return transactionId;
+  }
+
+  it('delivers one durable Action once and records its current and historical Result', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const calls: DeliveryRequest[] = [];
+
+    const delivered = await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      deliver: async (request) => {
+        calls.push(request);
+        return { httpStatus: 201, body: { id: 'learning-1' } };
+      },
+    }).processPending();
+
+    expect(delivered).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(db.prepare(`
+      SELECT status, delivery_attempts, operation
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'SUCCESS',
+      delivery_attempts: 1,
+      operation: 'createEmployee',
+    });
+    expect(db.prepare(`
+      SELECT status, http_status
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'SUCCESS',
+      http_status: 201,
+    });
+    expect(db.prepare(`
+      SELECT attempt_number, status, ambiguous
+      FROM action_delivery_attempts
+    `).all()).toEqual([
+      { attempt_number: 1, status: 'SUCCESS', ambiguous: 0 },
+    ]);
+    expect(db.prepare(`
+      SELECT status
+      FROM triggers
+      WHERE id = ?
+    `).get(transactionId)).toEqual({ status: 'processed' });
+  });
+
+  it('treats destination 4xx as terminal and 5xx as retryable until the Action cap', async () => {
+    const logger = new TARLogger();
+    const terminalId = addAction(logger);
+    const retryId = addAction(logger);
+    let retryCalls = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      maxAttempts: 2,
+      deliver: async (request) => {
+        if (request.targetSystem === 'invalid') {
+          return { httpStatus: 422, body: { error: 'invalid' } };
+        }
+        retryCalls += 1;
+        return { httpStatus: 503, body: { attempt: retryCalls } };
+      },
+    });
+    db.prepare('UPDATE actions SET target_system = ? WHERE transaction_id = ?')
+      .run('invalid', terminalId);
+
+    await delivery.processPending();
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
+      .get(terminalId)).toEqual({ status: 'FAILED', delivery_attempts: 1 });
+    expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
+      .get(retryId)).toEqual({ status: 'FAILED', delivery_attempts: 2 });
+    expect(retryCalls).toBe(2);
+    expect(db.prepare(`
+      SELECT status, attempt_number
+      FROM action_delivery_attempts
+      WHERE action_id = (SELECT id FROM actions WHERE transaction_id = ?)
+      ORDER BY attempt_number
+    `).all(retryId)).toEqual([
+      { status: 'RETRY_PENDING', attempt_number: 1 },
+      { status: 'FAILED', attempt_number: 2 },
+    ]);
+  });
+
+  it('retries ambiguous outcomes with a stable key and records ambiguity explicitly', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const keys: string[] = [];
+    let attempt = 0;
+
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      deliver: async (request) => {
+        keys.push(request.idempotencyKey);
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error('connection closed after request');
+        }
+        return { httpStatus: 200, body: { ok: true } };
+      },
+    });
+
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(keys).toEqual([
+      `${transactionId}#0`,
+      `${transactionId}#0`,
+    ]);
+    expect(db.prepare(`
+      SELECT ambiguous, status
+      FROM action_delivery_attempts
+      ORDER BY attempt_number
+    `).all()).toEqual([
+      { ambiguous: 1, status: 'RETRY_PENDING' },
+      { ambiguous: 0, status: 'SUCCESS' },
+    ]);
+  });
+
+  it('does not retry a known pre-send DeliveryError', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      deliver: async () => {
+        throw new DeliveryError('invalid destination contract', false);
+      },
+    }).processPending();
+
+    expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'FAILED', delivery_attempts: 1 });
+  });
+
+  it('will not redeliver an ambiguous outcome without a stable idempotency key', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    db.prepare('UPDATE actions SET idempotency_key = NULL WHERE transaction_id = ?')
+      .run(transactionId);
+    let deliveries = 0;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      deliver: async () => {
+        deliveries += 1;
+        throw new Error('destination may have committed');
+      },
+    }).processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'FAILED', delivery_attempts: 1 });
+    expect(db.prepare('SELECT message, ambiguous FROM action_delivery_attempts')
+      .get()).toEqual({
+        message: expect.stringContaining('stable idempotency key is required'),
+        ambiguous: 0,
+      });
+  });
+
+  it('records an abandoned stale claim as ambiguous before later redelivery', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    db.prepare(`
+      UPDATE actions
+      SET status = 'PROCESSING',
+          delivery_attempts = 1,
+          delivery_started_at = '2000-01-01 00:00:00'
+      WHERE transaction_id = ?
+    `).run(transactionId);
+    let deliveries = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      maxAttempts: 2,
+      deliver: async () => {
+        deliveries += 1;
+        return { httpStatus: 200, body: { ok: true } };
+      },
+    });
+
+    await delivery.processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'PENDING' });
+    expect(db.prepare(`
+      SELECT attempt_number, status, ambiguous, message
+      FROM action_delivery_attempts
+    `).get()).toEqual({
+      attempt_number: 1,
+      status: 'RETRY_PENDING',
+      ambiguous: 1,
+      message: 'AMBIGUOUS: Action Delivery was interrupted after claiming the Action',
+    });
+
+    await delivery.processPending();
+    expect(deliveries).toBe(1);
+  });
+
+  it('uses an explicit worker-local outbound mock setting', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      mockOutbound: true,
+    }).processPending();
+
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('persists a successful mapping after delivery without redelivering', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      mappingIntent: {
+        entityId: 'entity-employee',
+        internalId: 'employee-1',
+        targetSystem: 'learning',
+      },
+    });
+    let mappingAttempts = 0;
+    let deliveries = 0;
+    const appClient: AppClient = {
+      async getMapping() {
+        return null;
+      },
+      async createMapping() {
+        mappingAttempts += 1;
+        if (mappingAttempts === 1) {
+          throw new AppClientError(
+            'createMapping',
+            'DATABASE_UNAVAILABLE',
+            new Error('database locked'),
+          );
+        }
+      },
+    };
+    const delivery = new ActionDelivery(db, {
+      appClient,
+      deliver: async () => {
+        deliveries += 1;
+        return {
+          httpStatus: 201,
+          body: { id: 'learning-1' },
+          externalId: 'learning-1',
+        };
+      },
+    });
+
+    await delivery.processPending();
+    expect(db.prepare('SELECT status, delivery_phase FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({
+        status: 'PENDING',
+        delivery_phase: 'MAPPING_PERSISTENCE',
+      });
+
+    await delivery.processPending();
+
+    expect(deliveries).toBe(1);
+    expect(mappingAttempts).toBe(2);
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('keeps Actions independent when one terminally fails', async () => {
+    const logger = new TARLogger();
+    const first = randomUUID();
+    const second = randomUUID();
+    logger.logTrigger(db, first, 'hr', 'created', first, {});
+    logger.logTrigger(db, second, 'hr', 'created', second, {});
+    logger.logActionSet(db, first, [{
+      actionIndex: 0,
+      targetSystem: 'bad',
+      transformedPayload: {},
+      operation: 'createEmployee',
+    }]);
+    logger.logActionSet(db, second, [{
+      actionIndex: 0,
+      targetSystem: 'good',
+      transformedPayload: {},
+      operation: 'createEmployee',
+    }]);
+    logger.updateTriggerStatus(db, first, 'processed');
+    logger.updateTriggerStatus(db, second, 'processed');
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      deliver: async (request) => ({
+        httpStatus: request.targetSystem === 'bad' ? 400 : 200,
+        body: {},
+      }),
+    }).processPending();
+
+    expect(db.prepare('SELECT transaction_id, status FROM actions ORDER BY transaction_id')
+      .all()).toEqual(expect.arrayContaining([
+        { transaction_id: first, status: 'FAILED' },
+        { transaction_id: second, status: 'SUCCESS' },
+      ]));
+    expect(db.prepare('SELECT COUNT(*) AS count FROM triggers WHERE status = ?')
+      .get('processed')).toEqual({ count: 2 });
+  });
+});

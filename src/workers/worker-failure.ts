@@ -34,6 +34,7 @@ export function recordWorkerFailure(
     'FAILED',
     `${workerName.toUpperCase()}_WORKER: FAILED`,
   );
+  tarLogger.updateActionStatus(db, transactionId, 0, 'FAILED');
   tarLogger.updateTriggerStatus(db, transactionId, 'processed');
 }
 

@@ -283,7 +283,7 @@ LEARNING_POLL_INTERVAL_MINUTES=60
 - If other systems unavailable: accept Trigger, adapt will retry.
 
 #### **Indeterminate State Handling**
-- TAR `actions.status` can be `PENDING | FAILED | PROCESSING`; Result status owns delivery outcome.
+- TAR `actions.status` can be `PENDING | PROCESSING | SUCCESS | FAILED`; Action Delivery owns the current Result and append-only attempt history.
 - Records stuck in `PROCESSING` with `updated_at > X seconds` require manual review (worker crashed).
 - Trigger processing retries eligible local retry state and does not expose a management override route.
 

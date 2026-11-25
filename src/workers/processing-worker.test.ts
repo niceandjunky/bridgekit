@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 describe('runProcessingWorker', () => {
-  it('processes a production HR trigger with the default database client in mock mode', async () => {
+  it('processes a production HR trigger into a durable Action without delivery', async () => {
     const db = initializeDatabase(testDbPath);
     db.prepare(`
       INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
@@ -45,27 +45,32 @@ describe('runProcessingWorker', () => {
 
     const processed = await runProcessingWorker({
       dbPath: testDbPath,
-      learningApiUrl: 'https://learning.example.test/api',
-      learningApiToken: 'test-token',
-      mockOutbound: true,
     });
 
     const resultDb = initializeDatabase(testDbPath);
     const trigger = resultDb
       .prepare('SELECT status FROM triggers WHERE id = ?')
       .get('transaction-1') as { status: string };
-    const mapping = resultDb
-      .prepare(`
-        SELECT external_id
-        FROM mappings
-        WHERE entity_id = 'entity-employee' AND internal_id = 'employee-1'
-      `)
-      .get() as { external_id: string };
+    const action = resultDb.prepare(`
+      SELECT status, operation, transformed_payload
+      FROM actions
+      WHERE transaction_id = 'transaction-1'
+    `).get() as {
+      status: string;
+      operation: string;
+      transformed_payload: string;
+    };
     resultDb.close();
 
     expect(processed).toBe(1);
     expect(trigger.status).toBe('processed');
-    expect(mapping.external_id).toBe('mock-transaction-1#0');
+    expect(action).toMatchObject({
+      status: 'PENDING',
+      operation: 'createEmployee',
+    });
+    expect(JSON.parse(action.transformed_payload)).toMatchObject({
+      employeeId: 'employee-1',
+    });
   });
 
   it('records a FAILED TAR state before rethrowing worker errors', async () => {

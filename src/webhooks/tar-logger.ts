@@ -7,6 +7,10 @@
 
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
+import type {
+  MappingIntent,
+  TargetOperation,
+} from '../adapters/registry.js';
 
 export class TriggerLogError extends Error {
   constructor(message: string) {
@@ -20,12 +24,63 @@ export interface PendingTrigger {
   source_system: string;
   event_type: string;
   raw_payload: string;
+  processing_attempts: number;
 }
 
 export interface StoredResult {
   status: string;
   http_status: number | null;
   response_payload: string | null;
+}
+
+export interface ActionDefinition {
+  actionIndex: number;
+  targetSystem: string;
+  transformedPayload: unknown;
+  operation: TargetOperation;
+  targetId?: string;
+  mappingIntent?: MappingIntent;
+}
+
+export interface PendingAction {
+  id: string;
+  transaction_id: string;
+  action_index: number;
+  target_system: string;
+  transformed_payload: string;
+  status: 'PENDING' | 'PROCESSING';
+  idempotency_key: string;
+  operation: TargetOperation;
+  target_id: string | null;
+  mapping_intent: string | null;
+  delivery_attempts: number;
+  delivery_phase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
+  delivery_completed_at: string | null;
+  delivery_http_status: number | null;
+  delivery_external_id: string | null;
+  delivery_response_payload: string | null;
+}
+
+export interface DeliveryAttemptRecord {
+  actionId: string;
+  transactionId: string;
+  actionIndex: number;
+  attemptNumber: number;
+  phase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
+  status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
+  ambiguous?: boolean;
+  httpStatus: number | null;
+  responsePayload: unknown;
+  message?: string;
+  idempotencyKey?: string;
+  nextActionStatus: 'PENDING' | 'SUCCESS' | 'FAILED';
+  nextPhase?: 'DELIVERY' | 'MAPPING_PERSISTENCE';
+  deliveryCompleted?: {
+    at: string;
+    httpStatus: number;
+    responsePayload: unknown;
+    externalId?: string;
+  };
 }
 
 export class TARLogger {
@@ -36,7 +91,7 @@ export class TARLogger {
   ): PendingTrigger[] {
     try {
       return db.prepare(`
-        SELECT id, source_system, event_type, raw_payload
+        SELECT id, source_system, event_type, raw_payload, processing_attempts
         FROM triggers
         WHERE status = 'pending'
           OR (status = 'processing' AND processing_started_at < ?)
@@ -66,6 +121,27 @@ export class TARLogger {
         `Failed to load result: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  public logActionSet(
+    db: Database.Database,
+    transactionId: string,
+    actions: readonly ActionDefinition[],
+  ): void {
+    db.transaction(() => {
+      for (const action of actions) {
+        this.logAction(
+          db,
+          transactionId,
+          action.actionIndex,
+          action.targetSystem,
+          action.transformedPayload,
+          action.operation,
+          action.targetId,
+          action.mappingIntent,
+        );
+      }
+    })();
   }
 
   /**
@@ -127,19 +203,26 @@ export class TARLogger {
     transactionId: string,
     actionIndex: number,
     targetSystem: string,
-    transformedPayload: unknown
+    transformedPayload: unknown,
+    operation?: TargetOperation,
+    targetId?: string,
+    mappingIntent?: MappingIntent,
   ): string {
     try {
       const idempotencyKey = `${transactionId}#${actionIndex}#action`;
       db.prepare(`
         INSERT INTO actions (
-          id, transaction_id, action_index, target_system, transformed_payload, status, idempotency_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          id, transaction_id, action_index, target_system, transformed_payload,
+          status, idempotency_key, operation, target_id, mapping_intent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(transaction_id, action_index) DO UPDATE SET
           target_system = excluded.target_system,
           transformed_payload = excluded.transformed_payload,
           status = excluded.status,
-          idempotency_key = excluded.idempotency_key
+          idempotency_key = excluded.idempotency_key,
+          operation = excluded.operation,
+          target_id = excluded.target_id,
+          mapping_intent = excluded.mapping_intent
       `).run(
         randomUUID(),
         transactionId,
@@ -149,7 +232,10 @@ export class TARLogger {
           ? null
           : JSON.stringify(transformedPayload),
         'PENDING',
-        idempotencyKey
+        idempotencyKey,
+        operation ?? null,
+        targetId ?? null,
+        mappingIntent ? JSON.stringify(mappingIntent) : null,
       );
       const row = db
         .prepare('SELECT id FROM actions WHERE idempotency_key = ?')
@@ -160,6 +246,167 @@ export class TARLogger {
         `Failed to log action: ${error instanceof Error ? error.message : String(error)}`
       );
     }
+  }
+
+  public listPendingActions(
+      db: Database.Database,
+      staleBefore: string,
+      limit: number,
+    ): PendingAction[] {
+      try {
+        return db.prepare(`
+          SELECT
+            id, transaction_id, action_index, target_system, transformed_payload,
+            status, idempotency_key, operation, target_id, mapping_intent,
+            delivery_attempts, delivery_phase, delivery_completed_at,
+            delivery_http_status, delivery_external_id, delivery_response_payload
+          FROM actions
+          WHERE (status = 'PENDING')
+            OR (
+              status = 'PROCESSING'
+              AND COALESCE(delivery_started_at, updated_at, created_at) < ?
+            )
+          ORDER BY created_at, action_index
+          LIMIT ?
+        `).all(staleBefore, limit) as PendingAction[];
+      } catch (error) {
+        throw new TriggerLogError(
+          `Failed to list pending actions: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+  }
+
+  public claimAction(
+      db: Database.Database,
+      actionId: string,
+      staleBefore = '',
+    ): boolean {
+      try {
+        const result = db.prepare(`
+          UPDATE actions
+          SET status = 'PROCESSING',
+            delivery_started_at = CURRENT_TIMESTAMP,
+            delivery_attempts = delivery_attempts + 1,
+            delivery_error = NULL
+          WHERE id = ?
+            AND (
+              status = 'PENDING'
+              OR (
+                status = 'PROCESSING'
+                AND COALESCE(delivery_started_at, updated_at, created_at) < ?
+              )
+            )
+        `).run(actionId, staleBefore);
+        return result.changes === 1;
+      } catch (error) {
+        throw new TriggerLogError(
+          `Failed to claim action: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+  }
+
+  public loadAction(
+      db: Database.Database,
+      actionId: string,
+    ): PendingAction | undefined {
+      return db.prepare(`
+        SELECT
+          id, transaction_id, action_index, target_system, transformed_payload,
+          status, idempotency_key, operation, target_id, mapping_intent,
+          delivery_attempts, delivery_phase, delivery_completed_at,
+          delivery_http_status, delivery_external_id, delivery_response_payload
+        FROM actions
+        WHERE id = ?
+      `).get(actionId) as PendingAction | undefined;
+  }
+
+  public recordDeliveryAttempt(
+      db: Database.Database,
+      record: DeliveryAttemptRecord,
+    ): void {
+      const message = record.message ?? null;
+      const responsePayload = record.responsePayload === null
+        || record.responsePayload === undefined
+        ? null
+        : JSON.stringify(record.responsePayload);
+      const completed = record.deliveryCompleted;
+
+      db.transaction(() => {
+        db.prepare(`
+          INSERT INTO action_delivery_attempts (
+            id, action_id, attempt_number, phase, status, ambiguous,
+            http_status, response_payload, message, idempotency_key
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          randomUUID(),
+          record.actionId,
+          record.attemptNumber,
+          record.phase,
+          record.status,
+          record.ambiguous ? 1 : 0,
+          record.httpStatus,
+          responsePayload,
+          message,
+          record.idempotencyKey ?? null,
+        );
+        this.logResult(
+          db,
+          record.transactionId,
+          record.actionIndex,
+          record.httpStatus,
+          record.responsePayload,
+          record.status,
+          message,
+        );
+        db.prepare(`
+          UPDATE actions
+          SET
+            status = ?,
+            delivery_phase = ?,
+            delivery_completed_at = COALESCE(?, delivery_completed_at),
+            delivery_http_status = COALESCE(?, delivery_http_status),
+            delivery_external_id = COALESCE(?, delivery_external_id),
+            delivery_response_payload = COALESCE(?, delivery_response_payload),
+            delivery_error = ?
+          WHERE id = ?
+        `).run(
+          record.nextActionStatus,
+          record.nextPhase ?? record.phase,
+          completed?.at ?? null,
+          completed?.httpStatus ?? null,
+          completed?.externalId ?? null,
+          completed
+            ? JSON.stringify(completed.responsePayload)
+            : null,
+          message,
+          record.actionId,
+        );
+      })();
+  }
+
+  public markActionDeliveryExhausted(
+    db: Database.Database,
+    action: PendingAction,
+  ): void {
+    const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
+    db.transaction(() => {
+      this.logResult(
+        db,
+        action.transaction_id,
+        action.action_index,
+        action.delivery_http_status,
+        action.delivery_response_payload === null
+          ? null
+          : JSON.parse(action.delivery_response_payload) as unknown,
+        'FAILED',
+        message,
+      );
+      db.prepare(`
+        UPDATE actions
+        SET status = 'FAILED', delivery_error = ?
+        WHERE id = ?
+      `).run(message, action.id);
+    })();
   }
 
   /**
@@ -223,7 +470,7 @@ export class TARLogger {
     db: Database.Database,
     transactionId: string,
     actionIndex: number,
-    status: 'PENDING' | 'FAILED' | 'PROCESSING'
+    status: 'PENDING' | 'FAILED' | 'PROCESSING' | 'SUCCESS'
   ): void {
     try {
       db.prepare(
@@ -248,7 +495,10 @@ export class TARLogger {
       const result = db
         .prepare(`
           UPDATE triggers
-          SET status = 'processing', processing_started_at = CURRENT_TIMESTAMP
+          SET status = 'processing',
+              processing_started_at = CURRENT_TIMESTAMP,
+              processing_attempts = processing_attempts + 1,
+              processing_error = NULL
           WHERE id = ?
             AND (status = 'pending' OR (status = 'processing' AND processing_started_at < ?))
         `)
@@ -272,13 +522,14 @@ export class TARLogger {
   updateTriggerStatus(
     db: Database.Database,
     transactionId: string,
-    status: 'pending' | 'processing' | 'processed'
+    status: 'pending' | 'processing' | 'processed' | 'failed',
+    error?: string,
   ): void {
     try {
       const stmt = db.prepare(`
-        UPDATE triggers SET status = ? WHERE id = ?
+        UPDATE triggers SET status = ?, processing_error = ? WHERE id = ?
       `);
-      stmt.run(status, transactionId);
+      stmt.run(status, error ?? null, transactionId);
     } catch (error) {
       throw new TriggerLogError(
         `Failed to update trigger status: ${error instanceof Error ? error.message : String(error)}`

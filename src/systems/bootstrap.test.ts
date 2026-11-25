@@ -261,8 +261,14 @@ describe('bootstrap', () => {
     }
     expect(jobs.map((worker: { name: string }) => worker.name)).toEqual([
       'processing-worker',
+      'action-delivery-worker',
       'cleanup-worker',
     ]);
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'action-delivery-worker',
+    ).worker.workerData).toEqual(expect.objectContaining({
+      dbPath: '/data/custom-bridgekit.db',
+    }));
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'cleanup-worker',
     ).worker.workerData).toEqual({

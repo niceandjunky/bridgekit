@@ -17,6 +17,8 @@ import { TARLogger } from './tar-logger.js';
 import { TriggerProcessor } from './trigger-processor.js';
 import { MockAppClient } from './app-client.js';
 import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
+import { initializeDatabase } from '../db/database.js';
+import { ActionDelivery } from './action-delivery.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 
@@ -50,7 +52,10 @@ const testAdapter: WebhookAdapter = {
     return trigger.payload;
   },
   transform(_trigger, prepared) {
-    return { payload: { prepared } };
+    return {
+      operation: 'createEmployee',
+      payload: { prepared },
+    };
   },
 };
 
@@ -89,50 +94,7 @@ describe('TAR Logging', () => {
   beforeEach(() => {
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    db = new Database(':memory:');
-    db.exec(`
-      CREATE TABLE triggers (
-        id TEXT PRIMARY KEY,
-        source_system TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        raw_payload JSON NOT NULL,
-        status TEXT DEFAULT 'pending',
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        processing_started_at TIMESTAMP,
-        UNIQUE(source_system, source_id)
-      );
-      CREATE TABLE dedup_cache (
-        source_system TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (source_system, source_id)
-      );
-      CREATE TABLE actions (
-        id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL,
-        action_index INTEGER NOT NULL,
-        target_system TEXT NOT NULL,
-        transformed_payload JSON,
-        status TEXT DEFAULT 'pending',
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(transaction_id, action_index)
-      );
-      CREATE TABLE results (
-        id TEXT PRIMARY KEY,
-        transaction_id TEXT NOT NULL,
-        action_index INTEGER NOT NULL,
-        http_status INTEGER,
-        response_payload JSON,
-        status TEXT,
-        message TEXT,
-        idempotency_key TEXT UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(transaction_id, action_index)
-      );
-    `);
+    db = initializeDatabase(':memory:');
 
     const config: WebhookHandlerConfig = {
       webhookSecrets: {
@@ -166,10 +128,14 @@ describe('TAR Logging', () => {
   }
 
   async function processTriggers() {
-    return new TriggerProcessor(db, {
+    const processed = await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+    }).processPending();
+    await new ActionDelivery(db, {
       appClient: new MockAppClient(),
       deliver: async () => ({ httpStatus: 200, body: {} }),
     }).processPending();
+    return processed;
   }
 
   describe('TAR sequence', () => {

@@ -15,7 +15,6 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
-import { HttpLearningClient } from '../targets/learning-client.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 
@@ -23,16 +22,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ProcessingWorkerData {
   dbPath: string;
-  learningApiUrl?: string;
-  learningApiToken?: string;
-  mockOutbound?: boolean;
 }
 
 const processingWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
-  learningApiUrl: z.url().optional(),
-  learningApiToken: z.string().min(1).optional(),
-  mockOutbound: z.boolean().optional(),
 });
 
 /**
@@ -44,20 +37,9 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
   try {
     db.pragma('journal_mode = WAL');
     db.pragma('busy_timeout = 5000');
-    const learningApiUrl = configData?.learningApiUrl ?? config.learningApiUrl;
-    const learningApiToken = configData?.learningApiToken ?? config.learningApiToken;
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
-      ...(learningApiUrl && learningApiToken
-        ? {
-            learningClient: new HttpLearningClient({
-              baseUrl: learningApiUrl,
-              token: learningApiToken,
-              mockOutbound: configData?.mockOutbound ??
-                config.mockOutbound === 'true',
-            }),
-          }
-        : {}),
+      maxAttempts: config.triggerProcessingMaxAttempts,
     });
     const processed = await processor.processPending();
     console.log(`[processing-worker] Processed ${processed} trigger(s)`);
