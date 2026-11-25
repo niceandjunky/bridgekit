@@ -1,9 +1,17 @@
 # ADR-0002: Zellis HR Webhook Ingestion & Phase 1 Scope
 
-**Status:** Accepted  
+**Status:** Superseded and archived
 **Date:** 2026-11-20  
 **Authors:** @niceandjunky  
 **Stakeholders:** Integration team, ops, Tier-2 AI agents
+
+> **Archive notice:** This record is preserved as historical context. Its Core
+> shipping, local fallback, route names, event inventory, configuration names,
+> and Phase 1 scope are not Current behavior. Use
+> [ADR-0002](../0002-sqlite-primary-logging-architecture.md) for APP
+> persistence authority and
+> [ADR-0006](../0006-async-trigger-processing-and-adapter-preparation.md)
+> for the Current asynchronous lifecycle.
 
 ---
 

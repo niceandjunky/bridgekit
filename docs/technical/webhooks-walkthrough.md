@@ -1,586 +1,205 @@
-# Technical Walkthrough: Webhook Ingestion with Code
+# Technical Walkthrough: HR Webhook to Learning
 
-This document provides a detailed technical walkthrough of the same `new-employee-joins` scenario with TypeScript code examples. For the business-focused version, see [webhooks.md](../business/webhooks.md).
+This walkthrough follows the implemented `hr/new-employee-joins` flow from Fastify ingestion through Learning delivery. The related business description is [here](../business/webhooks.md).
 
-## Scenario
+## 1. Validate the payload
 
-HR system sends a webhook to `/webhooks/hr/new-employee-joins`:
-
-```json
-{
-  "specversion": "1.0",
-  "type": "com.example.hr.employee.joined",
-  "source": "https://zellis.example.com/hr",
-  "id": "emp-join-550e8400-e29b-41d4",
-  "time": "2026-11-22T14:30:00Z",
-  "data": {
-    "employeeId": "EMP-12345",
-    "firstName": "Jane",
-    "lastName": "Doe",
-    "email": "jane.doe@example.com",
-    "department": "Engineering",
-    "startDate": "2026-11-22"
-  }
-}
-```
-
-This should:
-1. Validate the CloudEvents format
-2. Verify the HMAC-SHA256 signature
-3. Check for duplicates
-4. Log to SQLite
-5. Trigger Learning and CMS adapters
-
-## Component: PayloadValidator
-
-Validates incoming webhooks against the CloudEvents v1.0 schema.
+`PayloadValidator` exports a `validate` method and returns a parsed CloudEvent object or throws `ValidationError`:
 
 ```typescript
-import { PayloadValidator } from './webhooks/payload-validator.js';
-import { CloudEventsSchema } from './types/index.js';
+import { PayloadValidator } from './src/webhooks/payload-validator.js';
 
-// Initialize validator
 const validator = new PayloadValidator();
-
-// Raw request body
-const rawBody = JSON.stringify({
+const event = validator.validate({
   specversion: '1.0',
   type: 'com.example.hr.employee.joined',
-  source: 'https://zellis.example.com/hr',
-  id: 'emp-join-550e8400-e29b-41d4',
-  time: '2026-11-22T14:30:00Z',
+  source: 'https://hr.example.com',
+  id: 'emp-join-123',
   data: {
     employeeId: 'EMP-12345',
     firstName: 'Jane',
     lastName: 'Doe',
     email: 'jane.doe@example.com',
-    department: 'Engineering',
-    startDate: '2026-11-22'
-  }
+  },
+});
+```
+
+`event.id` is the deduplication source ID. Event-specific employee fields are validated later by the registered Adapter's `prepare` method.
+
+## 2. Verify HMAC
+
+The webhook path exports `validateHMACSignature(payload, signature, secret)`. The handler enables it according to `HMAC_VERIFY`.
+
+```typescript
+import { validateHMACSignature } from './src/webhooks/hmac.js';
+
+const valid = validateHMACSignature(
+  JSON.stringify(event),
+  signatureFromHeader,
+  process.env.HR_WEBHOOK_SECRET ?? '',
+);
+```
+
+The current runtime contains one configured secret, `HR_WEBHOOK_SECRET`. The HTTP orchestrator signs the parsed-body serialization produced by `JSON.stringify(req.body)`.
+
+## 3. Deduplicate and persist the Trigger
+
+The production `WebhookHandler` constructor receives an `AppPersistence` implementation plus configuration and its three focused collaborators:
+
+```typescript
+const handler = new WebhookHandler(
+  database,
+  {
+    webhookSecrets: { hr: process.env.HR_WEBHOOK_SECRET ?? '' },
+    hmacVerify: true,
+  },
+  new PayloadValidator(),
+  new DeduplicationEngine(),
+  new TARLogger(),
+);
+```
+
+Calling `handleWebhook`:
+
+```typescript
+const result = await handler.handleWebhook(
+  'hr',
+  'new-employee-joins',
+  event,
+  JSON.stringify(event),
+  signatureFromHeader,
+);
+```
+
+returns:
+
+```json
+{
+  "transactionId": "<generated UUID>",
+  "statusCode": 202
+}
+```
+
+A duplicate instead uses `"transactionId": "duplicate"`. `RequestOrchestrator` turns those results into the HTTP response body. Invalid input, secret, or signature throws `ValidationError`; persistence errors throw `TriggerLogError`.
+
+## 4. Atomically prepare the Action set
+
+The registered Adapter is `HrNewEmployeeJoinsToLearningAdapter`, exported from its source module and discoverable through `findAdapters`.
+
+```typescript
+import { findAdapters } from './src/adapters/registry.js';
+
+const matches = findAdapters('hr', 'new-employee-joins');
+// [{ adapter: HrNewEmployeeJoinsToLearningAdapter, actionIndex: 0 }]
+```
+
+The Trigger Processing worker constructs `TriggerProcessor` with an `AppPersistence` database and `AppClient`:
+
+```typescript
+const processor = new TriggerProcessor(database, {
+  appClient: new AppDatabaseClient(database),
 });
 
-try {
-  // Validate returns parsed CloudEvents object
-  const cloudEvent = validator.validate(rawBody);
-  
-  console.log('✓ Valid CloudEvents');
-  console.log(`  specversion: ${cloudEvent.specversion}`);
-  console.log(`  type: ${cloudEvent.type}`);
-  console.log(`  source: ${cloudEvent.source}`);
-  console.log(`  id: ${cloudEvent.id}`);
-  console.log(`  data.employeeId: ${cloudEvent.data.employeeId}`);
-  
-} catch (error) {
-  console.error('✗ Validation failed:', error.message);
-  // Return 400 Bad Request to caller
-}
+const processedCount = await processor.processPending();
 ```
 
-**Output:**
-```
-✓ Valid CloudEvents
-  specversion: 1.0
-  type: com.example.hr.employee.joined
-  source: https://zellis.example.com/hr
-  id: emp-join-550e8400-e29b-41d4
-  data.employeeId: EMP-12345
-```
+For a matching Adapter, the processor:
 
-## Component: PayloadValidator (Signature Verification)
+1. parses the stored Trigger payload;
+2. calls `adapter.prepare(trigger, context)`;
+3. resolves an optional manager Learning mapping when `managerId` is present;
+4. calls `adapter.transform(trigger, prepared, context)`;
+5. atomically writes the complete Action set and marks the Trigger `processed`.
 
-Verifies HMAC-SHA256 signature using the HR system's secret.
+The transformed operation is a real Learning create:
 
 ```typescript
-import { PayloadValidator } from './webhooks/payload-validator.js';
-
-const validator = new PayloadValidator();
-
-// Raw request body (exactly as received)
-const rawBody = '{"specversion":"1.0","type":"com.example.hr.employee.joined",...}';
-
-// HMAC-SHA256 signature from x-zip-signature header
-const signature = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6';
-
-// Secret from environment (e.g., HR_WEBHOOK_SECRET)
-const secret = process.env.HR_WEBHOOK_SECRET;
-
-try {
-  // Verify checks signature against raw body and secret
-  validator.verifySignature(rawBody, signature, secret);
-  
-  console.log('✓ Signature valid');
-  
-} catch (error) {
-  console.error('✗ Signature verification failed:', error.message);
-  // Return 401 Unauthorized to caller
-}
-```
-
-**Output:**
-```
-✓ Signature valid
-```
-
-**Note:** If `HMAC_VERIFY=false` (development mode), signature verification is skipped.
-
-## Component: DeduplicationEngine
-
-Prevents duplicate processing using `(source_system, source_id)` as the unique key.
-
-```typescript
-import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
-import Database from 'better-sqlite3';
-
-// Initialize with SQLite database
-const db = new Database('./data/bridgekit.db');
-const dedup = new DeduplicationEngine(db);
-
-const sourceSystem = 'hr';
-const sourceId = 'emp-join-550e8400-e29b-41d4'; // from CloudEvents.id
-
-// First webhook arrives
-const result1 = dedup.check(sourceSystem, sourceId);
-
-if (!result1.isDuplicate) {
-  console.log('✓ First occurrence of this event');
-  console.log(`  Source system: ${sourceSystem}`);
-  console.log(`  Source ID: ${sourceId}`);
-  console.log(`  Dedup window: 5 minutes`);
-}
-
-// Same webhook arrives again (within 5 minutes)
-const result2 = dedup.check(sourceSystem, sourceId);
-
-if (result2.isDuplicate) {
-  console.log('✓ Duplicate detected');
-  console.log(`  Last seen: ${result2.lastSeenAt}`);
-  console.log(`  Action: Ignore and return 202 (no duplicate log)`);
-}
-```
-
-**Output (First Call):**
-```
-✓ First occurrence of this event
-  Source system: hr
-  Source ID: emp-join-550e8400-e29b-41d4
-  Dedup window: 5 minutes
-```
-
-**Output (Second Call within window):**
-```
-✓ Duplicate detected
-  Last seen: 2026-11-22T14:30:05.000Z
-  Action: Ignore and return 202 (no duplicate log)
-```
-
-## Component: TARLogger
-
-Logs Triggers to SQLite following the **Trigger-Action-Result (TAR)** pattern.
-
-```typescript
-import { TARLogger } from './webhooks/tar-logger.js';
-import Database from 'better-sqlite3';
-
-// Initialize
-const db = new Database('./data/bridgekit.db');
-const tarLogger = new TARLogger(db);
-
-// Step 1: Log the TRIGGER (incoming webhook)
-const trigger = {
-  sourceSystem: 'hr',
-  eventType: 'new-employee-joins',
-  sourceId: 'emp-join-550e8400-e29b-41d4',
-  rawPayload: {
-    specversion: '1.0',
-    type: 'com.example.hr.employee.joined',
-    source: 'https://zellis.example.com/hr',
-    id: 'emp-join-550e8400-e29b-41d4',
-    time: '2026-11-22T14:30:00Z',
-    data: {
-      employeeId: 'EMP-12345',
-      firstName: 'Jane',
-      lastName: 'Doe',
-      email: 'jane.doe@example.com',
-      department: 'Engineering',
-      startDate: '2026-11-22'
-    }
-  }
-};
-
-const triggerId = tarLogger.logTrigger(trigger);
-console.log(`✓ Trigger logged: ${triggerId}`);
-console.log(`  Status: pending`);
-console.log(`  Created at: 2026-11-22T14:30:00.100Z`);
-
-// Step 2: Log an ACTION (Learning adapter begins)
-const action1 = {
-  triggerId,
-  adapter: 'LearningAdapter',
-  eventType: 'new-employee-joins',
-  systemName: 'learning',
+{
+  operation: 'createEmployee',
   payload: {
     employeeId: 'EMP-12345',
     firstName: 'Jane',
     lastName: 'Doe',
     email: 'jane.doe@example.com'
-  }
-};
-
-tarLogger.logAction(action1);
-console.log(`✓ Action logged: Learning adapter started`);
-
-// Step 3: Log RESULT (Learning adapter completes)
-const result1 = {
-  triggerId,
-  adapter: 'LearningAdapter',
-  status: 'success',
-  externalSystemId: 'L-12345', // Learner ID in Learning system
-  resultPayload: {
-    learnerId: 'L-12345',
-    email: 'jane.doe@example.com',
-    status: 'active'
-  }
-};
-
-tarLogger.logResult(result1);
-console.log(`✓ Result logged: Learning adapter completed`);
-console.log(`  External ID: L-12345`);
-console.log(`  Status: success`);
-
-// Step 4: Log ACTION & RESULT (CMS adapter)
-const action2 = {
-  triggerId,
-  adapter: 'CmsAdapter',
-  eventType: 'new-employee-joins',
-  systemName: 'cms',
-  payload: { employeeId: 'EMP-12345', firstName: 'Jane', lastName: 'Doe' }
-};
-
-tarLogger.logAction(action2);
-
-const result2 = {
-  triggerId,
-  adapter: 'CmsAdapter',
-  status: 'success',
-  externalSystemId: 'E-12345', // Employee ID in CMS
-  resultPayload: {
-    employeeId: 'E-12345',
-    name: 'Jane Doe',
-    department: 'Engineering',
-    status: 'published'
-  }
-};
-
-tarLogger.logResult(result2);
-console.log(`✓ Result logged: CMS adapter completed`);
-console.log(`  External ID: E-12345`);
-console.log(`  Status: success`);
-
-// Final state
-console.log(`\n✓ Trigger ${triggerId} → 2 Actions → 2 Results`);
-```
-
-**SQLite State After Processing:**
-
-| Table | Rows |
-|-------|------|
-| `triggers` | 1 row: `{id, source_system: 'hr', event_type: 'new-employee-joins', status: 'processed'}` |
-| `actions` | 2 rows: Learning and CMS adapters started |
-| `results` | 2 rows: Learning and CMS results (both success) |
-
-## Component: WebhookHandler (Orchestrator)
-
-Combines validation, deduplication, and logging in a single business logic method.
-
-```typescript
-import { WebhookHandler } from './webhooks/handler.js';
-import { PayloadValidator } from './webhooks/payload-validator.js';
-import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
-import { TARLogger } from './webhooks/tar-logger.js';
-import Database from 'better-sqlite3';
-
-// Initialize dependencies
-const db = new Database('./data/bridgekit.db');
-const validator = new PayloadValidator();
-const dedup = new DeduplicationEngine(db);
-const tarLogger = new TARLogger(db);
-
-// Initialize handler
-const handler = new WebhookHandler(validator, dedup, tarLogger);
-
-// Incoming request
-const rawBody = '{"specversion":"1.0",...}';
-const sourceSystem = 'hr';
-const signature = 'a1b2c3d4e5f6...';
-const secret = process.env.HR_WEBHOOK_SECRET;
-
-try {
-  // Validates, deduplicates and logs the Trigger; Adapters run later in the processing worker
-  const result = await handler.handleWebhook(
-    sourceSystem,
-    'new-employee-joins',
-    JSON.parse(rawBody),
-    rawBody,
-    signature
-  );
-
-  console.log('✓ Webhook accepted');
-  console.log(`  Transaction ID: ${result.transactionId}`);
-
-  // Return 202 to caller immediately
-  return { statusCode: result.statusCode, body: '' };
-
-} catch (error) {
-  console.error('✗ Webhook processing failed:', error.message);
-  
-  // Determine HTTP status based on error type
-  if (error.name === 'SignatureError') {
-    return { statusCode: 401, body: 'Unauthorized' };
-  } else if (error.name === 'ValidationError') {
-    return { statusCode: 400, body: 'Bad Request' };
-  } else {
-    return { statusCode: 500, body: 'Internal Server Error' };
+  },
+  mappingIntent: {
+    entityId: 'entity-employee',
+    internalId: 'EMP-12345',
+    targetSystem: 'learning'
   }
 }
 ```
 
-**Output (Success):**
-```
-✓ Webhook processed successfully
-  Trigger ID: trigger-550e8400-e29b-41d4
-  Status: pending
-  Duplicate: false
-```
+If `findAdapters` returns an empty array, the transaction still marks the Trigger `processed` and writes zero Actions.
 
-## Component: RequestOrchestrator (HTTP Adapter)
+## 5. Deliver independently
 
-Wraps WebhookHandler with Fastify request/response handling.
+Action Delivery is constructed with the database and `AppClient`. Real workers inject `HttpLearningClient` when credentials are configured:
 
 ```typescript
-import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
-import { WebhookHandler } from './webhooks/handler.js';
-import Fastify from 'fastify';
-
-const fastify = Fastify();
-const webhookHandler = new WebhookHandler(...); // initialized above
-const requestOrchestrator = new RequestOrchestrator(webhookHandler);
-
-// Register Fastify route
-fastify.post('/webhooks/:system/:event', async (request, reply) => {
-  try {
-    // RequestOrchestrator extracts Fastify context and delegates to WebhookHandler
-    const result = await requestOrchestrator.handle({
-      request,
-      system: request.params.system,
-      event: request.params.event
-    });
-
-    // Return 202 Accepted (no body)
-    reply.code(202).send();
-
-  } catch (error) {
-    // RequestOrchestrator handles error details
-    if (error.code === 'SIGNATURE_ERROR') {
-      reply.code(401).send({ error: 'Unauthorized' });
-    } else if (error.code === 'VALIDATION_ERROR') {
-      reply.code(400).send({ error: 'Bad Request' });
-    } else {
-      reply.code(500).send({ error: 'Internal Server Error' });
-    }
-  }
+const delivery = new ActionDelivery(database, {
+  appClient: new AppDatabaseClient(database),
+  learningClient: new HttpLearningClient({
+    baseUrl: 'https://learning.example.com/api',
+    token: process.env.LEARNING_API_TOKEN ?? '',
+  }),
 });
+
+const completedAttempts = await delivery.processPending();
 ```
 
-**Incoming HTTP Request:**
-```
-POST /webhooks/hr/new-employee-joins HTTP/1.1
-Host: bridgekit.example.com
+For `createEmployee`, the HTTP client sends:
+
+```text
+POST <LEARNING_API_URL>/employees
+Authorization: Bearer <LEARNING_API_TOKEN>
+Idempotency-Key: <transactionId>#<actionIndex>
 Content-Type: application/json
-x-zip-signature: a1b2c3d4e5f6...
-
-{"specversion":"1.0",...}
 ```
 
-**HTTP Response (202):**
-```
-HTTP/1.1 202 Accepted
-Content-Length: 0
-```
+A successful `2xx` response with an `id` supplies the external ID for the mapping intent. The delivery stage persists that mapping and records a current Result plus append-only attempt history.
 
-The HR system gets an immediate response and doesn't wait for downstream processing.
+For `employee-updated`, `HttpLearningClient.updateEmployee` sends `PATCH <LEARNING_API_URL>/employees/<mapped-id>`.
 
-## Component: Adapter Registry & Dispatching
+## 6. Understand retry ownership
 
-After WebhookHandler completes, background workers dispatch the Trigger to registered adapters.
+Trigger Processing and Action Delivery do not share attempts:
 
-```typescript
-import { findAdapters } from './adapters/registry.js';
-
-// Look up adapters for (system, event)
-const sourceSystem = 'hr';
-const eventType = 'new-employee-joins';
-
-const adapters = findAdapters(sourceSystem, eventType);
-
-console.log(`Found ${adapters.length} adapter(s) for ${sourceSystem}/${eventType}:`);
-
-for (const AdapterClass of adapters) {
-  console.log(`  - ${AdapterClass.name}`);
-}
-
-// Output:
-// Found 2 adapter(s) for hr/new-employee-joins:
-//   - LearningAdapter
-//   - CmsAdapter
+```text
+TRIGGER_PROCESSING_MAX_ATTEMPTS -> Trigger.status = pending | processing | processed | failed
+ACTION_DELIVERY_MAX_ATTEMPTS     -> Action.status  = PENDING | PROCESSING | SUCCESS | FAILED
 ```
 
-### LearningAdapter
+Action Results use `SUCCESS`, `FAILED`, or `RETRY_PENDING`.
 
-Receives the Trigger and creates a learner record in the Learning system.
+- Missing mapping and invalid transformation data are terminal Trigger Processing failures.
+- Unavailable mapping storage is retryable during processing or mapping persistence.
+- Learning `4xx` is terminal; `5xx` is retryable.
+- An ambiguous delivery is retryable and reuses the stable idempotency key.
+- A post-delivery mapping retry never calls Learning again.
 
-```typescript
-import { LearningAdapter } from './adapters/learning.js';
-import Database from 'better-sqlite3';
+Both workers run at `PROCESSING_INTERVAL_MS`; there is no backoff policy in the current runtime.
 
-const db = new Database('./data/bridgekit.db');
-const adapter = new LearningAdapter();
+## 7. Observe the state
 
-// Get the Trigger from database
-const trigger = db.prepare(`
-  SELECT raw_payload FROM triggers WHERE id = ?
-`).get(triggerId);
+Typical successful create state:
 
-try {
-  // Transform Trigger data to Learning system schema
-  const result = await adapter.execute({
-    triggerId,
-    payload: trigger.raw_payload
-  });
-
-  console.log('✓ LearningAdapter executed successfully');
-  console.log(`  External ID: ${result.externalSystemId}`); // L-12345
-  console.log(`  Status: ${result.status}`); // success
-  
-  // Log Action and Result via TARLogger
-  tarLogger.logAction({
-    triggerId,
-    adapter: 'LearningAdapter',
-    eventType: 'new-employee-joins',
-    systemName: 'learning',
-    payload: { ... }
-  });
-  
-  tarLogger.logResult({
-    triggerId,
-    adapter: 'LearningAdapter',
-    status: 'success',
-    externalSystemId: result.externalSystemId,
-    resultPayload: { ... }
-  });
-
-} catch (error) {
-  console.error('✗ LearningAdapter failed:', error.message);
-  
-  // Log failed Action and Result
-  tarLogger.logAction({ ... });
-  tarLogger.logResult({
-    triggerId,
-    adapter: 'LearningAdapter',
-    status: 'failed',
-    errorMessage: error.message
-  });
-  
-  // Trigger will be retried by background processor
-}
+```text
+Trigger: pending -> processing -> processed
+Action:  PENDING -> PROCESSING -> SUCCESS
+Result:  SUCCESS with Learning HTTP status and response body
 ```
 
-**Output:**
-```
-✓ LearningAdapter executed successfully
-  External ID: L-12345
-  Status: success
-```
-
-### CmsAdapter
-
-Receives the Trigger and publishes employee profile in the CMS.
-
-```typescript
-import { CmsAdapter } from './adapters/cms.js';
-
-const adapter = new CmsAdapter();
-
-try {
-  const result = await adapter.execute({
-    triggerId,
-    payload: trigger.raw_payload
-  });
-
-  console.log('✓ CmsAdapter executed successfully');
-  console.log(`  External ID: ${result.externalSystemId}`); // E-12345
-  console.log(`  Status: ${result.status}`); // success
-  
-  tarLogger.logAction({ ... });
-  tarLogger.logResult({
-    triggerId,
-    adapter: 'CmsAdapter',
-    status: 'success',
-    externalSystemId: result.externalSystemId,
-    resultPayload: { ... }
-  });
-
-} catch (error) {
-  console.error('✗ CmsAdapter failed:', error.message);
-  tarLogger.logAction({ ... });
-  tarLogger.logResult({
-    triggerId,
-    adapter: 'CmsAdapter',
-    status: 'failed',
-    errorMessage: error.message
-  });
-}
-```
-
-**Output:**
-```
-✓ CmsAdapter executed successfully
-  External ID: E-12345
-  Status: success
-```
-
-## End-to-End Trace
-
-```typescript
-// 1. HTTP Request arrives at /webhooks/hr/new-employee-joins
-// 2. RequestOrchestrator extracts body, system, event
-// 3. WebhookHandler.handle():
-//    - PayloadValidator.validate(rawBody) → CloudEvent object
-//    - PayloadValidator.verifySignature(rawBody, signature, secret) → ✓
-//    - DeduplicationEngine.check('hr', 'emp-join-...') → not duplicate
-//    - TARLogger.logTrigger({ ... }) → trigger-550e8400
-// 4. RequestOrchestrator returns HTTP 202
-// 5. HR system is done waiting
-
-// (Background: TriggerProcessor picks up trigger)
-// 6. Find adapters for ('hr', 'new-employee-joins')
-//    → [LearningAdapter, CmsAdapter]
-// 7. LearningAdapter.execute() → logs Action, Result
-// 8. CmsAdapter.execute() → logs Action, Result
-// 9. Trigger marked as 'processed'
-
-// Final state:
-// ├─ triggers: 1 row (id: trigger-550e8400, status: processed)
-// ├─ actions: 2 rows (Learning, CMS)
-// └─ results: 2 rows (Learning success, CMS success)
-```
+The Trigger can already be `processed` while the Action remains `PENDING` or fails later. That separation is intentional.
 
 ## References
 
-- **Handler:** `src/webhooks/handler.ts`
-- **Validator:** `src/webhooks/payload-validator.ts`
-- **Deduplication:** `src/webhooks/deduplication-engine.ts`
-- **Logging:** `src/webhooks/tar-logger.ts`
-- **Orchestrator:** `src/webhooks/request-orchestrator.ts`
-- **Adapters:** `src/adapters/registry.ts`, `src/adapters/learning.ts`, `src/adapters/cms.ts`
-- **Configuration:** `src/env.ts`
-- **Business Overview:** [webhooks.md](../business/webhooks.md)
+- [Server routes](../../src/server.ts)
+- [Webhook handler](../../src/webhooks/handler.ts)
+- [Request orchestrator](../../src/webhooks/request-orchestrator.ts)
+- [Adapter registry](../../src/adapters/registry.ts)
+- [HR create Adapter](../../src/adapters/hr-new-employee-joins-to-learning.adapter.ts)
+- [Trigger processor](../../src/webhooks/trigger-processor.ts)
+- [Action delivery](../../src/webhooks/action-delivery.ts)
+- [Learning client](../../src/targets/learning-client.ts)
+- [Environment configuration](../../src/env.ts)
