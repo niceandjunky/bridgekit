@@ -8,7 +8,7 @@ This document walks through a real-world webhook ingestion scenario: when a new 
 **System:** `hr`  
 **Route:** `POST /webhooks/hr/new-employee-joins`
 
-This is the business process flow—for a technical deep-dive with code examples, see [webhooks-technical-walkthrough.md](./webhooks-technical-walkthrough.md).
+This is the business process flow—for a technical deep-dive with code examples, see [webhooks-walkthrough.md](../technical/webhooks-walkthrough.md).
 
 ## The Business Scenario
 
@@ -203,6 +203,6 @@ If the HR system sends the same event twice (network retry), Bridgekit detects t
 
 ## Next Steps
 
-- **For developers:** See [webhooks-technical-walkthrough.md](./webhooks-technical-walkthrough.md) for TypeScript code examples of PayloadValidator, DeduplicationEngine, WebhookHandler, and adapters.
-- **For operations:** See [webhooks.md](./webhooks.md) for configuration, testing, and troubleshooting.
-- **For architecture:** See [docs/architecture.md](./architecture.md) for system design and component interaction.
+- **For developers:** See [webhooks-walkthrough.md](../technical/webhooks-walkthrough.md) for TypeScript code examples of PayloadValidator, DeduplicationEngine, WebhookHandler, and adapters.
+- **For operations:** See [webhooks.md](../technical/webhooks.md) for configuration, testing, and troubleshooting.
+- **For architecture:** See [architecture.md](../technical/architecture.md) for system design and component interaction.

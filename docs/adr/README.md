@@ -75,8 +75,8 @@ When a significant architectural decision needs to be recorded:
    - Why we chose this one: ...
 
    ## Related Documents
-   - [architecture.md](../architecture.md)
-   - [Other ADR](./0001-...)
+   - [architecture.md](../technical/architecture.md)
+   - [Other ADR](./0001-trigger-action-result-event-model.md)
 
    ## Approval & Sign-Off
    - **Architect:** @username (Accepted)
