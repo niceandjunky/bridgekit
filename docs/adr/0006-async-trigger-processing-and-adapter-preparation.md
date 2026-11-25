@@ -1,5 +1,7 @@
 # ADR-0006: Async Trigger Processing and Identity-Aware Adapter Preparation
 
+> **Audience:** Maintainers and contributors changing Trigger Processing, Action Delivery, or Adapter preparation.
+
 **Status:** Accepted
 **Date:** 2026-11-24
 **Authors:** @niceandjunky, Copilot

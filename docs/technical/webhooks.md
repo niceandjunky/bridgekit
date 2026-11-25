@@ -1,5 +1,9 @@
 # Webhook Runtime Contract
 
+> **Audience:** Integrators, engineers, and operators implementing or debugging webhook ingestion.
+>
+> This document owns the Current HTTP contract, webhook validation, HMAC behavior, deduplication, responses, and troubleshooting. Worker and APP Database operations are documented in the [runtime guide](./runtime.md).
+
 ## HTTP surface
 
 Current routes:
@@ -54,6 +58,13 @@ Example:
 }
 ```
 
+For the registered `employee-updated` flow, `data` requires:
+
+- `employeeId`: a string or number;
+- at least one changed field among `firstName`, `lastName`, `email`, `department`, `startDate`, or `managerId`.
+
+`firstName`, `lastName`, `department`, and `startDate` must be non-empty strings. `email` must be a valid email address. `managerId` accepts a string or number. The employee mapping and any supplied manager mapping must already exist for successful preparation.
+
 ## HMAC behavior
 
 When `HMAC_VERIFY=true`:
@@ -105,21 +116,16 @@ The cache key is `(system, id)`, not `(event, id)`. A duplicate within the windo
 3. `WebhookHandler` verifies HMAC and one-hour deduplication.
 4. `TARLogger` writes a pending Trigger to the APP Database.
 5. The handler returns `202`.
-6. The processing worker atomically writes all matching Actions or zero Actions.
-7. The action-delivery worker independently records delivery and mapping outcomes.
+6. The [runtime worker lifecycle](./runtime.md#worker-lifecycle) atomically creates the matching Actions, or none, and independently delivers durable Actions.
 
-## Configuration
+## Webhook configuration
 
 | Variable | Current default | Notes |
 | --- | --- | --- |
 | `HMAC_VERIFY` | `true` | `true` or `false` |
 | `HR_WEBHOOK_SECRET` | none | Required by configuration when verification is enabled |
-| `PROCESSING_INTERVAL_MS` | `10000` | Shared fixed worker schedule |
-| `TRIGGER_PROCESSING_MAX_ATTEMPTS` | `5` | Trigger Processing cap |
-| `ACTION_DELIVERY_MAX_ATTEMPTS` | `5` | Action Delivery cap |
-| `STUCK_THRESHOLD_SECONDS` | `300` | Validated but not consumed by the Current health or worker runtime |
-| `RETENTION_DAYS` | `30` | APP history retention |
-| `MOCK_OUTBOUND` | `false` | Simulated target response after Action persistence |
+
+Worker scheduling, retry caps, retention, and outbound mock mode are owned by the [runtime configuration](./runtime.md#configuration).
 
 ## Manual testing without HMAC
 

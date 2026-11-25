@@ -1,5 +1,7 @@
 # ADR-0005: Planned Pluggable Multi-System Architecture
 
+> **Audience:** Maintainers evaluating Planned multi-system identity and synchronization design.
+
 **Status:** Accepted design, not fully implemented
 **Date:** 2026-11-23  
 **Authors:** @niceandjunky
