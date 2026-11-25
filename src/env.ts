@@ -37,26 +37,11 @@ export const envSchema = z
     MOCK_OUTBOUND: z
       .enum(['true', 'false'])
       .default('false'),
-    SHIPPING_DRIVER: z
-      .enum(['mcp_rpc', 'none'])
-      .default('mcp_rpc')
-      .describe('Set to "none" to disable the shipping worker and keep records in SQLite indefinitely'),
-    SHIPPING_URL: z
-      .string()
-      .url()
-      .optional(),
-    SHIPPING_SECRET: z
-      .string()
-      .optional(),
     LEARNING_API_URL: z
       .string()
       .url()
       .optional(),
     LEARNING_API_TOKEN: z
-      .string()
-      .min(1)
-      .optional(),
-    ACTION_OVERRIDE_TOKEN: z
       .string()
       .min(1)
       .optional(),
@@ -67,16 +52,6 @@ export const envSchema = z
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
           throw new Error('PROCESSING_INTERVAL_MS must be a positive integer');
-        }
-        return num;
-      }),
-    SHIPPING_INTERVAL_MS: z
-      .string()
-      .default('60000')
-      .transform((val) => {
-        const num = Number(val);
-        if (!Number.isInteger(num) || num <= 0) {
-          throw new Error('SHIPPING_INTERVAL_MS must be a positive integer');
         }
         return num;
       }),
@@ -100,28 +75,17 @@ export const envSchema = z
         }
         return num;
       }),
-    RETENTION_DAYS_SHIPPED: z
-      .string()
-      .default('7')
-      .transform((val) => {
-        const num = Number(val);
-        if (!Number.isInteger(num) || num <= 0) {
-          throw new Error('RETENTION_DAYS_SHIPPED must be a positive integer (use a large value like 36500 for ~100 years if retention is not desired)');
-        }
-        return num;
-      })
-      .describe('Number of days to retain shipped records. Must be positive; zero is not allowed. Use large values (e.g., 36500 ≈ 100 years) to effectively keep records indefinitely.'),
-    RETENTION_DAYS_UNSHIPPED: z
+    RETENTION_DAYS: z
       .string()
       .default('30')
       .transform((val) => {
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
-          throw new Error('RETENTION_DAYS_UNSHIPPED must be a positive integer (use a large value like 36500 for ~100 years if retention is not desired)');
+          throw new Error('RETENTION_DAYS must be a positive integer (use a large value like 36500 for ~100 years if retention is not desired)');
         }
         return num;
       })
-      .describe('Number of days to retain unshipped records. Must be positive; zero is not allowed. Use large values (e.g., 36500 ≈ 100 years) to effectively keep records indefinitely.'),
+      .describe('Number of days to retain authoritative APP records.'),
   })
   .superRefine((data, ctx) => {
     // If HMAC_VERIFY is true, HR_WEBHOOK_SECRET is required
@@ -130,15 +94,6 @@ export const envSchema = z
         code: z.ZodIssueCode.custom,
         message: 'HR_WEBHOOK_SECRET is required when HMAC_VERIFY is true',
         path: ['HR_WEBHOOK_SECRET'],
-      });
-    }
-
-    // If SHIPPING_DRIVER is 'mcp_rpc', SHIPPING_URL is required
-    if (data.SHIPPING_DRIVER === 'mcp_rpc' && !data.SHIPPING_URL) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'SHIPPING_URL is required when SHIPPING_DRIVER is set to "mcp_rpc"',
-        path: ['SHIPPING_URL'],
       });
     }
 
@@ -293,18 +248,12 @@ export const config: Readonly<{
   port: ConfigType['PORT'];
   nodeEnv: ConfigType['NODE_ENV'];
   mockOutbound: ConfigType['MOCK_OUTBOUND'];
-  shippingDriver: ConfigType['SHIPPING_DRIVER'];
-  shippingUrl: ConfigType['SHIPPING_URL'];
-  shippingSecret: ConfigType['SHIPPING_SECRET'];
   learningApiUrl: ConfigType['LEARNING_API_URL'];
   learningApiToken: ConfigType['LEARNING_API_TOKEN'];
-  actionOverrideToken: ConfigType['ACTION_OVERRIDE_TOKEN'];
-  shippingIntervalMs: ConfigType['SHIPPING_INTERVAL_MS'];
   processingIntervalMs: ConfigType['PROCESSING_INTERVAL_MS'];
   stuckThresholdSeconds: ConfigType['STUCK_THRESHOLD_SECONDS'];
   cleanupIntervalMs: ConfigType['CLEANUP_INTERVAL_MS'];
-  retentionDaysShipped: ConfigType['RETENTION_DAYS_SHIPPED'];
-  retentionDaysUnshipped: ConfigType['RETENTION_DAYS_UNSHIPPED'];
+  retentionDays: ConfigType['RETENTION_DAYS'];
   systemConfigs: SystemConfigs;
 }> = {
   hmacVerify: parsedEnv.HMAC_VERIFY,
@@ -315,17 +264,11 @@ export const config: Readonly<{
   port: parsedEnv.PORT,
   nodeEnv: parsedEnv.NODE_ENV,
   mockOutbound: parsedEnv.MOCK_OUTBOUND,
-  shippingDriver: parsedEnv.SHIPPING_DRIVER,
-  shippingUrl: parsedEnv.SHIPPING_URL,
-  shippingSecret: parsedEnv.SHIPPING_SECRET,
   learningApiUrl: parsedEnv.LEARNING_API_URL,
   learningApiToken: parsedEnv.LEARNING_API_TOKEN,
-  actionOverrideToken: parsedEnv.ACTION_OVERRIDE_TOKEN,
-  shippingIntervalMs: parsedEnv.SHIPPING_INTERVAL_MS,
   processingIntervalMs: parsedEnv.PROCESSING_INTERVAL_MS,
   stuckThresholdSeconds: parsedEnv.STUCK_THRESHOLD_SECONDS,
   cleanupIntervalMs: parsedEnv.CLEANUP_INTERVAL_MS,
-  retentionDaysShipped: parsedEnv.RETENTION_DAYS_SHIPPED,
-  retentionDaysUnshipped: parsedEnv.RETENTION_DAYS_UNSHIPPED,
+  retentionDays: parsedEnv.RETENTION_DAYS,
   systemConfigs,
 };

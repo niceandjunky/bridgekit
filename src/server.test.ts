@@ -23,6 +23,7 @@ import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
 import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
 import { TARLogger } from './webhooks/tar-logger.js';
+import { main } from './server.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -483,6 +484,54 @@ describe('Server Bootstrap', () => {
   });
 
   describe('Bootstrap Main Function', () => {
+    it('registers only the health and webhook route families', async () => {
+      const routeDbPath = path.join(
+        process.cwd(),
+        `.test-data/server-routes-${Date.now()}.db`,
+      );
+      const routeDb = initializeDatabase(routeDbPath);
+      const runtime = await main({
+        bootstrapApplication: async () => ({
+          config: {
+            registry: {},
+            policies: [],
+            systems: {},
+          },
+          database: routeDb,
+          connections: {},
+          workers: [],
+          scheduler: {
+            async start() {},
+            async stop() {},
+          },
+        }),
+        host: '127.0.0.1',
+        port: 0,
+        registerSignalHandlers: false,
+      });
+
+      try {
+        const routeResponse = await runtime.fastify.inject({
+          method: 'PUT',
+          url: '/actions/example/status',
+          payload: { status: 'FAILED' },
+        });
+
+        expect(routeResponse.statusCode).toBe(404);
+        expect(runtime.fastify.printRoutes({ commonPrefix: false }))
+          .toContain('/webhooks/:system/:event (POST)');
+        expect(runtime.fastify.printRoutes({ commonPrefix: false }))
+          .toContain('/health (GET');
+        expect(runtime.fastify.printRoutes({ commonPrefix: false }))
+          .not.toContain('/actions/:id/status');
+      } finally {
+        await runtime.close();
+        fs.rmSync(routeDbPath, { force: true });
+        fs.rmSync(`${routeDbPath}-wal`, { force: true });
+        fs.rmSync(`${routeDbPath}-shm`, { force: true });
+      }
+    });
+
     it('should initialize server with environment config', async () => {
       // This test verifies server.ts main() initialization works
       // We can't easily test the full main() with process.exit, but we verify

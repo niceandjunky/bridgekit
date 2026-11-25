@@ -22,8 +22,8 @@ This file helps agents understand the repository's conventions, standards, and a
 **Key Patterns to Default To:**
 1. **Validation:** Always use Zod for incoming payloads, transformations, and environment variables
 2. **HTTP Server:** Fastify routes use `fastify.post()`, `fastify.get()`, etc.—not Express patterns
-3. **Database:** No direct database drivers in application code. All persistence goes through **Core MCP** (`core_log_trigger`, `core_log_action`, `core_log_result`)
-4. **Worker Errors:** Bree workers must catch all unhandled errors, log a FAILED state via Core MCP, and exit cleanly (never crash the parent)
+3. **Database:** The configured APP Database is authoritative. Keep TAR persistence behind TARLogger/database boundaries.
+4. **Worker Errors:** Bree workers must catch unhandled errors, record explicit local failure state where possible, and exit cleanly (never crash the parent)
 5. **Testing:** Unit and integration tests use Vitest; mock outbound HTTP calls when `MOCK_OUTBOUND=true`
 
 **What Not to Do:**

@@ -102,7 +102,7 @@ reconciliation_runs (
 ```
 
 #### **Existing TAR Tables (Enhanced)**
-- `actions` table adds `status` column: `PENDING | SHIPPED | FAILED | PROCESSING`.
+- `actions` table adds `status` column: `PENDING | FAILED | PROCESSING`; Results own delivery outcome.
 - Records stuck in `PROCESSING` with `updated_at > X seconds ago` require manual review.
 
 ---
@@ -278,14 +278,14 @@ LEARNING_POLL_INTERVAL_MINUTES=60
 
 #### **Graceful Degradation (per existing ADRs)**
 - Webhooks always return 202 (accepted), even if downstream systems unavailable.
-- Failed adapters logged to Actions; shipping worker retries later.
+- Failed adapters are represented by durable Result states and retried by Trigger processing when retryable.
 - If APP unavailable: return 503 (all operations depend on APP).
 - If other systems unavailable: accept Trigger, adapt will retry.
 
 #### **Indeterminate State Handling**
-- TAR `actions.status` can be `PENDING | SHIPPED | FAILED | PROCESSING`.
+- TAR `actions.status` can be `PENDING | FAILED | PROCESSING`; Result status owns delivery outcome.
 - Records stuck in `PROCESSING` with `updated_at > X seconds` require manual review (worker crashed).
-- Shipping worker retries `PENDING` and `FAILED`; skips `PROCESSING` (requires manual override).
+- Trigger processing retries eligible local retry state and does not expose a management override route.
 
 ---
 

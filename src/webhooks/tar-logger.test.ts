@@ -160,14 +160,14 @@ describe('TARLogger', () => {
       logger.logAction(db, transactionId, 0, 'a', {});
       logger.logAction(db, transactionId, 1, 'b', {});
 
-      logger.updateActionStatus(db, transactionId, 1, 'SHIPPED');
+      logger.updateActionStatus(db, transactionId, 1, 'FAILED');
 
       const rows = db
         .prepare('SELECT action_index, status FROM actions WHERE transaction_id = ? ORDER BY action_index')
         .all(transactionId);
       expect(rows).toEqual([
         { action_index: 0, status: 'PENDING' },
-        { action_index: 1, status: 'SHIPPED' },
+        { action_index: 1, status: 'FAILED' },
       ]);
     });
   });

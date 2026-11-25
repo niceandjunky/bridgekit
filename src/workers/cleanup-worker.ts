@@ -4,9 +4,7 @@
  * Background worker that runs periodically (every 1 hour by default)
  * and deletes aged records based on retention policy.
  * 
- * Retention logic:
- * - Shipped records (shipped_to_core_at IS NOT NULL): kept for RETENTION_DAYS_SHIPPED (default 7 days)
- * - Unshipped records (shipped_to_core_at IS NULL): kept for RETENTION_DAYS_UNSHIPPED (default 30 days)
+ * Retention applies uniformly to authoritative APP records.
  * 
  * Runs in an isolated Worker Thread managed by Bree.
  * All errors are caught and logged; worker never crashes the parent.
@@ -24,15 +22,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface WorkerData {
   dbPath: string;
-  retentionDaysShipped: number;
-  retentionDaysUnshipped: number;
+  retentionDays: number;
   cleanupIntervalMs: number;
 }
 
 const cleanupWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
-  retentionDaysShipped: z.number().int().positive(),
-  retentionDaysUnshipped: z.number().int().positive(),
+  retentionDays: z.number().int().positive(),
   cleanupIntervalMs: z.number().int().positive(),
 });
 
@@ -47,49 +43,35 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     console.log('[cleanup-worker] Starting cleanup worker');
 
     // Use provided config or fallback to environment config
-    const retentionDaysShipped = configData?.retentionDaysShipped || config.retentionDaysShipped;
-    const retentionDaysUnshipped = configData?.retentionDaysUnshipped || config.retentionDaysUnshipped;
-    const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/core-fallback.db');
+    const retentionDays = configData?.retentionDays ?? config.retentionDays;
+    const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
 
     // Open database connection
-    db = new Database(dbPath);
-    db.pragma('journal_mode = WAL');
-    db.pragma('busy_timeout = 5000');
+    const database = new Database(dbPath);
+    db = database;
+    database.pragma('journal_mode = WAL');
+    database.pragma('busy_timeout = 5000');
 
-    // Execute cleanup query
-    // Delete shipped records older than RETENTION_DAYS_SHIPPED
-    // Delete unshipped records older than RETENTION_DAYS_UNSHIPPED
-    const result = db
-      .prepare(`
+    const rowsDeleted = database.transaction(() => {
+      const expiredTriggers = `
+        SELECT id
+        FROM triggers
+        WHERE created_at < datetime('now', ? || ' days')
+      `;
+      const cutoff = `-${retentionDays}`;
+      database.prepare(`DELETE FROM results WHERE transaction_id IN (${expiredTriggers})`)
+        .run(cutoff);
+      database.prepare(`DELETE FROM actions WHERE transaction_id IN (${expiredTriggers})`)
+        .run(cutoff);
+      return database.prepare(`
         DELETE FROM triggers
-        WHERE 
-          (shipped_to_core_at IS NOT NULL AND created_at < datetime('now', ? || ' days'))
-          OR
-          (shipped_to_core_at IS NULL AND created_at < datetime('now', ? || ' days'))
-      `)
-      .run(`-${retentionDaysShipped}`, `-${retentionDaysUnshipped}`);
+        WHERE created_at < datetime('now', ? || ' days')
+      `).run(cutoff).changes;
+    })();
 
-    const rowsDeleted = result.changes;
-    console.log(`[cleanup-worker] Cleanup completed: deleted ${rowsDeleted} aged records`);
-
-    if (rowsDeleted > 0) {
-      // Log cleanup statistics
-      const shippedCount = db
-        .prepare(`
-          SELECT COUNT(*) as count FROM triggers
-          WHERE shipped_to_core_at IS NOT NULL
-        `)
-        .get() as { count: number };
-
-      const unshippedCount = db
-        .prepare(`
-          SELECT COUNT(*) as count FROM triggers
-          WHERE shipped_to_core_at IS NULL
-        `)
-        .get() as { count: number };
-
-      console.log(`[cleanup-worker] Remaining records: ${shippedCount.count} shipped, ${unshippedCount.count} unshipped`);
-    }
+    console.log(
+      `[cleanup-worker] Cleanup completed: deleted ${rowsDeleted} aged records`,
+    );
 
   } catch (error) {
     console.error('[cleanup-worker] Fatal error in cleanup worker:', error);

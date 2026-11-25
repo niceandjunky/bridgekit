@@ -19,7 +19,7 @@
 
 ## Critical Architectural Rules
 - **TAR Lifecycle:** Every transaction must follow Trigger -> Action -> Result logging in exact order.
-- **Offline Mock Mode:** All outbound HTTP clients must respect `MOCK_OUTBOUND=true` by short-circuiting external network calls after `core_log_action` and logging a simulated `200 OK` via `core_log_result`.
+- **Offline Mock Mode:** All outbound HTTP clients must respect `MOCK_OUTBOUND=true` by short-circuiting external calls after the Action is durably recorded and writing a simulated `200 OK` Result locally.
 - **Worker Isolation:** Bree workers must catch all unhandled errors, log a `FAILED` state, and exit cleanly without crashing the parent process.
 
 ## Testing & Database Rules

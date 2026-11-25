@@ -259,6 +259,17 @@ describe('bootstrap', () => {
         dbPath: '/data/custom-bridgekit.db',
       }));
     }
+    expect(jobs.map((worker: { name: string }) => worker.name)).toEqual([
+      'processing-worker',
+      'cleanup-worker',
+    ]);
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'cleanup-worker',
+    ).worker.workerData).toEqual({
+      dbPath: '/data/custom-bridgekit.db',
+      retentionDays: 30,
+      cleanupIntervalMs: 3600000,
+    });
   });
 
   it('closes the APP database when worker initialization fails', async () => {

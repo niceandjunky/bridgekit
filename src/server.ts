@@ -9,7 +9,6 @@ import { TARLogger } from './webhooks/tar-logger.js';
 import { WebhookHandler } from './webhooks/handler.js';
 import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 import { HealthCheck } from './webhooks/health-check.js';
-import { registerActionStatusRoute } from './actions/status-route.js';
 import {
   bootstrap,
   type BootstrapContext,
@@ -102,9 +101,8 @@ export async function main(
       (req: FastifyRequest, reply: FastifyReply) =>
         orchestrator.handleWebhookRequest(req, reply)
     );
-    registerActionStatusRoute(fastify, db, config.actionOverrideToken);
 
-    const routesList = ['/health', '/webhooks/{system}/{event}', '/actions/{id}/status'];
+    const routesList = ['/health', '/webhooks/{system}/{event}'];
     console.log(`[bootstrap] Routes registered: ${routesList.join(', ')}`);
 
     const host = options.host ?? '0.0.0.0';
