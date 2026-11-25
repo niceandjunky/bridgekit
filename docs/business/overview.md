@@ -1,44 +1,45 @@
-# Bridgekit: Business & System Overview
+# Bridgekit: Business Overview
 
-**Document Path:** `/docs/business/overview.md`  
-**Audience:** Senior Leadership Team & AI Specification Context  
-**Status:** Draft (Scoping Phase)
+## Current purpose
 
----
+Bridgekit accepts business events over HTTPS, validates them, records an authoritative audit trail, and performs registered integrations asynchronously. This separation lets the source system receive a prompt acceptance response while Bridgekit handles destination-specific work independently.
 
-## 1. Executive Summary
-**Bridgekit** is an internal integration platform designed to automate data movement across our core business systems. Its primary goal is to eliminate manual data entry, reduce human error, and ensure information stays synchronized across departments in real time.
+## Current integration scope
 
----
+The only registered business flows are:
 
-## 2. Connected Ecosystem
-Bridgekit acts as a central hub connecting five core operational domains:
-* **Recruitment:** Candidate tracking and hiring workflows.
-* **HR:** Employee records, onboarding, and status changes.
-* **Training Records:** Compliance tracking, certifications, and course completions.
-* **CRM:** Client relationships, accounts, and communications.
-* **Booking System:** Scheduling, resource allocation, and appointments.
+- HR `new-employee-joins` to Learning: create a learner record.
+- HR `employee-updated` to Learning: update an existing learner record using an APP Database mapping.
 
-*(Note: Specific vendor names, data mappings, and privacy/GDPR controls will be maintained in separate technical and compliance specifications.)*
+Other systems and flows are not advertised as Current. CMS, recruitment, CRM, booking, polling, and reconciliation are Planned unless a separate implemented adapter or worker establishes them.
 
----
+## How the current flow works
 
-## 3. How Bridgekit Works
-Bridgekit operates as a "digital courier" using two methods to move data:
-1. **Instant Updates (Webhooks):** When an event happens in one system (e.g., a candidate is hired in Recruitment), Bridgekit immediately catches that update, formats the data to match the destination system's rules, and delivers it.
-2. **Scheduled Checks (Hourly Polling):** For systems that do not send instant notifications, Bridgekit checks for new updates on an automated schedule (configurable frequency default hourly).
+1. **Receive:** HR sends a CloudEvents v1.0 payload to the webhook route.
+2. **Validate:** Bridgekit validates required event fields and, when enabled, verifies the HMAC-SHA256 signature with `HR_WEBHOOK_SECRET`.
+3. **Record:** Bridgekit deduplicates the source event and writes a pending Trigger to the APP Database.
+4. **Accept:** Bridgekit returns `202 Accepted` before destination processing starts.
+5. **Prepare Actions:** A background worker resolves every registered Adapter and atomically creates the complete Action set.
+6. **Deliver Actions:** A separate worker delivers each durable Action to Learning and records its own Result and retry state.
 
----
+A valid webhook for which no Adapter is registered is still accepted, but Trigger Processing completes with zero Actions. Route acceptance is therefore not the same as registered integration support.
 
-## 4. Key Business Benefits & Safeguards
-* **Complete Audit Trail ("Core" Ledger):** Every single data transfer is recorded step-by-step—from the moment data is received, to how it is formatted, to whether the destination system accepted it. This guarantees full visibility and accountability.
-* **Built-In Resilience:** If a third-party system goes offline temporarily, Bridgekit isolates the issue so other integrations keep running. It automatically retries failed deliveries up to three times before flagging an issue for review.
-* **Safe Testing Mode:** Bridgekit includes an offline simulation mode, allowing the team to test new workflows and validate business rules safely without affecting live business data.
-* **AI-Ready Architecture:** The audit ledger is exposed via the Model Context Protocol (MCP), enabling AI tools to inspect transaction logs, assist with troubleshooting, and help generate future workflow specifications safely.
+## Business benefits
 
----
+- **Durable audit history:** The APP Database holds Triggers, Actions, Results, delivery attempts, mappings, and retry state.
+- **Prompt acknowledgement:** Source systems are decoupled from Learning availability.
+- **Independent delivery retries:** One Action's retry state does not restart the Trigger or another Action.
+- **Offline verification:** `MOCK_OUTBOUND=true` exercises transformation and persistence without calling an external service.
+- **Controlled retention:** Configured cleanup removes expired Trigger histories.
 
-## 5. Current Scope & Next Steps
-Bridgekit is currently in the **early scoping and architecture phase**. 
-* **In Progress:** Defining high-priority data flows between the five core systems and finalizing business validation rules.
-* **Upcoming:** Establishing operational alerting procedures for failed syncs and publishing a dedicated Data Privacy & Protection specification.
+## Resilience boundaries
+
+Retry limits are configured separately for Trigger Processing and Action Delivery. The default cap is five attempts for each stage, and both workers currently run on the fixed `PROCESSING_INTERVAL_MS` schedule. Terminal failures are not retried. Ambiguous delivery outcomes are retried with stable idempotency keys.
+
+Bridgekit does not currently run polling or reconciliation workers, ship records to an external Core service, or expose an action-status management route. Those capabilities require explicit implementation and should be labelled Planned until then.
+
+## Safeguards and next steps
+
+Secrets, APP Database backup, Learning credentials, and retention remain operator responsibilities. Future integrations should add code, tests, and a decision record before being advertised as Current.
+
+For the concrete HR scenario, see [the webhook business walkthrough](./webhooks.md). For implementation and operations, see [the runtime overview](../technical/runtime.md).

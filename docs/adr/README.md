@@ -1,14 +1,21 @@
 # Architecture Decision Records
 
-Active decisions:
+## Active implementation guidance
 
-- [ADR-0001](./0001-trigger-action-result-event-model.md): TAR model and Adapter Registry.
-- [ADR-0002](./0002-sqlite-primary-logging-architecture.md): APP Database authority and migration.
-- [ADR-0003](./0003-dependency-versioning-and-automation.md): dependency policy.
-- [ADR-0004](./0004-webhook-handler-decomposition.md): webhook decomposition.
-- [ADR-0005](./0005-pluggable-multi-system-architecture.md): pluggable system architecture.
-- [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): asynchronous Trigger processing.
+- [ADR-0001](./0001-trigger-action-result-event-model.md): TAR event and Adapter model.
+- [ADR-0002](./0002-sqlite-primary-logging-architecture.md): authoritative APP persistence and Current SQLite scope.
+- [ADR-0003](./0003-dependency-versioning-and-automation.md): dependency versioning policy.
+- [ADR-0004](./0004-webhook-handler-decomposition.md): webhook handler decomposition.
+- [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): asynchronous Trigger Processing and independent Action Delivery retries.
 
-Historical ADRs under [archive](./archive/) are preserved for context and are not active guidance.
+## Planned design
 
-When an ADR is superseded, update its status and the active architecture documents rather than relying on historical text for implementation.
+- [ADR-0005](./0005-pluggable-multi-system-architecture.md): target multi-system mapping, polling, and reconciliation design. Its Planned sections are not Current runtime claims.
+
+## Archive
+
+Superseded Core-era and obsolete phase decisions live under [archive](./archive/). They are preserved for historical context and are not active guidance:
+
+- [Archived ADR-0002](./archive/0002-zellis-phase-1-ingestion.md): superseded Core fallback and Phase 1 design.
+
+When a decision is superseded, mark its status and link to the replacement. Update active technical documents rather than silently rewriting historical archived behavior.

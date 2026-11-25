@@ -1,16 +1,23 @@
 # Bridgekit
 
-Bridgekit is a webhook ingestion and integration middleware for multi-system workflows. It validates CloudEvents, persists Trigger-Action-Result (TAR) records in the authoritative APP Database, transforms source events through registered Adapters, and delivers destination-specific Actions asynchronously.
+Bridgekit is a webhook ingestion and integration runtime. It validates CloudEvents, stores authoritative Trigger-Action-Result (TAR) records in the APP Database, prepares destination Actions through registered Adapters, and delivers those Actions asynchronously.
 
-## Key behavior
+## Current behavior
 
-- Fastify exposes only health and webhook routes.
+- Fastify exposes only `GET /health` and `POST /webhooks/:system/:event`.
+- The only registered business flows are HR `new-employee-joins` and `employee-updated` to Learning.
 - The APP Database is the authoritative store for Triggers, Actions, Results, mappings, and retry state.
-- SQLite is the Current APP Database driver; other drivers are Planned.
-- Bree workers process pending Triggers and clean expired local records.
-- `MOCK_OUTBOUND=true` simulates successful external delivery without outbound HTTP calls.
+- SQLite is the Current APP Database driver. PostgreSQL, MySQL, and MariaDB are Planned driver options and currently fail configuration validation.
+- Bree runs separate Trigger Processing, Action Delivery, and cleanup workers.
+- `MOCK_OUTBOUND=true` simulates external delivery after an Action is durable.
 
-See [GLOSSARY.md](./GLOSSARY.md), [technical architecture](./docs/technical/architecture.md), and [runtime behavior](./docs/technical/runtime.md).
+## Documentation
+
+- Business: [overview](./docs/business/overview.md) and [HR webhook example](./docs/business/webhooks.md)
+- Technical: [architecture](./docs/technical/architecture.md), [runtime](./docs/technical/runtime.md), [webhooks](./docs/technical/webhooks.md), and [walkthrough](./docs/technical/webhooks-walkthrough.md)
+- Decisions: [architecture decision records](./docs/adr/README.md)
+- Terminology: [glossary](./GLOSSARY.md)
+- Agent guidance: [documentation index](./docs/README.md)
 
 ## Installation
 
@@ -22,54 +29,37 @@ npm install
 
 ## Configuration
 
-Copy the example environment file:
-
-```bash
-cp .env.example .env
-```
-
-Important runtime settings:
+Copy `.env.example`, then configure the runtime:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `APP_DB_DRIVER` | `sqlite` | APP Database driver; only SQLite is Current |
 | `APP_DB_CONNECTION` | Required | SQLite APP Database path |
-| `HR_DB_CONNECTION` | Required | HR system database connection |
-| `LEARNING_DB_CONNECTION` | Required | Learning system database connection |
-| `HR_WEBHOOK_SECRET` | — | HR HMAC secret when `HMAC_VERIFY=true` |
-| `HMAC_VERIFY` | `true` | Require valid webhook signatures |
+| `HR_DB_CONNECTION` | Required | HR system connection string validated at bootstrap |
+| `LEARNING_DB_CONNECTION` | Required | Learning system connection string validated at bootstrap |
+| `HR_WEBHOOK_SECRET` | Required when `HMAC_VERIFY=true` | Current HMAC secret for `hr` webhooks |
+| `HMAC_VERIFY` | `true` | Enable HMAC-SHA256 verification |
 | `PORT` | `3000` | Fastify port |
-| `PROCESSING_INTERVAL_MS` | `10000` | Trigger processing interval |
-| `TRIGGER_PROCESSING_MAX_ATTEMPTS` | `5` | Whole-stage retry cap for Trigger Processing |
-| `ACTION_DELIVERY_MAX_ATTEMPTS` | `5` | Independent retry cap per Action |
+| `PROCESSING_INTERVAL_MS` | `10000` | Trigger Processing and Action Delivery worker interval |
+| `TRIGGER_PROCESSING_MAX_ATTEMPTS` | `5` | Trigger Processing retry cap |
+| `ACTION_DELIVERY_MAX_ATTEMPTS` | `5` | Per-Action delivery retry cap |
+| `STUCK_THRESHOLD_SECONDS` | `300` | Reserved configuration; not currently consumed by a runtime check |
 | `CLEANUP_INTERVAL_MS` | `3600000` | APP record cleanup interval |
-| `RETENTION_DAYS` | `30` | Uniform retention for authoritative APP records |
-| `MOCK_OUTBOUND` | `false` | Simulate external target delivery |
-| `LEARNING_API_URL` | — | Learning delivery endpoint |
-| `LEARNING_API_TOKEN` | — | Learning delivery credential |
+| `RETENTION_DAYS` | `30` | Uniform retention for expired Trigger histories |
+| `MOCK_OUTBOUND` | `false` | Simulate external delivery |
+| `LEARNING_API_URL` | Required in real production outbound mode | Learning base URL |
+| `LEARNING_API_TOKEN` | Required in real production outbound mode | Learning bearer token |
 
-Production outbound delivery requires Learning credentials unless `MOCK_OUTBOUND=true`.
+Production outbound mode requires both Learning API settings unless `MOCK_OUTBOUND=true`. `HMAC_VERIFY=true` requires one `HR_WEBHOOK_SECRET`; comma-separated rotation and per-system secret variables are not implemented.
 
-## Running
+## Run and inspect
 
 ```bash
 npm run dev
-```
-
-Health:
-
-```bash
 curl http://localhost:3000/health
 ```
 
-The registered HTTP route families are:
-
-- `GET /health`
-- `POST /webhooks/:system/:event`
-
-There is no action-management HTTP endpoint.
-
-## Send a webhook
+Send a webhook:
 
 ```bash
 curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
@@ -79,54 +69,42 @@ curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
     "type": "com.example.hr.employee.joined",
     "source": "https://example.com/hr",
     "id": "test-event-123",
-    "data": {"employeeId": "emp123"}
+    "data": {
+      "employeeId": "emp123",
+      "firstName": "Jane",
+      "lastName": "Doe",
+      "email": "jane.doe@example.com"
+    }
   }'
 ```
 
-When `HMAC_VERIFY=true`, include a valid `x-zip-signature` header.
+The example must run with `HMAC_VERIFY=false` or include a valid `x-zip-signature`.
+
+The webhook route accepts a valid CloudEvent for any path values. Acceptance alone does not mean a business integration is registered: only the two HR-to-Learning routes listed above currently create Actions. Other accepted routes complete Trigger Processing with zero Actions.
 
 ## APP Database
 
-Webhook ingestion writes a pending Trigger synchronously, and the processing worker later writes the complete set of destination Actions and their Results. No external Core ledger is contacted or backfilled.
+The configured APP Database is authoritative. Webhook ingestion writes a pending Trigger before returning `202`; Trigger Processing later atomically creates the complete Action set; Action Delivery independently calls the target and records Results.
 
-The default direct-initialization path is `.data/app.db`; production startup uses `APP_DB_DRIVER` and `APP_DB_CONNECTION`. `APP_DB_DRIVER=sqlite` is the only Current selection. PostgreSQL, MySQL, and MariaDB are Planned and fail configuration validation without opening or migrating their configured connection.
+The default development initialization path is `.data/app.db`. Startup uses `APP_DB_CONNECTION`. PostgreSQL, MySQL, and MariaDB are Planned; selecting one is a configuration error.
 
-Inspect a configured SQLite database with:
+Migration 12 removed obsolete Core shipping metadata while preserving existing TAR, mapping, and retry records. Bridgekit does not contact, replicate to, or backfill an external Core service.
 
-```bash
-./scripts/query-buffer.sh
-```
+Inspect a SQLite database with `./scripts/query-buffer.sh`.
 
-Useful queries:
+## Retention
 
-```sql
-SELECT id, source_system, event_type, status, created_at
-FROM triggers
-ORDER BY created_at DESC
-LIMIT 10;
+`RETENTION_DAYS` applies to expired Trigger histories. Cleanup deletes related Results, delivery-attempt rows, Actions, and finally the Trigger in one transaction.
 
-SELECT transaction_id, action_index, target_system, status
-FROM actions;
-
-SELECT transaction_id, action_index, status, http_status
-FROM results;
-```
-
-Migration 12 removes legacy Core shipping timestamps while retaining existing Trigger, Action, Result, mapping, and retry data. It does not contact an external service.
-
-## Retention and backup
-
-`RETENTION_DAYS` applies uniformly to authoritative APP records. Cleanup deletes an expired Trigger with its related Actions and Results in one transaction.
-
-Back up the configured APP Database after stopping the application:
+Back up the configured APP Database while Bridgekit is stopped:
 
 ```bash
 cp .data/app.db .data/app.db.backup.$(date +%Y%m%d-%H%M%S)
 ```
 
-Restore by replacing the database while Bridgekit is stopped. Pending migrations run at the next startup.
+Pending migrations run at the next startup.
 
-## Testing
+## Verification
 
 ```bash
 MOCK_OUTBOUND=true npx vitest run src/env.test.ts

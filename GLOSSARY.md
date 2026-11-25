@@ -11,7 +11,7 @@ A single, immutable record of an event received from a source system.
 
 Its raw source payload is the input to **Trigger Processing**. A Trigger may produce zero or more Actions; once that complete set is durably recorded, the Trigger's processing is complete and it does not track later Action Delivery attempts.
 
-**Example:** "A webhook arrives: Recruitment says 'candidate-hired'. This is one Trigger, identified as `uuid-123`, sourceSystem='recruitment', eventType='candidate-hired'."
+**Example:** "A webhook arrives: HR says 'new-employee-joins'. This is one Trigger, identified as `uuid-123`, sourceSystem='hr', eventType='new-employee-joins'."
 
 ---
 
@@ -20,7 +20,7 @@ A durable, destination-specific work unit produced by an Adapter from a Trigger.
 
 Each Action owns its delivery state, attempts, and retry policy independently of both the Trigger and other Actions generated from that Trigger.
 
-**Example:** "An Action is `{ targetSystem: 'hr', transformedPayload: { name: 'Jane Doe', role: 'Engineer', startDate: '2026-11-21' } }`. It was born from transforming a Trigger, and it will be logged and dispatched independently."
+**Example:** "An Action is `{ targetSystem: 'learning', transformedPayload: { employeeId: '123', firstName: 'Jane', lastName: 'Doe' } }`. It was born from transforming an HR Trigger and is delivered independently."
 
 ---
 
@@ -61,8 +61,8 @@ The three-part audit model for an integration attempt.
 A named map of **Adapters**, keyed by routing pattern: `${sourceSystem}-${eventType}-to-${targetSystem}`.
 
 **Characteristics:**
-- Centralized discovery: Fastify and Bree handlers look up adapters by pattern.
-- Self-registration: each adapter announces itself and its routing config.
+- Centralized discovery: Trigger Processing calls `findAdapters(system, event)`.
+- Current entries are declared in `src/adapters/registry.ts`; there is no self-registration scan.
 - Flat, horizontal structure (no inheritance; no base class).
 
 **Example entries:**
@@ -74,9 +74,11 @@ A named map of **Adapters**, keyed by routing pattern: `${sourceSystem}-${eventT
 ### **Source System**
 An external business system from which Bridgekit receives an event. Generic domain names decouple Bridgekit from vendor changes.
 
-**Canonical domains:**
+**Current domains:**
 - `hr` → Human Resources (vendor: Zellis)
 - `learning` → Learning Management System (vendor: Cornerstone On Demand)
+
+**Planned domains:**
 - `recruitment` → Recruitment (vendor: TBD)
 - `crm` → Customer Relationship Management (vendor: TBD)
 - `booking` → Booking/Scheduling (vendor: TBD)
@@ -84,20 +86,21 @@ An external business system from which Bridgekit receives an event. Generic doma
 ---
 
 ### **Destination System** / **Target System**
-An external business system that receives data from Bridgekit after transformation. Examples: same as source (data can flow in circles) or different.
+An external business system that receives data from Bridgekit after transformation. Learning is the only Current target.
 
 ---
 
 ### **Event Type**
 A category of event emitted by a source system. Determines which Adapters will process a Trigger.
 
-**Format:** `${sourceSystem}-${eventName}` (kebab-case).
+**HTTP path format:** the `event` path segment (for example, `new-employee-joins`).
+**Registry naming format:** `${sourceSystem}-${eventName}-to-${targetSystem}`.
 
-**Zellis HR examples (Phase 1):**
-- `hr-new-employee-joins` (Zellis: new employee onboarding)
-- `hr-employee-updated` (Zellis: employee record changed)
+**Current Zellis HR path events and registry names:**
+- `new-employee-joins` -> `hr-new-employee-joins-to-learning`
+- `employee-updated` -> `hr-employee-updated-to-learning`
 
-**Other examples:**
+**Planned examples:**
 - `recruitment-candidate-hired` (a candidate is hired in Recruitment)
 - `recruitment-job-posted` (a new job opening is created)
 - `recruitment-job-closed` (a job opening is filled and closed)
@@ -112,7 +115,7 @@ The unique event identifier from the source system. For CloudEvents v1.0 webhook
 - Deduplication: prevents processing the same event twice if the source retries delivery.
 - Audit trail: maps Bridgekit transactions back to source system events.
 
-**Key property:** Globally unique within the source system + time window (1 hour typical).
+**Key property:** Bridgekit treats a source ID as duplicate only with the same `source_system` during the fixed one-hour deduplication window.
 
 ---
 
@@ -160,7 +163,7 @@ _Avoid_: shipping, dispatch, processing (unless the stage is named)
 ### **Retry Attempt**
 One complete pass through either Trigger Processing or Action Delivery. The two stages use separate attempt limits and never share an attempt counter.
 
-A retryable failure is attempted again at the configured interval until its stage-specific limit is reached. A terminal failure is not retried.
+A retryable failure is eligible on the next fixed worker interval until its stage-specific limit is reached. A terminal failure is not retried.
 
 ### **Ambiguous Delivery**
 An Action Delivery outcome where the destination may have committed the operation even though Bridgekit did not receive a conclusive response. Redelivery requires a stable idempotency key and remains separate from ordinary known-failure retries.
@@ -171,9 +174,9 @@ An Action Delivery outcome where the destination may have committed the operatio
 A testing configuration (`MOCK_OUTBOUND=true`) that simulates HTTP delivery without calling external systems.
 
 **Behavior:**
-- Adapters transform as usual (unchanged).
+- Adapters prepare and transform as usual (unchanged).
 - After an Action is durably recorded, the delivery step skips the external HTTP call.
-- The Result records a simulated successful response.
+- The Result records a simulated successful response for non-loopback external delivery.
 - Useful for integration testing, local dev, and AI-agent experimentation.
 
 ---
@@ -183,13 +186,13 @@ An isolated Node.js Worker Thread managed by the Bree scheduler. Workers run Tri
 
 **Guarantees:**
 - Runs in complete isolation; a crash does not affect Fastify.
-- Worker failures are caught and recorded before the worker exits cleanly.
-- Parent process can optionally restart it (Bree's default behavior).
+- Top-level worker failures are caught; a best-effort failure record is written where the database is available.
+- The isolated exit cannot crash the Fastify parent.
 
 ---
 
 ### **Data Retention & Cleanup Policy**
-The APP Database's explicit rule for how long completed and retained operational records remain available. Retention applies directly to the authoritative records and does not depend on an export or shipping acknowledgement.
+The APP Database's explicit rule for how long a Trigger history remains available. Cleanup deletes expired Results, Action delivery attempts, Actions, and Triggers in one transaction. It does not depend on export or external acknowledgement.
 
 ---
 
@@ -234,14 +237,15 @@ The business logic orchestrator for HTTP webhook ingestion. Stateless; delegates
 **Responsibilities:**
 - Receives `(system, event, payload)` from a request
 - Validates payload against CloudEvents schema and event type format
+- Verifies HMAC when enabled
 - Checks deduplication to reject duplicate source events
-- Logs the Trigger to SQLite (via TARLogger)
+- Logs the Trigger to the APP Database via `TARLogger`
 - Returns `{ transactionId, statusCode: 202 }` immediately
 - Knows nothing about Adapters, Actions, or what happens after the response
 
-**Exceptions:** Throws domain-specific exceptions (`ValidationError`, `DeduplicationError`, `TriggerLogError`) for RequestOrchestrator to catch.
+**Exceptions:** Validation and HMAC failures throw `ValidationError`; persistence failures throw `TriggerLogError`.
 
-**Example:** `await webHookHandler.handleWebhook('hr', 'employee-joined', payload)` returns `{ transactionId: 'abc-123', statusCode: 202 }`.
+**Example:** `await webhookHandler.handleWebhook('hr', 'new-employee-joins', payload, rawBody, signature)` returns `{ transactionId: 'abc-123', statusCode: 202 }`.
 
 ---
 
@@ -253,7 +257,7 @@ Adapts Fastify request/reply objects to WebhookHandler's pure business logic. Tr
 - Extracts parameters and body
 - Calls `WebhookHandler.handleWebhook(...)`
 - Catches domain exceptions and translates to HTTP 4xx/5xx
-- Sends HTTP response (202, 400, 401, 500)
+- Sends HTTP response (202, 400, or 500)
 
 **Characteristics:**
 - Thin adapter layer; zero business logic
@@ -271,7 +275,7 @@ Owns the mechanics of logging Trigger-Action-Result events to SQLite. Pure data 
 - `logTrigger(db, txnId, system, event, sourceId, payload)` — inserts Trigger with `status='pending'`
 - `logAction(db, txnId, actionIdx, targetSystem, payload)` — inserts Action record
 - `logResult(db, txnId, actionIdx, httpStatus, responsePayload, status)` — inserts Result record
-- Handles SQL formatting, UUID generation, timestamps, idempotency keys
+- Handles APP persistence calls, timestamped delivery state, and idempotency keys
 
 **Characteristics:**
 - Stateless; all state is passed in or read from database
@@ -300,19 +304,19 @@ Prevents processing duplicate events from source systems. Owns dedup cache logic
 ---
 
 ### **PayloadValidator**
-Validates CloudEvents format and event type slug syntax. Pure validation logic.
+Validates CloudEvents format and requires a non-empty event type. Pure validation logic.
 
 **Responsibilities:**
-- `validate(payload): Result<CloudEvent>` — returns success or validation error
+- `validate(payload): CloudEvent` — returns the parsed CloudEvent or throws `ValidationError`
 - Checks CloudEvents v1.0 schema compliance
-- Checks event type format (e.g., `system-event` kebab-case)
+- `validateEventType(eventType)` checks that the path event is non-empty
 
 **Characteristics:**
 - Uses Zod for schema validation
 - Stateless; zero side effects
 - Testable standalone with no database or dependencies
 
-**Example:** `validator.validate({...}).success === true` iff payload is valid CloudEvent.
+**Example:** `validator.validate({...})` returns the validated CloudEvent.
 
 ---
 
@@ -339,16 +343,15 @@ The asynchronous owner of Trigger Processing.
 Central discovery map of Adapters, keyed by routing pattern. Module-level singleton.
 
 **Responsibilities:**
-- `register(key: string, adapter: Adapter)` — Adapters call this at module-load time
-- `get(key: string): Adapter | null` — TriggerProcessor looks up by pattern
-- `getAllMatching(sourceSystem: string, eventType: string): Adapter[]` — find all Adapters that handle a Trigger
+- `findAdapters(system, event)` — returns sorted matches with stable `actionIndex` values
+- `registerAdapter(system, event, adapter)` — adds an Adapter entry at runtime
 
 **Characteristics:**
-- Singleton instantiated once per process
-- Adapters self-register by importing and calling `registry.register(...)`
-- Zero persistence; rebuilt at startup from Adapter imports
+- Module-level registry, instantiated once per process
+- Current entries are constructed directly in the registry module
+- Zero persistence; runtime additions last only for that process
 
-**Example:** At process start, all files in `/src/adapters/*.adapter.ts` import and register. Registry is then ready for TriggerProcessor queries.
+**Example:** `findAdapters('hr', 'new-employee-joins')` returns the Learning creation Adapter with `actionIndex: 0`.
 
 ---
 
@@ -357,24 +360,24 @@ Lightweight health reporting for operational visibility. Extendible for multiple
 
 **Responsibilities:**
 - `check(): { status: 'healthy' | 'degraded', details: {...} }` — aggregates health signals
-- May check APP Database availability and current Bree worker status
-- Returns HTTP 200 (healthy) or 503 (degraded)
+- Checks APP Database availability
+- The server returns HTTP 200 only for `healthy`, otherwise 503
 
 **Characteristics:**
 - Synchronous; returns quickly (no external calls unless cached)
 - Extendible: add new health checks without redesigning the interface
 - Operates independently of webhook handling
 
-**Example:** `GET /health` returns `{ "status": "healthy", "sqlite": "ok", "bree": "running" }`.
+**Example:** `GET /health` includes `{ "status": "healthy", "details": { "appDatabase": true, "sqlite": true }, "timestamp": "..." }`.
 
 ---
 
 ## Planned Multi-System Architecture
 
-### **APP System (Planned extension)**
-The centralized, mandatory system that holds the **mapping ledger** and **entity schema authority**.
+### **APP identity store (Current) and multi-system extension (Planned)**
+The Current APP Database provides identity mappings used by HR-to-Learning Adapters. The broader entity schema authority, polling, and reconciliation system remains Planned.
 
-**Characteristics:**
+**Planned extension characteristics:**
 - **Database-agnostic connection:** SQLite is current; PostgreSQL, MySQL, and MariaDB require separate driver and migration work.
 - **Canonical identity authority:** Gives one entity instance an APP-owned canonical ID and links that ID independently to each external system.
 - **Mapping ledger:** Stores APP canonical ID ↔ external system ID associations; it does not store direct HR ID ↔ Learning ID associations.
@@ -382,7 +385,7 @@ The centralized, mandatory system that holds the **mapping ledger** and **entity
 - **Always required:** Bridgekit cannot operate without APP (all adapters depend on it for mapping queries).
 - **System registry:** Contains configuration for all enabled systems.
 
-**Example:** Employee Jane has canonical ID `employee-123` in APP. APP stores one mapping from `employee-123` to HR employee `5` and another from `employee-123` to Learning user `LEARN-42`. It derives the HR↔Learning relationship through the shared canonical ID and does not persist Jane's name or contact info.
+**Planned example:** Employee Jane has canonical ID `employee-123` in APP. APP stores one mapping from `employee-123` to HR employee `5` and another from `employee-123` to Learning user `LEARN-42`. It derives the HR-to-Learning relationship through the shared canonical ID without persisting Jane's name or contact info.
 
 ---
 
@@ -448,7 +451,7 @@ A Bree worker that periodically fetches all records from an external system and 
 - **Fetch-only:** Does not create mappings or modify external systems; purely ingests data.
 - **Independent:** Runs in parallel with adapters; webhook arrival does not block polling.
 
-**Example:** `src/systems/hr/processes.ts` registers a polling worker named `sync-employees` that runs every 360 minutes (6 hours).
+No Current polling worker module is registered; intervals remain parsed configuration only.
 
 ---
 
@@ -475,7 +478,7 @@ A Bree worker that runs periodically, comparing the latest record snapshot from 
 - **Transactional and idempotent:** Mapping, sync-log, and run outcomes are committed together, reruns reuse existing rows, and existing `MAPPED` records are never demoted automatically.
 - **Adapter-safe:** Adapters ignore non-`MAPPED` associations and fail when no unique mapped target exists.
 
-**Example:** `src/systems/app/processes.ts` registers a reconciliation worker that runs every 1440 minutes (24 hours) for each active sync policy.
+No Current reconciliation worker module is registered.
 
 ---
 
@@ -581,7 +584,7 @@ The identity-ledger interface used during Adapter preparation and processor-owne
 `MAPPING_NOT_FOUND` and `CONSTRAINT_VIOLATION` are terminal. `DATABASE_UNAVAILABLE` is retryable. The default production implementation is `AppDatabaseClient`; tests may use `MockAppClient`.
 
 ### **LearningClient**
-The injected destination boundary for Learning employee creation. The HTTP implementation sends the processor's stable `Idempotency-Key`; the in-memory implementation records requests for tests. Both return an external identifier that becomes the post-delivery mapping intent.
+The injected destination boundary for Learning employee creation and updates. The HTTP implementation receives Action Delivery's stable `Idempotency-Key`; the in-memory implementation records requests for tests. A creation response can provide the external identifier used by the mapping intent.
 
 ---
 
@@ -605,15 +608,14 @@ Distinction used by adapters to decide error handling.
 - **docs/agents/domain.md:** How engineering skills should use this glossary when exploring the codebase.
 - **docs/technical/architecture.md:** High-level system design and data flow.
 - **docs/technical/webhooks.md:** Webhook ingestion patterns and request flow.
-- **docs/adapters.md:** Adapter registration, testing, and scaffolding (to be created).
 - **src/adapters/template.adapter.ts:** Scaffolding template (copy this to create System C adapters).
 
 ---
 
 ## Versioning
 
-**Last Updated:** 2026-11-24
-**Version:** 2.0 (added Implementation Concepts section)  
-**Next Review:** When adding System D or if terms need refinement.
+**Last Updated:** 2026-11-25
+**Version:** 2.1 (reconciled Current and Planned runtime terminology)
+**Next Review:** When a Planned runtime capability becomes implemented.
 
 Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
