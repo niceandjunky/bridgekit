@@ -6,7 +6,7 @@ Documentation is separated by audience and ownership:
 
 | Directory | Audience | Authoritative concern |
 | --- | --- | --- |
-| [`business/`](./business/) | Product and non-technical stakeholders | Outcomes, safeguards, escalation, and capability status |
+| [`business/`](./business/) | Product and non-technical stakeholders | Outcomes, safeguards, escalation, and capability status under the root status vocabulary |
 | [`technical/`](./technical/) | Engineers, integrators, and operators | Current routes, configuration, schemas, persistence, workers, deployment, debugging, and integration mechanics |
 | [`agents/`](./agents/) | AI agents contributing to the repository | Repository workflow, issue policy, triage policy, and documentation navigation |
 | [`adr/`](./adr/) | Maintainers and contributors | Active architectural decisions, tradeoffs, and archived superseded decisions |
@@ -15,7 +15,7 @@ Shared domain terminology belongs in the root [`GLOSSARY.md`](../GLOSSARY.md); i
 
 ## Ownership rules
 
-- Keep product definition, status labels, navigation, and installation choice in the root [`README.md`](../README.md).
+- Keep product definition, the status-label vocabulary, navigation, and installation choice in the root [`README.md`](../README.md). Business documents apply that vocabulary to capabilities in their audience's context.
 - Keep business documents free of schemas, TypeScript examples, environment-variable tables, and implementation troubleshooting unless a detail is essential to a business safeguard.
 - Put verified runtime facts in one technical document and link to that document from other audiences.
 - Put agent-specific policy in `agents/`; do not copy runtime or product claims there.

@@ -9,7 +9,7 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 - **Current:** HR `new-employee-joins` and `employee-updated` integrations to Learning.
 - **Current:** SQLite APP Database, HMAC-verified webhook ingestion, independent Trigger Processing and Action Delivery, and outbound mock mode.
 - **Planned:** Additional APP Database drivers and integrations beyond HR to Learning.
-- **Boundary:** Bridgekit is CLI-only. It does not provide a management UI or an additional HTTP management API. Operators interact through configuration and deliberate APP Database maintenance.
+- **Current boundary:** Bridgekit is CLI-only. It does not provide a management UI or an additional HTTP management API. A separate project may provide the everyday front end. Operators interact through configuration and deliberate APP Database maintenance.
 
 ## Documentation
 
