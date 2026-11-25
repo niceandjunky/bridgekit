@@ -102,7 +102,7 @@ reconciliation_runs (
 ```
 
 #### **Existing TAR Tables (Enhanced)**
-- `actions` table adds `status` column: `PENDING | SHIPPED | FAILED | PROCESSING`.
+- `actions` table adds `status` column: `PENDING | FAILED | PROCESSING`; Results own delivery outcome.
 - Records stuck in `PROCESSING` with `updated_at > X seconds ago` require manual review.
 
 ---

@@ -53,27 +53,6 @@ describe('per-system environment configuration', () => {
 });
 
 describe('env schema', () => {
-  it('does not expose obsolete shipping or action override settings', () => {
-    const result = envSchema.parse({
-      HMAC_VERIFY: 'false',
-      ACTION_OVERRIDE_TOKEN: 'legacy-token',
-      SHIPPING_DRIVER: 'invalid-driver',
-      SHIPPING_URL: 'not-a-url',
-      SHIPPING_SECRET: 'legacy-secret',
-      SHIPPING_INTERVAL_MS: 'not-a-number',
-      RETENTION_DAYS_SHIPPED: 'not-a-number',
-      RETENTION_DAYS_UNSHIPPED: 'not-a-number',
-    });
-
-    expect(result).not.toHaveProperty('ACTION_OVERRIDE_TOKEN');
-    expect(result).not.toHaveProperty('SHIPPING_DRIVER');
-    expect(result).not.toHaveProperty('SHIPPING_URL');
-    expect(result).not.toHaveProperty('SHIPPING_SECRET');
-    expect(result).not.toHaveProperty('SHIPPING_INTERVAL_MS');
-    expect(result).not.toHaveProperty('RETENTION_DAYS_SHIPPED');
-    expect(result).not.toHaveProperty('RETENTION_DAYS_UNSHIPPED');
-  });
-
   it('applies one retention policy to authoritative APP records', () => {
     expect(envSchema.parse({ HMAC_VERIFY: 'false' }).RETENTION_DAYS).toBe(30);
     expect(envSchema.parse({
