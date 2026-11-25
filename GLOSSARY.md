@@ -66,27 +66,23 @@ Documentation that maps a generic Bridgekit domain name to the external vendor i
 
 The authoritative Bridgekit store for Triggers, Actions, Results, mappings, retry metadata, and operational history.
 
-**Current:** SQLite.
-
-**Planned:** Other engines only after Bridgekit implements and verifies their driver, migration, configuration, connectivity, and operations contract.
-
 _Avoid:_ local fallback, buffer, Core replica, shipping store.
+
+Driver support and database operations are owned by the [runtime guide](./docs/technical/runtime.md).
 
 ### Trigger Processing
 
-The stage that validates a persisted Trigger, resolves every matching Adapter, and durably records its complete Action set.
-
-A Trigger with no matching Adapter completes with zero Actions. A Trigger Processing failure is owned by this stage and never exposes a partial Action set.
+The stage that owns construction of the complete Action set for one persisted Trigger. Its contract and failure policy are owned by the [runtime guide](./docs/technical/runtime.md#trigger-processing).
 
 ### Action Delivery
 
-The stage that attempts one durable Action against its destination and records its Result. Delivery attempts are independent of Trigger Processing and other Actions.
+The stage that owns one durable Action's delivery. Its destination, retry, and Result behavior is defined in the [runtime guide](./docs/technical/runtime.md#action-delivery).
 
 _Avoid:_ shipping, dispatch, or processing when referring to this stage.
 
 ### Retry Attempt
 
-One complete pass through either Trigger Processing or Action Delivery. The stages have separate counters, limits, and failure ownership.
+One complete pass through either Trigger Processing or Action Delivery.
 
 ### Ambiguous Delivery
 
@@ -100,15 +96,15 @@ _Avoid:_ logging token, Core key.
 
 ### Mock Outbound Mode
 
-A **Current** test and local-development mode that replaces external target calls with a simulated successful response after the Action is durable. It does not bypass validation, transformation, or persistence.
+A test and local-development mode in which target interaction is simulated. Its exact boundary is defined in the [runtime guide](./docs/technical/runtime.md#offline-outbound-mode).
 
 ### Bree Worker
 
-An isolated Node.js worker used for Trigger Processing, Action Delivery, and maintenance work. Worker failure must not crash the HTTP process.
+An isolated worker-execution boundary for asynchronous Bridgekit work. Scheduling and failure behavior are defined in the [runtime guide](./docs/technical/runtime.md#worker-lifecycle).
 
 ### Data Retention and Cleanup
 
-The rule governing how long authoritative Trigger history remains available. Cleanup removes an expired Trigger's dependent operational records in one consistent maintenance operation.
+The age policy governing how long authoritative Trigger history remains available. The maintenance contract is defined in the [runtime guide](./docs/technical/runtime.md#cleanup).
 
 ## Identity Concepts
 
@@ -130,7 +126,7 @@ An entity that the primary entity depends on, such as a manager. A referenced id
 
 ### AppClient
 
-The identity-ledger boundary used during Adapter preparation and mapping persistence. Its failures distinguish a missing mapping, an unavailable database, and a constraint violation.
+The identity-ledger boundary used by Adapters and mapping persistence. Its Current interface and failure categories belong in the [technical architecture](./docs/technical/architecture.md).
 
 ## Planned Reconciliation Concepts
 
@@ -169,8 +165,7 @@ These reconciliation terms describe a Planned capability; current code must not 
 
 - Adapter names use source, event type, and target system, for example `hr-new-employee-joins-to-learning`.
 - Prefer generic domain names (`hr`, `learning`) over vendor names (`zellis`, `cornerstone`) in domain code and discussion.
-- Use **Current** for implemented and verified behavior.
-- Use **Planned** beside behavior that is intended but not implemented.
+- Use the [root status vocabulary](./README.md#status-language) for Current and Planned claims.
 
 ## Canonical Sources
 
