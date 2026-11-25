@@ -35,7 +35,7 @@ Additionally, the original design had a gap: **when do Adapters get invoked?** T
 
 ## Decision
 
-We decompose the monolith into five focused classes:
+We decompose the monolith into focused HTTP, persistence, processing, and health components:
 
 ### 1. **RequestOrchestrator** (HTTP Adapter)
 - **Owns:** Fastify request/reply handling, exception-to-HTTP translation
@@ -48,8 +48,8 @@ We decompose the monolith into five focused classes:
 - **Benefit:** Clear, testable business flow; no Fastify dependency; no knowledge of Adapters
 
 ### 3. **TARLogger** (Data Layer: Logging)
-- **Owns:** SQL mechanics for Trigger/Action/Result logging
-- **Does:** Inserts rows into SQLite `triggers`, `actions`, `results` tables; handles idempotency keys
+- **Owns:** the application-facing TAR persistence contract
+- **Does:** delegates Trigger, Action, Result, and delivery-attempt operations through `AppPersistence`
 - **Benefit:** Logging logic is reusable; testable in isolation; easy to swap storage backend later
 
 ### 4. **DeduplicationEngine** (Data Layer: Dedup Cache)
@@ -59,7 +59,7 @@ We decompose the monolith into five focused classes:
 
 ### 5. **PayloadValidator** (Business Logic: Validation)
 - **Owns:** CloudEvents and event type validation
-- **Does:** Zod schema validation; returns `Result<CloudEvent>`
+- **Does:** Zod schema validation; returns a `CloudEvent` or throws `ValidationError`
 - **Benefit:** Validation reusable in Adapters or other contexts; pure function
 
 ### 6. **TriggerProcessor** (Async Worker: Adapter Dispatch)
@@ -69,12 +69,12 @@ We decompose the monolith into five focused classes:
 
 ### 7. **AdapterRegistry** (Module Singleton)
 - **Owns:** Central discovery of Adapters by routing key
-- **Does:** Adapters self-register at module-load time; TriggerProcessor queries by pattern
-- **Benefit:** Adapters are decoupled from handler; new Adapters auto-discovered at startup
+- **Does:** `findAdapters` reads Current entries declared in the module; `registerAdapter` supports explicit runtime additions
+- **Benefit:** Adapters are decoupled from HTTP; routing is deterministic and inspectable
 
 ### 8. **HealthCheck** (Operational)
 - **Owns:** Health reporting for observability
-- **Does:** Aggregates APP Database and worker health signals; returns `{ status, details }`
+- **Does:** checks APP Database availability and returns `{ status, details, timestamp }`
 - **Benefit:** Extendible without changing HTTP layer; independent of webhook flow
 
 ---
@@ -102,11 +102,11 @@ Webhook caller returns immediately (not blocked)
 ```
 Bree Trigger Processing wake-up
      ↓
-TriggerProcessor.poll()
+TriggerProcessor.processPending()
      ├─ Query: SELECT * FROM triggers WHERE status='pending'
      ├─ For each trigger:
      │  ├─ UPDATE status='processing'
-     │  ├─ AdapterRegistry.getAllMatching(system, event)
+     │  ├─ findAdapters(system, event)
      │  ├─ Prepare and transform every Adapter
      │  ├─ Atomically persist the complete Action set
      │  └─ UPDATE status='processed'
@@ -114,7 +114,7 @@ TriggerProcessor.poll()
 
 Bree Action Delivery wake-up
      ↓
-ActionDelivery.poll()
+ActionDelivery.processPending()
      ├─ Claim one durable PENDING Action
      ├─ Deliver or resume mapping persistence
      ├─ Record append-only attempt history and current Result
@@ -126,7 +126,7 @@ ActionDelivery.poll()
 - **Actions:** Use `status ∈ { PENDING, PROCESSING, SUCCESS, FAILED }`; Result status owns the latest delivery outcome.
   - `PENDING`: Action logged, not yet dispatched
   - `FAILED`: Delivery failed (terminal state, stop retrying)
-  - `PROCESSING`: Action in flight to target system; if stuck >THRESHOLD, requires manual review (ADR-0005 Ticket #61)
+  - `PROCESSING`: Action claimed by the delivery worker; stale claims are reclaimed or classified as retryable/terminal using the delivery policy
 
 ---
 
@@ -135,8 +135,8 @@ ActionDelivery.poll()
 | Phase | Owner | Responsibility |
 |-------|-------|---|
 | **Trigger Logging** | WebhookHandler + TARLogger | Validate, deduplicate, insert to SQLite, return 202 immediately |
-| **Adapter Lookup** | TriggerProcessor + AdapterRegistry | Poll for pending Triggers, discover matching Adapters, dispatch to each |
-| **Action Logging** | TriggerProcessor + TARLogger | Transform Trigger → Action via Adapter, insert Action to SQLite |
+| **Adapter Lookup** | TriggerProcessor + AdapterRegistry | Claim pending Triggers, discover matching Adapters, prepare and transform each |
+| **Action Logging** | TriggerProcessor + TARLogger | Atomically persist the complete Action set |
 | **Action Delivery** | ActionDelivery + TARLogger | Deliver one Action, record attempts/Result, and persist mapping intent |
 | **HTTP Adaptation** | RequestOrchestrator | Translate Fastify → business logic → HTTP response |
 | **Health Reporting** | HealthCheck | Monitor system health signals independently |
@@ -168,7 +168,7 @@ ActionDelivery.poll()
 3. **Clarity:** Clear ownership; each class has one reason to change
 4. **Performance:** Webhook handler returns 202 immediately; expensive work deferred to Bree
 5. **Fault isolation:** Adapter failure (in Bree worker) doesn't crash HTTP server
-6. **Extensibility:** Adding new Adapters doesn't touch HTTP handler; just self-register in Adapter Registry
+6. **Extensibility:** Adding a Current flow updates the registry and does not touch the HTTP handler
 
 ### Negative (Mitigated)
 1. **More files:** 8 classes instead of 1 monolith. **Mitigation:** Each class is simpler, smaller, more understandable.
@@ -187,15 +187,15 @@ ActionDelivery.poll()
 
 **Phase 2: Implement TriggerProcessor (async adapter dispatch)**
 - Create TriggerProcessor that polls and dispatches
-- Implement AdapterRegistry with self-registration
+- Implement AdapterRegistry with explicit Current entries and `findAdapters`
 - Create HealthCheck class
 - Refactor Bree worker configuration to load Adapters + Registry
 - Merge to `main`; Bree now processes Triggers asynchronously
 
 **Phase 3: Documentation**
-- Create `docs/architecture.md` (system overview, data flow diagrams)
-- Create `docs/webhooks.md` (webhook ingestion walkthrough)
-- Create `docs/adapters.md` (Adapter registration, testing, scaffolding)
+- Maintain `docs/technical/architecture.md` (system overview and data flow)
+- Maintain `docs/technical/webhooks.md` (current webhook contract)
+- Maintain `docs/technical/webhooks-walkthrough.md` (verified implementation walkthrough)
 - Update `GLOSSARY.md` with implementation concepts
 
 ---
@@ -217,13 +217,13 @@ ActionDelivery.poll()
 
 ## References
 
-- **ADR-0001:** Trigger-Action-Result Event Model & Adapter Registry Pattern
-- **ADR-0002:** SQLite as Primary Logging Store
-- **ADR-0005:** Pluggable Multi-System Architecture. In multi-system flows, Adapters (Creation/Mutation) receive `AppClient` to query identity mappings. Polling and Reconciliation Workers extend the Bree worker pattern.
-- **GLOSSARY.md:** Implementation Concepts section (RequestOrchestrator, WebhookHandler, TARLogger, etc.)
-- **docs/architecture.md** (to be created): System diagrams and data flow
-- **docs/webhooks.md** (to be created): Webhook ingestion walkthrough
-- **docs/adapters.md** (to be created): Adapter scaffolding and testing
+- [ADR-0001](./0001-trigger-action-result-event-model.md): TAR model
+- [ADR-0002](./0002-sqlite-primary-logging-architecture.md): APP Database authority
+- [ADR-0005](./0005-pluggable-multi-system-architecture.md): Planned multi-system design
+- [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): Current processing and retry ownership
+- [GLOSSARY](../../GLOSSARY.md): implementation vocabulary
+- [Technical architecture](../technical/architecture.md)
+- [Webhook guide](../technical/webhooks.md)
 
 ---
 
