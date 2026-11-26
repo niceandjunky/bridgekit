@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';

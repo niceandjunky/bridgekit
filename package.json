@@ -15,7 +15,9 @@
     "test:run": "vitest run --exclude 'src/**/*.e2e.test.ts'",
     "test:e2e": "MOCK_OUTBOUND=true vitest run src/__tests__/pluggable-architecture.e2e.test.ts",
     "test:ui": "vitest --ui",
-    "lint": "eslint src",
+    "license:check": "node scripts/license-headers.mjs --check",
+    "license:fix": "node scripts/license-headers.mjs --write",
+    "lint": "eslint src scripts",
     "type-check": "tsc --noEmit"
   },
   "keywords": [
@@ -25,7 +27,7 @@
     "buffering"
   ],
   "author": "niceandjunky",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/better-sqlite3": "^9.6.0",

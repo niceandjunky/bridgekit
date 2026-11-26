@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
 import { envSchema, formatValidationError, getRequiredEnvVars, validateSystemConfigs } from './env.js';
