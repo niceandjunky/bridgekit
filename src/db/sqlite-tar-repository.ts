@@ -78,7 +78,7 @@ export interface DeliveryAttemptRecord {
   nextPhase?: 'DELIVERY' | 'MAPPING_PERSISTENCE';
   deliveryCompleted?: {
     at: string;
-    httpStatus: number;
+    httpStatus: number | null;
     responsePayload: unknown;
     externalId?: string;
   };

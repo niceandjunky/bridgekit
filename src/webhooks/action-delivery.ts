@@ -3,10 +3,14 @@ import { z } from 'zod';
 import type { AppPersistence } from '../db/database.js';
 import type {
   MappingIntent,
-  TargetOperation,
 } from '../adapters/registry.js';
 import type { LearningClient } from '../targets/learning-client.js';
-import { isSuccessHttpStatus } from '../targets/http-status.js';
+import {
+  ActionDeliveryDriverRegistry,
+  type ActionDeliveryConnectionType,
+  type DeliveryOutcome,
+  type DeliveryRequest,
+} from '../targets/action-delivery-driver.js';
 import { config } from '../env.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import {
@@ -14,21 +18,8 @@ import {
   type PendingAction,
 } from './tar-logger.js';
 
-export interface DeliveryRequest {
-  targetSystem: string;
-  operation: TargetOperation;
-  targetId?: string;
-  payload: unknown;
-  idempotencyKey: string;
-}
-
-export interface DeliveryResponse {
-  httpStatus: number;
-  body: unknown;
-  externalId?: string;
-}
-
-export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryResponse>;
+export type { DeliveryRequest } from '../targets/action-delivery-driver.js';
+export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryOutcome>;
 
 export class DeliveryError extends Error {
   public constructor(message: string, public readonly ambiguous: boolean) {
@@ -41,6 +32,8 @@ export interface ActionDeliveryOptions {
   appClient: AppClient;
   deliver?: DeliveryFn;
   learningClient?: LearningClient;
+  connectionTypes?: Readonly<Record<string, ActionDeliveryConnectionType>>;
+  driverRegistry?: ActionDeliveryDriverRegistry;
   tarLogger?: TARLogger;
   claimTimeoutMs?: number;
   batchSize?: number;
@@ -73,6 +66,8 @@ export class ActionDelivery {
     this.tarLogger = options.tarLogger ?? new TARLogger();
     this.deliver = options.deliver ?? createDefaultDeliver(
       options.learningClient,
+      options.connectionTypes,
+      options.driverRegistry,
       options.mockOutbound ?? config.mockOutbound === 'true',
     );
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
@@ -161,9 +156,9 @@ export class ActionDelivery {
 
     const idempotencyKey =
       `${action.transaction_id}#${action.action_index}`;
-    let response: DeliveryResponse;
+    let outcome: DeliveryOutcome;
     try {
-      response = await this.deliver({
+      outcome = await this.deliver({
         targetSystem: action.target_system,
         operation: action.operation,
         ...(action.target_id ? { targetId: action.target_id } : {}),
@@ -187,15 +182,16 @@ export class ActionDelivery {
       return;
     }
 
-    if (!isSuccessHttpStatus(response.httpStatus)) {
+    const transport = parseTransportMetadata(outcome.transportMetadata);
+    if (outcome.status !== 'success') {
       this.recordOutcome(
         action,
-        response.httpStatus >= 500 && response.httpStatus <= 599,
-        `DELIVERY: target responded with HTTP ${response.httpStatus}`,
-        response.httpStatus,
-        response.body,
+        outcome.status === 'retryable_failure',
+        `DELIVERY: ${outcome.message}`,
+        transport.httpStatus,
+        transport.responsePayload,
         'DELIVERY',
-        false,
+        outcome.ambiguous ?? false,
         idempotencyKey,
       );
       return;
@@ -203,9 +199,9 @@ export class ActionDelivery {
 
     const completed = {
       at: formatSqlTimestamp(this.now()),
-      httpStatus: response.httpStatus,
-      responsePayload: response.body,
-      ...(response.externalId ? { externalId: response.externalId } : {}),
+      httpStatus: transport.httpStatus,
+      responsePayload: transport.responsePayload,
+      ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
     };
     let mappingIntent: MappingIntent | undefined;
     try {
@@ -214,8 +210,8 @@ export class ActionDelivery {
       this.recordTerminal(
         action,
         `CONTRACT: durable mapping intent is invalid: ${errorMessage(error)}`,
-        response.httpStatus,
-        response.body,
+        transport.httpStatus,
+        transport.responsePayload,
         completed,
       );
       return;
@@ -224,8 +220,8 @@ export class ActionDelivery {
       this.tarLogger.recordDeliveryAttempt(this.db, {
         ...attemptIdentity(action),
         status: 'SUCCESS',
-        httpStatus: response.httpStatus,
-        responsePayload: response.body,
+        httpStatus: transport.httpStatus,
+        responsePayload: transport.responsePayload,
         nextActionStatus: 'SUCCESS',
         idempotencyKey,
         deliveryCompleted: completed,
@@ -233,13 +229,13 @@ export class ActionDelivery {
       return;
     }
 
-    const externalId = mappingIntent.externalId ?? response.externalId;
+    const externalId = mappingIntent.externalId ?? outcome.externalId;
     if (!externalId) {
       this.recordTerminal(
         action,
         'DELIVERY: target response did not provide an external identifier',
-        response.httpStatus,
-        response.body,
+        transport.httpStatus,
+        transport.responsePayload,
         completed,
       );
       return;
@@ -254,8 +250,8 @@ export class ActionDelivery {
         action,
         retryable,
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
-        response.httpStatus,
-        response.body,
+        transport.httpStatus,
+        transport.responsePayload,
         'MAPPING_PERSISTENCE',
         false,
         idempotencyKey,
@@ -273,8 +269,8 @@ export class ActionDelivery {
     this.tarLogger.recordDeliveryAttempt(this.db, {
       ...attemptIdentity(action),
       status: 'SUCCESS',
-      httpStatus: response.httpStatus,
-      responsePayload: response.body,
+      httpStatus: transport.httpStatus,
+      responsePayload: transport.responsePayload,
       nextActionStatus: 'SUCCESS',
       idempotencyKey,
       deliveryCompleted: {
@@ -354,7 +350,7 @@ export class ActionDelivery {
     idempotencyKey?: string,
     completed?: {
       at: string;
-      httpStatus: number;
+      httpStatus: number | null;
       responsePayload: unknown;
     },
     nextState?: {
@@ -397,7 +393,7 @@ export class ActionDelivery {
     responsePayload: unknown = null,
     completed?: {
       at: string;
-      httpStatus: number;
+      httpStatus: number | null;
       responsePayload: unknown;
     },
   ): void {
@@ -473,35 +469,75 @@ function errorMessage(error: unknown): string {
 
 function createDefaultDeliver(
   learningClient?: LearningClient,
+  connectionTypes: Readonly<Record<string, ActionDeliveryConnectionType>> = {},
+  configuredRegistry?: ActionDeliveryDriverRegistry,
   mockOutbound = false,
 ): DeliveryFn {
   return async ({ targetSystem, operation, targetId, payload, idempotencyKey }) => {
-    if (targetSystem === 'learning' && learningClient) {
-      if (operation === 'createEmployee') {
-        return learningClient.createEmployee(payload, idempotencyKey);
+    const connectionType = connectionTypes[targetSystem];
+    const selectedType = connectionType
+      ?? (targetSystem === 'learning' && learningClient ? 'api' : undefined);
+    if (!selectedType) {
+      if (mockOutbound) {
+        return mockDeliveryOutcome(targetSystem, idempotencyKey);
       }
-      if (!targetId) {
-        throw new DeliveryError(
-          'Learning employee update requires a resolved target identifier',
-          false,
-        );
-      }
-      return learningClient.updateEmployee(
-        targetId,
-        payload,
-        idempotencyKey,
+      throw new DeliveryError(
+        `No System Connection configured for destination ${targetSystem}`,
+        false,
       );
     }
-    if (mockOutbound) {
-      return {
-        httpStatus: 200,
-        body: { mock: true, targetSystem },
-        externalId: `mock-${idempotencyKey}`,
-      };
+    const registry = configuredRegistry ?? new ActionDeliveryDriverRegistry();
+    if (
+      targetSystem === 'learning'
+      && learningClient
+      && !configuredRegistry
+    ) {
+      registry.register('learning', 'api', learningClient);
     }
-    throw new DeliveryError(
-      `No delivery client configured for target system ${targetSystem}`,
-      false,
-    );
+
+    let driver;
+    try {
+      driver = registry.resolve(targetSystem, selectedType);
+    } catch (error) {
+      if (mockOutbound) {
+        return mockDeliveryOutcome(targetSystem, idempotencyKey);
+      }
+      throw new DeliveryError(errorMessage(error), false);
+    }
+    return driver.deliver({
+      targetSystem,
+      operation,
+      ...(targetId ? { targetId } : {}),
+      payload,
+      idempotencyKey,
+    });
+  };
+}
+
+function mockDeliveryOutcome(
+  targetSystem: string,
+  idempotencyKey: string,
+): DeliveryOutcome {
+  return {
+    status: 'success',
+    externalId: `mock-${idempotencyKey}`,
+    transportMetadata: {
+      transport: 'mock',
+      body: { mock: true, targetSystem },
+    },
+  };
+}
+
+function parseTransportMetadata(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): {
+  httpStatus: number | null;
+  responsePayload: unknown;
+} {
+  return {
+    httpStatus: typeof metadata?.httpStatus === 'number'
+      ? metadata.httpStatus
+      : null,
+    responsePayload: metadata && 'body' in metadata ? metadata.body : null,
   };
 }

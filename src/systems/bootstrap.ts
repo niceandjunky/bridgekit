@@ -118,10 +118,13 @@ function createDefaultWorkerJobs(
   const learningConfig = systemConfigs.learning;
   const learningApi: Readonly<Record<string, string>> = learningConfig?.type === 'api'
     ? {
+        learningConnectionType: learningConfig.type,
         learningApiUrl: learningConfig.apiUrl,
         learningApiToken: learningConfig.apiToken,
       }
-    : {};
+    : learningConfig
+      ? { learningConnectionType: learningConfig.type }
+      : {};
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
