@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
 import { config } from '../env.js';
+import type {
+  ActionDeliveryDriver,
+  DeliveryOutcome,
+  DeliveryRequest,
+} from './action-delivery-driver.js';
 import { isSuccessHttpStatus } from './http-status.js';
 
 export interface LearningDeliveryResponse {
@@ -9,7 +14,7 @@ export interface LearningDeliveryResponse {
   externalId?: string;
 }
 
-export interface LearningClient {
+export interface LearningClient extends ActionDeliveryDriver {
   createEmployee(
     payload: unknown,
     idempotencyKey: string,
@@ -40,7 +45,7 @@ function isLoopbackUrl(url: string): boolean {
     || hostname === '[::1]';
 }
 
-export class HttpLearningClient implements LearningClient {
+export class LearningApiDriver implements LearningClient, ActionDeliveryDriver {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch | undefined;
 
@@ -52,6 +57,37 @@ export class HttpLearningClient implements LearningClient {
   private shouldMockOutbound(): boolean {
     return (this.options.mockOutbound ?? config.mockOutbound === 'true')
       && !isLoopbackUrl(this.baseUrl);
+  }
+
+  public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    if (
+      request.operation === 'updateEmployee'
+      && !request.targetId
+    ) {
+      return {
+        status: 'terminal_failure',
+        message: 'Learning employee update requires a resolved target identifier',
+      };
+    }
+
+    let response: LearningDeliveryResponse;
+    try {
+      response = request.operation === 'createEmployee'
+        ? await this.createEmployee(request.payload, request.idempotencyKey)
+        : await this.updateEmployee(
+            request.targetId ?? '',
+            request.payload,
+            request.idempotencyKey,
+          );
+    } catch (error) {
+      return {
+        status: 'retryable_failure',
+        ambiguous: true,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    return normalizeLearningResponse(response);
   }
 
   public async createEmployee(
@@ -132,6 +168,8 @@ export class HttpLearningClient implements LearningClient {
   }
 }
 
+export class HttpLearningClient extends LearningApiDriver {}
+
 function parseResponseBody(responseText: string): unknown {
   if (!responseText) {
     return null;
@@ -172,6 +210,26 @@ export class InMemoryLearningClient implements LearningClient {
     };
   }
 
+  public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    if (
+      request.operation === 'updateEmployee'
+      && !request.targetId
+    ) {
+      return {
+        status: 'terminal_failure',
+        message: 'Learning employee update requires a resolved target identifier',
+      };
+    }
+    const response = request.operation === 'createEmployee'
+      ? await this.createEmployee(request.payload, request.idempotencyKey)
+      : await this.updateEmployee(
+          request.targetId ?? '',
+          request.payload,
+          request.idempotencyKey,
+        );
+    return normalizeLearningResponse(response);
+  }
+
   public async updateEmployee(
     employeeId: string,
     payload: unknown,
@@ -185,4 +243,28 @@ export class InMemoryLearningClient implements LearningClient {
       body: { id: employeeId },
     };
   }
+}
+
+function normalizeLearningResponse(
+  response: LearningDeliveryResponse,
+): DeliveryOutcome {
+  const transportMetadata = {
+    transport: 'http',
+    httpStatus: response.httpStatus,
+    body: response.body,
+  };
+  if (isSuccessHttpStatus(response.httpStatus)) {
+    return {
+      status: 'success',
+      ...(response.externalId ? { externalId: response.externalId } : {}),
+      transportMetadata,
+    };
+  }
+  return {
+    status: response.httpStatus >= 500 && response.httpStatus <= 599
+      ? 'retryable_failure'
+      : 'terminal_failure',
+    message: `target responded with HTTP ${response.httpStatus}`,
+    transportMetadata,
+  };
 }

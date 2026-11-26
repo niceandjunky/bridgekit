@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
 import { initializeDatabase } from '../db/database.js';
+import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
 import {
   AppClientError,
   MockAppClient,
@@ -66,7 +67,13 @@ describe('ActionDelivery', () => {
       appClient: new MockAppClient(),
       deliver: async (request) => {
         calls.push(request);
-        return { httpStatus: 201, body: { id: 'learning-1' } };
+        return {
+          status: 'success',
+          transportMetadata: {
+            httpStatus: 201,
+            body: { id: 'learning-1' },
+          },
+        };
       },
     }).processPending();
 
@@ -102,6 +109,38 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({ status: 'processed' });
   });
 
+  it('selects a driver by destination System and Connection Type', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const apiRequests: DeliveryRequest[] = [];
+    const sqliteRequests: DeliveryRequest[] = [];
+    const drivers = new ActionDeliveryDriverRegistry()
+      .register('learning', 'api', {
+        async deliver(request) {
+          apiRequests.push(request);
+          return { status: 'success' };
+        },
+      })
+      .register('learning', 'sqlite', {
+        async deliver(request) {
+          sqliteRequests.push(request);
+          return { status: 'success' };
+        },
+      });
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      connectionTypes: { learning: 'api' },
+      driverRegistry: drivers,
+      mockOutbound: false,
+    }).processPending();
+
+    expect(apiRequests).toHaveLength(1);
+    expect(sqliteRequests).toEqual([]);
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
   it('treats destination 4xx as terminal and 5xx as retryable until the Action cap', async () => {
     const logger = new TARLogger();
     const terminalId = addAction(logger);
@@ -112,10 +151,24 @@ describe('ActionDelivery', () => {
       maxAttempts: 2,
       deliver: async (request) => {
         if (request.targetSystem === 'invalid') {
-          return { httpStatus: 422, body: { error: 'invalid' } };
+          return {
+            status: 'terminal_failure',
+            message: 'target rejected the Action',
+            transportMetadata: {
+              httpStatus: 422,
+              body: { error: 'invalid' },
+            },
+          };
         }
         retryCalls += 1;
-        return { httpStatus: 503, body: { attempt: retryCalls } };
+        return {
+          status: 'retryable_failure',
+          message: 'target is temporarily unavailable',
+          transportMetadata: {
+            httpStatus: 503,
+            body: { attempt: retryCalls },
+          },
+        };
       },
     });
     db.prepare('UPDATE actions SET target_system = ? WHERE transaction_id = ?')
@@ -131,13 +184,13 @@ describe('ActionDelivery', () => {
       .get(retryId)).toEqual({ status: 'FAILED', delivery_attempts: 2 });
     expect(retryCalls).toBe(2);
     expect(db.prepare(`
-      SELECT status, attempt_number
+      SELECT status, attempt_number, ambiguous
       FROM action_delivery_attempts
       WHERE action_id = (SELECT id FROM actions WHERE transaction_id = ?)
       ORDER BY attempt_number
     `).all(retryId)).toEqual([
-      { status: 'RETRY_PENDING', attempt_number: 1 },
-      { status: 'FAILED', attempt_number: 2 },
+      { status: 'RETRY_PENDING', attempt_number: 1, ambiguous: 0 },
+      { status: 'FAILED', attempt_number: 2, ambiguous: 0 },
     ]);
   });
 
@@ -155,7 +208,10 @@ describe('ActionDelivery', () => {
         if (attempt === 1) {
           throw new Error('connection closed after request');
         }
-        return { httpStatus: 200, body: { ok: true } };
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
       },
     });
 
@@ -232,7 +288,10 @@ describe('ActionDelivery', () => {
       maxAttempts: 2,
       deliver: async () => {
         deliveries += 1;
-        return { httpStatus: 200, body: { ok: true } };
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
       },
     });
 
@@ -266,6 +325,17 @@ describe('ActionDelivery', () => {
 
     expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
       .get(transactionId)).toEqual({ status: 'SUCCESS' });
+    expect(db.prepare(`
+      SELECT http_status, response_payload
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      http_status: null,
+      response_payload: JSON.stringify({
+        mock: true,
+        targetSystem: 'learning',
+      }),
+    });
   });
 
   it('persists a successful mapping after delivery without redelivering', async () => {
@@ -299,9 +369,12 @@ describe('ActionDelivery', () => {
       deliver: async () => {
         deliveries += 1;
         return {
-          httpStatus: 201,
-          body: { id: 'learning-1' },
+          status: 'success',
           externalId: 'learning-1',
+          transportMetadata: {
+            httpStatus: 201,
+            body: { id: 'learning-1' },
+          },
         };
       },
     });
@@ -344,10 +417,16 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
-      deliver: async (request) => ({
-        httpStatus: request.targetSystem === 'bad' ? 400 : 200,
-        body: {},
-      }),
+      deliver: async (request) => request.targetSystem === 'bad'
+        ? {
+            status: 'terminal_failure',
+            message: 'target rejected the Action',
+            transportMetadata: { httpStatus: 400, body: {} },
+          }
+        : {
+            status: 'success',
+            transportMetadata: { httpStatus: 200, body: {} },
+          },
     }).processPending();
 
     expect(db.prepare('SELECT transaction_id, status FROM actions ORDER BY transaction_id')
@@ -357,5 +436,41 @@ describe('ActionDelivery', () => {
       ]));
     expect(db.prepare('SELECT COUNT(*) AS count FROM triggers WHERE status = ?')
       .get('processed')).toEqual({ count: 2 });
+  });
+
+  it.each([
+    {
+      name: 'unconfigured System Connection',
+      options: {},
+      message: 'No System Connection configured for destination learning',
+    },
+    {
+      name: 'unsupported capability',
+      options: {
+        connectionTypes: { learning: 'sqlite' as const },
+        driverRegistry: new ActionDeliveryDriverRegistry(),
+      },
+      message: 'No Action Delivery Driver registered for learning/sqlite',
+    },
+  ])('fails explicitly for an $name', async ({ options, message }) => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      mockOutbound: false,
+      ...options,
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: expect.stringContaining(message),
+    });
   });
 });

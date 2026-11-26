@@ -5,7 +5,11 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { ActionDelivery } from '../webhooks/action-delivery.js';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
-import { HttpLearningClient } from '../targets/learning-client.js';
+import {
+  ActionDeliveryDriverRegistry,
+  type ActionDeliveryConnectionType,
+} from '../targets/action-delivery-driver.js';
+import { LearningApiDriver } from '../targets/learning-client.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
@@ -15,6 +19,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export interface ActionDeliveryWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  learningConnectionType?: ActionDeliveryConnectionType;
   learningApiUrl?: string;
   learningApiToken?: string;
   mockOutbound?: boolean;
@@ -23,6 +28,7 @@ export interface ActionDeliveryWorkerData {
 const actionDeliveryWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
+  learningConnectionType: z.enum(['sqlite', 'api']).optional(),
   learningApiUrl: z.url().optional(),
   learningApiToken: z.string().min(1).optional(),
   mockOutbound: z.boolean().optional(),
@@ -40,20 +46,31 @@ export async function runActionDeliveryWorker(
   try {
     const learningApiUrl = configData?.learningApiUrl;
     const learningApiToken = configData?.learningApiToken;
+    const learningConnectionType = configData?.learningConnectionType
+      ?? (learningApiUrl && learningApiToken ? 'api' : undefined);
+    const driverRegistry = new ActionDeliveryDriverRegistry();
+    if (
+      learningConnectionType === 'api'
+      && learningApiUrl
+      && learningApiToken
+    ) {
+      driverRegistry.register('learning', 'api', new LearningApiDriver({
+        baseUrl: learningApiUrl,
+        token: learningApiToken,
+        mockOutbound: configData?.mockOutbound
+          ?? config.mockOutbound === 'true',
+      }));
+    }
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db),
       mockOutbound: configData?.mockOutbound
         ?? config.mockOutbound === 'true',
-      ...(learningApiUrl && learningApiToken
+      ...(learningConnectionType
         ? {
-            learningClient: new HttpLearningClient({
-              baseUrl: learningApiUrl,
-              token: learningApiToken,
-              mockOutbound: configData?.mockOutbound
-                ?? config.mockOutbound === 'true',
-            }),
+            connectionTypes: { learning: learningConnectionType },
           }
         : {}),
+      driverRegistry,
       maxAttempts: config.actionDeliveryMaxAttempts,
     });
     const delivered = await delivery.processPending();

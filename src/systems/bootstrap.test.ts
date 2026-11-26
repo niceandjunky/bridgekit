@@ -319,6 +319,7 @@ describe('bootstrap', () => {
       (worker: { name: string }) => worker.name === 'action-delivery-worker',
     ).worker.workerData).toEqual(expect.objectContaining({
       dbPath: '/data/custom-bridgekit.db',
+      learningConnectionType: 'api',
       learningApiUrl: 'https://learning.example.test/api',
       learningApiToken: 'learning-token',
     }));

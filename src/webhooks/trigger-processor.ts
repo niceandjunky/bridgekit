@@ -17,7 +17,6 @@ import type { DeliveryFn } from './action-delivery.js';
 export {
   DeliveryError,
   type DeliveryRequest,
-  type DeliveryResponse,
   type DeliveryFn,
 } from './action-delivery.js';
 

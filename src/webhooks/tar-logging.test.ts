@@ -134,7 +134,10 @@ describe('TAR Logging', () => {
     }).processPending();
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
-      deliver: async () => ({ httpStatus: 200, body: {} }),
+      deliver: async () => ({
+        status: 'success',
+        transportMetadata: { httpStatus: 200, body: {} },
+      }),
     }).processPending();
     return processed;
   }
