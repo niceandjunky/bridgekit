@@ -22,6 +22,10 @@ A domain translation that prepares required identity references and deterministi
 
 One validated runtime configuration for a named System. A connection records its selected Connection Type and only the credentials or database path required by that branch. External System Connections are optional; an unavailable destination produces an explicit Action Delivery failure.
 
+### System Definition
+
+The stable Bridgekit registration of a System's machine name, label, role, and enabled state. Transport credentials and data contracts are related configuration, not properties that identify the System.
+
 ### Connection Type
 
 The selected capability boundary for a System Connection. Current external values are `api` and `sqlite`; the APP System supports only `sqlite`.
@@ -122,7 +126,7 @@ The age policy governing how long authoritative Trigger history remains availabl
 
 ### System Mapping / Mapping
 
-A durable association between an APP-owned canonical identity and that entity's identifier in one external system.
+A durable association between an APP Entity Record and one external system record. At most one active mapping exists in either direction for one entity type and system; inactive history is archived rather than discarded.
 
 ### APP Identity Store
 
@@ -135,6 +139,42 @@ The entity that a current Adapter creates or updates in the destination system.
 ### Referenced Entity
 
 An entity that the primary entity depends on, such as a manager. A referenced identity must already be mapped when the Adapter needs it.
+
+### Canonical Entity Definition
+
+The Bridgekit-owned declaration of one logical entity, its fields, and its relationships. It describes the shared domain shape; it does not represent a real entity instance.
+
+_Avoid:_ Canonical Schema when referring to this domain model.
+
+### Canonical Identity
+
+The stable UUID of one APP Entity Record. External system identifiers remain in System Mappings and never define canonical identity.
+
+### APP Entity Record
+
+One real canonical identity held by the APP Database, with the current subset of persistent values needed for identity and cross-system matching.
+
+### System Entity Contract
+
+One system's declared representation of an entity, including its local names and the fields that participate in transfer or identity matching. Each participating local entity and field maps through the Canonical Entity Definition.
+
+_Avoid:_ System Schema, external schema definition.
+
+### Current Identity Projection
+
+The current, minimal set of canonical values stored with an APP Entity Record for matching and routing. It is not an authoritative history of the entity's business state.
+
+### Identity Field
+
+A canonical field whose normalised value participates in matching APP Entity Records across systems. Its matching role and every system allowed to authoritatively supply it are explicit.
+
+### Mapping Transform
+
+A named, testable conversion between declared fields in a System Entity Contract and fields or relationships in a Canonical Entity Definition. Simple mappings may be direct; joins, splits, and value conversions use transforms.
+
+### Entity Specialisation
+
+A Canonical Entity Definition with its own identity lifecycle and relationship to a base entity. It inherits base fields logically without physically duplicating those values in its APP Entity Record.
 
 ### AppClient
 
