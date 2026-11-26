@@ -28,14 +28,12 @@ export interface WorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   retentionDays: number;
-  cleanupIntervalMs: number;
 }
 
 const cleanupWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   retentionDays: z.number().int().positive(),
-  cleanupIntervalMs: z.number().int().positive(),
 });
 
 /**
