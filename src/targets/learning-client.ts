@@ -60,16 +60,10 @@ export class LearningApiDriver implements LearningClient {
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
-    if (
-      request.operation === 'updateEmployee'
-      && !request.targetId
-    ) {
-      return {
-        status: 'terminal_failure',
-        message: 'Learning employee update requires a resolved target identifier',
-      };
-    }
-    if (!this.fetchImpl && this.shouldMockOutbound()) {
+    return deliverLearningOperation(this, request, () => {
+      if (!this.shouldMockOutbound()) {
+        return undefined;
+      }
       const externalId = request.operation === 'createEmployee'
         ? `mock-${request.idempotencyKey}`
         : request.targetId;
@@ -81,18 +75,14 @@ export class LearningApiDriver implements LearningClient {
           body: { id: externalId, mock: true },
         },
       };
-    }
-    return deliverLearningOperation(this, request);
+    });
   }
 
   public async createEmployee(
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse> {
-    if (
-      !this.fetchImpl &&
-      this.shouldMockOutbound()
-    ) {
+    if (this.shouldMockOutbound()) {
       return {
         httpStatus: 200,
         body: { id: `mock-${idempotencyKey}`, mock: true },
@@ -131,10 +121,7 @@ export class LearningApiDriver implements LearningClient {
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse> {
-    if (
-      !this.fetchImpl &&
-      this.shouldMockOutbound()
-    ) {
+    if (this.shouldMockOutbound()) {
       return {
         httpStatus: 200,
         body: { id: employeeId, mock: true },
@@ -227,6 +214,7 @@ export class InMemoryLearningClient implements LearningClient {
 async function deliverLearningOperation(
   client: Pick<LearningClient, 'createEmployee' | 'updateEmployee'>,
   request: DeliveryRequest,
+  mockOutcome?: () => DeliveryOutcome | undefined,
 ): Promise<DeliveryOutcome> {
   if (
     request.operation === 'updateEmployee'
@@ -236,6 +224,10 @@ async function deliverLearningOperation(
       status: 'terminal_failure',
       message: 'Learning employee update requires a resolved target identifier',
     };
+  }
+  const mocked = mockOutcome?.();
+  if (mocked) {
+    return mocked;
   }
   try {
     const response = request.operation === 'createEmployee'

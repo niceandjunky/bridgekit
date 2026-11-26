@@ -10,6 +10,7 @@ describe('HttpLearningClient', () => {
     const driver = new LearningApiDriver({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
+      mockOutbound: false,
       fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
         JSON.stringify({ id: 'learning-42' }),
         { status: 201, headers: { 'Content-Type': 'application/json' } },
@@ -44,6 +45,7 @@ describe('HttpLearningClient', () => {
     const driver = new LearningApiDriver({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
+      mockOutbound: false,
       fetch: fetchRequest,
     });
     const request = {
@@ -86,6 +88,7 @@ describe('HttpLearningClient', () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
+      mockOutbound: false,
       fetch: fetchRequest,
     });
 
@@ -122,6 +125,7 @@ describe('HttpLearningClient', () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
+      mockOutbound: false,
       fetch: fetchRequest,
     });
 
@@ -157,6 +161,7 @@ describe('HttpLearningClient', () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
+      mockOutbound: false,
       fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
         'invalid employee',
         { status: 422 },
@@ -173,10 +178,12 @@ describe('HttpLearningClient', () => {
   });
 
   it('short-circuits non-loopback outbound calls in mock mode', async () => {
+    const fetchRequest = vi.fn<typeof fetch>();
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
       mockOutbound: true,
+      fetch: fetchRequest,
     });
 
     await expect(client.createEmployee(
@@ -187,6 +194,7 @@ describe('HttpLearningClient', () => {
       body: { id: 'mock-transaction-1#0', mock: true },
       externalId: 'mock-transaction-1#0',
     });
+    expect(fetchRequest).not.toHaveBeenCalled();
   });
 
   it('allows controlled loopback boundaries in mock mode', async () => {
