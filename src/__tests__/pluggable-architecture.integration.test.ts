@@ -346,6 +346,7 @@ describe('pluggable architecture integration', () => {
     const delivery = new ActionDelivery(database, {
       appClient,
       learningClient,
+      connectionTypes: { learning: 'api' },
     });
 
     expect(await processor.processPending()).toBe(1);

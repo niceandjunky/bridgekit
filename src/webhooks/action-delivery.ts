@@ -472,9 +472,7 @@ function createDefaultDeliver(
   configuredRegistry?: ActionDeliveryDriverRegistry,
 ): DeliveryFn {
   return async ({ targetSystem, operation, targetId, payload, idempotencyKey }) => {
-    const connectionType = connectionTypes[targetSystem];
-    const selectedType = connectionType
-      ?? (targetSystem === 'learning' && learningClient ? 'api' : undefined);
+    const selectedType = connectionTypes[targetSystem];
     if (!selectedType) {
       throw new DeliveryError(
         `No System Connection configured for destination ${targetSystem}`,
