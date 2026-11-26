@@ -45,7 +45,7 @@ function isLoopbackUrl(url: string): boolean {
     || hostname === '[::1]';
 }
 
-export class LearningApiDriver implements LearningClient, ActionDeliveryDriver {
+export class LearningApiDriver implements LearningClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch | undefined;
 
@@ -69,25 +69,20 @@ export class LearningApiDriver implements LearningClient, ActionDeliveryDriver {
         message: 'Learning employee update requires a resolved target identifier',
       };
     }
-
-    let response: LearningDeliveryResponse;
-    try {
-      response = request.operation === 'createEmployee'
-        ? await this.createEmployee(request.payload, request.idempotencyKey)
-        : await this.updateEmployee(
-            request.targetId ?? '',
-            request.payload,
-            request.idempotencyKey,
-          );
-    } catch (error) {
+    if (!this.fetchImpl && this.shouldMockOutbound()) {
+      const externalId = request.operation === 'createEmployee'
+        ? `mock-${request.idempotencyKey}`
+        : request.targetId;
       return {
-        status: 'retryable_failure',
-        ambiguous: true,
-        message: error instanceof Error ? error.message : String(error),
+        status: 'success',
+        ...(externalId ? { externalId } : {}),
+        transportMetadata: {
+          transport: 'mock',
+          body: { id: externalId, mock: true },
+        },
       };
     }
-
-    return normalizeLearningResponse(response);
+    return deliverLearningOperation(this, request);
   }
 
   public async createEmployee(
@@ -168,7 +163,7 @@ export class LearningApiDriver implements LearningClient, ActionDeliveryDriver {
   }
 }
 
-export class HttpLearningClient extends LearningApiDriver {}
+export { LearningApiDriver as HttpLearningClient };
 
 function parseResponseBody(responseText: string): unknown {
   if (!responseText) {
@@ -211,23 +206,7 @@ export class InMemoryLearningClient implements LearningClient {
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
-    if (
-      request.operation === 'updateEmployee'
-      && !request.targetId
-    ) {
-      return {
-        status: 'terminal_failure',
-        message: 'Learning employee update requires a resolved target identifier',
-      };
-    }
-    const response = request.operation === 'createEmployee'
-      ? await this.createEmployee(request.payload, request.idempotencyKey)
-      : await this.updateEmployee(
-          request.targetId ?? '',
-          request.payload,
-          request.idempotencyKey,
-        );
-    return normalizeLearningResponse(response);
+    return deliverLearningOperation(this, request);
   }
 
   public async updateEmployee(
@@ -241,6 +220,37 @@ export class InMemoryLearningClient implements LearningClient {
     return {
       httpStatus: 200,
       body: { id: employeeId },
+    };
+  }
+}
+
+async function deliverLearningOperation(
+  client: Pick<LearningClient, 'createEmployee' | 'updateEmployee'>,
+  request: DeliveryRequest,
+): Promise<DeliveryOutcome> {
+  if (
+    request.operation === 'updateEmployee'
+    && !request.targetId
+  ) {
+    return {
+      status: 'terminal_failure',
+      message: 'Learning employee update requires a resolved target identifier',
+    };
+  }
+  try {
+    const response = request.operation === 'createEmployee'
+      ? await client.createEmployee(request.payload, request.idempotencyKey)
+      : await client.updateEmployee(
+          request.targetId ?? '',
+          request.payload,
+          request.idempotencyKey,
+        );
+    return normalizeLearningResponse(response);
+  } catch (error) {
+    return {
+      status: 'retryable_failure',
+      ambiguous: true,
+      message: error instanceof Error ? error.message : String(error),
     };
   }
 }

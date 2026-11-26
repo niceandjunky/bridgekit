@@ -19,6 +19,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export interface ActionDeliveryWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  systemConnectionTypes?: Readonly<
+    Record<string, ActionDeliveryConnectionType>
+  >;
   learningConnectionType?: ActionDeliveryConnectionType;
   learningApiUrl?: string;
   learningApiToken?: string;
@@ -28,6 +31,10 @@ export interface ActionDeliveryWorkerData {
 const actionDeliveryWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
+  systemConnectionTypes: z.record(
+    z.string(),
+    z.enum(['sqlite', 'api']),
+  ).optional(),
   learningConnectionType: z.enum(['sqlite', 'api']).optional(),
   learningApiUrl: z.url().optional(),
   learningApiToken: z.string().min(1).optional(),
@@ -46,8 +53,13 @@ export async function runActionDeliveryWorker(
   try {
     const learningApiUrl = configData?.learningApiUrl;
     const learningApiToken = configData?.learningApiToken;
-    const learningConnectionType = configData?.learningConnectionType
-      ?? (learningApiUrl && learningApiToken ? 'api' : undefined);
+    const connectionTypes = configData?.systemConnectionTypes
+      ?? (configData?.learningConnectionType
+        ? { learning: configData.learningConnectionType }
+        : learningApiUrl && learningApiToken
+          ? { learning: 'api' as const }
+          : {});
+    const learningConnectionType = connectionTypes.learning;
     const driverRegistry = new ActionDeliveryDriverRegistry();
     if (
       learningConnectionType === 'api'
@@ -65,11 +77,7 @@ export async function runActionDeliveryWorker(
       appClient: new AppDatabaseClient(db),
       mockOutbound: configData?.mockOutbound
         ?? config.mockOutbound === 'true',
-      ...(learningConnectionType
-        ? {
-            connectionTypes: { learning: learningConnectionType },
-          }
-        : {}),
+      connectionTypes,
       driverRegistry,
       maxAttempts: config.actionDeliveryMaxAttempts,
     });
