@@ -116,7 +116,6 @@ class ValidatedContractRegistry implements ContractRegistry {
       if (entity.parentEntity !== undefined && this.#hasInheritanceCycle(entity)) {
         throw new Error(`canonical entity inheritance cycle involving ${entity.name}`);
       }
-
       const tableKey = entity.tableName.toLowerCase();
       const existingTable = tableNames.get(tableKey);
       if (existingTable !== undefined) {
@@ -178,6 +177,17 @@ class ValidatedContractRegistry implements ContractRegistry {
           );
         }
       }
+
+      if (
+        entity.parentEntity !== undefined &&
+        !entity.relationships.some((relationship) =>
+          relationship.targetEntity === entity.parentEntity,
+        )
+      ) {
+        throw new Error(
+          `${entity.name} must declare a relationship to parent entity ${entity.parentEntity}`,
+        );
+      }
     }
 
     for (const transform of configuration.transforms) {
@@ -234,18 +244,21 @@ class ValidatedContractRegistry implements ContractRegistry {
           throw new Error(`physical local path collision at ${contract.name}:${field.localPath}`);
         }
         localNames.add(field.localPath);
-        if (field.correspondence !== 'ignored') {
+        if (field.correspondence === 'direct') {
           this.#validateCanonicalPath(contract, field.canonicalPath, 'field');
-          if (field.correspondence === 'transform' && !this.#transforms.has(field.transform)) {
+        }
+        if (field.correspondence === 'transform') {
+          for (const canonicalPath of field.canonicalPaths) {
+            this.#validateCanonicalPath(contract, canonicalPath, 'field');
+          }
+          if (!this.#transforms.has(field.transform)) {
             throw new Error(`${contract.name} references missing transform ${field.transform}`);
           }
-          if (field.correspondence === 'transform') {
-            this.#validateTransformTarget(
-              this.getTransform(field.transform),
-              field.canonicalPath,
-              field.direction,
-            );
-          }
+          this.#validateTransformTargets(
+            this.getTransform(field.transform),
+            field.canonicalPaths,
+            field.direction,
+          );
         }
         this.#validateDirection(contract, field.direction);
       }
@@ -277,22 +290,26 @@ class ValidatedContractRegistry implements ContractRegistry {
     }
   }
 
-  #validateTransformTarget(
+  #validateTransformTargets(
     transform: MappingTransformDefinition,
-    canonicalPath: string,
+    canonicalPaths: readonly string[],
     direction: 'inbound' | 'outbound' | 'bidirectional',
   ): void {
-    const inboundTarget =
-      direction !== 'inbound' || transform.outputPaths.includes(canonicalPath);
-    const outboundTarget =
-      direction !== 'outbound' || transform.inputPaths.includes(canonicalPath);
-    const bidirectionalTarget =
-      direction !== 'bidirectional' ||
-      (transform.inputPaths.includes(canonicalPath) &&
-        transform.outputPaths.includes(canonicalPath));
-    if (!inboundTarget || !outboundTarget || !bidirectionalTarget) {
+    const expectedPaths =
+      direction === 'inbound'
+        ? transform.outputPaths
+        : direction === 'outbound'
+          ? transform.inputPaths
+          : this.#samePaths(transform.inputPaths, transform.outputPaths)
+            ? transform.inputPaths
+            : [];
+    if (
+      canonicalPaths.length !== expectedPaths.length ||
+      !canonicalPaths.every((path, index) => path === expectedPaths[index])
+    ) {
       throw new Error(
-        `transform ${transform.name} does not target ${canonicalPath} for ${direction} mapping`,
+        `transform ${transform.name} does not target the complete canonical path set ` +
+          `[${canonicalPaths.join(', ')}] for ${direction} mapping`,
       );
     }
   }

@@ -63,6 +63,7 @@ export const canonicalEntityDefinitionSchema = z
     version: versionSchema.default('0.1.0'),
     label: z.string().trim().min(1).optional(),
     labelPlural: z.string().trim().min(1).optional(),
+    identityStrategy: z.literal('app-uuid').default('app-uuid'),
     parentEntity: nameSchema.optional(),
     tableName: physicalNameSchema,
     fields: z.array(canonicalFieldSchema),
@@ -101,7 +102,7 @@ const systemContractFieldSchema = z.discriminatedUnion('correspondence', [
   z
     .object({
       ...contractFieldBase,
-      canonicalPath: pathSchema,
+      canonicalPaths: z.array(pathSchema).min(1),
       correspondence: z.literal('transform'),
       transform: nameSchema,
     })

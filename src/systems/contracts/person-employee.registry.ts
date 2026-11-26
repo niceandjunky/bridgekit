@@ -20,6 +20,7 @@ export const personEntityDefinition = defineCanonicalEntity({
   version: '0.1.0',
   label: 'Person',
   labelPlural: 'People',
+  identityStrategy: 'app-uuid',
   tableName: 'people',
   fields: [
     {
@@ -60,6 +61,7 @@ export const employeeEntityDefinition = defineCanonicalEntity({
   version: '0.1.0',
   label: 'Employee',
   labelPlural: 'Employees',
+  identityStrategy: 'app-uuid',
   parentEntity: 'Person',
   tableName: 'employees',
   fields: [
@@ -75,6 +77,14 @@ export const employeeEntityDefinition = defineCanonicalEntity({
     },
   ],
   relationships: [
+    {
+      name: 'person',
+      targetEntity: 'Person',
+      cardinality: 'many-to-one',
+      resolution: 'identity',
+      persistence: 'persistent',
+      columnName: 'person_id',
+    },
     {
       name: 'manager',
       targetEntity: 'Employee',
@@ -163,7 +173,7 @@ export const hrEmployeeContract = defineSystemEntityContract({
     {
       name: 'displayName',
       localPath: 'data.displayName',
-      canonicalPath: 'Person.firstName',
+      canonicalPaths: ['Person.firstName', 'Person.lastName'],
       direction: 'inbound',
       required: false,
       correspondence: 'transform',
