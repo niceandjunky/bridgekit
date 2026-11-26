@@ -182,7 +182,6 @@ describe('ActionDelivery', () => {
           learning: {
             type: 'sqlite',
             connectionString,
-            pollIntervalMinutes: 60,
           },
         },
       }).processPending();

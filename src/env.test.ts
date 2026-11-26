@@ -19,7 +19,6 @@ describe('per-system environment configuration', () => {
     expect(systems.app).toEqual({
       type: 'sqlite',
       connectionString: path.resolve('./data/app.db'),
-      pollIntervalMinutes: 360,
     });
   });
 
@@ -69,7 +68,6 @@ describe('per-system environment configuration', () => {
     expect(systems.learning).toEqual({
       type: 'sqlite',
       connectionString: externalPath,
-      pollIntervalMinutes: 60,
     });
     expect(existsSync(externalPath)).toBe(false);
   });
@@ -87,7 +85,6 @@ describe('per-system environment configuration', () => {
       type: 'api',
       apiUrl: 'https://learning.example.test/api',
       apiToken: 'learning-token',
-      pollIntervalMinutes: 60,
     });
     expect(systems.learning).not.toHaveProperty('connectionString');
   });
@@ -124,31 +121,29 @@ describe('per-system environment configuration', () => {
     expect(systems).not.toHaveProperty('hr');
   });
 
-  it('validates per-system polling intervals', () => {
-    expect(validateSystemConfigs({
-      APP_CONNECTION_TYPE: 'sqlite',
-      APP_CONNECTION_STRING: ':memory:',
-      HR_CONNECTION_TYPE: 'api',
-      HR_API_URL: 'https://hr.example.test/api',
-      HR_API_TOKEN: 'hr-token',
-      HR_POLL_INTERVAL_MINUTES: '15',
-    }).hr?.pollIntervalMinutes).toBe(15);
-    expect(() => validateSystemConfigs({
+  it('does not validate removed system polling settings', () => {
+    const systems = validateSystemConfigs({
       APP_CONNECTION_TYPE: 'sqlite',
       APP_CONNECTION_STRING: ':memory:',
       HR_CONNECTION_TYPE: 'api',
       HR_API_URL: 'https://hr.example.test/api',
       HR_API_TOKEN: 'hr-token',
       HR_POLL_INTERVAL_MINUTES: '0',
-    })).toThrow('HR_POLL_INTERVAL_MINUTES must be a positive integer');
+    });
+
+    expect(systems.hr).toEqual({
+      type: 'api',
+      apiUrl: 'https://hr.example.test/api',
+      apiToken: 'hr-token',
+    });
   });
 });
 
 describe('env schema', () => {
   it('validates separate processing and delivery attempt caps', () => {
     expect(envSchema.parse({ HMAC_VERIFY: 'false' })).toMatchObject({
-      TRIGGER_PROCESSING_MAX_ATTEMPTS: 5,
-      ACTION_DELIVERY_MAX_ATTEMPTS: 5,
+      TRIGGER_PROCESSING_MAX_ATTEMPTS: 3,
+      ACTION_DELIVERY_MAX_ATTEMPTS: 3,
     });
     expect(envSchema.parse({
       HMAC_VERIFY: 'false',
@@ -162,6 +157,37 @@ describe('env schema', () => {
       HMAC_VERIFY: 'false',
       ACTION_DELIVERY_MAX_ATTEMPTS: '0',
     })).toThrow(/ACTION_DELIVERY_MAX_ATTEMPTS must be a positive integer/);
+  });
+
+  it('validates worker schedules in seconds', () => {
+    expect(envSchema.parse({ HMAC_VERIFY: 'false' })).toMatchObject({
+      PROCESSING_INTERVAL_SECONDS: 10,
+      CLEANUP_INTERVAL_SECONDS: 3600,
+    });
+    expect(envSchema.parse({
+      HMAC_VERIFY: 'false',
+      PROCESSING_INTERVAL_SECONDS: '2',
+      CLEANUP_INTERVAL_SECONDS: '600',
+    })).toMatchObject({
+      PROCESSING_INTERVAL_SECONDS: 2,
+      CLEANUP_INTERVAL_SECONDS: 600,
+    });
+    expect(envSchema.parse({
+      HMAC_VERIFY: 'false',
+      PROCESSING_INTERVAL_MS: '2',
+      CLEANUP_INTERVAL_MS: '600',
+    })).toMatchObject({
+      PROCESSING_INTERVAL_SECONDS: 10,
+      CLEANUP_INTERVAL_SECONDS: 3600,
+    });
+    expect(() => envSchema.parse({
+      HMAC_VERIFY: 'false',
+      PROCESSING_INTERVAL_SECONDS: '0',
+    })).toThrow(/PROCESSING_INTERVAL_SECONDS must be a positive integer/);
+    expect(() => envSchema.parse({
+      HMAC_VERIFY: 'false',
+      CLEANUP_INTERVAL_SECONDS: '0',
+    })).toThrow(/CLEANUP_INTERVAL_SECONDS must be a positive integer/);
   });
 
   it('applies one retention policy to authoritative APP records', () => {

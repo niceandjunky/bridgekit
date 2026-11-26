@@ -61,7 +61,6 @@ describe('cleanup worker', () => {
     await runCleanupWorker({
       dbPath,
       retentionDays: 30,
-      cleanupIntervalMs: 1000,
     });
 
     const cleaned = initializeDatabase(dbPath);
@@ -92,7 +91,6 @@ describe('cleanup worker', () => {
     await expect(runCleanupWorker({
       dbPath,
       retentionDays: 30,
-      cleanupIntervalMs: 1000,
     })).resolves.toBeUndefined();
 
     const cleaned = initializeDatabase(dbPath);

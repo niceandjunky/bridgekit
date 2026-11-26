@@ -137,7 +137,7 @@ function createDefaultWorkerJobs(
     {
       name: 'processing-worker',
       path: path.join(workerRoot, `processing-worker${workerExtension}`),
-      interval: config.processingIntervalMs,
+      interval: config.processingIntervalSeconds * 1000,
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
@@ -152,7 +152,7 @@ function createDefaultWorkerJobs(
         workerRoot,
         `action-delivery-worker${workerExtension}`,
       ),
-      interval: config.processingIntervalMs,
+      interval: config.processingIntervalSeconds * 1000,
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
@@ -168,14 +168,13 @@ function createDefaultWorkerJobs(
     {
       name: 'cleanup-worker',
       path: path.join(workerRoot, `cleanup-worker${workerExtension}`),
-      interval: config.cleanupIntervalMs,
+      interval: config.cleanupIntervalSeconds * 1000,
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
           driver: appConfig.type,
           retentionDays: config.retentionDays,
-          cleanupIntervalMs: config.cleanupIntervalMs,
         },
       },
     },
