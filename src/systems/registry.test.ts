@@ -6,6 +6,7 @@ import {
   validatePolicies,
   validateRegistry,
 } from './registry.js';
+import { personEmployeeRegistry } from './contracts/person-employee.registry.js';
 
 describe('system registry', () => {
   it('declares registered systems without fixing their connection types', () => {
@@ -15,6 +16,17 @@ describe('system registry', () => {
     });
     expect(SYSTEM_REGISTRY.hr).not.toHaveProperty('type');
     expect(SYSTEM_REGISTRY.learning).not.toHaveProperty('type');
+  });
+
+  it('uses System Definitions from the contract registry for HR and Learning', () => {
+    expect(SYSTEM_REGISTRY.hr).toEqual({
+      enabled: personEmployeeRegistry.getSystem('hr').enabled,
+      description: personEmployeeRegistry.getSystem('hr').label,
+    });
+    expect(SYSTEM_REGISTRY.learning).toEqual({
+      enabled: personEmployeeRegistry.getSystem('learning').enabled,
+      description: personEmployeeRegistry.getSystem('learning').label,
+    });
   });
 
   it('always keeps app enabled', () => {

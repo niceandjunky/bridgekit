@@ -41,7 +41,13 @@ describe('contract registry', () => {
       parentEntity: 'Person',
       tableName: 'employees',
       fields: [{ name: 'employeeNumber', type: 'string', persistence: 'persistent' }],
-      relationships: [],
+      relationships: [
+        {
+          name: 'person',
+          targetEntity: 'Person',
+          cardinality: 'many-to-one',
+        },
+      ],
     });
     const hr = defineSystem({ name: 'hr', label: 'Human Resources', role: 'bidirectional' });
     const displayName = defineMappingTransform({
@@ -88,7 +94,7 @@ describe('contract registry', () => {
         {
           name: 'displayName',
           localPath: 'profile.display_name',
-          canonicalPath: 'Person.displayName',
+          canonicalPaths: ['Person.displayName'],
           direction: 'inbound',
           correspondence: 'transform',
           required: false,
@@ -617,7 +623,7 @@ function validConfiguration(): RegistryConfiguration {
       {
         name: 'identifier',
         localPath: 'records.identifier',
-        canonicalPath: 'Entity.identifier',
+        canonicalPaths: ['Entity.identifier'],
         direction: 'inbound',
         correspondence: 'transform',
         transform: 'identity-transform',

@@ -51,6 +51,7 @@ const canonicalRelationshipSchema = z
     name: nameSchema,
     targetEntity: nameSchema,
     cardinality: z.enum(['one-to-one', 'one-to-many', 'many-to-one', 'many-to-many']),
+    resolution: z.literal('identity').default('identity'),
     persistence: z.enum(['persistent', 'transient']).default('persistent'),
     columnName: physicalNameSchema.optional(),
   })
@@ -59,12 +60,20 @@ const canonicalRelationshipSchema = z
 export const canonicalEntityDefinitionSchema = z
   .object({
     name: nameSchema,
+    version: versionSchema.default('0.1.0'),
+    label: z.string().trim().min(1).optional(),
+    labelPlural: z.string().trim().min(1).optional(),
+    identityStrategy: z.literal('app-uuid').default('app-uuid'),
     parentEntity: nameSchema.optional(),
     tableName: physicalNameSchema,
     fields: z.array(canonicalFieldSchema),
     relationships: z.array(canonicalRelationshipSchema),
   })
-  .strict();
+  .strict()
+  .transform((entity) => ({
+    ...entity,
+    label: entity.label ?? entity.name,
+  }));
 
 export const systemDefinitionSchema = z
   .object({
@@ -93,7 +102,7 @@ const systemContractFieldSchema = z.discriminatedUnion('correspondence', [
   z
     .object({
       ...contractFieldBase,
-      canonicalPath: pathSchema,
+      canonicalPaths: z.array(pathSchema).min(1),
       correspondence: z.literal('transform'),
       transform: nameSchema,
     })
