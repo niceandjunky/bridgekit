@@ -26,12 +26,11 @@ Configuration is validated at bootstrap. Start from `.env.example` and supply:
 | `<SYSTEM>_API_TOKEN` | Branch-required | Bearer token for `api` connections |
 | `NODE_ENV` | `development` | `development`, `production`, or `test` |
 | `PORT` | `3000` | Fastify listener |
-| `<SYSTEM>_POLL_INTERVAL_MINUTES` | `APP`/`HR` 360; `LEARNING` 60 | Parsed registry configuration; no Current polling worker consumes it |
-| `PROCESSING_INTERVAL_MS` | `10000` | Trigger Processing and Action Delivery schedule |
-| `TRIGGER_PROCESSING_MAX_ATTEMPTS` | `5` | Trigger Processing retry cap |
-| `ACTION_DELIVERY_MAX_ATTEMPTS` | `5` | Action Delivery retry cap |
+| `PROCESSING_INTERVAL_SECONDS` | `10` | Trigger Processing and Action Delivery schedule, in seconds |
+| `TRIGGER_PROCESSING_MAX_ATTEMPTS` | `3` | Maximum total Trigger Processing attempts, including the initial attempt |
+| `ACTION_DELIVERY_MAX_ATTEMPTS` | `3` | Maximum total Action Delivery attempts, including the initial attempt |
 | `STUCK_THRESHOLD_SECONDS` | `300` | Validated but not consumed by a Current runtime check |
-| `CLEANUP_INTERVAL_MS` | `3600000` | Cleanup schedule |
+| `CLEANUP_INTERVAL_SECONDS` | `3600` | Cleanup schedule, in seconds |
 | `RETENTION_DAYS` | `30` | APP history retention |
 | `MOCK_OUTBOUND` | `false` | Simulated target delivery after Action persistence |
 
@@ -59,9 +58,9 @@ Pending migrations run at startup. Migration 12 removed obsolete Core shipping m
 
 Bootstrap schedules:
 
-- `processing-worker` every `PROCESSING_INTERVAL_MS`;
-- `action-delivery-worker` every `PROCESSING_INTERVAL_MS`;
-- `cleanup-worker` every `CLEANUP_INTERVAL_MS`.
+- `processing-worker` every `PROCESSING_INTERVAL_SECONDS`;
+- `action-delivery-worker` every `PROCESSING_INTERVAL_SECONDS`;
+- `cleanup-worker` every `CLEANUP_INTERVAL_SECONDS`.
 
 There is no **Current** polling, reconciliation, Core shipping, or delivery-replay worker.
 
@@ -70,7 +69,7 @@ There is no **Current** polling, reconciliation, Core shipping, or delivery-repl
 The worker claims pending or stale Triggers. For every matching registered Adapter, it runs `prepare`, then deterministic `transform`, and atomically writes the complete Action set. No matching Adapters is a successful zero-Action result.
 
 - Retry cap: `TRIGGER_PROCESSING_MAX_ATTEMPTS`.
-- Retry schedule: fixed `PROCESSING_INTERVAL_MS`.
+- Retry schedule: fixed `PROCESSING_INTERVAL_SECONDS`.
 - Retryable: unavailable mapping database and unexpected internal failure.
 - Terminal: malformed input, transformation errors, and explicit non-retryable `AppClient` errors.
 
@@ -91,7 +90,8 @@ The delivery worker claims durable Actions independently and owns each attempt a
 - The SQLite driver accepts the stable Action key but does not enforce an external idempotency contract. If a prior commit was not recorded by Bridgekit, a retry can duplicate the write in an External System that does not enforce uniqueness.
 - Retryable mapping persistence after a successful create retries only the mapping write.
 
-The retry cap and counter are independent of Trigger Processing.
+The retry cap and counter are independent of Trigger Processing. Attempt caps
+include the initial attempt; a value of `3` permits at most two retries.
 
 ## Offline outbound mode
 

@@ -50,9 +50,9 @@ const runtimeEnvKeys = [
   'MOCK_OUTBOUND',
   'LEARNING_API_URL',
   'LEARNING_API_TOKEN',
-  'PROCESSING_INTERVAL_MS',
+  'PROCESSING_INTERVAL_SECONDS',
   'STUCK_THRESHOLD_SECONDS',
-  'CLEANUP_INTERVAL_MS',
+  'CLEANUP_INTERVAL_SECONDS',
 ] as const;
 
 function deferred(): Deferred {
@@ -320,9 +320,9 @@ describe('pluggable architecture runtime e2e', () => {
       MOCK_OUTBOUND: 'true',
       LEARNING_API_URL: learning.baseUrl,
       LEARNING_API_TOKEN: 'learning-test-token',
-      PROCESSING_INTERVAL_MS: '1000',
+      PROCESSING_INTERVAL_SECONDS: '1',
       STUCK_THRESHOLD_SECONDS: '300',
-      CLEANUP_INTERVAL_MS: '600000',
+      CLEANUP_INTERVAL_SECONDS: '600',
     });
 
     vi.resetModules();
@@ -660,9 +660,9 @@ describe('pluggable architecture runtime e2e', () => {
       MOCK_OUTBOUND: 'true',
       LEARNING_API_URL: learning.baseUrl,
       LEARNING_API_TOKEN: 'learning-test-token',
-      PROCESSING_INTERVAL_MS: '1000',
+      PROCESSING_INTERVAL_SECONDS: '1',
       STUCK_THRESHOLD_SECONDS: '300',
-      CLEANUP_INTERVAL_MS: '600000',
+      CLEANUP_INTERVAL_SECONDS: '600',
     });
 
     vi.resetModules();
@@ -756,9 +756,9 @@ describe('pluggable architecture runtime e2e', () => {
       LEARNING_CONNECTION_STRING: learningDatabasePath,
       HMAC_VERIFY: 'false',
       MOCK_OUTBOUND: 'false',
-      PROCESSING_INTERVAL_MS: '500',
+      PROCESSING_INTERVAL_SECONDS: '1',
       STUCK_THRESHOLD_SECONDS: '300',
-      CLEANUP_INTERVAL_MS: '600000',
+      CLEANUP_INTERVAL_SECONDS: '600',
     });
 
     vi.resetModules();

@@ -28,9 +28,9 @@ The local schema supports one-to-many Actions and Results. Preparation and trans
 
 ## Processing and Retry Semantics
 
-A Trigger with no matching Adapters is marked `processed`. Otherwise, the processor claims each pending Trigger as `processing`, prepares every matching Adapter, commits all Actions in one transaction, and marks the Trigger `processed`. A retryable processing failure leaves the complete stage retryable up to `TRIGGER_PROCESSING_MAX_ATTEMPTS`; terminal or exhausted processing failures become `failed`. Stale processing claims are reclaimable after a configured timeout.
+A Trigger with no matching Adapters is marked `processed`. Otherwise, the processor claims each pending Trigger as `processing`, prepares every matching Adapter, commits all Actions in one transaction, and marks the Trigger `processed`. A retryable processing failure leaves the complete stage retryable up to `TRIGGER_PROCESSING_MAX_ATTEMPTS` total attempts, including the initial attempt; terminal or exhausted processing failures become `failed`. Stale processing claims are reclaimable after a configured timeout.
 
-`Action.status` uses `PENDING`, `PROCESSING`, `SUCCESS`, and `FAILED`. Action Delivery has its own `ACTION_DELIVERY_MAX_ATTEMPTS` counter and attempt history. Trigger completion never depends on any later Action outcome.
+`Action.status` uses `PENDING`, `PROCESSING`, `SUCCESS`, and `FAILED`. Action Delivery has its own `ACTION_DELIVERY_MAX_ATTEMPTS` total-attempt cap and attempt history, including the initial attempt. Trigger completion never depends on any later Action outcome.
 
 Failure categories are `TRANSFORMATION`, `APP_CLIENT`, `DELIVERY`, `MAPPING_PERSISTENCE`, and `INTERNAL`:
 
@@ -47,7 +47,7 @@ The first production flow is HR `new-employee-joins` to Learning. It may resolve
 
 ## Worker and Persistence Consequences
 
-Bootstrap schedules separate trigger-processing and action-delivery Bree workers, both using `PROCESSING_INTERVAL_MS`, plus the APP record cleanup worker. Each worker opens its configured dependencies per worker process and catches top-level failures.
+Bootstrap schedules separate trigger-processing and action-delivery Bree workers, both using `PROCESSING_INTERVAL_SECONDS`, plus the APP record cleanup worker. Each worker opens its configured dependencies per worker process and catches top-level failures.
 
 The APP Database remains authoritative after delivery. Schema migration rebuilds legacy TAR tables, assigns existing rows `action_index = 0`, enforces uniqueness on `(transaction_id, action_index)`, and removes obsolete shipping metadata without deleting records.
 

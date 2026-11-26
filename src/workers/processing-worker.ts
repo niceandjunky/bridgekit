@@ -2,8 +2,8 @@
 /**
  * Processing Worker (Bree Task)
  *
- * Background worker that runs every PROCESSING_INTERVAL_MS. It claims pending
- * Triggers and runs their matched Adapters through the TriggerProcessor.
+ * Background worker that runs every PROCESSING_INTERVAL_SECONDS. It claims
+ * pending Triggers and runs their matched Adapters through the TriggerProcessor.
  *
  * Runs in an isolated Worker Thread managed by Bree.
  * All errors are caught and logged; worker never crashes the parent.

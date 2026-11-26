@@ -54,19 +54,21 @@ export const envSchema = z
       .string()
       .min(1)
       .optional(),
-    PROCESSING_INTERVAL_MS: z
+    PROCESSING_INTERVAL_SECONDS: z
       .string()
-      .default('10000')
+      .default('10')
       .transform((val) => {
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
-          throw new Error('PROCESSING_INTERVAL_MS must be a positive integer');
+          throw new Error(
+            'PROCESSING_INTERVAL_SECONDS must be a positive integer',
+          );
         }
         return num;
       }),
     TRIGGER_PROCESSING_MAX_ATTEMPTS: z
       .string()
-      .default('5')
+      .default('3')
       .transform((val) => {
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
@@ -78,7 +80,7 @@ export const envSchema = z
       }),
     ACTION_DELIVERY_MAX_ATTEMPTS: z
       .string()
-      .default('5')
+      .default('3')
       .transform((val) => {
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
@@ -98,13 +100,15 @@ export const envSchema = z
         }
         return num;
       }),
-    CLEANUP_INTERVAL_MS: z
+    CLEANUP_INTERVAL_SECONDS: z
       .string()
-      .default('3600000')
+      .default('3600')
       .transform((val) => {
         const num = Number(val);
         if (!Number.isInteger(num) || num <= 0) {
-          throw new Error('CLEANUP_INTERVAL_MS must be a positive integer');
+          throw new Error(
+            'CLEANUP_INTERVAL_SECONDS must be a positive integer',
+          );
         }
         return num;
       }),
@@ -144,14 +148,12 @@ type ConfigType = z.infer<typeof envSchema>;
 export interface SqliteSystemConfig {
   type: 'sqlite';
   connectionString: string;
-  pollIntervalMinutes: number;
 }
 
 export interface ApiSystemConfig {
   type: 'api';
   apiUrl: string;
   apiToken: string;
-  pollIntervalMinutes: number;
 }
 
 export type SystemConfig = SqliteSystemConfig | ApiSystemConfig;
@@ -169,11 +171,6 @@ export function validateSystemConfigs(
 ): SystemConfigs {
   validateRegistry(registry);
   const systems: Record<string, SystemConfig> = {};
-  const defaultPollIntervals: Record<string, number> = {
-    app: 360,
-    hr: 360,
-    learning: 60,
-  };
 
   for (const [name, system] of Object.entries(registry)) {
     if (!system.enabled) continue;
@@ -183,7 +180,6 @@ export function validateSystemConfigs(
     const configuredType = name === 'app'
       ? environment.APP_CONNECTION_TYPE
       : environment[typeVar];
-    const pollVar = `${prefix}_POLL_INTERVAL_MINUTES`;
 
     if (name === 'app' && !configuredType) {
       throw new Error('APP_CONNECTION_TYPE is required');
@@ -202,24 +198,6 @@ export function validateSystemConfigs(
       );
     }
 
-    const pollIntervalResult = z
-      .string()
-      .default(String(defaultPollIntervals[name] ?? 360))
-      .transform((value, ctx) => {
-        const parsed = Number(value);
-        if (!Number.isInteger(parsed) || parsed <= 0) {
-          ctx.addIssue({ code: 'custom', message: `${pollVar} must be a positive integer` });
-          return z.NEVER;
-        }
-        return parsed;
-      })
-      .safeParse(environment[pollVar]);
-    if (!pollIntervalResult.success) {
-      throw new Error(
-        formatValidationError(pollIntervalResult.error),
-      );
-    }
-
     if (configuredType === 'sqlite') {
       const connectionVar = `${prefix}_CONNECTION_STRING`;
       const connectionResult = z.string()
@@ -234,7 +212,6 @@ export function validateSystemConfigs(
       systems[name] = {
         type: 'sqlite',
         connectionString: resolveSqlitePath(connectionResult.data),
-        pollIntervalMinutes: pollIntervalResult.data,
       };
       continue;
     }
@@ -261,7 +238,6 @@ export function validateSystemConfigs(
       type: 'api',
       apiUrl: apiResult.data.apiUrl,
       apiToken: apiResult.data.apiToken,
-      pollIntervalMinutes: pollIntervalResult.data,
     };
   }
 
@@ -307,11 +283,11 @@ export const config: Readonly<{
   port: ConfigType['PORT'];
   nodeEnv: ConfigType['NODE_ENV'];
   mockOutbound: ConfigType['MOCK_OUTBOUND'];
-  processingIntervalMs: ConfigType['PROCESSING_INTERVAL_MS'];
+  processingIntervalSeconds: ConfigType['PROCESSING_INTERVAL_SECONDS'];
   triggerProcessingMaxAttempts: ConfigType['TRIGGER_PROCESSING_MAX_ATTEMPTS'];
   actionDeliveryMaxAttempts: ConfigType['ACTION_DELIVERY_MAX_ATTEMPTS'];
   stuckThresholdSeconds: ConfigType['STUCK_THRESHOLD_SECONDS'];
-  cleanupIntervalMs: ConfigType['CLEANUP_INTERVAL_MS'];
+  cleanupIntervalSeconds: ConfigType['CLEANUP_INTERVAL_SECONDS'];
   retentionDays: ConfigType['RETENTION_DAYS'];
   systemConfigs: SystemConfigs;
 }> = {
@@ -323,11 +299,11 @@ export const config: Readonly<{
   port: parsedEnv.PORT,
   nodeEnv: parsedEnv.NODE_ENV,
   mockOutbound: parsedEnv.MOCK_OUTBOUND,
-  processingIntervalMs: parsedEnv.PROCESSING_INTERVAL_MS,
+  processingIntervalSeconds: parsedEnv.PROCESSING_INTERVAL_SECONDS,
   triggerProcessingMaxAttempts: parsedEnv.TRIGGER_PROCESSING_MAX_ATTEMPTS,
   actionDeliveryMaxAttempts: parsedEnv.ACTION_DELIVERY_MAX_ATTEMPTS,
   stuckThresholdSeconds: parsedEnv.STUCK_THRESHOLD_SECONDS,
-  cleanupIntervalMs: parsedEnv.CLEANUP_INTERVAL_MS,
+  cleanupIntervalSeconds: parsedEnv.CLEANUP_INTERVAL_SECONDS,
   retentionDays: parsedEnv.RETENTION_DAYS,
   systemConfigs,
 };
