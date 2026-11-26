@@ -129,7 +129,6 @@ describe('bootstrap', () => {
       app: {
         type: 'sqlite',
         connectionString: ':memory:',
-        pollIntervalMinutes: 360,
       },
       hr: expect.objectContaining({
         type: 'api',
@@ -315,6 +314,11 @@ describe('bootstrap', () => {
       'action-delivery-worker',
       'cleanup-worker',
     ]);
+    expect(jobs.map((worker: { interval: number }) => worker.interval)).toEqual([
+      10000,
+      10000,
+      3600000,
+    ]);
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'action-delivery-worker',
     ).worker.workerData).toEqual(expect.objectContaining({
@@ -332,7 +336,6 @@ describe('bootstrap', () => {
       dbPath: '/data/custom-bridgekit.db',
       driver: 'sqlite',
       retentionDays: 30,
-      cleanupIntervalMs: 3600000,
     });
   });
 
