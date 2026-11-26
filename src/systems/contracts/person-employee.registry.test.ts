@@ -19,6 +19,7 @@ describe('Person and Employee registry', () => {
       version: '0.1.0',
       label: 'Person',
       labelPlural: 'People',
+      identityStrategy: 'app-uuid',
       tableName: 'people',
     });
     expect(employee).toMatchObject({
@@ -26,6 +27,7 @@ describe('Person and Employee registry', () => {
       parentEntity: 'Person',
       label: 'Employee',
       labelPlural: 'Employees',
+      identityStrategy: 'app-uuid',
       tableName: 'employees',
     });
     expect(employee.fields).not.toContainEqual(expect.objectContaining({ name: 'email' }));
@@ -54,6 +56,11 @@ describe('Person and Employee registry', () => {
       cardinality: 'many-to-one',
       resolution: 'identity',
     });
+    expect(personEmployeeRegistry.getRelationship('Employee', 'person')).toMatchObject({
+      targetEntity: 'Person',
+      cardinality: 'many-to-one',
+      resolution: 'identity',
+    });
   });
 
   it('applies direct, transformed, and ignored contract outcomes', () => {
@@ -66,6 +73,10 @@ describe('Person and Employee registry', () => {
     expect(hr.fields.find((field) => field.name === 'email')?.correspondence).toBe('direct');
     expect(externalId?.correspondence).toBe('ignored');
     expect(displayName?.correspondence).toBe('transform');
+    expect(displayName).toMatchObject({
+      transform: 'person-display-name-to-names',
+      canonicalPaths: ['Person.firstName', 'Person.lastName'],
+    });
     expect(transform.apply(['Ada', 'Lovelace'])).toBe('Ada Lovelace');
     expect(inverse.apply('Ada Lovelace')).toEqual(['Ada', 'Lovelace']);
   });
@@ -91,6 +102,49 @@ describe('Person and Employee registry', () => {
         canonicalEntities: [person, invalidEmployee],
       }),
     ).toThrow(/redefines inherited field Employee\./);
+  });
+
+  it('requires specialisations to declare their parent identity relationship', () => {
+    const person = personEmployeeRegistryConfiguration.canonicalEntities.find(
+      (entity) => entity.name === 'Person',
+    )!;
+    const employee = personEmployeeRegistryConfiguration.canonicalEntities.find(
+      (entity) => entity.name === 'Employee',
+    )!;
+    const invalidEmployee = defineCanonicalEntity({
+      ...employee,
+      relationships: employee.relationships.filter(
+        (relationship) => relationship.targetEntity !== 'Person',
+      ),
+    });
+
+    expect(() =>
+      createContractRegistry({
+        ...personEmployeeRegistryConfiguration,
+        canonicalEntities: [person, invalidEmployee],
+      }),
+    ).toThrow(/Employee must declare a relationship to parent entity Person/);
+  });
+
+  it('rejects transformed fields that omit part of the transform result', () => {
+    const hr = personEmployeeRegistryConfiguration.contracts.find(
+      (contract) => contract.system === 'hr',
+    )!;
+    const invalidContract = defineSystemEntityContract({
+      ...hr,
+      fields: hr.fields.map((field) =>
+        field.name === 'displayName' && field.correspondence === 'transform'
+          ? { ...field, canonicalPaths: ['Person.firstName'] }
+          : field,
+      ),
+    });
+
+    expect(() =>
+      createContractRegistry({
+        ...personEmployeeRegistryConfiguration,
+        contracts: [invalidContract],
+      }),
+    ).toThrow(/complete canonical path set/);
   });
 
   it('rejects contract paths owned by neither the entity nor its parents', () => {

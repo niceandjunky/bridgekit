@@ -51,6 +51,7 @@ export interface CanonicalEntityDefinition {
   readonly version: string;
   readonly label: string;
   readonly labelPlural?: string;
+  readonly identityStrategy: 'app-uuid';
   readonly parentEntity?: string;
   readonly tableName: string;
   readonly fields: readonly CanonicalFieldDefinition[];
@@ -78,7 +79,7 @@ export interface DirectContractField extends ContractFieldBase {
 
 export interface TransformContractField extends ContractFieldBase {
   readonly correspondence: 'transform';
-  readonly canonicalPath: string;
+  readonly canonicalPaths: readonly string[];
   readonly transform: string;
 }
 
