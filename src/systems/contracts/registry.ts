@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import {
   canonicalEntityDefinitionSchema,
   mappingTransformDefinitionSchema,
@@ -138,7 +139,13 @@ class ValidatedContractRegistry implements ContractRegistry {
         }
         fieldNames.add(field.name);
         canonicalPaths.add(`${entity.name}.${field.name}`);
-        this.#validatePhysicalName(columnNames, field.columnName ?? field.name, `${entity.name}.${field.name}`);
+        if (field.persistence === 'persistent') {
+          this.#validatePhysicalName(
+            columnNames,
+            field.columnName ?? field.name,
+            `${entity.name}.${field.name}`,
+          );
+        }
         for (const system of field.authoritativeSystems) {
           if (!this.#systems.has(system)) {
             throw new Error(`${entity.name}.${field.name} references unknown authoritative System ${system}`);
@@ -163,11 +170,13 @@ class ValidatedContractRegistry implements ContractRegistry {
         }
         relationshipNames.add(relationship.name);
         canonicalPaths.add(`${entity.name}.${relationship.name}`);
-        this.#validatePhysicalName(
-          columnNames,
-          relationship.columnName ?? relationship.name,
-          `${entity.name}.${relationship.name}`,
-        );
+        if (relationship.persistence === 'persistent') {
+          this.#validatePhysicalName(
+            columnNames,
+            relationship.columnName ?? relationship.name,
+            `${entity.name}.${relationship.name}`,
+          );
+        }
       }
     }
 
@@ -197,10 +206,11 @@ class ValidatedContractRegistry implements ContractRegistry {
     const physicalContracts = new Map<string, string>();
     const contractNames = new Set<string>();
     for (const contract of configuration.contracts) {
-      if (contractNames.has(contract.name)) {
+      const versionedName = `${contract.name}:${contract.version}`;
+      if (contractNames.has(versionedName)) {
         throw new Error(`duplicate contract name ${contract.name}`);
       }
-      contractNames.add(contract.name);
+      contractNames.add(versionedName);
 
       if (!this.#systems.has(contract.system)) {
         throw new Error(`contract ${contract.name} references unknown System ${contract.system}`);
@@ -209,12 +219,17 @@ class ValidatedContractRegistry implements ContractRegistry {
         throw new Error(`contract ${contract.name} references unknown entity ${contract.entity}`);
       }
       if (contract.physicalName !== undefined) {
-        const key = `${contract.system}:${contract.physicalName}`;
+        const key = `${contract.system}:${contract.version}:${contract.physicalName}`;
         this.#validatePhysicalName(physicalContracts, key, contract.name);
       }
 
       const localNames = new Set<string>();
+      const memberNames = new Set<string>();
       for (const field of contract.fields) {
+        if (memberNames.has(field.name)) {
+          throw new Error(`duplicate contract member ${contract.name}.${field.name}`);
+        }
+        memberNames.add(field.name);
         if (localNames.has(field.localPath)) {
           throw new Error(`physical local path collision at ${contract.name}:${field.localPath}`);
         }
@@ -224,10 +239,21 @@ class ValidatedContractRegistry implements ContractRegistry {
           if (field.correspondence === 'transform' && !this.#transforms.has(field.transform)) {
             throw new Error(`${contract.name} references missing transform ${field.transform}`);
           }
+          if (field.correspondence === 'transform') {
+            this.#validateTransformTarget(
+              this.getTransform(field.transform),
+              field.canonicalPath,
+              field.direction,
+            );
+          }
         }
         this.#validateDirection(contract, field.direction);
       }
       for (const relationship of contract.relationships) {
+        if (memberNames.has(relationship.name)) {
+          throw new Error(`duplicate contract member ${contract.name}.${relationship.name}`);
+        }
+        memberNames.add(relationship.name);
         if (localNames.has(relationship.localPath)) {
           throw new Error(`physical local path collision at ${contract.name}:${relationship.localPath}`);
         }
@@ -247,6 +273,26 @@ class ValidatedContractRegistry implements ContractRegistry {
     if (!possible) {
       throw new Error(
         `impossible mapping direction ${direction} for ${system.role} System ${system.name}`,
+      );
+    }
+  }
+
+  #validateTransformTarget(
+    transform: MappingTransformDefinition,
+    canonicalPath: string,
+    direction: 'inbound' | 'outbound' | 'bidirectional',
+  ): void {
+    const inboundTarget =
+      direction !== 'inbound' || transform.outputPaths.includes(canonicalPath);
+    const outboundTarget =
+      direction !== 'outbound' || transform.inputPaths.includes(canonicalPath);
+    const bidirectionalTarget =
+      direction !== 'bidirectional' ||
+      (transform.inputPaths.includes(canonicalPath) &&
+        transform.outputPaths.includes(canonicalPath));
+    if (!inboundTarget || !outboundTarget || !bidirectionalTarget) {
+      throw new Error(
+        `transform ${transform.name} does not target ${canonicalPath} for ${direction} mapping`,
       );
     }
   }

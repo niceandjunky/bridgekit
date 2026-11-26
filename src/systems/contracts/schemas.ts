@@ -1,5 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
-import { canonicalScalarTypes } from './types.js';
+import {
+  canonicalScalarTypes,
+  normalisationPolicies,
+  type ManyToManyMappingTransform,
+  type ManyToOneMappingTransform,
+  type MappingTransformDefinition,
+  type OneToManyMappingTransform,
+  type OneToOneMappingTransform,
+} from './types.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 const physicalNameSchema = z.string().trim().min(1);
@@ -13,12 +22,22 @@ export const canonicalFieldSchema = z
     persistence: z.enum(['persistent', 'transient']),
     columnName: physicalNameSchema.optional(),
     matchingRole: z.enum(['full', 'partial', 'none']).default('none'),
-    normalisation: z.string().trim().min(1).optional(),
+    normalisation: z.enum(normalisationPolicies).optional(),
     authoritativeSystems: z.array(nameSchema).default([]),
   })
   .strict()
   .superRefine((field, context) => {
-    if (field.matchingRole !== 'none' && field.normalisation === undefined) {
+    if (field.persistence === 'transient' && field.columnName !== undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['columnName'],
+        message: 'transient fields cannot declare APP column names',
+      });
+    }
+    if (
+      field.matchingRole !== 'none' &&
+      (field.normalisation === undefined || field.normalisation === 'none')
+    ) {
       context.addIssue({
         code: 'custom',
         path: ['normalisation'],
@@ -32,7 +51,7 @@ const canonicalRelationshipSchema = z
     name: nameSchema,
     targetEntity: nameSchema,
     cardinality: z.enum(['one-to-one', 'one-to-many', 'many-to-one', 'many-to-many']),
-    persistence: z.enum(['persistent', 'transient']).optional(),
+    persistence: z.enum(['persistent', 'transient']).default('persistent'),
     columnName: physicalNameSchema.optional(),
   })
   .strict();
@@ -110,34 +129,55 @@ export const systemEntityContractSchema = z
   })
   .strict();
 
-export const mappingTransformDefinitionSchema = z
-  .object({
-    name: nameSchema,
-    cardinality: z.enum(['one-to-one', 'many-to-one', 'one-to-many', 'many-to-many']),
-    inputPaths: z.array(pathSchema),
-    outputPaths: z.array(pathSchema),
-    lossless: z.boolean(),
-    inverseName: nameSchema.optional(),
-    inverseOf: nameSchema.optional(),
-  })
-  .strict()
-  .superRefine((transform, context) => {
-    const oneInput = transform.cardinality === 'one-to-one' || transform.cardinality === 'one-to-many';
-    const oneOutput =
-      transform.cardinality === 'one-to-one' || transform.cardinality === 'many-to-one';
-    const validInputCount =
-      transform.inputPaths.length >= 1 &&
-      (oneInput ? transform.inputPaths.length === 1 : transform.inputPaths.length > 1);
-    const validOutputCount =
-      transform.outputPaths.length >= 1 &&
-      (oneOutput ? transform.outputPaths.length === 1 : transform.outputPaths.length > 1);
+const transformBase = {
+  name: nameSchema,
+  lossless: z.boolean(),
+  inverseName: nameSchema.optional(),
+  inverseOf: nameSchema.optional(),
+};
+const functionSchema = <T extends (...args: never[]) => unknown>() =>
+  z.custom<T>((value) => typeof value === 'function', 'apply must be a function');
 
-    if (!validInputCount || !validOutputCount) {
-      context.addIssue({
-        code: 'custom',
-        message: `invalid ${transform.cardinality} transform shape`,
-      });
-    }
+export const mappingTransformDefinitionSchema = z
+  .discriminatedUnion('cardinality', [
+    z
+      .object({
+        ...transformBase,
+        cardinality: z.literal('one-to-one'),
+        inputPaths: z.tuple([pathSchema]),
+        outputPaths: z.tuple([pathSchema]),
+        apply: functionSchema<OneToOneMappingTransform['apply']>(),
+      })
+      .strict(),
+    z
+      .object({
+        ...transformBase,
+        cardinality: z.literal('many-to-one'),
+        inputPaths: z.array(pathSchema).min(2),
+        outputPaths: z.tuple([pathSchema]),
+        apply: functionSchema<ManyToOneMappingTransform['apply']>(),
+      })
+      .strict(),
+    z
+      .object({
+        ...transformBase,
+        cardinality: z.literal('one-to-many'),
+        inputPaths: z.tuple([pathSchema]),
+        outputPaths: z.array(pathSchema).min(2),
+        apply: functionSchema<OneToManyMappingTransform['apply']>(),
+      })
+      .strict(),
+    z
+      .object({
+        ...transformBase,
+        cardinality: z.literal('many-to-many'),
+        inputPaths: z.array(pathSchema).min(2),
+        outputPaths: z.array(pathSchema).min(2),
+        apply: functionSchema<ManyToManyMappingTransform['apply']>(),
+      })
+      .strict(),
+  ])
+  .superRefine((transform: MappingTransformDefinition, context) => {
     if (!transform.lossless && transform.inverseName === undefined && transform.inverseOf === undefined) {
       context.addIssue({
         code: 'custom',

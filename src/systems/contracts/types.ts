@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 export const canonicalScalarTypes = [
   'string',
   'integer',
@@ -8,7 +9,17 @@ export const canonicalScalarTypes = [
   'json',
 ] as const;
 
+export const normalisationPolicies = [
+  'none',
+  'trim',
+  'lowercase',
+  'uppercase',
+  'trim-lowercase',
+  'trim-uppercase',
+] as const;
+
 export type CanonicalScalarType = (typeof canonicalScalarTypes)[number];
+export type NormalisationPolicy = (typeof normalisationPolicies)[number];
 export type MappingDirection = 'inbound' | 'outbound' | 'bidirectional';
 export type MatchingRole = 'full' | 'partial' | 'none';
 export type RelationshipCardinality = 'one-to-one' | 'one-to-many' | 'many-to-one' | 'many-to-many';
@@ -22,7 +33,7 @@ export interface CanonicalFieldDefinition {
   readonly persistence: PersistencePolicy;
   readonly columnName?: string;
   readonly matchingRole?: MatchingRole;
-  readonly normalisation?: string;
+  readonly normalisation?: NormalisationPolicy;
   readonly authoritativeSystems: readonly string[];
 }
 
@@ -30,7 +41,7 @@ export interface CanonicalRelationshipDefinition {
   readonly name: string;
   readonly targetEntity: string;
   readonly cardinality: RelationshipCardinality;
-  readonly persistence?: PersistencePolicy;
+  readonly persistence: PersistencePolicy;
   readonly columnName?: string;
 }
 
@@ -92,15 +103,46 @@ export interface SystemEntityContract {
   readonly relationships: readonly SystemContractRelationship[];
 }
 
-export interface MappingTransformDefinition {
+interface MappingTransformBase {
   readonly name: string;
-  readonly cardinality: TransformCardinality;
-  readonly inputPaths: readonly string[];
-  readonly outputPaths: readonly string[];
   readonly lossless: boolean;
   readonly inverseName?: string;
   readonly inverseOf?: string;
 }
+
+export interface OneToOneMappingTransform extends MappingTransformBase {
+  readonly cardinality: 'one-to-one';
+  readonly inputPaths: readonly [string];
+  readonly outputPaths: readonly [string];
+  readonly apply: (input: unknown) => unknown;
+}
+
+export interface ManyToOneMappingTransform extends MappingTransformBase {
+  readonly cardinality: 'many-to-one';
+  readonly inputPaths: readonly string[];
+  readonly outputPaths: readonly [string];
+  readonly apply: (inputs: readonly unknown[]) => unknown;
+}
+
+export interface OneToManyMappingTransform extends MappingTransformBase {
+  readonly cardinality: 'one-to-many';
+  readonly inputPaths: readonly [string];
+  readonly outputPaths: readonly string[];
+  readonly apply: (input: unknown) => readonly unknown[];
+}
+
+export interface ManyToManyMappingTransform extends MappingTransformBase {
+  readonly cardinality: 'many-to-many';
+  readonly inputPaths: readonly string[];
+  readonly outputPaths: readonly string[];
+  readonly apply: (inputs: readonly unknown[]) => readonly unknown[];
+}
+
+export type MappingTransformDefinition =
+  | OneToOneMappingTransform
+  | ManyToOneMappingTransform
+  | OneToManyMappingTransform
+  | ManyToManyMappingTransform;
 
 export interface RegistryConfiguration {
   readonly canonicalEntities: readonly CanonicalEntityDefinition[];

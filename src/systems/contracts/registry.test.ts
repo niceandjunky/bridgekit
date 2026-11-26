@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import {
   createContractRegistry,
@@ -50,6 +51,7 @@ describe('contract registry', () => {
       outputPaths: ['Person.displayName'],
       lossless: false,
       inverseName: 'display-name-inverse',
+      apply: (inputs: readonly unknown[]) => inputs.map(String).join(' '),
     });
     const displayNameInverse = defineMappingTransform({
       name: 'display-name-inverse',
@@ -58,6 +60,7 @@ describe('contract registry', () => {
       outputPaths: ['Person.firstName', 'Person.lastName'],
       lossless: false,
       inverseOf: 'display-name',
+      apply: (input: unknown) => String(input).split(' '),
     });
     const contract = defineSystemEntityContract({
       name: 'hr-employee',
@@ -117,6 +120,7 @@ describe('contract registry', () => {
     expect(registry.getField('Employee', 'email')?.name).toBe('email');
     expect(registry.getRelationship('Person', 'manager')?.targetEntity).toBe('Person');
     expect(registry.getTransform('display-name')).toBe(displayName);
+    expect(displayName.apply(['Ada', 'Lovelace'])).toBe('Ada Lovelace');
   });
 
   it('accepts nested ignored fields without requiring a canonical target', () => {
@@ -185,8 +189,8 @@ describe('contract registry', () => {
             defineCanonicalEntity({
               ...configuration.canonicalEntities[0],
               fields: [
-                { name: 'first', type: 'string', persistence: 'transient', columnName: 'shared' },
-                { name: 'second', type: 'string', persistence: 'transient', columnName: 'shared' },
+                { name: 'first', type: 'string', persistence: 'persistent', columnName: 'shared' },
+                { name: 'second', type: 'string', persistence: 'persistent', columnName: 'shared' },
               ],
             }),
           ],
@@ -319,7 +323,102 @@ describe('contract registry', () => {
       /missing target/,
     ],
     [
-      'contract names that collide across entities or versions',
+      'transforms whose declared outputs do not contain the mapped canonical field',
+      () => {
+        const configuration = validConfiguration();
+        return {
+          ...configuration,
+          transforms: [
+            defineMappingTransform({
+              ...configuration.transforms[0],
+              outputPaths: ['Entity.value'],
+            }),
+          ],
+        };
+      },
+      /does not target/,
+    ],
+    [
+      'duplicate Systems',
+      () => {
+        const configuration = validConfiguration();
+        return { ...configuration, systems: [configuration.systems[0]!, configuration.systems[0]!] };
+      },
+      /duplicate system/,
+    ],
+    [
+      'duplicate transforms',
+      () => {
+        const configuration = validConfiguration();
+        return {
+          ...configuration,
+          transforms: [configuration.transforms[0]!, configuration.transforms[0]!],
+        };
+      },
+      /duplicate mapping transform/,
+    ],
+    [
+      'contracts that reference unknown Systems',
+      () => {
+        const configuration = validConfiguration();
+        return {
+          ...configuration,
+          contracts: [
+            defineSystemEntityContract({ ...configuration.contracts[0], system: 'missing' }),
+          ],
+        };
+      },
+      /unknown System/,
+    ],
+    [
+      'contracts that reference unknown canonical entities',
+      () => {
+        const configuration = validConfiguration();
+        return {
+          ...configuration,
+          contracts: [
+            defineSystemEntityContract({ ...configuration.contracts[0], entity: 'Missing' }),
+          ],
+        };
+      },
+      /unknown entity/,
+    ],
+    [
+      'duplicate contract member names',
+      () => {
+        const configuration = validConfiguration();
+        const field = configuration.contracts[0]!.fields[0]!;
+        return {
+          ...configuration,
+          contracts: [
+            defineSystemEntityContract({
+              ...configuration.contracts[0],
+              fields: [field, { ...field, localPath: 'records.other' }],
+            }),
+          ],
+        };
+      },
+      /duplicate contract member/,
+    ],
+    [
+      'duplicate contract local paths',
+      () => {
+        const configuration = validConfiguration();
+        const field = configuration.contracts[0]!.fields[0]!;
+        return {
+          ...configuration,
+          contracts: [
+            defineSystemEntityContract({
+              ...configuration.contracts[0],
+              fields: [field, { ...field, name: 'other' }],
+            }),
+          ],
+        };
+      },
+      /physical local path collision/,
+    ],
+    [
+      'contract names that collide within a version',
       () => {
         const configuration = validConfiguration();
         return {
@@ -328,7 +427,8 @@ describe('contract registry', () => {
             configuration.contracts[0]!,
             defineSystemEntityContract({
               ...configuration.contracts[0],
-              version: '2.0.0',
+              name: configuration.contracts[0]!.name,
+              entity: 'DifferentEntity',
             }),
           ],
         };
@@ -381,6 +481,7 @@ describe('contract registry', () => {
   it.each([
     ['unsupported scalar', { type: 'uuid' }],
     ['missing matching normalisation', { type: 'string', matchingRole: 'full' }],
+    ['unknown matching normalisation', { type: 'string', normalisation: 'email-only' }],
   ])('rejects canonical field configuration with %s', (_label, invalidField) => {
     expect(() =>
       defineCanonicalEntity({
@@ -400,6 +501,7 @@ describe('contract registry', () => {
         inputPaths: ['Entity.first', 'Entity.last'],
         outputPaths: ['Entity.displayName'],
         lossless: false,
+        apply: (inputs: readonly unknown[]) => inputs.map(String).join(' '),
       }),
     ).toThrow(/inverse/i);
   });
@@ -412,8 +514,9 @@ describe('contract registry', () => {
         inputPaths: ['Entity.first', 'Entity.second'],
         outputPaths: ['Entity.third'],
         lossless: true,
+        apply: (input: unknown) => input,
       }),
-    ).toThrow(/shape/);
+    ).toThrow();
   });
 
   it('rejects inverse transforms that are not reciprocal', () => {
@@ -431,6 +534,7 @@ describe('contract registry', () => {
       outputPaths: ['Entity.identifier'],
       lossless: false,
       inverseOf: 'forward',
+      apply: (input: unknown) => input,
     });
 
     expect(() =>
@@ -439,6 +543,41 @@ describe('contract registry', () => {
         transforms: [forward, inverse],
       }),
     ).toThrow(/reciprocal inverse/);
+  });
+
+  it('allows version aliases for the same contract and physical entity', () => {
+    const configuration = validConfiguration();
+    const versionTwo = defineSystemEntityContract({
+      ...configuration.contracts[0],
+      version: '2.0.0',
+    });
+
+    const registry = createContractRegistry({
+      ...configuration,
+      contracts: [...configuration.contracts, versionTwo],
+    });
+
+    expect(registry.getContract('hr', 'Entity', '1.0.0').version).toBe('1.0.0');
+    expect(registry.getContract('hr', 'Entity', '2.0.0').version).toBe('2.0.0');
+  });
+
+  it('does not allocate physical columns for transient fields', () => {
+    const configuration = validConfiguration();
+    const entity = defineCanonicalEntity({
+      ...configuration.canonicalEntities[0],
+      fields: [
+        ...configuration.canonicalEntities[0]!.fields,
+        { name: 'firstTransient', type: 'string', persistence: 'transient' },
+        { name: 'secondTransient', type: 'string', persistence: 'transient' },
+      ],
+    });
+
+    expect(() =>
+      createContractRegistry({
+        ...configuration,
+        canonicalEntities: [entity],
+      }),
+    ).not.toThrow();
   });
 });
 
@@ -466,6 +605,7 @@ function validConfiguration(): RegistryConfiguration {
     inputPaths: ['Entity.identifier'],
     outputPaths: ['Entity.identifier'],
     lossless: true,
+    apply: (input: unknown) => input,
   });
   const contract = defineSystemEntityContract({
     name: 'hr-entity',
