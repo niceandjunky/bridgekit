@@ -336,6 +336,40 @@ describe('bootstrap', () => {
     });
   });
 
+  it('passes a validated Learning SQLite connection to Action Delivery', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const createWorkerScheduler = vi.fn().mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    await bootstrap({
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        LEARNING_CONNECTION_TYPE: 'sqlite',
+        LEARNING_CONNECTION_STRING: '/data/learning.db',
+      },
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        initializeSystemConnection: vi.fn().mockResolvedValue({}),
+        createWorkerScheduler,
+      },
+    });
+
+    const jobs = createWorkerScheduler.mock.calls[0][0].jobs;
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'action-delivery-worker',
+    ).worker.workerData).toEqual(expect.objectContaining({
+      systemConnectionTypes: {
+        learning: 'sqlite',
+      },
+      learningConnectionString: '/data/learning.db',
+    }));
+  });
+
   it('closes the APP database when worker initialization fails', async () => {
     const close = vi.fn();
     const database = {

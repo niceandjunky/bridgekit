@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules';
 import {
   pollHrEmployees,
@@ -45,6 +45,7 @@ const runtimeEnvKeys = [
   'APP_CONNECTION_TYPE',
   'APP_CONNECTION_STRING',
   'LEARNING_CONNECTION_TYPE',
+  'LEARNING_CONNECTION_STRING',
   'HMAC_VERIFY',
   'MOCK_OUTBOUND',
   'LEARNING_API_URL',
@@ -235,6 +236,9 @@ describe('pluggable architecture runtime e2e', () => {
     await rm(databasePath, { force: true });
     await rm(`${databasePath}-wal`, { force: true });
     await rm(`${databasePath}-shm`, { force: true });
+    await rm(path.join(tempDirectory, 'learning.db'), { force: true });
+    await rm(path.join(tempDirectory, 'learning.db-wal'), { force: true });
+    await rm(path.join(tempDirectory, 'learning.db-shm'), { force: true });
     await rmdir(tempDirectory);
     for (const key of runtimeEnvKeys) {
       const previous = savedEnv[key];
@@ -727,4 +731,143 @@ describe('pluggable architecture runtime e2e', () => {
       result_status: 'SUCCESS',
     });
   }, 15_000);
+
+  it('routes Learning Actions through its configured SQLite connection', async () => {
+    const learningDatabasePath = path.join(tempDirectory, 'learning.db');
+    const learningDatabase = new Database(learningDatabasePath);
+    learningDatabase.exec(`
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        employeeId TEXT NOT NULL UNIQUE,
+        firstName TEXT NOT NULL,
+        lastName TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        department TEXT,
+        startDate TEXT,
+        managerId TEXT
+      )
+    `);
+    learningDatabase.close();
+
+    Object.assign(process.env, {
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: databasePath,
+      LEARNING_CONNECTION_TYPE: 'sqlite',
+      LEARNING_CONNECTION_STRING: learningDatabasePath,
+      HMAC_VERIFY: 'false',
+      MOCK_OUTBOUND: 'false',
+      PROCESSING_INTERVAL_MS: '500',
+      STUCK_THRESHOLD_SECONDS: '300',
+      CLEANUP_INTERVAL_MS: '600000',
+    });
+
+    vi.resetModules();
+    const { main } = await import('../server');
+    runtime = await main({
+      host: '127.0.0.1',
+      port: 0,
+      registerSignalHandlers: false,
+    });
+    runtime.bootstrapContext.database.pragma('busy_timeout = 5000');
+    runtime.bootstrapContext.database.ensurePollingEntities();
+    runtime.bootstrapContext.database.prepare(`
+      INSERT INTO systems (id, name, type, enabled)
+      VALUES (?, 'Learning', 'sqlite', 1)
+      ON CONFLICT(id) DO NOTHING
+    `).run(LEARNING_SYSTEM_ID);
+
+    const response = await fetch(
+      `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(cloudEvent('hr.new-employee-joins', {
+          employeeId: 'employee-sqlite',
+          email: 'sqlite@example.test',
+          firstName: 'SQLite',
+          lastName: 'Employee',
+        })),
+      },
+    );
+    const body = await response.json() as {
+      accepted: boolean;
+      transactionId: string;
+    };
+
+    expect(response.status).toBe(202);
+    expect(body.accepted).toBe(true);
+    const result = await waitFor(() => {
+      const row = runtime?.bootstrapContext.database.prepare(`
+        SELECT status, message
+        FROM results
+        WHERE transaction_id = ?
+      `).get(body.transactionId) as
+        | { status: string; message: string | null }
+        | undefined;
+      return row?.status === 'SUCCESS' || row?.status === 'FAILED'
+        ? row
+        : undefined;
+    });
+    expect(result.message).toBeNull();
+    expect(result.status).toBe('SUCCESS');
+
+    const resultDatabase = new Database(learningDatabasePath, {
+      readonly: true,
+    });
+    const sqliteResult = resultDatabase.prepare(`
+      SELECT employeeId, firstName, lastName, email
+      FROM employees
+    `).get();
+    resultDatabase.close();
+    expect(sqliteResult).toEqual({
+      employeeId: 'employee-sqlite',
+      firstName: 'SQLite',
+      lastName: 'Employee',
+      email: 'sqlite@example.test',
+    });
+    expect(runtime.bootstrapContext.database.prepare(`
+      SELECT result_log.status, result_log.http_status
+      FROM results AS result_log
+      WHERE result_log.transaction_id = ?
+    `).get(body.transactionId)).toEqual({
+      status: 'SUCCESS',
+      http_status: null,
+    });
+  }, 15_000);
+
+  it.each([
+    {
+      connection: 'sqlite',
+      branchEnvironment: {},
+      expectedError: 'LEARNING_CONNECTION_STRING is required for sqlite system learning',
+    },
+    {
+      connection: 'api',
+      branchEnvironment: {
+        LEARNING_API_URL: 'https://learning.example.test',
+      },
+      expectedError: 'LEARNING_API_TOKEN is required for api system learning',
+    },
+  ])('rejects an incomplete Learning $connection target configuration',
+    async ({ connection, branchEnvironment, expectedError }) => {
+      delete process.env.LEARNING_CONNECTION_STRING;
+      delete process.env.LEARNING_API_URL;
+      delete process.env.LEARNING_API_TOKEN;
+      Object.assign(process.env, {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: databasePath,
+        LEARNING_CONNECTION_TYPE: connection,
+        HMAC_VERIFY: 'false',
+        MOCK_OUTBOUND: 'false',
+        ...branchEnvironment,
+      });
+
+      vi.resetModules();
+      const { main } = await import('../server');
+      await expect(main({
+        host: '127.0.0.1',
+        port: 0,
+        registerSignalHandlers: false,
+      })).rejects.toThrow(expectedError);
+    });
 });
