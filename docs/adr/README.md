@@ -11,6 +11,7 @@
 - [ADR-0003](./0003-dependency-versioning-and-automation.md): dependency versioning policy.
 - [ADR-0004](./0004-webhook-handler-decomposition.md): webhook handler decomposition.
 - [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): asynchronous Trigger Processing and independent Action Delivery retries.
+- [ADR-0007](./0007-system-connections-and-delivery-drivers.md): System Connections, Action Delivery Drivers, and the Direct-SQL boundary.
 
 ## Planned design
 
