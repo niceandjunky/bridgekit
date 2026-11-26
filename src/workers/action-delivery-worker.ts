@@ -5,7 +5,11 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { ActionDelivery } from '../webhooks/action-delivery.js';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
-import { HttpLearningClient } from '../targets/learning-client.js';
+import {
+  ActionDeliveryDriverRegistry,
+  type ActionDeliveryConnectionType,
+} from '../targets/action-delivery-driver.js';
+import { LearningApiDriver } from '../targets/learning-client.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
@@ -15,6 +19,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export interface ActionDeliveryWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  systemConnectionTypes?: Readonly<
+    Record<string, ActionDeliveryConnectionType>
+  >;
+  learningConnectionType?: ActionDeliveryConnectionType;
   learningApiUrl?: string;
   learningApiToken?: string;
   mockOutbound?: boolean;
@@ -23,6 +31,11 @@ export interface ActionDeliveryWorkerData {
 const actionDeliveryWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
+  systemConnectionTypes: z.record(
+    z.string(),
+    z.enum(['sqlite', 'api']),
+  ).optional(),
+  learningConnectionType: z.enum(['sqlite', 'api']).optional(),
   learningApiUrl: z.url().optional(),
   learningApiToken: z.string().min(1).optional(),
   mockOutbound: z.boolean().optional(),
@@ -40,20 +53,32 @@ export async function runActionDeliveryWorker(
   try {
     const learningApiUrl = configData?.learningApiUrl;
     const learningApiToken = configData?.learningApiToken;
+    const connectionTypes = configData?.systemConnectionTypes
+      ?? (configData?.learningConnectionType
+        ? { learning: configData.learningConnectionType }
+        : learningApiUrl && learningApiToken
+          ? { learning: 'api' as const }
+          : {});
+    const learningConnectionType = connectionTypes.learning;
+    const driverRegistry = new ActionDeliveryDriverRegistry();
+    if (
+      learningConnectionType === 'api'
+      && learningApiUrl
+      && learningApiToken
+    ) {
+      driverRegistry.register('learning', 'api', new LearningApiDriver({
+        baseUrl: learningApiUrl,
+        token: learningApiToken,
+        mockOutbound: configData?.mockOutbound
+          ?? config.mockOutbound === 'true',
+      }));
+    }
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db),
       mockOutbound: configData?.mockOutbound
         ?? config.mockOutbound === 'true',
-      ...(learningApiUrl && learningApiToken
-        ? {
-            learningClient: new HttpLearningClient({
-              baseUrl: learningApiUrl,
-              token: learningApiToken,
-              mockOutbound: configData?.mockOutbound
-                ?? config.mockOutbound === 'true',
-            }),
-          }
-        : {}),
+      connectionTypes,
+      driverRegistry,
       maxAttempts: config.actionDeliveryMaxAttempts,
     });
     const delivered = await delivery.processPending();

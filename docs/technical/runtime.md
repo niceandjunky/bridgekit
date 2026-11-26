@@ -78,9 +78,11 @@ Terminal or exhausted failures mark the Trigger `failed`.
 
 The delivery worker claims durable Actions independently and owns each attempt and current Result.
 
+- Each Action is resolved through an Action Delivery Driver registered for its destination System and configured Connection Type.
+- Drivers return transport-neutral success, retryable failure, or terminal failure outcomes; HTTP details remain optional transport metadata.
+- Unconfigured System Connections and unsupported driver capabilities produce explicit terminal Results.
 - Successful target responses complete the Action.
-- HTTP 4xx responses are terminal.
-- HTTP 5xx and ambiguous network outcomes are retryable.
+- The Learning API driver treats HTTP 4xx responses as terminal and HTTP 5xx or ambiguous network outcomes as retryable.
 - Ambiguous delivery reuses the Action's stable idempotency key.
 - Retryable mapping persistence after a successful create retries only the mapping write.
 
