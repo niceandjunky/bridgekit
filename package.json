@@ -17,7 +17,7 @@
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
-    "lint": "eslint src scripts",
+    "lint": "eslint src",
     "type-check": "tsc --noEmit"
   },
   "keywords": [

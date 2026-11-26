@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import process from 'node:process';
 
 const IDENTIFIER = 'Apache-2.0';
 const SUPPORTED_EXTENSIONS = new Set(['.cjs', '.js', '.mjs', '.sh', '.ts']);
+const FILE_DISPOSITION = {
+  excluded: 'excluded',
+  included: 'included',
+  unsupported: 'unsupported',
+};
 const EXCLUDED_DIRECTORY_PREFIXES = [
   '.data',
   '.agents',
@@ -32,10 +39,6 @@ const EXCLUDED_FILE_PATTERNS = [
   path => path.endsWith('.yml'),
 ];
 
-function toRelativePath(path) {
-  return relative(process.cwd(), path).split('\\').join('/');
-}
-
 function isExcluded(path) {
   if (
     EXCLUDED_DIRECTORY_PREFIXES.some(
@@ -48,49 +51,37 @@ function isExcluded(path) {
   return EXCLUDED_FILE_PATTERNS.some(predicate => predicate(path));
 }
 
-function includedFile(path) {
+function classifyFile(path) {
+  if (isExcluded(path)) {
+    return FILE_DISPOSITION.excluded;
+  }
+
   if (path.startsWith('src/')) {
-    return extname(path) === '.ts' || 'unsupported';
+    return extname(path) === '.ts'
+      ? FILE_DISPOSITION.included
+      : FILE_DISPOSITION.unsupported;
   }
 
   if (path.startsWith('scripts/')) {
-    return SUPPORTED_EXTENSIONS.has(extname(path)) || 'unsupported';
+    return SUPPORTED_EXTENSIONS.has(extname(path))
+      ? FILE_DISPOSITION.included
+      : FILE_DISPOSITION.unsupported;
   }
 
   if (!path.includes('/') && /\.config\.(?:cjs|js|mjs|ts)$/.test(path)) {
-    return true;
+    return FILE_DISPOSITION.included;
   }
 
-  return false;
+  return FILE_DISPOSITION.excluded;
 }
 
-function walk(directory) {
-  const files = [];
-
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const absolutePath = join(directory, entry.name);
-    const path = toRelativePath(absolutePath);
-
-    if (isExcluded(path)) {
-      continue;
-    }
-
-    if (entry.isDirectory()) {
-      files.push(...walk(absolutePath));
-      continue;
-    }
-
-    if (!entry.isFile()) {
-      continue;
-    }
-
-    const included = includedFile(path);
-    if (included) {
-      files.push({ path, absolutePath, supported: included === true });
-    }
-  }
-
-  return files;
+function trackedFiles() {
+  return execFileSync('git', ['ls-files', '-z', '--cached'], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+  })
+    .split('\0')
+    .filter(Boolean);
 }
 
 function commentPrefix(path) {
@@ -110,22 +101,33 @@ function insertionIndex(lines) {
   return index;
 }
 
+function expectedHeader(path) {
+  return `${commentPrefix(path)} SPDX-License-Identifier: ${IDENTIFIER}`;
+}
+
+function isSpdxHeaderLine(line) {
+  return /^\s*(?:\/\/+|#|\*|\/\*)\s*SPDX-License-Identifier:/.test(line);
+}
+
 function hasExpectedHeader(contents, path) {
   const lines = contents.split(/\r?\n/);
-  const header = `${commentPrefix(path)} SPDX-License-Identifier: ${IDENTIFIER}`;
-  const headerIndex = lines.indexOf(header);
+  const headerIndexes = lines.flatMap((line, index) =>
+    isSpdxHeaderLine(line) ? [index] : [],
+  );
 
-  return headerIndex >= 0 && headerIndex <= insertionIndex(lines);
+  return (
+    headerIndexes.length === 1 &&
+    lines[headerIndexes[0]] === expectedHeader(path) &&
+    headerIndexes[0] <= insertionIndex(lines)
+  );
 }
 
 function writeExpectedHeader(contents, path) {
   const newline = contents.includes('\r\n') ? '\r\n' : '\n';
   const lines = contents.split(/\r?\n/);
-  const withoutHeaders = lines.filter(
-    line => !/^(?:\/\/|#)\s*SPDX-License-Identifier:/.test(line),
-  );
+  const withoutHeaders = lines.filter(line => !isSpdxHeaderLine(line));
   const index = insertionIndex(withoutHeaders);
-  const header = `${commentPrefix(path)} SPDX-License-Identifier: ${IDENTIFIER}`;
+  const header = expectedHeader(path);
 
   withoutHeaders.splice(index, 0, header);
   return withoutHeaders.join(newline);
@@ -133,30 +135,36 @@ function writeExpectedHeader(contents, path) {
 
 const mode = process.argv[2];
 if (mode !== '--check' && mode !== '--write') {
-  console.error('Usage: node scripts/license-headers.mjs --check|--write');
+  process.stderr.write('Usage: node scripts/license-headers.mjs --check|--write\n');
   process.exitCode = 2;
 } else {
   const failures = [];
 
-  for (const file of walk(process.cwd())) {
-    if (!file.supported) {
-      failures.push(`${file.path}: unsupported source extension in included scope`);
+  for (const path of trackedFiles()) {
+    const disposition = classifyFile(path);
+    if (disposition === FILE_DISPOSITION.excluded) {
       continue;
     }
 
-    const contents = readFileSync(file.absolutePath, 'utf8');
+    if (disposition === FILE_DISPOSITION.unsupported) {
+      failures.push(`${path}: unsupported source extension in included scope`);
+      continue;
+    }
+
+    const absolutePath = join(process.cwd(), path);
+    const contents = readFileSync(absolutePath, 'utf8');
     if (mode === '--write') {
-      const corrected = writeExpectedHeader(contents, file.path);
+      const corrected = writeExpectedHeader(contents, path);
       if (corrected !== contents) {
-        writeFileSync(file.absolutePath, corrected);
+        writeFileSync(absolutePath, corrected);
       }
-    } else if (!hasExpectedHeader(contents, file.path)) {
-      failures.push(`${file.path}: missing or incorrect SPDX header`);
+    } else if (!hasExpectedHeader(contents, path)) {
+      failures.push(`${path}: missing or incorrect SPDX header`);
     }
   }
 
   if (failures.length > 0) {
-    console.error(failures.join('\n'));
+    process.stderr.write(`${failures.join('\n')}\n`);
     process.exitCode = 1;
   }
 }
