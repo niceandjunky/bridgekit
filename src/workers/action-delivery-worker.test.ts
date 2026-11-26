@@ -36,6 +36,9 @@ describe('runActionDeliveryWorker', () => {
 
     expect(await runActionDeliveryWorker({
       dbPath: testDbPath,
+      learningConnectionType: 'api',
+      learningApiUrl: 'https://learning.example.test/api',
+      learningApiToken: 'secret',
       mockOutbound: true,
     })).toBe(1);
 
@@ -80,5 +83,42 @@ describe('runActionDeliveryWorker', () => {
       status: 'FAILED',
       message: 'ACTION-DELIVERY_WORKER: FAILED',
     });
+  });
+
+  it('records an explicit failure for an unsupported configured capability', async () => {
+    const db = initializeDatabase(testDbPath);
+    const logger = new TARLogger();
+    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logAction(
+      db,
+      'transaction-1',
+      0,
+      'learning',
+      { employeeId: 'employee-1' },
+      'createEmployee',
+    );
+    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.close();
+
+    expect(await runActionDeliveryWorker({
+      dbPath: testDbPath,
+      learningConnectionType: 'sqlite',
+      mockOutbound: false,
+    })).toBe(1);
+
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get('transaction-1')).toEqual({
+      status: 'FAILED',
+      message: expect.stringContaining(
+        'No Action Delivery Driver registered for learning/sqlite',
+      ),
+    });
+    resultDb.close();
   });
 });

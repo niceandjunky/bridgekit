@@ -77,8 +77,11 @@ describe('local TAR integration', () => {
     delivery = new ActionDelivery(database, {
       appClient: new MockAppClient(),
       deliver: async () => ({
-        httpStatus: 200,
-        body: { id: 'learning-employee-1' },
+        status: 'success',
+        transportMetadata: {
+          httpStatus: 200,
+          body: { id: 'learning-employee-1' },
+        },
       }),
     });
   });

@@ -1,8 +1,85 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
-import { HttpLearningClient } from './learning-client.js';
+import {
+  HttpLearningClient,
+  LearningApiDriver,
+} from './learning-client.js';
 
 describe('HttpLearningClient', () => {
+  it('normalizes a successful create into an Action Delivery outcome', async () => {
+    const driver = new LearningApiDriver({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: false,
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
+        JSON.stringify({ id: 'learning-42' }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      )),
+    });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'createEmployee',
+      payload: { employeeId: 'employee-42' },
+      idempotencyKey: 'transaction-1#0',
+    })).resolves.toEqual({
+      status: 'success',
+      externalId: 'learning-42',
+      transportMetadata: {
+        transport: 'http',
+        httpStatus: 201,
+        body: { id: 'learning-42' },
+      },
+    });
+  });
+
+  it('classifies HTTP failures and ambiguous network failures', async () => {
+    const responses = [
+      new Response('invalid employee', { status: 422 }),
+      new Response('temporarily unavailable', { status: 503 }),
+    ];
+    const fetchRequest = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(responses[0]!)
+      .mockResolvedValueOnce(responses[1]!)
+      .mockRejectedValueOnce(new Error('connection closed after request'));
+    const driver = new LearningApiDriver({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: false,
+      fetch: fetchRequest,
+    });
+    const request = {
+      targetSystem: 'learning',
+      operation: 'createEmployee' as const,
+      payload: { employeeId: 'employee-42' },
+      idempotencyKey: 'transaction-1#0',
+    };
+
+    await expect(driver.deliver(request)).resolves.toEqual({
+      status: 'terminal_failure',
+      message: 'target responded with HTTP 422',
+      transportMetadata: {
+        transport: 'http',
+        httpStatus: 422,
+        body: 'invalid employee',
+      },
+    });
+    await expect(driver.deliver(request)).resolves.toEqual({
+      status: 'retryable_failure',
+      message: 'target responded with HTTP 503',
+      transportMetadata: {
+        transport: 'http',
+        httpStatus: 503,
+        body: 'temporarily unavailable',
+      },
+    });
+    await expect(driver.deliver(request)).resolves.toEqual({
+      status: 'retryable_failure',
+      ambiguous: true,
+      message: 'connection closed after request',
+    });
+  });
+
   it('creates an employee with the stable idempotency key', async () => {
     const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(
       JSON.stringify({ id: 'learning-42' }),
@@ -11,6 +88,7 @@ describe('HttpLearningClient', () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
+      mockOutbound: false,
       fetch: fetchRequest,
     });
 
@@ -47,6 +125,7 @@ describe('HttpLearningClient', () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
+      mockOutbound: false,
       fetch: fetchRequest,
     });
 
@@ -82,6 +161,7 @@ describe('HttpLearningClient', () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
+      mockOutbound: false,
       fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
         'invalid employee',
         { status: 422 },
@@ -98,10 +178,12 @@ describe('HttpLearningClient', () => {
   });
 
   it('short-circuits non-loopback outbound calls in mock mode', async () => {
+    const fetchRequest = vi.fn<typeof fetch>();
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
       token: 'secret',
       mockOutbound: true,
+      fetch: fetchRequest,
     });
 
     await expect(client.createEmployee(
@@ -112,6 +194,7 @@ describe('HttpLearningClient', () => {
       body: { id: 'mock-transaction-1#0', mock: true },
       externalId: 'mock-transaction-1#0',
     });
+    expect(fetchRequest).not.toHaveBeenCalled();
   });
 
   it('allows controlled loopback boundaries in mock mode', async () => {

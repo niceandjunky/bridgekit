@@ -35,7 +35,9 @@ export { AppDatabaseClient, MockAppClient } from './webhooks/app-client.js';
 export {
   HttpLearningClient,
   InMemoryLearningClient,
+  LearningApiDriver,
 } from './targets/learning-client.js';
+export { ActionDeliveryDriverRegistry } from './targets/action-delivery-driver.js';
 export type {
   AppClient,
   AppIdentifier,
@@ -46,6 +48,14 @@ export type {
   LearningDeliveryResponse,
   HttpLearningClientOptions,
 } from './targets/learning-client.js';
+export type {
+  ActionDeliveryConnectionType,
+  ActionDeliveryDriver,
+  DeliveryOutcome,
+  DeliveryRequest,
+  DeliverySuccess,
+  DeliveryFailure,
+} from './targets/action-delivery-driver.js';
 export type {
   WebhookAdapter,
   WebhookAdapterContext,

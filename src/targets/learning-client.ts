@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
 import { config } from '../env.js';
+import type {
+  ActionDeliveryDriver,
+  DeliveryOutcome,
+  DeliveryRequest,
+} from './action-delivery-driver.js';
 import { isSuccessHttpStatus } from './http-status.js';
 
 export interface LearningDeliveryResponse {
@@ -9,7 +14,7 @@ export interface LearningDeliveryResponse {
   externalId?: string;
 }
 
-export interface LearningClient {
+export interface LearningClient extends ActionDeliveryDriver {
   createEmployee(
     payload: unknown,
     idempotencyKey: string,
@@ -40,7 +45,7 @@ function isLoopbackUrl(url: string): boolean {
     || hostname === '[::1]';
 }
 
-export class HttpLearningClient implements LearningClient {
+export class LearningApiDriver implements LearningClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch | undefined;
 
@@ -54,14 +59,30 @@ export class HttpLearningClient implements LearningClient {
       && !isLoopbackUrl(this.baseUrl);
   }
 
+  public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    return deliverLearningOperation(this, request, () => {
+      if (!this.shouldMockOutbound()) {
+        return undefined;
+      }
+      const externalId = request.operation === 'createEmployee'
+        ? `mock-${request.idempotencyKey}`
+        : request.targetId;
+      return {
+        status: 'success',
+        ...(externalId ? { externalId } : {}),
+        transportMetadata: {
+          transport: 'mock',
+          body: { id: externalId, mock: true },
+        },
+      };
+    });
+  }
+
   public async createEmployee(
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse> {
-    if (
-      !this.fetchImpl &&
-      this.shouldMockOutbound()
-    ) {
+    if (this.shouldMockOutbound()) {
       return {
         httpStatus: 200,
         body: { id: `mock-${idempotencyKey}`, mock: true },
@@ -100,10 +121,7 @@ export class HttpLearningClient implements LearningClient {
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse> {
-    if (
-      !this.fetchImpl &&
-      this.shouldMockOutbound()
-    ) {
+    if (this.shouldMockOutbound()) {
       return {
         httpStatus: 200,
         body: { id: employeeId, mock: true },
@@ -131,6 +149,8 @@ export class HttpLearningClient implements LearningClient {
     };
   }
 }
+
+export { LearningApiDriver as HttpLearningClient };
 
 function parseResponseBody(responseText: string): unknown {
   if (!responseText) {
@@ -172,6 +192,10 @@ export class InMemoryLearningClient implements LearningClient {
     };
   }
 
+  public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    return deliverLearningOperation(this, request);
+  }
+
   public async updateEmployee(
     employeeId: string,
     payload: unknown,
@@ -185,4 +209,64 @@ export class InMemoryLearningClient implements LearningClient {
       body: { id: employeeId },
     };
   }
+}
+
+async function deliverLearningOperation(
+  client: Pick<LearningClient, 'createEmployee' | 'updateEmployee'>,
+  request: DeliveryRequest,
+  mockOutcome?: () => DeliveryOutcome | undefined,
+): Promise<DeliveryOutcome> {
+  if (
+    request.operation === 'updateEmployee'
+    && !request.targetId
+  ) {
+    return {
+      status: 'terminal_failure',
+      message: 'Learning employee update requires a resolved target identifier',
+    };
+  }
+  const mocked = mockOutcome?.();
+  if (mocked) {
+    return mocked;
+  }
+  try {
+    const response = request.operation === 'createEmployee'
+      ? await client.createEmployee(request.payload, request.idempotencyKey)
+      : await client.updateEmployee(
+          request.targetId ?? '',
+          request.payload,
+          request.idempotencyKey,
+        );
+    return normalizeLearningResponse(response);
+  } catch (error) {
+    return {
+      status: 'retryable_failure',
+      ambiguous: true,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function normalizeLearningResponse(
+  response: LearningDeliveryResponse,
+): DeliveryOutcome {
+  const transportMetadata = {
+    transport: 'http',
+    httpStatus: response.httpStatus,
+    body: response.body,
+  };
+  if (isSuccessHttpStatus(response.httpStatus)) {
+    return {
+      status: 'success',
+      ...(response.externalId ? { externalId: response.externalId } : {}),
+      transportMetadata,
+    };
+  }
+  return {
+    status: response.httpStatus >= 500 && response.httpStatus <= 599
+      ? 'retryable_failure'
+      : 'terminal_failure',
+    message: `target responded with HTTP ${response.httpStatus}`,
+    transportMetadata,
+  };
 }
