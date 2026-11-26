@@ -1,9 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseConnection } from '../db/database.js';
-import { bootstrap } from './bootstrap.js';
+import { bootstrap, getSystemConnection } from './bootstrap.js';
 
 describe('bootstrap', () => {
+  it('fails explicitly when a runtime capability lookup is not configured', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+
+    const context = await bootstrap({
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+      },
+      workerJobs: [],
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        createWorkerScheduler: vi.fn().mockReturnValue({
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(() => getSystemConnection(context, 'learning')).toThrow(
+      'System learning has no configured connection',
+    );
+  });
+
   it('fails before environment validation when the registry is invalid', async () => {
     const validateSystemConfigs = vi.fn();
 
@@ -27,12 +53,12 @@ describe('bootstrap', () => {
     await expect(bootstrap({
       dependencies: {
         validateSystemConfigs: () => {
-          throw new Error('HR_DB_CONNECTION is required for enabled system hr');
+          throw new Error('HR_CONNECTION_STRING is required for sqlite system hr');
         },
         initializeDatabase,
       },
     })).rejects.toThrow(
-      'Bootstrap step 2 (environment validation) failed: HR_DB_CONNECTION is required for enabled system hr',
+      'Bootstrap step 2 (environment validation) failed: HR_CONNECTION_STRING is required for sqlite system hr',
     );
 
     expect(initializeDatabase).not.toHaveBeenCalled();
@@ -45,11 +71,12 @@ describe('bootstrap', () => {
 
     const context = await bootstrap({
       registry: {
-        app: { type: 'sqlite', enabled: true },
+        app: { enabled: true },
       },
       policies: [],
       environment: {
-        APP_DB_CONNECTION: ':memory:',
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
       },
       workerJobs: [],
       dependencies: {
@@ -75,9 +102,14 @@ describe('bootstrap', () => {
 
     const context = await bootstrap({
       environment: {
-        APP_DB_CONNECTION: ':memory:',
-        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        HR_CONNECTION_TYPE: 'api',
+        HR_API_URL: 'https://hr.example.test/api',
+        HR_API_TOKEN: 'hr-token',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
       },
       dependencies: {
         initializeDatabase,
@@ -96,18 +128,16 @@ describe('bootstrap', () => {
     expect(context.config.systems).toEqual({
       app: {
         type: 'sqlite',
-        connection: ':memory:',
-        ssl: false,
-        sslCaPath: undefined,
+        connectionString: ':memory:',
         pollIntervalMinutes: 360,
       },
       hr: expect.objectContaining({
-        type: 'postgres',
-        connection: 'postgresql://hr.example.test/bridge',
+        type: 'api',
+        apiUrl: 'https://hr.example.test/api',
       }),
       learning: expect.objectContaining({
-        type: 'mysql',
-        connection: 'mysql://learning.example.test/bridge',
+        type: 'api',
+        apiUrl: 'https://learning.example.test/api',
       }),
     });
   });
@@ -125,9 +155,14 @@ describe('bootstrap', () => {
 
     await expect(bootstrap({
       environment: {
-        APP_DB_CONNECTION: ':memory:',
-        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        HR_CONNECTION_TYPE: 'api',
+        HR_API_URL: 'https://hr.example.test/api',
+        HR_API_TOKEN: 'hr-token',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
       },
       dependencies: {
         initializeDatabase: vi.fn().mockReturnValue(database),
@@ -159,9 +194,14 @@ describe('bootstrap', () => {
         logger: { info: vi.fn(), warn, error: vi.fn() },
       },
       environment: {
-        APP_DB_CONNECTION: ':memory:',
-        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        HR_CONNECTION_TYPE: 'api',
+        HR_API_URL: 'https://hr.example.test/api',
+        HR_API_TOKEN: 'hr-token',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
       },
     });
 
@@ -200,9 +240,14 @@ describe('bootstrap', () => {
 
     const context = await bootstrap({
       environment: {
-        APP_DB_CONNECTION: ':memory:',
-        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        HR_CONNECTION_TYPE: 'api',
+        HR_API_URL: 'https://hr.example.test/api',
+        HR_API_TOKEN: 'hr-token',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
       },
       workerJobs: workers,
       dependencies: {
@@ -242,9 +287,14 @@ describe('bootstrap', () => {
 
     await bootstrap({
       environment: {
-        APP_DB_CONNECTION: '/data/custom-bridgekit.db',
-        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: '/data/custom-bridgekit.db',
+        HR_CONNECTION_TYPE: 'api',
+        HR_API_URL: 'https://hr.example.test/api',
+        HR_API_TOKEN: 'hr-token',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
       },
       dependencies: {
         initializeDatabase: vi.fn().mockReturnValue(database),
@@ -269,6 +319,8 @@ describe('bootstrap', () => {
       (worker: { name: string }) => worker.name === 'action-delivery-worker',
     ).worker.workerData).toEqual(expect.objectContaining({
       dbPath: '/data/custom-bridgekit.db',
+      learningApiUrl: 'https://learning.example.test/api',
+      learningApiToken: 'learning-token',
     }));
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'cleanup-worker',
@@ -289,9 +341,14 @@ describe('bootstrap', () => {
 
     await expect(bootstrap({
       environment: {
-        APP_DB_CONNECTION: ':memory:',
-        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        HR_CONNECTION_TYPE: 'api',
+        HR_API_URL: 'https://hr.example.test/api',
+        HR_API_TOKEN: 'hr-token',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
       },
       dependencies: {
         initializeDatabase: vi.fn().mockReturnValue(database),

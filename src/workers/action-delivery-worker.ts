@@ -38,10 +38,8 @@ export async function runActionDeliveryWorker(
     driver: configData?.driver ?? 'sqlite',
   });
   try {
-    const learningApiUrl =
-      configData?.learningApiUrl ?? config.learningApiUrl;
-    const learningApiToken =
-      configData?.learningApiToken ?? config.learningApiToken;
+    const learningApiUrl = configData?.learningApiUrl;
+    const learningApiToken = configData?.learningApiToken;
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db),
       mockOutbound: configData?.mockOutbound

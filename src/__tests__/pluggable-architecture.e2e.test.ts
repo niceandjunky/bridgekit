@@ -42,9 +42,9 @@ interface Deferred {
 }
 
 const runtimeEnvKeys = [
-  'APP_DB_CONNECTION',
-  'HR_DB_CONNECTION',
-  'LEARNING_DB_CONNECTION',
+  'APP_CONNECTION_TYPE',
+  'APP_CONNECTION_STRING',
+  'LEARNING_CONNECTION_TYPE',
   'HMAC_VERIFY',
   'MOCK_OUTBOUND',
   'LEARNING_API_URL',
@@ -309,9 +309,9 @@ describe('pluggable architecture runtime e2e', () => {
     });
     servers.push(learning);
     Object.assign(process.env, {
-      APP_DB_CONNECTION: databasePath,
-      HR_DB_CONNECTION: hr.baseUrl,
-      LEARNING_DB_CONNECTION: learning.baseUrl,
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: databasePath,
+      LEARNING_CONNECTION_TYPE: 'api',
       HMAC_VERIFY: 'false',
       MOCK_OUTBOUND: 'true',
       LEARNING_API_URL: learning.baseUrl,
@@ -649,9 +649,9 @@ describe('pluggable architecture runtime e2e', () => {
     servers.push(learning);
 
     Object.assign(process.env, {
-      APP_DB_CONNECTION: databasePath,
-      HR_DB_CONNECTION: hr.baseUrl,
-      LEARNING_DB_CONNECTION: learning.baseUrl,
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: databasePath,
+      LEARNING_CONNECTION_TYPE: 'api',
       HMAC_VERIFY: 'false',
       MOCK_OUTBOUND: 'true',
       LEARNING_API_URL: learning.baseUrl,

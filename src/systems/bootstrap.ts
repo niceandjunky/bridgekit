@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Bree from 'bree';
+import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -110,7 +111,17 @@ function createDefaultWorkerJobs(
   if (!appConfig) {
     throw new Error('APP system configuration is required for worker data');
   }
-  const appConnection = appConfig.connection;
+  if (appConfig.type !== 'sqlite') {
+    throw new Error('APP system connection must use sqlite');
+  }
+  const appConnection = appConfig.connectionString;
+  const learningConfig = systemConfigs.learning;
+  const learningApi: Readonly<Record<string, string>> = learningConfig?.type === 'api'
+    ? {
+        learningApiUrl: learningConfig.apiUrl,
+        learningApiToken: learningConfig.apiToken,
+      }
+    : {};
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
@@ -136,12 +147,7 @@ function createDefaultWorkerJobs(
         workerData: {
           dbPath: appConnection,
           driver: appConfig.type,
-          ...(config.learningApiUrl
-            ? { learningApiUrl: config.learningApiUrl }
-            : {}),
-          ...(config.learningApiToken
-            ? { learningApiToken: config.learningApiToken }
-            : {}),
+          ...learningApi,
           mockOutbound: config.mockOutbound === 'true',
         },
       },
@@ -172,9 +178,9 @@ const defaultDependencies: BootstrapDependencies = {
   initializeDatabase,
   initializeSystemConnection: async (name, config) => {
     if (config.type === 'sqlite') {
-      const database = initializeDatabase(config.connection);
-      checkAppPersistenceHealth(database);
-      return database;
+      return new Database(config.connectionString, {
+        fileMustExist: true,
+      });
     }
 
     throw new Error(
@@ -194,6 +200,22 @@ function bootstrapError(step: number, name: string, error: unknown): Error {
   return new Error(`Bootstrap step ${step} (${name}) failed: ${message}`, {
     cause: error,
   });
+}
+
+export function getSystemConnection(
+  context: Pick<BootstrapContext, 'connections'>,
+  systemName: string,
+): unknown {
+  const state = context.connections[systemName];
+  if (!state) {
+    throw new Error(`System ${systemName} has no configured connection`);
+  }
+  if (state.status === 'unavailable') {
+    throw new Error(
+      `System ${systemName} connection is unavailable: ${state.error}`,
+    );
+  }
+  return state.connection;
 }
 
 export async function bootstrap(
@@ -229,7 +251,10 @@ export async function bootstrap(
     if (!appConfig) {
       throw new Error('APP system configuration is required');
     }
-    database = dependencies.initializeDatabase(appConfig.connection);
+    if (appConfig.type !== 'sqlite') {
+      throw new Error('APP system connection must use sqlite');
+    }
+    database = dependencies.initializeDatabase(appConfig.connectionString);
     checkAppPersistenceHealth(database);
   } catch (error) {
     if (database !== undefined) {

@@ -8,14 +8,13 @@ import {
 } from './registry.js';
 
 describe('system registry', () => {
-  it('declares app, hr, and learning with the required database types', () => {
+  it('declares registered systems without fixing their connection types', () => {
     expect(SYSTEM_REGISTRY.app).toEqual({
-      type: 'sqlite',
       enabled: true,
       description: 'Central mapping ledger',
     });
-    expect(SYSTEM_REGISTRY.hr.type).toBe('postgres');
-    expect(SYSTEM_REGISTRY.learning.type).toBe('mysql');
+    expect(SYSTEM_REGISTRY.hr).not.toHaveProperty('type');
+    expect(SYSTEM_REGISTRY.learning).not.toHaveProperty('type');
   });
 
   it('always keeps app enabled', () => {
@@ -28,8 +27,8 @@ describe('system registry', () => {
 
   it('rejects a registry without enabled app', () => {
     expect(() => validateRegistry({
-      app: { type: 'sqlite', enabled: false },
-      hr: { type: 'postgres', enabled: true },
+      app: { enabled: false },
+      hr: { enabled: true },
     })).toThrow('APP system must always be enabled');
   });
 

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-export type DatabaseType = 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-
 export interface SystemRegistryEntry {
-  type: DatabaseType;
   enabled: boolean;
   description?: string;
 }
@@ -17,22 +14,18 @@ export interface SyncPolicy {
 
 export const SYSTEM_REGISTRY: Readonly<Record<string, SystemRegistryEntry>> = {
   app: {
-    type: 'sqlite',
     enabled: true,
     description: 'Central mapping ledger',
   },
   hr: {
-    type: 'postgres',
     enabled: true,
     description: 'HR system (Zellis)',
   },
   learning: {
-    type: 'mysql',
     enabled: true,
     description: 'Learning LMS',
   },
   crm: {
-    type: 'mysql',
     enabled: false,
     description: 'CRM system',
   },
@@ -60,12 +53,6 @@ export function validateRegistry(
 ): true {
   if (!registry.app || registry.app.enabled !== true) {
     throw new Error('APP system must always be enabled');
-  }
-
-  for (const [name, system] of Object.entries(registry)) {
-    if (!['sqlite', 'postgres', 'mysql', 'mariadb'].includes(system.type)) {
-      throw new Error(`Invalid database type for system ${name}: ${system.type}`);
-    }
   }
 
   return true;
