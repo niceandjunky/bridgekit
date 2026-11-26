@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
+import Database from 'better-sqlite3';
 import Fastify from 'fastify';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../server.js';
 import { bootstrap, type BootstrapContext } from './bootstrap.js';
 
 const environment = {
-  APP_DB_CONNECTION: ':memory:',
-  HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-  LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
+  APP_CONNECTION_TYPE: 'sqlite',
+  APP_CONNECTION_STRING: ':memory:',
 };
 const inMemoryRegistry = {
-  app: { type: 'sqlite', enabled: true },
-  source: { type: 'sqlite', enabled: true },
-  target: { type: 'sqlite', enabled: true },
+  app: { enabled: true },
+  source: { enabled: true },
+  target: { enabled: true },
 } as const;
-const inMemoryEnvironment = {
-  APP_DB_CONNECTION: ':memory:',
-  SOURCE_DB_CONNECTION: ':memory:',
-  TARGET_DB_CONNECTION: ':memory:',
-};
 
 const runtimes: BootstrapContext[] = [];
+const temporaryDirectories: string[] = [];
 
 afterEach(() => {
   for (const runtime of runtimes.splice(0)) {
@@ -37,6 +36,9 @@ afterEach(() => {
       }
     }
   }
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true });
+  }
 });
 
 function isClosableConnection(
@@ -51,11 +53,57 @@ function isClosableConnection(
 }
 
 describe('bootstrap integration', () => {
-  it('initializes APP and system schemas in in-memory SQLite databases', async () => {
+  it('does not create a configured external SQLite file during bootstrap', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-bootstrap-'));
+    temporaryDirectories.push(directory);
+    const missingPath = path.join(directory, 'missing.db');
+
+    const context = await bootstrap({
+      registry: {
+        app: inMemoryRegistry.app,
+        target: inMemoryRegistry.target,
+      },
+      policies: [],
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        TARGET_CONNECTION_TYPE: 'sqlite',
+        TARGET_CONNECTION_STRING: missingPath,
+      },
+      workerJobs: [],
+      dependencies: {
+        createWorkerScheduler: vi.fn().mockReturnValue({
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+    runtimes.push(context);
+
+    expect(context.connections.target.status).toBe('unavailable');
+    expect(existsSync(missingPath)).toBe(false);
+  });
+
+  it('opens existing external SQLite files without creating or migrating schemas', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-bootstrap-'));
+    temporaryDirectories.push(directory);
+    const sourcePath = path.join(directory, 'source.db');
+    const targetPath = path.join(directory, 'target.db');
+    new Database(sourcePath).close();
+    new Database(targetPath).close();
+
     const context = await bootstrap({
       registry: inMemoryRegistry,
       policies: [],
-      environment: inMemoryEnvironment,
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        SOURCE_CONNECTION_TYPE: 'sqlite',
+        SOURCE_CONNECTION_STRING: sourcePath,
+        TARGET_CONNECTION_TYPE: 'sqlite',
+        TARGET_CONNECTION_STRING: targetPath,
+      },
       workerJobs: [],
       dependencies: {
         createWorkerScheduler: vi.fn().mockReturnValue({
@@ -81,7 +129,18 @@ describe('bootstrap integration', () => {
     ]));
     expect(context.connections.source.status).toBe('connected');
     expect(context.connections.target.status).toBe('connected');
-    expect(context.config.systems.app.connection).toBe(':memory:');
+    expect(context.config.systems.app).toMatchObject({
+      type: 'sqlite',
+      connectionString: ':memory:',
+    });
+    const source = context.connections.source;
+    if (source.status !== 'connected') {
+      throw new Error(`Expected source connection: ${source.error}`);
+    }
+    const sourceTables = (source.connection as Database.Database)
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all();
+    expect(sourceTables).toEqual([]);
   });
 
   it('bootstraps before the server is created', async () => {

@@ -8,9 +8,9 @@
 
 `npm start` runs the compiled server. Environment and system configuration are validated before the APP Database is opened and migrated. APP Database initialization failure stops startup.
 
-Bootstrap validates the system registry and synchronization policies, attempts configured external-system initialization, and starts Bree. Current external HR and Learning initializers are not registered, so those systems are reported unavailable without preventing the APP runtime from starting.
+Bootstrap validates the system registry, synchronization policies, and System Connections, then attempts configured external-system initialization and starts Bree. External HR and Learning connections are optional. Missing connections are valid at startup; runtime capability lookup fails explicitly until one is configured.
 
-`APP_DB_DRIVER=sqlite` is the only **Current** APP Database driver. `postgres`, `mysql`, and `mariadb` are **Planned** and rejected before any connection or migration attempt. Higher-level code uses `AppPersistence`; SQLite construction and migrations remain inside the database implementation.
+`APP_CONNECTION_TYPE=sqlite` is mandatory. `api`, `postgres`, `mysql`, and `mariadb` are not supported for APP. Higher-level code uses `AppPersistence`; APP SQLite construction and migrations remain inside the database implementation.
 
 ## Configuration
 
@@ -18,17 +18,15 @@ Configuration is validated at bootstrap. Start from `.env.example` and supply:
 
 | Variable | Current default | Ownership |
 | --- | --- | --- |
-| `APP_DB_DRIVER` | `sqlite` | APP Database driver; only SQLite is Current |
-| `APP_DB_CONNECTION` | Required | SQLite database path |
-| `HR_DB_CONNECTION` | Required | HR system connection string validated at bootstrap |
-| `LEARNING_DB_CONNECTION` | Required | Learning system connection string validated at bootstrap |
+| `APP_CONNECTION_TYPE` | Required | Must be `sqlite` |
+| `APP_CONNECTION_STRING` | Required | APP SQLite database path |
+| `<SYSTEM>_CONNECTION_TYPE` | none | Optional external `sqlite` or `api` selection |
+| `<SYSTEM>_CONNECTION_STRING` | Branch-required | Existing SQLite file for `sqlite` connections |
+| `<SYSTEM>_API_URL` | Branch-required | Base URL for `api` connections |
+| `<SYSTEM>_API_TOKEN` | Branch-required | Bearer token for `api` connections |
 | `NODE_ENV` | `development` | `development`, `production`, or `test` |
 | `PORT` | `3000` | Fastify listener |
 | `<SYSTEM>_POLL_INTERVAL_MINUTES` | `APP`/`HR` 360; `LEARNING` 60 | Parsed registry configuration; no Current polling worker consumes it |
-| `DB_SSL` | `false` | Global fallback for enabled-system database SSL |
-| `<SYSTEM>_DB_SSL` | `DB_SSL` | Per-system override for `APP`, `HR`, or `LEARNING` |
-| `DB_SSL_CA_PATH` | none | Global CA path fallback |
-| `<SYSTEM>_DB_SSL_CA_PATH` | `DB_SSL_CA_PATH` | Per-system CA path override |
 | `PROCESSING_INTERVAL_MS` | `10000` | Trigger Processing and Action Delivery schedule |
 | `TRIGGER_PROCESSING_MAX_ATTEMPTS` | `5` | Trigger Processing retry cap |
 | `ACTION_DELIVERY_MAX_ATTEMPTS` | `5` | Action Delivery retry cap |
@@ -36,10 +34,10 @@ Configuration is validated at bootstrap. Start from `.env.example` and supply:
 | `CLEANUP_INTERVAL_MS` | `3600000` | Cleanup schedule |
 | `RETENTION_DAYS` | `30` | APP history retention |
 | `MOCK_OUTBOUND` | `false` | Simulated target delivery after Action persistence |
-| `LEARNING_API_URL` | Required in real outbound mode | Learning base URL |
-| `LEARNING_API_TOKEN` | Required in real outbound mode | Learning bearer token |
 
 Webhook authentication variables and signature behavior are defined in the [webhook contract](./webhooks.md).
+
+Relative SQLite paths resolve from the process working directory. Bootstrap never creates external SQLite files or migrates external schemas. Configuring the `sqlite` branch requires only `<SYSTEM>_CONNECTION_STRING`; configuring the `api` branch requires only `<SYSTEM>_API_URL` and `<SYSTEM>_API_TOKEN`.
 
 ## APP Database
 
