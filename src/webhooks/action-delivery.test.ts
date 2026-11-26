@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'crypto';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { initializeDatabase } from '../db/database.js';
 import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
 import { LearningApiDriver } from '../targets/learning-client.js';
@@ -140,6 +143,69 @@ describe('ActionDelivery', () => {
     expect(sqliteRequests).toEqual([]);
     expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
       .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('registers the Learning SQLite driver from the System Connection', async () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'bridgekit-action-delivery-'),
+    );
+    const connectionString = path.join(directory, 'learning.db');
+    const learningDb = new Database(connectionString);
+    learningDb.exec(`
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        employeeId TEXT NOT NULL UNIQUE,
+        firstName TEXT NOT NULL,
+        lastName TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        department TEXT,
+        startDate TEXT,
+        managerId TEXT
+      )
+    `);
+    learningDb.close();
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      payload: {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+    });
+
+    try {
+      await new ActionDelivery(db, {
+        appClient: new MockAppClient(),
+        connectionTypes: { learning: 'sqlite' },
+        systemConfigs: {
+          learning: {
+            type: 'sqlite',
+            connectionString,
+            pollIntervalMinutes: 60,
+          },
+        },
+      }).processPending();
+
+      const resultDb = new Database(connectionString);
+      const learningResult = resultDb
+        .prepare('SELECT id, employeeId FROM employees')
+        .get();
+      resultDb.close();
+      expect(learningResult).toEqual({ id: 1, employeeId: 'employee-1' });
+      expect(db.prepare(`
+        SELECT status, message
+        FROM action_delivery_attempts
+        WHERE action_id = (
+          SELECT id FROM actions WHERE transaction_id = ?
+        )
+      `).get(transactionId)).toEqual({
+        status: 'SUCCESS',
+        message: null,
+      });
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('treats destination 4xx as terminal and 5xx as retryable until the Action cap', async () => {

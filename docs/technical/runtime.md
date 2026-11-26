@@ -83,7 +83,10 @@ The delivery worker claims durable Actions independently and owns each attempt a
 - Unconfigured System Connections and unsupported driver capabilities produce explicit terminal Results.
 - Successful target responses complete the Action.
 - The Learning API driver treats HTTP 4xx responses as terminal and HTTP 5xx or ambiguous network outcomes as retryable.
+- The Learning SQLite driver requires an existing file and `employees` table with the canonical camelCase employee columns; Bridgekit does not create or migrate External System SQLite schemas.
+- The Learning SQLite driver treats open, busy, and locked database failures as retryable, while missing schema or columns, constraints, invalid payloads, and missing update targets are terminal.
 - Ambiguous delivery reuses the Action's stable idempotency key.
+- The SQLite driver accepts the stable Action key but does not enforce an external idempotency contract. If a prior commit was not recorded by Bridgekit, a retry can duplicate the write in an External System that does not enforce uniqueness.
 - Retryable mapping persistence after a successful create retries only the mapping write.
 
 The retry cap and counter are independent of Trigger Processing.
