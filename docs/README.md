@@ -13,6 +13,8 @@ Documentation is separated by audience and ownership:
 
 Shared domain terminology belongs in the root [`GLOSSARY.md`](../GLOSSARY.md); it is not an implementation scratch pad.
 
+Human contributors should start with the root [`CONTRIBUTING.md`](../CONTRIBUTING.md) for setup, repository conventions, verification, and licensing requirements.
+
 ## Ownership rules
 
 - Keep product definition, the status-label vocabulary, navigation, and installation choice in the root [`README.md`](../README.md). Business documents apply that vocabulary to capabilities in their audience's context.

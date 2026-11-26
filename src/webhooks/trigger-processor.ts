@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { ZodError } from 'zod';
 import type { AppPersistence } from '../db/database.js';
 import {

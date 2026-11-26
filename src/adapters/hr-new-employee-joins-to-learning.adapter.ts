@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
 import { AppClientError } from '../webhooks/app-client.js';
 import type {

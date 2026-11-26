@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type Database from 'better-sqlite3';
 
 export function removeShippingMetadata(db: Database.Database): void {
