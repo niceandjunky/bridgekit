@@ -6,18 +6,16 @@ import type {
   PersistedSyncLog,
 } from '../../db/database.js';
 import type { ReconciliationState } from '../../db/database.js';
+import {
+  hrEmployeeRecordSchema,
+  type HrEmployeeRecord,
+} from '../contracts/person-employee.registry.js';
 import type { SyncPolicy } from '../registry.js';
 import type { MatchingRules } from './entities/employee.matching-rules.js';
 import { matchRecords } from './entities/employee.matching-rules.js';
 
-export const EmployeeSchema = z.object({
-  id: z.string().trim().min(1),
-  email: z.string().trim().email().optional(),
-  firstName: z.string().trim().optional(),
-  lastName: z.string().trim().optional(),
-});
-
-export type Employee = z.infer<typeof EmployeeSchema>;
+export const EmployeeSchema = hrEmployeeRecordSchema;
+export type Employee = HrEmployeeRecord;
 
 export interface PollingProcess {
   name: string;
