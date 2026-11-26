@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'crypto';
 import type { AppPersistence } from '../db/database.js';
 import { TARLogger } from '../webhooks/tar-logger.js';

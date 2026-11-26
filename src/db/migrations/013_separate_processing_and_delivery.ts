@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type Database from 'better-sqlite3';
 
 export function separateProcessingAndDelivery(db: Database.Database): void {

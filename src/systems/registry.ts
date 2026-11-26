@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 export type DatabaseType = 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
 
 export interface SystemRegistryEntry {

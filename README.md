@@ -21,6 +21,7 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 - [Technical architecture](./docs/technical/architecture.md) and [runtime operations](./docs/technical/runtime.md)
 - [Documentation ownership index](./docs/README.md)
 - [Architecture decisions](./docs/adr/README.md)
+- [Contributor guide](./CONTRIBUTING.md)
 - [Agent workflow guidance](./docs/agents/README.md)
 - [Domain terminology](./GLOSSARY.md)
 
@@ -35,3 +36,7 @@ npm install
 ```
 
 Copy `.env.example` and configure it using the canonical [runtime configuration and operations guide](./docs/technical/runtime.md). Build, run, integration, and database-maintenance instructions live with the technical documentation rather than in this product overview.
+
+## License
+
+Bridgekit is licensed under the [Apache License 2.0](./LICENSE). Contributions are made under the project license; the repository license remains authoritative.
