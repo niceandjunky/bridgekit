@@ -49,6 +49,11 @@ describe('Person and Employee registry', () => {
         canonicalRelationship: 'Employee.manager',
       }),
     );
+    expect(personEmployeeRegistry.getRelationship('Employee', 'manager')).toMatchObject({
+      targetEntity: 'Employee',
+      cardinality: 'many-to-one',
+      resolution: 'identity',
+    });
   });
 
   it('applies direct, transformed, and ignored contract outcomes', () => {
