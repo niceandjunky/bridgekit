@@ -54,6 +54,13 @@ export class ActionDeliveryDriverRegistry {
     }
     return driver;
   }
+
+  public has(
+    system: string,
+    connectionType: ActionDeliveryConnectionType,
+  ): boolean {
+    return this.drivers.has(driverKey(system, connectionType));
+  }
 }
 
 function driverKey(

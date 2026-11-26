@@ -495,18 +495,15 @@ function createDefaultDeliver(
       targetSystem === 'learning'
       && selectedType === 'sqlite'
       && configuredSystems.learning?.type === 'sqlite'
+      && !registry.has('learning', 'sqlite')
     ) {
-      try {
-        registry.resolve('learning', 'sqlite');
-      } catch {
-        registry.register(
-          'learning',
-          'sqlite',
-          new LearningSqliteDriver({
-            connectionString: configuredSystems.learning.connectionString,
-          }),
-        );
-      }
+      registry.register(
+        'learning',
+        'sqlite',
+        new LearningSqliteDriver({
+          connectionString: configuredSystems.learning.connectionString,
+        }),
+      );
     }
 
     let driver;

@@ -190,11 +190,16 @@ function classifyDatabaseFailure(error: unknown): DeliveryOutcome {
   if (
     code === 'SQLITE_CONSTRAINT'
     || code?.startsWith('SQLITE_CONSTRAINT_')
-    || code === 'SQLITE_ERROR'
   ) {
     return {
       status: 'terminal_failure',
       message: `Learning SQLite rejected the Action: ${errorMessage(error)}`,
+    };
+  }
+  if (code === 'SQLITE_ERROR' && isMissingSchemaError(error)) {
+    return {
+      status: 'terminal_failure',
+      message: `Learning SQLite schema is invalid: ${errorMessage(error)}`,
     };
   }
   return {
@@ -206,6 +211,13 @@ function classifyDatabaseFailure(error: unknown): DeliveryOutcome {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isMissingSchemaError(error: unknown): boolean {
+  const message = errorMessage(error).toLowerCase();
+  return message.includes('no such table')
+    || message.includes('no such column')
+    || message.includes('has no column named');
 }
 
 function invalidPayload(label: 'payload' | 'update', error: z.ZodError): DeliveryOutcome {
