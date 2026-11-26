@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 const scriptPath = fileURLToPath(
   new URL('./license-headers.mjs', import.meta.url),
@@ -29,6 +29,9 @@ function createFixture(
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, contents);
   }
+
+  execFileSync('git', ['init', '--quiet'], { cwd: directory });
+  execFileSync('git', ['add', '.'], { cwd: directory });
 
   return { directory };
 }
@@ -80,6 +83,19 @@ describe('license header CLI', () => {
     const { directory } = createFixture({
       'src/example.ts':
         '// SPDX-License-Identifier: MIT\nexport const example = true;\n',
+    });
+
+    const result = runLicenseScript(directory, '--check');
+    const output = `${result.stdout}${result.stderr}`;
+
+    expect(result.status).not.toBe(0);
+    expect(output).toContain('src/example.ts');
+  });
+
+  it('reports an extra incorrect header', () => {
+    const { directory } = createFixture({
+      'src/example.ts':
+        '// SPDX-License-Identifier: Apache-2.0\nexport const example = true;\n// SPDX-License-Identifier: MIT\n',
     });
 
     const result = runLicenseScript(directory, '--check');
@@ -171,6 +187,21 @@ describe('license header CLI', () => {
     for (const [relativePath, contents] of Object.entries(excludedFiles)) {
       expect(readFileSync(join(directory, relativePath), 'utf8')).toBe(contents);
     }
+  });
+
+  it('ignores untracked files outside the policy inventory', () => {
+    const { directory } = createFixture({
+      'src/tracked.ts':
+        '// SPDX-License-Identifier: Apache-2.0\nexport const tracked = true;\n',
+    });
+    writeFileSync(
+      join(directory, 'src/untracked.ts'),
+      'export const untracked = true;\n',
+    );
+
+    const result = runLicenseScript(directory, '--check');
+
+    expect(result.status).toBe(0);
   });
 
   it('fails instead of ignoring an unknown source extension in scope', () => {

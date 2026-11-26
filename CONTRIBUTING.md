@@ -46,7 +46,7 @@ Applicable first-party source files must begin with a valid leading comment cont
 SPDX-License-Identifier: Apache-2.0
 ```
 
-The dependency-free [license header script](./scripts/license-headers.mjs) covers:
+The dependency-free [license header script](./scripts/license-headers.mjs) checks the Git-tracked file inventory and covers:
 
 - `src/**/*.ts`;
 - `scripts/**/*.js`, `scripts/**/*.mjs`, `scripts/**/*.cjs`, `scripts/**/*.ts`, and `scripts/**/*.sh`;
