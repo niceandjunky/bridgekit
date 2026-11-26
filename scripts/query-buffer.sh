@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-DB_PATH="${APP_DB_CONNECTION:-.data/app.db}"
+DB_PATH="${APP_CONNECTION_STRING:-.data/app.db}"
 
 if [[ ! -f "$DB_PATH" ]]; then
   echo "Database not found. Have you started the app with 'npm run dev'?"

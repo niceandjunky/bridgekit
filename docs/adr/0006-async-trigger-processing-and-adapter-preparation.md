@@ -43,7 +43,7 @@ Failure categories are `TRANSFORMATION`, `APP_CLIENT`, `DELIVERY`, `MAPPING_PERS
 
 `AppClient` accepts canonical entity and system identifiers and raises `AppClientError` with `operation`, `reason`, and `cause`. Reasons distinguish `MAPPING_NOT_FOUND`, `DATABASE_UNAVAILABLE`, and `CONSTRAINT_VIOLATION` so retry policy is not inferred from generic error text.
 
-The first production flow is HR `new-employee-joins` to Learning. It may resolve an optional manager mapping, transforms the employee into a Learning creation operation, and records a mapping intent. The second Current Adapter updates an existing Learning employee for HR `employee-updated`. `ActionDelivery` delivers through an injected `LearningClient`; creation then calls `createMapping` after success. The production client is HTTP-based, sends `Idempotency-Key`, and reads `LEARNING_API_URL` plus `LEARNING_API_TOKEN`; tests use an in-memory client with the default `AppDatabaseClient`. Real production outbound mode rejects missing Learning credentials.
+The first production flow is HR `new-employee-joins` to Learning. It may resolve an optional manager mapping, transforms the employee into a Learning creation operation, and records a mapping intent. The second Current Adapter updates an existing Learning employee for HR `employee-updated`. `ActionDelivery` delivers through an injected `LearningClient`; creation then calls `createMapping` after success. The production client is HTTP-based, sends `Idempotency-Key`, and reads `LEARNING_API_URL` plus `LEARNING_API_TOKEN` when `LEARNING_CONNECTION_TYPE=api`; tests use an in-memory client with the default `AppDatabaseClient`. A configured API connection must provide both values.
 
 ## Worker and Persistence Consequences
 

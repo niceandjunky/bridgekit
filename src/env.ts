@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import dotenv from 'dotenv';
+import path from 'node:path';
 import { z } from 'zod';
 import {
   SYSTEM_REGISTRY,
   validateRegistry,
-  type DatabaseType,
   type SystemRegistryEntry,
 } from './systems/registry.js';
 
@@ -38,9 +38,14 @@ export const envSchema = z
     MOCK_OUTBOUND: z
       .enum(['true', 'false'])
       .default('false'),
-    APP_DB_DRIVER: z
-      .enum(['sqlite', 'postgres', 'mysql', 'mariadb'])
-      .default('sqlite'),
+    APP_CONNECTION_TYPE: z
+      .literal('sqlite')
+      .optional(),
+    APP_CONNECTION_STRING: z
+      .string()
+      .trim()
+      .min(1)
+      .optional(),
     LEARNING_API_URL: z
       .string()
       .url()
@@ -125,59 +130,37 @@ export const envSchema = z
       });
     }
 
-    if (
-      data.NODE_ENV === 'production' &&
-      data.MOCK_OUTBOUND !== 'true' &&
-      (!data.LEARNING_API_URL || !data.LEARNING_API_TOKEN)
-    ) {
-      if (!data.LEARNING_API_URL) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'LEARNING_API_URL is required for production outbound processing',
-          path: ['LEARNING_API_URL'],
-        });
-      }
-      if (!data.LEARNING_API_TOKEN) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'LEARNING_API_TOKEN is required for production outbound processing',
-          path: ['LEARNING_API_TOKEN'],
-        });
-      }
-    }
-
-    if (data.APP_DB_DRIVER !== 'sqlite') {
+    if (data.APP_CONNECTION_TYPE && data.APP_CONNECTION_TYPE !== 'sqlite') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: `APP_DB_DRIVER=${data.APP_DB_DRIVER} is Planned; the only Current APP Database driver is sqlite`,
-        path: ['APP_DB_DRIVER'],
+        message: 'APP_CONNECTION_TYPE must be sqlite; APP api connections are not supported',
+        path: ['APP_CONNECTION_TYPE'],
       });
     }
   });
 
 type ConfigType = z.infer<typeof envSchema>;
 
-export interface SystemConfig {
-  type: DatabaseType;
-  connection: string;
-  ssl: boolean;
-  sslCaPath?: string;
+export interface SqliteSystemConfig {
+  type: 'sqlite';
+  connectionString: string;
   pollIntervalMinutes: number;
 }
 
+export interface ApiSystemConfig {
+  type: 'api';
+  apiUrl: string;
+  apiToken: string;
+  pollIntervalMinutes: number;
+}
+
+export type SystemConfig = SqliteSystemConfig | ApiSystemConfig;
 export type SystemConfigs = Readonly<Record<string, SystemConfig>>;
 
-export function getRequiredEnvVars(
-  type: DatabaseType,
-  systemName?: string,
-): readonly string[] {
-  const name = systemName ?? ({
-    sqlite: 'APP',
-    postgres: 'HR',
-    mysql: 'LEARNING',
-    mariadb: 'LEARNING',
-  })[type];
-  return [`${name.toUpperCase()}_DB_CONNECTION`];
+function resolveSqlitePath(connectionString: string): string {
+  return connectionString === ':memory:'
+    ? connectionString
+    : path.resolve(process.cwd(), connectionString);
 }
 
 export function validateSystemConfigs(
@@ -185,12 +168,6 @@ export function validateSystemConfigs(
   registry: Readonly<Record<string, SystemRegistryEntry>> = SYSTEM_REGISTRY,
 ): SystemConfigs {
   validateRegistry(registry);
-  const selectedAppDriver = environment.APP_DB_DRIVER ?? registry.app?.type ?? 'sqlite';
-  if (selectedAppDriver !== 'sqlite') {
-    throw new Error(
-      `APP_DB_DRIVER=${selectedAppDriver} is Planned; the only Current APP Database driver is sqlite`,
-    );
-  }
   const systems: Record<string, SystemConfig> = {};
   const defaultPollIntervals: Record<string, number> = {
     app: 360,
@@ -202,49 +179,89 @@ export function validateSystemConfigs(
     if (!system.enabled) continue;
 
     const prefix = name.toUpperCase();
-    const connectionVar = getRequiredEnvVars(system.type, name)[0];
+    const typeVar = `${prefix}_CONNECTION_TYPE`;
+    const configuredType = name === 'app'
+      ? environment.APP_CONNECTION_TYPE
+      : environment[typeVar];
     const pollVar = `${prefix}_POLL_INTERVAL_MINUTES`;
-    const sslVar = `${prefix}_DB_SSL`;
-    const caVar = `${prefix}_DB_SSL_CA_PATH`;
 
-    const connectionResult = z.string()
-      .trim()
-      .min(1, `${connectionVar} is required for enabled system ${name}`)
-      .safeParse(environment[connectionVar]);
-    if (!connectionResult.success) {
-      throw new Error(`${connectionVar} is required for enabled system ${name}`);
+    if (name === 'app' && !configuredType) {
+      throw new Error('APP_CONNECTION_TYPE is required');
+    }
+    if (name !== 'app' && !configuredType) {
+      continue;
+    }
+    if (configuredType !== 'sqlite' && configuredType !== 'api') {
+      throw new Error(
+        `${typeVar} must be one of sqlite or api; received ${configuredType}`,
+      );
+    }
+    if (name === 'app' && configuredType !== 'sqlite') {
+      throw new Error(
+        'APP_CONNECTION_TYPE must be sqlite; APP api connections are not supported',
+      );
     }
 
-    const systemSchema = z.object({
-      connection: z.string().trim().min(1),
-      ssl: z.enum(['true', 'false']).default('false'),
-      sslCaPath: z.string().optional(),
-      pollIntervalMinutes: z
-        .string()
-        .default(String(defaultPollIntervals[name] ?? 360))
-        .transform((value, ctx) => {
-          const parsed = Number(value);
-          if (!Number.isInteger(parsed) || parsed <= 0) {
-            ctx.addIssue({ code: 'custom', message: `${pollVar} must be a positive integer` });
-            return z.NEVER;
-          }
-          return parsed;
-        }),
-    });
+    const pollIntervalResult = z
+      .string()
+      .default(String(defaultPollIntervals[name] ?? 360))
+      .transform((value, ctx) => {
+        const parsed = Number(value);
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          ctx.addIssue({ code: 'custom', message: `${pollVar} must be a positive integer` });
+          return z.NEVER;
+        }
+        return parsed;
+      })
+      .safeParse(environment[pollVar]);
+    if (!pollIntervalResult.success) {
+      throw new Error(
+        formatValidationError(pollIntervalResult.error),
+      );
+    }
 
-    const parsed = systemSchema.parse({
-      connection: connectionResult.data,
-      ssl: environment[sslVar] ?? environment.DB_SSL,
-      sslCaPath: environment[caVar] ?? environment.DB_SSL_CA_PATH,
-      pollIntervalMinutes: environment[pollVar],
-    });
+    if (configuredType === 'sqlite') {
+      const connectionVar = `${prefix}_CONNECTION_STRING`;
+      const connectionResult = z.string()
+        .trim()
+        .min(1, `${connectionVar} is required for ${configuredType} system ${name}`)
+        .safeParse(environment[connectionVar]);
+      if (!connectionResult.success) {
+        throw new Error(
+          `${connectionVar} is required for ${configuredType} system ${name}`,
+        );
+      }
+      systems[name] = {
+        type: 'sqlite',
+        connectionString: resolveSqlitePath(connectionResult.data),
+        pollIntervalMinutes: pollIntervalResult.data,
+      };
+      continue;
+    }
 
+    const urlVar = `${prefix}_API_URL`;
+    const tokenVar = `${prefix}_API_TOKEN`;
+    const apiResult = z.object({
+      apiUrl: z.url(`${urlVar} must be a valid URL`).min(1, `${urlVar} is required for api system ${name}`),
+      apiToken: z.string().trim().min(1, `${tokenVar} is required for api system ${name}`),
+    }).safeParse({
+      apiUrl: environment[urlVar],
+      apiToken: environment[tokenVar],
+    });
+    if (!apiResult.success) {
+      const missingUrl = !environment[urlVar];
+      const message = missingUrl
+        ? `${urlVar} is required for api system ${name}`
+        : apiResult.error.issues[0]?.path[0] === 'apiToken'
+          ? `${tokenVar} is required for api system ${name}`
+          : `${urlVar} must be a valid URL`;
+      throw new Error(message);
+    }
     systems[name] = {
-      type: system.type,
-      connection: parsed.connection,
-      ssl: parsed.ssl === 'true',
-      sslCaPath: parsed.sslCaPath,
-      pollIntervalMinutes: parsed.pollIntervalMinutes,
+      type: 'api',
+      apiUrl: apiResult.data.apiUrl,
+      apiToken: apiResult.data.apiToken,
+      pollIntervalMinutes: pollIntervalResult.data,
     };
   }
 
@@ -290,9 +307,6 @@ export const config: Readonly<{
   port: ConfigType['PORT'];
   nodeEnv: ConfigType['NODE_ENV'];
   mockOutbound: ConfigType['MOCK_OUTBOUND'];
-  appDatabaseDriver: ConfigType['APP_DB_DRIVER'];
-  learningApiUrl: ConfigType['LEARNING_API_URL'];
-  learningApiToken: ConfigType['LEARNING_API_TOKEN'];
   processingIntervalMs: ConfigType['PROCESSING_INTERVAL_MS'];
   triggerProcessingMaxAttempts: ConfigType['TRIGGER_PROCESSING_MAX_ATTEMPTS'];
   actionDeliveryMaxAttempts: ConfigType['ACTION_DELIVERY_MAX_ATTEMPTS'];
@@ -309,9 +323,6 @@ export const config: Readonly<{
   port: parsedEnv.PORT,
   nodeEnv: parsedEnv.NODE_ENV,
   mockOutbound: parsedEnv.MOCK_OUTBOUND,
-  appDatabaseDriver: parsedEnv.APP_DB_DRIVER,
-  learningApiUrl: parsedEnv.LEARNING_API_URL,
-  learningApiToken: parsedEnv.LEARNING_API_TOKEN,
   processingIntervalMs: parsedEnv.PROCESSING_INTERVAL_MS,
   triggerProcessingMaxAttempts: parsedEnv.TRIGGER_PROCESSING_MAX_ATTEMPTS,
   actionDeliveryMaxAttempts: parsedEnv.ACTION_DELIVERY_MAX_ATTEMPTS,

@@ -1,78 +1,146 @@
 // SPDX-License-Identifier: Apache-2.0
+import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { envSchema, formatValidationError, getRequiredEnvVars, validateSystemConfigs } from './env.js';
+import {
+  envSchema,
+  formatValidationError,
+  validateSystemConfigs,
+} from './env.js';
 
 describe('per-system environment configuration', () => {
-  it('selects only the Current SQLite APP Database driver', () => {
-    expect(validateSystemConfigs({
+  it('requires an SQLite APP system connection and resolves its relative path', () => {
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: './data/app.db',
+    });
+
+    expect(systems.app).toEqual({
+      type: 'sqlite',
+      connectionString: path.resolve('./data/app.db'),
+      pollIntervalMinutes: 360,
+    });
+  });
+
+  it('requires both APP connection variables', () => {
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_STRING: './data/app.db',
+    })).toThrow('APP_CONNECTION_TYPE is required');
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+    })).toThrow('APP_CONNECTION_STRING is required for sqlite system app');
+  });
+
+  it('rejects APP API and legacy database variables without aliases', () => {
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'api',
+      APP_CONNECTION_STRING: './data/app.db',
+    })).toThrow(
+      'APP_CONNECTION_TYPE must be sqlite; APP api connections are not supported',
+    );
+    expect(() => validateSystemConfigs({
       APP_DB_DRIVER: 'sqlite',
       APP_DB_CONNECTION: './data/app.db',
-      HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-      LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
-    }).app).toMatchObject({
+    })).toThrow('APP_CONNECTION_TYPE is required');
+  });
+
+  it('allows external systems to be omitted at startup', () => {
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: './data/app.db',
+    });
+
+    expect(Object.keys(systems)).toEqual(['app']);
+  });
+
+  it('validates the SQLite external branch without creating its file', () => {
+    const externalPath = path.resolve(
+      '.test-artifacts',
+      'missing-external-system.sqlite',
+    );
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      LEARNING_CONNECTION_TYPE: 'sqlite',
+      LEARNING_CONNECTION_STRING: externalPath,
+    });
+
+    expect(systems.learning).toEqual({
       type: 'sqlite',
-      connection: './data/app.db',
+      connectionString: externalPath,
+      pollIntervalMinutes: 60,
     });
-
-    for (const driver of ['postgres', 'mysql', 'mariadb'] as const) {
-      expect(() => validateSystemConfigs({
-        APP_DB_DRIVER: driver,
-        APP_DB_CONNECTION: './data/app.db',
-        HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-        LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
-      })).toThrow(
-        `APP_DB_DRIVER=${driver} is Planned; the only Current APP Database driver is sqlite`,
-      );
-    }
+    expect(existsSync(externalPath)).toBe(false);
   });
 
-  it('returns database-specific required variables', () => {
-    expect(getRequiredEnvVars('sqlite')).toEqual(['APP_DB_CONNECTION']);
-    expect(getRequiredEnvVars('sqlite', 'app')).toEqual(['APP_DB_CONNECTION']);
-    expect(getRequiredEnvVars('postgres', 'hr')).toEqual(['HR_DB_CONNECTION']);
-    expect(getRequiredEnvVars('mysql', 'learning')).toEqual(['LEARNING_DB_CONNECTION']);
-    expect(getRequiredEnvVars('mariadb', 'learning')).toEqual(['LEARNING_DB_CONNECTION']);
-  });
-
-  it('validates enabled systems and exports their config', () => {
+  it('validates only the selected API branch for an external system', () => {
     const systems = validateSystemConfigs({
-      APP_DB_CONNECTION: './data/app.db',
-      HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-      LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
-      HR_POLL_INTERVAL_MINUTES: '360',
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      LEARNING_CONNECTION_TYPE: 'api',
+      LEARNING_API_URL: 'https://learning.example.test/api',
+      LEARNING_API_TOKEN: 'learning-token',
     });
 
-    expect(systems.app.connection).toBe('./data/app.db');
-    expect(systems.hr.connection).toBe('postgresql://hr.example.test/bridge');
-    expect(systems.learning.pollIntervalMinutes).toBe(60);
+    expect(systems.learning).toEqual({
+      type: 'api',
+      apiUrl: 'https://learning.example.test/api',
+      apiToken: 'learning-token',
+      pollIntervalMinutes: 60,
+    });
+    expect(systems.learning).not.toHaveProperty('connectionString');
   });
 
-  it('fails fast with clear missing-variable messages', () => {
+  it('rejects invalid and incomplete external connection branches', () => {
     expect(() => validateSystemConfigs({
-      APP_DB_CONNECTION: './data/app.db',
-    })).toThrow(/HR_DB_CONNECTION.*required/);
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'postgres',
+    })).toThrow('HR_CONNECTION_TYPE must be one of sqlite or api');
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'sqlite',
+    })).toThrow('HR_CONNECTION_STRING is required for sqlite system hr');
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      LEARNING_CONNECTION_TYPE: 'api',
+      LEARNING_API_URL: 'https://learning.example.test/api',
+    })).toThrow('LEARNING_API_TOKEN is required for api system learning');
   });
 
-  it('supports SSL and polling defaults', () => {
+  it('does not configure disabled or legacy external entries', () => {
     const systems = validateSystemConfigs({
-      APP_DB_CONNECTION: './data/app.db',
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      CRM_CONNECTION_TYPE: 'sqlite',
+      CRM_CONNECTION_STRING: ':memory:',
       HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-      LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
-    });
-
-    expect(systems.hr.ssl).toBe(false);
-    expect(systems.hr.pollIntervalMinutes).toBe(360);
-  });
-
-  it('skips disabled systems', () => {
-    const systems = validateSystemConfigs({
-      APP_DB_CONNECTION: './data/app.db',
-      HR_DB_CONNECTION: 'postgresql://hr.example.test/bridge',
-      LEARNING_DB_CONNECTION: 'mysql://learning.example.test/bridge',
     });
 
     expect(systems).not.toHaveProperty('crm');
+    expect(systems).not.toHaveProperty('hr');
+  });
+
+  it('validates per-system polling intervals', () => {
+    expect(validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'api',
+      HR_API_URL: 'https://hr.example.test/api',
+      HR_API_TOKEN: 'hr-token',
+      HR_POLL_INTERVAL_MINUTES: '15',
+    }).hr?.pollIntervalMinutes).toBe(15);
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'api',
+      HR_API_URL: 'https://hr.example.test/api',
+      HR_API_TOKEN: 'hr-token',
+      HR_POLL_INTERVAL_MINUTES: '0',
+    })).toThrow('HR_POLL_INTERVAL_MINUTES must be a positive integer');
   });
 });
 
@@ -138,12 +206,15 @@ describe('env schema', () => {
     });
 
     describe('Learning HTTP validation', () => {
-      it('requires delivery credentials for production outbound processing', () => {
-        expect(() => envSchema.parse({
+      it('defers selected external branch validation to system configuration', () => {
+        expect(envSchema.parse({
           HMAC_VERIFY: 'false',
           NODE_ENV: 'production',
           MOCK_OUTBOUND: 'false',
-        })).toThrow(/LEARNING_API_URL/);
+        })).toMatchObject({
+          NODE_ENV: 'production',
+          MOCK_OUTBOUND: 'false',
+        });
       });
 
       it('allows production mock mode without Learning credentials', () => {
