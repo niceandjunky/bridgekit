@@ -292,11 +292,32 @@ export const personEmployeeRegistry = createContractRegistry(
   personEmployeeRegistryConfiguration,
 );
 
+function hrEmployeeField(name: string, required: boolean) {
+  const field = hrEmployeeContract.fields.find((candidate) => candidate.name === name);
+  if (field === undefined) {
+    throw new Error(`HR Employee contract is missing field ${name}`);
+  }
+  if (field.required !== required) {
+    throw new Error(
+      `HR Employee contract field ${name} must be ${required ? 'required' : 'optional'}`,
+    );
+  }
+  return field;
+}
+
 export const hrEmployeeRecordSchema = z.object({
-  id: z.string().trim().min(1),
-  email: z.string().trim().email().optional(),
-  firstName: z.string().trim().optional(),
-  lastName: z.string().trim().optional(),
+  id: hrEmployeeField('externalId', true).correspondence === 'ignored'
+    ? z.string().trim().min(1)
+    : z.never(),
+  email: hrEmployeeField('email', false).correspondence === 'direct'
+    ? z.string().trim().email().optional()
+    : z.never(),
+  firstName: hrEmployeeField('firstName', false).correspondence === 'direct'
+    ? z.string().trim().optional()
+    : z.never(),
+  lastName: hrEmployeeField('lastName', false).correspondence === 'direct'
+    ? z.string().trim().optional()
+    : z.never(),
 });
 
 export type HrEmployeeRecord = z.infer<typeof hrEmployeeRecordSchema>;
