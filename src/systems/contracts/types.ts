@@ -41,12 +41,16 @@ export interface CanonicalRelationshipDefinition {
   readonly name: string;
   readonly targetEntity: string;
   readonly cardinality: RelationshipCardinality;
+  readonly resolution: 'identity';
   readonly persistence: PersistencePolicy;
   readonly columnName?: string;
 }
 
 export interface CanonicalEntityDefinition {
   readonly name: string;
+  readonly version: string;
+  readonly label: string;
+  readonly labelPlural?: string;
   readonly parentEntity?: string;
   readonly tableName: string;
   readonly fields: readonly CanonicalFieldDefinition[];
