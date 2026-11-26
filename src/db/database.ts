@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /**
  * Database initialization and migrations for the authoritative APP Database.
  * 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import Bree from 'bree';
 import path from 'path';
 import { fileURLToPath } from 'url';

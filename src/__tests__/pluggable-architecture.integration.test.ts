@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeDatabase } from '../db/database.js';
