@@ -36,6 +36,9 @@ describe('runActionDeliveryWorker', () => {
 
     expect(await runActionDeliveryWorker({
       dbPath: testDbPath,
+      learningConnectionType: 'api',
+      learningApiUrl: 'https://learning.example.test/api',
+      learningApiToken: 'secret',
       mockOutbound: true,
     })).toBe(1);
 

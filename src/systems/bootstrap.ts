@@ -55,7 +55,7 @@ export interface BootstrapWorker {
   interval: number;
   worker?: {
     execArgv?: string[];
-    workerData: Readonly<Record<string, string | number | boolean>>;
+    workerData: Readonly<Record<string, unknown>>;
   };
 }
 
@@ -116,15 +116,17 @@ function createDefaultWorkerJobs(
   }
   const appConnection = appConfig.connectionString;
   const learningConfig = systemConfigs.learning;
+  const systemConnectionTypes = Object.fromEntries(
+    Object.entries(systemConfigs)
+      .filter(([name]) => name !== 'app')
+      .map(([name, systemConfig]) => [name, systemConfig.type]),
+  );
   const learningApi: Readonly<Record<string, string>> = learningConfig?.type === 'api'
     ? {
-        learningConnectionType: learningConfig.type,
         learningApiUrl: learningConfig.apiUrl,
         learningApiToken: learningConfig.apiToken,
       }
-    : learningConfig
-      ? { learningConnectionType: learningConfig.type }
-      : {};
+    : {};
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
@@ -150,6 +152,7 @@ function createDefaultWorkerJobs(
         workerData: {
           dbPath: appConnection,
           driver: appConfig.type,
+          systemConnectionTypes,
           ...learningApi,
           mockOutbound: config.mockOutbound === 'true',
         },

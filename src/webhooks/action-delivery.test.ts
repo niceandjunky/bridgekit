@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
 import { initializeDatabase } from '../db/database.js';
 import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
+import { LearningApiDriver } from '../targets/learning-client.js';
 import {
   AppClientError,
   MockAppClient,
@@ -317,9 +318,20 @@ describe('ActionDelivery', () => {
   it('uses an explicit worker-local outbound mock setting', async () => {
     const logger = new TARLogger();
     const transactionId = addAction(logger);
+    const driverRegistry = new ActionDeliveryDriverRegistry().register(
+      'learning',
+      'api',
+      new LearningApiDriver({
+        baseUrl: 'https://learning.example.test/api',
+        token: 'secret',
+        mockOutbound: true,
+      }),
+    );
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      connectionTypes: { learning: 'api' },
+      driverRegistry,
       mockOutbound: true,
     }).processPending();
 
@@ -332,8 +344,8 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({
       http_status: null,
       response_payload: JSON.stringify({
+        id: `mock-${transactionId}#0`,
         mock: true,
-        targetSystem: 'learning',
       }),
     });
   });
@@ -442,6 +454,11 @@ describe('ActionDelivery', () => {
     {
       name: 'unconfigured System Connection',
       options: {},
+      message: 'No System Connection configured for destination learning',
+    },
+    {
+      name: 'unconfigured System Connection in mock mode',
+      options: { mockOutbound: true },
       message: 'No System Connection configured for destination learning',
     },
     {

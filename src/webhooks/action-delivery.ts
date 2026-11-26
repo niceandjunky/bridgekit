@@ -68,7 +68,6 @@ export class ActionDelivery {
       options.learningClient,
       options.connectionTypes,
       options.driverRegistry,
-      options.mockOutbound ?? config.mockOutbound === 'true',
     );
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
@@ -471,16 +470,12 @@ function createDefaultDeliver(
   learningClient?: LearningClient,
   connectionTypes: Readonly<Record<string, ActionDeliveryConnectionType>> = {},
   configuredRegistry?: ActionDeliveryDriverRegistry,
-  mockOutbound = false,
 ): DeliveryFn {
   return async ({ targetSystem, operation, targetId, payload, idempotencyKey }) => {
     const connectionType = connectionTypes[targetSystem];
     const selectedType = connectionType
       ?? (targetSystem === 'learning' && learningClient ? 'api' : undefined);
     if (!selectedType) {
-      if (mockOutbound) {
-        return mockDeliveryOutcome(targetSystem, idempotencyKey);
-      }
       throw new DeliveryError(
         `No System Connection configured for destination ${targetSystem}`,
         false,
@@ -499,9 +494,6 @@ function createDefaultDeliver(
     try {
       driver = registry.resolve(targetSystem, selectedType);
     } catch (error) {
-      if (mockOutbound) {
-        return mockDeliveryOutcome(targetSystem, idempotencyKey);
-      }
       throw new DeliveryError(errorMessage(error), false);
     }
     return driver.deliver({
@@ -511,20 +503,6 @@ function createDefaultDeliver(
       payload,
       idempotencyKey,
     });
-  };
-}
-
-function mockDeliveryOutcome(
-  targetSystem: string,
-  idempotencyKey: string,
-): DeliveryOutcome {
-  return {
-    status: 'success',
-    externalId: `mock-${idempotencyKey}`,
-    transportMetadata: {
-      transport: 'mock',
-      body: { mock: true, targetSystem },
-    },
   };
 }
 
