@@ -10,6 +10,7 @@ import {
   type ActionDeliveryConnectionType,
 } from '../targets/action-delivery-driver.js';
 import { LearningApiDriver } from '../targets/learning-client.js';
+import { LearningSqliteDriver } from '../targets/learning-sqlite-driver.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
@@ -25,6 +26,7 @@ export interface ActionDeliveryWorkerData {
   learningConnectionType?: ActionDeliveryConnectionType;
   learningApiUrl?: string;
   learningApiToken?: string;
+  learningConnectionString?: string;
   mockOutbound?: boolean;
 }
 
@@ -38,6 +40,7 @@ const actionDeliveryWorkerDataSchema = z.object({
   learningConnectionType: z.enum(['sqlite', 'api']).optional(),
   learningApiUrl: z.url().optional(),
   learningApiToken: z.string().min(1).optional(),
+  learningConnectionString: z.string().min(1).optional(),
   mockOutbound: z.boolean().optional(),
 });
 
@@ -72,6 +75,18 @@ export async function runActionDeliveryWorker(
         mockOutbound: configData?.mockOutbound
           ?? config.mockOutbound === 'true',
       }));
+    }
+    if (
+      learningConnectionType === 'sqlite'
+      && configData?.learningConnectionString
+    ) {
+      driverRegistry.register(
+        'learning',
+        'sqlite',
+        new LearningSqliteDriver({
+          connectionString: configData.learningConnectionString,
+        }),
+      );
     }
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db),

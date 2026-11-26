@@ -8,7 +8,7 @@
 
 `npm start` runs the compiled server. Environment and system configuration are validated before the APP Database is opened and migrated. APP Database initialization failure stops startup.
 
-Bootstrap validates the system registry, synchronization policies, and System Connections, then attempts configured external-system initialization and starts Bree. External HR and Learning connections are optional. Missing connections are valid at startup; runtime capability lookup fails explicitly until one is configured.
+Bootstrap validates the system registry, synchronization policies, and System Connections, then attempts configured external-system initialization and starts Bree. External HR and Learning connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available.
 
 `APP_CONNECTION_TYPE=sqlite` is mandatory. `api`, `postgres`, `mysql`, and `mariadb` are not supported for APP. Higher-level code uses `AppPersistence`; APP SQLite construction and migrations remain inside the database implementation.
 
@@ -38,6 +38,8 @@ Configuration is validated at bootstrap. Start from `.env.example` and supply:
 Webhook authentication variables and signature behavior are defined in the [webhook contract](./webhooks.md).
 
 Relative SQLite paths resolve from the process working directory. Bootstrap never creates external SQLite files or migrates external schemas. Configuring the `sqlite` branch requires only `<SYSTEM>_CONNECTION_STRING`; configuring the `api` branch requires only `<SYSTEM>_API_URL` and `<SYSTEM>_API_TOKEN`.
+
+The selected branch is exclusive. Mixing variables from a different Connection Type does not override the selected branch, and an incomplete selected branch fails configuration validation before the APP Database opens.
 
 ## APP Database
 

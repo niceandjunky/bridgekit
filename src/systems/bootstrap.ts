@@ -127,6 +127,12 @@ function createDefaultWorkerJobs(
         learningApiToken: learningConfig.apiToken,
       }
     : {};
+  const learningSqlite: Readonly<Record<string, string>> =
+    learningConfig?.type === 'sqlite'
+      ? {
+          learningConnectionString: learningConfig.connectionString,
+        }
+      : {};
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
@@ -154,6 +160,7 @@ function createDefaultWorkerJobs(
           driver: appConfig.type,
           systemConnectionTypes,
           ...learningApi,
+          ...learningSqlite,
           mockOutbound: config.mockOutbound === 'true',
         },
       },

@@ -18,7 +18,7 @@ Adapters use a breaking, identity-aware contract with two distinct phases:
 - `prepare(trigger, context)` may read the mapping ledger through an injected `AppClient` and resolve target dependencies.
 - `transform(trigger, prepared, context)` is synchronous and deterministic, producing an Action payload, target operation, and optional mapping intent.
 
-The processor injects canonical `AppClient` identifiers, resolves target clients by `targetSystem`, and keeps authoritative TAR reads and writes behind `TARLogger`. Webhook handlers and Adapters do not write TAR tables directly.
+The processor injects canonical `AppClient` identifiers and keeps authoritative TAR reads and writes behind `TARLogger`. Action Delivery resolves a driver by `targetSystem` and the configured Connection Type rather than embedding target-specific I/O. Webhook handlers and Adapters do not write TAR tables or external target databases directly.
 
 ## Multi-Adapter TAR Model
 
@@ -43,7 +43,7 @@ Failure categories are `TRANSFORMATION`, `APP_CLIENT`, `DELIVERY`, `MAPPING_PERS
 
 `AppClient` accepts canonical entity and system identifiers and raises `AppClientError` with `operation`, `reason`, and `cause`. Reasons distinguish `MAPPING_NOT_FOUND`, `DATABASE_UNAVAILABLE`, and `CONSTRAINT_VIOLATION` so retry policy is not inferred from generic error text.
 
-The first production flow is HR `new-employee-joins` to Learning. It may resolve an optional manager mapping, transforms the employee into a Learning creation operation, and records a mapping intent. The second Current Adapter updates an existing Learning employee for HR `employee-updated`. `ActionDelivery` delivers through an injected `LearningClient`; creation then calls `createMapping` after success. The production client is HTTP-based, sends `Idempotency-Key`, and reads `LEARNING_API_URL` plus `LEARNING_API_TOKEN` when `LEARNING_CONNECTION_TYPE=api`; tests use an in-memory client with the default `AppDatabaseClient`. A configured API connection must provide both values.
+The first production flow is HR `new-employee-joins` to Learning. It may resolve an optional manager mapping, transforms the employee into a Learning creation operation, and records a mapping intent. The second Current Adapter updates an existing Learning employee for HR `employee-updated`. `ActionDelivery` resolves the configured Learning Action Delivery Driver and creation then calls `createMapping` after success. The API driver sends `Idempotency-Key` using validated `LEARNING_API_URL` and `LEARNING_API_TOKEN` values. The system-specific SQLite driver writes the canonical Learning employee schema at `LEARNING_CONNECTION_STRING`. Tests use controlled clients and databases with the default `AppDatabaseClient`.
 
 ## Worker and Persistence Consequences
 
@@ -59,4 +59,4 @@ Ticket #70 may introduce a breaking contract because Bridgekit has no consumers 
 
 ## Revisions
 
-This ADR preserves ADR-0004's asynchronous-ingestion and `TriggerProcessor` decisions, but replaces its description of Adapters as pure functions with the identity-aware two-phase contract above. It clarifies ADR-0005's webhook workflow without changing the centralized mapping ledger or system-registry model.
+This ADR preserves ADR-0004's asynchronous-ingestion and `TriggerProcessor` decisions, but replaces its description of Adapters as pure functions with the identity-aware two-phase contract above. It clarifies ADR-0005's webhook workflow without changing the centralized mapping ledger or system-registry model. ADR-0007 supplies the System Connection and Action Delivery Driver selection policy for the `ActionDelivery` stage.
