@@ -18,6 +18,18 @@ A durable, destination-specific work unit produced by an Adapter from one Trigge
 
 A domain translation that prepares required identity references and deterministically converts one Trigger into a destination Action. Adapters do not own delivery, retry orchestration, or TAR persistence.
 
+### System Connection
+
+One validated runtime configuration for a named System. A connection records its selected Connection Type and only the credentials or database path required by that branch. External System Connections are optional; an unavailable destination produces an explicit Action Delivery failure.
+
+### Connection Type
+
+The selected capability boundary for a System Connection. Current external values are `api` and `sqlite`; the APP System supports only `sqlite`.
+
+### Action Delivery Driver
+
+A transport-specific implementation that executes one destination Action for a System and Connection Type. Current Learning drivers support API and system-specific SQLite delivery. Drivers return transport-neutral outcomes; they do not construct Actions or own retry orchestration.
+
 ### TAR (Trigger-Action-Result)
 
 The audit model for one integration:
@@ -68,7 +80,7 @@ The authoritative Bridgekit store for Triggers, Actions, Results, mappings, retr
 
 _Avoid:_ local fallback, buffer, Core replica, shipping store.
 
-Driver support and database operations are owned by the [runtime guide](./docs/technical/runtime.md).
+APP persistence access and system-specific SQLite driver access are the allowed direct-SQL boundaries. Higher-level Adapters, route handlers, and generic delivery orchestration use persistence or driver interfaces. Driver support and database operations are owned by the [runtime guide](./docs/technical/runtime.md).
 
 ### Trigger Processing
 
@@ -129,6 +141,14 @@ An entity that the primary entity depends on, such as a manager. A referenced id
 The identity-ledger boundary used by Adapters and mapping persistence. Its Current interface and failure categories belong in the [technical architecture](./docs/technical/architecture.md).
 
 ## Planned Reconciliation Concepts
+
+### Polling Driver
+
+**Status: Planned.** A system-specific reader that fetches an external-system snapshot for polling. A Polling Driver is separate from an Action Delivery Driver and has no Current worker.
+
+### Poll Mapper
+
+**Status: Planned.** A mapper that converts one polled external record into the canonical polling representation used by reconciliation.
 
 ### Sync Log
 
