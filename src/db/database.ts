@@ -919,7 +919,7 @@ class SqliteAppPersistence implements AppPersistence {
         FROM mappings
         WHERE entity_id = ?
           AND system_id = ?
-          AND state = 'MAPPED'
+          AND state != 'ARCHIVED'
       `).all(entityId, systemId) as Array<{ id: string; external_id: string }>;
       const archiveMapping = this.database.prepare(`
         UPDATE mappings
@@ -1100,7 +1100,10 @@ class SqliteAppPersistence implements AppPersistence {
   ): void {
     const archive = this.database.prepare(`
       UPDATE mappings
-      SET state = 'ARCHIVED', updated_at = CURRENT_TIMESTAMP
+      SET
+        state = 'ARCHIVED',
+        updated_at = CURRENT_TIMESTAMP,
+        archived_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `);
     for (const log of logs) {
