@@ -85,7 +85,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
 
     await expect(adapter.prepare(source, adapterContext)).rejects.toMatchObject({
       name: 'AppClientError',
-      operation: 'getMapping',
+      operation: 'resolveMapping',
       reason: 'MAPPING_NOT_FOUND',
     });
   });
@@ -104,7 +104,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
       context(appClient),
     )).rejects.toMatchObject({
       name: 'AppClientError',
-      operation: 'getMapping',
+      operation: 'resolveMapping',
       reason: 'MAPPING_NOT_FOUND',
     });
   });

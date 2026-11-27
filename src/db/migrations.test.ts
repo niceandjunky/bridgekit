@@ -20,6 +20,10 @@ import {
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import Database from 'better-sqlite3';
+import {
+  employeeEntityDefinition,
+  personEntityDefinition,
+} from '../systems/contracts/person-employee.registry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(__dirname, '../../.test-data/test-app.db');
@@ -825,19 +829,21 @@ describe('Database Migrations', () => {
           'MAPPED'
         );
 
-      expect(() => {
-        rerunDb
-          .prepare(
-            'INSERT INTO mappings (id, entity_id, system_id, internal_id, external_id) VALUES (?, ?, ?, ?, ?)'
-          )
-          .run(
-            'mapping-duplicate',
-            'entity-employee',
-            systemId,
-            'hr-5',
-            'learning-42'
-          );
-      }).toThrow();
+      rerunDb
+        .prepare(
+          "INSERT INTO mappings (id, entity_id, system_id, internal_id, external_id, state) VALUES (?, ?, ?, ?, ?, 'ARCHIVED')"
+        )
+        .run(
+          'mapping-duplicate',
+          'entity-employee',
+          systemId,
+          'hr-5',
+          'learning-42'
+        );
+      expect(rerunDb.prepare(`
+        SELECT COUNT(*) AS count FROM mappings
+        WHERE entity_id = ? AND system_id = ? AND state = 'MAPPED'
+      `).get('entity-employee', systemId)).toEqual({ count: 1 });
 
       rerunDb
         .prepare(
@@ -1134,6 +1140,164 @@ describe('Database Migrations', () => {
       expect(columns.map((c) => c.name)).toContain('action_index');
       db.close();
     });
+
+    describe('migration #14: canonical Person and Employee identities', () => {
+      it('materialises separate registry-owned identity tables', () => {
+        const db = initializeDatabase(testDbPath);
+
+        const personColumns = db.prepare('PRAGMA table_info(people)')
+          .all() as Array<{ name: string }>;
+        const employeeColumns = db.prepare('PRAGMA table_info(employees)')
+          .all() as Array<{ name: string }>;
+        const employeeForeignKeys = db.prepare('PRAGMA foreign_key_list(employees)')
+          .all() as Array<{ table: string; from: string; to: string }>;
+
+        expect(personColumns.map(({ name }) => name)).toEqual([
+          'id',
+          'first_name',
+          'last_name',
+          'email',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ]);
+        expect(employeeColumns.map(({ name }) => name)).toEqual([
+          'id',
+          'person_id',
+          'manager_employee_id',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ]);
+        expect(personEntityDefinition.fields
+          .filter(({ persistence }) => persistence === 'persistent')
+          .map(({ columnName, name }) => columnName ?? name))
+          .toEqual(['first_name', 'last_name', 'email']);
+        expect(employeeEntityDefinition.relationships
+          .filter(({ persistence }) => persistence === 'persistent')
+          .map(({ columnName, name }) => columnName ?? name))
+          .toEqual(['person_id', 'manager_employee_id']);
+        expect(employeeForeignKeys).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              table: 'people',
+              from: 'person_id',
+              to: 'id',
+            }),
+            expect.objectContaining({
+              table: 'employees',
+              from: 'manager_employee_id',
+              to: 'id',
+            }),
+          ]),
+        );
+
+        db.close();
+      });
+
+      it('fails startup when identity schema drifts from the registry', () => {
+        initializeDatabase(testDbPath).close();
+        const raw = new Database(testDbPath);
+        raw.exec('ALTER TABLE people ADD COLUMN unexpected TEXT');
+        raw.close();
+
+        expect(() => initializeDatabase(testDbPath)).toThrow(
+          'APP schema drift for people',
+        );
+      });
+
+      it('preserves archived timestamps when upgrading existing mappings', () => {
+        const db = initializeDatabase(testDbPath);
+        db.prepare(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+        ).run('system-hr', 'HR', 'postgres');
+        db.prepare(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+        ).run('entity-employee', 'Employee', '{}');
+        db.prepare(`
+          INSERT INTO mappings (
+            id, entity_id, system_id, internal_id, external_id, state, archived_at
+          ) VALUES (?, ?, ?, ?, ?, 'ARCHIVED', ?)
+        `).run(
+          'mapping-legacy-archived',
+          'entity-employee',
+          'system-hr',
+          'employee-1',
+          'hr-1',
+          '2026-01-02 03:04:05',
+        );
+        db.prepare('DELETE FROM _schema_version WHERE version = 14').run();
+        db.close();
+
+        const migrated = initializeDatabase(testDbPath);
+        expect(migrated.prepare(`
+          SELECT state, archived_at
+          FROM mappings
+          WHERE id = 'mapping-legacy-archived'
+        `).get()).toEqual({
+          state: 'ARCHIVED',
+          archived_at: '2026-01-02 03:04:05',
+        });
+        migrated.close();
+      });
+
+      it('preserves archived mapping history with one active mapping per direction', () => {
+        const db = initializeDatabase(testDbPath);
+        db.prepare(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+        ).run('system-hr', 'HR', 'postgres');
+        db.prepare(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+        ).run('entity-employee', 'Employee', '{}');
+        const insert = db.prepare(`
+          INSERT INTO mappings (
+            id, entity_id, system_id, internal_id, external_id, state, archived_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        insert.run(
+          'mapping-archived',
+          'entity-employee',
+          'system-hr',
+          'canonical-1',
+          'hr-1',
+          'ARCHIVED',
+          '2026-01-01 00:00:00',
+        );
+        insert.run(
+          'mapping-active',
+          'entity-employee',
+          'system-hr',
+          'canonical-1',
+          'hr-1',
+          'MAPPED',
+          null,
+        );
+
+        expect(() => insert.run(
+          'mapping-duplicate-external',
+          'entity-employee',
+          'system-hr',
+          'canonical-2',
+          'hr-1',
+          'MAPPED',
+          null,
+        )).toThrow();
+        expect(() => insert.run(
+          'mapping-duplicate-canonical',
+          'entity-employee',
+          'system-hr',
+          'canonical-1',
+          'hr-2',
+          'MAPPED',
+          null,
+        )).toThrow();
+        expect(db.prepare('SELECT COUNT(*) AS count FROM mappings').get())
+          .toEqual({ count: 2 });
+
+        db.close();
+      });
+    });
   });
 
   describe('migration 11: trigger processing claim', () => {
@@ -1260,10 +1424,13 @@ describe('Database Migrations', () => {
       });
       expect(migrated.prepare(
         'SELECT * FROM mappings WHERE id = ?',
-      ).get('legacy-mapping')).toEqual({
+      ).get('legacy-mapping')).toMatchObject({
         id: 'legacy-mapping',
         internal_id: 'employee-1',
         external_id: 'learning-1',
+        entity_id: 'entity-employee',
+        system_id: 'system-learning',
+        state: 'MAPPED',
       });
       for (const table of ['triggers', 'actions', 'results']) {
         const columns = migrated.prepare(`PRAGMA table_info(${table})`)

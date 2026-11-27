@@ -427,14 +427,14 @@ describe('ActionDelivery', () => {
     let mappingAttempts = 0;
     let deliveries = 0;
     const appClient: AppClient = {
-      async getMapping() {
+      async resolveMapping() {
         return null;
       },
-      async createMapping() {
+      async replaceMapping() {
         mappingAttempts += 1;
         if (mappingAttempts === 1) {
           throw new AppClientError(
-            'createMapping',
+            'replaceMapping',
             'DATABASE_UNAVAILABLE',
             new Error('database locked'),
           );
