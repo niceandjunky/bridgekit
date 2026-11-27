@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { z } from 'zod';
 import { AppClientError } from '../webhooks/app-client.js';
+import {
+  parseHrEmployeeInbound,
+  toLearningEmployeeUpdatePayload,
+  type CanonicalEmployee,
+} from '../systems/contracts/person-employee.registry.js';
 import type {
   TransformedOperation,
   WebhookAdapter,
@@ -8,29 +12,8 @@ import type {
   WebhookTrigger,
 } from './registry.js';
 
-const identifierSchema = z.union([z.string(), z.number()]).transform(String);
-
-const employeeUpdateEventSchema = z.object({
-  data: z.object({
-    employeeId: identifierSchema,
-    firstName: z.string().min(1).optional(),
-    lastName: z.string().min(1).optional(),
-    email: z.email().optional(),
-    department: z.string().min(1).optional(),
-    startDate: z.string().min(1).optional(),
-    managerId: identifierSchema.optional(),
-  }).refine(
-    ({ employeeId: _employeeId, ...updates }) => Object.values(updates).some(
-      (value) => value !== undefined,
-    ),
-    { message: 'Employee update must include at least one changed field' },
-  ),
-});
-
-type EmployeeUpdate = z.infer<typeof employeeUpdateEventSchema>['data'];
-
 interface PreparedEmployeeUpdate {
-  update: EmployeeUpdate;
+  update: CanonicalEmployee;
   learningEmployeeId: string;
   managerLearningId?: string;
 }
@@ -44,37 +27,66 @@ export class HrEmployeeUpdatedToLearningAdapter
     trigger: WebhookTrigger,
     context: WebhookAdapterContext,
   ): Promise<PreparedEmployeeUpdate> {
-    const { data: update } = employeeUpdateEventSchema.parse(trigger.payload);
+    const update = parseHrEmployeeInbound(trigger.payload, 'update');
+    const canonicalEmployeeId = await context.appClient
+      .resolveCanonicalIdentity(
+        'entity-employee',
+        'hr',
+        update.externalId,
+      );
+    if (canonicalEmployeeId === null) {
+      throw new AppClientError(
+        'resolveMapping',
+        'MAPPING_NOT_FOUND',
+        new Error(`No canonical mapping exists for employee ${update.externalId}`),
+      );
+    }
     const learningEmployeeId = await context.appClient.resolveMapping(
       'entity-employee',
-      update.employeeId,
+      canonicalEmployeeId,
       this.targetSystem,
     );
     if (learningEmployeeId === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
-        new Error(`No Learning mapping exists for employee ${update.employeeId}`),
+        new Error(`No Learning mapping exists for employee ${update.externalId}`),
       );
     }
 
-    if (update.managerId === undefined) {
+    if (update.managerExternalId === undefined) {
       return {
         update,
         learningEmployeeId: String(learningEmployeeId),
       };
     }
 
+    const managerCanonicalId = await context.appClient.resolveCanonicalIdentity(
+      'entity-employee',
+      'hr',
+      update.managerExternalId,
+    );
+    if (managerCanonicalId === null) {
+      throw new AppClientError(
+        'resolveMapping',
+        'MAPPING_NOT_FOUND',
+        new Error(
+          `No canonical mapping exists for manager ${update.managerExternalId}`,
+        ),
+      );
+    }
     const managerLearningId = await context.appClient.resolveMapping(
       'entity-employee',
-      update.managerId,
+      managerCanonicalId,
       this.targetSystem,
     );
     if (managerLearningId === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
-        new Error(`No Learning mapping exists for manager ${update.managerId}`),
+        new Error(
+          `No Learning mapping exists for manager ${update.managerExternalId}`,
+        ),
       );
     }
 
@@ -90,16 +102,13 @@ export class HrEmployeeUpdatedToLearningAdapter
     prepared: PreparedEmployeeUpdate,
     _context: WebhookAdapterContext,
   ): TransformedOperation {
-    const { employeeId: _employeeId, managerId: _managerId, ...changes } = prepared.update;
     return {
       operation: 'updateEmployee',
       targetId: prepared.learningEmployeeId,
-      payload: {
-        ...changes,
-        ...(prepared.managerLearningId !== undefined
-          ? { managerId: prepared.managerLearningId }
-          : {}),
-      },
+      payload: toLearningEmployeeUpdatePayload(
+        prepared.update,
+        prepared.managerLearningId,
+      ),
     };
   }
 }

@@ -52,7 +52,17 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
   it('resolves the manager mapping and transforms deterministically', async () => {
     const appClient = new MockAppClient([{
       entity_id: 'entity-employee',
-      internal_id: 'manager-7',
+      internal_id: 'canonical-employee-42',
+      target_system: 'hr',
+      external_id: 'employee-42',
+    }, {
+      entity_id: 'entity-employee',
+      internal_id: 'canonical-manager-7',
+      target_system: 'hr',
+      external_id: 'manager-7',
+    }, {
+      entity_id: 'entity-employee',
+      internal_id: 'canonical-manager-7',
       target_system: 'learning',
       external_id: 'learning-manager-9',
     }]);
@@ -76,8 +86,62 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
       },
       mappingIntent: {
         entityId: 'entity-employee',
-        internalId: 'employee-42',
+        internalId: 'canonical-employee-42',
         targetSystem: 'learning',
+        sourceSystem: 'hr',
+        sourceExternalId: 'employee-42',
+      },
+    });
+  });
+
+  it('maps a split name through canonical identity for Learning', async () => {
+    const appClient = new MockAppClient([
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-employee-42',
+        target_system: 'hr',
+        external_id: 'employee-42',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-manager-7',
+        target_system: 'hr',
+        external_id: 'manager-7',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-manager-7',
+        target_system: 'learning',
+        external_id: 'learning-manager-9',
+      },
+    ]);
+    const adapter = new HrNewEmployeeJoinsToLearningAdapter();
+    const source = trigger({
+      firstName: undefined,
+      lastName: undefined,
+      displayName: 'Avery Stone',
+    });
+    const adapterContext = context(appClient);
+
+    const prepared = await adapter.prepare(source, adapterContext);
+
+    expect(adapter.transform(source, prepared, adapterContext)).toEqual({
+      operation: 'createEmployee',
+      payload: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+        department: 'Engineering',
+        startDate: '2026-11-24',
+        managerId: 'learning-manager-9',
+      },
+      mappingIntent: {
+        entityId: 'entity-employee',
+        internalId: 'canonical-employee-42',
+        targetSystem: 'learning',
+        sourceSystem: 'hr',
+        sourceExternalId: 'employee-42',
       },
     });
   });
