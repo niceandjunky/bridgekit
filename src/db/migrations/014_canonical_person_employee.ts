@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import type Database from 'better-sqlite3';
+import {
+  employeeEntityDefinition,
+  personEntityDefinition,
+} from '../../systems/contracts/person-employee.registry.js';
+
+const lifecycleColumns = ['id', 'created_at', 'updated_at', 'deleted_at'];
 
 export function materialiseCanonicalPersonEmployee(
   db: Database.Database,
@@ -8,11 +14,17 @@ export function materialiseCanonicalPersonEmployee(
     (db.prepare('PRAGMA table_info(mappings)').all() as Array<{ name: string }>)
       .map(({ name }) => name),
   );
-  const select = (column: string, fallback: string): string =>
+  const legacyColumnOrFallback = (
+    column: string,
+    fallback: string,
+  ): string =>
     mappingColumns.has(column) ? column : fallback;
-  const createdAt = select('created_at', 'CURRENT_TIMESTAMP');
-  const updatedAt = select('updated_at', createdAt);
-  const archivedAt = select('archived_at', 'NULL');
+  const createdAt = legacyColumnOrFallback(
+    'created_at',
+    'CURRENT_TIMESTAMP',
+  );
+  const updatedAt = legacyColumnOrFallback('updated_at', createdAt);
+  const archivedAt = legacyColumnOrFallback('archived_at', 'NULL');
   const needsLegacyRegistry =
     !mappingColumns.has('entity_id') || !mappingColumns.has('system_id');
 
@@ -68,16 +80,16 @@ export function materialiseCanonicalPersonEmployee(
     )
     SELECT
       id,
-      ${select('entity_id', "'entity-employee'")},
-      ${select('system_id', "'system-learning'")},
+      ${legacyColumnOrFallback('entity_id', "'entity-employee'")},
+      ${legacyColumnOrFallback('system_id', "'system-learning'")},
       internal_id,
       external_id,
-      ${select('identifier', 'NULL')},
-      ${select('state', "'MAPPED'")},
+      ${legacyColumnOrFallback('identifier', 'NULL')},
+      ${legacyColumnOrFallback('state', "'MAPPED'")},
       ${createdAt},
       ${updatedAt},
       CASE
-        WHEN ${select('state', "'MAPPED'")} = 'ARCHIVED'
+        WHEN ${legacyColumnOrFallback('state', "'MAPPED'")} = 'ARCHIVED'
           THEN COALESCE(${archivedAt}, ${updatedAt}, ${createdAt})
       END
     FROM mappings_before_canonical_identities;
@@ -128,4 +140,63 @@ export function materialiseCanonicalPersonEmployee(
       ON employees(manager_employee_id)
       WHERE deleted_at IS NULL;
   `);
+}
+
+export function validateCanonicalPersonEmployeeSchema(
+  db: Database.Database,
+): void {
+  validateEntityTable(
+    db,
+    personEntityDefinition.tableName,
+    personEntityDefinition.fields
+      .filter(({ persistence }) => persistence === 'persistent')
+      .map(({ name, columnName }) => columnName ?? name),
+    [],
+  );
+  validateEntityTable(
+    db,
+    employeeEntityDefinition.tableName,
+    employeeEntityDefinition.relationships
+      .filter(({ persistence }) => persistence === 'persistent')
+      .map(({ name, columnName }) => columnName ?? name),
+    [
+      { column: 'person_id', table: personEntityDefinition.tableName },
+      { column: 'manager_employee_id', table: employeeEntityDefinition.tableName },
+    ],
+  );
+}
+
+function validateEntityTable(
+  db: Database.Database,
+  table: string,
+  persistentColumns: readonly string[],
+  foreignKeys: readonly { column: string; table: string }[],
+): void {
+  const actualColumns = (
+    db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+  ).map(({ name }) => name);
+  const expectedColumns = [...lifecycleColumns.slice(0, 1), ...persistentColumns,
+    ...lifecycleColumns.slice(1)];
+  if (
+    actualColumns.length !== expectedColumns.length ||
+    actualColumns.some((column, index) => column !== expectedColumns[index])
+  ) {
+    throw new Error(
+      `APP schema drift for ${table}: expected columns ${expectedColumns.join(', ')}`,
+    );
+  }
+
+  const actualForeignKeys = db.prepare(`PRAGMA foreign_key_list(${table})`)
+    .all() as Array<{ from: string; table: string; to: string }>;
+  for (const expected of foreignKeys) {
+    if (!actualForeignKeys.some((foreignKey) =>
+      foreignKey.from === expected.column &&
+      foreignKey.table === expected.table &&
+      foreignKey.to === 'id',
+    )) {
+      throw new Error(
+        `APP schema drift for ${table}: missing foreign key ${expected.column}`,
+      );
+    }
+  }
 }

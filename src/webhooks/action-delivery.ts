@@ -333,7 +333,7 @@ export class ActionDelivery {
     intent: MappingIntent,
     externalId: string,
   ): Promise<void> {
-    await this.options.appClient.createMapping(
+    await this.options.appClient.replaceMapping(
       intent.entityId,
       intent.internalId,
       intent.targetSystem,

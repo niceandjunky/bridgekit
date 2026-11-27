@@ -239,6 +239,43 @@ describe('polling processes', () => {
     hrDb.close();
   });
 
+  it('archives mappings removed from the latest external snapshot', async () => {
+    const hrDb = new Database(':memory:');
+    hrDb.exec(`
+      CREATE TABLE employees (
+        id TEXT PRIMARY KEY,
+        email TEXT,
+        first_name TEXT,
+        last_name TEXT
+      )
+    `);
+    hrDb.prepare(`
+      INSERT INTO employees (id, email, first_name, last_name)
+      VALUES (?, ?, ?, ?)
+    `).run('emp-1', 'jane@example.com', 'Jane', 'Doe');
+    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb });
+    appDb.replaceMapping(
+      'entity-employee',
+      'canonical-1',
+      'system-hr',
+      'emp-1',
+    );
+
+    hrDb.prepare('DELETE FROM employees WHERE id = ?').run('emp-1');
+    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb });
+
+    expect(appDb.prepare(`
+      SELECT state, archived_at FROM mappings
+      WHERE entity_id = 'entity-employee'
+        AND system_id = 'system-hr'
+        AND external_id = 'emp-1'
+    `).get()).toEqual({
+      state: 'ARCHIVED',
+      archived_at: expect.any(String),
+    });
+    hrDb.close();
+  });
+
   it('fails and records FAILED when the HR database is unavailable', async () => {
     await expect(pollHrEmployees({
       appDatabase: appDb,

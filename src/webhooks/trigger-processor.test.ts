@@ -157,7 +157,7 @@ describe('TriggerProcessor', () => {
         if (prepared === false) {
           prepared = true;
           throw new AppClientError(
-            'getMapping',
+            'resolveMapping',
             'DATABASE_UNAVAILABLE',
             new Error('database locked'),
           );
@@ -190,7 +190,7 @@ describe('TriggerProcessor', () => {
       targetSystem: 'learning',
       async prepare() {
         throw new AppClientError(
-          'getMapping',
+          'resolveMapping',
           'MAPPING_NOT_FOUND',
           new Error('required target mapping is missing'),
         );

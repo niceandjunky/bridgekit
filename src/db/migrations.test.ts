@@ -1195,6 +1195,17 @@ describe('Database Migrations', () => {
         db.close();
       });
 
+      it('fails startup when identity schema drifts from the registry', () => {
+        initializeDatabase(testDbPath).close();
+        const raw = new Database(testDbPath);
+        raw.exec('ALTER TABLE people ADD COLUMN unexpected TEXT');
+        raw.close();
+
+        expect(() => initializeDatabase(testDbPath)).toThrow(
+          'APP schema drift for people',
+        );
+      });
+
       it('preserves archived timestamps when upgrading existing mappings', () => {
         const db = initializeDatabase(testDbPath);
         db.prepare(

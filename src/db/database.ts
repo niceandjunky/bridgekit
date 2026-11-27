@@ -24,7 +24,10 @@ import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
-import { materialiseCanonicalPersonEmployee } from './migrations/014_canonical_person_employee.js';
+import {
+  materialiseCanonicalPersonEmployee,
+  validateCanonicalPersonEmployeeSchema,
+} from './migrations/014_canonical_person_employee.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 
 type WithoutDatabase<F> = F extends (
@@ -130,22 +133,11 @@ export interface AppPersistence {
   readonly open: boolean;
   readonly tar: TarPersistence;
   transaction<T>(operation: () => T): () => T;
-  findMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): string | undefined;
   resolveMapping(
     entityId: string,
     internalId: string,
     targetSystem: string,
   ): string | undefined;
-  upsertMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    externalId: string,
-  ): void;
   replaceMapping(
     entityId: string,
     internalId: string,
@@ -365,8 +357,12 @@ export function initializeDatabase(dbPath?: string): DatabaseConnection {
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   
-  // Run migrations
-  runMigrations(db);
+  try {
+    runMigrations(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   
   return new SqliteAppPersistence(db);
 }
@@ -510,7 +506,7 @@ class SqliteAppPersistence implements AppPersistence {
     return this;
   }
 
-  public findMapping(
+  public resolveMapping(
     entityId: string,
     internalId: string,
     targetSystem: string,
@@ -536,37 +532,42 @@ class SqliteAppPersistence implements AppPersistence {
     return mapping?.external_id;
   }
 
-  public upsertMapping(
+  public replaceMapping(
     entityId: string,
     internalId: string,
     targetSystem: string,
     externalId: string,
   ): void {
     this.database.transaction(() => {
-      const active = this.database.prepare(`
-        SELECT id, external_id
+      const activeMappings = this.database.prepare(`
+        SELECT id, internal_id, external_id
         FROM mappings
         WHERE entity_id = ?
           AND system_id = ?
-          AND internal_id = ?
+          AND (internal_id = ? OR external_id = ?)
           AND state = 'MAPPED'
-        LIMIT 1
-      `).get(entityId, targetSystem, internalId) as {
+      `).all(entityId, targetSystem, internalId, externalId) as Array<{
         id: string;
+        internal_id: string;
         external_id: string;
-      } | undefined;
-      if (active?.external_id === externalId) {
+      }>;
+      if (activeMappings.some((active) =>
+        active.internal_id === internalId && active.external_id === externalId,
+      )) {
         return;
       }
-      if (active !== undefined) {
-        this.database.prepare(`
+      if (activeMappings.length > 0) {
+        const archive = this.database.prepare(`
           UPDATE mappings
           SET
             state = 'ARCHIVED',
             updated_at = CURRENT_TIMESTAMP,
             archived_at = CURRENT_TIMESTAMP
           WHERE id = ?
-        `).run(active.id);
+        `);
+        for (const active of activeMappings) {
+          archive.run(active.id);
+        }
       }
       this.database.prepare(`
         INSERT INTO mappings (
@@ -574,23 +575,6 @@ class SqliteAppPersistence implements AppPersistence {
         ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
       `).run(randomUUID(), entityId, targetSystem, internalId, externalId);
     })();
-  }
-
-  public resolveMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): string | undefined {
-    return this.findMapping(entityId, internalId, targetSystem);
-  }
-
-  public replaceMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    externalId: string,
-  ): void {
-    this.upsertMapping(entityId, internalId, targetSystem, externalId);
   }
 
   public archiveMapping(
@@ -691,6 +675,13 @@ class SqliteAppPersistence implements AppPersistence {
   }
 
   public createEmployee(projection: EmployeeProjection): CanonicalEmployee {
+    this.assertActivePerson(projection.personId);
+    if (
+      projection.managerEmployeeId !== undefined &&
+      projection.managerEmployeeId !== null
+    ) {
+      this.assertActiveEmployee(projection.managerEmployeeId);
+    }
     const id = randomUUID();
     this.database.prepare(`
       INSERT INTO employees (
@@ -726,6 +717,13 @@ class SqliteAppPersistence implements AppPersistence {
     id: string,
     projection: Partial<EmployeeProjection>,
   ): void {
+    if (projection.personId !== undefined) {
+      this.assertActivePerson(projection.personId);
+    }
+    if (projection.managerEmployeeId !== undefined &&
+      projection.managerEmployeeId !== null) {
+      this.assertActiveEmployee(projection.managerEmployeeId);
+    }
     const updated = this.database.prepare(`
       UPDATE employees
       SET
@@ -757,7 +755,8 @@ class SqliteAppPersistence implements AppPersistence {
           WHERE person_id = ? AND deleted_at IS NULL
         ) OR EXISTS (
           SELECT 1 FROM mappings
-          WHERE internal_id = ? AND state = 'MAPPED'
+          WHERE entity_id = 'entity-person'
+            AND internal_id = ? AND state = 'MAPPED'
         )
         LIMIT 1
       `).get(id, id);
@@ -786,7 +785,8 @@ class SqliteAppPersistence implements AppPersistence {
           WHERE manager_employee_id = ? AND deleted_at IS NULL
         ) OR EXISTS (
           SELECT 1 FROM mappings
-          WHERE internal_id = ? AND state = 'MAPPED'
+          WHERE entity_id = 'entity-employee'
+            AND internal_id = ? AND state = 'MAPPED'
         )
         LIMIT 1
       `).get(id, id);
@@ -912,6 +912,27 @@ class SqliteAppPersistence implements AppPersistence {
           JSON.stringify(record.payload),
           syncRunId,
         );
+      }
+      const externalIds = new Set(records.map((record) => record.externalId));
+      const activeMappings = this.database.prepare(`
+        SELECT id, external_id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND state = 'MAPPED'
+      `).all(entityId, systemId) as Array<{ id: string; external_id: string }>;
+      const archiveMapping = this.database.prepare(`
+        UPDATE mappings
+        SET
+          state = 'ARCHIVED',
+          updated_at = CURRENT_TIMESTAMP,
+          archived_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `);
+      for (const mapping of activeMappings) {
+        if (!externalIds.has(mapping.external_id)) {
+          archiveMapping.run(mapping.id);
+        }
       }
       this.database.prepare(`
         UPDATE polling_runs
@@ -1220,6 +1241,24 @@ class SqliteAppPersistence implements AppPersistence {
   public close(): void {
     this.database.close();
   }
+
+  private assertActivePerson(id: string): void {
+    const person = this.database.prepare(`
+      SELECT 1 FROM people WHERE id = ? AND deleted_at IS NULL
+    `).get(id);
+    if (person === undefined) {
+      throw identityConstraintViolation(`Active Person ${id} was not found`);
+    }
+  }
+
+  private assertActiveEmployee(id: string): void {
+    const employee = this.database.prepare(`
+      SELECT 1 FROM employees WHERE id = ? AND deleted_at IS NULL
+    `).get(id);
+    if (employee === undefined) {
+      throw identityConstraintViolation(`Active Employee ${id} was not found`);
+    }
+  }
 }
 
 /**
@@ -1271,6 +1310,8 @@ function runMigrations(db: Database.Database): void {
       db.prepare('INSERT INTO _schema_version (version) VALUES (?)').run(migration.version);
     }
   }
+
+  validateCanonicalPersonEmployeeSchema(db);
 }
 
 /**
