@@ -20,6 +20,7 @@ export class AppClientError extends Error {
 
   public constructor(
     public readonly operation:
+      | 'resolveCanonicalIdentity'
       | 'resolveMapping'
       | 'replaceMapping'
       | 'archiveMapping'
@@ -78,6 +79,12 @@ export interface AppClient {
   softDeletePerson(id: string): Promise<void>;
   softDeleteEmployee(id: string): Promise<void>;
 
+  resolveCanonicalIdentity(
+    entity_id: AppIdentifier,
+    system_id: string,
+    external_id: AppIdentifier,
+  ): Promise<AppIdentifier | null>;
+
   resolveMapping(
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,
@@ -108,6 +115,10 @@ function mappingKey(
   targetSystem: string,
 ): string {
   return JSON.stringify([String(entityId), String(internalId), targetSystem]);
+}
+
+function toMappingSystemId(systemId: string): string {
+  return systemId === 'hr' ? 'system-hr' : systemId;
 }
 
 export class AppDatabaseClient implements AppClient {
@@ -187,6 +198,22 @@ export class AppDatabaseClient implements AppClient {
     }
   }
 
+  public async resolveCanonicalIdentity(
+    entity_id: AppIdentifier,
+    system_id: string,
+    external_id: AppIdentifier,
+  ): Promise<AppIdentifier | null> {
+    try {
+      return this.database.resolveCanonicalIdentity(
+        String(entity_id),
+        system_id,
+        String(external_id),
+      ) ?? null;
+    } catch (error) {
+      throw toAppClientError('resolveCanonicalIdentity', error);
+    }
+  }
+
   public async resolveMapping(
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,
@@ -213,7 +240,7 @@ export class AppDatabaseClient implements AppClient {
       this.database.replaceMapping(
         String(entity_id),
         String(internal_id),
-        target_system,
+        toMappingSystemId(target_system),
         String(external_id),
       );
     } catch (error) {
@@ -230,7 +257,7 @@ export class AppDatabaseClient implements AppClient {
       this.database.archiveMapping(
         String(entity_id),
         String(internal_id),
-        target_system,
+        toMappingSystemId(target_system),
       );
     } catch (error) {
       throw toAppClientError('archiveMapping', error);
@@ -245,7 +272,7 @@ export class AppDatabaseClient implements AppClient {
     try {
       this.database.archiveMappingByExternalId(
         String(entity_id),
-        target_system,
+        toMappingSystemId(target_system),
         String(external_id),
       );
     } catch (error) {
@@ -407,14 +434,49 @@ export class MockAppClient implements AppClient {
     });
   }
 
+  public async resolveCanonicalIdentity(
+    entity_id: AppIdentifier,
+    system_id: string,
+    external_id: AppIdentifier,
+  ): Promise<AppIdentifier | null> {
+    for (const [key, mappedExternalId] of this.mappings.entries()) {
+      const [mappedEntityId, internalId, mappedSystem] = JSON.parse(
+        key,
+      ) as string[];
+      if (
+        mappedEntityId === String(entity_id) &&
+        mappedSystem === system_id &&
+        String(mappedExternalId) === String(external_id)
+      ) {
+        return internalId;
+      }
+    }
+    return null;
+  }
+
   public async resolveMapping(
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,
     target_system: string,
   ): Promise<AppIdentifier | null> {
-    return this.mappings.get(
+    const direct = this.mappings.get(
       mappingKey(entity_id, internal_id, target_system),
-    ) ?? null;
+    );
+    if (direct !== undefined) {
+      return direct;
+    }
+    for (const [key, externalId] of this.mappings.entries()) {
+      const [mappedEntityId, canonicalId] = JSON.parse(key) as string[];
+      if (
+        mappedEntityId === String(entity_id) &&
+        String(externalId) === String(internal_id)
+      ) {
+        return this.mappings.get(
+          mappingKey(entity_id, canonicalId, target_system),
+        ) ?? null;
+      }
+    }
+    return null;
   }
 
   public async replaceMapping(

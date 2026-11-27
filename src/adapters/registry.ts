@@ -36,6 +36,8 @@ export interface MappingIntent {
   internalId: string;
   targetSystem: string;
   externalId?: string;
+  sourceSystem?: string;
+  sourceExternalId?: string;
 }
 
 export type TargetOperation = 'createEmployee' | 'updateEmployee';

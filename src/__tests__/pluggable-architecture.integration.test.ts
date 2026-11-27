@@ -475,13 +475,6 @@ describe('pluggable architecture integration', () => {
     `).get(result.transactionId)).toEqual({ count: 0 });
 
     const appClient = new AppDatabaseClient(database);
-    vi.spyOn(appClient, 'replaceMapping').mockRejectedValueOnce(
-      new AppClientError(
-        'replaceMapping',
-        'DATABASE_UNAVAILABLE',
-        new Error('temporary APP write failure'),
-      ),
-    );
     const processor = new TriggerProcessor(database, {
       appClient,
     });
@@ -492,6 +485,21 @@ describe('pluggable architecture integration', () => {
     });
 
     expect(await processor.processPending()).toBe(1);
+    const action = database.prepare(`
+      SELECT mapping_intent
+      FROM actions
+      WHERE transaction_id = ? AND action_index = 0
+    `).get(result.transactionId) as { mapping_intent: string };
+    const canonicalEmployeeId = (
+      JSON.parse(action.mapping_intent) as { internalId: string }
+    ).internalId;
+    vi.spyOn(appClient, 'replaceMapping').mockRejectedValueOnce(
+      new AppClientError(
+        'replaceMapping',
+        'DATABASE_UNAVAILABLE',
+        new Error('temporary APP write failure'),
+      ),
+    );
     expect(await delivery.processPending()).toBe(1);
     expect(database.prepare(`
       SELECT status, http_status, response_payload
@@ -508,12 +516,22 @@ describe('pluggable architecture integration', () => {
       SELECT COUNT(*) AS count
       FROM mappings
       WHERE entity_id = ?
-        AND internal_id = 'employee-42'
+        AND internal_id = ?
         AND system_id = ?
         AND state = 'MAPPED'
-    `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 0 });
+    `).get(
+      EMPLOYEE_ENTITY_ID,
+      canonicalEmployeeId,
+      LEARNING_SYSTEM_ID,
+    )).toEqual({ count: 0 });
 
     expect(await delivery.processPending()).toBe(1);
+    const resolvedCanonicalEmployeeId = await appClient.resolveCanonicalIdentity(
+      EMPLOYEE_ENTITY_ID,
+      'hr',
+      'employee-42',
+    );
+    expect(resolvedCanonicalEmployeeId).toBe(canonicalEmployeeId);
     expect(learningClient.requests).toHaveLength(1);
     expect(learningClient.requests).toEqual([{
       payload: {
@@ -537,10 +555,14 @@ describe('pluggable architecture integration', () => {
       SELECT COUNT(*) AS count
       FROM mappings
       WHERE entity_id = ?
-        AND internal_id = 'employee-42'
+        AND internal_id = ?
         AND system_id = ?
         AND state = 'MAPPED'
-    `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 1 });
+    `).get(
+      EMPLOYEE_ENTITY_ID,
+      canonicalEmployeeId,
+      LEARNING_SYSTEM_ID,
+    )).toEqual({ count: 1 });
 
     const tar = database.prepare(`
       SELECT
@@ -605,10 +627,14 @@ describe('pluggable architecture integration', () => {
       SELECT COUNT(*) AS count
       FROM mappings
       WHERE entity_id = ?
-        AND internal_id = 'employee-42'
+        AND internal_id = ?
         AND system_id = ?
         AND state = 'MAPPED'
-    `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 1 });
+    `).get(
+      EMPLOYEE_ENTITY_ID,
+      canonicalEmployeeId,
+      LEARNING_SYSTEM_ID,
+    )).toEqual({ count: 1 });
   });
 
   it('records canonical pre-delivery failure without delivering a missing-manager event', async () => {

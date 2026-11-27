@@ -10,7 +10,7 @@ import type {
 } from './registry.js';
 import { findAdapters } from './registry.js';
 
-function trigger(): WebhookTrigger {
+function trigger(overrides: Record<string, unknown> = {}): WebhookTrigger {
   return {
     transactionId: 'transaction-1',
     system: 'hr',
@@ -22,6 +22,7 @@ function trigger(): WebhookTrigger {
         firstName: 'Avery',
         email: 'avery.stone@example.test',
         managerId: 'manager-7',
+        ...overrides,
       },
     },
   };
@@ -49,13 +50,25 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     const appClient = new MockAppClient([
       {
         entity_id: 'entity-employee',
-        internal_id: 'employee-42',
+        internal_id: 'canonical-employee-42',
+        target_system: 'hr',
+        external_id: 'employee-42',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-employee-42',
         target_system: 'learning',
         external_id: 'learning-employee-42',
       },
       {
         entity_id: 'entity-employee',
-        internal_id: 'manager-7',
+        internal_id: 'canonical-manager-7',
+        target_system: 'hr',
+        external_id: 'manager-7',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-manager-7',
         target_system: 'learning',
         external_id: 'learning-manager-9',
       },
@@ -93,7 +106,12 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
   it('fails preparation when a referenced manager mapping is missing', async () => {
     const appClient = new MockAppClient([{
       entity_id: 'entity-employee',
-      internal_id: 'employee-42',
+      internal_id: 'canonical-employee-42',
+      target_system: 'hr',
+      external_id: 'employee-42',
+    }, {
+      entity_id: 'entity-employee',
+      internal_id: 'canonical-employee-42',
       target_system: 'learning',
       external_id: 'learning-employee-42',
     }]);
@@ -123,6 +141,42 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
       context(new MockAppClient()),
     )).rejects.toMatchObject({
       name: 'ZodError',
+    });
+  });
+
+  it('maps a combined name update through canonical employee identity', async () => {
+    const appClient = new MockAppClient([
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-employee-42',
+        target_system: 'hr',
+        external_id: 'employee-42',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-employee-42',
+        target_system: 'learning',
+        external_id: 'learning-employee-42',
+      },
+    ]);
+    const adapter = new HrEmployeeUpdatedToLearningAdapter();
+    const source = trigger({
+      firstName: undefined,
+      email: undefined,
+      managerId: undefined,
+      displayName: 'Avery Stone',
+    });
+    const adapterContext = context(appClient);
+
+    const prepared = await adapter.prepare(source, adapterContext);
+
+    expect(adapter.transform(source, prepared, adapterContext)).toEqual({
+      operation: 'updateEmployee',
+      targetId: 'learning-employee-42',
+      payload: {
+        firstName: 'Avery',
+        lastName: 'Stone',
+      },
     });
   });
 });

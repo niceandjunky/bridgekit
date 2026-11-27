@@ -51,7 +51,15 @@ const mappingIntentSchema = z.object({
   internalId: z.string().min(1),
   targetSystem: z.string().min(1),
   externalId: z.string().min(1).optional(),
-});
+  sourceSystem: z.string().min(1).optional(),
+  sourceExternalId: z.string().min(1).optional(),
+}).refine(
+  (intent) =>
+    (intent.sourceSystem === undefined) === (intent.sourceExternalId === undefined),
+  {
+    message: 'source mapping system and external ID must be supplied together',
+  },
+);
 
 export class ActionDelivery {
   private readonly tarLogger: TARLogger;
@@ -339,6 +347,14 @@ export class ActionDelivery {
       intent.targetSystem,
       externalId,
     );
+    if (intent.sourceSystem !== undefined && intent.sourceExternalId !== undefined) {
+      await this.options.appClient.replaceMapping(
+        intent.entityId,
+        intent.internalId,
+        intent.sourceSystem,
+        intent.sourceExternalId,
+      );
+    }
   }
 
   private recordOutcome(

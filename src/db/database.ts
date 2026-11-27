@@ -133,6 +133,11 @@ export interface AppPersistence {
   readonly open: boolean;
   readonly tar: TarPersistence;
   transaction<T>(operation: () => T): () => T;
+  resolveCanonicalIdentity(
+    entityId: string,
+    systemId: string,
+    externalId: string,
+  ): string | undefined;
   resolveMapping(
     entityId: string,
     internalId: string,
@@ -530,6 +535,25 @@ class SqliteAppPersistence implements AppPersistence {
       internalId,
     ) as { external_id: string } | undefined;
     return mapping?.external_id;
+  }
+
+  public resolveCanonicalIdentity(
+    entityId: string,
+    systemId: string,
+    externalId: string,
+  ): string | undefined {
+    const mapping = this.database.prepare(`
+      SELECT internal_id
+      FROM mappings
+      WHERE entity_id = ?
+        AND system_id IN (?, 'system-' || ?)
+        AND external_id = ?
+        AND state = 'MAPPED'
+      LIMIT 1
+    `).get(entityId, systemId, systemId, externalId) as {
+      internal_id: string;
+    } | undefined;
+    return mapping?.internal_id;
   }
 
   public replaceMapping(
