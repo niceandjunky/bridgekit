@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { AppPersistence } from '../db/database.js';
+import { randomUUID } from 'crypto';
+import type {
+  AppPersistence,
+  CanonicalEmployee,
+  CanonicalPerson,
+  EmployeeProjection,
+  PersonProjection,
+} from '../db/database.js';
 
 export type AppIdentifier = string | number;
 
@@ -12,7 +19,20 @@ export class AppClientError extends Error {
   public readonly cause: unknown;
 
   public constructor(
-    public readonly operation: 'getMapping' | 'createMapping',
+    public readonly operation:
+      | 'getMapping'
+      | 'createMapping'
+      | 'resolveMapping'
+      | 'replaceMapping'
+      | 'archiveMapping'
+      | 'createPerson'
+      | 'loadPerson'
+      | 'updatePersonProjection'
+      | 'createEmployee'
+      | 'loadEmployee'
+      | 'updateEmployeeProjection'
+      | 'softDeletePerson'
+      | 'softDeleteEmployee',
     public readonly reason: AppClientErrorReason,
     cause: unknown,
   ) {
@@ -25,7 +45,7 @@ export class AppClientError extends Error {
 }
 
 function toAppClientError(
-  operation: 'getMapping' | 'createMapping',
+  operation: AppClientError['operation'],
   error: unknown,
 ): AppClientError {
   const code = (error as { code?: unknown } | null)?.code;
@@ -44,7 +64,27 @@ export interface AppMappingFixture {
 }
 
 export interface AppClient {
+  createPerson(projection: PersonProjection): Promise<CanonicalPerson>;
+  loadPerson(id: string): Promise<CanonicalPerson | null>;
+  updatePersonProjection(
+    id: string,
+    projection: PersonProjection,
+  ): Promise<void>;
+  createEmployee(projection: EmployeeProjection): Promise<CanonicalEmployee>;
+  loadEmployee(id: string): Promise<CanonicalEmployee | null>;
+  updateEmployeeProjection(
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): Promise<void>;
+  softDeletePerson(id: string): Promise<void>;
+  softDeleteEmployee(id: string): Promise<void>;
+
   getMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+  ): Promise<AppIdentifier | null>;
+  resolveMapping(
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,
     target_system: string,
@@ -55,6 +95,17 @@ export interface AppClient {
     internal_id: AppIdentifier,
     target_system: string,
     external_id: AppIdentifier,
+  ): Promise<void>;
+  replaceMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
+  ): Promise<void>;
+  archiveMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
   ): Promise<void>;
 }
 
@@ -68,6 +119,80 @@ function mappingKey(
 
 export class AppDatabaseClient implements AppClient {
   public constructor(private readonly database: AppPersistence) {}
+
+  public async createPerson(
+    projection: PersonProjection,
+  ): Promise<CanonicalPerson> {
+    try {
+      return this.database.createPerson(projection);
+    } catch (error) {
+      throw toAppClientError('createPerson', error);
+    }
+  }
+
+  public async loadPerson(id: string): Promise<CanonicalPerson | null> {
+    try {
+      return this.database.loadPerson(String(id));
+    } catch (error) {
+      throw toAppClientError('loadPerson', error);
+    }
+  }
+
+  public async updatePersonProjection(
+    id: string,
+    projection: PersonProjection,
+  ): Promise<void> {
+    try {
+      this.database.updatePersonProjection(id, projection);
+    } catch (error) {
+      throw toAppClientError('updatePersonProjection', error);
+    }
+  }
+
+  public async createEmployee(
+    projection: EmployeeProjection,
+  ): Promise<CanonicalEmployee> {
+    try {
+      return this.database.createEmployee(projection);
+    } catch (error) {
+      throw toAppClientError('createEmployee', error);
+    }
+  }
+
+  public async loadEmployee(id: string): Promise<CanonicalEmployee | null> {
+    try {
+      return this.database.loadEmployee(String(id));
+    } catch (error) {
+      throw toAppClientError('loadEmployee', error);
+    }
+  }
+
+  public async updateEmployeeProjection(
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): Promise<void> {
+    try {
+      this.database.updateEmployeeProjection(id, projection);
+    } catch (error) {
+      throw toAppClientError('updateEmployeeProjection', error);
+    }
+  }
+
+  public async softDeletePerson(id: string): Promise<void> {
+    try {
+      this.database.softDeletePerson(id);
+    } catch (error) {
+      throw toAppClientError('softDeletePerson', error);
+    }
+  }
+
+  public async softDeleteEmployee(id: string): Promise<void> {
+    try {
+      this.database.softDeleteEmployee(id);
+    } catch (error) {
+      throw toAppClientError('softDeleteEmployee', error);
+    }
+  }
 
   public async getMapping(
     entity_id: AppIdentifier,
@@ -106,15 +231,181 @@ export class AppDatabaseClient implements AppClient {
       throw toAppClientError('createMapping', error);
     }
   }
+
+  public async resolveMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+  ): Promise<AppIdentifier | null> {
+    try {
+      return this.database.resolveMapping(
+        String(entity_id),
+        String(internal_id),
+        target_system,
+      ) ?? null;
+    } catch (error) {
+      throw toAppClientError('resolveMapping', error);
+    }
+  }
+
+  public async replaceMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
+  ): Promise<void> {
+    try {
+      this.database.replaceMapping(
+        String(entity_id),
+        String(internal_id),
+        target_system,
+        String(external_id),
+      );
+    } catch (error) {
+      throw toAppClientError('replaceMapping', error);
+    }
+  }
+
+  public async archiveMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+  ): Promise<void> {
+    try {
+      this.database.archiveMapping(
+        String(entity_id),
+        String(internal_id),
+        target_system,
+      );
+    } catch (error) {
+      throw toAppClientError('archiveMapping', error);
+    }
+  }
 }
 
 export class MockAppClient implements AppClient {
   private readonly mappings = new Map<string, AppIdentifier>();
+  private readonly people = new Map<string, CanonicalPerson>();
+  private readonly employees = new Map<string, CanonicalEmployee>();
 
   public constructor(fixtures: readonly AppMappingFixture[] = []) {
     for (const fixture of fixtures) {
       this.setMapping(fixture);
     }
+  }
+
+  public async createPerson(
+    projection: PersonProjection,
+  ): Promise<CanonicalPerson> {
+    const now = new Date().toISOString();
+    const person: CanonicalPerson = {
+      id: randomUUID(),
+      firstName: projection.firstName ?? null,
+      lastName: projection.lastName ?? null,
+      email: projection.email ?? null,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    this.people.set(person.id, person);
+    return person;
+  }
+
+  public async loadPerson(id: string): Promise<CanonicalPerson | null> {
+    return this.people.get(id) ?? null;
+  }
+
+  public async updatePersonProjection(
+    id: string,
+    projection: PersonProjection,
+  ): Promise<void> {
+    const person = this.people.get(id);
+    if (person === undefined) {
+      throw new Error(`Active Person ${id} was not found`);
+    }
+    this.people.set(id, {
+      ...person,
+      ...projection,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  public async createEmployee(
+    projection: EmployeeProjection,
+  ): Promise<CanonicalEmployee> {
+    const now = new Date().toISOString();
+    const employee: CanonicalEmployee = {
+      id: randomUUID(),
+      personId: projection.personId,
+      managerEmployeeId: projection.managerEmployeeId ?? null,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    this.employees.set(employee.id, employee);
+    return employee;
+  }
+
+  public async loadEmployee(id: string): Promise<CanonicalEmployee | null> {
+    return this.employees.get(id) ?? null;
+  }
+
+  public async updateEmployeeProjection(
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): Promise<void> {
+    const employee = this.employees.get(id);
+    if (employee === undefined) {
+      throw new Error(`Active Employee ${id} was not found`);
+    }
+    this.employees.set(id, {
+      ...employee,
+      ...projection,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  public async softDeletePerson(id: string): Promise<void> {
+    const person = this.people.get(id);
+    if (person === undefined || person.deletedAt !== null) {
+      throw new Error(`Active Person ${id} was not found`);
+    }
+    const hasRole = [...this.employees.values()].some(
+      (employee) => employee.personId === id && employee.deletedAt === null,
+    );
+    if (hasRole || this.hasActiveMapping(id)) {
+      throw new AppClientError(
+        'softDeletePerson',
+        'CONSTRAINT_VIOLATION',
+        new Error(`Person ${id} still has an active role or System Mapping`),
+      );
+    }
+    this.people.set(id, {
+      ...person,
+      deletedAt: new Date().toISOString(),
+    });
+  }
+
+  public async softDeleteEmployee(id: string): Promise<void> {
+    const employee = this.employees.get(id);
+    if (employee === undefined || employee.deletedAt !== null) {
+      throw new Error(`Active Employee ${id} was not found`);
+    }
+    const hasRole = [...this.employees.values()].some(
+      (candidate) =>
+        candidate.managerEmployeeId === id && candidate.deletedAt === null,
+    );
+    if (hasRole || this.hasActiveMapping(id)) {
+      throw new AppClientError(
+        'softDeleteEmployee',
+        'CONSTRAINT_VIOLATION',
+        new Error(`Employee ${id} still has an active role or System Mapping`),
+      );
+    }
+    this.employees.set(id, {
+      ...employee,
+      deletedAt: new Date().toISOString(),
+    });
   }
 
   public async getMapping(
@@ -141,6 +432,36 @@ export class MockAppClient implements AppClient {
     });
   }
 
+  public async resolveMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+  ): Promise<AppIdentifier | null> {
+    return this.getMapping(entity_id, internal_id, target_system);
+  }
+
+  public async replaceMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
+  ): Promise<void> {
+    await this.createMapping(
+      entity_id,
+      internal_id,
+      target_system,
+      external_id,
+    );
+  }
+
+  public async archiveMapping(
+    entity_id: AppIdentifier,
+    internal_id: AppIdentifier,
+    target_system: string,
+  ): Promise<void> {
+    this.mappings.delete(mappingKey(entity_id, internal_id, target_system));
+  }
+
   private setMapping(fixture: AppMappingFixture): void {
     this.mappings.set(
       mappingKey(
@@ -149,6 +470,12 @@ export class MockAppClient implements AppClient {
         fixture.target_system,
       ),
       fixture.external_id,
+    );
+  }
+
+  private hasActiveMapping(internalId: string): boolean {
+    return [...this.mappings.keys()].some(
+      (key) => (JSON.parse(key) as string[])[1] === internalId,
     );
   }
 }
