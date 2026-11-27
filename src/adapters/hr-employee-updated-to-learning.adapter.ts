@@ -45,14 +45,14 @@ export class HrEmployeeUpdatedToLearningAdapter
     context: WebhookAdapterContext,
   ): Promise<PreparedEmployeeUpdate> {
     const { data: update } = employeeUpdateEventSchema.parse(trigger.payload);
-    const learningEmployeeId = await context.appClient.getMapping(
+    const learningEmployeeId = await context.appClient.resolveMapping(
       'entity-employee',
       update.employeeId,
       this.targetSystem,
     );
     if (learningEmployeeId === null) {
       throw new AppClientError(
-        'getMapping',
+        'resolveMapping',
         'MAPPING_NOT_FOUND',
         new Error(`No Learning mapping exists for employee ${update.employeeId}`),
       );
@@ -65,14 +65,14 @@ export class HrEmployeeUpdatedToLearningAdapter
       };
     }
 
-    const managerLearningId = await context.appClient.getMapping(
+    const managerLearningId = await context.appClient.resolveMapping(
       'entity-employee',
       update.managerId,
       this.targetSystem,
     );
     if (managerLearningId === null) {
       throw new AppClientError(
-        'getMapping',
+        'resolveMapping',
         'MAPPING_NOT_FOUND',
         new Error(`No Learning mapping exists for manager ${update.managerId}`),
       );
