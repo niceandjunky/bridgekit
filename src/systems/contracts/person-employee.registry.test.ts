@@ -65,6 +65,11 @@ describe('Person and Employee registry', () => {
 
   it('applies direct, transformed, and ignored contract outcomes', () => {
     const hr = personEmployeeRegistry.getContract('hr', 'Employee', '0.1.0');
+    const learning = personEmployeeRegistry.getContract(
+      'learning',
+      'Employee',
+      '0.1.0',
+    );
     const displayName = hr.fields.find((field) => field.name === 'displayName');
     const externalId = hr.fields.find((field) => field.name === 'externalId');
     const transform = personEmployeeRegistry.getTransform('person-names-to-display-name');
@@ -72,6 +77,7 @@ describe('Person and Employee registry', () => {
 
     expect(hr.fields.find((field) => field.name === 'email')?.correspondence).toBe('direct');
     expect(externalId?.correspondence).toBe('ignored');
+    expect(learning.fields.map((field) => field.name)).not.toContain('displayName');
     expect(displayName?.correspondence).toBe('transform');
     expect(displayName).toMatchObject({
       transform: 'person-display-name-to-names',

@@ -15,6 +15,16 @@ import type {
   SystemEntityContract,
 } from './types.js';
 
+export interface CanonicalEmployee {
+  externalId: string;
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+  department?: string;
+  startDate?: string;
+  managerExternalId?: string;
+}
+
 export const personEntityDefinition = defineCanonicalEntity({
   name: 'Person',
   version: '0.1.0',
@@ -335,3 +345,116 @@ export const hrEmployeeRecordSchema = z.object({
 });
 
 export type HrEmployeeRecord = z.infer<typeof hrEmployeeRecordSchema>;
+
+const externalIdentifierSchema = z.union([z.string(), z.number()]).transform(String);
+
+const hrEmployeeEventSchema = z.object({
+  data: z.object({
+    employeeId: externalIdentifierSchema,
+    firstName: z.string().trim().min(1).optional(),
+    lastName: z.string().trim().min(1).optional(),
+    email: z.email().optional(),
+    displayName: z.string().trim().min(1).optional(),
+    department: z.string().trim().min(1).optional(),
+    startDate: z.string().trim().min(1).optional(),
+    managerId: externalIdentifierSchema.optional(),
+  }),
+});
+
+const learningEmployeeCreateSchema = z.object({
+  employeeId: z.string().min(1),
+  firstName: z.string().min(1),
+  lastName: z.string().min(1),
+  email: z.email(),
+  department: z.string().min(1).optional(),
+  startDate: z.string().min(1).optional(),
+  managerId: z.string().min(1).optional(),
+});
+
+const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
+  .omit({ employeeId: true })
+  .partial()
+  .refine(
+    (changes) => Object.values(changes).some((value) => value !== undefined),
+    { message: 'Employee update must include at least one changed field' },
+  );
+
+export function parseHrEmployeeInbound(
+  payload: unknown,
+  operation: 'create' | 'update',
+): CanonicalEmployee {
+  const { data } = hrEmployeeEventSchema.parse(payload);
+  let firstName = data.firstName;
+  let lastName = data.lastName;
+  const displayName = hrEmployeeContract.fields.find(
+    (field) => field.name === 'displayName',
+  );
+  if (
+    data.displayName !== undefined &&
+    displayName?.correspondence === 'transform'
+  ) {
+    const transform = personEmployeeRegistry.getTransform(displayName.transform);
+    if (transform.cardinality !== 'one-to-many') {
+      throw new Error('HR display-name transform must be one-to-many');
+    }
+    const result = transform.apply(data.displayName);
+    if (!Array.isArray(result) || result.length !== 2) {
+      throw new Error('person-display-name-to-names must return two names');
+    }
+    firstName ??= String(result[0]);
+    lastName ??= String(result[1]);
+  }
+
+  const canonical = {
+    externalId: data.employeeId,
+    firstName,
+    lastName,
+    email: data.email,
+    department: data.department,
+    startDate: data.startDate,
+    managerExternalId: data.managerId,
+  };
+  if (operation === 'update') {
+    const { externalId: _externalId, managerExternalId, ...changes } = canonical;
+    if (
+      managerExternalId === undefined &&
+      Object.values(changes).every((value) => value === undefined)
+    ) {
+      throw new z.ZodError([{
+        code: 'custom',
+        path: ['data'],
+        message: 'Employee update must include at least one changed field',
+      }]);
+    }
+  }
+  return canonical;
+}
+
+export function toLearningEmployeeCreatePayload(
+  employee: CanonicalEmployee,
+  managerId?: string,
+) {
+  return learningEmployeeCreateSchema.parse({
+    employeeId: employee.externalId,
+    firstName: employee.firstName,
+    lastName: employee.lastName,
+    email: employee.email,
+    department: employee.department,
+    startDate: employee.startDate,
+    managerId,
+  });
+}
+
+export function toLearningEmployeeUpdatePayload(
+  employee: CanonicalEmployee,
+  managerId?: string,
+) {
+  return learningEmployeeUpdateSchema.parse({
+    firstName: employee.firstName,
+    lastName: employee.lastName,
+    email: employee.email,
+    department: employee.department,
+    startDate: employee.startDate,
+    managerId,
+  });
+}
