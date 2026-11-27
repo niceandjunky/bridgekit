@@ -24,6 +24,7 @@ import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
+import { materialiseCanonicalPersonEmployee } from './migrations/014_canonical_person_employee.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 
 type WithoutDatabase<F> = F extends (
@@ -39,6 +40,12 @@ export type TarPersistence = {
 };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function identityConstraintViolation(message: string): Error & { code: string } {
+  return Object.assign(new Error(message), {
+    code: 'SQLITE_CONSTRAINT_IDENTITY',
+  });
+}
 
 export interface PersistenceRunResult {
   changes: number;
@@ -72,6 +79,52 @@ export interface PollingRecord {
   payload: unknown;
 }
 
+export interface PersonProjection {
+  readonly firstName?: string | null;
+  readonly lastName?: string | null;
+  readonly email?: string | null;
+}
+
+export interface CanonicalPerson extends Required<PersonProjection> {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly deletedAt: string | null;
+}
+
+export interface EmployeeProjection {
+  readonly personId: string;
+  readonly managerEmployeeId?: string | null;
+}
+
+export interface CanonicalEmployee {
+  readonly id: string;
+  readonly personId: string;
+  readonly managerEmployeeId: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly deletedAt: string | null;
+}
+
+interface PersonRow {
+  id: string;
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+interface EmployeeRow {
+  id: string;
+  person_id: string;
+  manager_employee_id: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
 export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
@@ -82,12 +135,39 @@ export interface AppPersistence {
     internalId: string,
     targetSystem: string,
   ): string | undefined;
+  resolveMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): string | undefined;
   upsertMapping(
     entityId: string,
     internalId: string,
     targetSystem: string,
     externalId: string,
   ): void;
+  replaceMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    externalId: string,
+  ): void;
+  archiveMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): void;
+  createPerson(projection: PersonProjection): CanonicalPerson;
+  loadPerson(id: string): CanonicalPerson | null;
+  updatePersonProjection(id: string, projection: PersonProjection): void;
+  createEmployee(projection: EmployeeProjection): CanonicalEmployee;
+  loadEmployee(id: string): CanonicalEmployee | null;
+  updateEmployeeProjection(
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): void;
+  softDeletePerson(id: string): void;
+  softDeleteEmployee(id: string): void;
   isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
   cacheEvent(sourceSystem: string, sourceId: string): void;
   deleteExpiredRecords(retentionDays: number): number;
@@ -458,24 +538,248 @@ class SqliteAppPersistence implements AppPersistence {
     externalId: string,
   ): void {
     this.database.transaction(() => {
-      const updated = this.database.prepare(`
-        UPDATE mappings
-        SET external_id = ?, updated_at = CURRENT_TIMESTAMP
+      const active = this.database.prepare(`
+        SELECT id, external_id
+        FROM mappings
         WHERE entity_id = ?
           AND system_id = ?
           AND internal_id = ?
           AND state = 'MAPPED'
-      `).run(externalId, entityId, targetSystem, internalId);
-      if (updated.changes > 0) return;
+        LIMIT 1
+      `).get(entityId, targetSystem, internalId) as {
+        id: string;
+        external_id: string;
+      } | undefined;
+      if (active?.external_id === externalId) {
+        return;
+      }
+      if (active !== undefined) {
+        this.database.prepare(`
+          UPDATE mappings
+          SET
+            state = 'ARCHIVED',
+            updated_at = CURRENT_TIMESTAMP,
+            archived_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(active.id);
+      }
       this.database.prepare(`
         INSERT INTO mappings (
           id, entity_id, system_id, internal_id, external_id, state
         ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-        ON CONFLICT(entity_id, system_id, internal_id, external_id)
-        DO UPDATE SET
-          state = 'MAPPED',
-          updated_at = CURRENT_TIMESTAMP
       `).run(randomUUID(), entityId, targetSystem, internalId, externalId);
+    })();
+  }
+
+  public resolveMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): string | undefined {
+    return this.findMapping(entityId, internalId, targetSystem);
+  }
+
+  public replaceMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    externalId: string,
+  ): void {
+    this.upsertMapping(entityId, internalId, targetSystem, externalId);
+  }
+
+  public archiveMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): void {
+    this.database.prepare(`
+      UPDATE mappings
+      SET
+        state = 'ARCHIVED',
+        updated_at = CURRENT_TIMESTAMP,
+        archived_at = CURRENT_TIMESTAMP
+      WHERE entity_id = ?
+        AND system_id = ?
+        AND internal_id = ?
+        AND state = 'MAPPED'
+    `).run(entityId, targetSystem, internalId);
+  }
+
+  public createPerson(projection: PersonProjection): CanonicalPerson {
+    const id = randomUUID();
+    this.database.prepare(`
+      INSERT INTO people (
+        id, first_name, last_name, email
+      ) VALUES (?, ?, ?, ?)
+    `).run(
+      id,
+      projection.firstName ?? null,
+      projection.lastName ?? null,
+      projection.email ?? null,
+    );
+    const person = this.loadPerson(id);
+    if (person === null) {
+      throw new Error(`Created Person ${id} could not be loaded`);
+    }
+    return person;
+  }
+
+  public loadPerson(id: string): CanonicalPerson | null {
+    const row = this.database.prepare(`
+      SELECT
+        id, first_name, last_name, email,
+        created_at, updated_at, deleted_at
+      FROM people
+      WHERE id = ?
+    `).get(id) as PersonRow | undefined;
+    return row === undefined ? null : {
+      id: row.id,
+      firstName: row.first_name,
+      lastName: row.last_name,
+      email: row.email,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at,
+    };
+  }
+
+  public updatePersonProjection(id: string, projection: PersonProjection): void {
+    const updated = this.database.prepare(`
+      UPDATE people
+      SET
+        first_name = CASE WHEN ? = 1 THEN ? ELSE first_name END,
+        last_name = CASE WHEN ? = 1 THEN ? ELSE last_name END,
+        email = CASE WHEN ? = 1 THEN ? ELSE email END,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND deleted_at IS NULL
+    `).run(
+      'firstName' in projection ? 1 : 0,
+      projection.firstName ?? null,
+      'lastName' in projection ? 1 : 0,
+      projection.lastName ?? null,
+      'email' in projection ? 1 : 0,
+      projection.email ?? null,
+      id,
+    );
+    if (updated.changes === 0) {
+      throw new Error(`Active Person ${id} was not found`);
+    }
+  }
+
+  public createEmployee(projection: EmployeeProjection): CanonicalEmployee {
+    const id = randomUUID();
+    this.database.prepare(`
+      INSERT INTO employees (
+        id, person_id, manager_employee_id
+      ) VALUES (?, ?, ?)
+    `).run(id, projection.personId, projection.managerEmployeeId ?? null);
+    const employee = this.loadEmployee(id);
+    if (employee === null) {
+      throw new Error(`Created Employee ${id} could not be loaded`);
+    }
+    return employee;
+  }
+
+  public loadEmployee(id: string): CanonicalEmployee | null {
+    const row = this.database.prepare(`
+      SELECT
+        id, person_id, manager_employee_id,
+        created_at, updated_at, deleted_at
+      FROM employees
+      WHERE id = ?
+    `).get(id) as EmployeeRow | undefined;
+    return row === undefined ? null : {
+      id: row.id,
+      personId: row.person_id,
+      managerEmployeeId: row.manager_employee_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at,
+    };
+  }
+
+  public updateEmployeeProjection(
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): void {
+    const updated = this.database.prepare(`
+      UPDATE employees
+      SET
+        person_id = CASE WHEN ? = 1 THEN ? ELSE person_id END,
+        manager_employee_id = CASE
+          WHEN ? = 1 THEN ?
+          ELSE manager_employee_id
+        END,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND deleted_at IS NULL
+    `).run(
+      'personId' in projection ? 1 : 0,
+      projection.personId ?? null,
+      'managerEmployeeId' in projection ? 1 : 0,
+      projection.managerEmployeeId ?? null,
+      id,
+    );
+    if (updated.changes === 0) {
+      throw new Error(`Active Employee ${id} was not found`);
+    }
+  }
+
+  public softDeletePerson(id: string): void {
+    this.database.transaction(() => {
+      const referenced = this.database.prepare(`
+        SELECT 1
+        WHERE EXISTS (
+          SELECT 1 FROM employees
+          WHERE person_id = ? AND deleted_at IS NULL
+        ) OR EXISTS (
+          SELECT 1 FROM mappings
+          WHERE internal_id = ? AND state = 'MAPPED'
+        )
+        LIMIT 1
+      `).get(id, id);
+      if (referenced !== undefined) {
+        throw identityConstraintViolation(
+          `Person ${id} still has an active role or System Mapping`,
+        );
+      }
+      const deleted = this.database.prepare(`
+        UPDATE people
+        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND deleted_at IS NULL
+      `).run(id);
+      if (deleted.changes === 0) {
+        throw new Error(`Active Person ${id} was not found`);
+      }
+    })();
+  }
+
+  public softDeleteEmployee(id: string): void {
+    this.database.transaction(() => {
+      const referenced = this.database.prepare(`
+        SELECT 1
+        WHERE EXISTS (
+          SELECT 1 FROM employees
+          WHERE manager_employee_id = ? AND deleted_at IS NULL
+        ) OR EXISTS (
+          SELECT 1 FROM mappings
+          WHERE internal_id = ? AND state = 'MAPPED'
+        )
+        LIMIT 1
+      `).get(id, id);
+      if (referenced !== undefined) {
+        throw identityConstraintViolation(
+          `Employee ${id} still has an active role or System Mapping`,
+        );
+      }
+      const deleted = this.database.prepare(`
+        UPDATE employees
+        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND deleted_at IS NULL
+      `).run(id);
+      if (deleted.changes === 0) {
+        throw new Error(`Active Employee ${id} was not found`);
+      }
     })();
   }
 
@@ -926,6 +1230,11 @@ function runMigrations(db: Database.Database): void {
       version: 13,
       name: 'Separate Trigger Processing and Action Delivery state',
       fn: separateProcessingAndDelivery,
+    },
+    {
+      version: 14,
+      name: 'Materialise canonical Person and Employee identities',
+      fn: materialiseCanonicalPersonEmployee,
     },
   ];
 

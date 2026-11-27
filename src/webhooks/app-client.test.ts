@@ -48,13 +48,13 @@ describe('MockAppClient', () => {
   it('creates a mapping idempotently', async () => {
     const client = new MockAppClient();
 
-    await client.createMapping(
+    await client.replaceMapping(
       'entity-employee',
       'employee-123',
       'learning',
       'LEARN-42',
     );
-    await client.createMapping(
+    await client.replaceMapping(
       'entity-employee',
       'employee-123',
       'learning',
@@ -115,6 +115,74 @@ describe('AppDatabaseClient errors', () => {
 });
 
 describe('AppDatabaseClient', () => {
+  it('creates and loads UUID-backed Person and Employee records', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      const client = new AppDatabaseClient(database);
+      const person = await client.createPerson({
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+        email: 'ada@example.com',
+      });
+      const employee = await client.createEmployee({ personId: person.id });
+
+      expect(person.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      expect(employee.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      await expect(client.loadPerson(person.id)).resolves.toMatchObject({
+        id: person.id,
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+        email: 'ada@example.com',
+        deletedAt: null,
+      });
+      await expect(client.loadEmployee(employee.id)).resolves.toMatchObject({
+        id: employee.id,
+        personId: person.id,
+        managerEmployeeId: null,
+        deletedAt: null,
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('updates only persistent Person and Employee projections', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      const client = new AppDatabaseClient(database);
+      const managerPerson = await client.createPerson({ email: 'boss@example.com' });
+      const manager = await client.createEmployee({ personId: managerPerson.id });
+      const person = await client.createPerson({ email: 'old@example.com' });
+      const employee = await client.createEmployee({ personId: person.id });
+
+      await client.updatePersonProjection(person.id, {
+        firstName: 'Grace',
+        email: 'grace@example.com',
+      });
+      await client.updateEmployeeProjection(employee.id, {
+        managerEmployeeId: manager.id,
+      });
+
+      await expect(client.loadPerson(person.id)).resolves.toMatchObject({
+        firstName: 'Grace',
+        lastName: null,
+        email: 'grace@example.com',
+      });
+      await expect(client.loadEmployee(employee.id)).resolves.toMatchObject({
+        personId: person.id,
+        managerEmployeeId: manager.id,
+      });
+    } finally {
+      database.close();
+    }
+  });
+
   it('returns null when a mapping does not exist', async () => {
     const database = initializeDatabase(':memory:');
 
@@ -222,6 +290,113 @@ describe('AppDatabaseClient', () => {
           'learning',
         ),
       ).resolves.toBe('LEARN-42');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('archives replaced mappings and removed external identities', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      seedAppRegistry(database);
+      const client = new AppDatabaseClient(database);
+      const externalSystem = 'learning';
+
+      await client.createMapping(
+        'entity-employee',
+        'employee-123',
+        externalSystem,
+        'LEARN-41',
+      );
+      await client.createMapping(
+        'entity-employee',
+        'employee-123',
+        externalSystem,
+        'LEARN-42',
+      );
+      await expect(client.resolveMapping(
+        'entity-employee',
+        'employee-123',
+        externalSystem,
+      )).resolves.toBe('LEARN-42');
+
+      const beforeArchive = database.prepare(`
+        SELECT external_id, state, archived_at
+        FROM mappings
+        ORDER BY external_id
+      `).all();
+      expect(beforeArchive).toEqual([
+        { external_id: 'LEARN-41', state: 'ARCHIVED', archived_at: expect.any(String) },
+        { external_id: 'LEARN-42', state: 'MAPPED', archived_at: null },
+      ]);
+
+      await client.archiveMapping(
+        'entity-employee',
+        'employee-123',
+        externalSystem,
+      );
+      await expect(client.getMapping(
+        'entity-employee',
+        'employee-123',
+        externalSystem,
+      )).resolves.toBeNull();
+      expect(database.prepare(`
+        SELECT external_id, state, archived_at
+        FROM mappings
+        ORDER BY external_id
+      `).all()).toEqual([
+        { external_id: 'LEARN-41', state: 'ARCHIVED', archived_at: expect.any(String) },
+        { external_id: 'LEARN-42', state: 'ARCHIVED', archived_at: expect.any(String) },
+      ]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('retains identities while required mappings or roles remain active', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      seedAppRegistry(database);
+      const client = new AppDatabaseClient(database);
+      const managerPerson = await client.createPerson({ email: 'manager@example.com' });
+      const manager = await client.createEmployee({ personId: managerPerson.id });
+      const reportPerson = await client.createPerson({ email: 'report@example.com' });
+      const report = await client.createEmployee({
+        personId: reportPerson.id,
+        managerEmployeeId: manager.id,
+      });
+      await client.createMapping(
+        'entity-employee',
+        manager.id,
+        'learning',
+        'LEARN-1',
+      );
+
+      await expect(client.softDeleteEmployee(manager.id)).rejects.toMatchObject({
+        operation: 'softDeleteEmployee',
+        reason: 'CONSTRAINT_VIOLATION',
+      });
+      await client.archiveMapping('entity-employee', manager.id, 'learning');
+      await expect(client.softDeleteEmployee(manager.id)).rejects.toMatchObject({
+        reason: 'CONSTRAINT_VIOLATION',
+      });
+      await expect(client.softDeletePerson(managerPerson.id)).rejects.toMatchObject({
+        reason: 'CONSTRAINT_VIOLATION',
+      });
+
+      await client.softDeleteEmployee(report.id);
+      await client.softDeleteEmployee(manager.id);
+      await client.softDeletePerson(managerPerson.id);
+      await client.softDeletePerson(reportPerson.id);
+
+      await expect(client.loadEmployee(manager.id)).resolves.toMatchObject({
+        deletedAt: expect.any(String),
+      });
+      await expect(client.loadPerson(managerPerson.id)).resolves.toMatchObject({
+        deletedAt: expect.any(String),
+      });
     } finally {
       database.close();
     }
