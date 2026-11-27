@@ -277,6 +277,148 @@ describe('pluggable architecture integration', () => {
     });
   });
 
+  it('normalises identity fields and rejects missing full evidence', async () => {
+    hrDatabase = seedHrDatabase([
+      {
+        id: 'normalised-hr',
+        email: ' ADA@Example.Test ',
+        firstName: ' Ada ',
+        lastName: 'Lovelace',
+      },
+      {
+        id: 'missing-full-hr',
+        email: 'missing-full@example.test',
+        firstName: 'Missing',
+        lastName: 'Email',
+      },
+    ]);
+    await pollHrEmployees({
+      appDatabase: database,
+      hrDatabase,
+      syncRunId: 'hr-poll-normalisation',
+    });
+    seedLearningSnapshot(database, 'normalised-learning', {
+      id: 'normalised-learning',
+      email: 'ada@example.test',
+      firstName: 'ada',
+      lastName: ' LOVELACE ',
+    });
+    seedLearningSnapshot(database, 'missing-full-learning', {
+      id: 'missing-full-learning',
+      firstName: 'missing',
+      lastName: 'email',
+    });
+
+    await reconcileEmployeeRecords({
+      appDatabase: database,
+      sourceSystemId: HR_SYSTEM_ID,
+      targetSystemId: LEARNING_SYSTEM_ID,
+      entityId: EMPLOYEE_ENTITY_ID,
+    });
+
+    expect(database.prepare(`
+      SELECT external_id, reconciliation_state
+      FROM sync_logs
+      ORDER BY external_id
+    `).all()).toEqual([
+      {
+        external_id: 'missing-full-hr',
+        reconciliation_state: 'UNMAPPED',
+      },
+      {
+        external_id: 'missing-full-learning',
+        reconciliation_state: 'UNMAPPED',
+      },
+      {
+        external_id: 'normalised-hr',
+        reconciliation_state: 'MAPPED',
+      },
+      {
+        external_id: 'normalised-learning',
+        reconciliation_state: 'MAPPED',
+      },
+    ]);
+  });
+
+  it('reviews authoritative ambiguity and archives superseded candidates', async () => {
+    hrDatabase = seedHrDatabase([
+      {
+        id: 'authority-hr-a',
+        email: 'shared@example.test',
+        firstName: 'Avery',
+        lastName: 'One',
+      },
+      {
+        id: 'authority-hr-b',
+        email: 'shared@example.test',
+        firstName: 'Avery',
+        lastName: 'Two',
+      },
+    ]);
+    await pollHrEmployees({
+      appDatabase: database,
+      hrDatabase,
+      syncRunId: 'hr-poll-authority',
+    });
+    seedLearningSnapshot(database, 'authority-learning', {
+      id: 'authority-learning',
+      email: 'shared@example.test',
+      firstName: 'Avery',
+      lastName: 'Target',
+    });
+
+    await reconcileEmployeeRecords({
+      appDatabase: database,
+      sourceSystemId: HR_SYSTEM_ID,
+      targetSystemId: LEARNING_SYSTEM_ID,
+      entityId: EMPLOYEE_ENTITY_ID,
+    });
+
+    expect(database.prepare(`
+      SELECT reconciliation_state, COUNT(*) AS count
+      FROM sync_logs
+      GROUP BY reconciliation_state
+    `).all()).toEqual([
+      { reconciliation_state: 'PENDING_MANUAL_REVIEW', count: 3 },
+    ]);
+
+    database.prepare(`
+      INSERT INTO sync_logs (
+        id, system_id, entity_id, external_id, identifier, payload, sync_run_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'authority-learning-latest',
+      LEARNING_SYSTEM_ID,
+      EMPLOYEE_ENTITY_ID,
+      'authority-learning',
+      'different@example.test',
+      JSON.stringify({
+        id: 'authority-learning',
+        email: 'different@example.test',
+        firstName: 'Avery',
+        lastName: 'Target',
+      }),
+      'learning-snapshot-2',
+    );
+
+    await reconcileEmployeeRecords({
+      appDatabase: database,
+      sourceSystemId: HR_SYSTEM_ID,
+      targetSystemId: LEARNING_SYSTEM_ID,
+      entityId: EMPLOYEE_ENTITY_ID,
+    });
+
+    expect(database.prepare(`
+      SELECT state, COUNT(*) AS count
+      FROM mappings
+      GROUP BY state
+      ORDER BY state
+    `).all()).toEqual([
+      { state: 'ARCHIVED', count: 3 },
+      { state: 'UNMAPPED', count: 3 },
+    ]);
+  });
+
   it('uses reconciled identities through delivery, retry, and mutation', async () => {
     const manager = {
       id: 'manager-7',

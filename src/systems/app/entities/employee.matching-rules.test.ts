@@ -13,6 +13,11 @@ describe('employee matching rules', () => {
     expect(EmployeeMatchingRules).toEqual({
       fullMatch: ['firstName', 'lastName', 'email'],
       partialMatch: ['email'],
+      normalisation: {
+        firstName: 'trim-lowercase',
+        lastName: 'trim-lowercase',
+        email: 'trim-lowercase',
+      },
     });
   });
 
@@ -94,18 +99,20 @@ describe('employee matching rules', () => {
     ).toBe('PENDING_MANUAL_REVIEW');
   });
 
-  it.each([
-    ['case', 'Ada@Example.com', 'ada@example.com'],
-    ['whitespace', 'ada@example.com', ' ada@example.com'],
-  ])('does not ignore %s differences', (_difference, valueA, valueB) => {
-    const rules = {
-      fullMatch: ['email'],
-      partialMatch: ['email'],
-    };
-
-    expect(
-      matchRecords({ email: valueA }, { email: valueB }, rules),
-    ).toBe('UNMAPPED');
+  it('normalises registry-backed employee identity fields before matching', () => {
+    expect(matchRecords(
+      {
+        firstName: ' Ada ',
+        lastName: 'Lovelace',
+        email: 'Ada@Example.com ',
+      },
+      {
+        firstName: 'ada',
+        lastName: ' lovelace ',
+        email: 'ada@example.com',
+      },
+      EmployeeMatchingRules,
+    )).toBe('MAPPED');
   });
 
   it.each([

@@ -47,6 +47,7 @@ export const personEntityDefinition = defineCanonicalEntity({
       persistence: 'persistent',
       columnName: 'email',
       matchingRole: 'full',
+      partialMatch: true,
       normalisation: 'trim-lowercase',
       authoritativeSystems: ['hr'],
     },

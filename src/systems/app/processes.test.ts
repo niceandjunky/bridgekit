@@ -72,10 +72,6 @@ function createEmployeeReconciliationProcess(
     sourceSystemId: 'system-hr',
     targetSystemId: 'system-learning',
     entityId: 'entity-employee',
-    matchingRules: {
-      fullMatch: ['firstName', 'lastName', 'email'],
-      partialMatch: ['email'],
-    },
   }, 5000);
 }
 
@@ -363,6 +359,17 @@ describe('employee reconciliation process', () => {
     expect(mappings.every((mapping) => mapping.state === 'MAPPED')).toBe(true);
     expect(mappings[0].internal_id).toBe(mappings[1].internal_id);
     expect(appDb.prepare(`
+      SELECT employees.id, people.first_name, people.last_name, people.email
+      FROM employees
+      INNER JOIN people ON people.id = employees.person_id
+      WHERE employees.id = ?
+    `).get(mappings[0].internal_id)).toEqual({
+      id: mappings[0].internal_id,
+      first_name: 'Jane',
+      last_name: 'Doe',
+      email: 'jane@example.com',
+    });
+    expect(appDb.prepare(`
       SELECT reconciliation_state, reconciled_at
       FROM sync_logs
       ORDER BY system_id
@@ -592,6 +599,66 @@ describe('employee reconciliation process', () => {
       WHERE reconciliation_state = 'PENDING_MANUAL_REVIEW'
         AND reconciled_at IS NULL
     `).get()).toEqual({ count: 3 });
+  });
+
+  it('assigns one pending identity to a multiply matched component', async () => {
+    for (const employee of [
+      {
+        id: 'hr-ambiguous-a',
+        firstName: 'Casey',
+        lastName: 'Jones',
+        email: 'shared-casey@example.com',
+      },
+      {
+        id: 'hr-ambiguous-b',
+        firstName: 'Casey',
+        lastName: 'Jones',
+        email: 'shared-casey@example.com',
+      },
+    ]) {
+      insertSyncLog(appDb, {
+        id: employee.id,
+        systemId: 'system-hr',
+        externalId: employee.id,
+        payload: employee,
+      });
+    }
+    insertSyncLog(appDb, {
+      id: 'learning-ambiguous',
+      systemId: 'system-learning',
+      externalId: 'learning-ambiguous',
+      payload: {
+        id: 'learning-ambiguous',
+        firstName: 'Casey',
+        lastName: 'Jones',
+        email: 'shared-casey@example.com',
+      },
+    });
+
+    await createEmployeeReconciliationProcess(appDb).run();
+
+    const mappings = appDb.prepare(`
+      SELECT external_id, internal_id, state
+      FROM mappings
+      ORDER BY external_id
+    `).all() as Array<{
+      external_id: string;
+      internal_id: string;
+      state: string;
+    }>;
+    expect(mappings).toHaveLength(3);
+    expect(mappings.map((mapping) => mapping.state)).toEqual([
+      'PENDING_MANUAL_REVIEW',
+      'PENDING_MANUAL_REVIEW',
+      'PENDING_MANUAL_REVIEW',
+    ]);
+    expect(new Set(mappings.map((mapping) =>
+      mapping.internal_id,
+    )).size).toBe(1);
+    expect(appDb.prepare(`
+      SELECT COUNT(*) AS count FROM employees
+      WHERE id = ?
+    `).get(mappings[0].internal_id)).toEqual({ count: 1 });
   });
 
   it('records unmatched snapshots as unmapped', async () => {
@@ -862,6 +929,12 @@ describe('employee reconciliation process', () => {
       policy_satisfied: 0,
       status_message: 'Reconciliation failed: mapping write failed',
     });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM people',
+    ).get()).toEqual({ count: 0 });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM employees',
+    ).get()).toEqual({ count: 0 });
   });
 
   it('records satisfied and unsatisfied sync policy outcomes', async () => {

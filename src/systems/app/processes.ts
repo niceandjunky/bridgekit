@@ -12,7 +12,10 @@ import {
 } from '../contracts/person-employee.registry.js';
 import type { SyncPolicy } from '../registry.js';
 import type { MatchingRules } from './entities/employee.matching-rules.js';
-import { matchRecords } from './entities/employee.matching-rules.js';
+import {
+  EmployeeMatchingRules,
+  matchRecords,
+} from './entities/employee.matching-rules.js';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
@@ -41,7 +44,7 @@ export interface ReconciliationProcessDependencies {
   sourceSystemId: string;
   targetSystemId: string;
   entityId: string;
-  matchingRules: MatchingRules;
+  matchingRules?: MatchingRules;
   syncPolicy?: ReconciliationSyncPolicy;
   recordSchema?: z.ZodType<Record<string, unknown>>;
 }
@@ -62,6 +65,17 @@ interface ParsedSyncLog {
 
 interface CandidateMatch {
   target: ParsedSyncLog;
+  state: ReconciliationState;
+}
+
+interface ReconciliationIdentityPlan {
+  internalId?: string;
+  record: Record<string, unknown>;
+}
+
+interface ReconciliationMappingPlan {
+  log: PersistedSyncLog;
+  identity: ReconciliationIdentityPlan;
   state: ReconciliationState;
 }
 
@@ -261,17 +275,14 @@ export async function reconcileEmployeeRecords(
           state: matchRecords(
             sourceRecord.record,
             targetRecord.record,
-            dependencies.matchingRules,
+            dependencies.matchingRules ?? EmployeeMatchingRules,
           ),
         }))
         .filter((candidate) => candidate.state !== 'UNMAPPED'),
     }));
+    const candidateComponents = buildCandidateComponents(candidateGroups);
     const outcomes = new Map<string, ReconciliationState>();
-    const desiredMappings = new Map<string, Array<{
-      log: PersistedSyncLog;
-      internalId: string;
-      state: ReconciliationState;
-    }>>();
+    const desiredMappings = new Map<string, ReconciliationMappingPlan[]>();
 
     const allRecords = [...source, ...target];
     for (const parsed of allRecords) {
@@ -280,35 +291,27 @@ export async function reconcileEmployeeRecords(
       }
     }
 
-    for (const group of candidateGroups) {
-      if (group.candidates.length === 0) {
-        continue;
-      }
-
-      const singleCandidate = group.candidates.length === 1
-        ? group.candidates[0]
-        : undefined;
-      const reverseCandidateCount = singleCandidate
-        ? candidateGroups.filter((otherGroup) =>
-          otherGroup.candidates.some((candidate) =>
-            candidate.target.log.id === singleCandidate.target.log.id,
-          ),
-        ).length
-        : 0;
+    for (const component of candidateComponents) {
+      const group = component.groups[0];
+      const candidate = group?.candidates[0];
       const isUniqueFullMatch =
-        singleCandidate?.state === 'MAPPED' &&
-        reverseCandidateCount === 1;
+        component.groups.length === 1 &&
+        component.records.length === 2 &&
+        group?.candidates.length === 1 &&
+        candidate?.state === 'MAPPED';
 
       if (isUniqueFullMatch) {
+        const sourceGroup = group;
+        const fullCandidate = candidate;
         const sourceIdentity = findMappedIdentity(
           database,
           dependencies,
-          group.source.log,
+          sourceGroup.source.log,
         );
         const targetIdentity = findMappedIdentity(
           database,
           dependencies,
-          singleCandidate.target.log,
+          fullCandidate.target.log,
         );
 
         if (
@@ -319,7 +322,7 @@ export async function reconcileEmployeeRecords(
           queuePendingGroup(
             database,
             dependencies,
-            [group.source, singleCandidate.target],
+            [sourceGroup.source, fullCandidate.target],
             outcomes,
             desiredMappings,
           );
@@ -329,32 +332,39 @@ export async function reconcileEmployeeRecords(
         const internalId =
           sourceIdentity ??
           targetIdentity ??
-          findActiveIdentity(database, dependencies, group.source.log) ??
           findActiveIdentity(
             database,
             dependencies,
-            singleCandidate.target.log,
+            sourceGroup.source.log,
           ) ??
-          randomUUID();
-        const violatesMappedExclusivity =
-          hasOtherMappedExternalRecord(
+          findActiveIdentity(
             database,
             dependencies,
-            group.source.log,
+            fullCandidate.target.log,
+          );
+        const identity = createIdentityPlan(
+          sourceGroup.source.record,
+          internalId,
+        );
+        const violatesMappedExclusivity =
+          internalId !== undefined && (hasOtherMappedExternalRecord(
+            database,
+            dependencies,
+            sourceGroup.source.log,
             internalId,
           ) ||
           hasOtherMappedExternalRecord(
             database,
             dependencies,
-            singleCandidate.target.log,
+            fullCandidate.target.log,
             internalId,
-          );
+          ));
 
         if (violatesMappedExclusivity) {
           queuePendingGroup(
             database,
             dependencies,
-            [group.source, singleCandidate.target],
+            [sourceGroup.source, fullCandidate.target],
             outcomes,
             desiredMappings,
           );
@@ -363,25 +373,25 @@ export async function reconcileEmployeeRecords(
 
         queueMapping(
           desiredMappings,
-          group.source.log,
-          internalId,
+          sourceGroup.source.log,
+          identity,
           'MAPPED',
         );
         queueMapping(
           desiredMappings,
-          singleCandidate.target.log,
-          internalId,
+          fullCandidate.target.log,
+          identity,
           'MAPPED',
         );
-        setOutcome(outcomes, group.source.log.id, 'MAPPED');
-        setOutcome(outcomes, singleCandidate.target.log.id, 'MAPPED');
+        setOutcome(outcomes, sourceGroup.source.log.id, 'MAPPED');
+        setOutcome(outcomes, fullCandidate.target.log.id, 'MAPPED');
         continue;
       }
 
       queuePendingGroup(
         database,
         dependencies,
-        [group.source, ...group.candidates.map((candidate) => candidate.target)],
+        component.records,
         outcomes,
         desiredMappings,
       );
@@ -390,12 +400,11 @@ export async function reconcileEmployeeRecords(
     for (const parsed of allRecords) {
       if (!outcomes.has(parsed.log.id)) {
         const internalId =
-          findUnmappedIdentity(database, dependencies, parsed.log) ??
-          randomUUID();
+          findUnmappedIdentity(database, dependencies, parsed.log);
         queueMapping(
           desiredMappings,
           parsed.log,
-          internalId,
+          createIdentityPlan(parsed.record, internalId),
           'UNMAPPED',
         );
         outcomes.set(parsed.log.id, 'UNMAPPED');
@@ -415,17 +424,95 @@ export async function reconcileEmployeeRecords(
       }
     }
 
+    function buildCandidateComponents(
+      groups: Array<{
+        source: ParsedSyncLog;
+        candidates: CandidateMatch[];
+      }>,
+    ): Array<{
+      groups: typeof groups;
+      records: ParsedSyncLog[];
+    }> {
+      const records = new Map<string, ParsedSyncLog>();
+      const edges = new Map<string, Set<string>>();
+      for (const group of groups) {
+        if (group.candidates.length === 0) {
+          continue;
+        }
+        records.set(group.source.log.id, group.source);
+        for (const candidate of group.candidates) {
+          records.set(candidate.target.log.id, candidate.target);
+          const sourceEdges = edges.get(group.source.log.id) ?? new Set<string>();
+          sourceEdges.add(candidate.target.log.id);
+          edges.set(group.source.log.id, sourceEdges);
+          const targetEdges = edges.get(candidate.target.log.id) ?? new Set<string>();
+          targetEdges.add(group.source.log.id);
+          edges.set(candidate.target.log.id, targetEdges);
+        }
+      }
+
+      const components: Array<{
+        groups: typeof groups;
+        records: ParsedSyncLog[];
+      }> = [];
+      const visited = new Set<string>();
+      for (const start of records.keys()) {
+        if (visited.has(start)) {
+          continue;
+        }
+        const recordIds = new Set<string>();
+        const pending = [start];
+        while (pending.length > 0) {
+          const current = pending.pop()!;
+          if (recordIds.has(current)) {
+            continue;
+          }
+          recordIds.add(current);
+          visited.add(current);
+          for (const neighbour of edges.get(current) ?? []) {
+            if (!recordIds.has(neighbour)) {
+              pending.push(neighbour);
+            }
+          }
+        }
+        components.push({
+          groups: groups.filter((group) =>
+            recordIds.has(group.source.log.id) &&
+            group.candidates.length > 0,
+          ),
+          records: [...recordIds]
+            .map((id) => records.get(id)!)
+            .sort((left, right) => left.log.id.localeCompare(right.log.id)),
+        });
+      }
+      return components;
+    }
+
     let policySatisfied = false;
     let status: ReconciliationResult['status'] = 'PARTIAL';
 
     const reconcile = database.transaction(() => {
+      const resolvedMappings = new Map<string, Array<{
+        log: PersistedSyncLog;
+        internalId: string;
+        state: ReconciliationState;
+      }>>();
       for (const mappings of desiredMappings.values()) {
         for (const mapping of mappings) {
+          const internalId = resolveIdentityPlan(database, mapping.identity);
+          const resolved = {
+            log: mapping.log,
+            internalId,
+            state: mapping.state,
+          };
+          const logMappings = resolvedMappings.get(mapping.log.id) ?? [];
+          logMappings.push(resolved);
+          resolvedMappings.set(mapping.log.id, logMappings);
           upsertMapping(
             database,
             dependencies,
             mapping.log,
-            mapping.internalId,
+            internalId,
             mapping.state,
           );
         }
@@ -435,7 +522,7 @@ export async function reconcileEmployeeRecords(
         database,
         dependencies,
         allRecords,
-        desiredMappings,
+        resolvedMappings,
         outcomes,
       );
 
@@ -513,11 +600,7 @@ function queuePendingGroup(
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
-  desiredMappings: Map<string, Array<{
-    log: PersistedSyncLog;
-    internalId: string;
-    state: ReconciliationState;
-  }>>,
+  desiredMappings: Map<string, ReconciliationMappingPlan[]>,
 ): void {
   const mappedIdentity = records
     .map(({ log }) => findMappedIdentity(database, dependencies, log))
@@ -525,14 +608,21 @@ function queuePendingGroup(
   const activeIdentity = records
     .map(({ log }) => findActiveIdentity(database, dependencies, log))
     .find((identity): identity is string => identity !== undefined);
-  const internalId = mappedIdentity ?? activeIdentity ?? randomUUID();
+  const internalId = mappedIdentity ?? activeIdentity;
+  const authoritativeRecord = records.find(
+    (record) => record.log.system_id === dependencies.sourceSystemId,
+  ) ?? records[0];
+  const identity = createIdentityPlan(
+    authoritativeRecord?.record ?? {},
+    internalId,
+  );
 
   for (const parsed of records) {
     if (!findMappedIdentity(database, dependencies, parsed.log)) {
       queueMapping(
         desiredMappings,
         parsed.log,
-        internalId,
+        identity,
         'PENDING_MANUAL_REVIEW',
       );
     }
@@ -541,20 +631,16 @@ function queuePendingGroup(
 }
 
 function queueMapping(
-  desiredMappings: Map<string, Array<{
-    log: PersistedSyncLog;
-    internalId: string;
-    state: ReconciliationState;
-  }>>,
+  desiredMappings: Map<string, ReconciliationMappingPlan[]>,
   log: PersistedSyncLog,
-  internalId: string,
+  identity: ReconciliationIdentityPlan,
   state: ReconciliationState,
 ): void {
   const mappings = desiredMappings.get(log.id) ?? [];
   if (!mappings.some((mapping) =>
-    mapping.internalId === internalId && mapping.state === state,
+    mapping.identity === identity && mapping.state === state,
   )) {
-    mappings.push({ log, internalId, state });
+    mappings.push({ log, identity, state });
     desiredMappings.set(log.id, mappings);
   }
 }
@@ -586,6 +672,37 @@ function upsertMapping(
     internalId,
     state,
   });
+}
+
+function materialiseEmployeeIdentity(
+  database: AppPersistence,
+  record: Record<string, unknown>,
+): string {
+  const person = database.createPerson({
+    firstName: stringValue(record.firstName),
+    lastName: stringValue(record.lastName),
+    email: stringValue(record.email),
+  });
+  return database.createEmployee({ personId: person.id }).id;
+}
+
+function createIdentityPlan(
+  record: Record<string, unknown>,
+  internalId?: string,
+): ReconciliationIdentityPlan {
+  return { record, internalId };
+}
+
+function resolveIdentityPlan(
+  database: AppPersistence,
+  identity: ReconciliationIdentityPlan,
+): string {
+  identity.internalId ??= materialiseEmployeeIdentity(database, identity.record);
+  return identity.internalId;
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
 }
 
 function findActiveIdentity(
