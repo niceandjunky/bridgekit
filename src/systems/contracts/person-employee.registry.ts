@@ -276,15 +276,6 @@ export const learningEmployeeContract = defineSystemEntityContract({
       required: false,
       correspondence: 'direct',
     },
-    {
-      name: 'displayName',
-      localPath: 'displayName',
-      canonicalPaths: ['Person.firstName', 'Person.lastName'],
-      direction: 'outbound',
-      required: false,
-      correspondence: 'transform',
-      transform: 'person-names-to-display-name',
-    },
   ],
   relationships: [
     {
@@ -374,7 +365,6 @@ const learningEmployeeCreateSchema = z.object({
   employeeId: z.string().min(1),
   firstName: z.string().min(1),
   lastName: z.string().min(1),
-  displayName: z.string().min(1).optional(),
   email: z.email(),
   department: z.string().min(1).optional(),
   startDate: z.string().min(1).optional(),
@@ -388,31 +378,6 @@ const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
     (changes) => Object.values(changes).some((value) => value !== undefined),
     { message: 'Employee update must include at least one changed field' },
   );
-
-function toLearningDisplayName(employee: CanonicalEmployee): string | undefined {
-  if (employee.firstName === undefined || employee.lastName === undefined) {
-    return undefined;
-  }
-  const combinedNameField = learningEmployeeContract.fields.find(
-    (field) =>
-      field.name === 'displayName'
-      && field.direction === 'outbound'
-      && field.correspondence === 'transform',
-  );
-  if (
-    combinedNameField === undefined ||
-    combinedNameField.correspondence !== 'transform'
-  ) {
-    throw new Error('Learning Employee outbound display-name transform is missing');
-  }
-  const transform = personEmployeeRegistry.getTransform(combinedNameField.transform);
-  if (transform.cardinality !== 'many-to-one') {
-    throw new Error('Learning display-name transform must be many-to-one');
-  }
-  return z.string().min(1).parse(
-    transform.apply([employee.firstName, employee.lastName]),
-  );
-}
 
 export function parseHrEmployeeInbound(
   payload: unknown,
@@ -469,33 +434,27 @@ export function toLearningEmployeeCreatePayload(
   employee: CanonicalEmployee,
   managerId?: string,
 ) {
-  const { displayName: _displayName, ...payload } =
-    learningEmployeeCreateSchema.parse({
+  return learningEmployeeCreateSchema.parse({
     employeeId: employee.externalId,
     firstName: employee.firstName,
     lastName: employee.lastName,
-    displayName: toLearningDisplayName(employee),
     email: employee.email,
     department: employee.department,
     startDate: employee.startDate,
     managerId,
   });
-  return payload;
 }
 
 export function toLearningEmployeeUpdatePayload(
   employee: CanonicalEmployee,
   managerId?: string,
 ) {
-  const { displayName: _displayName, ...payload } =
-    learningEmployeeUpdateSchema.parse({
+  return learningEmployeeUpdateSchema.parse({
     firstName: employee.firstName,
     lastName: employee.lastName,
-    displayName: toLearningDisplayName(employee),
     email: employee.email,
     department: employee.department,
     startDate: employee.startDate,
     managerId,
   });
-  return payload;
 }

@@ -14,7 +14,8 @@ import type {
 
 interface PreparedEmployee {
   employee: CanonicalEmployee;
-  canonicalEmployeeId: string;
+  canonicalEmployeeId?: string;
+  managerCanonicalId?: string;
   managerLearningId?: string;
 }
 
@@ -65,26 +66,17 @@ export class HrNewEmployeeJoinsToLearningAdapter
     }
 
     toLearningEmployeeCreatePayload(employee, managerLearningId);
-    let canonicalEmployeeId = await context.appClient.resolveCanonicalIdentity(
+    const canonicalEmployeeId = await context.appClient.resolveCanonicalIdentity(
       'entity-employee',
       'hr',
       employee.externalId,
     );
-    if (canonicalEmployeeId === null) {
-      const person = await context.appClient.createPerson({
-        firstName: employee.firstName,
-        lastName: employee.lastName,
-        email: employee.email,
-      });
-      const canonicalEmployee = await context.appClient.createEmployee({
-        personId: person.id,
-        managerEmployeeId: managerCanonicalId,
-      });
-      canonicalEmployeeId = canonicalEmployee.id;
-    }
     return {
       employee,
-      canonicalEmployeeId: String(canonicalEmployeeId),
+      ...(canonicalEmployeeId === null
+        ? {}
+        : { canonicalEmployeeId: String(canonicalEmployeeId) }),
+      ...(managerCanonicalId === undefined ? {} : { managerCanonicalId }),
       managerLearningId,
     };
   }
@@ -94,18 +86,43 @@ export class HrNewEmployeeJoinsToLearningAdapter
     prepared: PreparedEmployee,
     _context: WebhookAdapterContext,
   ): TransformedOperation {
-    return {
+    const operation = {
       operation: 'createEmployee',
       payload: toLearningEmployeeCreatePayload(
         prepared.employee,
         prepared.managerLearningId,
       ),
-      mappingIntent: {
+    } as const;
+    const mappingIntent = {
+      entityId: 'entity-employee',
+      targetSystem: this.targetSystem,
+      sourceSystem: 'hr',
+      sourceExternalId: prepared.employee.externalId,
+    };
+    if (prepared.canonicalEmployeeId !== undefined) {
+      return {
+        ...operation,
+        mappingIntent: {
+          ...mappingIntent,
+          internalId: prepared.canonicalEmployeeId,
+        },
+      };
+    }
+    return {
+      ...operation,
+      mappingIntent,
+      materializationIntent: {
         entityId: 'entity-employee',
-        internalId: prepared.canonicalEmployeeId,
-        targetSystem: this.targetSystem,
         sourceSystem: 'hr',
         sourceExternalId: prepared.employee.externalId,
+        person: {
+          firstName: prepared.employee.firstName,
+          lastName: prepared.employee.lastName,
+          email: prepared.employee.email,
+        },
+        ...(prepared.managerCanonicalId === undefined
+          ? {}
+          : { managerEmployeeId: prepared.managerCanonicalId }),
       },
     };
   }
