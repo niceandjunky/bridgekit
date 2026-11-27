@@ -148,10 +148,54 @@ export class TriggerProcessor {
     }
 
     this.db.transaction(() => {
+      const persistedActions = actions.map(({ operation, ...action }) => {
+        if (!operation.materializationIntent) {
+          return { ...action, operation };
+        }
+        const intent = operation.materializationIntent;
+        this.db.ensurePollingEntities();
+        let internalId = this.db.resolveCanonicalIdentity(
+          intent.entityId,
+          intent.sourceSystem,
+          intent.sourceExternalId,
+        );
+        if (internalId === undefined) {
+          const person = this.db.createPerson(intent.person);
+          const employee = this.db.createEmployee({
+            personId: person.id,
+            ...(intent.managerEmployeeId === undefined
+              ? {}
+              : { managerEmployeeId: intent.managerEmployeeId }),
+          });
+          internalId = employee.id;
+        }
+        this.db.replaceMapping(
+          intent.entityId,
+          internalId,
+          intent.sourceSystem === 'hr'
+            ? 'system-hr'
+            : intent.sourceSystem,
+          intent.sourceExternalId,
+        );
+        const {
+          materializationIntent: _materializationIntent,
+          ...materializedOperation
+        } = operation;
+        return {
+          ...action,
+          operation: {
+            ...materializedOperation,
+            mappingIntent: {
+              ...materializedOperation.mappingIntent,
+              internalId,
+            },
+          },
+        };
+      });
       this.tarLogger.logActionSet(
         this.db,
         trigger.transactionId,
-        actions.map(({ operation, ...action }) => ({
+        persistedActions.map(({ operation, ...action }) => ({
           ...action,
           operation: operation.operation,
           transformedPayload: operation.payload,

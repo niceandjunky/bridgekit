@@ -145,4 +145,41 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
       },
     });
   });
+
+  it('defers canonical employee materialization for unmapped HR identities', async () => {
+    const appClient = new MockAppClient();
+    const adapter = new HrNewEmployeeJoinsToLearningAdapter();
+    const source = trigger({ managerId: undefined });
+    const adapterContext = context(appClient);
+
+    const prepared = await adapter.prepare(source, adapterContext);
+
+    expect(adapter.transform(source, prepared, adapterContext)).toEqual({
+      operation: 'createEmployee',
+      payload: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+        department: 'Engineering',
+        startDate: '2026-11-24',
+      },
+      mappingIntent: {
+        entityId: 'entity-employee',
+        targetSystem: 'learning',
+        sourceSystem: 'hr',
+        sourceExternalId: 'employee-42',
+      },
+      materializationIntent: {
+        entityId: 'entity-employee',
+        sourceSystem: 'hr',
+        sourceExternalId: 'employee-42',
+        person: {
+          firstName: 'Avery',
+          lastName: 'Stone',
+          email: 'avery@example.test',
+        },
+      },
+    });
+  });
 });

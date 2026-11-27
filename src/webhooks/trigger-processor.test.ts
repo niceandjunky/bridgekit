@@ -8,9 +8,11 @@ import {
   type WebhookAdapter,
 } from '../adapters/registry.js';
 import {
+  AppDatabaseClient,
   AppClientError,
   MockAppClient,
 } from './app-client.js';
+import { TARLogger } from './tar-logger.js';
 import { TriggerProcessor } from './trigger-processor.js';
 
 let sequence = 0;
@@ -146,6 +148,62 @@ describe('TriggerProcessor', () => {
       FROM triggers
       WHERE id = ?
     `).get(id)).toEqual({ status: 'pending', processing_attempts: 1 });
+  });
+
+  it('rolls back canonical materialization when Action persistence fails', async () => {
+    const id = insertTrigger('hr', 'new-employee-joins', {
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+    });
+    const brokenLogger = new TARLogger();
+    brokenLogger.logActionSet = () => {
+      throw new Error('Action persistence unavailable');
+    };
+
+    await new TriggerProcessor(db, {
+      appClient: new AppDatabaseClient(db),
+      tarLogger: brokenLogger,
+    }).processPending();
+
+    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+      .toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM employees').get())
+      .toEqual({ count: 0 });
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM mappings
+      WHERE entity_id = 'entity-employee' AND external_id = 'employee-42'
+    `).get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions').get())
+      .toEqual({ count: 0 });
+
+    await new TriggerProcessor(db, {
+      appClient: new AppDatabaseClient(db),
+    }).processPending();
+
+    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+      .toEqual({ count: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM employees').get())
+      .toEqual({ count: 1 });
+    expect(db.prepare(`
+      SELECT internal_id, external_id
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+        AND system_id = 'system-hr'
+        AND external_id = 'employee-42'
+        AND state = 'MAPPED'
+    `).all()).toHaveLength(1);
+    expect(db.prepare(`
+      SELECT mapping_intent
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(id)).toEqual({
+      mapping_intent: expect.stringContaining('"internalId":'),
+    });
   });
 
   it('retries the complete Trigger stage without duplicating Actions', async () => {
