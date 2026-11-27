@@ -1,16 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
 import type { ReconciliationState } from '../../../db/database.js';
+import {
+  employeeEntityDefinition,
+  personEntityDefinition,
+} from '../../contracts/person-employee.registry.js';
+import {
+  normalisationPolicies,
+  type CanonicalFieldDefinition,
+  type NormalisationPolicy,
+} from '../../contracts/types.js';
 
 export interface MatchingRules {
   fullMatch: string[];
   partialMatch: string[];
+  normalisation?: Partial<Record<string, NormalisationPolicy>>;
+  authoritativeSystems?: Partial<Record<string, string[]>>;
 }
 
 const matchingRulesSchema = z
   .object({
     fullMatch: z.array(z.string().min(1)).min(1),
     partialMatch: z.array(z.string().min(1)),
+    normalisation: z.record(
+      z.string().min(1),
+      z.enum(normalisationPolicies),
+    ).optional(),
+    authoritativeSystems: z.record(
+      z.string().min(1),
+      z.array(z.string().min(1)),
+    ).optional(),
   })
   .superRefine((rules, context) => {
     for (const fieldList of ['fullMatch', 'partialMatch'] as const) {
@@ -35,10 +54,43 @@ export function loadMatchingRules(input: unknown): MatchingRules {
   return matchingRulesSchema.parse(input);
 }
 
-export const EmployeeMatchingRules: MatchingRules = {
-  fullMatch: ['firstName', 'lastName', 'email'],
-  partialMatch: ['email'],
-};
+export function deriveMatchingRules(
+  fields: readonly CanonicalFieldDefinition[],
+): MatchingRules {
+  const matchingFields = fields.filter(
+    (field) => field.matchingRole === 'full' ||
+      field.matchingRole === 'partial' ||
+      field.partialMatch === true,
+  );
+
+  return {
+    fullMatch: matchingFields
+      .filter((field) => field.matchingRole === 'full')
+      .map((field) => field.name),
+    partialMatch: matchingFields
+      .filter((field) =>
+        field.matchingRole === 'partial' || field.partialMatch === true,
+      )
+      .map((field) => field.name),
+    normalisation: Object.fromEntries(
+      matchingFields.map((field) => [
+        field.name,
+        field.normalisation ?? 'none',
+      ]),
+    ),
+    authoritativeSystems: Object.fromEntries(
+      matchingFields.map((field) => [
+        field.name,
+        [...field.authoritativeSystems],
+      ]),
+    ),
+  };
+}
+
+export const EmployeeMatchingRules = deriveMatchingRules([
+  ...personEntityDefinition.fields,
+  ...employeeEntityDefinition.fields,
+]);
 
 type MatchablePrimitive = string | number | boolean | bigint;
 
@@ -56,6 +108,7 @@ function fieldsMatch(
   recordA: Record<string, unknown>,
   recordB: Record<string, unknown>,
   field: string,
+  normalisation?: NormalisationPolicy,
 ): boolean {
   if (
     !Object.prototype.hasOwnProperty.call(recordA, field) ||
@@ -67,11 +120,35 @@ function fieldsMatch(
   const valueA = recordA[field];
   const valueB = recordB[field];
 
-  return (
-    isMatchablePrimitive(valueA) &&
-    isMatchablePrimitive(valueB) &&
-    valueA === valueB
-  );
+  const normalisedA = normaliseIdentityValue(valueA, normalisation);
+  const normalisedB = normaliseIdentityValue(valueB, normalisation);
+  return normalisedA !== undefined &&
+    normalisedB !== undefined &&
+    normalisedA === normalisedB;
+}
+
+export function normaliseIdentityValue(
+  value: unknown,
+  policy: NormalisationPolicy = 'none',
+): MatchablePrimitive | undefined {
+  if (!isMatchablePrimitive(value)) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    return value;
+  }
+
+  let normalised = value;
+  if (policy.startsWith('trim')) {
+    normalised = normalised.trim();
+  }
+  if (policy.endsWith('lowercase') || policy === 'lowercase') {
+    normalised = normalised.toLowerCase();
+  }
+  if (policy.endsWith('uppercase') || policy === 'uppercase') {
+    normalised = normalised.toUpperCase();
+  }
+  return normalised.length > 0 ? normalised : undefined;
 }
 
 export function matchRecords(
@@ -80,7 +157,7 @@ export function matchRecords(
   rules: MatchingRules,
 ): ReconciliationState {
   const isFullMatch = rules.fullMatch.every((field) =>
-    fieldsMatch(recordA, recordB, field),
+    fieldsMatch(recordA, recordB, field, rules.normalisation?.[field]),
   );
 
   if (isFullMatch) {
@@ -88,7 +165,7 @@ export function matchRecords(
   }
 
   const isPartialMatch = rules.partialMatch.some((field) =>
-    fieldsMatch(recordA, recordB, field),
+    fieldsMatch(recordA, recordB, field, rules.normalisation?.[field]),
   );
 
   if (isPartialMatch) {
