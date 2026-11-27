@@ -593,6 +593,78 @@ describe('employee reconciliation process', () => {
     ]);
   });
 
+  it('reviews authoritative conflicts without candidate edges', async () => {
+    insertSyncLog(appDb, {
+      id: 'hr-mapped-authority',
+      systemId: 'system-hr',
+      externalId: 'hr-mapped-authority',
+      payload: {
+        id: 'hr-mapped-authority',
+        firstName: 'Avery',
+        lastName: 'Source',
+        email: 'source-authority@example.com',
+      },
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-mapped-authority',
+      systemId: 'system-learning',
+      externalId: 'learning-mapped-authority',
+      payload: {
+        id: 'learning-mapped-authority',
+        firstName: 'Different',
+        lastName: 'Target',
+        email: 'target-authority@example.com',
+      },
+    });
+    const insertMapping = appDb.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES (?, 'entity-employee', ?, 'canonical-authority', ?, 'MAPPED')
+    `);
+    insertMapping.run(
+      'mapping-hr-authority',
+      'system-hr',
+      'hr-mapped-authority',
+    );
+    insertMapping.run(
+      'mapping-learning-authority',
+      'system-learning',
+      'learning-mapped-authority',
+    );
+
+    await createReconciliationProcess({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+      matchingRules: {
+        fullMatch: ['firstName', 'lastName', 'email'],
+        partialMatch: [],
+        normalisation: {
+          firstName: 'trim-lowercase',
+          lastName: 'trim-lowercase',
+          email: 'trim-lowercase',
+        },
+        authoritativeSystems: {
+          firstName: ['hr', 'learning'],
+          lastName: ['hr', 'learning'],
+          email: ['hr', 'learning'],
+        },
+      },
+    }, 5000).run();
+
+    expect(appDb.prepare(`
+      SELECT reconciliation_state, COUNT(*) AS count
+      FROM sync_logs
+      GROUP BY reconciliation_state
+    `).all()).toEqual([
+      { reconciliation_state: 'PENDING_MANUAL_REVIEW', count: 2 },
+    ]);
+    expect(appDb.prepare(
+      `SELECT COUNT(*) AS count FROM mappings WHERE state = 'MAPPED'`,
+    ).get()).toEqual({ count: 2 });
+  });
+
   it('creates pending mappings for a partial candidate', async () => {
     insertSyncLog(appDb, {
       id: 'hr-partial',
