@@ -12,6 +12,7 @@
  */
 
 import type { AppClient } from '../webhooks/app-client.js';
+import type { PersonProjection } from '../db/database.js';
 import { HrEmployeeUpdatedToLearningAdapter } from './hr-employee-updated-to-learning.adapter.js';
 import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.adapter.js';
 
@@ -36,6 +37,18 @@ export interface MappingIntent {
   internalId: string;
   targetSystem: string;
   externalId?: string;
+  sourceSystem?: string;
+  sourceExternalId?: string;
+}
+
+export type DeferredMappingIntent = Omit<MappingIntent, 'internalId'>;
+
+export interface CanonicalEmployeeMaterializationIntent {
+  entityId: 'entity-employee';
+  sourceSystem: string;
+  sourceExternalId: string;
+  person: PersonProjection;
+  managerEmployeeId?: string;
 }
 
 export type TargetOperation = 'createEmployee' | 'updateEmployee';
@@ -46,11 +59,18 @@ export type TransformedOperation = {
   | {
     operation: Extract<TargetOperation, 'createEmployee'>;
     mappingIntent?: MappingIntent;
+    materializationIntent?: never;
+  }
+  | {
+    operation: Extract<TargetOperation, 'createEmployee'>;
+    mappingIntent: DeferredMappingIntent;
+    materializationIntent: CanonicalEmployeeMaterializationIntent;
   }
   | {
     operation: Extract<TargetOperation, 'updateEmployee'>;
     targetId: string;
     mappingIntent?: never;
+    materializationIntent?: never;
   }
 );
 

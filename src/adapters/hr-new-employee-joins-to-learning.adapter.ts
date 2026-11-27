@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { z } from 'zod';
 import { AppClientError } from '../webhooks/app-client.js';
+import {
+  parseHrEmployeeInbound,
+  toLearningEmployeeCreatePayload,
+  type CanonicalEmployee,
+} from '../systems/contracts/person-employee.registry.js';
 import type {
   TransformedOperation,
   WebhookAdapter,
@@ -8,24 +12,10 @@ import type {
   WebhookTrigger,
 } from './registry.js';
 
-const identifierSchema = z.union([z.string(), z.number()]).transform(String);
-
-const employeeEventSchema = z.object({
-  data: z.object({
-    employeeId: identifierSchema,
-    firstName: z.string().min(1),
-    lastName: z.string().min(1),
-    email: z.email(),
-    department: z.string().min(1).optional(),
-    startDate: z.string().min(1).optional(),
-    managerId: identifierSchema.optional(),
-  }),
-});
-
-type LearningEmployee = z.infer<typeof employeeEventSchema>['data'];
-
 interface PreparedEmployee {
-  employee: LearningEmployee;
+  employee: CanonicalEmployee;
+  canonicalEmployeeId?: string;
+  managerCanonicalId?: string;
   managerLearningId?: string;
 }
 
@@ -38,27 +28,56 @@ export class HrNewEmployeeJoinsToLearningAdapter
     trigger: WebhookTrigger,
     context: WebhookAdapterContext,
   ): Promise<PreparedEmployee> {
-    const { data: employee } = employeeEventSchema.parse(trigger.payload);
-    if (!employee.managerId) {
-      return { employee };
-    }
-
-    const managerLearningId = await context.appClient.resolveMapping(
-      'entity-employee',
-      employee.managerId,
-      this.targetSystem,
-    );
-    if (managerLearningId === null) {
-      throw new AppClientError(
-        'resolveMapping',
-        'MAPPING_NOT_FOUND',
-        new Error(`No Learning mapping exists for manager ${employee.managerId}`),
+    const employee = parseHrEmployeeInbound(trigger.payload, 'create');
+    let managerCanonicalId: string | undefined;
+    let managerLearningId: string | undefined;
+    if (employee.managerExternalId !== undefined) {
+      const resolvedManagerCanonicalId = await context.appClient
+        .resolveCanonicalIdentity(
+          'entity-employee',
+          'hr',
+          employee.managerExternalId,
+        );
+      if (resolvedManagerCanonicalId === null) {
+        throw new AppClientError(
+          'resolveMapping',
+          'MAPPING_NOT_FOUND',
+          new Error(
+            `No canonical mapping exists for manager ${employee.managerExternalId}`,
+          ),
+        );
+      }
+      const resolvedManagerLearningId = await context.appClient.resolveMapping(
+        'entity-employee',
+        resolvedManagerCanonicalId,
+        this.targetSystem,
       );
+      if (resolvedManagerLearningId === null) {
+        throw new AppClientError(
+          'resolveMapping',
+          'MAPPING_NOT_FOUND',
+          new Error(
+            `No Learning mapping exists for manager ${employee.managerExternalId}`,
+          ),
+        );
+      }
+      managerCanonicalId = String(resolvedManagerCanonicalId);
+      managerLearningId = String(resolvedManagerLearningId);
     }
 
+    toLearningEmployeeCreatePayload(employee, managerLearningId);
+    const canonicalEmployeeId = await context.appClient.resolveCanonicalIdentity(
+      'entity-employee',
+      'hr',
+      employee.externalId,
+    );
     return {
       employee,
-      managerLearningId: String(managerLearningId),
+      ...(canonicalEmployeeId === null
+        ? {}
+        : { canonicalEmployeeId: String(canonicalEmployeeId) }),
+      ...(managerCanonicalId === undefined ? {} : { managerCanonicalId }),
+      managerLearningId,
     };
   }
 
@@ -67,19 +86,43 @@ export class HrNewEmployeeJoinsToLearningAdapter
     prepared: PreparedEmployee,
     _context: WebhookAdapterContext,
   ): TransformedOperation {
-    const { managerId: _managerId, ...employee } = prepared.employee;
-    return {
+    const operation = {
       operation: 'createEmployee',
-      payload: {
-        ...employee,
-        ...(prepared.managerLearningId
-          ? { managerId: prepared.managerLearningId }
-          : {}),
-      },
-      mappingIntent: {
+      payload: toLearningEmployeeCreatePayload(
+        prepared.employee,
+        prepared.managerLearningId,
+      ),
+    } as const;
+    const mappingIntent = {
+      entityId: 'entity-employee',
+      targetSystem: this.targetSystem,
+      sourceSystem: 'hr',
+      sourceExternalId: prepared.employee.externalId,
+    };
+    if (prepared.canonicalEmployeeId !== undefined) {
+      return {
+        ...operation,
+        mappingIntent: {
+          ...mappingIntent,
+          internalId: prepared.canonicalEmployeeId,
+        },
+      };
+    }
+    return {
+      ...operation,
+      mappingIntent,
+      materializationIntent: {
         entityId: 'entity-employee',
-        internalId: prepared.employee.employeeId,
-        targetSystem: this.targetSystem,
+        sourceSystem: 'hr',
+        sourceExternalId: prepared.employee.externalId,
+        person: {
+          firstName: prepared.employee.firstName,
+          lastName: prepared.employee.lastName,
+          email: prepared.employee.email,
+        },
+        ...(prepared.managerCanonicalId === undefined
+          ? {}
+          : { managerEmployeeId: prepared.managerCanonicalId }),
       },
     };
   }

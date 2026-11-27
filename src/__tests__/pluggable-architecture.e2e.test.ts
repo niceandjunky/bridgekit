@@ -421,14 +421,26 @@ describe('pluggable architecture runtime e2e', () => {
     expect(updateRequest.headers['idempotency-key']).toBe(
       `${updateBody.transactionId}#0`,
     );
+    const canonicalEmployee = runtime.bootstrapContext.database.prepare(`
+      SELECT internal_id
+      FROM mappings
+      WHERE entity_id = ?
+        AND external_id = 'employee-42'
+        AND system_id = 'system-hr'
+        AND state = 'MAPPED'
+    `).get(EMPLOYEE_ENTITY_ID) as { internal_id: string };
     expect(runtime.bootstrapContext.database.prepare(`
       SELECT COUNT(*) AS count
       FROM mappings
       WHERE entity_id = ?
-        AND internal_id = 'employee-42'
+        AND internal_id = ?
         AND system_id = ?
         AND state = 'MAPPED'
-    `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({ count: 1 });
+    `).get(
+      EMPLOYEE_ENTITY_ID,
+      canonicalEmployee.internal_id,
+      LEARNING_SYSTEM_ID,
+    )).toEqual({ count: 1 });
     const missingManagerResponse = await fetch(
       `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
       {
@@ -586,14 +598,26 @@ describe('pluggable architecture runtime e2e', () => {
         && (request.body as { employeeId?: string }).employeeId
           === 'employee-retry-mapping',
     )).toHaveLength(1);
+    const retryEmployee = runtime.bootstrapContext.database.prepare(`
+      SELECT internal_id
+      FROM mappings
+      WHERE entity_id = ?
+        AND external_id = 'employee-retry-mapping'
+        AND system_id = 'system-hr'
+        AND state = 'MAPPED'
+    `).get(EMPLOYEE_ENTITY_ID) as { internal_id: string };
     expect(runtime.bootstrapContext.database.prepare(`
       SELECT external_id
       FROM mappings
       WHERE entity_id = ?
-        AND internal_id = 'employee-retry-mapping'
+        AND internal_id = ?
         AND system_id = ?
         AND state = 'MAPPED'
-    `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID)).toEqual({
+    `).get(
+      EMPLOYEE_ENTITY_ID,
+      retryEmployee.internal_id,
+      LEARNING_SYSTEM_ID,
+    )).toEqual({
       external_id: 'learning-mapping-employee',
     });
     const completedTransactions = [
