@@ -10,6 +10,18 @@
 - Never attempt to sign comments, commits, or tags with GPG (`gpg` is not configured).
 - When commenting on GitHub issues or PRs via the terminal, always use `gh issue comment <number> --body "..."` directly without GPG signing flags or wrappers.
 
+## Two-Axis Code Review Logging
+- Whenever `/implement` or `/code-review` completes its two-axis review (**Standards** and **Spec**), you MUST post a permanent audit comment on the active PR before ending your turn.
+- If a PR does not exist yet when the review finishes (e.g., mid-feature before final criteria pass), push your branch and open a draft PR (`gh pr create --draft --fill`) so the review notes have a permanent home.
+- Use `gh issue comment <pr-number> --body "..."` (following the GitHub CLI rules above) to post a structured status report with:
+  1. **Status Header:** Assign one exact status per axis (**Standards** and **Spec**):
+     - `All good` (No issues found)
+     - `Issues found but all fixed` (Flagged and resolved in this run)
+     - `Issues still outstanding` (Unresolved items remain)
+  2. **Commit & Scope:** The short commit SHA reviewed and which slice/step was evaluated.
+  3. **Fixed in This Run:** Bullet list of issues caught by the review agents and fixed (preserving the reasoning so we don't re-introduce regressions).
+  4. **Outstanding Issues:** Exact file paths, line numbers, and actionable details for anything left unresolved so a future session can pick up immediately without re-running `/code-review`.
+
 ## Tech Stack & Architecture
 - **Runtime:** Node.js (`>=20.0.0`) with strict TypeScript (`strict: true`, `module: "ESNext"`, `moduleResolution: "node"`) running as **ES Modules (`"type": "module"`)**. Always use `import`/`export` syntax with extensionless relative imports; **NEVER** use CommonJS `require()` or `module.exports`.
 - **HTTP Server:** Fastify v5 for webhook ingestion.
