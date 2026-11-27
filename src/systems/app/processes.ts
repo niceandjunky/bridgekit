@@ -286,6 +286,11 @@ export async function reconcileEmployeeRecords(
     const desiredMappings = new Map<string, ReconciliationMappingPlan[]>();
 
     const allRecords = [...source, ...target];
+    const sharedPendingIdentities = findSharedPendingIdentities(
+      database,
+      dependencies,
+      allRecords,
+    );
     for (const parsed of allRecords) {
       if (findMappedIdentity(database, dependencies, parsed.log)) {
         outcomes.set(parsed.log.id, 'MAPPED');
@@ -307,6 +312,7 @@ export async function reconcileEmployeeRecords(
           component.records,
           outcomes,
           desiredMappings,
+          sharedPendingIdentities,
         );
         continue;
       }
@@ -341,6 +347,7 @@ export async function reconcileEmployeeRecords(
             [sourceGroup.source, fullCandidate.target],
             outcomes,
             desiredMappings,
+            sharedPendingIdentities,
           );
           continue;
         }
@@ -383,6 +390,7 @@ export async function reconcileEmployeeRecords(
             [sourceGroup.source, fullCandidate.target],
             outcomes,
             desiredMappings,
+            sharedPendingIdentities,
           );
           continue;
         }
@@ -410,6 +418,7 @@ export async function reconcileEmployeeRecords(
         component.records,
         outcomes,
         desiredMappings,
+        sharedPendingIdentities,
       );
     }
 
@@ -617,21 +626,56 @@ function queuePendingGroup(
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
   desiredMappings: Map<string, ReconciliationMappingPlan[]>,
+  sharedPendingIdentities: ReadonlySet<string>,
 ): void {
   for (const parsed of records) {
     if (!findMappedIdentity(database, dependencies, parsed.log)) {
+      const activeIdentity =
+        findActiveIdentity(database, dependencies, parsed.log);
+      const pendingIdentity =
+        database.findReconciliationIdentity(
+          dependencies.entityId,
+          parsed.log,
+          'PENDING_MANUAL_REVIEW',
+        );
       queueMapping(
         desiredMappings,
         parsed.log,
         createIdentityPlan(
           parsed.record,
-          findActiveIdentity(database, dependencies, parsed.log),
+          pendingIdentity !== undefined &&
+            sharedPendingIdentities.has(pendingIdentity)
+            ? undefined
+            : activeIdentity,
         ),
         'PENDING_MANUAL_REVIEW',
       );
     }
     setOutcome(outcomes, parsed.log.id, 'PENDING_MANUAL_REVIEW');
   }
+}
+
+function findSharedPendingIdentities(
+  database: AppPersistence,
+  dependencies: ReconciliationProcessDependencies,
+  records: readonly ParsedSyncLog[],
+): ReadonlySet<string> {
+  const usageCounts = new Map<string, number>();
+  for (const { log } of records) {
+    const identity = database.findReconciliationIdentity(
+      dependencies.entityId,
+      log,
+      'PENDING_MANUAL_REVIEW',
+    );
+    if (identity !== undefined) {
+      usageCounts.set(identity, (usageCounts.get(identity) ?? 0) + 1);
+    }
+  }
+  return new Set(
+    [...usageCounts]
+      .filter(([, count]) => count > 1)
+      .map(([identity]) => identity),
+  );
 }
 
 function hasAuthoritativeConflict(

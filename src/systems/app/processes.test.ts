@@ -605,6 +605,66 @@ describe('employee reconciliation process', () => {
     ]);
   });
 
+  it('separates previously shared pending identities', async () => {
+    insertSyncLog(appDb, {
+      id: 'hr-legacy-pending',
+      systemId: 'system-hr',
+      externalId: 'hr-legacy-pending',
+      payload: {
+        id: 'hr-legacy-pending',
+        firstName: 'Avery',
+        lastName: 'Source',
+        email: 'legacy-shared@example.com',
+      },
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-legacy-pending',
+      systemId: 'system-learning',
+      externalId: 'learning-legacy-pending',
+      payload: {
+        id: 'learning-legacy-pending',
+        firstName: 'Avery',
+        lastName: 'Target',
+        email: 'legacy-shared@example.com',
+      },
+    });
+    const insertMapping = appDb.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES (?, 'entity-employee', ?, 'legacy-shared-identity', ?, ?)
+    `);
+    insertMapping.run(
+      'mapping-legacy-hr',
+      'system-hr',
+      'hr-legacy-pending',
+      'PENDING_MANUAL_REVIEW',
+    );
+    insertMapping.run(
+      'mapping-legacy-learning',
+      'system-learning',
+      'learning-legacy-pending',
+      'PENDING_MANUAL_REVIEW',
+    );
+
+    await createEmployeeReconciliationProcess(appDb).run();
+
+    const activeMappings = appDb.prepare(`
+      SELECT internal_id
+      FROM mappings
+      WHERE state = 'PENDING_MANUAL_REVIEW'
+    `).all() as Array<{ internal_id: string }>;
+    expect(activeMappings).toHaveLength(2);
+    expect(activeMappings[0].internal_id).not.toBe(
+      activeMappings[1].internal_id,
+    );
+    expect(appDb.prepare(`
+      SELECT state, COUNT(*) AS count
+      FROM mappings
+      WHERE id IN ('mapping-legacy-hr', 'mapping-legacy-learning')
+      GROUP BY state
+    `).all()).toEqual([{ state: 'ARCHIVED', count: 2 }]);
+  });
+
   it('keeps mixed full and partial candidates pending', async () => {
     insertSyncLog(appDb, {
       id: 'hr-ambiguous',
