@@ -438,6 +438,60 @@ describe('employee reconciliation process', () => {
     ]);
   });
 
+  it('reviews conflicts between equally authoritative systems', async () => {
+    insertSyncLog(appDb, {
+      id: 'hr-authority-conflict',
+      systemId: 'system-hr',
+      externalId: 'hr-authority-conflict',
+      payload: {
+        id: 'hr-authority-conflict',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery-hr@example.com',
+      },
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-authority-conflict',
+      systemId: 'system-learning',
+      externalId: 'learning-authority-conflict',
+      payload: {
+        id: 'learning-authority-conflict',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery-learning@example.com',
+      },
+    });
+
+    await createReconciliationProcess({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+      matchingRules: {
+        fullMatch: ['firstName', 'lastName'],
+        partialMatch: ['email'],
+        normalisation: {
+          firstName: 'trim-lowercase',
+          lastName: 'trim-lowercase',
+          email: 'trim-lowercase',
+        },
+        authoritativeSystems: {
+          firstName: ['hr', 'learning'],
+          lastName: ['hr', 'learning'],
+          email: ['hr', 'learning'],
+        },
+      },
+    }, 5000).run();
+
+    expect(appDb.prepare(`
+      SELECT reconciliation_state, COUNT(*) AS count
+      FROM sync_logs
+      GROUP BY reconciliation_state
+    `).all()).toEqual([
+      { reconciliation_state: 'PENDING_MANUAL_REVIEW', count: 2 },
+    ]);
+  });
+
   it('preserves conflicting mapped identities and requests manual review', async () => {
     insertSyncLog(appDb, {
       id: 'hr-conflict',
@@ -532,8 +586,10 @@ describe('employee reconciliation process', () => {
       SELECT internal_id, state FROM mappings ORDER BY system_id
     `).all() as Array<{ internal_id: string; state: string }>;
     expect(mappings).toHaveLength(2);
-    expect(mappings[0].state).toBe('PENDING_MANUAL_REVIEW');
-    expect(mappings[0].internal_id).toBe(mappings[1].internal_id);
+    expect(mappings.every((mapping) =>
+      mapping.state === 'PENDING_MANUAL_REVIEW',
+    )).toBe(true);
+    expect(mappings[0].internal_id).not.toBe(mappings[1].internal_id);
     expect(appDb.prepare(`
       SELECT reconciliation_state, reconciled_at
       FROM sync_logs ORDER BY system_id
@@ -593,7 +649,7 @@ describe('employee reconciliation process', () => {
     expect(mappings.every(
       (mapping) => mapping.state === 'PENDING_MANUAL_REVIEW',
     )).toBe(true);
-    expect(new Set(mappings.map((mapping) => mapping.internal_id)).size).toBe(1);
+    expect(new Set(mappings.map((mapping) => mapping.internal_id)).size).toBe(3);
     expect(appDb.prepare(`
       SELECT COUNT(*) AS count FROM sync_logs
       WHERE reconciliation_state = 'PENDING_MANUAL_REVIEW'
@@ -601,7 +657,7 @@ describe('employee reconciliation process', () => {
     `).get()).toEqual({ count: 3 });
   });
 
-  it('assigns one pending identity to a multiply matched component', async () => {
+  it('keeps multiply matched external records on separate identities', async () => {
     for (const employee of [
       {
         id: 'hr-ambiguous-a',
@@ -654,11 +710,13 @@ describe('employee reconciliation process', () => {
     ]);
     expect(new Set(mappings.map((mapping) =>
       mapping.internal_id,
-    )).size).toBe(1);
+    )).size).toBe(3);
     expect(appDb.prepare(`
-      SELECT COUNT(*) AS count FROM employees
-      WHERE id = ?
-    `).get(mappings[0].internal_id)).toEqual({ count: 1 });
+      SELECT COUNT(*) AS count
+      FROM mappings
+      INNER JOIN employees ON employees.id = mappings.internal_id
+      WHERE mappings.state = 'PENDING_MANUAL_REVIEW'
+    `).get()).toEqual({ count: 3 });
   });
 
   it('records unmatched snapshots as unmapped', async () => {
@@ -848,12 +906,18 @@ describe('employee reconciliation process', () => {
 
     await process.run();
 
-    expect(appDb.prepare(`
+    const promotedMappings = appDb.prepare(`
       SELECT external_id, id, internal_id, state
       FROM mappings
       WHERE state = 'MAPPED'
       ORDER BY external_id
-    `).all()).toEqual([
+    `).all() as Array<{
+      external_id: string;
+      id: string;
+      internal_id: string;
+      state: string;
+    }>;
+    expect(promotedMappings).toEqual([
       {
         external_id: 'hr-promotion-1',
         id: (originalMappings[0] as { id: string }).id,
@@ -862,11 +926,14 @@ describe('employee reconciliation process', () => {
       },
       {
         external_id: 'learning-a',
-        id: (originalMappings[1] as { id: string }).id,
-        internal_id: (originalMappings[1] as { internal_id: string }).internal_id,
+        id: expect.any(String),
+        internal_id: (originalMappings[0] as { internal_id: string }).internal_id,
         state: 'MAPPED',
       },
     ]);
+    expect(promotedMappings[1].id).not.toBe(
+      (originalMappings[1] as { id: string }).id,
+    );
     expect(appDb.prepare(`
       SELECT state FROM mappings
       WHERE external_id = 'learning-b'

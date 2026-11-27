@@ -18,6 +18,11 @@ describe('employee matching rules', () => {
         lastName: 'trim-lowercase',
         email: 'trim-lowercase',
       },
+      authoritativeSystems: {
+        firstName: ['hr'],
+        lastName: ['hr'],
+        email: ['hr'],
+      },
     });
   });
 
@@ -113,6 +118,14 @@ describe('employee matching rules', () => {
       },
       EmployeeMatchingRules,
     )).toBe('MAPPED');
+  });
+
+  it('does not treat normalised empty values as identity evidence', () => {
+    expect(matchRecords(
+      { email: '   ', firstName: 'Ada', lastName: 'Lovelace' },
+      { email: '   ', firstName: 'Ada', lastName: 'Lovelace' },
+      EmployeeMatchingRules,
+    )).toBe('UNMAPPED');
   });
 
   it.each([

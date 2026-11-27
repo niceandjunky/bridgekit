@@ -15,6 +15,7 @@ export interface MatchingRules {
   fullMatch: string[];
   partialMatch: string[];
   normalisation?: Partial<Record<string, NormalisationPolicy>>;
+  authoritativeSystems?: Partial<Record<string, string[]>>;
 }
 
 const matchingRulesSchema = z
@@ -24,6 +25,10 @@ const matchingRulesSchema = z
     normalisation: z.record(
       z.string().min(1),
       z.enum(normalisationPolicies),
+    ).optional(),
+    authoritativeSystems: z.record(
+      z.string().min(1),
+      z.array(z.string().min(1)),
     ).optional(),
   })
   .superRefine((rules, context) => {
@@ -72,6 +77,12 @@ export function deriveMatchingRules(
         field.normalisation as NormalisationPolicy,
       ]),
     ),
+    authoritativeSystems: Object.fromEntries(
+      matchingFields.map((field) => [
+        field.name,
+        [...field.authoritativeSystems],
+      ]),
+    ),
   };
 }
 
@@ -108,19 +119,21 @@ function fieldsMatch(
   const valueA = recordA[field];
   const valueB = recordB[field];
 
-  return (
-    isMatchablePrimitive(valueA) &&
-    isMatchablePrimitive(valueB) &&
-    normaliseValue(valueA, normalisation) ===
-      normaliseValue(valueB, normalisation)
-  );
+  const normalisedA = normaliseIdentityValue(valueA, normalisation);
+  const normalisedB = normaliseIdentityValue(valueB, normalisation);
+  return normalisedA !== undefined &&
+    normalisedB !== undefined &&
+    normalisedA === normalisedB;
 }
 
-function normaliseValue(
-  value: MatchablePrimitive,
+export function normaliseIdentityValue(
+  value: unknown,
   policy: NormalisationPolicy = 'none',
-): MatchablePrimitive {
-  if (typeof value !== 'string' || policy === 'none') {
+): MatchablePrimitive | undefined {
+  if (!isMatchablePrimitive(value)) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
     return value;
   }
 
@@ -134,7 +147,7 @@ function normaliseValue(
   if (policy.endsWith('uppercase') || policy === 'uppercase') {
     normalised = normalised.toUpperCase();
   }
-  return normalised;
+  return normalised.length > 0 ? normalised : undefined;
 }
 
 export function matchRecords(

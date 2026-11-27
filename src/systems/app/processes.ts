@@ -15,6 +15,7 @@ import type { MatchingRules } from './entities/employee.matching-rules.js';
 import {
   EmployeeMatchingRules,
   matchRecords,
+  normaliseIdentityValue,
 } from './entities/employee.matching-rules.js';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
@@ -294,6 +295,21 @@ export async function reconcileEmployeeRecords(
     for (const component of candidateComponents) {
       const group = component.groups[0];
       const candidate = group?.candidates[0];
+      if (
+        hasAuthoritativeConflict(
+          component.records,
+          dependencies.matchingRules ?? EmployeeMatchingRules,
+        )
+      ) {
+        queuePendingGroup(
+          database,
+          dependencies,
+          component.records,
+          outcomes,
+          desiredMappings,
+        );
+        continue;
+      }
       const isUniqueFullMatch =
         component.groups.length === 1 &&
         component.records.length === 2 &&
@@ -602,32 +618,58 @@ function queuePendingGroup(
   outcomes: Map<string, ReconciliationState>,
   desiredMappings: Map<string, ReconciliationMappingPlan[]>,
 ): void {
-  const mappedIdentity = records
-    .map(({ log }) => findMappedIdentity(database, dependencies, log))
-    .find((identity): identity is string => identity !== undefined);
-  const activeIdentity = records
-    .map(({ log }) => findActiveIdentity(database, dependencies, log))
-    .find((identity): identity is string => identity !== undefined);
-  const internalId = mappedIdentity ?? activeIdentity;
-  const authoritativeRecord = records.find(
-    (record) => record.log.system_id === dependencies.sourceSystemId,
-  ) ?? records[0];
-  const identity = createIdentityPlan(
-    authoritativeRecord?.record ?? {},
-    internalId,
-  );
-
   for (const parsed of records) {
     if (!findMappedIdentity(database, dependencies, parsed.log)) {
       queueMapping(
         desiredMappings,
         parsed.log,
-        identity,
+        createIdentityPlan(
+          parsed.record,
+          findActiveIdentity(database, dependencies, parsed.log),
+        ),
         'PENDING_MANUAL_REVIEW',
       );
     }
     setOutcome(outcomes, parsed.log.id, 'PENDING_MANUAL_REVIEW');
   }
+}
+
+function hasAuthoritativeConflict(
+  records: readonly ParsedSyncLog[],
+  rules: MatchingRules,
+): boolean {
+  const fields = new Set([
+    ...rules.fullMatch,
+    ...rules.partialMatch,
+  ]);
+  for (const field of fields) {
+    const authoritativeSystems = rules.authoritativeSystems?.[field] ?? [];
+    const values = records.flatMap((parsed) => {
+      if (
+        authoritativeSystems.length === 0 ||
+        !authoritativeSystems.some((system) =>
+          matchesSystemId(system, parsed.log.system_id),
+        ) ||
+        !Object.prototype.hasOwnProperty.call(parsed.record, field)
+      ) {
+        return [];
+      }
+      const value = normaliseIdentityValue(
+        parsed.record[field],
+        rules.normalisation?.[field],
+      );
+      return value === undefined ? [] : [value];
+    });
+    if (values.some((value) => value !== values[0])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesSystemId(systemName: string, systemId: string): boolean {
+  return systemId === systemName ||
+    systemId === `system-${systemName}`;
 }
 
 function queueMapping(
