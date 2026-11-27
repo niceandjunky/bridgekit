@@ -25,6 +25,7 @@ export class AppClientError extends Error {
       | 'resolveMapping'
       | 'replaceMapping'
       | 'archiveMapping'
+      | 'archiveMappingByExternalId'
       | 'createPerson'
       | 'loadPerson'
       | 'updatePersonProjection'
@@ -106,6 +107,11 @@ export interface AppClient {
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,
     target_system: string,
+  ): Promise<void>;
+  archiveMappingByExternalId(
+    entity_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
   ): Promise<void>;
 }
 
@@ -281,10 +287,27 @@ export class AppDatabaseClient implements AppClient {
       throw toAppClientError('archiveMapping', error);
     }
   }
+
+  public async archiveMappingByExternalId(
+    entity_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
+  ): Promise<void> {
+    try {
+      this.database.archiveMappingByExternalId(
+        String(entity_id),
+        target_system,
+        String(external_id),
+      );
+    } catch (error) {
+      throw toAppClientError('archiveMappingByExternalId', error);
+    }
+  }
 }
 
 export class MockAppClient implements AppClient {
   private readonly mappings = new Map<string, AppIdentifier>();
+  private readonly archivedMappings = new Map<string, AppIdentifier[]>();
   private readonly people = new Map<string, CanonicalPerson>();
   private readonly employees = new Map<string, CanonicalEmployee>();
 
@@ -459,23 +482,60 @@ export class MockAppClient implements AppClient {
     internal_id: AppIdentifier,
     target_system: string,
   ): Promise<void> {
-    this.mappings.delete(mappingKey(entity_id, internal_id, target_system));
+    const key = mappingKey(entity_id, internal_id, target_system);
+    const externalId = this.mappings.get(key);
+    if (externalId !== undefined) {
+      this.archiveMappingValue(key, externalId);
+    }
+  }
+
+  public async archiveMappingByExternalId(
+    entity_id: AppIdentifier,
+    target_system: string,
+    external_id: AppIdentifier,
+  ): Promise<void> {
+    for (const [key, mappedExternalId] of this.mappings.entries()) {
+      const [mappedEntityId, , mappedSystem] = JSON.parse(key) as string[];
+      if (
+        mappedEntityId === String(entity_id)
+        && mappedSystem === target_system
+        && String(mappedExternalId) === String(external_id)
+      ) {
+        this.archiveMappingValue(key, mappedExternalId);
+      }
+    }
   }
 
   private setMapping(fixture: AppMappingFixture): void {
-    this.mappings.set(
-      mappingKey(
-        fixture.entity_id,
-        fixture.internal_id,
-        fixture.target_system,
-      ),
-      fixture.external_id,
+    const key = mappingKey(
+      fixture.entity_id,
+      fixture.internal_id,
+      fixture.target_system,
     );
+    const activeExternalId = this.mappings.get(key);
+    if (
+      activeExternalId !== undefined
+      && String(activeExternalId) !== String(fixture.external_id)
+    ) {
+      this.archiveMappingValue(key, activeExternalId);
+    }
+    this.mappings.set(key, fixture.external_id);
   }
 
   private hasActiveMapping(internalId: string): boolean {
-    return [...this.mappings.keys()].some(
-      (key) => (JSON.parse(key) as string[])[1] === internalId,
-    );
+    return [...this.mappings.keys()].some((key) => {
+      const [, mappedInternalId] = JSON.parse(key) as string[];
+      return mappedInternalId === internalId;
+    });
+  }
+
+  private archiveMappingValue(
+    key: string,
+    externalId: AppIdentifier,
+  ): void {
+    const archived = this.archivedMappings.get(key) ?? [];
+    archived.push(externalId);
+    this.archivedMappings.set(key, archived);
+    this.mappings.delete(key);
   }
 }

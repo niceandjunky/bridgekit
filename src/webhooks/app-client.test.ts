@@ -69,6 +69,27 @@ describe('MockAppClient', () => {
       ),
     ).resolves.toBe('LEARN-42');
   });
+
+  it('archives a mock mapping by external identifier', async () => {
+    const client = new MockAppClient([{
+      entity_id: 'entity-employee',
+      internal_id: 'employee-123',
+      target_system: 'learning',
+      external_id: 'LEARN-42',
+    }]);
+
+    await client.archiveMappingByExternalId(
+      'entity-employee',
+      'learning',
+      'LEARN-42',
+    );
+
+    await expect(client.resolveMapping(
+      'entity-employee',
+      'employee-123',
+      'learning',
+    )).resolves.toBeNull();
+  });
 });
 
 describe('AppDatabaseClient errors', () => {
@@ -331,10 +352,10 @@ describe('AppDatabaseClient', () => {
         { external_id: 'LEARN-42', state: 'MAPPED', archived_at: null },
       ]);
 
-      await client.archiveMapping(
+      await client.archiveMappingByExternalId(
         'entity-employee',
-        'employee-123',
         externalSystem,
+        'LEARN-42',
       );
       await expect(client.getMapping(
         'entity-employee',

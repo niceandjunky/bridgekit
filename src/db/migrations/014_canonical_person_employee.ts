@@ -12,6 +12,7 @@ export function materialiseCanonicalPersonEmployee(
     mappingColumns.has(column) ? column : fallback;
   const createdAt = select('created_at', 'CURRENT_TIMESTAMP');
   const updatedAt = select('updated_at', createdAt);
+  const archivedAt = select('archived_at', 'NULL');
   const needsLegacyRegistry =
     !mappingColumns.has('entity_id') || !mappingColumns.has('system_id');
 
@@ -77,7 +78,7 @@ export function materialiseCanonicalPersonEmployee(
       ${updatedAt},
       CASE
         WHEN ${select('state', "'MAPPED'")} = 'ARCHIVED'
-          THEN COALESCE(${updatedAt}, ${createdAt})
+          THEN COALESCE(${archivedAt}, ${updatedAt}, ${createdAt})
       END
     FROM mappings_before_canonical_identities;
 
