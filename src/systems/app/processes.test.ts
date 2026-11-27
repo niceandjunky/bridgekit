@@ -826,6 +826,58 @@ describe('employee reconciliation process', () => {
     ]);
   });
 
+  it('archives an unmapped identity superseded by a full match', async () => {
+    insertSyncLog(appDb, {
+      id: 'hr-unmapped-promotion',
+      systemId: 'system-hr',
+      externalId: 'hr-unmapped-promotion',
+      payload: {
+        id: 'hr-unmapped-promotion',
+        firstName: 'Morgan',
+        lastName: 'Stone',
+        email: 'morgan@example.com',
+      },
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-unmapped-original',
+      systemId: 'system-learning',
+      externalId: 'learning-unmapped-promotion',
+      payload: {
+        id: 'learning-unmapped-promotion',
+        firstName: 'Different',
+        lastName: 'Person',
+        email: 'different@example.com',
+      },
+    });
+    const process = createEmployeeReconciliationProcess(appDb);
+    await process.run();
+
+    insertSyncLog(appDb, {
+      id: 'learning-unmapped-latest',
+      systemId: 'system-learning',
+      externalId: 'learning-unmapped-promotion',
+      createdAt: '2099-01-01T00:00:00.000Z',
+      payload: {
+        id: 'learning-unmapped-promotion',
+        firstName: 'Morgan',
+        lastName: 'Stone',
+        email: 'morgan@example.com',
+      },
+    });
+    await process.run();
+
+    expect(appDb.prepare(`
+      SELECT state, COUNT(*) AS count
+      FROM mappings
+      WHERE system_id = 'system-learning'
+      GROUP BY state
+      ORDER BY state
+    `).all()).toEqual([
+      { state: 'ARCHIVED', count: 1 },
+      { state: 'MAPPED', count: 1 },
+    ]);
+  });
+
   it('reuses unchanged mapped and pending associations on rerun', async () => {
     insertSyncLog(appDb, {
       id: 'hr-mapped-rerun',

@@ -58,8 +58,9 @@ export function deriveMatchingRules(
   fields: readonly CanonicalFieldDefinition[],
 ): MatchingRules {
   const matchingFields = fields.filter(
-    (field) => field.matchingRole !== 'none' &&
-      field.normalisation !== undefined,
+    (field) => field.matchingRole === 'full' ||
+      field.matchingRole === 'partial' ||
+      field.partialMatch === true,
   );
 
   return {
@@ -74,7 +75,7 @@ export function deriveMatchingRules(
     normalisation: Object.fromEntries(
       matchingFields.map((field) => [
         field.name,
-        field.normalisation as NormalisationPolicy,
+        field.normalisation ?? 'none',
       ]),
     ),
     authoritativeSystems: Object.fromEntries(

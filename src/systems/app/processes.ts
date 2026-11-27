@@ -543,7 +543,7 @@ export async function reconcileEmployeeRecords(
         }
       }
 
-      archiveSupersededPendingMappings(
+      archiveSupersededReconciliationMappings(
         database,
         dependencies,
         allRecords,
@@ -815,7 +815,7 @@ function findUnmappedIdentity(
   );
 }
 
-function archiveSupersededPendingMappings(
+function archiveSupersededReconciliationMappings(
   database: AppPersistence,
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
@@ -826,7 +826,7 @@ function archiveSupersededPendingMappings(
   }>>,
   outcomes: Map<string, ReconciliationState>,
 ): void {
-  database.archiveSupersededPendingMappings(
+  database.archiveSupersededReconciliationMappings(
     dependencies.entityId,
     records.map(({ log }) => log),
     desiredMappings,

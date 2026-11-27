@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 import {
   EmployeeMatchingRules,
+  deriveMatchingRules,
   loadMatchingRules,
   matchRecords,
   type MatchingRules,
@@ -118,6 +119,21 @@ describe('employee matching rules', () => {
       },
       EmployeeMatchingRules,
     )).toBe('MAPPED');
+  });
+
+  it('retains configured matching fields without normalisation metadata', () => {
+    expect(deriveMatchingRules([{
+      name: 'employeeNumber',
+      type: 'string',
+      persistence: 'persistent',
+      matchingRole: 'full',
+      authoritativeSystems: ['hr'],
+    }])).toEqual({
+      fullMatch: ['employeeNumber'],
+      partialMatch: [],
+      normalisation: { employeeNumber: 'none' },
+      authoritativeSystems: { employeeNumber: ['hr'] },
+    });
   });
 
   it('does not treat normalised empty values as identity evidence', () => {

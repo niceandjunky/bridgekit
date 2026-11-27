@@ -36,7 +36,7 @@ export const canonicalFieldSchema = z
       });
     }
     if (
-      field.matchingRole !== 'none' &&
+      (field.matchingRole !== 'none' || field.partialMatch) &&
       (field.normalisation === undefined || field.normalisation === 'none')
     ) {
       context.addIssue({
