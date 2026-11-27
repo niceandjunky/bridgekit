@@ -157,6 +157,11 @@ export interface AppPersistence {
     internalId: string,
     targetSystem: string,
   ): void;
+  archiveMappingByExternalId(
+    entityId: string,
+    targetSystem: string,
+    externalId: string,
+  ): void;
   createPerson(projection: PersonProjection): CanonicalPerson;
   loadPerson(id: string): CanonicalPerson | null;
   updatePersonProjection(id: string, projection: PersonProjection): void;
@@ -604,6 +609,24 @@ class SqliteAppPersistence implements AppPersistence {
         AND internal_id = ?
         AND state = 'MAPPED'
     `).run(entityId, targetSystem, internalId);
+  }
+
+  public archiveMappingByExternalId(
+    entityId: string,
+    targetSystem: string,
+    externalId: string,
+  ): void {
+    this.database.prepare(`
+        UPDATE mappings
+        SET
+          state = 'ARCHIVED',
+          updated_at = CURRENT_TIMESTAMP,
+          archived_at = CURRENT_TIMESTAMP
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND external_id = ?
+          AND state = 'MAPPED'
+    `).run(entityId, targetSystem, externalId);
   }
 
   public createPerson(projection: PersonProjection): CanonicalPerson {

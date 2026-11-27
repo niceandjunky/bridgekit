@@ -20,6 +20,10 @@ import {
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import Database from 'better-sqlite3';
+import {
+  employeeEntityDefinition,
+  personEntityDefinition,
+} from '../systems/contracts/person-employee.registry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(__dirname, '../../.test-data/test-app.db');
@@ -1165,6 +1169,14 @@ describe('Database Migrations', () => {
           'updated_at',
           'deleted_at',
         ]);
+        expect(personEntityDefinition.fields
+          .filter(({ persistence }) => persistence === 'persistent')
+          .map(({ columnName, name }) => columnName ?? name))
+          .toEqual(['first_name', 'last_name', 'email']);
+        expect(employeeEntityDefinition.relationships
+          .filter(({ persistence }) => persistence === 'persistent')
+          .map(({ columnName, name }) => columnName ?? name))
+          .toEqual(['person_id', 'manager_employee_id']);
         expect(employeeForeignKeys).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
@@ -1181,6 +1193,41 @@ describe('Database Migrations', () => {
         );
 
         db.close();
+      });
+
+      it('preserves archived timestamps when upgrading existing mappings', () => {
+        const db = initializeDatabase(testDbPath);
+        db.prepare(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+        ).run('system-hr', 'HR', 'postgres');
+        db.prepare(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+        ).run('entity-employee', 'Employee', '{}');
+        db.prepare(`
+          INSERT INTO mappings (
+            id, entity_id, system_id, internal_id, external_id, state, archived_at
+          ) VALUES (?, ?, ?, ?, ?, 'ARCHIVED', ?)
+        `).run(
+          'mapping-legacy-archived',
+          'entity-employee',
+          'system-hr',
+          'employee-1',
+          'hr-1',
+          '2026-01-02 03:04:05',
+        );
+        db.prepare('DELETE FROM _schema_version WHERE version = 14').run();
+        db.close();
+
+        const migrated = initializeDatabase(testDbPath);
+        expect(migrated.prepare(`
+          SELECT state, archived_at
+          FROM mappings
+          WHERE id = 'mapping-legacy-archived'
+        `).get()).toEqual({
+          state: 'ARCHIVED',
+          archived_at: '2026-01-02 03:04:05',
+        });
+        migrated.close();
       });
 
       it('preserves archived mapping history with one active mapping per direction', () => {
