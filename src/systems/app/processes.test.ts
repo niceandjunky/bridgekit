@@ -245,10 +245,23 @@ describe('polling processes', () => {
         last_name TEXT
       )
     `);
-    hrDb.prepare(`
+    const insertEmployee = hrDb.prepare(`
       INSERT INTO employees (id, email, first_name, last_name)
       VALUES (?, ?, ?, ?)
-    `).run('emp-1', 'jane@example.com', 'Jane', 'Doe');
+    `);
+    insertEmployee.run('emp-1', 'jane@example.com', 'Jane', 'Doe');
+    insertEmployee.run(
+      'emp-pending',
+      'pending@example.com',
+      'Pending',
+      'Employee',
+    );
+    insertEmployee.run(
+      'emp-unmapped',
+      'unmapped@example.com',
+      'Unmapped',
+      'Employee',
+    );
     await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb });
     appDb.replaceMapping(
       'entity-employee',
@@ -256,19 +269,43 @@ describe('polling processes', () => {
       'system-hr',
       'emp-1',
     );
+    const insertMapping = appDb.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES (?, 'entity-employee', 'system-hr', ?, ?, ?)
+    `);
+    insertMapping.run(
+      'mapping-pending',
+      'canonical-pending',
+      'emp-pending',
+      'PENDING_MANUAL_REVIEW',
+    );
+    insertMapping.run(
+      'mapping-unmapped',
+      'canonical-unmapped',
+      'emp-unmapped',
+      'UNMAPPED',
+    );
 
-    hrDb.prepare('DELETE FROM employees WHERE id = ?').run('emp-1');
+    hrDb.prepare('DELETE FROM employees').run();
     await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb });
 
     expect(appDb.prepare(`
       SELECT state, archived_at FROM mappings
       WHERE entity_id = 'entity-employee'
         AND system_id = 'system-hr'
-        AND external_id = 'emp-1'
-    `).get()).toEqual({
+        AND state = 'ARCHIVED'
+      ORDER BY external_id
+    `).all()).toEqual([{
       state: 'ARCHIVED',
       archived_at: expect.any(String),
-    });
+    }, {
+      state: 'ARCHIVED',
+      archived_at: expect.any(String),
+    }, {
+      state: 'ARCHIVED',
+      archived_at: expect.any(String),
+    }]);
     hrDb.close();
   });
 
@@ -867,14 +904,14 @@ describe('employee reconciliation process', () => {
     await process.run();
 
     expect(appDb.prepare(`
-      SELECT state, COUNT(*) AS count
+      SELECT state, archived_at, COUNT(*) AS count
       FROM mappings
       WHERE system_id = 'system-learning'
       GROUP BY state
       ORDER BY state
     `).all()).toEqual([
-      { state: 'ARCHIVED', count: 1 },
-      { state: 'MAPPED', count: 1 },
+      { state: 'ARCHIVED', archived_at: expect.any(String), count: 1 },
+      { state: 'MAPPED', archived_at: null, count: 1 },
     ]);
   });
 
