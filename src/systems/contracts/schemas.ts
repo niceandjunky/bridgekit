@@ -22,6 +22,7 @@ export const canonicalFieldSchema = z
     persistence: z.enum(['persistent', 'transient']),
     columnName: physicalNameSchema.optional(),
     matchingRole: z.enum(['full', 'partial', 'none']).default('none'),
+    partialMatch: z.boolean().default(false),
     normalisation: z.enum(normalisationPolicies).optional(),
     authoritativeSystems: z.array(nameSchema).default([]),
   })
