@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 import {
   EmployeeMatchingRules,
+  deriveMatchingRules,
   loadMatchingRules,
   matchRecords,
   type MatchingRules,
@@ -13,6 +14,16 @@ describe('employee matching rules', () => {
     expect(EmployeeMatchingRules).toEqual({
       fullMatch: ['firstName', 'lastName', 'email'],
       partialMatch: ['email'],
+      normalisation: {
+        firstName: 'trim-lowercase',
+        lastName: 'trim-lowercase',
+        email: 'trim-lowercase',
+      },
+      authoritativeSystems: {
+        firstName: ['hr'],
+        lastName: ['hr'],
+        email: ['hr'],
+      },
     });
   });
 
@@ -94,18 +105,43 @@ describe('employee matching rules', () => {
     ).toBe('PENDING_MANUAL_REVIEW');
   });
 
-  it.each([
-    ['case', 'Ada@Example.com', 'ada@example.com'],
-    ['whitespace', 'ada@example.com', ' ada@example.com'],
-  ])('does not ignore %s differences', (_difference, valueA, valueB) => {
-    const rules = {
-      fullMatch: ['email'],
-      partialMatch: ['email'],
-    };
+  it('normalises registry-backed employee identity fields before matching', () => {
+    expect(matchRecords(
+      {
+        firstName: ' Ada ',
+        lastName: 'Lovelace',
+        email: 'Ada@Example.com ',
+      },
+      {
+        firstName: 'ada',
+        lastName: ' lovelace ',
+        email: 'ada@example.com',
+      },
+      EmployeeMatchingRules,
+    )).toBe('MAPPED');
+  });
 
-    expect(
-      matchRecords({ email: valueA }, { email: valueB }, rules),
-    ).toBe('UNMAPPED');
+  it('retains configured matching fields without normalisation metadata', () => {
+    expect(deriveMatchingRules([{
+      name: 'employeeNumber',
+      type: 'string',
+      persistence: 'persistent',
+      matchingRole: 'full',
+      authoritativeSystems: ['hr'],
+    }])).toEqual({
+      fullMatch: ['employeeNumber'],
+      partialMatch: [],
+      normalisation: { employeeNumber: 'none' },
+      authoritativeSystems: { employeeNumber: ['hr'] },
+    });
+  });
+
+  it('does not treat normalised empty values as identity evidence', () => {
+    expect(matchRecords(
+      { email: '   ', firstName: 'Ada', lastName: 'Lovelace' },
+      { email: '   ', firstName: 'Ada', lastName: 'Lovelace' },
+      EmployeeMatchingRules,
+    )).toBe('UNMAPPED');
   });
 
   it.each([

@@ -33,6 +33,7 @@ export interface CanonicalFieldDefinition {
   readonly persistence: PersistencePolicy;
   readonly columnName?: string;
   readonly matchingRole?: MatchingRole;
+  readonly partialMatch?: boolean;
   readonly normalisation?: NormalisationPolicy;
   readonly authoritativeSystems: readonly string[];
 }

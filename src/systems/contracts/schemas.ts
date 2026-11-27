@@ -22,6 +22,7 @@ export const canonicalFieldSchema = z
     persistence: z.enum(['persistent', 'transient']),
     columnName: physicalNameSchema.optional(),
     matchingRole: z.enum(['full', 'partial', 'none']).default('none'),
+    partialMatch: z.boolean().default(false),
     normalisation: z.enum(normalisationPolicies).optional(),
     authoritativeSystems: z.array(nameSchema).default([]),
   })
@@ -35,7 +36,7 @@ export const canonicalFieldSchema = z
       });
     }
     if (
-      field.matchingRole !== 'none' &&
+      (field.matchingRole !== 'none' || field.partialMatch) &&
       (field.normalisation === undefined || field.normalisation === 'none')
     ) {
       context.addIssue({

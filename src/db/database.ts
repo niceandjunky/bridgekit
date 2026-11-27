@@ -198,7 +198,7 @@ export interface AppPersistence {
     entityId: string,
     mapping: ReconciliationMappingUpdate,
   ): void;
-  archiveSupersededPendingMappings(
+  archiveSupersededReconciliationMappings(
     entityId: string,
     logs: readonly PersistedSyncLog[],
     desiredMappings: ReadonlyMap<string, readonly ReconciliationMappingUpdate[]>,
@@ -919,7 +919,7 @@ class SqliteAppPersistence implements AppPersistence {
         FROM mappings
         WHERE entity_id = ?
           AND system_id = ?
-          AND state = 'MAPPED'
+          AND state != 'ARCHIVED'
       `).all(entityId, systemId) as Array<{ id: string; external_id: string }>;
       const archiveMapping = this.database.prepare(`
         UPDATE mappings
@@ -1092,7 +1092,7 @@ class SqliteAppPersistence implements AppPersistence {
     );
   }
 
-  public archiveSupersededPendingMappings(
+  public archiveSupersededReconciliationMappings(
     entityId: string,
     logs: readonly PersistedSyncLog[],
     desiredMappings: ReadonlyMap<string, readonly ReconciliationMappingUpdate[]>,
@@ -1100,31 +1100,33 @@ class SqliteAppPersistence implements AppPersistence {
   ): void {
     const archive = this.database.prepare(`
       UPDATE mappings
-      SET state = 'ARCHIVED', updated_at = CURRENT_TIMESTAMP
+      SET
+        state = 'ARCHIVED',
+        updated_at = CURRENT_TIMESTAMP,
+        archived_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `);
     for (const log of logs) {
-      const pending = this.database.prepare(`
+      const superseded = this.database.prepare(`
         SELECT id, internal_id
         FROM mappings
         WHERE entity_id = ?
           AND system_id = ?
           AND external_id = ?
-          AND state = 'PENDING_MANUAL_REVIEW'
+          AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED')
       `).all(
         entityId,
         log.system_id,
         log.external_id,
       ) as Array<{ id: string; internal_id: string }>;
-      const desiredPending = new Set(
+      const desiredActive = new Set(
         (desiredMappings.get(log.id) ?? [])
-          .filter((mapping) => mapping.state === 'PENDING_MANUAL_REVIEW')
           .map((mapping) => mapping.internalId),
       );
-      for (const mapping of pending) {
+      for (const mapping of superseded) {
         if (
-          outcomes.get(log.id) !== 'PENDING_MANUAL_REVIEW' ||
-          !desiredPending.has(mapping.internal_id)
+          outcomes.get(log.id) === undefined ||
+          !desiredActive.has(mapping.internal_id)
         ) {
           archive.run(mapping.id);
         }
