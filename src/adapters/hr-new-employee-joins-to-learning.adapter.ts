@@ -43,14 +43,14 @@ export class HrNewEmployeeJoinsToLearningAdapter
       return { employee };
     }
 
-    const managerLearningId = await context.appClient.getMapping(
+    const managerLearningId = await context.appClient.resolveMapping(
       'entity-employee',
       employee.managerId,
       this.targetSystem,
     );
     if (managerLearningId === null) {
       throw new AppClientError(
-        'getMapping',
+        'resolveMapping',
         'MAPPING_NOT_FOUND',
         new Error(`No Learning mapping exists for manager ${employee.managerId}`),
       );

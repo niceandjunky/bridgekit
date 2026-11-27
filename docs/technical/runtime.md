@@ -44,6 +44,10 @@ The selected branch is exclusive. Mixing variables from a different Connection T
 
 The configured APP Database is authoritative for Triggers, Actions, Results, mappings, retry state, and operational history. Webhook ingestion writes a pending Trigger before returning `202`; Trigger Processing later atomically creates a complete Action set; Action Delivery records target outcomes independently.
 
+Migration 14 materialises separate `Person` and `Employee` records with APP-owned UUIDs, lifecycle timestamps, and soft deletion. Only the registry-declared persistent Person projection and Employee relationships are stored; inherited Person fields are not copied into the Employee table. Startup fails when these tables drift from the registry or their required foreign keys are missing.
+
+System Mappings retain external identifiers separately from canonical UUIDs. A canonical identity and an external identity each have at most one active mapping per entity and System. Replacing either side archives the prior active mapping. Successful source polling archives active mappings for external records absent from the current snapshot; APP identity records remain until their active required mappings and roles have been removed.
+
 The default development path is `.data/app.db`. Inspect it with `./scripts/query-buffer.sh`. Bridgekit does not contact, replicate to, or backfill an external Core service.
 
 Back up the configured APP Database while Bridgekit is stopped:

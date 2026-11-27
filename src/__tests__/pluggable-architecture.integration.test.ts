@@ -333,9 +333,9 @@ describe('pluggable architecture integration', () => {
     `).get(result.transactionId)).toEqual({ count: 0 });
 
     const appClient = new AppDatabaseClient(database);
-    vi.spyOn(appClient, 'createMapping').mockRejectedValueOnce(
+    vi.spyOn(appClient, 'replaceMapping').mockRejectedValueOnce(
       new AppClientError(
-        'createMapping',
+        'replaceMapping',
         'DATABASE_UNAVAILABLE',
         new Error('temporary APP write failure'),
       ),
@@ -386,7 +386,7 @@ describe('pluggable architecture integration', () => {
     expect(database.prepare(`
       SELECT status FROM triggers WHERE id = ?
     `).get(result.transactionId)).toEqual({ status: 'processed' });
-    expect(await appClient.getMapping(
+    expect(await appClient.resolveMapping(
       EMPLOYEE_ENTITY_ID,
       'employee-42',
       LEARNING_SYSTEM_ID,

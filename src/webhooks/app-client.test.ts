@@ -24,7 +24,7 @@ describe('MockAppClient', () => {
     const client = new MockAppClient();
 
     await expect(
-      client.getMapping('entity-employee', 'employee-123', 'learning'),
+      client.resolveMapping('entity-employee', 'employee-123', 'learning'),
     ).resolves.toBeNull();
   });
 
@@ -37,7 +37,7 @@ describe('MockAppClient', () => {
     }]);
 
     await expect(
-      client.getMapping(
+      client.resolveMapping(
         'entity-employee',
         'employee-123',
         'learning',
@@ -62,7 +62,7 @@ describe('MockAppClient', () => {
     );
 
     await expect(
-      client.getMapping(
+      client.resolveMapping(
         'entity-employee',
         'employee-123',
         'learning',
@@ -101,12 +101,12 @@ describe('AppDatabaseClient errors', () => {
       const client = new AppDatabaseClient(database);
 
       const error = await client
-        .getMapping('entity-employee', 'employee-123', 'learning')
+        .resolveMapping('entity-employee', 'employee-123', 'learning')
         .catch((caught: unknown) => caught);
 
       expect(error).toBeInstanceOf(AppClientError);
       expect(error).toMatchObject({
-        operation: 'getMapping',
+        operation: 'resolveMapping',
         reason: 'DATABASE_UNAVAILABLE',
       });
     } finally {
@@ -121,12 +121,12 @@ describe('AppDatabaseClient errors', () => {
       const client = new AppDatabaseClient(database);
 
       const error = await client
-        .createMapping('entity-employee', 'employee-123', 'unknown-system', 'LEARN-42')
+        .replaceMapping('entity-employee', 'employee-123', 'unknown-system', 'LEARN-42')
         .catch((caught: unknown) => caught);
 
       expect(error).toBeInstanceOf(AppClientError);
       expect(error).toMatchObject({
-        operation: 'createMapping',
+        operation: 'replaceMapping',
         reason: 'CONSTRAINT_VIOLATION',
       });
     } finally {
@@ -211,7 +211,7 @@ describe('AppDatabaseClient', () => {
       const client = new AppDatabaseClient(database);
 
       await expect(
-        client.getMapping(
+        client.resolveMapping(
           'entity-employee',
           'employee-123',
           'learning',
@@ -242,7 +242,7 @@ describe('AppDatabaseClient', () => {
       const client = new AppDatabaseClient(database);
 
       await expect(
-        client.getMapping(
+        client.resolveMapping(
           'entity-employee',
           'employee-123',
           'learning',
@@ -273,7 +273,7 @@ describe('AppDatabaseClient', () => {
       const client = new AppDatabaseClient(database);
 
       await expect(
-        client.getMapping(
+        client.resolveMapping(
           'entity-employee',
           'employee-123',
           'learning',
@@ -291,13 +291,13 @@ describe('AppDatabaseClient', () => {
       seedAppRegistry(database);
       const client = new AppDatabaseClient(database);
 
-      await client.createMapping(
+      await client.replaceMapping(
         'entity-employee',
         'employee-123',
         'learning',
         'LEARN-42',
       );
-      await client.createMapping(
+      await client.replaceMapping(
         'entity-employee',
         'employee-123',
         'learning',
@@ -305,7 +305,7 @@ describe('AppDatabaseClient', () => {
       );
 
       await expect(
-        client.getMapping(
+        client.resolveMapping(
           'entity-employee',
           'employee-123',
           'learning',
@@ -324,13 +324,13 @@ describe('AppDatabaseClient', () => {
       const client = new AppDatabaseClient(database);
       const externalSystem = 'learning';
 
-      await client.createMapping(
+      await client.replaceMapping(
         'entity-employee',
         'employee-123',
         externalSystem,
         'LEARN-41',
       );
-      await client.createMapping(
+      await client.replaceMapping(
         'entity-employee',
         'employee-123',
         externalSystem,
@@ -357,7 +357,7 @@ describe('AppDatabaseClient', () => {
         externalSystem,
         'LEARN-42',
       );
-      await expect(client.getMapping(
+      await expect(client.resolveMapping(
         'entity-employee',
         'employee-123',
         externalSystem,
@@ -370,6 +370,110 @@ describe('AppDatabaseClient', () => {
         { external_id: 'LEARN-41', state: 'ARCHIVED', archived_at: expect.any(String) },
         { external_id: 'LEARN-42', state: 'ARCHIVED', archived_at: expect.any(String) },
       ]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('archives the reverse mapping when an external identifier moves', async () => {
+    for (const createClient of [
+      () => new MockAppClient(),
+      () => {
+        const database = initializeDatabase(':memory:');
+        seedAppRegistry(database);
+        return {
+          client: new AppDatabaseClient(database),
+          close: () => database.close(),
+          database,
+        };
+      },
+    ]) {
+      const instance = createClient();
+      const client = 'client' in instance ? instance.client : instance;
+      const database = 'database' in instance ? instance.database : undefined;
+
+      try {
+        await client.replaceMapping(
+          'entity-employee',
+          'employee-1',
+          'learning',
+          'LEARN-42',
+        );
+        await client.replaceMapping(
+          'entity-employee',
+          'employee-2',
+          'learning',
+          'LEARN-42',
+        );
+
+        await expect(client.resolveMapping(
+          'entity-employee',
+          'employee-1',
+          'learning',
+        )).resolves.toBeNull();
+        await expect(client.resolveMapping(
+          'entity-employee',
+          'employee-2',
+          'learning',
+        )).resolves.toBe('LEARN-42');
+        if (database !== undefined) {
+          expect(database.prepare(`
+            SELECT internal_id, state FROM mappings
+            ORDER BY internal_id
+          `).all()).toEqual([
+            { internal_id: 'employee-1', state: 'ARCHIVED' },
+            { internal_id: 'employee-2', state: 'MAPPED' },
+          ]);
+        }
+      } finally {
+        if ('close' in instance) {
+          instance.close();
+        }
+      }
+    }
+  });
+
+  it('rejects inactive relationship references', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      const client = new AppDatabaseClient(database);
+      const person = await client.createPerson({});
+      await client.softDeletePerson(person.id);
+
+      await expect(client.createEmployee({
+        personId: person.id,
+      })).rejects.toMatchObject({
+        operation: 'createEmployee',
+        reason: 'CONSTRAINT_VIOLATION',
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('scopes active mapping deletion guards by entity', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      seedAppRegistry(database);
+      database.prepare(`
+        INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
+      `).run('entity-person', 'Person', '{}');
+      const client = new AppDatabaseClient(database);
+      const person = await client.createPerson({});
+      const employee = await client.createEmployee({ personId: person.id });
+      await client.replaceMapping(
+        'entity-person',
+        employee.id,
+        'learning',
+        'PERSON-1',
+      );
+
+      await client.softDeleteEmployee(employee.id);
+      await expect(client.loadEmployee(employee.id)).resolves.toMatchObject({
+        deletedAt: expect.any(String),
+      });
     } finally {
       database.close();
     }
@@ -388,7 +492,7 @@ describe('AppDatabaseClient', () => {
         personId: reportPerson.id,
         managerEmployeeId: manager.id,
       });
-      await client.createMapping(
+      await client.replaceMapping(
         'entity-employee',
         manager.id,
         'learning',
@@ -430,13 +534,13 @@ describe('AppDatabaseClient', () => {
       seedAppRegistry(database);
       const client = new AppDatabaseClient(database);
 
-      await client.createMapping(
+      await client.replaceMapping(
         'entity-employee',
         'employee-123',
         'learning',
         'LEARN-41',
       );
-      await client.createMapping(
+      await client.replaceMapping(
         'entity-employee',
         'employee-123',
         'learning',
@@ -444,7 +548,7 @@ describe('AppDatabaseClient', () => {
       );
 
       await expect(
-        client.getMapping(
+        client.resolveMapping(
           'entity-employee',
           'employee-123',
           'learning',
