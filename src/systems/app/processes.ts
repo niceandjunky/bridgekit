@@ -260,6 +260,8 @@ export async function reconcileEmployeeRecords(
   );
 
   try {
+    const matchingRules =
+      dependencies.matchingRules ?? EmployeeMatchingRules;
     const sourceLogs = selectLatestSyncLogs(database, dependencies, true);
     const targetLogs = selectLatestSyncLogs(database, dependencies, false);
     const source = sourceLogs.map((log) =>
@@ -276,7 +278,7 @@ export async function reconcileEmployeeRecords(
           state: matchRecords(
             sourceRecord.record,
             targetRecord.record,
-            dependencies.matchingRules ?? EmployeeMatchingRules,
+            matchingRules,
           ),
         }))
         .filter((candidate) => candidate.state !== 'UNMAPPED'),
@@ -296,6 +298,15 @@ export async function reconcileEmployeeRecords(
         outcomes.set(parsed.log.id, 'MAPPED');
       }
     }
+    reviewMappedAuthorityConflicts(
+      database,
+      dependencies,
+      allRecords,
+      matchingRules,
+      outcomes,
+      desiredMappings,
+      sharedPendingIdentities,
+    );
 
     for (const component of candidateComponents) {
       const group = component.groups[0];
@@ -303,7 +314,7 @@ export async function reconcileEmployeeRecords(
       if (
         hasAuthoritativeConflict(
           component.records,
-          dependencies.matchingRules ?? EmployeeMatchingRules,
+          matchingRules,
         )
       ) {
         queuePendingGroup(
@@ -618,6 +629,39 @@ function parseEmployeeSyncLog(
     log,
     record: recordSchema.parse(JSON.parse(log.payload)),
   };
+}
+
+function reviewMappedAuthorityConflicts(
+  database: AppPersistence,
+  dependencies: ReconciliationProcessDependencies,
+  records: readonly ParsedSyncLog[],
+  rules: MatchingRules,
+  outcomes: Map<string, ReconciliationState>,
+  desiredMappings: Map<string, ReconciliationMappingPlan[]>,
+  sharedPendingIdentities: ReadonlySet<string>,
+): void {
+  const recordsByIdentity = new Map<string, ParsedSyncLog[]>();
+  for (const parsed of records) {
+    const identity = findMappedIdentity(database, dependencies, parsed.log);
+    if (identity === undefined) {
+      continue;
+    }
+    const group = recordsByIdentity.get(identity) ?? [];
+    group.push(parsed);
+    recordsByIdentity.set(identity, group);
+  }
+  for (const group of recordsByIdentity.values()) {
+    if (group.length > 1 && hasAuthoritativeConflict(group, rules)) {
+      queuePendingGroup(
+        database,
+        dependencies,
+        group,
+        outcomes,
+        desiredMappings,
+        sharedPendingIdentities,
+      );
+    }
+  }
 }
 
 function queuePendingGroup(
