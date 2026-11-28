@@ -71,7 +71,11 @@ export {
   InMemoryLearningClient,
   LearningApiDriver,
 } from './targets/learning-client.js';
-export { ActionDeliveryDriverRegistry } from './targets/action-delivery-driver.js';
+export {
+  ActionDeliveryDriverRegistry,
+  createActionDeliveryDriverRegistry,
+  createCompatibilityActionDeliveryDriverContributions,
+} from './targets/action-delivery-driver.js';
 export type {
   AppClient,
   AppIdentifier,
@@ -85,6 +89,9 @@ export type {
 export type {
   ActionDeliveryConnectionType,
   ActionDeliveryDriver,
+  ActionDeliveryDriverContribution,
+  ActionDeliveryDriverFactory,
+  ActionDeliveryDriverFactoryContext,
   DeliveryOutcome,
   DeliveryRequest,
   DeliverySuccess,

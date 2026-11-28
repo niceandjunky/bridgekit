@@ -8,6 +8,82 @@ import type { ContractRegistry } from './contracts/types.js';
 import { bootstrap, getSystemConnection } from './bootstrap.js';
 
 describe('bootstrap', () => {
+  it('constructs a Driver registry from host factories and configured bindings', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const driver = {
+      deliver: vi.fn().mockResolvedValue({ status: 'success' }),
+    };
+    const factory = vi.fn().mockReturnValue(driver);
+    const createWorkerScheduler = vi.fn().mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    const context = await bootstrap({
+      contribution: {
+        drivers: [{
+          name: 'learning-api',
+          system: 'learning',
+          connectionType: 'api',
+          requiredRuntimeConfiguration: ['apiUrl', 'apiToken'],
+          factory,
+        }],
+      },
+      registry: {
+        app: { enabled: true },
+        learning: { enabled: true },
+      },
+      policies: [],
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        MOCK_OUTBOUND: 'false',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
+      },
+      actionDeliveryDriverModule: '/fixtures/host-contribution.js',
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        initializeSystemConnection: vi.fn().mockResolvedValue({}),
+        createWorkerScheduler,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(factory).toHaveBeenCalledWith({
+      connection: {
+        type: 'api',
+        apiUrl: 'https://learning.example.test/api',
+        apiToken: 'learning-token',
+      },
+      mockOutbound: false,
+    });
+    expect(context.driverRegistry.resolve('learning', 'api')).toBe(driver);
+    const jobs = createWorkerScheduler.mock.calls[0]?.[0].jobs;
+    const actionDeliveryWorker = jobs.find(
+      (worker: { name: string }) => worker.name === 'action-delivery-worker',
+    );
+    expect(actionDeliveryWorker.worker.workerData).toEqual(expect.objectContaining({
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-token',
+        },
+      },
+      actionDeliveryDriverModules: ['/fixtures/host-contribution.js'],
+    }));
+    expect(actionDeliveryWorker.worker.workerData).not.toHaveProperty(
+      'learningApiUrl',
+    );
+    expect(actionDeliveryWorker.worker.workerData).not.toHaveProperty(
+      'learningApiToken',
+    );
+  });
+
   it('passes operation contracts to both durable worker jobs', async () => {
     const database = {
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
@@ -704,13 +780,28 @@ describe('bootstrap', () => {
       (worker: { name: string }) => worker.name === 'action-delivery-worker',
     ).worker.workerData).toEqual(expect.objectContaining({
       dbPath: '/data/custom-bridgekit.db',
-      systemConnectionTypes: {
-        hr: 'api',
-        learning: 'api',
+      systemConnections: {
+        hr: {
+          type: 'api',
+          apiUrl: 'https://hr.example.test/api',
+          apiToken: 'hr-token',
+        },
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-token',
+        },
       },
-      learningApiUrl: 'https://learning.example.test/api',
-      learningApiToken: 'learning-token',
     }));
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'action-delivery-worker',
+    ).worker.workerData).not.toHaveProperty('learningApiUrl');
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'action-delivery-worker',
+    ).worker.workerData).not.toHaveProperty('learningApiToken');
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'action-delivery-worker',
+    ).worker.workerData).not.toHaveProperty('learningConnectionString');
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'cleanup-worker',
     ).worker.workerData).toEqual({
@@ -747,10 +838,12 @@ describe('bootstrap', () => {
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'action-delivery-worker',
     ).worker.workerData).toEqual(expect.objectContaining({
-      systemConnectionTypes: {
-        learning: 'sqlite',
+      systemConnections: {
+        learning: {
+          type: 'sqlite',
+          connectionString: '/data/learning.db',
+        },
       },
-      learningConnectionString: '/data/learning.db',
     }));
   });
 
