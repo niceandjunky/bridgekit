@@ -85,14 +85,19 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       prepared = { operation: 'updateEmployee', payload: parsed.data };
     }
 
-    const outcome = this.sqlite.execute((database) =>
-      prepared.operation === 'createEmployee'
+    const outcome = this.sqlite.execute((database) => {
+      const schemaFailure = validateEmployeeSchema(database);
+      if (schemaFailure !== undefined) {
+        return schemaFailure;
+      }
+      return prepared.operation === 'createEmployee'
         ? this.createEmployee(database, prepared.payload)
         : this.updateEmployee(
           database,
           request.targetId ?? '',
           prepared.payload,
-        ));
+        );
+    });
     return outcome.ok ? outcome.value : learningSqliteFailure(outcome);
   }
 
@@ -181,15 +186,6 @@ function learningSqliteFailure(failure: SqliteFailure): DeliveryOutcome {
       message: `Learning SQLite rejected the Action: ${failure.detail}`,
     };
   }
-  if (
-    failure.code === 'SQLITE_ERROR'
-    && isMissingSchemaError(failure.detail)
-  ) {
-    return {
-      status: 'terminal_failure',
-      message: `Learning SQLite schema is invalid: ${failure.detail}`,
-    };
-  }
   return {
     status: 'retryable_failure',
     ambiguous: failure.ambiguous,
@@ -201,11 +197,41 @@ function learningSqliteFailure(failure: SqliteFailure): DeliveryOutcome {
   };
 }
 
-function isMissingSchemaError(message: string): boolean {
-  const normalized = message.toLowerCase();
-  return normalized.includes('no such table')
-    || normalized.includes('no such column')
-    || normalized.includes('has no column named');
+function validateEmployeeSchema(
+  database: Database.Database,
+): DeliveryOutcome | undefined {
+  const columns = database.prepare(`
+    SELECT name
+    FROM pragma_table_info('employees')
+  `).all() as Array<{ name: string }>;
+  if (columns.length === 0) {
+    return {
+      status: 'terminal_failure',
+      message: 'Learning SQLite schema is invalid: no such table: employees',
+    };
+  }
+
+  const presentColumns = new Set(columns.map(({ name }) => name));
+  const requiredColumns = [
+    'id',
+    'employeeId',
+    'firstName',
+    'lastName',
+    'email',
+    'department',
+    'startDate',
+    'managerId',
+  ];
+  const missingColumn = requiredColumns.find(
+    (column) => !presentColumns.has(column),
+  );
+  if (missingColumn !== undefined) {
+    return {
+      status: 'terminal_failure',
+      message: `Learning SQLite schema is invalid: no column named ${missingColumn}`,
+    };
+  }
+  return undefined;
 }
 
 function invalidPayload(label: 'payload' | 'update', error: z.ZodError): DeliveryOutcome {
