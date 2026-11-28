@@ -19,12 +19,10 @@ import {
   type ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
 import {
+  emptyEntityPersistenceContribution,
   EntityPersistenceRegistry,
   type EntityPersistenceContribution,
 } from '../engine/contracts/entity-persistence.js';
-import {
-  personEmployeeEntityPersistence,
-} from '../systems/app/entity-persistence.js';
 
 export {
   DeliveryError,
@@ -80,7 +78,7 @@ export class TriggerProcessor {
     this.now = options.now ?? (() => new Date());
     this.operationRegistry = options.operationRegistry;
     this.entityPersistence = new EntityPersistenceRegistry(
-      options.entityPersistence ?? personEmployeeEntityPersistence,
+      options.entityPersistence ?? emptyEntityPersistenceContribution,
     );
   }
 

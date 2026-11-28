@@ -169,6 +169,10 @@ const compatibilityActionDeliveryDriverModule = path.join(
   path.dirname(modulePath),
   `action-delivery-drivers${workerExtension}`,
 );
+const compatibilityEntityPersistenceModule = path.join(
+  path.dirname(modulePath),
+  `app/entity-persistence${workerExtension}`,
+);
 
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
@@ -199,6 +203,9 @@ function createDefaultWorkerJobs(
           dbPath: appConnection,
           driver: appConfig.type,
           operationContracts: operationRegistry.serialize(),
+          entityPersistenceModules: [
+            compatibilityEntityPersistenceModule,
+          ],
           ...(processReactionModule === undefined
             ? {}
             : { processReactionModule }),

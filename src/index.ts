@@ -63,6 +63,7 @@ export type {
   EntityPersistenceContributionInput,
   EntityPersistenceDatabase,
   EntityPersistenceStatement,
+  EntityRepository,
   EntityRepositoryContribution,
 } from './engine/contracts/entity-persistence.js';
 export type {

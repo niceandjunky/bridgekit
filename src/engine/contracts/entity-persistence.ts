@@ -33,6 +33,17 @@ export interface EntityRepositoryContribution {
   readonly repository: object;
 }
 
+export interface EntityRepository<
+  TRecord,
+  TProjection,
+  TUpdate = TProjection,
+> {
+  create(database: unknown, projection: TProjection): TRecord;
+  load(database: unknown, id: string): TRecord | null;
+  update(database: unknown, id: string, projection: TUpdate): void;
+  softDelete(database: unknown, id: string): void;
+}
+
 export interface EntityMaterializationIntent {
   readonly entityId: string;
   readonly [key: string]: unknown;
@@ -71,6 +82,9 @@ export interface EntityPersistenceContribution {
   readonly materializers: readonly EntityMaterializer[];
 }
 
+export const emptyEntityPersistenceContribution =
+  createEntityPersistenceContribution({});
+
 export function createEntityPersistenceContribution(
   input: EntityPersistenceContributionInput,
 ): EntityPersistenceContribution {
@@ -100,10 +114,20 @@ export function createEntityPersistenceContribution(
 export function mergeEntityPersistenceContributions(
   ...contributions: readonly EntityPersistenceContribution[]
 ): EntityPersistenceContribution {
+  const repositories = new Map<string, EntityRepositoryContribution>();
+  const materializers = new Map<string, EntityMaterializer>();
+  for (const contribution of contributions) {
+    for (const repository of contribution.repositories) {
+      repositories.set(repository.name, repository);
+    }
+    for (const materializer of contribution.materializers) {
+      materializers.set(materializer.entityId, materializer);
+    }
+  }
   return createEntityPersistenceContribution({
     migrations: contributions.flatMap(({ migrations }) => migrations),
-    repositories: contributions.flatMap(({ repositories }) => repositories),
-    materializers: contributions.flatMap(({ materializers }) => materializers),
+    repositories: [...repositories.values()],
+    materializers: [...materializers.values()],
   });
 }
 

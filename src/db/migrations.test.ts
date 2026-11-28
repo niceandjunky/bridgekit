@@ -15,12 +15,13 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import {
   initializeAppPersistence,
-  initializeDatabase,
+  initializeDatabase as initializeDatabaseWithContribution,
 } from './database.js';
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import Database from 'better-sqlite3';
 import {
+  getPersonEmployeeRegistry,
   employeeEntityDefinition,
   personEntityDefinition,
 } from '../systems/contracts/person-employee.registry.js';
@@ -34,6 +35,18 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(__dirname, '../../.test-data/test-app.db');
+
+function initializeDatabase(
+  dbPath?: string,
+  contractRegistry = getPersonEmployeeRegistry(),
+  entityPersistence = personEmployeeEntityPersistence,
+) {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    contractRegistry,
+    entityPersistence,
+  );
+}
 
 describe('Database Migrations', () => {
   beforeEach(() => {

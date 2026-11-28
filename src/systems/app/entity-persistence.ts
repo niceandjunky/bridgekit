@@ -3,6 +3,7 @@ import {
   createEntityPersistenceContribution,
   type EntityMaterializationContext,
   type EntityMaterializationIntent,
+  type EntityRepository,
   type EntityPersistenceDatabase,
 } from '../../engine/contracts/entity-persistence.js';
 import {
@@ -31,58 +32,41 @@ interface EmployeeProjection extends PersistedEmployeeProjection {
   readonly managerEmployeeId?: string | null;
 }
 
-interface PersonRepository {
-  create(
-    database: EntityPersistenceDatabase,
-    projection: PersonProjection,
-  ): { id: string };
-  load(
-    database: EntityPersistenceDatabase,
-    id: string,
-  ): CanonicalPerson | null;
-  update(
-    database: EntityPersistenceDatabase,
-    id: string,
-    projection: PersonProjection,
-  ): void;
-  softDelete(database: EntityPersistenceDatabase, id: string): void;
-}
-
-interface EmployeeRepository {
-  create(
-    database: EntityPersistenceDatabase,
-    projection: EmployeeProjection,
-  ): { id: string };
-  load(
-    database: EntityPersistenceDatabase,
-    id: string,
-  ): CanonicalEmployee | null;
-  update(
-    database: EntityPersistenceDatabase,
-    id: string,
-    projection: Partial<EmployeeProjection>,
-  ): void;
-  softDelete(database: EntityPersistenceDatabase, id: string): void;
-}
+type PersonRepository = EntityRepository<CanonicalPerson, PersonProjection>;
+type EmployeeRepository = EntityRepository<
+  CanonicalEmployee,
+  EmployeeProjection,
+  Partial<EmployeeProjection>
+>;
 
 const personRepository: PersonRepository = {
   create(database, projection) {
-    return persistence(database).createPerson(projection);
+    return persistence(database as EntityPersistenceDatabase)
+      .createPerson(projection);
   },
-  load: (database, id) => persistence(database).loadPerson(id),
+  load: (database, id) => persistence(
+    database as EntityPersistenceDatabase,
+  ).loadPerson(id),
   update: (database, id, projection) =>
-    persistence(database).updatePersonProjection(id, projection),
-  softDelete: (database, id) => persistence(database).softDeletePerson(id),
+    persistence(database as EntityPersistenceDatabase)
+      .updatePersonProjection(id, projection),
+  softDelete: (database, id) =>
+    persistence(database as EntityPersistenceDatabase).softDeletePerson(id),
 };
 
 const employeeRepository: EmployeeRepository = {
   create(database, projection) {
-    return persistence(database).createEmployee(projection);
+    return persistence(database as EntityPersistenceDatabase)
+      .createEmployee(projection);
   },
-  load: (database, id) => persistence(database).loadEmployee(id),
+  load: (database, id) => persistence(
+    database as EntityPersistenceDatabase,
+  ).loadEmployee(id),
   update: (database, id, projection) =>
-    persistence(database).updateEmployeeProjection(id, projection),
-  softDelete: (database, id) => persistence(database).softDeleteEmployee(id),
+    persistence(database as EntityPersistenceDatabase)
+      .updateEmployeeProjection(id, projection),
+  softDelete: (database, id) =>
+    persistence(database as EntityPersistenceDatabase).softDeleteEmployee(id),
 };
 
 export const personEmployeeEntityPersistence =
@@ -121,6 +105,8 @@ export const personEmployeeEntityPersistence =
       },
     ],
   });
+
+export default personEmployeeEntityPersistence;
 
 function materializeEmployee(
   intent: EntityMaterializationIntent,

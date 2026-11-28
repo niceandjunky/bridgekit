@@ -8,12 +8,11 @@ import type {
   PersonProjection,
 } from '../db/database.js';
 import {
+  emptyEntityPersistenceContribution,
   EntityPersistenceRegistry,
   type EntityPersistenceContribution,
+  type EntityRepository,
 } from '../engine/contracts/entity-persistence.js';
-import {
-  personEmployeeEntityPersistence,
-} from '../systems/app/entity-persistence.js';
 
 export type AppIdentifier = string | number;
 
@@ -116,33 +115,12 @@ export interface AppClient {
   ): Promise<void>;
 }
 
-interface PersonRepository {
-  create(
-    database: unknown,
-    projection: PersonProjection,
-  ): CanonicalPerson;
-  load(database: unknown, id: string): CanonicalPerson | null;
-  update(
-    database: unknown,
-    id: string,
-    projection: PersonProjection,
-  ): void;
-  softDelete(database: unknown, id: string): void;
-}
-
-interface EmployeeRepository {
-  create(
-    database: unknown,
-    projection: EmployeeProjection,
-  ): CanonicalEmployee;
-  load(database: unknown, id: string): CanonicalEmployee | null;
-  update(
-    database: unknown,
-    id: string,
-    projection: Partial<EmployeeProjection>,
-  ): void;
-  softDelete(database: unknown, id: string): void;
-}
+type PersonRepository = EntityRepository<CanonicalPerson, PersonProjection>;
+type EmployeeRepository = EntityRepository<
+  CanonicalEmployee,
+  EmployeeProjection,
+  Partial<EmployeeProjection>
+>;
 
 function mappingKey(
   entityId: AppIdentifier,
@@ -162,7 +140,7 @@ export class AppDatabaseClient implements AppClient {
   public constructor(
     private readonly database: AppPersistence,
     contribution: EntityPersistenceContribution =
-      personEmployeeEntityPersistence,
+      emptyEntityPersistenceContribution,
   ) {
     this.entityPersistence = new EntityPersistenceRegistry(contribution);
   }
