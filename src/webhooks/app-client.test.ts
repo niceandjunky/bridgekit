@@ -9,6 +9,9 @@ import {
   AppDatabaseClient,
   MockAppClient,
 } from './app-client.js';
+import {
+  createEntityPersistenceContribution,
+} from '../engine/contracts/entity-persistence.js';
 
 function seedAppRegistry(database: DatabaseConnection): void {
   database.prepare(`
@@ -136,6 +139,41 @@ describe('AppDatabaseClient errors', () => {
 });
 
 describe('AppDatabaseClient', () => {
+  it('uses a host-supplied entity repository', async () => {
+    const database = initializeDatabase(':memory:');
+    const person = {
+      id: 'host-person-1',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      deletedAt: null,
+    };
+    const create = (receivedDatabase: unknown, projection: unknown) => {
+      expect(receivedDatabase).toBe(database);
+      expect(projection).toEqual({ email: 'ada@example.com' });
+      return person;
+    };
+    const client = new AppDatabaseClient(
+      database,
+      createEntityPersistenceContribution({
+        repositories: [{
+          name: 'PersonRepository',
+          entity: 'Person',
+          repository: { create },
+        }],
+      }),
+    );
+
+    try {
+      await expect(client.createPerson({ email: 'ada@example.com' }))
+        .resolves.toBe(person);
+    } finally {
+      database.close();
+    }
+  });
+
   it('creates and loads UUID-backed Person and Employee records', async () => {
     const database = initializeDatabase(':memory:');
 

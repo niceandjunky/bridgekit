@@ -24,12 +24,15 @@ import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
-import {
-  materialiseCanonicalPersonEmployee,
-  validateCanonicalPersonEmployeeSchema,
-} from './migrations/014_canonical_person_employee.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
+import {
+  runEntityPersistenceMigrations,
+  type EntityPersistenceContribution,
+} from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 
 type WithoutDatabase<F> = F extends (
@@ -246,6 +249,7 @@ export interface DatabaseConnection extends AppPersistence {
 export interface AppPersistenceOptions {
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   connection: string;
+  entityPersistence?: EntityPersistenceContribution;
 }
 export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
 
@@ -350,6 +354,8 @@ export interface ReconciliationRunRecord {
 export function initializeDatabase(
   dbPath?: string,
   contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+  entityPersistence: EntityPersistenceContribution =
+    personEmployeeEntityPersistence,
 ): DatabaseConnection {
   const finalPath = dbPath || path.join(__dirname, '../../.data/app.db');
   
@@ -368,7 +374,7 @@ export function initializeDatabase(
   db.pragma('foreign_keys = ON');
   
   try {
-    runMigrations(db, contractRegistry);
+    runMigrations(db, contractRegistry, entityPersistence);
   } catch (error) {
     db.close();
     throw error;
@@ -386,7 +392,11 @@ export function initializeAppPersistence(
       `APP Database driver ${options.driver} is Planned; the only Current driver is sqlite`,
     );
   }
-  return initializeDatabase(options.connection, contractRegistry);
+  return initializeDatabase(
+    options.connection,
+    contractRegistry,
+    options.entityPersistence,
+  );
 }
 
 export function checkAppPersistenceHealth(
@@ -1300,6 +1310,7 @@ class SqliteAppPersistence implements AppPersistence {
 function runMigrations(
   db: Database.Database,
   contractRegistry: ContractRegistry,
+  entityPersistence: EntityPersistenceContribution,
 ): void {
   // Create a schema version table if it doesn't exist
   db.exec(`
@@ -1328,11 +1339,6 @@ function runMigrations(
       name: 'Separate Trigger Processing and Action Delivery state',
       fn: separateProcessingAndDelivery,
     },
-    {
-      version: 14,
-      name: 'Materialise canonical Person and Employee identities',
-      fn: materialiseCanonicalPersonEmployee,
-    },
   ];
 
   for (const migration of migrations) {
@@ -1346,7 +1352,7 @@ function runMigrations(
     }
   }
 
-  validateCanonicalPersonEmployeeSchema(db, contractRegistry);
+  runEntityPersistenceMigrations(db, entityPersistence, contractRegistry);
 }
 
 /**

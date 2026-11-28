@@ -35,6 +35,7 @@ describe('defineHostContribution', () => {
       drivers: [],
       entityRepositories: [],
       migrations: [],
+      materializers: [],
     });
   });
 
@@ -130,6 +131,16 @@ describe('defineHostContribution', () => {
         },
       }],
     })).toThrow('transform');
+  });
+
+  it('keeps APP as a platform projection rather than an external System', () => {
+    expect(() => defineHostContribution({
+      systems: [{
+        name: 'app',
+        label: 'APP',
+        role: 'bidirectional',
+      }],
+    })).toThrow('APP is a platform-owned canonical projection, not a System');
   });
 
   it('rejects duplicate process names', () => {
@@ -319,9 +330,9 @@ describe('defineHostContribution', () => {
   ])('rejects an unregistered $field dependency', ({ contribution, message }) => {
     expect(() => defineHostContribution({
       systems: [{
-        name: 'app',
-        label: 'APP',
-        role: 'bidirectional',
+        name: 'host',
+        label: 'Host',
+        role: 'source',
       }],
       canonicalEntities: [{
         name: 'Entity',

@@ -8,7 +8,7 @@
 
 `npm start` runs the compiled server. Environment and system configuration are validated before the APP Database is opened and migrated. APP Database initialization failure stops startup.
 
-Bootstrap validates the system registry, synchronization policies, and System Connections, then attempts configured external-system initialization and starts Bree. External HR and Learning connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available.
+Bootstrap validates the system registry, synchronization policies, System Connections, and host entity-persistence contribution. It runs engine migrations first, then applies host entity migrations in declared dependency order, and validates registry-to-schema compatibility before external connections or workers initialize. External HR and Learning connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available.
 
 `APP_CONNECTION_TYPE=sqlite` is mandatory. `api`, `postgres`, `mysql`, and `mariadb` are not supported for APP. Higher-level code uses `AppPersistence`; APP SQLite construction and migrations remain inside the database implementation.
 
@@ -44,7 +44,9 @@ The selected branch is exclusive. Mixing variables from a different Connection T
 
 The configured APP Database is authoritative for Triggers, Actions, Results, mappings, retry state, and operational history. Webhook ingestion writes a pending Trigger before returning `202`; Trigger Processing later atomically creates a complete Action set; Action Delivery records target outcomes independently.
 
-Migration 14 materialises separate `Person` and `Employee` records with APP-owned UUIDs, lifecycle timestamps, and soft deletion. Only the registry-declared persistent Person projection and Employee relationships are stored; inherited Person fields are not copied into the Employee table. Startup fails when these tables drift from the registry or their required foreign keys are missing.
+The host-owned compatibility contribution materialises separate `Person` and `Employee` records with APP-owned UUIDs, lifecycle timestamps, and soft deletion. Only the registry-declared persistent Person projection and Employee relationships are stored; inherited Person fields are not copied into the Employee table. Startup records the host migration in a separate entity schema version table and adopts the prior engine-owned migration 14 marker on upgraded databases. Startup fails when these tables drift from the registry or their required foreign keys are missing.
+
+Entity repositories and materializers are registered alongside those reviewed migrations. Trigger Processing invokes the registered materializer and AppClient invokes the registered repositories; neither public seam embeds new host-specific SQL. APP remains the platform-owned canonical projection and cannot be registered as an external peer System.
 
 System Mappings retain external identifiers separately from canonical UUIDs. A canonical identity and an external identity each have at most one active mapping per entity and System. Replacing either side archives the prior active mapping. Successful source polling archives active mappings for external records absent from the current snapshot; APP identity records remain until their active required mappings and roles have been removed.
 

@@ -17,6 +17,7 @@ export type {
 export { bootstrap } from './systems/bootstrap.js';
 export {
   defineHostContribution,
+  getEntityPersistenceContribution,
   validateHostDriverContributions,
   validateHostContribution,
 } from './engine/contracts/host-contribution.js';
@@ -40,10 +41,30 @@ export type {
   HostDriverContribution,
   HostEntityRepository,
   HostEntityRepositoryContribution,
+  HostEntityMaterializerContribution,
   HostMigrationContribution,
   HostProcess,
   HostProcessContribution,
 } from './engine/contracts/host-contribution.js';
+export {
+  createEntityPersistenceContribution,
+  EntityPersistenceRegistry,
+  mergeEntityPersistenceContributions,
+  runEntityPersistenceMigrations,
+} from './engine/contracts/entity-persistence.js';
+export type {
+  EntityMaterializationContext,
+  EntityMaterializationIntent,
+  EntityMaterializationResult,
+  EntityMaterializer,
+  EntityMigration,
+  EntityMigrationInput,
+  EntityPersistenceContribution,
+  EntityPersistenceContributionInput,
+  EntityPersistenceDatabase,
+  EntityPersistenceStatement,
+  EntityRepositoryContribution,
+} from './engine/contracts/entity-persistence.js';
 export type {
   ActionOperation,
   ActionOperationContract,

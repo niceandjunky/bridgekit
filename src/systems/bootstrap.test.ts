@@ -157,9 +157,9 @@ describe('bootstrap', () => {
     const contribution = {
       systems: [
         {
-          name: 'app',
-          label: 'APP',
-          role: 'bidirectional',
+          name: 'host',
+          label: 'Host',
+          role: 'source',
         },
       ],
       canonicalEntities: [],
@@ -192,9 +192,9 @@ describe('bootstrap', () => {
     expect(createHostContractRegistry).toHaveBeenCalledWith({
       systems: expect.arrayContaining([
         {
-          name: 'app',
-          label: 'APP',
-          role: 'bidirectional',
+          name: 'host',
+          label: 'Host',
+          role: 'source',
           enabled: true,
         },
         expect.objectContaining({ name: 'hr' }),
@@ -214,15 +214,20 @@ describe('bootstrap', () => {
     });
     expect(context.contribution?.systems).toEqual([
       {
-        name: 'app',
-        label: 'APP',
-        role: 'bidirectional',
+        name: 'host',
+        label: 'Host',
+        role: 'source',
         enabled: true,
       },
     ]);
     expect(initializeDatabase).toHaveBeenCalledWith(
       ':memory:',
       contractRegistry,
+      expect.objectContaining({
+        migrations: expect.any(Array),
+        repositories: expect.any(Array),
+        materializers: expect.any(Array),
+      }),
     );
   });
 
@@ -428,6 +433,11 @@ describe('bootstrap', () => {
     expect(initializeDatabase).toHaveBeenCalledWith(
       ':memory:',
       contractRegistry,
+      expect.objectContaining({
+        migrations: expect.any(Array),
+        repositories: expect.any(Array),
+        materializers: expect.any(Array),
+      }),
     );
     expect(context.contractRegistry).toBe(contractRegistry);
   });
@@ -582,6 +592,11 @@ describe('bootstrap', () => {
     expect(initializeDatabase).toHaveBeenCalledWith(
       ':memory:',
       expect.any(Object),
+      expect.objectContaining({
+        migrations: expect.any(Array),
+        repositories: expect.any(Array),
+        materializers: expect.any(Array),
+      }),
     );
     expect(queryProbe).toHaveBeenCalledOnce();
     expect(context.database).toBe(database);
