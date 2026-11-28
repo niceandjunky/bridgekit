@@ -10,7 +10,7 @@ import {
 import {
   materialiseCanonicalPersonEmployee,
   validateCanonicalPersonEmployeeSchema,
-} from '../../db/migrations/014_canonical_person_employee.js';
+} from './migrations/014_canonical_person_employee.js';
 import type {
   ContractRegistry,
 } from '../contracts/types.js';
@@ -19,7 +19,7 @@ import type {
   CanonicalPerson,
   EmployeeProjection as PersistedEmployeeProjection,
   PersonProjection as PersistedPersonProjection,
-} from '../../db/database.js';
+} from '../../engine/persistence/database.js';
 
 interface PersonProjection extends PersistedPersonProjection {
   readonly firstName?: string | null;

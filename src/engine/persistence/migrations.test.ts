@@ -1,0 +1,1579 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Database migrations test suite
+ * 
+ * Tests that verify SQLite schema matches ADR-0002 design:
+ * - triggers table with correct columns and indexes
+ * - dedup_cache table with correct columns and indexes
+ * - Migrations can be run and are idempotent
+ * - Tables are queryable after migration
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import fs from 'fs';
+import {
+  initializeAppPersistence,
+  initializeDatabase as initializeDatabaseWithContribution,
+} from './database.js';
+import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
+import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
+import Database from 'better-sqlite3';
+import {
+  getPersonEmployeeRegistry,
+  employeeEntityDefinition,
+  personEntityDefinition,
+} from '../../systems/contracts/person-employee.registry.js';
+import {
+  createEntityPersistenceContribution,
+  mergeEntityPersistenceContributions,
+} from '../contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../../systems/app/entity-persistence.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const testDbPath = path.join(__dirname, '../../../.test-data/test-app.db');
+
+function initializeDatabase(
+  dbPath?: string,
+  contractRegistry = getPersonEmployeeRegistry(),
+  entityPersistence = personEmployeeEntityPersistence,
+) {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    contractRegistry,
+    entityPersistence,
+  );
+}
+
+describe('Database Migrations', () => {
+  beforeEach(() => {
+    // Create test data directory if it doesn't exist
+    const testDataDir = path.dirname(testDbPath);
+    if (!fs.existsSync(testDataDir)) {
+      fs.mkdirSync(testDataDir, { recursive: true });
+    }
+    // Clean up any existing test database
+    if (fs.existsSync(testDbPath)) {
+      fs.unlinkSync(testDbPath);
+    }
+  });
+
+  afterEach(() => {
+    // Clean up test database
+    if (fs.existsSync(testDbPath)) {
+      fs.unlinkSync(testDbPath);
+    }
+  });
+
+  describe('APP persistence driver selection', () => {
+    it('rejects a Planned driver without creating or migrating its database', () => {
+      const nonSqlitePath = path.join(
+        path.dirname(testDbPath),
+        'planned-postgres.db',
+      );
+
+      expect(() => initializeAppPersistence({
+        driver: 'postgres',
+        connection: nonSqlitePath,
+      })).toThrow(
+        'APP Database driver postgres is Planned; the only Current driver is sqlite',
+      );
+      expect(fs.existsSync(nonSqlitePath)).toBe(false);
+    });
+
+    it('initializes and exposes the selected SQLite persistence driver', () => {
+      const persistence = initializeAppPersistence({
+        driver: 'sqlite',
+        connection: testDbPath,
+      });
+
+      expect(persistence.driver).toBe('sqlite');
+      expect(() => persistence.checkHealth()).not.toThrow();
+      persistence.close();
+    });
+  });
+
+  describe('triggers table', () => {
+    it('should create triggers table with correct columns', () => {
+      const db = initializeDatabase(testDbPath);
+      
+      // Verify table exists
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='triggers'")
+        .all();
+      expect(tables).toHaveLength(1);
+
+      // Verify columns exist
+      const columns = db.prepare('PRAGMA table_info(triggers)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('id');
+      expect(columnNames).toContain('source_system');
+      expect(columnNames).toContain('event_type');
+      expect(columnNames).toContain('source_id');
+      expect(columnNames).toContain('raw_payload');
+      expect(columnNames).toContain('idempotency_key');
+      expect(columnNames).toContain('created_at');
+      expect(columnNames).toContain('status');
+      expect(columnNames).not.toContain('logged_to_core_at');
+      expect(columnNames).not.toContain('shipped_to_core_at');
+
+      db.close();
+    });
+
+    it('should create correct indexes on triggers table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const indexes = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='triggers'"
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      const indexNames = indexes.map((idx) => idx.name);
+
+      // Verify required indexes exist
+      expect(indexNames).toContain('idx_triggers_source_created');
+      expect(indexNames).toContain('idx_triggers_status');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying triggers', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '123e4567-e89b-12d3-a456-426614174000';
+      const insert = db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      const result = db
+        .prepare('SELECT * FROM triggers WHERE id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.id).toBe(transactionId);
+      expect(result.source_system).toBe('hr');
+      expect(result.event_type).toBe('new-employee-joins');
+      expect(result.source_id).toBe('zellis-event-123');
+      expect(result.status).toBe('pending');
+
+      db.close();
+    });
+
+    it('should enforce primary key constraint on id', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '223e4567-e89b-12d3-a456-426614174000';
+      const insert = db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+
+      insert.run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      // Attempting to insert duplicate should fail
+      expect(() => {
+        insert.run(
+          transactionId,
+          'hr',
+          'new-employee-joins',
+          'zellis-event-456',
+          JSON.stringify({ name: 'Jane Doe' }),
+          `${transactionId}#trigger-2`,
+          'pending'
+        );
+      }).toThrow();
+
+      db.close();
+    });
+
+    it('should enforce unique constraint on idempotency_key', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const insert = db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      const idempotencyKey = 'some-idempotency-key#trigger';
+
+      insert.run(
+        '323e4567-e89b-12d3-a456-426614174000',
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        idempotencyKey,
+        'pending'
+      );
+
+      // Attempting to insert duplicate idempotency_key should fail
+      expect(() => {
+        insert.run(
+          '423e4567-e89b-12d3-a456-426614174000',
+          'hr',
+          'new-employee-joins',
+          'zellis-event-456',
+          JSON.stringify({ name: 'Jane Doe' }),
+          idempotencyKey,
+          'pending'
+        );
+      }).toThrow();
+
+      db.close();
+    });
+  });
+
+  describe('dedup_cache table', () => {
+    it('should create dedup_cache table with correct columns', () => {
+      const db = initializeDatabase(testDbPath);
+
+      // Verify table exists
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='dedup_cache'")
+        .all();
+      expect(tables).toHaveLength(1);
+
+      // Verify columns exist
+      const columns = db.prepare('PRAGMA table_info(dedup_cache)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('source_system');
+      expect(columnNames).toContain('source_id');
+      expect(columnNames).toContain('seen_at');
+
+      db.close();
+    });
+
+    it('should create correct indexes on dedup_cache table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const indexes = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='dedup_cache'"
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      const indexNames = indexes.map((idx) => idx.name);
+
+      // Verify required index exists
+      expect(indexNames).toContain('idx_dedup_cache_seen_at');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying dedup_cache', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const insert = db.prepare(
+        'INSERT INTO dedup_cache (source_system, source_id, seen_at) VALUES (?, ?, ?)'
+      );
+      insert.run('hr', 'zellis-event-123', new Date().toISOString());
+
+      const result = db
+        .prepare('SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?')
+        .get('hr', 'zellis-event-123') as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.source_system).toBe('hr');
+      expect(result.source_id).toBe('zellis-event-123');
+
+      db.close();
+    });
+
+    it('should enforce primary key constraint on (source_system, source_id)', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const insert = db.prepare(
+        'INSERT INTO dedup_cache (source_system, source_id, seen_at) VALUES (?, ?, ?)'
+      );
+      const now = new Date().toISOString();
+
+      insert.run('hr', 'zellis-event-123', now);
+
+      // Attempting to insert duplicate (source_system, source_id) should fail
+      expect(() => {
+        insert.run('hr', 'zellis-event-123', now);
+      }).toThrow();
+
+      db.close();
+    });
+  });
+
+  describe('idempotency', () => {
+    it('should allow running migrations multiple times without errors', () => {
+      const db1 = initializeDatabase(testDbPath);
+      db1.close();
+
+      // Run migrations again on the same database file
+      const db2 = initializeDatabase(testDbPath);
+
+      // Verify tables still exist and are queryable
+      const triggers = db2
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='triggers'")
+        .all();
+      expect(triggers).toHaveLength(1);
+
+      const dedupCache = db2
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='dedup_cache'")
+        .all();
+      expect(dedupCache).toHaveLength(1);
+
+      const actions = db2
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='actions'")
+        .all();
+      expect(actions).toHaveLength(1);
+
+      const results = db2
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='results'")
+        .all();
+      expect(results).toHaveLength(1);
+
+      db2.close();
+    });
+
+    it('should not lose existing data when migrations are run again', () => {
+      const db1 = initializeDatabase(testDbPath);
+
+      const transactionId = '523e4567-e89b-12d3-a456-426614174000';
+      const insert = db1.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      db1.close();
+
+      // Run migrations again
+      const db2 = initializeDatabase(testDbPath);
+
+      const result = db2
+        .prepare('SELECT * FROM triggers WHERE id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.id).toBe(transactionId);
+
+      db2.close();
+    });
+  });
+
+  describe('actions table', () => {
+    it('should migrate legacy queued actions to PENDING idempotently', () => {
+      const setupDb = initializeDatabase(testDbPath);
+      setupDb.exec(`
+        DROP TABLE actions;
+        CREATE TABLE actions (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL UNIQUE,
+          action_type TEXT NOT NULL,
+          status TEXT DEFAULT 'queued',
+          raw_payload JSON,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+        )
+      `);
+      setupDb.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload) VALUES (?, ?, ?, ?, ?)'
+      ).run(
+        'legacy-status-trigger',
+        'hr',
+        'legacy-event',
+        'legacy-source',
+        '{}'
+      );
+      setupDb.prepare(
+        'INSERT INTO actions (id, transaction_id, action_type, status) VALUES (?, ?, ?, ?)'
+      ).run('legacy-status-action', 'legacy-status-trigger', 'legacy_action', 'queued');
+      setupDb.prepare(
+        'DELETE FROM _schema_version WHERE version = ?'
+      ).run(6);
+      setupDb.close();
+
+      const db = initializeDatabase(testDbPath);
+      const action = db
+        .prepare('SELECT status FROM actions WHERE id = ?')
+        .get('legacy-status-action') as { status: string };
+
+      expect(action.status).toBe('PENDING');
+
+      const rerunDb = initializeDatabase(testDbPath);
+      const rerunAction = rerunDb
+        .prepare('SELECT status FROM actions WHERE id = ?')
+        .get('legacy-status-action') as { status: string };
+      expect(rerunAction.status).toBe('PENDING');
+
+      rerunDb.close();
+      db.close();
+    });
+
+    it('should default action status to PENDING and support processing states', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = 'status-action-transaction';
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload) VALUES (?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'status-event',
+        JSON.stringify({ name: 'Status Test' })
+      );
+
+      db.prepare(
+        'INSERT INTO actions (id, transaction_id, target_system) VALUES (?, ?, ?)'
+      ).run('status-action', transactionId, 'hr');
+
+      const action = db
+        .prepare('SELECT status FROM actions WHERE id = ?')
+        .get('status-action') as { status: string };
+
+      expect(action.status).toBe('PENDING');
+
+      for (const status of ['PENDING', 'FAILED', 'PROCESSING']) {
+        expect(() =>
+          db.prepare(
+            'UPDATE actions SET status = ? WHERE id = ?'
+          ).run(status, 'status-action')
+        ).not.toThrow();
+      }
+
+      db.close();
+    });
+
+    it('should create actions table with correct columns', () => {
+      const db = initializeDatabase(testDbPath);
+
+      // Verify table exists
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='actions'")
+        .all();
+      expect(tables).toHaveLength(1);
+
+      // Verify columns exist
+      const columns = db.prepare('PRAGMA table_info(actions)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('id');
+      expect(columnNames).toContain('transaction_id');
+      expect(columnNames).toContain('action_index');
+      expect(columnNames).toContain('target_system');
+      expect(columnNames).toContain('transformed_payload');
+      expect(columnNames).toContain('status');
+      expect(columnNames).toContain('idempotency_key');
+      expect(columnNames).toContain('created_at');
+      expect(columnNames).toContain('updated_at');
+      expect(columnNames).not.toContain('logged_to_core_at');
+
+      db.close();
+    });
+
+    it('should create correct indexes on actions table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const indexes = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='actions'"
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      const indexNames = indexes.map((idx) => idx.name);
+
+      expect(indexNames).toContain('idx_actions_transaction_id');
+      expect(indexNames).toContain('idx_actions_status');
+      expect(indexNames).toContain('idx_actions_status_updated_at');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying actions', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '623e4567-e89b-12d3-a456-426614174000';
+      const actionId = '723e4567-e89b-12d3-a456-426614174000';
+      
+      // Insert prerequisite trigger first
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+      
+      const insert = db.prepare(
+        'INSERT INTO actions (id, transaction_id, target_system, status, transformed_payload) VALUES (?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        actionId,
+        transactionId,
+        'learning',
+        'PENDING',
+        JSON.stringify({ bufferType: 'mock' })
+      );
+
+      const result = db
+        .prepare('SELECT * FROM actions WHERE transaction_id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.target_system).toBe('learning');
+      expect(result.status).toBe('PENDING');
+
+      db.close();
+    });
+
+    it('should enforce unique constraint on (transaction_id, action_index)', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = '823e4567-e89b-12d3-a456-426614174000';
+      
+      // Insert prerequisite trigger first
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+      
+      const insert = db.prepare(
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
+      );
+
+      insert.run(
+        '923e4567-e89b-12d3-a456-426614174000',
+        transactionId,
+        0,
+        'learning',
+        'PENDING'
+      );
+
+      expect(() => {
+        insert.run(
+          'a23e4567-e89b-12d3-a456-426614174000',
+          transactionId,
+          0,
+          'learning',
+          'PENDING'
+        );
+      }).toThrow();
+
+      db.close();
+    });
+  });
+
+  describe('results table', () => {
+    it('should create results table with correct columns', () => {
+      const db = initializeDatabase(testDbPath);
+
+      // Verify table exists
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='results'")
+        .all();
+      expect(tables).toHaveLength(1);
+
+      // Verify columns exist
+      const columns = db.prepare('PRAGMA table_info(results)').all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      const columnNames = columns.map((col) => col.name);
+
+      expect(columnNames).toContain('id');
+      expect(columnNames).toContain('transaction_id');
+      expect(columnNames).toContain('action_index');
+      expect(columnNames).toContain('http_status');
+      expect(columnNames).toContain('response_payload');
+      expect(columnNames).toContain('status');
+      expect(columnNames).toContain('message');
+      expect(columnNames).toContain('idempotency_key');
+      expect(columnNames).toContain('created_at');
+      expect(columnNames).not.toContain('logged_to_core_at');
+
+      db.close();
+    });
+
+    it('should create correct indexes on results table', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const indexes = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='results'"
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      const indexNames = indexes.map((idx) => idx.name);
+
+      expect(indexNames).toContain('idx_results_transaction_id');
+      expect(indexNames).toContain('idx_results_status');
+
+      db.close();
+    });
+
+    it('should allow inserting and querying results', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = 'b23e4567-e89b-12d3-a456-426614174000';
+      const actionId = 'c23e4567-e89b-12d3-a456-426614174000';
+      const resultId = 'd23e4567-e89b-12d3-a456-426614174000';
+
+      // Insert prerequisite trigger and action first
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      db.prepare(
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
+      ).run(
+        actionId,
+        transactionId,
+        0,
+        'learning',
+        'PENDING'
+      );
+
+      const insert = db.prepare(
+        'INSERT INTO results (id, transaction_id, action_index, status, message, response_payload) VALUES (?, ?, ?, ?, ?, ?)'
+      );
+      insert.run(
+        resultId,
+        transactionId,
+        0,
+        'success',
+        'Action logged to Core successfully',
+        null
+      );
+
+      const result = db
+        .prepare('SELECT * FROM results WHERE transaction_id = ?')
+        .get(transactionId) as Record<string, unknown>;
+
+      expect(result).toBeDefined();
+      expect(result.status).toBe('success');
+      expect(result.message).toBe('Action logged to Core successfully');
+
+      db.close();
+    });
+
+    it('should enforce unique constraint on (transaction_id, action_index)', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const transactionId = 'e23e4567-e89b-12d3-a456-426614174000';
+      
+      // Insert prerequisite trigger and action first
+      db.prepare(
+        'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'zellis-event-123',
+        JSON.stringify({ name: 'John Doe' }),
+        `${transactionId}#trigger`,
+        'pending'
+      );
+
+      const actionId1 = 'g23e4567-e89b-12d3-a456-426614174000';
+      db.prepare(
+        'INSERT INTO actions (id, transaction_id, action_index, target_system, status) VALUES (?, ?, ?, ?, ?)'
+      ).run(
+        actionId1,
+        transactionId,
+        0,
+        'learning',
+        'PENDING'
+      );
+      
+      const insert = db.prepare(
+        'INSERT INTO results (id, transaction_id, action_index, status, message, response_payload) VALUES (?, ?, ?, ?, ?, ?)'
+      );
+
+      insert.run(
+        'f23e4567-e89b-12d3-a456-426614174000',
+        transactionId,
+        0,
+        'success',
+        'First result',
+        null
+      );
+
+      expect(() => {
+        insert.run(
+          'h23e4567-e89b-12d3-a456-426614174000',
+          transactionId,
+          0,
+          'success',
+          'Second result',
+          null
+        );
+      }).toThrow();
+
+      db.close();
+    });
+  });
+
+  describe('database file location', () => {
+    it('should create database at the default APP Database location', () => {
+      const dbPath = path.join(__dirname, '../../../.data/app.db');
+      const dataDir = path.dirname(dbPath);
+
+      // Clean up if exists
+      if (fs.existsSync(dbPath)) {
+        fs.unlinkSync(dbPath);
+      }
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+      }
+
+      const db = initializeDatabase(dbPath);
+
+      expect(fs.existsSync(dbPath)).toBe(true);
+
+      db.close();
+
+      // Clean up
+      fs.unlinkSync(dbPath);
+    });
+  });
+
+  describe('migration #8: pluggable architecture tables', () => {
+    it('runs host entity migrations after engine migrations and validates last', () => {
+      const calls: string[] = [];
+      const hostPersistence = createEntityPersistenceContribution({
+        migrations: [{
+          name: 'host-members',
+          apply: (database) => {
+            const actions = database.prepare(`
+              SELECT name FROM sqlite_master
+              WHERE type = 'table' AND name = 'actions'
+            `).get();
+            expect(actions).toEqual({ name: 'actions' });
+            database.exec(`
+              CREATE TABLE host_members (
+                id TEXT PRIMARY KEY
+              )
+            `);
+            calls.push('apply');
+          },
+          validate: (database) => {
+            expect(database.prepare(`
+              SELECT name FROM sqlite_master
+              WHERE type = 'table' AND name = 'host_members'
+            `).get()).toEqual({ name: 'host_members' });
+            calls.push('validate');
+          },
+        }],
+      });
+      const db = initializeDatabase(
+        testDbPath,
+        undefined,
+        mergeEntityPersistenceContributions(
+          personEmployeeEntityPersistence,
+          hostPersistence,
+        ),
+      );
+
+      try {
+        expect(calls).toEqual(['apply', 'validate']);
+        expect(db.prepare('PRAGMA table_info(people)').all()).toHaveLength(7);
+      } finally {
+        db.close();
+      }
+    });
+
+    it('should create tables, foreign keys, indices, and enforce basic CRUD constraints', () => {
+      const db = initializeDatabase(testDbPath);
+      db.close();
+
+      const rerunDb = initializeDatabase(testDbPath);
+
+      const requiredTables = [
+        'systems',
+        'entities',
+        'mappings',
+        'sync_logs',
+        'polling_runs',
+        'reconciliation_runs',
+      ];
+      const tableNames = rerunDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all() as Array<{ name: string }>;
+      for (const tableName of requiredTables) {
+        expect(tableNames.map((table) => table.name)).toContain(tableName);
+      }
+
+      const systemId = 'sys-hr';
+      rerunDb
+        .prepare(
+          'INSERT INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
+        )
+        .run(systemId, 'HR', 'postgres', 1);
+
+      rerunDb
+        .prepare(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)'
+        )
+        .run('entity-employee', 'Employee', JSON.stringify({
+          type: 'object',
+          properties: { email: { type: 'string' } },
+        }));
+
+      rerunDb
+        .prepare(
+          'INSERT INTO mappings (id, entity_id, system_id, internal_id, external_id, identifier, state) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(
+          'mapping-1',
+          'entity-employee',
+          systemId,
+          'hr-5',
+          'learning-42',
+          'jane@example.com',
+          'MAPPED'
+        );
+
+      rerunDb
+        .prepare(
+          "INSERT INTO mappings (id, entity_id, system_id, internal_id, external_id, state) VALUES (?, ?, ?, ?, ?, 'ARCHIVED')"
+        )
+        .run(
+          'mapping-duplicate',
+          'entity-employee',
+          systemId,
+          'hr-5',
+          'learning-42'
+        );
+      expect(rerunDb.prepare(`
+        SELECT COUNT(*) AS count FROM mappings
+        WHERE entity_id = ? AND system_id = ? AND state = 'MAPPED'
+      `).get('entity-employee', systemId)).toEqual({ count: 1 });
+
+      rerunDb
+        .prepare(
+          'INSERT INTO sync_logs (id, system_id, entity_id, external_id, identifier, payload, sync_run_id, reconciliation_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(
+          'sync-1',
+          systemId,
+          'entity-employee',
+          'hr-5',
+          'jane@example.com',
+          JSON.stringify({ email: 'jane@example.com' }),
+          'run-1',
+          'UNMAPPED'
+        );
+
+      expect(() => {
+        rerunDb
+          .prepare(
+            'INSERT INTO sync_logs (id, system_id, entity_id, external_id, sync_run_id) VALUES (?, ?, ?, ?, ?)'
+          )
+          .run(
+            'sync-duplicate',
+            systemId,
+            'entity-employee',
+            'hr-5',
+            'run-1'
+          );
+      }).toThrow();
+
+      rerunDb
+        .prepare(
+          'INSERT INTO polling_runs (id, system_id, entity_id, record_count, status) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run('poll-1', systemId, 'entity-employee', 1, 'SUCCESS');
+
+      rerunDb
+        .prepare(
+          'INSERT INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
+        )
+        .run('sys-learning', 'Learning', 'mysql', 1);
+
+      rerunDb
+        .prepare(
+          'INSERT INTO reconciliation_runs (id, source_system_id, target_system_id, entity_id, matched_count, unmapped_count, pending_manual_review_count, status, policy_satisfied) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(
+          'reconcile-1',
+          systemId,
+          'sys-learning',
+          'entity-employee',
+          1,
+          0,
+          0,
+          'SUCCESS',
+          1
+        );
+
+      rerunDb
+        .prepare("UPDATE mappings SET state = 'PENDING_MANUAL_REVIEW' WHERE id = ?")
+        .run('mapping-1');
+      const updatedMapping = rerunDb
+        .prepare('SELECT state FROM mappings WHERE id = ?')
+        .get('mapping-1') as { state: string };
+      expect(updatedMapping.state).toBe('PENDING_MANUAL_REVIEW');
+
+      rerunDb
+        .prepare('DELETE FROM sync_logs WHERE id = ?')
+        .run('sync-1');
+      const deletedSyncLog = rerunDb
+        .prepare('SELECT id FROM sync_logs WHERE id = ?')
+        .get('sync-1');
+      expect(deletedSyncLog).toBeUndefined();
+
+      rerunDb.close();
+
+      const verifyDb = initializeDatabase(testDbPath);
+
+      const requiredIndices = [
+        'idx_mappings_entity',
+        'idx_mappings_system',
+        'idx_mappings_lookup',
+        'idx_sync_logs_run',
+        'idx_sync_logs_lookup',
+        'idx_polling_runs_system',
+        'idx_reconciliation_runs_entity',
+      ];
+      const indices = verifyDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+        .all() as Array<{ name: string }>;
+      for (const indexName of requiredIndices) {
+        expect(indices.map((index) => index.name)).toContain(indexName);
+      }
+
+      const mappingForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(mappings)')
+        .all() as Array<{ table: string }>;
+      expect(mappingForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const syncLogForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(sync_logs)')
+        .all() as Array<{ table: string }>;
+      expect(syncLogForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const pollingRunForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(polling_runs)')
+        .all() as Array<{ table: string }>;
+      expect(pollingRunForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      const reconciliationForeignKeys = verifyDb
+        .prepare('PRAGMA foreign_key_list(reconciliation_runs)')
+        .all() as Array<{ table: string }>;
+      expect(reconciliationForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
+        expect.arrayContaining(['entities', 'systems'])
+      );
+
+      verifyDb.close();
+    });
+  });
+
+  describe('migration #9: mapped identity uniqueness', () => {
+    it('allows pending ambiguity but rejects a second mapped external identity', () => {
+      const db = initializeDatabase(testDbPath);
+      db.prepare(
+        'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+      ).run('system-hr', 'HR', 'postgres');
+      db.prepare(
+        'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+      ).run('entity-employee', 'Employee', '{}');
+
+      const insert = db.prepare(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (?, 'entity-employee', 'system-hr', ?, 'hr-1', ?)
+      `);
+
+      insert.run('pending-1', 'canonical-1', 'PENDING_MANUAL_REVIEW');
+      insert.run('pending-2', 'canonical-2', 'PENDING_MANUAL_REVIEW');
+      db.prepare(`
+        UPDATE mappings SET state = 'MAPPED' WHERE id = 'pending-1'
+      `).run();
+
+      expect(() => {
+        db.prepare(`
+          UPDATE mappings SET state = 'MAPPED' WHERE id = 'pending-2'
+        `).run();
+      }).toThrow();
+
+      db.prepare(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (
+          'pending-other-external',
+          'entity-employee',
+          'system-hr',
+          'canonical-1',
+          'hr-2',
+          'PENDING_MANUAL_REVIEW'
+        )
+      `).run();
+      expect(() => {
+        db.prepare(`
+          UPDATE mappings
+          SET state = 'MAPPED'
+          WHERE id = 'pending-other-external'
+        `).run();
+      }).toThrow();
+
+      db.close();
+    });
+  });
+
+  describe('migration #10: canonical TAR action and result tables', () => {
+    const legacyActionsDdl = `
+      CREATE TABLE actions (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE,
+        action_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        raw_payload JSON,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP,
+        logged_to_core_at TIMESTAMP,
+        FOREIGN KEY (transaction_id) REFERENCES triggers(id)
+      )
+    `;
+    const legacyResultsDdl = `
+      CREATE TABLE results (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE,
+        action_id TEXT NOT NULL,
+        status TEXT DEFAULT 'pending',
+        message TEXT,
+        raw_payload JSON,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        logged_to_core_at TIMESTAMP,
+        FOREIGN KEY (transaction_id) REFERENCES triggers(id),
+        FOREIGN KEY (action_id) REFERENCES actions(id)
+      )
+    `;
+
+    it('upgrades legacy single-Action rows to action_index 0 and allows multiple Actions per Trigger', () => {
+      const db = initializeDatabase(testDbPath);
+      const transactionId = 'f23e4567-e89b-12d3-a456-426614174000';
+      db.prepare(
+        "INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, 'hr', 'new-employee-joins', 'src-1', '{}', ?, 'pending')"
+      ).run(transactionId, `${transactionId}#trigger`);
+
+      db.exec('DROP TABLE results');
+      db.exec('DROP TABLE actions');
+      db.exec(legacyActionsDdl);
+      db.exec(legacyResultsDdl);
+      db.prepare(
+        "INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES ('legacy-action', ?, 'buffer_to_cornerstone', 'SHIPPED', '{}')"
+      ).run(transactionId);
+      db.prepare(
+        "INSERT INTO results (id, transaction_id, action_id, status) VALUES ('legacy-result', ?, 'legacy-action', 'SUCCESS')"
+      ).run(transactionId);
+      db.prepare("DELETE FROM _schema_version WHERE version = 10").run();
+      db.close();
+
+      const upgraded = initializeDatabase(testDbPath);
+      const action = upgraded
+        .prepare("SELECT action_index, status FROM actions WHERE id = 'legacy-action'")
+        .get() as { action_index: number; status: string };
+      expect(action).toEqual({ action_index: 0, status: 'SHIPPED' });
+
+      const result = upgraded
+        .prepare("SELECT action_index, status FROM results WHERE id = 'legacy-result'")
+        .get() as { action_index: number; status: string };
+      expect(result).toEqual({ action_index: 0, status: 'SUCCESS' });
+
+      upgraded
+        .prepare(
+          "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('second-action', ?, 1, 'learning', '{}', 'PENDING')"
+        )
+        .run(transactionId);
+      expect(() =>
+        upgraded
+          .prepare(
+            "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('dup-action', ?, 1, 'learning', '{}', 'PENDING')"
+          )
+          .run(transactionId)
+      ).toThrow();
+
+      upgraded.close();
+    });
+
+    it('creates canonical Action and Result columns without retained legacy fields', () => {
+      const db = initializeDatabase(testDbPath);
+      const actionColumns = db
+        .prepare('PRAGMA table_info(actions)')
+        .all() as Array<{ name: string }>;
+      const resultColumns = db
+        .prepare('PRAGMA table_info(results)')
+        .all() as Array<{ name: string }>;
+
+      expect(actionColumns.map((column) => column.name).slice(0, 9)).toEqual([
+        'id',
+        'transaction_id',
+        'action_index',
+        'target_system',
+        'transformed_payload',
+        'status',
+        'idempotency_key',
+        'created_at',
+        'updated_at',
+      ]);
+      expect(resultColumns.map((column) => column.name)).toEqual([
+        'id',
+        'transaction_id',
+        'action_index',
+        'http_status',
+        'response_payload',
+        'status',
+        'message',
+        'idempotency_key',
+        'created_at',
+      ]);
+
+      db.close();
+    });
+
+    it('is idempotent when initialization runs again', () => {
+      initializeDatabase(testDbPath).close();
+      const db = initializeDatabase(testDbPath);
+      const columns = db.prepare('PRAGMA table_info(actions)').all() as Array<{ name: string }>;
+      expect(columns.map((c) => c.name)).toContain('action_index');
+      db.close();
+    });
+
+    describe('migration #14: canonical Person and Employee identities', () => {
+      it('materialises separate registry-owned identity tables', () => {
+        const db = initializeDatabase(testDbPath);
+
+        const personColumns = db.prepare('PRAGMA table_info(people)')
+          .all() as Array<{ name: string }>;
+        const employeeColumns = db.prepare('PRAGMA table_info(employees)')
+          .all() as Array<{ name: string }>;
+        const employeeForeignKeys = db.prepare('PRAGMA foreign_key_list(employees)')
+          .all() as Array<{ table: string; from: string; to: string }>;
+
+        expect(personColumns.map(({ name }) => name)).toEqual([
+          'id',
+          'first_name',
+          'last_name',
+          'email',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ]);
+        expect(employeeColumns.map(({ name }) => name)).toEqual([
+          'id',
+          'person_id',
+          'manager_employee_id',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ]);
+        expect(personEntityDefinition.fields
+          .filter(({ persistence }) => persistence === 'persistent')
+          .map(({ columnName, name }) => columnName ?? name))
+          .toEqual(['first_name', 'last_name', 'email']);
+        expect(employeeEntityDefinition.relationships
+          .filter(({ persistence }) => persistence === 'persistent')
+          .map(({ columnName, name }) => columnName ?? name))
+          .toEqual(['person_id', 'manager_employee_id']);
+        expect(employeeForeignKeys).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              table: 'people',
+              from: 'person_id',
+              to: 'id',
+            }),
+            expect.objectContaining({
+              table: 'employees',
+              from: 'manager_employee_id',
+              to: 'id',
+            }),
+          ]),
+        );
+
+        db.close();
+      });
+
+      it('fails startup when identity schema drifts from the registry', () => {
+        initializeDatabase(testDbPath).close();
+        const raw = new Database(testDbPath);
+        raw.exec('ALTER TABLE people ADD COLUMN unexpected TEXT');
+        raw.close();
+
+        expect(() => initializeDatabase(testDbPath)).toThrow(
+          'APP schema drift for people',
+        );
+      });
+
+      it('preserves archived timestamps when upgrading existing mappings', () => {
+        const db = initializeDatabase(testDbPath);
+        db.prepare(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+        ).run('system-hr', 'HR', 'postgres');
+        db.prepare(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+        ).run('entity-employee', 'Employee', '{}');
+        db.prepare(`
+          INSERT INTO mappings (
+            id, entity_id, system_id, internal_id, external_id, state, archived_at
+          ) VALUES (?, ?, ?, ?, ?, 'ARCHIVED', ?)
+        `).run(
+          'mapping-legacy-archived',
+          'entity-employee',
+          'system-hr',
+          'employee-1',
+          'hr-1',
+          '2026-01-02 03:04:05',
+        );
+        db.prepare('DELETE FROM _schema_version WHERE version = 14').run();
+        db.prepare(`
+          DELETE FROM _entity_schema_version
+          WHERE name = 'canonical-person-employee'
+        `).run();
+        db.close();
+
+        const migrated = initializeDatabase(testDbPath);
+        expect(migrated.prepare(`
+          SELECT state, archived_at
+          FROM mappings
+          WHERE id = 'mapping-legacy-archived'
+        `).get()).toEqual({
+          state: 'ARCHIVED',
+          archived_at: '2026-01-02 03:04:05',
+        });
+        migrated.close();
+      });
+
+      it('preserves archived mapping history with one active mapping per direction', () => {
+        const db = initializeDatabase(testDbPath);
+        db.prepare(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+        ).run('system-hr', 'HR', 'postgres');
+        db.prepare(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+        ).run('entity-employee', 'Employee', '{}');
+        const insert = db.prepare(`
+          INSERT INTO mappings (
+            id, entity_id, system_id, internal_id, external_id, state, archived_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        insert.run(
+          'mapping-archived',
+          'entity-employee',
+          'system-hr',
+          'canonical-1',
+          'hr-1',
+          'ARCHIVED',
+          '2026-01-01 00:00:00',
+        );
+        insert.run(
+          'mapping-active',
+          'entity-employee',
+          'system-hr',
+          'canonical-1',
+          'hr-1',
+          'MAPPED',
+          null,
+        );
+
+        expect(() => insert.run(
+          'mapping-duplicate-external',
+          'entity-employee',
+          'system-hr',
+          'canonical-2',
+          'hr-1',
+          'MAPPED',
+          null,
+        )).toThrow();
+        expect(() => insert.run(
+          'mapping-duplicate-canonical',
+          'entity-employee',
+          'system-hr',
+          'canonical-1',
+          'hr-2',
+          'MAPPED',
+          null,
+        )).toThrow();
+        expect(db.prepare('SELECT COUNT(*) AS count FROM mappings').get())
+          .toEqual({ count: 2 });
+
+        db.close();
+      });
+    });
+  });
+
+  describe('migration 11: trigger processing claim', () => {
+    it('adds processing_started_at to a legacy triggers table and is idempotent', () => {
+      const legacy = new Database(':memory:');
+      legacy.exec('CREATE TABLE triggers (id TEXT PRIMARY KEY, status TEXT)');
+
+      addTriggerProcessingClaim(legacy);
+      addTriggerProcessingClaim(legacy);
+
+      const columns = legacy.prepare('PRAGMA table_info(triggers)').all() as Array<{ name: string }>;
+      expect(columns.filter((c) => c.name === 'processing_started_at')).toHaveLength(1);
+      legacy.close();
+    });
+  });
+
+  describe('migration 12: authoritative APP storage', () => {
+    it('removes shipping metadata while preserving legacy TAR and mapping records', () => {
+      const legacy = new Database(testDbPath);
+      legacy.exec(`
+        CREATE TABLE _schema_version (
+          version INTEGER PRIMARY KEY,
+          applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO _schema_version (version)
+        VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11);
+        CREATE TABLE triggers (
+          id TEXT PRIMARY KEY,
+          source_system TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          raw_payload JSON NOT NULL,
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP,
+          status TEXT DEFAULT 'pending',
+          shipped_to_core_at TIMESTAMP,
+          processing_started_at TIMESTAMP
+        );
+        CREATE TABLE actions (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL,
+          action_index INTEGER NOT NULL,
+          target_system TEXT,
+          transformed_payload JSON,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP
+        );
+        CREATE TABLE results (
+          id TEXT PRIMARY KEY,
+          transaction_id TEXT NOT NULL,
+          action_index INTEGER NOT NULL,
+          http_status INTEGER,
+          response_payload JSON,
+          status TEXT,
+          message TEXT,
+          idempotency_key TEXT UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          logged_to_core_at TIMESTAMP
+        );
+        CREATE TABLE mappings (
+          id TEXT PRIMARY KEY,
+          internal_id TEXT NOT NULL,
+          external_id TEXT NOT NULL
+        );
+      `);
+      legacy.prepare(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload,
+          logged_to_core_at, shipped_to_core_at, status
+        ) VALUES (
+          'legacy-trigger', 'hr', 'employee-created', 'source-1', '{"employeeId":"1"}',
+          CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'processed'
+        )
+      `).run();
+      legacy.prepare(`
+        INSERT INTO actions (
+          id, transaction_id, action_index, target_system, transformed_payload,
+          status, logged_to_core_at
+        ) VALUES (
+          'legacy-action', 'legacy-trigger', 0, 'learning', '{"employeeId":"1"}',
+          'SHIPPED', CURRENT_TIMESTAMP
+        )
+      `).run();
+      legacy.prepare(`
+        INSERT INTO results (
+          id, transaction_id, action_index, http_status, response_payload,
+          status, logged_to_core_at
+        ) VALUES (
+          'legacy-result', 'legacy-trigger', 0, 200, '{"id":"learning-1"}',
+          'SUCCESS', CURRENT_TIMESTAMP
+        )
+      `).run();
+      legacy.prepare(`
+        INSERT INTO mappings (id, internal_id, external_id)
+        VALUES ('legacy-mapping', 'employee-1', 'learning-1')
+      `).run();
+      legacy.close();
+
+      const migrated = initializeDatabase(testDbPath);
+
+      expect(migrated.prepare(
+        'SELECT id, status FROM triggers WHERE id = ?',
+      ).get('legacy-trigger')).toEqual({
+        id: 'legacy-trigger',
+        status: 'processed',
+      });
+      expect(migrated.prepare(
+        'SELECT id, transformed_payload, status FROM actions WHERE id = ?',
+      ).get('legacy-action')).toEqual({
+        id: 'legacy-action',
+        transformed_payload: '{"employeeId":"1"}',
+        status: 'PENDING',
+      });
+      expect(migrated.prepare(
+        'SELECT id, response_payload, status FROM results WHERE id = ?',
+      ).get('legacy-result')).toEqual({
+        id: 'legacy-result',
+        response_payload: '{"id":"learning-1"}',
+        status: 'SUCCESS',
+      });
+      expect(migrated.prepare(
+        'SELECT * FROM mappings WHERE id = ?',
+      ).get('legacy-mapping')).toMatchObject({
+        id: 'legacy-mapping',
+        internal_id: 'employee-1',
+        external_id: 'learning-1',
+        entity_id: 'entity-employee',
+        system_id: 'system-learning',
+        state: 'MAPPED',
+      });
+      for (const table of ['triggers', 'actions', 'results']) {
+        const columns = migrated.prepare(`PRAGMA table_info(${table})`)
+          .all() as Array<{ name: string }>;
+        expect(columns.map(({ name }) => name)).not.toContain('logged_to_core_at');
+        expect(columns.map(({ name }) => name)).not.toContain('shipped_to_core_at');
+      }
+
+      migrated.close();
+    });
+  });
+
+  describe('migration 13: independent processing and delivery retries', () => {
+    it('adds separate Trigger and Action attempt state plus Action attempt history', () => {
+      const db = initializeDatabase(testDbPath);
+
+      const triggerColumns = db.prepare('PRAGMA table_info(triggers)')
+        .all() as Array<{ name: string }>;
+      const actionColumns = db.prepare('PRAGMA table_info(actions)')
+        .all() as Array<{ name: string }>;
+      const attemptTable = db.prepare(`
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'action_delivery_attempts'
+      `).get();
+
+      expect(triggerColumns.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'processing_attempts',
+          'processing_error',
+        ]),
+      );
+      expect(actionColumns.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'operation',
+          'target_id',
+          'mapping_intent',
+          'delivery_attempts',
+          'delivery_started_at',
+          'delivery_phase',
+          'delivery_completed_at',
+          'delivery_http_status',
+          'delivery_external_id',
+          'delivery_response_payload',
+          'delivery_error',
+        ]),
+      );
+      expect(attemptTable).toEqual({ name: 'action_delivery_attempts' });
+
+      db.close();
+    });
+
+    it('backfills the claim time of pre-existing processing Actions', () => {
+      const db = initializeDatabase(testDbPath);
+      db.exec(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload
+        ) VALUES ('processing-trigger', 'hr', 'created', 'source', '{}');
+        INSERT INTO actions (
+          id, transaction_id, action_index, target_system, status,
+          delivery_started_at, updated_at
+        ) VALUES (
+          'processing-action', 'processing-trigger', 0, 'learning',
+          'PROCESSING', NULL, '2026-01-01 00:00:00'
+        );
+      `);
+
+      separateProcessingAndDelivery(db);
+
+      expect(db.prepare(`
+        SELECT delivery_started_at
+        FROM actions
+        WHERE id = 'processing-action'
+      `).get()).toEqual({ delivery_started_at: '2026-01-01 00:00:00' });
+      db.close();
+    });
+  });
+});

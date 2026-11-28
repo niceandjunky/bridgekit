@@ -14,7 +14,7 @@ export type {
   AppPersistence,
   AppPersistenceOptions,
   DatabaseConnection,
-} from './db/database.js';
+} from './engine/persistence/database.js';
 export { bootstrap } from './systems/bootstrap.js';
 export {
   defineHostContribution,
@@ -81,20 +81,20 @@ export type {
 } from './engine/contracts/process-reaction.js';
 
 // New decomposed classes (Phase 1)
-export { PayloadValidator, ValidationError } from './webhooks/payload-validator.js';
-export { DeduplicationEngine, DeduplicationError } from './webhooks/deduplication-engine.js';
-export { TARLogger, TriggerLogError } from './webhooks/tar-logger.js';
-export { WebhookHandler } from './webhooks/handler.js';
-export type { WebhookHandlerConfig, WebhookResult } from './webhooks/handler.js';
-export { RequestOrchestrator } from './webhooks/request-orchestrator.js';
-export { HealthCheck } from './webhooks/health-check.js';
-export type { HealthStatus } from './webhooks/health-check.js';
-export { MockAppClient } from './webhooks/app-client.js';
+export { PayloadValidator, ValidationError } from './engine/webhooks/payload-validator.js';
+export { DeduplicationEngine, DeduplicationError } from './engine/webhooks/deduplication-engine.js';
+export { TARLogger, TriggerLogError } from './engine/webhooks/tar-logger.js';
+export { WebhookHandler } from './engine/webhooks/handler.js';
+export type { WebhookHandlerConfig, WebhookResult } from './engine/webhooks/handler.js';
+export { RequestOrchestrator } from './engine/webhooks/request-orchestrator.js';
+export { HealthCheck } from './engine/webhooks/health-check.js';
+export type { HealthStatus } from './engine/webhooks/health-check.js';
+export { MockAppClient } from './engine/webhooks/app-client.js';
 export {
   HttpLearningClient,
   InMemoryLearningClient,
   LearningApiDriver,
-} from './targets/learning-client.js';
+} from './drivers/cornerstone/learning-client.js';
 export {
   ApiDriver,
   extractApiRetryHint,
@@ -112,12 +112,12 @@ export {
 export {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
-} from './targets/action-delivery-driver.js';
+} from './engine/contracts/action-delivery-driver.js';
 export type {
   AppClient,
   AppIdentifier,
   AppMappingFixture,
-} from './webhooks/app-client.js';
+} from './engine/webhooks/app-client.js';
 export type {
   ApiDriverOptions,
   ApiRequest,
@@ -141,7 +141,7 @@ export type {
   LearningClient,
   LearningDeliveryResponse,
   HttpLearningClientOptions,
-} from './targets/learning-client.js';
+} from './drivers/cornerstone/learning-client.js';
 export type {
   ActionDeliveryConnectionType,
   ActionDeliveryDriver,
@@ -152,7 +152,7 @@ export type {
   DeliveryRequest,
   DeliverySuccess,
   DeliveryFailure,
-} from './targets/action-delivery-driver.js';
+} from './engine/contracts/action-delivery-driver.js';
 export type {
   WebhookAdapter,
   WebhookAdapterContext,

@@ -21,7 +21,7 @@ import {
   checkAppPersistenceHealth,
   initializeDatabase,
   type AppPersistence,
-} from '../db/database.js';
+} from '../engine/persistence/database.js';
 import {
   bridgekitSystemContribution,
   createBridgekitProcessReactionRegistry,
@@ -53,10 +53,10 @@ import type {
 import {
   createActionDeliveryDriverRegistry,
   type ActionDeliveryDriverRegistry,
-} from '../targets/action-delivery-driver.js';
+} from '../engine/contracts/action-delivery-driver.js';
 import {
   compatibilityActionDeliveryDriverContributions,
-} from './action-delivery-drivers.js';
+} from '../drivers/cornerstone/action-delivery-drivers.js';
 import {
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
@@ -163,11 +163,11 @@ export interface BootstrapOptions {
 }
 
 const modulePath = fileURLToPath(import.meta.url);
-const workerRoot = path.join(path.dirname(modulePath), '../workers');
+const workerRoot = path.join(path.dirname(modulePath), '../engine/workers');
 const workerExtension = path.extname(modulePath);
 const compatibilityActionDeliveryDriverModule = path.join(
   path.dirname(modulePath),
-  `action-delivery-drivers${workerExtension}`,
+  `../drivers/cornerstone/action-delivery-drivers${workerExtension}`,
 );
 const compatibilityEntityPersistenceModule = path.join(
   path.dirname(modulePath),
