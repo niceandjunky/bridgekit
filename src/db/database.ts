@@ -46,12 +46,6 @@ export type TarPersistence = {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function identityConstraintViolation(message: string): Error & { code: string } {
-  return Object.assign(new Error(message), {
-    code: 'SQLITE_CONSTRAINT_IDENTITY',
-  });
-}
-
 export interface PersistenceRunResult {
   changes: number;
   lastInsertRowid: number | bigint;
@@ -111,25 +105,6 @@ export interface CanonicalEmployee {
   readonly deletedAt: string | null;
 }
 
-interface PersonRow {
-  id: string;
-  first_name: string | null;
-  last_name: string | null;
-  email: string | null;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string | null;
-}
-
-interface EmployeeRow {
-  id: string;
-  person_id: string;
-  manager_employee_id: string | null;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string | null;
-}
-
 export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
@@ -161,17 +136,6 @@ export interface AppPersistence {
     targetSystem: string,
     externalId: string,
   ): void;
-  createPerson(projection: PersonProjection): CanonicalPerson;
-  loadPerson(id: string): CanonicalPerson | null;
-  updatePersonProjection(id: string, projection: PersonProjection): void;
-  createEmployee(projection: EmployeeProjection): CanonicalEmployee;
-  loadEmployee(id: string): CanonicalEmployee | null;
-  updateEmployeeProjection(
-    id: string,
-    projection: Partial<EmployeeProjection>,
-  ): void;
-  softDeletePerson(id: string): void;
-  softDeleteEmployee(id: string): void;
   isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
   cacheEvent(sourceSystem: string, sourceId: string): void;
   deleteExpiredRecords(retentionDays: number): number;
@@ -650,199 +614,6 @@ class SqliteAppPersistence implements AppPersistence {
     `).run(entityId, targetSystem, externalId);
   }
 
-  public createPerson(projection: PersonProjection): CanonicalPerson {
-    const id = randomUUID();
-    this.database.prepare(`
-      INSERT INTO people (
-        id, first_name, last_name, email
-      ) VALUES (?, ?, ?, ?)
-    `).run(
-      id,
-      projection.firstName ?? null,
-      projection.lastName ?? null,
-      projection.email ?? null,
-    );
-    const person = this.loadPerson(id);
-    if (person === null) {
-      throw new Error(`Created Person ${id} could not be loaded`);
-    }
-    return person;
-  }
-
-  public loadPerson(id: string): CanonicalPerson | null {
-    const row = this.database.prepare(`
-      SELECT
-        id, first_name, last_name, email,
-        created_at, updated_at, deleted_at
-      FROM people
-      WHERE id = ?
-    `).get(id) as PersonRow | undefined;
-    return row === undefined ? null : {
-      id: row.id,
-      firstName: row.first_name,
-      lastName: row.last_name,
-      email: row.email,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      deletedAt: row.deleted_at,
-    };
-  }
-
-  public updatePersonProjection(id: string, projection: PersonProjection): void {
-    const updated = this.database.prepare(`
-      UPDATE people
-      SET
-        first_name = CASE WHEN ? = 1 THEN ? ELSE first_name END,
-        last_name = CASE WHEN ? = 1 THEN ? ELSE last_name END,
-        email = CASE WHEN ? = 1 THEN ? ELSE email END,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND deleted_at IS NULL
-    `).run(
-      'firstName' in projection ? 1 : 0,
-      projection.firstName ?? null,
-      'lastName' in projection ? 1 : 0,
-      projection.lastName ?? null,
-      'email' in projection ? 1 : 0,
-      projection.email ?? null,
-      id,
-    );
-    if (updated.changes === 0) {
-      throw new Error(`Active Person ${id} was not found`);
-    }
-  }
-
-  public createEmployee(projection: EmployeeProjection): CanonicalEmployee {
-    this.assertActivePerson(projection.personId);
-    if (
-      projection.managerEmployeeId !== undefined &&
-      projection.managerEmployeeId !== null
-    ) {
-      this.assertActiveEmployee(projection.managerEmployeeId);
-    }
-    const id = randomUUID();
-    this.database.prepare(`
-      INSERT INTO employees (
-        id, person_id, manager_employee_id
-      ) VALUES (?, ?, ?)
-    `).run(id, projection.personId, projection.managerEmployeeId ?? null);
-    const employee = this.loadEmployee(id);
-    if (employee === null) {
-      throw new Error(`Created Employee ${id} could not be loaded`);
-    }
-    return employee;
-  }
-
-  public loadEmployee(id: string): CanonicalEmployee | null {
-    const row = this.database.prepare(`
-      SELECT
-        id, person_id, manager_employee_id,
-        created_at, updated_at, deleted_at
-      FROM employees
-      WHERE id = ?
-    `).get(id) as EmployeeRow | undefined;
-    return row === undefined ? null : {
-      id: row.id,
-      personId: row.person_id,
-      managerEmployeeId: row.manager_employee_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      deletedAt: row.deleted_at,
-    };
-  }
-
-  public updateEmployeeProjection(
-    id: string,
-    projection: Partial<EmployeeProjection>,
-  ): void {
-    if (projection.personId !== undefined) {
-      this.assertActivePerson(projection.personId);
-    }
-    if (projection.managerEmployeeId !== undefined &&
-      projection.managerEmployeeId !== null) {
-      this.assertActiveEmployee(projection.managerEmployeeId);
-    }
-    const updated = this.database.prepare(`
-      UPDATE employees
-      SET
-        person_id = CASE WHEN ? = 1 THEN ? ELSE person_id END,
-        manager_employee_id = CASE
-          WHEN ? = 1 THEN ?
-          ELSE manager_employee_id
-        END,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND deleted_at IS NULL
-    `).run(
-      'personId' in projection ? 1 : 0,
-      projection.personId ?? null,
-      'managerEmployeeId' in projection ? 1 : 0,
-      projection.managerEmployeeId ?? null,
-      id,
-    );
-    if (updated.changes === 0) {
-      throw new Error(`Active Employee ${id} was not found`);
-    }
-  }
-
-  public softDeletePerson(id: string): void {
-    this.database.transaction(() => {
-      const referenced = this.database.prepare(`
-        SELECT 1
-        WHERE EXISTS (
-          SELECT 1 FROM employees
-          WHERE person_id = ? AND deleted_at IS NULL
-        ) OR EXISTS (
-          SELECT 1 FROM mappings
-          WHERE entity_id = 'entity-person'
-            AND internal_id = ? AND state = 'MAPPED'
-        )
-        LIMIT 1
-      `).get(id, id);
-      if (referenced !== undefined) {
-        throw identityConstraintViolation(
-          `Person ${id} still has an active role or System Mapping`,
-        );
-      }
-      const deleted = this.database.prepare(`
-        UPDATE people
-        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND deleted_at IS NULL
-      `).run(id);
-      if (deleted.changes === 0) {
-        throw new Error(`Active Person ${id} was not found`);
-      }
-    })();
-  }
-
-  public softDeleteEmployee(id: string): void {
-    this.database.transaction(() => {
-      const referenced = this.database.prepare(`
-        SELECT 1
-        WHERE EXISTS (
-          SELECT 1 FROM employees
-          WHERE manager_employee_id = ? AND deleted_at IS NULL
-        ) OR EXISTS (
-          SELECT 1 FROM mappings
-          WHERE entity_id = 'entity-employee'
-            AND internal_id = ? AND state = 'MAPPED'
-        )
-        LIMIT 1
-      `).get(id, id);
-      if (referenced !== undefined) {
-        throw identityConstraintViolation(
-          `Employee ${id} still has an active role or System Mapping`,
-        );
-      }
-      const deleted = this.database.prepare(`
-        UPDATE employees
-        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND deleted_at IS NULL
-      `).run(id);
-      if (deleted.changes === 0) {
-        throw new Error(`Active Employee ${id} was not found`);
-      }
-    })();
-  }
-
   public isDuplicate(
     sourceSystem: string,
     sourceId: string,
@@ -1281,23 +1052,6 @@ class SqliteAppPersistence implements AppPersistence {
     this.database.close();
   }
 
-  private assertActivePerson(id: string): void {
-    const person = this.database.prepare(`
-      SELECT 1 FROM people WHERE id = ? AND deleted_at IS NULL
-    `).get(id);
-    if (person === undefined) {
-      throw identityConstraintViolation(`Active Person ${id} was not found`);
-    }
-  }
-
-  private assertActiveEmployee(id: string): void {
-    const employee = this.database.prepare(`
-      SELECT 1 FROM employees WHERE id = ? AND deleted_at IS NULL
-    `).get(id);
-    if (employee === undefined) {
-      throw identityConstraintViolation(`Active Employee ${id} was not found`);
-    }
-  }
 }
 
 /**
