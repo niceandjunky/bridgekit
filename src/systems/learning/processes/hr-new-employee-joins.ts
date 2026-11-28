@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-import { AppClientError } from '../webhooks/app-client.js';
+import type {
+  HostProcessContribution,
+} from '../../../engine/contracts/host-contribution.js';
+import { AppClientError } from '../../../webhooks/app-client.js';
 import {
   parseHrEmployeeInbound,
-  toLearningEmployeeCreatePayload,
   type CanonicalEmployee,
-} from '../systems/contracts/person-employee.registry.js';
-import type { ContractRegistry } from '../systems/contracts/types.js';
+} from '../../hr/events/employee.js';
+import {
+  hrNewEmployeeJoinsEvent,
+} from '../../hr/events/employee.js';
+import type { ContractRegistry } from '../../contracts/types.js';
 import type {
   TransformedOperation,
   WebhookAdapter,
   WebhookAdapterContext,
   WebhookTrigger,
-} from './registry.js';
+} from '../../../adapters/registry.js';
+import {
+  toLearningEmployeeCreatePayload,
+} from '../entities/employee.js';
 
 interface PreparedEmployee {
   employee: CanonicalEmployee;
@@ -136,3 +144,18 @@ export class HrNewEmployeeJoinsToLearningAdapter
     };
   }
 }
+
+export function createHrNewEmployeeJoinsToLearningProcess(
+  contractRegistry?: ContractRegistry,
+): HostProcessContribution {
+  return {
+    name: 'hr-new-employee-joins-to-learning',
+    ...hrNewEmployeeJoinsEvent,
+    targetSystem: 'learning',
+    entity: 'Employee',
+    process: new HrNewEmployeeJoinsToLearningAdapter(contractRegistry),
+  };
+}
+
+export const hrNewEmployeeJoinsToLearningProcess =
+  createHrNewEmployeeJoinsToLearningProcess();

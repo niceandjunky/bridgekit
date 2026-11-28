@@ -2,19 +2,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   createPersonEmployeeActionOperationRegistry,
-  getPersonEmployeeRegistry,
-  personEmployeeRegistryConfiguration,
-} from './person-employee.registry.js';
-import { ActionOperationRegistry } from '../../engine/contracts/action-operation.js';
+} from './learning/entities/employee.js';
+import { ActionOperationRegistry } from '../engine/contracts/action-operation.js';
+import { bridgekitSystemContribution } from './contribution.js';
 import {
   createContractRegistry,
   defineCanonicalEntity,
   defineSystemEntityContract,
-} from './registry.js';
+} from './contracts/registry.js';
 
-const personEmployeeRegistry = getPersonEmployeeRegistry();
+const personEmployeeRegistry = createContractRegistry(
+  bridgekitSystemContribution,
+);
 
-describe('Person and Employee registry', () => {
+describe('System contribution registry', () => {
   it('requires update payloads after worker contract serialization', () => {
     const operationRegistry = createPersonEmployeeActionOperationRegistry();
     const registries = [
@@ -119,10 +120,10 @@ describe('Person and Employee registry', () => {
   });
 
   it('rejects inherited field redefinitions on Employee', () => {
-    const person = personEmployeeRegistryConfiguration.canonicalEntities.find(
+    const person = bridgekitSystemContribution.canonicalEntities.find(
       (entity) => entity.name === 'Person',
     )!;
-    const employee = personEmployeeRegistryConfiguration.canonicalEntities.find(
+    const employee = bridgekitSystemContribution.canonicalEntities.find(
       (entity) => entity.name === 'Employee',
     )!;
     const invalidEmployee = defineCanonicalEntity({
@@ -135,17 +136,17 @@ describe('Person and Employee registry', () => {
 
     expect(() =>
       createContractRegistry({
-        ...personEmployeeRegistryConfiguration,
+        ...bridgekitSystemContribution,
         canonicalEntities: [person, invalidEmployee],
       }),
     ).toThrow(/redefines inherited field Employee\./);
   });
 
   it('requires specialisations to declare their parent identity relationship', () => {
-    const person = personEmployeeRegistryConfiguration.canonicalEntities.find(
+    const person = bridgekitSystemContribution.canonicalEntities.find(
       (entity) => entity.name === 'Person',
     )!;
-    const employee = personEmployeeRegistryConfiguration.canonicalEntities.find(
+    const employee = bridgekitSystemContribution.canonicalEntities.find(
       (entity) => entity.name === 'Employee',
     )!;
     const invalidEmployee = defineCanonicalEntity({
@@ -157,14 +158,14 @@ describe('Person and Employee registry', () => {
 
     expect(() =>
       createContractRegistry({
-        ...personEmployeeRegistryConfiguration,
+        ...bridgekitSystemContribution,
         canonicalEntities: [person, invalidEmployee],
       }),
     ).toThrow(/Employee must declare a relationship to parent entity Person/);
   });
 
   it('rejects transformed fields that omit part of the transform result', () => {
-    const hr = personEmployeeRegistryConfiguration.contracts.find(
+    const hr = bridgekitSystemContribution.contracts.find(
       (contract) => contract.system === 'hr',
     )!;
     const invalidContract = defineSystemEntityContract({
@@ -178,14 +179,14 @@ describe('Person and Employee registry', () => {
 
     expect(() =>
       createContractRegistry({
-        ...personEmployeeRegistryConfiguration,
+        ...bridgekitSystemContribution,
         contracts: [invalidContract],
       }),
     ).toThrow(/complete canonical path set/);
   });
 
   it('rejects contract paths owned by neither the entity nor its parents', () => {
-    const hr = personEmployeeRegistryConfiguration.contracts.find(
+    const hr = bridgekitSystemContribution.contracts.find(
       (contract) => contract.system === 'hr',
     )!;
     const invalidContract = defineSystemEntityContract({
@@ -206,7 +207,7 @@ describe('Person and Employee registry', () => {
 
     expect(() =>
       createContractRegistry({
-        ...personEmployeeRegistryConfiguration,
+        ...bridgekitSystemContribution,
         contracts: [invalidContract],
       }),
     ).toThrow(/invalid canonical field path Employee\.department/);

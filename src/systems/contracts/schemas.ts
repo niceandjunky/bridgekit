@@ -24,7 +24,7 @@ export const canonicalFieldSchema = z
     matchingRole: z.enum(['full', 'partial', 'none']).default('none'),
     partialMatch: z.boolean().default(false),
     normalisation: z.enum(normalisationPolicies).optional(),
-    authoritativeSystems: z.array(nameSchema).default([]),
+    authoritativeSystems: z.array(nameSchema).readonly().default([]),
   })
   .strict()
   .superRefine((field, context) => {
@@ -67,8 +67,8 @@ export const canonicalEntityDefinitionSchema = z
     identityStrategy: z.literal('app-uuid').default('app-uuid'),
     parentEntity: nameSchema.optional(),
     tableName: physicalNameSchema,
-    fields: z.array(canonicalFieldSchema),
-    relationships: z.array(canonicalRelationshipSchema),
+    fields: z.array(canonicalFieldSchema).readonly(),
+    relationships: z.array(canonicalRelationshipSchema).readonly(),
   })
   .strict()
   .transform((entity) => ({
@@ -103,7 +103,7 @@ const systemContractFieldSchema = z.discriminatedUnion('correspondence', [
   z
     .object({
       ...contractFieldBase,
-      canonicalPaths: z.array(pathSchema).min(1),
+      canonicalPaths: z.array(pathSchema).min(1).readonly(),
       correspondence: z.literal('transform'),
       transform: nameSchema,
     })
@@ -134,8 +134,8 @@ export const systemEntityContractSchema = z
     system: nameSchema,
     entity: nameSchema,
     physicalName: physicalNameSchema.optional(),
-    fields: z.array(systemContractFieldSchema),
-    relationships: z.array(systemContractRelationshipSchema),
+    fields: z.array(systemContractFieldSchema).readonly(),
+    relationships: z.array(systemContractRelationshipSchema).readonly(),
   })
   .strict();
 
@@ -154,8 +154,8 @@ export const mappingTransformDefinitionSchema = z
       .object({
         ...transformBase,
         cardinality: z.literal('one-to-one'),
-        inputPaths: z.tuple([pathSchema]),
-        outputPaths: z.tuple([pathSchema]),
+        inputPaths: z.tuple([pathSchema]).readonly(),
+        outputPaths: z.tuple([pathSchema]).readonly(),
         apply: functionSchema<OneToOneMappingTransform['apply']>(),
       })
       .strict(),
@@ -163,8 +163,8 @@ export const mappingTransformDefinitionSchema = z
       .object({
         ...transformBase,
         cardinality: z.literal('many-to-one'),
-        inputPaths: z.array(pathSchema).min(2),
-        outputPaths: z.tuple([pathSchema]),
+        inputPaths: z.array(pathSchema).min(2).readonly(),
+        outputPaths: z.tuple([pathSchema]).readonly(),
         apply: functionSchema<ManyToOneMappingTransform['apply']>(),
       })
       .strict(),
@@ -172,8 +172,8 @@ export const mappingTransformDefinitionSchema = z
       .object({
         ...transformBase,
         cardinality: z.literal('one-to-many'),
-        inputPaths: z.tuple([pathSchema]),
-        outputPaths: z.array(pathSchema).min(2),
+        inputPaths: z.tuple([pathSchema]).readonly(),
+        outputPaths: z.array(pathSchema).min(2).readonly(),
         apply: functionSchema<OneToManyMappingTransform['apply']>(),
       })
       .strict(),
@@ -181,8 +181,8 @@ export const mappingTransformDefinitionSchema = z
       .object({
         ...transformBase,
         cardinality: z.literal('many-to-many'),
-        inputPaths: z.array(pathSchema).min(2),
-        outputPaths: z.array(pathSchema).min(2),
+        inputPaths: z.array(pathSchema).min(2).readonly(),
+        outputPaths: z.array(pathSchema).min(2).readonly(),
         apply: functionSchema<ManyToManyMappingTransform['apply']>(),
       })
       .strict(),

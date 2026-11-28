@@ -3,10 +3,12 @@ import { randomUUID, createHmac } from 'crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
 import {
-  createProcessReactionRegistry,
   registerAdapter,
   type WebhookAdapter,
 } from '../adapters/registry.js';
+import {
+  createBridgekitProcessReactionRegistry,
+} from '../systems/contribution.js';
 import { initializeDatabase } from '../db/database.js';
 import { MockAppClient } from '../webhooks/app-client.js';
 import { DeduplicationEngine } from '../webhooks/deduplication-engine.js';
@@ -86,7 +88,7 @@ describe('local TAR integration', () => {
     processor = new TriggerProcessor(database, {
       appClient: new MockAppClient(),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(),
     });
     delivery = new ActionDelivery(database, {
       appClient: new MockAppClient(),
