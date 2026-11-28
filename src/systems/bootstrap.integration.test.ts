@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../server.js';
-import { initializeDatabase } from '../db/database.js';
+import {
+  initializeDatabase as initializeDatabaseWithContribution,
+} from '../db/database.js';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { DeduplicationEngine } from '../webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../webhooks/handler.js';
@@ -18,6 +20,12 @@ import type { ContractRegistry } from './contracts/types.js';
 import {
   createProcessReactionRegistry,
 } from '../adapters/registry.js';
+import {
+  personEmployeeEntityPersistence,
+} from './app/entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from './contracts/person-employee.registry.js';
 
 const environment = {
   APP_CONNECTION_TYPE: 'sqlite',
@@ -31,6 +39,14 @@ const inMemoryRegistry = {
 
 const runtimes: BootstrapContext[] = [];
 const temporaryDirectories: string[] = [];
+
+function initializeDatabase(dbPath?: string): Database.Database {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    getPersonEmployeeRegistry(),
+    personEmployeeEntityPersistence,
+  );
+}
 
 afterEach(() => {
   for (const runtime of runtimes.splice(0)) {
@@ -115,9 +131,13 @@ describe('bootstrap integration', () => {
     );
 
     const processor = new TriggerProcessor(context.database, {
-      appClient: new AppDatabaseClient(context.database),
+      appClient: new AppDatabaseClient(
+        context.database,
+        context.entityPersistence,
+      ),
       processReactionRegistry: createProcessReactionRegistry(contractRegistry),
       operationRegistry: context.operationRegistry,
+      entityPersistence: context.entityPersistence,
     });
     expect(await processor.processPending()).toBe(0);
     expect(getTransform).toHaveBeenCalledOnce();

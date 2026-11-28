@@ -314,6 +314,8 @@ export const personEmployeeRegistryConfiguration: RegistryConfiguration = {
   transforms,
 };
 
+export default personEmployeeRegistryConfiguration;
+
 let personEmployeeRegistry: ContractRegistry | undefined;
 
 export function getPersonEmployeeRegistry(): ContractRegistry {

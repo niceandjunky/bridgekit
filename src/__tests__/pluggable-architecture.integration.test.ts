@@ -5,9 +5,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { initializeDatabase } from '../db/database.js';
+import {
+  initializeDatabase as initializeDatabaseWithContribution,
+} from '../db/database.js';
 import {
   createPersonEmployeeActionOperationRegistry,
+  getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
 import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules.js';
 import {
@@ -28,10 +31,21 @@ import {
   createProcessReactionRegistry,
 } from '../adapters/registry.js';
 import hostProcessContribution from './fixtures/host-process-contribution.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
+
+function initializeDatabase(dbPath?: string): Database.Database {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    getPersonEmployeeRegistry(),
+    personEmployeeEntityPersistence,
+  );
+}
 
 function createWebhookHandler(database: Database.Database): WebhookHandler {
   return new WebhookHandler(
@@ -559,10 +573,14 @@ describe('pluggable architecture integration', () => {
       SELECT COUNT(*) AS count FROM results WHERE transaction_id = ?
     `).get(result.transactionId)).toEqual({ count: 0 });
 
-    const appClient = new AppDatabaseClient(database);
+    const appClient = new AppDatabaseClient(
+      database,
+      personEmployeeEntityPersistence,
+    );
     const processor = new TriggerProcessor(database, {
       appClient,
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      entityPersistence: personEmployeeEntityPersistence,
       processReactionRegistry: createProcessReactionRegistry(),
     });
     const delivery = new ActionDelivery(database, {
@@ -748,8 +766,12 @@ describe('pluggable architecture integration', () => {
     const learningClient = new InMemoryLearningClient();
 
     expect(await new TriggerProcessor(database, {
-      appClient: new AppDatabaseClient(database),
+      appClient: new AppDatabaseClient(
+        database,
+        personEmployeeEntityPersistence,
+      ),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      entityPersistence: personEmployeeEntityPersistence,
       processReactionRegistry: createProcessReactionRegistry(),
     }).processPending()).toBe(0);
 

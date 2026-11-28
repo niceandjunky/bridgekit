@@ -2,7 +2,9 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { initializeDatabase } from '../../db/database.js';
+import {
+  initializeDatabase as initializeDatabaseWithContribution,
+} from '../../db/database.js';
 import {
   EmployeeSchema,
   pollHrEmployees,
@@ -13,6 +15,20 @@ import {
   createHrEmployeePollingProcess,
   type PollingProcessRegistry,
 } from './processes.js';
+import {
+  personEmployeeEntityPersistence,
+} from './entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../contracts/person-employee.registry.js';
+
+function initializeDatabase(dbPath?: string): Database.Database {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    getPersonEmployeeRegistry(),
+    personEmployeeEntityPersistence,
+  );
+}
 
 function insertReconciliationFixture(
   database: Database.Database,

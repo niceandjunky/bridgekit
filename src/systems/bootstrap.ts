@@ -35,6 +35,7 @@ import type {
   RegistryConfiguration,
 } from './contracts/types.js';
 import {
+  getEntityPersistenceContribution,
   validateHostContribution,
   type HostContribution,
   type HostContributionInput,
@@ -56,6 +57,13 @@ import {
 import {
   compatibilityActionDeliveryDriverContributions,
 } from './action-delivery-drivers.js';
+import {
+  mergeEntityPersistenceContributions,
+  type EntityPersistenceContribution,
+} from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from './app/entity-persistence.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -67,6 +75,7 @@ export interface BootstrapContext {
   operationRegistry: ActionOperationRegistry;
   processReactionRegistry: ProcessReactionRegistry;
   driverRegistry: ActionDeliveryDriverRegistry;
+  entityPersistence: EntityPersistenceContribution;
   contribution?: HostContribution;
 }
 
@@ -130,6 +139,7 @@ export interface BootstrapDependencies {
   initializeDatabase: (
     dbPath?: string,
     contractRegistry?: ContractRegistry,
+    entityPersistence?: EntityPersistenceContribution,
   ) => AppPersistence;
   initializeSystemConnection: (
     name: string,
@@ -158,6 +168,14 @@ const workerExtension = path.extname(modulePath);
 const compatibilityActionDeliveryDriverModule = path.join(
   path.dirname(modulePath),
   `action-delivery-drivers${workerExtension}`,
+);
+const compatibilityEntityPersistenceModule = path.join(
+  path.dirname(modulePath),
+  `app/entity-persistence${workerExtension}`,
+);
+const compatibilityContractRegistryModule = path.join(
+  path.dirname(modulePath),
+  `contracts/person-employee.registry${workerExtension}`,
 );
 
 function createDefaultWorkerJobs(
@@ -189,6 +207,12 @@ function createDefaultWorkerJobs(
           dbPath: appConnection,
           driver: appConfig.type,
           operationContracts: operationRegistry.serialize(),
+          entityPersistenceModules: [
+            compatibilityEntityPersistenceModule,
+          ],
+          contractRegistryModules: [
+            compatibilityContractRegistryModule,
+          ],
           ...(processReactionModule === undefined
             ? {}
             : { processReactionModule }),
@@ -214,6 +238,12 @@ function createDefaultWorkerJobs(
               ? []
               : [actionDeliveryDriverModule]),
           ],
+          entityPersistenceModules: [
+            compatibilityEntityPersistenceModule,
+          ],
+          ...(processReactionModule === undefined
+            ? {}
+            : { hostContributionModules: [processReactionModule] }),
           mockOutbound,
           operationContracts: operationRegistry.serialize(),
         },
@@ -303,12 +333,17 @@ export async function bootstrap(
   let processReactionRegistry: ProcessReactionRegistry;
   let driverRegistry: ActionDeliveryDriverRegistry;
   let contribution: HostContribution | undefined;
+  let entityPersistence = personEmployeeEntityPersistence;
   let registry = options.registry ?? SYSTEM_REGISTRY;
   try {
     if (options.contribution !== undefined) {
       contribution = dependencies.validateHostContribution(
         options.contribution,
         personEmployeeRegistryConfiguration,
+      );
+      entityPersistence = mergeEntityPersistenceContributions(
+        personEmployeeEntityPersistence,
+        getEntityPersistenceContribution(contribution),
       );
       registry = {
         ...registry,
@@ -357,12 +392,12 @@ export async function bootstrap(
       contribution?.processes ?? [],
     );
     if (
-      contribution?.processes.length
+      contributionRequiresProcessingModule(contribution)
       && options.processReactionModule === undefined
       && options.workerJobs === undefined
     ) {
       throw new Error(
-        'Process Reaction contributions require a processReactionModule for isolated workers',
+        'Host processing contributions require a processReactionModule for isolated workers',
       );
     }
     if (
@@ -411,6 +446,7 @@ export async function bootstrap(
     database = dependencies.initializeDatabase(
       appConfig.connectionString,
       contractRegistry,
+      entityPersistence,
     );
     checkAppPersistenceHealth(database);
   } catch (error) {
@@ -464,7 +500,7 @@ export async function bootstrap(
       systemConfigs,
       operationRegistry,
       mockOutbound,
-      contribution?.processes.length
+      contributionRequiresProcessingModule(contribution)
         ? options.processReactionModule
         : undefined,
       contribution?.drivers.length
@@ -544,6 +580,19 @@ export async function bootstrap(
     operationRegistry,
     processReactionRegistry,
     driverRegistry,
+    entityPersistence,
     ...(contribution === undefined ? {} : { contribution }),
   };
+}
+
+function contributionRequiresProcessingModule(
+  contribution: HostContribution | undefined,
+): boolean {
+  return contribution !== undefined && (
+    contribution.processes.length > 0 ||
+    contribution.migrations.length > 0 ||
+    contribution.entityRepositories.length > 0 ||
+    contribution.materializers.length > 0 ||
+    Object.keys(contribution.mappingSystemIds).length > 0
+  );
 }

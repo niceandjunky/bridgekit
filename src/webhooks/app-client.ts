@@ -7,6 +7,12 @@ import type {
   EmployeeProjection,
   PersonProjection,
 } from '../db/database.js';
+import {
+  emptyEntityPersistenceContribution,
+  EntityPersistenceRegistry,
+  type EntityPersistenceContribution,
+  type EntityRepository,
+} from '../engine/contracts/entity-persistence.js';
 
 export type AppIdentifier = string | number;
 
@@ -117,18 +123,22 @@ function mappingKey(
   return JSON.stringify([String(entityId), String(internalId), targetSystem]);
 }
 
-function toMappingSystemId(systemId: string): string {
-  return systemId === 'hr' ? 'system-hr' : systemId;
-}
-
 export class AppDatabaseClient implements AppClient {
-  public constructor(private readonly database: AppPersistence) {}
+  private readonly entityPersistence: EntityPersistenceRegistry;
+
+  public constructor(
+    private readonly database: AppPersistence,
+    contribution: EntityPersistenceContribution =
+      emptyEntityPersistenceContribution,
+  ) {
+    this.entityPersistence = new EntityPersistenceRegistry(contribution);
+  }
 
   public async createPerson(
     projection: PersonProjection,
   ): Promise<CanonicalPerson> {
     try {
-      return this.database.createPerson(projection);
+      return this.personRepository.create(this.database, projection);
     } catch (error) {
       throw toAppClientError('createPerson', error);
     }
@@ -136,7 +146,7 @@ export class AppDatabaseClient implements AppClient {
 
   public async loadPerson(id: string): Promise<CanonicalPerson | null> {
     try {
-      return this.database.loadPerson(String(id));
+      return this.personRepository.load(this.database, String(id));
     } catch (error) {
       throw toAppClientError('loadPerson', error);
     }
@@ -147,7 +157,7 @@ export class AppDatabaseClient implements AppClient {
     projection: PersonProjection,
   ): Promise<void> {
     try {
-      this.database.updatePersonProjection(id, projection);
+      this.personRepository.update(this.database, id, projection);
     } catch (error) {
       throw toAppClientError('updatePersonProjection', error);
     }
@@ -157,7 +167,7 @@ export class AppDatabaseClient implements AppClient {
     projection: EmployeeProjection,
   ): Promise<CanonicalEmployee> {
     try {
-      return this.database.createEmployee(projection);
+      return this.employeeRepository.create(this.database, projection);
     } catch (error) {
       throw toAppClientError('createEmployee', error);
     }
@@ -165,7 +175,7 @@ export class AppDatabaseClient implements AppClient {
 
   public async loadEmployee(id: string): Promise<CanonicalEmployee | null> {
     try {
-      return this.database.loadEmployee(String(id));
+      return this.employeeRepository.load(this.database, String(id));
     } catch (error) {
       throw toAppClientError('loadEmployee', error);
     }
@@ -176,7 +186,7 @@ export class AppDatabaseClient implements AppClient {
     projection: Partial<EmployeeProjection>,
   ): Promise<void> {
     try {
-      this.database.updateEmployeeProjection(id, projection);
+      this.employeeRepository.update(this.database, id, projection);
     } catch (error) {
       throw toAppClientError('updateEmployeeProjection', error);
     }
@@ -184,7 +194,7 @@ export class AppDatabaseClient implements AppClient {
 
   public async softDeletePerson(id: string): Promise<void> {
     try {
-      this.database.softDeletePerson(id);
+      this.personRepository.softDelete(this.database, id);
     } catch (error) {
       throw toAppClientError('softDeletePerson', error);
     }
@@ -192,7 +202,7 @@ export class AppDatabaseClient implements AppClient {
 
   public async softDeleteEmployee(id: string): Promise<void> {
     try {
-      this.database.softDeleteEmployee(id);
+      this.employeeRepository.softDelete(this.database, id);
     } catch (error) {
       throw toAppClientError('softDeleteEmployee', error);
     }
@@ -206,7 +216,7 @@ export class AppDatabaseClient implements AppClient {
     try {
       return this.database.resolveCanonicalIdentity(
         String(entity_id),
-        system_id,
+        this.entityPersistence.mappingSystemId(system_id),
         String(external_id),
       ) ?? null;
     } catch (error) {
@@ -223,7 +233,7 @@ export class AppDatabaseClient implements AppClient {
       return this.database.resolveMapping(
         String(entity_id),
         String(internal_id),
-        target_system,
+        this.entityPersistence.mappingSystemId(target_system),
       ) ?? null;
     } catch (error) {
       throw toAppClientError('resolveMapping', error);
@@ -240,7 +250,7 @@ export class AppDatabaseClient implements AppClient {
       this.database.replaceMapping(
         String(entity_id),
         String(internal_id),
-        toMappingSystemId(target_system),
+        this.entityPersistence.mappingSystemId(target_system),
         String(external_id),
       );
     } catch (error) {
@@ -257,7 +267,7 @@ export class AppDatabaseClient implements AppClient {
       this.database.archiveMapping(
         String(entity_id),
         String(internal_id),
-        toMappingSystemId(target_system),
+        this.entityPersistence.mappingSystemId(target_system),
       );
     } catch (error) {
       throw toAppClientError('archiveMapping', error);
@@ -272,12 +282,38 @@ export class AppDatabaseClient implements AppClient {
     try {
       this.database.archiveMappingByExternalId(
         String(entity_id),
-        toMappingSystemId(target_system),
+        this.entityPersistence.mappingSystemId(target_system),
         String(external_id),
       );
     } catch (error) {
       throw toAppClientError('archiveMappingByExternalId', error);
     }
+  }
+
+  private get personRepository(): EntityRepository<
+    CanonicalPerson,
+    PersonProjection
+  > {
+    return this.entityPersistence.getRepositoryForEntity<EntityRepository<
+      CanonicalPerson,
+      PersonProjection
+    >>(
+      'Person',
+    );
+  }
+
+  private get employeeRepository(): EntityRepository<
+    CanonicalEmployee,
+    EmployeeProjection,
+    Partial<EmployeeProjection>
+  > {
+    return this.entityPersistence.getRepositoryForEntity<EntityRepository<
+      CanonicalEmployee,
+      EmployeeProjection,
+      Partial<EmployeeProjection>
+    >>(
+      'Employee',
+    );
   }
 }
 
