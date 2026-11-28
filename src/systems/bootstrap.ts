@@ -48,6 +48,10 @@ import {
 import type {
   ProcessReactionRegistry,
 } from '../engine/contracts/process-reaction.js';
+import {
+  runProcessingWorker,
+  type ProcessingWorkerData,
+} from '../workers/processing-worker.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -83,6 +87,7 @@ export interface BootstrapWorker {
   name: string;
   path: string;
   interval: number;
+  run?(): Promise<number>;
   worker?: {
     execArgv?: string[];
     workerData: Readonly<Record<string, unknown>>;
@@ -148,6 +153,10 @@ const workerExtension = path.extname(modulePath);
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
   operationRegistry: ActionOperationRegistry,
+  hostProcessing?: {
+    database: AppPersistence;
+    processReactionRegistry: ProcessReactionRegistry;
+  },
 ): readonly BootstrapWorker[] {
   const appConfig = systemConfigs.app;
   if (!appConfig) {
@@ -175,17 +184,28 @@ function createDefaultWorkerJobs(
           learningConnectionString: learningConfig.connectionString,
         }
       : {};
+  const processingWorkerData: ProcessingWorkerData = {
+    dbPath: appConnection,
+    driver: appConfig.type,
+    operationContracts: operationRegistry.serialize(),
+  };
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
       path: path.join(workerRoot, `processing-worker${workerExtension}`),
       interval: config.processingIntervalSeconds * 1000,
+      ...(hostProcessing === undefined
+        ? {}
+        : {
+            run: () => runProcessingWorker(
+              processingWorkerData,
+              hostProcessing,
+            ),
+          }),
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
-          dbPath: appConnection,
-          driver: appConfig.type,
-          operationContracts: operationRegistry.serialize(),
+          ...processingWorkerData,
         },
       },
     },
@@ -249,12 +269,57 @@ const defaultDependencies: BootstrapDependencies = {
     );
   },
   createWorkerScheduler: ({ root, jobs }) =>
-    new Bree({
-      root,
-      jobs: [...jobs],
-    }),
+    createBootstrapWorkerScheduler({ root, jobs }),
   logger: console,
 };
+
+function createBootstrapWorkerScheduler(
+  options: WorkerSchedulerOptions,
+): WorkerScheduler {
+  const inProcessJobs = options.jobs.filter((job) => job.run !== undefined);
+  const breeJobs = options.jobs.filter((job) => job.run === undefined);
+  const bree = breeJobs.length === 0
+    ? undefined
+    : new Bree({
+        root: options.root,
+        jobs: [...breeJobs],
+      });
+  const timers: Array<ReturnType<typeof setInterval>> = [];
+  const running = new Set<string>();
+  const pending = new Set<Promise<void>>();
+
+  return {
+    async start() {
+      await bree?.start();
+      for (const job of inProcessJobs) {
+        timers.push(setInterval(() => {
+          if (running.has(job.name)) return;
+          running.add(job.name);
+          const execution = job.run!()
+            .catch((error) => {
+              console.error(
+                `[bootstrap] In-process worker ${job.name} failed:`,
+                error,
+              );
+            })
+            .then(() => {
+              running.delete(job.name);
+              pending.delete(execution);
+            });
+          pending.add(execution);
+        }, job.interval));
+      }
+    },
+    async stop() {
+      for (const timer of timers) {
+        clearInterval(timer);
+      }
+      timers.length = 0;
+      await Promise.all([...pending]);
+      await bree?.stop();
+    },
+  };
+}
 
 function bootstrapError(step: number, name: string, error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
@@ -347,6 +412,7 @@ export async function bootstrap(
           `Process Reaction ${processContribution.name} requires a target System`,
         );
       }
+      const processReaction = processContribution.process;
       processReactionRegistry.register({
         sourceSystem: processContribution.sourceSystem,
         event: processContribution.event,
@@ -354,9 +420,9 @@ export async function bootstrap(
         name: processContribution.name,
         targetSystem: processContribution.targetSystem,
         prepare: (trigger, context) =>
-          processContribution.process.prepare(trigger, context),
+          processReaction.prepare(trigger, context),
         transform: (trigger, prepared, context) =>
-          processContribution.process.transform(trigger, prepared, context),
+          processReaction.transform(trigger, prepared, context),
       });
     }
   } catch (error) {
@@ -434,7 +500,13 @@ export async function bootstrap(
   }
 
   const workers = options.workerJobs
-    ?? createDefaultWorkerJobs(systemConfigs, operationRegistry);
+    ?? createDefaultWorkerJobs(
+      systemConfigs,
+      operationRegistry,
+      contribution?.processes.length
+        ? { database, processReactionRegistry }
+        : undefined,
+    );
   let scheduler: WorkerScheduler | undefined;
   try {
     scheduler = dependencies.createWorkerScheduler({
