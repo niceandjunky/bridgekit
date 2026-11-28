@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeDatabase } from '../db/database.js';
 import {
@@ -18,6 +22,11 @@ import { PayloadValidator } from '../webhooks/payload-validator.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { ActionDelivery } from '../webhooks/action-delivery.js';
+import { bootstrap } from '../systems/bootstrap.js';
+import {
+  createProcessReactionRegistry,
+} from '../adapters/registry.js';
+import hostProcessContribution from './fixtures/host-process-contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -108,6 +117,74 @@ describe('pluggable architecture integration', () => {
   afterEach(() => {
     hrDatabase?.close();
     database.close();
+  });
+
+  it('persists Actions from a host Process Reaction contribution', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-host-process-'));
+    const databasePath = path.join(directory, 'app.db');
+    let processingJob: {
+      path: string;
+      worker: {
+        execArgv?: string[];
+        workerData: Readonly<Record<string, unknown>>;
+      };
+    } | undefined;
+    const context = await bootstrap({
+      contribution: hostProcessContribution,
+      processReactionModule: new URL(
+        './fixtures/host-process-contribution.ts',
+        import.meta.url,
+      ).href,
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: databasePath,
+      },
+      dependencies: {
+        createWorkerScheduler: vi.fn().mockImplementation(({ jobs }) => {
+          processingJob = jobs.find(
+            (job: { name: string }) => job.name === 'processing-worker',
+          );
+          return {
+            start: vi.fn(),
+            stop: vi.fn(),
+          };
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+    const webhookHandler = createWebhookHandler(context.database);
+    const result = await webhookHandler.handleWebhook(
+      'hr',
+      'member-created',
+      cloudEvent('host-event-1', {
+        memberId: 'member-42',
+      }, 'hr.member-created'),
+    );
+
+    expect(processingJob).toBeDefined();
+    await new Promise<void>((resolve, reject) => {
+      const worker = new Worker(processingJob!.path, {
+        workerData: processingJob!.worker.workerData,
+        execArgv: processingJob!.worker.execArgv,
+      });
+      worker.once('error', reject);
+      worker.once('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Processing worker exited with code ${code}`));
+      });
+    });
+    expect(context.database.prepare(`
+      SELECT target_system, operation, transformed_payload, status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({
+      target_system: 'learning',
+      operation: 'host.provisionMember',
+      transformed_payload: '{"memberId":"member-42"}',
+      status: 'PENDING',
+    });
+    context.database.close();
+    rmSync(directory, { recursive: true });
   });
 
   it('categorizes reconciliation matches and records sync-policy outcomes', async () => {
@@ -481,6 +558,7 @@ describe('pluggable architecture integration', () => {
     const processor = new TriggerProcessor(database, {
       appClient,
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      processReactionRegistry: createProcessReactionRegistry(),
     });
     const delivery = new ActionDelivery(database, {
       appClient,
@@ -666,6 +744,7 @@ describe('pluggable architecture integration', () => {
     expect(await new TriggerProcessor(database, {
       appClient: new AppDatabaseClient(database),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      processReactionRegistry: createProcessReactionRegistry(),
     }).processPending()).toBe(0);
 
     expect(learningClient.requests).toEqual([]);

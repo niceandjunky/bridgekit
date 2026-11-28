@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+import type { AppClient } from '../../webhooks/app-client.js';
+
+export interface BusinessEvent {
+  readonly sourceSystem: string;
+  readonly event: string;
+}
+
+export interface ProcessReactionTrigger {
+  readonly transactionId: string;
+  readonly system: string;
+  readonly event: string;
+  readonly payload: unknown;
+}
+
+export interface ProcessReactionContext {
+  readonly transactionId: string;
+  readonly system: string;
+  readonly event: string;
+  readonly actionIndex: number;
+  readonly targetSystem: string;
+  readonly appClient: AppClient;
+}
+
+export interface ProcessReaction<Prepared = unknown> {
+  readonly name: string;
+  readonly targetSystem: string;
+  prepare(
+    trigger: ProcessReactionTrigger,
+    context: ProcessReactionContext,
+  ): Promise<Prepared> | Prepared;
+  transform(
+    trigger: ProcessReactionTrigger,
+    prepared: Prepared,
+    context: ProcessReactionContext,
+  ): unknown;
+}
+
+export interface MatchedProcessReaction {
+  readonly reaction: ProcessReaction;
+  readonly actionIndex: number;
+}
+
+export class ProcessReactionRegistry {
+  private readonly reactions = new Map<string, ProcessReaction[]>();
+
+  public register(
+    event: BusinessEvent,
+    reaction: ProcessReaction,
+  ): this {
+    const key = reactionKey(event);
+    const registered = this.reactions.get(key) ?? [];
+    if (registered.some((candidate) => candidate.name === reaction.name)) {
+      throw new Error(
+        `Duplicate Process Reaction ${reaction.name} for ${event.sourceSystem}/${event.event}`,
+      );
+    }
+    this.reactions.set(key, [...registered, reaction]);
+    return this;
+  }
+
+  public find(event: BusinessEvent): MatchedProcessReaction[] {
+    const reactions = [...(this.reactions.get(reactionKey(event)) ?? [])];
+    reactions.sort((left, right) =>
+      compareCodePoints(left.targetSystem, right.targetSystem)
+      || compareCodePoints(left.name, right.name),
+    );
+    return reactions.map((reaction, actionIndex) => ({
+      reaction,
+      actionIndex,
+    }));
+  }
+}
+
+function reactionKey(event: BusinessEvent): string {
+  return `${event.sourceSystem}\0${event.event}`;
+}
+
+function compareCodePoints(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}

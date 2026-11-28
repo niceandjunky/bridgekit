@@ -18,12 +18,23 @@ import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
-import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
+import {
+  getPersonEmployeeRegistry,
+  personEmployeeRegistryConfiguration,
+} from '../systems/contracts/person-employee.registry.js';
+import {
+  createProcessReactionRegistry,
+  registerProcessReactionContributions,
+} from '../adapters/registry.js';
 import {
   ActionOperationRegistry,
   serializableActionOperationContractSchema,
   type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
+import {
+  validateHostContribution,
+  type HostContributionInput,
+} from '../engine/contracts/host-contribution.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,18 +42,22 @@ export interface ProcessingWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   operationContracts: readonly SerializableActionOperationContract[];
+  processReactionModule?: string;
 }
 
 const processingWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
+  processReactionModule: z.string().min(1).optional(),
 });
 
 /**
  * Main worker function executed by Bree on each interval.
  */
-async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<number> {
+async function runProcessingWorker(
+  configData?: ProcessingWorkerData,
+): Promise<number> {
   const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
   const contractRegistry = getPersonEmployeeRegistry();
   const db = initializeAppPersistence({
@@ -53,10 +68,25 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
     if (configData?.operationContracts === undefined) {
       throw new Error('Operation contracts are required for processing workers');
     }
+    const processReactionRegistry =
+      createProcessReactionRegistry(contractRegistry);
+    if (configData.processReactionModule !== undefined) {
+      const contributionModule = await import(
+        configData.processReactionModule
+      ) as { default: HostContributionInput };
+      const contribution = validateHostContribution(
+        contributionModule.default,
+        personEmployeeRegistryConfiguration,
+      );
+      registerProcessReactionContributions(
+        processReactionRegistry,
+        contribution.processes,
+      );
+    }
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       maxAttempts: config.triggerProcessingMaxAttempts,
-      contractRegistry,
+      processReactionRegistry,
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,
       ),

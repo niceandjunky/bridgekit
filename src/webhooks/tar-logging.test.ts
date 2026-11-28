@@ -17,7 +17,11 @@ import { DeduplicationEngine } from './deduplication-engine.js';
 import { TARLogger } from './tar-logger.js';
 import { TriggerProcessor } from './trigger-processor.js';
 import { MockAppClient } from './app-client.js';
-import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
+import {
+  createProcessReactionRegistry,
+  registerAdapter,
+  type WebhookAdapter,
+} from '../adapters/registry.js';
 import { initializeDatabase } from '../db/database.js';
 import { ActionDelivery } from './action-delivery.js';
 import {
@@ -140,6 +144,7 @@ describe('TAR Logging', () => {
     const processed = await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      processReactionRegistry: createProcessReactionRegistry(),
     }).processPending();
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
