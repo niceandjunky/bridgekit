@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type Database from 'better-sqlite3';
-import {
-  employeeEntityDefinition,
-  personEntityDefinition,
-} from '../../systems/contracts/person-employee.registry.js';
+import type { ContractRegistry } from '../../systems/contracts/types.js';
 
 const lifecycleColumns = ['id', 'created_at', 'updated_at', 'deleted_at'];
 
@@ -144,24 +141,34 @@ export function materialiseCanonicalPersonEmployee(
 
 export function validateCanonicalPersonEmployeeSchema(
   db: Database.Database,
+  registry: ContractRegistry,
 ): void {
+  const personEntity = registry.getCanonicalEntity('Person');
+  const employeeEntity = registry.getCanonicalEntity('Employee');
   validateEntityTable(
     db,
-    personEntityDefinition.tableName,
-    personEntityDefinition.fields
+    personEntity.tableName,
+    personEntity.fields
       .filter(({ persistence }) => persistence === 'persistent')
       .map(({ name, columnName }) => columnName ?? name),
+    [],
     [],
   );
   validateEntityTable(
     db,
-    employeeEntityDefinition.tableName,
-    employeeEntityDefinition.relationships
+    employeeEntity.tableName,
+    employeeEntity.relationships
       .filter(({ persistence }) => persistence === 'persistent')
       .map(({ name, columnName }) => columnName ?? name),
+    employeeEntity.parentEntity === undefined
+      ? []
+      : employeeEntity.relationships
+        .filter(({ targetEntity }) => targetEntity === employeeEntity.parentEntity)
+        .filter(({ persistence }) => persistence === 'persistent')
+        .map(({ name, columnName }) => columnName ?? name),
     [
-      { column: 'person_id', table: personEntityDefinition.tableName },
-      { column: 'manager_employee_id', table: employeeEntityDefinition.tableName },
+      { column: 'person_id', table: personEntity.tableName },
+      { column: 'manager_employee_id', table: employeeEntity.tableName },
     ],
   );
 }
@@ -170,11 +177,15 @@ function validateEntityTable(
   db: Database.Database,
   table: string,
   persistentColumns: readonly string[],
+  requiredRelationshipColumns: readonly string[],
   foreignKeys: readonly { column: string; table: string }[],
 ): void {
-  const actualColumns = (
-    db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
-  ).map(({ name }) => name);
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+    notnull: number;
+    pk: number;
+  }>;
+  const actualColumns = columns.map(({ name }) => name);
   const expectedColumns = [...lifecycleColumns.slice(0, 1), ...persistentColumns,
     ...lifecycleColumns.slice(1)];
   if (
@@ -184,6 +195,23 @@ function validateEntityTable(
     throw new Error(
       `APP schema drift for ${table}: expected columns ${expectedColumns.join(', ')}`,
     );
+  }
+
+  if (columns.find(({ name }) => name === 'id')?.pk !== 1) {
+    throw new Error(
+      `APP schema drift for ${table}: id must be a primary key`,
+    );
+  }
+  for (const column of [
+    'created_at',
+    'updated_at',
+    ...requiredRelationshipColumns,
+  ]) {
+    if (columns.find((candidate) => candidate.name === column)?.notnull !== 1) {
+      throw new Error(
+        `APP schema drift for ${table}: ${column} must be NOT NULL`,
+      );
+    }
   }
 
   const actualForeignKeys = db.prepare(`PRAGMA foreign_key_list(${table})`)

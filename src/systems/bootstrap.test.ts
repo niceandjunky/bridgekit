@@ -1,9 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseConnection } from '../db/database.js';
+import type { ContractRegistry } from './contracts/types.js';
 import { bootstrap, getSystemConnection } from './bootstrap.js';
 
 describe('bootstrap', () => {
+  it('exposes one validated contract registry for runtime consumers', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const contractRegistry = {
+      getCanonicalEntity: vi.fn(),
+      getSystem: vi.fn(),
+      getContract: vi.fn(),
+      getField: vi.fn(),
+      getRelationship: vi.fn(),
+      getTransform: vi.fn(),
+    } as unknown as ContractRegistry;
+    const createContractRegistry = vi.fn().mockReturnValue(contractRegistry);
+    const initializeDatabase = vi.fn().mockReturnValue(database);
+
+    const context = await bootstrap({
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+      },
+      workerJobs: [],
+      dependencies: {
+        createContractRegistry,
+        initializeDatabase,
+        createWorkerScheduler: vi.fn().mockReturnValue({
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(createContractRegistry).toHaveBeenCalledOnce();
+    expect(initializeDatabase).toHaveBeenCalledWith(
+      ':memory:',
+      contractRegistry,
+    );
+    expect(context.contractRegistry).toBe(contractRegistry);
+  });
+
   it('fails explicitly when a runtime capability lookup is not configured', async () => {
     const database = {
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
@@ -45,6 +86,29 @@ describe('bootstrap', () => {
     );
 
     expect(validateSystemConfigs).not.toHaveBeenCalled();
+  });
+
+  it('fails before environment and scheduler startup for invalid contracts', async () => {
+    const validateSystemConfigs = vi.fn();
+    const initializeDatabase = vi.fn();
+    const createWorkerScheduler = vi.fn();
+
+    await expect(bootstrap({
+      dependencies: {
+        createContractRegistry: () => {
+          throw new Error('contract hr-employee has invalid version');
+        },
+        validateSystemConfigs,
+        initializeDatabase,
+        createWorkerScheduler,
+      },
+    })).rejects.toThrow(
+      'Bootstrap step 1 (registry validation) failed: contract hr-employee has invalid version',
+    );
+
+    expect(validateSystemConfigs).not.toHaveBeenCalled();
+    expect(initializeDatabase).not.toHaveBeenCalled();
+    expect(createWorkerScheduler).not.toHaveBeenCalled();
   });
 
   it('fails fast with a clear environment validation error', async () => {
@@ -122,7 +186,10 @@ describe('bootstrap', () => {
       },
     });
 
-    expect(initializeDatabase).toHaveBeenCalledWith(':memory:');
+    expect(initializeDatabase).toHaveBeenCalledWith(
+      ':memory:',
+      expect.any(Object),
+    );
     expect(queryProbe).toHaveBeenCalledOnce();
     expect(context.database).toBe(database);
     expect(context.config.systems).toEqual({

@@ -6,7 +6,9 @@ import {
   validatePolicies,
   validateRegistry,
 } from './registry.js';
-import { personEmployeeRegistry } from './contracts/person-employee.registry.js';
+import { getPersonEmployeeRegistry } from './contracts/person-employee.registry.js';
+
+const personEmployeeRegistry = getPersonEmployeeRegistry();
 
 describe('system registry', () => {
   it('declares registered systems without fixing their connection types', () => {

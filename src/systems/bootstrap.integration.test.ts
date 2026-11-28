@@ -6,7 +6,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../server.js';
+import { initializeDatabase } from '../db/database.js';
+import { AppDatabaseClient } from '../webhooks/app-client.js';
+import { DeduplicationEngine } from '../webhooks/deduplication-engine.js';
+import { WebhookHandler } from '../webhooks/handler.js';
+import { PayloadValidator } from '../webhooks/payload-validator.js';
+import { TARLogger } from '../webhooks/tar-logger.js';
+import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { bootstrap, type BootstrapContext } from './bootstrap.js';
+import type { ContractRegistry } from './contracts/types.js';
 
 const environment = {
   APP_CONNECTION_TYPE: 'sqlite',
@@ -53,6 +61,124 @@ function isClosableConnection(
 }
 
 describe('bootstrap integration', () => {
+  it('passes the bootstrapped registry to record-scoped adapter validation', async () => {
+    const scheduler = {
+      start: vi.fn(),
+      stop: vi.fn(),
+    };
+    const context = await bootstrap({
+      environment,
+      workerJobs: [],
+      dependencies: {
+        createWorkerScheduler: vi.fn().mockReturnValue(scheduler),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+    runtimes.push(context);
+    const getTransform = vi.fn((name: string) =>
+      context.contractRegistry.getTransform(name),
+    );
+    const contractRegistry: ContractRegistry = {
+      getCanonicalEntity: (name) =>
+        context.contractRegistry.getCanonicalEntity(name),
+      getSystem: (name) => context.contractRegistry.getSystem(name),
+      getContract: (system, entity, version) =>
+        context.contractRegistry.getContract(system, entity, version),
+      getField: (entity, name) => context.contractRegistry.getField(entity, name),
+      getRelationship: (entity, name) =>
+        context.contractRegistry.getRelationship(entity, name),
+      getTransform,
+    };
+    const webhookHandler = new WebhookHandler(
+      context.database,
+      { webhookSecrets: {}, hmacVerify: false },
+      new PayloadValidator(),
+      new DeduplicationEngine(),
+      new TARLogger(),
+    );
+    const result = await webhookHandler.handleWebhook(
+      'hr',
+      'new-employee-joins',
+      {
+        specversion: '1.0',
+        type: 'hr.new-employee-joins',
+        source: 'hr',
+        id: 'malformed-record-1',
+        data: {
+          employeeId: 'malformed-record-1',
+          displayName: 'Ada Lovelace',
+        },
+      },
+    );
+
+    const processor = new TriggerProcessor(context.database, {
+      appClient: new AppDatabaseClient(context.database),
+      contractRegistry,
+    });
+    expect(await processor.processPending()).toBe(0);
+    expect(getTransform).toHaveBeenCalledOnce();
+    expect(context.database.prepare(`
+      SELECT status, processing_error
+      FROM triggers
+      WHERE id = ?
+    `).get(result.transactionId)).toMatchObject({
+      status: 'failed',
+      processing_error: expect.any(String),
+    });
+    expect(scheduler.start).toHaveBeenCalledOnce();
+    expect(context.database.open).toBe(true);
+  });
+
+  it('rejects APP materialisation drift before scheduler startup', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-bootstrap-'));
+    temporaryDirectories.push(directory);
+    const appPath = path.join(directory, 'drifted-app.db');
+    initializeDatabase(appPath).close();
+
+    const drifted = new Database(appPath);
+    drifted.pragma('foreign_keys = OFF');
+    drifted.exec(`
+      DROP TABLE employees;
+      DROP TABLE people;
+      CREATE TABLE people (
+        id TEXT,
+        first_name TEXT,
+        last_name TEXT,
+        email TEXT,
+        created_at TIMESTAMP,
+        updated_at TIMESTAMP,
+        deleted_at TIMESTAMP
+      );
+      CREATE TABLE employees (
+        id TEXT PRIMARY KEY,
+        person_id TEXT NOT NULL,
+        manager_employee_id TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        deleted_at TIMESTAMP,
+        FOREIGN KEY (person_id) REFERENCES people(id),
+        FOREIGN KEY (manager_employee_id) REFERENCES employees(id)
+      );
+    `);
+    drifted.close();
+    const createWorkerScheduler = vi.fn();
+
+    await expect(bootstrap({
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: appPath,
+      },
+      dependencies: {
+        createWorkerScheduler,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    })).rejects.toThrow(
+      /APP schema drift for people: .*primary key/i,
+    );
+
+    expect(createWorkerScheduler).not.toHaveBeenCalled();
+  });
+
   it('does not create a configured external SQLite file during bootstrap', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-bootstrap-'));
     temporaryDirectories.push(directory);
