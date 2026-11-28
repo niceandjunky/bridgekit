@@ -11,8 +11,10 @@ import { initializeDatabase } from '../db/database.js';
 import {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
-  createCompatibilityActionDeliveryDriverContributions,
 } from '../targets/action-delivery-driver.js';
+import {
+  compatibilityActionDeliveryDriverContributions,
+} from '../systems/action-delivery-drivers.js';
 import { LearningApiDriver } from '../targets/learning-client.js';
 import {
   createPersonEmployeeActionOperationRegistry,
@@ -306,7 +308,7 @@ describe('ActionDelivery', () => {
         operationRegistry,
         connectionTypes: { learning: 'sqlite' },
         driverRegistry: createActionDeliveryDriverRegistry(
-          createCompatibilityActionDeliveryDriverContributions(),
+          compatibilityActionDeliveryDriverContributions,
           {
             learning: {
               type: 'sqlite',

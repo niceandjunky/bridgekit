@@ -74,7 +74,10 @@ describe('bootstrap', () => {
           apiToken: 'learning-token',
         },
       },
-      actionDeliveryDriverModules: ['/fixtures/host-contribution.js'],
+      actionDeliveryDriverModules: expect.arrayContaining([
+        expect.stringMatching(/action-delivery-drivers\.(?:js|ts)$/),
+        '/fixtures/host-contribution.js',
+      ]),
     }));
     expect(actionDeliveryWorker.worker.workerData).not.toHaveProperty(
       'learningApiUrl',

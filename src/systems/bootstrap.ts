@@ -51,9 +51,11 @@ import type {
 } from '../engine/contracts/process-reaction.js';
 import {
   createActionDeliveryDriverRegistry,
-  createCompatibilityActionDeliveryDriverContributions,
   type ActionDeliveryDriverRegistry,
 } from '../targets/action-delivery-driver.js';
+import {
+  compatibilityActionDeliveryDriverContributions,
+} from './action-delivery-drivers.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -153,6 +155,10 @@ export interface BootstrapOptions {
 const modulePath = fileURLToPath(import.meta.url);
 const workerRoot = path.join(path.dirname(modulePath), '../workers');
 const workerExtension = path.extname(modulePath);
+const compatibilityActionDeliveryDriverModule = path.join(
+  path.dirname(modulePath),
+  `action-delivery-drivers${workerExtension}`,
+);
 
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
@@ -202,11 +208,12 @@ function createDefaultWorkerJobs(
           dbPath: appConnection,
           driver: appConfig.type,
           systemConnections,
-          ...(actionDeliveryDriverModule === undefined
-            ? {}
-            : {
-                actionDeliveryDriverModules: [actionDeliveryDriverModule],
-              }),
+          actionDeliveryDriverModules: [
+            compatibilityActionDeliveryDriverModule,
+            ...(actionDeliveryDriverModule === undefined
+              ? []
+              : [actionDeliveryDriverModule]),
+          ],
           mockOutbound,
           operationContracts: operationRegistry.serialize(),
         },
@@ -382,7 +389,7 @@ export async function bootstrap(
       (options.environment?.MOCK_OUTBOUND ?? config.mockOutbound) === 'true';
     driverRegistry = createActionDeliveryDriverRegistry(
       [
-        ...createCompatibilityActionDeliveryDriverContributions(),
+        ...compatibilityActionDeliveryDriverContributions,
         ...(contribution?.drivers ?? []),
       ],
       systemConfigs,

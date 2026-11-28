@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ActionOperation } from '../engine/contracts/action-operation.js';
 import type { SystemConfig } from '../env.js';
-import { LearningApiDriver } from './learning-client.js';
-import { LearningSqliteDriver } from './learning-sqlite-driver.js';
 
 export type ActionDeliveryConnectionType = 'sqlite' | 'api';
 
@@ -120,42 +118,6 @@ export function createActionDeliveryDriverRegistry(
     );
   }
   return registry;
-}
-
-export function createCompatibilityActionDeliveryDriverContributions(
-): readonly ActionDeliveryDriverContribution[] {
-  return [
-    {
-      name: 'learning-api',
-      system: 'learning',
-      connectionType: 'api',
-      requiredRuntimeConfiguration: ['apiUrl', 'apiToken'],
-      factory: ({ connection, mockOutbound }) => {
-        if (connection.type !== 'api') {
-          throw new Error('Learning API Driver requires an api connection');
-        }
-        return new LearningApiDriver({
-          baseUrl: connection.apiUrl,
-          token: connection.apiToken,
-          mockOutbound,
-        });
-      },
-    },
-    {
-      name: 'learning-sqlite',
-      system: 'learning',
-      connectionType: 'sqlite',
-      requiredRuntimeConfiguration: ['connectionString'],
-      factory: ({ connection }) => {
-        if (connection.type !== 'sqlite') {
-          throw new Error('Learning SQLite Driver requires a sqlite connection');
-        }
-        return new LearningSqliteDriver({
-          connectionString: connection.connectionString,
-        });
-      },
-    },
-  ];
 }
 
 function driverKey(

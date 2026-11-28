@@ -7,7 +7,6 @@ import { ActionDelivery } from '../webhooks/action-delivery.js';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import {
   createActionDeliveryDriverRegistry,
-  createCompatibilityActionDeliveryDriverContributions,
   type ActionDeliveryDriverContribution,
 } from '../targets/action-delivery-driver.js';
 import { config, type SystemConfigs } from '../env.js';
@@ -19,10 +18,8 @@ import {
   type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
 import {
-  validateHostContribution,
-  type HostContributionInput,
+  validateHostDriverContributions,
 } from '../engine/contracts/host-contribution.js';
-import { personEmployeeRegistryConfiguration } from '../systems/contracts/person-employee.registry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -75,18 +72,14 @@ export async function runActionDeliveryWorker(
       Object.entries(systemConnections)
         .map(([system, connection]) => [system, connection.type]),
     );
-    const contributions: ActionDeliveryDriverContribution[] = [
-      ...createCompatibilityActionDeliveryDriverContributions(),
-    ];
+    const contributions: ActionDeliveryDriverContribution[] = [];
     for (const modulePath of configData?.actionDeliveryDriverModules ?? []) {
       const contributionModule = await import(
         modulePath
-      ) as { default: HostContributionInput };
-      const contribution = validateHostContribution(
-        contributionModule.default,
-        personEmployeeRegistryConfiguration,
+      ) as { default: unknown };
+      contributions.push(
+        ...validateHostDriverContributions(contributionModule.default),
       );
-      contributions.push(...contribution.drivers);
     }
     const driverRegistry = createActionDeliveryDriverRegistry(
       contributions,
