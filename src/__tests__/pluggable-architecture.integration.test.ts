@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
 import { initializeDatabase } from '../db/database.js';
 import {
   createPersonEmployeeActionOperationRegistry,
@@ -23,6 +26,7 @@ import { bootstrap } from '../systems/bootstrap.js';
 import {
   createProcessReactionRegistry,
 } from '../adapters/registry.js';
+import hostProcessContribution from './fixtures/host-process-contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -116,50 +120,30 @@ describe('pluggable architecture integration', () => {
   });
 
   it('persists Actions from a host Process Reaction contribution', async () => {
-    let processingRun: (() => Promise<number>) | undefined;
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-host-process-'));
+    const databasePath = path.join(directory, 'app.db');
+    let processingJob: {
+      path: string;
+      worker: {
+        execArgv?: string[];
+        workerData: Readonly<Record<string, unknown>>;
+      };
+    } | undefined;
     const context = await bootstrap({
-      contribution: {
-        operations: [{
-          operation: 'host.provisionMember',
-          processOutputSchema: z.toJSONSchema(z.object({
-            operation: z.literal('host.provisionMember'),
-            payload: z.object({ memberId: z.string().min(1) }),
-          })),
-          driverInputSchema: z.toJSONSchema(z.object({
-            operation: z.literal('host.provisionMember'),
-            payload: z.object({ memberId: z.string().min(1) }),
-          })),
-        }],
-        processes: [{
-          name: 'host-provision-member',
-          sourceSystem: 'hr',
-          event: 'member-created',
-          targetSystem: 'learning',
-          process: {
-            prepare: (trigger) => trigger.payload,
-            transform: (_trigger, prepared) => ({
-              operation: 'host.provisionMember',
-              payload: {
-                memberId: (
-                  prepared as {
-                    data: { memberId: string };
-                  }
-                ).data.memberId,
-              },
-            }),
-          },
-        }],
-      },
+      contribution: hostProcessContribution,
+      processReactionModule: new URL(
+        './fixtures/host-process-contribution.ts',
+        import.meta.url,
+      ).href,
       environment: {
         APP_CONNECTION_TYPE: 'sqlite',
-        APP_CONNECTION_STRING: ':memory:',
+        APP_CONNECTION_STRING: databasePath,
       },
       dependencies: {
         createWorkerScheduler: vi.fn().mockImplementation(({ jobs }) => {
-          processingRun = jobs.find(
-            (job: { name: string; run?: () => Promise<number> }) =>
-              job.name === 'processing-worker',
-          )?.run;
+          processingJob = jobs.find(
+            (job: { name: string }) => job.name === 'processing-worker',
+          );
           return {
             start: vi.fn(),
             stop: vi.fn(),
@@ -177,8 +161,18 @@ describe('pluggable architecture integration', () => {
       }, 'hr.member-created'),
     );
 
-    expect(processingRun).toBeTypeOf('function');
-    expect(await processingRun?.()).toBe(1);
+    expect(processingJob).toBeDefined();
+    await new Promise<void>((resolve, reject) => {
+      const worker = new Worker(processingJob!.path, {
+        workerData: processingJob!.worker.workerData,
+        execArgv: processingJob!.worker.execArgv,
+      });
+      worker.once('error', reject);
+      worker.once('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Processing worker exited with code ${code}`));
+      });
+    });
     expect(context.database.prepare(`
       SELECT target_system, operation, transformed_payload, status
       FROM actions
@@ -190,6 +184,7 @@ describe('pluggable architecture integration', () => {
       status: 'PENDING',
     });
     context.database.close();
+    rmSync(directory, { recursive: true });
   });
 
   it('categorizes reconciliation matches and records sync-policy outcomes', async () => {
