@@ -24,8 +24,20 @@ import {
 } from '../db/database.js';
 import {
   getPersonEmployeeRegistry,
+  personEmployeeRegistryConfiguration,
 } from './contracts/person-employee.registry.js';
-import type { ContractRegistry } from './contracts/types.js';
+import {
+  createContractRegistry as createRegistry,
+} from './contracts/registry.js';
+import type {
+  ContractRegistry,
+  RegistryConfiguration,
+} from './contracts/types.js';
+import {
+  validateHostContribution,
+  type HostContribution,
+  type HostContributionInput,
+} from '../engine/contracts/host-contribution.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -34,6 +46,7 @@ export interface BootstrapContext {
   workers: readonly BootstrapWorker[];
   scheduler: WorkerScheduler;
   contractRegistry: ContractRegistry;
+  contribution?: HostContribution;
 }
 
 export interface ValidatedBootstrapConfig {
@@ -75,7 +88,13 @@ export interface WorkerSchedulerOptions {
 }
 
 export interface BootstrapDependencies {
-  createContractRegistry: () => ContractRegistry;
+  createContractRegistry: (
+    configuration?: RegistryConfiguration,
+  ) => ContractRegistry;
+  validateHostContribution: (
+    contribution: HostContributionInput,
+    registered?: RegistryConfiguration,
+  ) => HostContribution;
   validateRegistry: (
     registry?: Readonly<Record<string, SystemRegistryEntry>>,
   ) => true;
@@ -102,6 +121,7 @@ export interface BootstrapDependencies {
 }
 
 export interface BootstrapOptions {
+  contribution?: HostContributionInput;
   registry?: Readonly<Record<string, SystemRegistryEntry>>;
   policies?: readonly SyncPolicy[];
   environment?: Readonly<Record<string, string | undefined>>;
@@ -193,7 +213,11 @@ function createDefaultWorkerJobs(
 }
 
 const defaultDependencies: BootstrapDependencies = {
-  createContractRegistry: getPersonEmployeeRegistry,
+  createContractRegistry: (configuration) =>
+    configuration === undefined
+      ? getPersonEmployeeRegistry()
+      : createRegistry(configuration),
+  validateHostContribution,
   validateRegistry,
   validatePolicies,
   validateSystemConfigs,
@@ -243,7 +267,6 @@ export function getSystemConnection(
 export async function bootstrap(
   options: BootstrapOptions = {},
 ): Promise<BootstrapContext> {
-  const registry = options.registry ?? SYSTEM_REGISTRY;
   const policies = options.policies ?? SYNC_POLICIES;
   const dependencies = {
     ...defaultDependencies,
@@ -251,8 +274,49 @@ export async function bootstrap(
   };
 
   let contractRegistry: ContractRegistry;
+  let contribution: HostContribution | undefined;
+  let registry = options.registry ?? SYSTEM_REGISTRY;
   try {
-    contractRegistry = dependencies.createContractRegistry();
+    if (options.contribution !== undefined) {
+      contribution = dependencies.validateHostContribution(
+        options.contribution,
+        personEmployeeRegistryConfiguration,
+      );
+      registry = {
+        ...registry,
+        ...Object.fromEntries(
+          contribution.systems.map((system) => [
+            system.name,
+            {
+              enabled: system.enabled,
+              description: system.label,
+            },
+          ]),
+        ),
+      };
+    }
+    contractRegistry = dependencies.createContractRegistry(
+      contribution === undefined
+        ? undefined
+        : {
+            canonicalEntities: [
+              ...personEmployeeRegistryConfiguration.canonicalEntities,
+              ...contribution.canonicalEntities,
+            ],
+            systems: [
+              ...personEmployeeRegistryConfiguration.systems,
+              ...contribution.systems,
+            ],
+            contracts: [
+              ...personEmployeeRegistryConfiguration.contracts,
+              ...contribution.contracts,
+            ],
+            transforms: [
+              ...personEmployeeRegistryConfiguration.transforms,
+              ...contribution.transforms,
+            ],
+          },
+    );
     dependencies.validateRegistry(registry);
     dependencies.validatePolicies(policies, registry);
   } catch (error) {
@@ -400,5 +464,6 @@ export async function bootstrap(
     workers,
     scheduler,
     contractRegistry,
+    ...(contribution === undefined ? {} : { contribution }),
   };
 }
