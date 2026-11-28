@@ -20,6 +20,9 @@ import { MockAppClient } from './app-client.js';
 import { registerAdapter, type WebhookAdapter } from '../adapters/registry.js';
 import { initializeDatabase } from '../db/database.js';
 import { ActionDelivery } from './action-delivery.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 
@@ -131,9 +134,11 @@ describe('TAR Logging', () => {
   async function processTriggers() {
     const processed = await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
     }).processPending();
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
       deliver: async () => ({
         status: 'success',
         transportMetadata: { httpStatus: 200, body: {} },

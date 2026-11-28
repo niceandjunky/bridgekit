@@ -12,8 +12,8 @@ describe('ActionOperationRegistry', () => {
 
     expect(() => registry.register({
       operation: 'provisionMember',
-      processOutputSchema: z.object({}),
-      driverInputSchema: z.object({}),
+      processOutputSchema: z.toJSONSchema(z.object({})),
+      driverInputSchema: z.toJSONSchema(z.object({})),
     })).toThrowError(
       'INVALID_OPERATION: provisionMember must be namespaced',
     );
@@ -22,16 +22,16 @@ describe('ActionOperationRegistry', () => {
   it('validates a registered namespaced operation at Process and Driver seams', () => {
     const registry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
-      processOutputSchema: z.object({
+      processOutputSchema: z.toJSONSchema(z.object({
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
-      }),
-      driverInputSchema: z.object({
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
         targetSystem: z.string().min(1),
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
         idempotencyKey: z.string().min(1),
-      }),
+      })),
     });
 
     expect(() => registry.validateProcessOutput({
@@ -65,16 +65,16 @@ describe('ActionOperationRegistry', () => {
   it('round-trips contracts for isolated worker use', () => {
     const registry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
-      processOutputSchema: z.object({
+      processOutputSchema: z.toJSONSchema(z.object({
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
-      }),
-      driverInputSchema: z.object({
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
         targetSystem: z.string().min(1),
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
         idempotencyKey: z.string().min(1),
-      }),
+      })),
     });
 
     const restored = ActionOperationRegistry.deserialize(registry.serialize());

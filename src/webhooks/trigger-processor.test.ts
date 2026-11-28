@@ -4,6 +4,9 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { ActionOperationRegistry } from '../engine/contracts/action-operation.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 import { initializeDatabase } from '../db/database.js';
 import {
   registerAdapter,
@@ -63,9 +66,11 @@ function adapter(
 
 describe('TriggerProcessor', () => {
   let db: Database.Database;
+  let operationRegistry: ActionOperationRegistry;
 
   beforeEach(() => {
     db = initializeDatabase(':memory:');
+    operationRegistry = createPersonEmployeeActionOperationRegistry();
   });
 
   afterEach(() => {
@@ -95,6 +100,7 @@ describe('TriggerProcessor', () => {
 
     expect(await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async () => {
         throw new Error('delivery must be owned by Action Delivery');
       },
@@ -131,13 +137,14 @@ describe('TriggerProcessor', () => {
     const system = uniqueSystem();
     const operationRegistry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
-      processOutputSchema: z.object({
+      processOutputSchema: z.toJSONSchema(z.object({
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
-      }),
-      driverInputSchema: z.object({
+        targetId: z.string().min(1).optional(),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
         operation: z.literal('host.provisionMember'),
-      }),
+      })),
     });
     registerAdapter(system, 'created', {
       name: 'host-provision-member',
@@ -178,13 +185,14 @@ describe('TriggerProcessor', () => {
     const system = uniqueSystem();
     const operationRegistry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
-      processOutputSchema: z.object({
+      processOutputSchema: z.toJSONSchema(z.object({
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
-      }),
-      driverInputSchema: z.object({
+        targetId: z.string().min(1).optional(),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
         operation: z.literal('host.provisionMember'),
-      }),
+      })),
     });
     registerAdapter(system, 'created', {
       name: 'host-provision-member',
@@ -236,6 +244,7 @@ describe('TriggerProcessor', () => {
 
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
     }).processPending();
 
     expect(db.prepare(`
@@ -266,6 +275,7 @@ describe('TriggerProcessor', () => {
 
     await new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
+      operationRegistry,
       tarLogger: brokenLogger,
     }).processPending();
 
@@ -283,6 +293,7 @@ describe('TriggerProcessor', () => {
 
     await new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
+      operationRegistry,
     }).processPending();
 
     expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
@@ -338,6 +349,7 @@ describe('TriggerProcessor', () => {
     const id = insertTrigger(system, 'created');
     const processor = new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
     });
 
     await processor.processPending();
@@ -382,6 +394,7 @@ describe('TriggerProcessor', () => {
 
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
     }).processPending();
 
     expect(db.prepare('SELECT status FROM triggers WHERE id IN (?, ?) ORDER BY id').all(
@@ -410,6 +423,7 @@ describe('TriggerProcessor', () => {
     const id = insertTrigger(system, 'created');
     const processor = new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       maxAttempts: 2,
     });
 
@@ -433,6 +447,7 @@ describe('TriggerProcessor', () => {
 
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
     }).processPending();
 
     expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(id))
@@ -449,6 +464,7 @@ describe('TriggerProcessor', () => {
 
     const processed = await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
     }).processPending();
 
     expect(processed).toBe(1);
@@ -476,6 +492,7 @@ describe('TriggerProcessor', () => {
 
     expect(await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
     }).processPending()).toBe(1);
     expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(stale))
       .toEqual({ status: 'processed' });

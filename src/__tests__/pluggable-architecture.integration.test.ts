@@ -2,6 +2,9 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeDatabase } from '../db/database.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules.js';
 import {
   pollHrEmployees,
@@ -477,9 +480,11 @@ describe('pluggable architecture integration', () => {
     const appClient = new AppDatabaseClient(database);
     const processor = new TriggerProcessor(database, {
       appClient,
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
     });
     const delivery = new ActionDelivery(database, {
       appClient,
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
       learningClient,
       connectionTypes: { learning: 'api' },
     });
@@ -660,6 +665,7 @@ describe('pluggable architecture integration', () => {
 
     expect(await new TriggerProcessor(database, {
       appClient: new AppDatabaseClient(database),
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
     }).processPending()).toBe(0);
 
     expect(learningClient.requests).toEqual([]);

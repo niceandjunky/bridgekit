@@ -21,9 +21,6 @@ import {
 import {
   type ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
-import {
-  createPersonEmployeeActionOperationRegistry,
-} from '../systems/contracts/person-employee.registry.js';
 
 export type { DeliveryRequest } from '../targets/action-delivery-driver.js';
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryOutcome>;
@@ -48,7 +45,7 @@ export interface ActionDeliveryOptions {
   maxAttempts?: number;
   mockOutbound?: boolean;
   now?: () => Date;
-  operationRegistry?: ActionOperationRegistry;
+  operationRegistry: ActionOperationRegistry;
 }
 
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -93,8 +90,7 @@ export class ActionDelivery {
     this.maxAttempts = options.maxAttempts
       ?? config.actionDeliveryMaxAttempts;
     this.now = options.now ?? (() => new Date());
-    this.operationRegistry = options.operationRegistry
-      ?? createPersonEmployeeActionOperationRegistry();
+    this.operationRegistry = options.operationRegistry;
   }
 
   public async processPending(): Promise<number> {

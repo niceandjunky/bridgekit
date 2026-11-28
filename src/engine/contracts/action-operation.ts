@@ -6,25 +6,15 @@ const compatibilityOperations = new Set(['createEmployee', 'updateEmployee']);
 const namespacedOperationPattern =
   /^[A-Za-z][A-Za-z0-9_-]*(?:[.:/][A-Za-z0-9][A-Za-z0-9_-]*)+$/;
 
-export interface ActionOperationContract {
-  readonly operation: string;
-  readonly processOutputSchema: z.ZodType;
-  readonly driverInputSchema: z.ZodType;
-}
-
-type JsonSchema = Parameters<typeof z.fromJSONSchema>[0];
-
-export interface SerializableActionOperationContract {
-  readonly operation: string;
-  readonly processOutputSchema: JsonSchema;
-  readonly driverInputSchema: JsonSchema;
-}
-
 export const serializableActionOperationContractSchema = z.object({
   operation: z.string(),
   processOutputSchema: z.record(z.string(), z.unknown()),
   driverInputSchema: z.record(z.string(), z.unknown()),
 });
+
+export type SerializableActionOperationContract =
+  z.infer<typeof serializableActionOperationContractSchema>;
+export type ActionOperationContract = SerializableActionOperationContract;
 
 export class ActionOperationContractError extends Error {
   public constructor(message: string, public readonly operation?: string) {
@@ -34,7 +24,11 @@ export class ActionOperationContractError extends Error {
 }
 
 export class ActionOperationRegistry {
-  private readonly contracts = new Map<string, ActionOperationContract>();
+  private readonly contracts = new Map<string, {
+    definition: SerializableActionOperationContract;
+    processOutputSchema: z.ZodType;
+    driverInputSchema: z.ZodType;
+  }>();
 
   public register(contract: ActionOperationContract): this {
     if (
@@ -51,7 +45,15 @@ export class ActionOperationRegistry {
         contract.operation,
       );
     }
-    this.contracts.set(contract.operation, contract);
+    this.contracts.set(contract.operation, {
+      definition: contract,
+      processOutputSchema: z.fromJSONSchema(
+        contract.processOutputSchema,
+      ),
+      driverInputSchema: z.fromJSONSchema(
+        contract.driverInputSchema,
+      ),
+    });
     return this;
   }
 
@@ -66,11 +68,7 @@ export class ActionOperationRegistry {
   }
 
   public serialize(): SerializableActionOperationContract[] {
-    return [...this.contracts.values()].map((contract) => ({
-      operation: contract.operation,
-      processOutputSchema: z.toJSONSchema(contract.processOutputSchema),
-      driverInputSchema: z.toJSONSchema(contract.driverInputSchema),
-    }));
+    return [...this.contracts.values()].map(({ definition }) => definition);
   }
 
   public static deserialize(
@@ -78,11 +76,7 @@ export class ActionOperationRegistry {
   ): ActionOperationRegistry {
     const registry = new ActionOperationRegistry();
     for (const contract of contracts) {
-      registry.register({
-        operation: contract.operation,
-        processOutputSchema: z.fromJSONSchema(contract.processOutputSchema),
-        driverInputSchema: z.fromJSONSchema(contract.driverInputSchema),
-      });
+      registry.register(contract);
     }
     return registry;
   }

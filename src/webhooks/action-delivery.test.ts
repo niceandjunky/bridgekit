@@ -11,6 +11,9 @@ import { initializeDatabase } from '../db/database.js';
 import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
 import { LearningApiDriver } from '../targets/learning-client.js';
 import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
+import {
   AppClientError,
   MockAppClient,
   type AppClient,
@@ -24,9 +27,11 @@ import { TARLogger } from './tar-logger.js';
 
 describe('ActionDelivery', () => {
   let db: Database.Database;
+  let operationRegistry: ActionOperationRegistry;
 
   beforeEach(() => {
     db = initializeDatabase(':memory:');
+    operationRegistry = createPersonEmployeeActionOperationRegistry();
   });
 
   afterEach(() => {
@@ -76,6 +81,7 @@ describe('ActionDelivery', () => {
 
     const delivered = await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async (request) => {
         calls.push(request);
         return {
@@ -124,15 +130,15 @@ describe('ActionDelivery', () => {
     const logger = new TARLogger();
     const operationRegistry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
-      processOutputSchema: z.object({
+      processOutputSchema: z.toJSONSchema(z.object({
         operation: z.literal('host.provisionMember'),
-      }),
-      driverInputSchema: z.object({
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
         targetSystem: z.string().min(1),
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
         idempotencyKey: z.string().min(1),
-      }),
+      })),
     });
     const transactionId = addAction(logger, {
       operation: 'host.provisionMember',
@@ -195,15 +201,15 @@ describe('ActionDelivery', () => {
     const logger = new TARLogger();
     const operationRegistry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
-      processOutputSchema: z.object({
+      processOutputSchema: z.toJSONSchema(z.object({
         operation: z.literal('host.provisionMember'),
-      }),
-      driverInputSchema: z.object({
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
         targetSystem: z.literal('learning'),
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
         idempotencyKey: z.string().min(1),
-      }),
+      })),
     });
     const transactionId = addAction(logger, {
       operation: 'host.provisionMember',
@@ -249,6 +255,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       connectionTypes: { learning: 'api' },
       driverRegistry: drivers,
       mockOutbound: false,
@@ -292,6 +299,7 @@ describe('ActionDelivery', () => {
     try {
       await new ActionDelivery(db, {
         appClient: new MockAppClient(),
+        operationRegistry,
         connectionTypes: { learning: 'sqlite' },
         systemConfigs: {
           learning: {
@@ -329,6 +337,7 @@ describe('ActionDelivery', () => {
     let retryCalls = 0;
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       maxAttempts: 2,
       deliver: async (request) => {
         if (request.targetSystem === 'invalid') {
@@ -383,6 +392,7 @@ describe('ActionDelivery', () => {
 
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async (request) => {
         keys.push(request.idempotencyKey);
         attempt += 1;
@@ -419,6 +429,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async () => {
         throw new DeliveryError('invalid destination contract', false);
       },
@@ -437,6 +448,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async () => {
         deliveries += 1;
         throw new Error('destination may have committed');
@@ -466,6 +478,7 @@ describe('ActionDelivery', () => {
     let deliveries = 0;
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       maxAttempts: 2,
       deliver: async () => {
         deliveries += 1;
@@ -510,6 +523,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       connectionTypes: { learning: 'api' },
       driverRegistry,
       mockOutbound: true,
@@ -558,6 +572,7 @@ describe('ActionDelivery', () => {
     };
     const delivery = new ActionDelivery(db, {
       appClient,
+      operationRegistry,
       deliver: async () => {
         deliveries += 1;
         return {
@@ -619,6 +634,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async (request) => request.targetSystem === 'bad'
         ? {
             status: 'terminal_failure',
@@ -665,6 +681,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       mockOutbound: false,
       ...options,
     }).processPending();

@@ -7,13 +7,13 @@ import type {
   DeliveryRequest,
 } from './action-delivery-driver.js';
 import { isSuccessHttpStatus } from './http-status.js';
+import { unsupportedLearningOperation } from './learning-operation.js';
 
 export interface LearningDeliveryResponse {
   httpStatus: number;
   body: unknown;
   externalId?: string;
 }
-
 export interface LearningClient extends ActionDeliveryDriver {
   createEmployee(
     payload: unknown,
@@ -60,8 +60,9 @@ export class LearningApiDriver implements LearningClient {
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
-    if (!isLearningOperation(request.operation)) {
-      return unsupportedLearningOperation(request.operation);
+    const unsupported = unsupportedLearningOperation(request.operation);
+    if (unsupported !== undefined) {
+      return unsupported;
     }
     return deliverLearningOperation(this, request, () => {
       if (!this.shouldMockOutbound()) {
@@ -196,8 +197,9 @@ export class InMemoryLearningClient implements LearningClient {
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
-    if (!isLearningOperation(request.operation)) {
-      return unsupportedLearningOperation(request.operation);
+    const unsupported = unsupportedLearningOperation(request.operation);
+    if (unsupported !== undefined) {
+      return unsupported;
     }
     return deliverLearningOperation(this, request);
   }
@@ -275,18 +277,5 @@ function normalizeLearningResponse(
       : 'terminal_failure',
     message: `target responded with HTTP ${response.httpStatus}`,
     transportMetadata,
-  };
-}
-
-function isLearningOperation(
-  operation: string,
-): operation is 'createEmployee' | 'updateEmployee' {
-  return operation === 'createEmployee' || operation === 'updateEmployee';
-}
-
-function unsupportedLearningOperation(operation: string): DeliveryOutcome {
-  return {
-    status: 'terminal_failure',
-    message: `Unsupported Learning operation ${operation}`,
   };
 }

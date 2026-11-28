@@ -19,6 +19,9 @@ import {
   serializableActionOperationContractSchema,
   type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -104,13 +107,11 @@ export async function runActionDeliveryWorker(
       connectionTypes,
       driverRegistry,
       maxAttempts: config.actionDeliveryMaxAttempts,
-      ...(configData?.operationContracts === undefined
-        ? {}
-        : {
-            operationRegistry: ActionOperationRegistry.deserialize(
-              configData.operationContracts,
-            ),
-          }),
+      operationRegistry: configData?.operationContracts === undefined
+        ? createPersonEmployeeActionOperationRegistry()
+        : ActionOperationRegistry.deserialize(
+          configData.operationContracts,
+        ),
     });
     const delivered = await delivery.processPending();
     console.log(`[action-delivery-worker] Completed ${delivered} Action attempt(s)`);

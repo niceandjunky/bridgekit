@@ -72,7 +72,7 @@ There is no **Current** polling, reconciliation, Core shipping, or delivery-repl
 
 The worker claims pending or stale Triggers. For every matching registered Adapter, it runs `prepare`, then deterministic `transform`, and atomically writes the complete Action set. No matching Adapters is a successful zero-Action result.
 
-- Action operation identifiers are registered strings. Operation contracts validate Adapter output before persistence; unregistered or malformed operations fail the Trigger terminally.
+- Action operation identifiers are registered strings. Operation contracts declare serializable Process and Driver JSON Schemas; unregistered or malformed Adapter output fails the Trigger terminally.
 - Retry cap: `TRIGGER_PROCESSING_MAX_ATTEMPTS`.
 - Retry schedule: fixed `PROCESSING_INTERVAL_SECONDS`.
 - Retryable: unavailable mapping database and unexpected internal failure.
@@ -85,7 +85,7 @@ Terminal or exhausted failures mark the Trigger `failed`.
 The delivery worker claims durable Actions independently and owns each attempt and current Result.
 
 - Each Action is resolved through an Action Delivery Driver registered for its destination System and configured Connection Type.
-- The same registered operation contract validates the durable Driver input before transport dispatch. Unregistered operations and invalid driver payloads produce terminal contract Results.
+- The same registered operation contract validates the durable Driver input before transport dispatch, including inside isolated workers. Unregistered operations and invalid driver payloads produce terminal contract Results.
 - Drivers return transport-neutral success, retryable failure, or terminal failure outcomes; HTTP details remain optional transport metadata.
 - Unconfigured System Connections and unsupported driver capabilities produce explicit terminal Results.
 - Successful target responses complete the Action.
