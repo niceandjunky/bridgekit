@@ -4,6 +4,53 @@
 >
 > This document owns the component map. Detailed contracts link to the document that owns them.
 
+## Ownership areas
+
+Bridgekit is moving toward a reusable engine plus host-owned integrations. The
+target ownership model is an accepted design; the repository has not yet been
+physically reorganized around it.
+
+| Area | Owns | Must not own |
+| --- | --- | --- |
+| Engine | HTTP durability, TAR persistence, Trigger Processing, Action Delivery, durable retries, workers, cleanup, health, and reusable generic transport capabilities | Concrete Systems, vendor details, or project-specific business rules |
+| Systems | Business semantics, Canonical Entity Definitions, System Entity Contracts, source Business Events, target Process Reactions, and System-specific synchronization policy | Worker scheduling, durable TAR orchestration, or generic transport mechanics |
+| Drivers | Vendor-specific wire formats, endpoints, authentication variations, pagination, response envelopes, and external transport behavior | Domain translation, matching policy, durable retries, or TAR persistence |
+
+A System is a business domain such as HR or Learning. A vendor implementation
+such as Zellis or Cornerstone satisfies the transport needs of a configured
+System. The composition root binds them together; System modules and engine
+modules do not select concrete vendors directly.
+
+APP is a special platform-owned canonical model area, not another external
+System. Canonical definitions may be organized below APP, while APP Database
+operations and entity materialization remain separate from System business
+rules and external drivers.
+
+### Target source layout
+
+```text
+src/
+  engine/
+  drivers/
+    api/
+    sqlite/
+    zellis/
+    cornerstone/
+  systems/
+    app/entities/
+    hr/entities/
+    hr/events/
+    hr/sync/
+    learning/entities/
+    learning/processes/
+    learning/sync/
+```
+
+This layout is directional rather than a claim that every listed capability is
+implemented. Empty placeholders must not be created for Planned work. The
+physical package split is deferred; this organization first makes dependency
+direction and extraction possible inside the current package.
+
 ## Runtime topology
 
 ```text
@@ -48,6 +95,20 @@ HTTP ingestion -> APP Database
 - Action Delivery owns one Action's external attempt and Result.
 - The APP Database is the authoritative persistence boundary; application layers access it through persistence interfaces.
 - Business capability remains separate from generic route acceptance.
+- Engine modules depend on public System and Driver contribution contracts, not
+  concrete HR, Learning, Zellis, or Cornerstone implementations.
+- A host composition root supplies the registries and ordered migrations used by
+  requests and workers. Modules must not mutate global registries on import.
+- System modules depend on public engine contracts, never worker, database-row,
+  Fastify, or Bree implementation details.
+- The engine owns retry execution and records each outbound attempt. Drivers
+  return normalized outcomes and retry hints rather than silently retrying
+  writes.
+- One source Business Event may select multiple destination Process Reactions,
+  each producing zero or more Actions through the existing TAR lifecycle.
+- Webhook and scheduled polling inputs converge on the same validated System
+  representation before canonical mapping. Polling remains Planned until its
+  detailed design and acceptance coverage are implemented.
 
 ## Integration vocabulary
 
@@ -62,6 +123,52 @@ HTTP ingestion -> APP Database
 
 A System Connection does not perform domain transformation. An Adapter does not own HTTP or database delivery. The Action Delivery registry selects a driver by destination System and Connection Type.
 
+Adapters are currently the implemented representation of destination Process
+Reactions. The structural refactor may relocate and rename those modules, but
+must preserve their current prepare/transform contract and observable behavior.
+
+## Public extension seam
+
+The engine consumes a small declarative contribution from the host. That
+contribution supplies:
+
+- System definitions and System Entity Contracts;
+- Canonical Entity Definitions and Mapping Transforms;
+- source events and destination Process Reactions;
+- vendor Driver factories and the System-to-vendor binding;
+- extensible operation registration and payload validation;
+- host-owned entity repositories and explicit migrations.
+
+Durable Actions use a namespaced operation key and a payload validated by the
+registered Process and Driver. The engine persists and retries the operation but
+does not maintain a closed union of host-specific operations.
+
+The public seam is intentionally narrower than the implementation. Database
+rows, Fastify request internals, Bree jobs, concrete worker classes, and
+host-specific materialization details are private to their owners.
+
+Generic API behavior is built by composing reusable authentication, pagination,
+response classification, rate-limit, and retry-hint capabilities. Vendor
+drivers configure or override those capabilities. Authentication credentials
+remain runtime configuration rather than System definitions.
+
+## APP materialization and migrations
+
+The host project owns reviewed, explicit migrations and repositories for
+canonical APP entity tables. The engine owns generic TAR, mapping, retry, and
+operational records.
+
+Startup order is:
+
+1. validate the host contribution and configuration;
+2. run engine migrations;
+3. run host entity migrations in declared dependency order;
+4. validate registry-to-schema compatibility;
+5. initialize configured connections and start workers.
+
+Dynamic DDL, generic JSON-only entity storage, and automatic migration
+generation remain outside this design.
+
 ## Direct-SQL policy
 
 Direct SQL is allowed only at the authoritative APP persistence boundary (TAR, APP mappings, and APP-owned operations) and inside a system-specific SQLite driver. Adapters, route handlers, and generic delivery orchestration remain SQL-agnostic. External SQLite schemas are owned by their external System and are never created or migrated by Bridgekit.
@@ -73,5 +180,7 @@ Direct SQL is allowed only at the authoritative APP persistence boundary (TAR, A
 - [ADR-0006](../adr/0006-async-trigger-processing-and-adapter-preparation.md): asynchronous processing and retry ownership.
 - [ADR-0007](../adr/0007-system-connections-and-delivery-drivers.md): System Connections, Action Delivery Drivers, and the Direct-SQL boundary.
 - [ADR-0005](../adr/0005-pluggable-multi-system-architecture.md): Planned polling and reconciliation design.
+- [ADR-0009](../adr/0009-engine-systems-and-drivers-ownership.md): engine, System,
+  and Driver ownership plus host contribution and startup seams.
 
 Current implementation detail belongs in the linked technical documents, not in this topology map.
