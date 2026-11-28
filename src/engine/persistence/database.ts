@@ -238,7 +238,7 @@ export interface ActionRecord {
   updated_at: string;
 }
 
-export interface SystemRecord {
+export interface PersistedSystemRecord {
   id: string;
   name: string;
   type: string;
@@ -246,7 +246,7 @@ export interface SystemRecord {
   created_at: string;
 }
 
-export interface EntityRecord {
+export interface PersistedEntityRecord {
   id: string;
   name: string;
   zod_schema: unknown;
