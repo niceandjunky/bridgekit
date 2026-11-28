@@ -142,6 +142,26 @@ describe('architecture boundaries', () => {
     expect(violations).toEqual([]);
   });
 
+  it('keeps System business modules off runtime implementation packages', () => {
+    const systemBusinessRoots = [
+      'systems/app/entities/',
+      'systems/app/processes.ts',
+      'systems/app/entity-persistence.ts',
+      'systems/app/migrations/',
+      'systems/hr/',
+      'systems/learning/',
+    ];
+    const forbiddenPackages = /^(?:fastify|bree)(?:\/|$)/;
+    const violations = modules
+      .filter(({ relativePath }) =>
+        systemBusinessRoots.some((root) => relativePath.startsWith(root)))
+      .flatMap(({ relativePath, imports }) => imports
+        .filter((specifier) => forbiddenPackages.test(specifier))
+        .map((specifier) => `${relativePath} -> ${specifier}`));
+
+    expect(violations).toEqual([]);
+  });
+
   it('keeps Drivers independent of System business modules', () => {
     const forbiddenSystemBusiness =
       /^systems\/(?:hr|learning|app)(?:\/|$)/;
@@ -172,5 +192,17 @@ describe('architecture boundaries', () => {
         .map((dependency) => `${importer} -> ${dependency}`));
 
     expect(missing).toEqual([]);
+  });
+
+  it('detects transitive forbidden dependencies in import graphs', () => {
+    const graph = new Map([
+      ['systems/example/process.ts', ['engine/contracts/public.ts']],
+      ['engine/contracts/public.ts', ['engine/persistence/private.ts']],
+    ]);
+
+    expect(reachableModules(
+      'systems/example/process.ts',
+      graph,
+    )).toContain('engine/persistence/private.ts');
   });
 });

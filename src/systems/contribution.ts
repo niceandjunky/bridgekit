@@ -32,11 +32,9 @@ import {
 } from './learning/entities/employee.js';
 import {
   createHrEmployeeUpdatedToLearningProcess,
-  hrEmployeeUpdatedToLearningProcess,
 } from './learning/processes/hr-employee-updated.js';
 import {
   createHrNewEmployeeJoinsToLearningProcess,
-  hrNewEmployeeJoinsToLearningProcess,
 } from './learning/processes/hr-new-employee-joins.js';
 import {
   learningActionDeliveryDriverContributions,
@@ -65,10 +63,7 @@ export const bridgekitSystemContribution: HostContribution =
       personDisplayNameToNamesTransform,
     ],
     operations: learningEmployeeActionOperations,
-    processes: [
-      hrNewEmployeeJoinsToLearningProcess,
-      hrEmployeeUpdatedToLearningProcess,
-    ],
+    processes: createBridgekitProcessContributions(),
     drivers: learningActionDeliveryDriverContributions,
     entityRepositories: personEmployeeEntityPersistence.repositories,
     migrations: personEmployeeEntityPersistence.migrations.map(
@@ -113,12 +108,18 @@ export function createBridgekitProcessReactionRegistry(
 ): ProcessReactionRegistry {
   registerProcessReactionContributions(
     registry,
-    [
-      createHrNewEmployeeJoinsToLearningProcess(contractRegistry),
-      createHrEmployeeUpdatedToLearningProcess(contractRegistry),
-    ],
+    createBridgekitProcessContributions(contractRegistry),
   );
   return registry;
+}
+
+function createBridgekitProcessContributions(
+  contractRegistry?: ContractRegistry,
+): HostContribution['processes'] {
+  return [
+    createHrNewEmployeeJoinsToLearningProcess(contractRegistry),
+    createHrEmployeeUpdatedToLearningProcess(contractRegistry),
+  ];
 }
 
 export default bridgekitSystemContribution;
