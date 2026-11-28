@@ -139,6 +139,72 @@ describe('runActionDeliveryWorker', () => {
     resultDb.close();
   });
 
+  it('records one durable attempt without hiding a retryable write retry', async () => {
+    const db = initializeDatabase(testDbPath);
+    const logger = new TARLogger();
+    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logAction(
+      db,
+      'transaction-1',
+      0,
+      'learning',
+      {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+      'createEmployee',
+    );
+    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.close();
+    const fetchRequest = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('temporarily unavailable', {
+        status: 503,
+        headers: { 'Retry-After': '60' },
+      }),
+    );
+
+    expect(await runActionDeliveryWorker({
+      dbPath: testDbPath,
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'secret',
+        },
+      },
+      actionDeliveryDriverModules: [
+        compatibilityActionDeliveryDriverModule,
+      ],
+      mockOutbound: false,
+      operationContracts:
+        createPersonEmployeeActionOperationRegistry().serialize(),
+    })).toBe(1);
+
+    expect(fetchRequest).toHaveBeenCalledOnce();
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT status, delivery_attempts
+      FROM actions
+      WHERE transaction_id = ?
+    `).get('transaction-1')).toEqual({
+      status: 'PENDING',
+      delivery_attempts: 1,
+    });
+    expect(resultDb.prepare(`
+      SELECT ada.attempt_number, ada.status, ada.http_status
+      FROM action_delivery_attempts ada
+      JOIN actions a ON a.id = ada.action_id
+      WHERE a.transaction_id = ?
+    `).get('transaction-1')).toEqual({
+      attempt_number: 1,
+      status: 'RETRY_PENDING',
+      http_status: 503,
+    });
+    resultDb.close();
+  });
+
   it('records a FAILED TAR state before rethrowing worker errors', async () => {
     initializeDatabase(testDbPath).close();
     vi.spyOn(TARLogger.prototype, 'listPendingActions')
