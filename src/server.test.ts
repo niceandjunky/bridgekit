@@ -17,13 +17,13 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
-import { initializeDatabase, DatabaseConnection } from './db/database.js';
+import { initializeDatabase, DatabaseConnection } from './engine/persistence/database.js';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { WebhookHandler } from './webhooks/handler.js';
-import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
-import { PayloadValidator } from './webhooks/payload-validator.js';
-import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
-import { TARLogger } from './webhooks/tar-logger.js';
+import { WebhookHandler } from './engine/webhooks/handler.js';
+import { RequestOrchestrator } from './engine/webhooks/request-orchestrator.js';
+import { PayloadValidator } from './engine/webhooks/payload-validator.js';
+import { DeduplicationEngine } from './engine/webhooks/deduplication-engine.js';
+import { TARLogger } from './engine/webhooks/tar-logger.js';
 import { main } from './server.js';
 import fs from 'fs';
 import path from 'path';

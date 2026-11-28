@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: Apache-2.0
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type Database from 'better-sqlite3';
+import { randomUUID } from 'crypto';
+import { z } from 'zod';
+import { ActionOperationRegistry } from '../contracts/action-operation.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+  getPersonEmployeeRegistry,
+} from '../../systems/contracts/person-employee.registry.js';
+import {
+  ProcessReactionRegistry,
+} from '../contracts/process-reaction.js';
+import { initializeDatabase } from '../persistence/database.js';
+import {
+  createProcessReactionRegistry,
+  registerAdapter,
+  type WebhookAdapter,
+} from '../../adapters/registry.js';
+import {
+  createBridgekitProcessReactionRegistry,
+} from '../../systems/contribution.js';
+import {
+  AppDatabaseClient,
+  AppClientError,
+  MockAppClient,
+} from './app-client.js';
+import { TARLogger } from './tar-logger.js';
+import { TriggerProcessor } from './trigger-processor.js';
+import {
+  createEntityPersistenceContribution,
+} from '../contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../../systems/app/entity-persistence.js';
+
+let sequence = 0;
+
+function uniqueSystem(): string {
+  sequence += 1;
+  return `trigger-processor-${sequence}`;
+}
+
+function adapter(
+  targetSystem: string,
+  mappingIntent?: {
+    entityId: string;
+    internalId: string;
+    externalId?: string;
+  },
+): WebhookAdapter {
+  return {
+    name: `${targetSystem}-adapter`,
+    targetSystem,
+    async prepare(trigger) {
+      return trigger.payload;
+    },
+    transform(_trigger, _prepared) {
+      return {
+        operation: 'createEmployee',
+        payload: {
+          employeeId: 'employee-1',
+          firstName: 'Avery',
+          lastName: 'Stone',
+          email: 'avery@example.test',
+        },
+        ...(mappingIntent
+          ? {
+              mappingIntent: {
+                ...mappingIntent,
+                targetSystem,
+              },
+            }
+          : {}),
+      };
+    },
+  };
+}
+
+describe('TriggerProcessor', () => {
+  let db: Database.Database;
+  let operationRegistry: ActionOperationRegistry;
+
+  beforeEach(() => {
+    db = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    operationRegistry = createPersonEmployeeActionOperationRegistry();
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  function insertTrigger(
+    system: string,
+    event: string,
+    payload: unknown = { id: 'source-1' },
+    rawPayload = JSON.stringify(payload),
+  ): string {
+    const id = randomUUID();
+    db.prepare(`
+      INSERT INTO triggers (
+        id, source_system, event_type, source_id, raw_payload, idempotency_key
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(id, system, event, id, rawPayload, `${id}#trigger`);
+    return id;
+  }
+
+  it('atomically records the complete Action set without delivering', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', adapter('learning'));
+    registerAdapter(system, 'created', adapter('payroll'));
+    const id = insertTrigger(system, 'created');
+
+    expect(await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+      deliver: async () => {
+        throw new Error('delivery must be owned by Action Delivery');
+      },
+    }).processPending()).toBe(1);
+
+    expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(id))
+      .toEqual({ status: 'processed' });
+    expect(db.prepare(`
+      SELECT action_index, target_system, transformed_payload, operation, status
+      FROM actions
+      WHERE transaction_id = ?
+      ORDER BY action_index
+    `).all(id)).toEqual([
+      {
+        action_index: 0,
+        target_system: 'learning',
+        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
+        operation: 'createEmployee',
+        status: 'PENDING',
+      },
+      {
+        action_index: 1,
+        target_system: 'payroll',
+        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
+        operation: 'createEmployee',
+        status: 'PENDING',
+      },
+    ]);
+    expect(db.prepare('SELECT * FROM results WHERE transaction_id = ?').all(id))
+      .toEqual([]);
+  });
+
+  it('uses only the injected Process Reaction registry', async () => {
+    const system = uniqueSystem();
+    const processReactionRegistry = new ProcessReactionRegistry();
+    processReactionRegistry.register({
+      sourceSystem: system,
+      event: 'created',
+    }, adapter('learning'));
+    const id = insertTrigger(system, 'created');
+
+    const processor = new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry,
+    });
+
+    expect(await processor.processPending()).toBe(1);
+    expect(db.prepare(`
+      SELECT action_index, target_system, operation
+      FROM actions
+      WHERE transaction_id = ?
+    `).all(id)).toEqual([{
+      action_index: 0,
+      target_system: 'learning',
+      operation: 'createEmployee',
+    }]);
+  });
+
+  it('terminally rejects malformed registered Process output', async () => {
+    const system = uniqueSystem();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        targetId: z.string().min(1).optional(),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+      })),
+    });
+    registerAdapter(system, 'created', {
+      name: 'host-provision-member',
+      targetSystem: 'learning',
+      async prepare() {
+        return {};
+      },
+      transform() {
+        return {
+          operation: 'host.provisionMember',
+          payload: {},
+        };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, processing_error
+      FROM triggers
+      WHERE id = ?
+    `).get(id)).toEqual({
+      status: 'failed',
+      processing_error: expect.stringContaining('CONTRACT:'),
+    });
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(id)).toEqual({ count: 0 });
+  });
+
+  it('persists a valid registered non-Employee operation', async () => {
+    const system = uniqueSystem();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        targetId: z.string().min(1).optional(),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+      })),
+    });
+    registerAdapter(system, 'created', {
+      name: 'host-provision-member',
+      targetSystem: 'learning',
+      async prepare() {
+        return {};
+      },
+      transform() {
+        return {
+          operation: 'host.provisionMember',
+          targetId: 'learning-member-42',
+          payload: { memberId: 'member-42' },
+        };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT operation, target_id, transformed_payload, status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(id)).toEqual({
+      operation: 'host.provisionMember',
+      target_id: 'learning-member-42',
+      transformed_payload: '{"memberId":"member-42"}',
+      status: 'PENDING',
+    });
+  });
+
+  it('rejects a target identifier on legacy createEmployee output', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', {
+      name: 'invalid-create-target',
+      targetSystem: 'learning',
+      async prepare() {
+        return {};
+      },
+      transform() {
+        return {
+          operation: 'createEmployee',
+          targetId: 'unexpected-target',
+          payload: {
+            employeeId: 'employee-1',
+            firstName: 'Avery',
+            lastName: 'Stone',
+            email: 'avery@example.test',
+          },
+        };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    }).processPending();
+
+    expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(id))
+      .toEqual({ status: 'failed' });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?')
+      .get(id)).toEqual({ count: 0 });
+  });
+
+  it('does not commit a partial Action set when one Adapter fails', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', adapter('a-learning'));
+    registerAdapter(system, 'created', {
+      name: 'broken',
+      targetSystem: 'b-payroll',
+      async prepare() {
+        throw new Error('temporarily unavailable');
+      },
+      transform() {
+        return { operation: 'createEmployee', payload: {} };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(id)).toEqual({ count: 0 });
+    expect(db.prepare(`
+      SELECT status, processing_attempts
+      FROM triggers
+      WHERE id = ?
+    `).get(id)).toEqual({ status: 'pending', processing_attempts: 1 });
+  });
+
+  it('rolls back canonical materialization when Action persistence fails', async () => {
+    const id = insertTrigger('hr', 'new-employee-joins', {
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+    });
+
+    const brokenLogger = new TARLogger();
+    brokenLogger.logActionSet = () => {
+      throw new Error('Action persistence unavailable');
+    };
+
+    await new TriggerProcessor(db, {
+      appClient: new AppDatabaseClient(db),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+      tarLogger: brokenLogger,
+      entityPersistence: personEmployeeEntityPersistence,
+    }).processPending();
+
+    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+      .toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM employees').get())
+      .toEqual({ count: 0 });
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM mappings
+      WHERE entity_id = 'entity-employee' AND external_id = 'employee-42'
+    `).get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions').get())
+      .toEqual({ count: 0 });
+
+    await new TriggerProcessor(db, {
+      appClient: new AppDatabaseClient(db),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+      entityPersistence: personEmployeeEntityPersistence,
+    }).processPending();
+
+    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+      .toEqual({ count: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM employees').get())
+      .toEqual({ count: 1 });
+    expect(db.prepare(`
+      SELECT internal_id, external_id
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+        AND system_id = 'system-hr'
+        AND external_id = 'employee-42'
+        AND state = 'MAPPED'
+    `).all()).toHaveLength(1);
+    expect(db.prepare(`
+      SELECT mapping_intent
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(id)).toEqual({
+      mapping_intent: expect.stringContaining('"internalId":'),
+    });
+  });
+
+  it('uses a host-supplied materializer through the public persistence seam', async () => {
+    db.prepare(`
+      INSERT INTO systems (id, name, type)
+      VALUES ('system-hr', 'HR', 'postgres')
+    `).run();
+    db.prepare(`
+      INSERT INTO entities (id, name, zod_schema)
+      VALUES ('entity-employee', 'Employee', '{}')
+    `).run();
+    const materialize = vi.fn(() => ({
+      internalId: 'host-employee-42',
+    }));
+    const entityPersistence = createEntityPersistenceContribution({
+      mappingSystemIds: {
+        hr: 'system-hr',
+      },
+      materializers: [{
+        name: 'HostEmployeeMaterializer',
+        entity: 'Employee',
+        entityId: 'entity-employee',
+        materialize,
+      }],
+    });
+    const id = insertTrigger('hr', 'new-employee-joins', {
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+    });
+
+    await new TriggerProcessor(db, {
+      appClient: new AppDatabaseClient(db),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+      entityPersistence,
+    }).processPending();
+
+    expect(materialize).toHaveBeenCalledOnce();
+    expect(materialize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entityId: 'entity-employee',
+        sourceExternalId: 'employee-42',
+      }),
+      expect.objectContaining({
+        database: db,
+      }),
+    );
+    expect(db.prepare(`
+      SELECT internal_id, external_id
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+        AND system_id = 'system-hr'
+    `).get()).toEqual({
+      internal_id: 'host-employee-42',
+      external_id: 'employee-42',
+    });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+      .toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?')
+      .get(id)).toEqual({ count: 1 });
+  });
+
+  it('retries the complete Trigger stage without duplicating Actions', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', {
+      name: 'eventually-ready',
+      targetSystem: 'learning',
+      async prepare() {
+        if (prepared === false) {
+          prepared = true;
+          throw new AppClientError(
+            'resolveMapping',
+            'DATABASE_UNAVAILABLE',
+            new Error('database locked'),
+          );
+        }
+        return {};
+      },
+      transform() {
+        return {
+          operation: 'createEmployee',
+          payload: {
+            employeeId: 'employee-1',
+            firstName: 'Avery',
+            lastName: 'Stone',
+            email: 'avery@example.test',
+          },
+        };
+      },
+    });
+    let prepared = false;
+    const id = insertTrigger(system, 'created');
+    const processor = new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    });
+
+    await processor.processPending();
+    await processor.processPending();
+
+    expect(db.prepare('SELECT status, processing_attempts FROM triggers WHERE id = ?').get(id))
+      .toEqual({ status: 'processed', processing_attempts: 2 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?').get(id))
+      .toEqual({ count: 1 });
+  });
+
+  it('marks terminal preparation and transformation failures as failed', async () => {
+    const terminal = uniqueSystem();
+    registerAdapter(terminal, 'created', {
+      name: 'invalid',
+      targetSystem: 'learning',
+      async prepare() {
+        throw new AppClientError(
+          'resolveMapping',
+          'MAPPING_NOT_FOUND',
+          new Error('required target mapping is missing'),
+        );
+      },
+      transform() {
+        return { operation: 'createEmployee', payload: {} };
+      },
+    });
+    const invalid = insertTrigger(terminal, 'created');
+
+    const transform = uniqueSystem();
+    registerAdapter(transform, 'created', {
+      name: 'transform-fails',
+      targetSystem: 'learning',
+      async prepare() {
+        return {};
+      },
+      transform() {
+        throw new Error('cannot transform');
+      },
+    });
+    const transformId = insertTrigger(transform, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    }).processPending();
+
+    expect(db.prepare('SELECT status FROM triggers WHERE id IN (?, ?) ORDER BY id').all(
+      invalid,
+      transformId,
+    ).map((row) => (row as { status: string }).status).sort()).toEqual([
+      'failed',
+      'failed',
+    ]);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions').get())
+      .toEqual({ count: 0 });
+  });
+
+  it('stops retrying a Trigger at the configured whole-stage cap', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', {
+      name: 'unavailable',
+      targetSystem: 'learning',
+      async prepare() {
+        throw new Error('database unavailable');
+      },
+      transform() {
+        return { operation: 'createEmployee', payload: {} };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+    const processor = new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+      maxAttempts: 2,
+    });
+
+    await processor.processPending();
+    await processor.processPending();
+    await processor.processPending();
+
+    expect(db.prepare(`
+      SELECT status, processing_attempts, processing_error
+      FROM triggers
+      WHERE id = ?
+    `).get(id)).toEqual({
+      status: 'failed',
+      processing_attempts: 2,
+      processing_error: 'PROCESSING_ATTEMPTS_EXHAUSTED: INTERNAL: database unavailable',
+    });
+  });
+
+  it('completes a Trigger with no matching Adapters and no Actions', async () => {
+    const id = insertTrigger(uniqueSystem(), 'unrouted');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    }).processPending();
+
+    expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(id))
+      .toEqual({ status: 'processed' });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions').get())
+      .toEqual({ count: 0 });
+  });
+
+  it('continues the batch after invalid Trigger JSON and records it terminally failed', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', adapter('learning'));
+    const bad = insertTrigger(system, 'created', undefined, 'not-json');
+    const good = insertTrigger(system, 'created');
+
+    const processed = await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    }).processPending();
+
+    expect(processed).toBe(1);
+    expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(bad))
+      .toEqual({ status: 'failed' });
+    expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(good))
+      .toEqual({ status: 'processed' });
+  });
+
+  it('reclaims stale processing claims but leaves fresh claims alone', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', adapter('learning'));
+    const stale = insertTrigger(system, 'created');
+    const fresh = insertTrigger(system, 'created');
+    db.prepare(`
+      UPDATE triggers
+      SET status = 'processing', processing_started_at = '2000-01-01 00:00:00'
+      WHERE id = ?
+    `).run(stale);
+    db.prepare(`
+      UPDATE triggers
+      SET status = 'processing', processing_started_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(fresh);
+
+    expect(await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+    }).processPending()).toBe(1);
+    expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(stale))
+      .toEqual({ status: 'processed' });
+    expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(fresh))
+      .toEqual({ status: 'processing' });
+  });
+});

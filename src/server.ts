@@ -4,12 +4,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from './env.js';
-import { PayloadValidator } from './webhooks/payload-validator.js';
-import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
-import { TARLogger } from './webhooks/tar-logger.js';
-import { WebhookHandler } from './webhooks/handler.js';
-import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
-import { HealthCheck } from './webhooks/health-check.js';
+import { PayloadValidator } from './engine/webhooks/payload-validator.js';
+import { DeduplicationEngine } from './engine/webhooks/deduplication-engine.js';
+import { TARLogger } from './engine/webhooks/tar-logger.js';
+import { WebhookHandler } from './engine/webhooks/handler.js';
+import { RequestOrchestrator } from './engine/webhooks/request-orchestrator.js';
+import { HealthCheck } from './engine/webhooks/health-check.js';
 import {
   bootstrap,
   type BootstrapContext,

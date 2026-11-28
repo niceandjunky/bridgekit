@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { HostContributionInput } from '../../engine/contracts/host-contribution.js';
 import { oauthAuthentication } from '../../drivers/api/authentication.js';
-import { LearningApiDriver } from '../../targets/learning-client.js';
+import { LearningApiDriver } from '../../drivers/cornerstone/learning-client.js';
 
 const contribution = {
   drivers: [{

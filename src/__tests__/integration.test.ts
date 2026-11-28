@@ -10,14 +10,14 @@ import {
 import {
   createBridgekitProcessReactionRegistry,
 } from '../systems/contribution.js';
-import { initializeDatabase } from '../db/database.js';
-import { MockAppClient } from '../webhooks/app-client.js';
-import { DeduplicationEngine } from '../webhooks/deduplication-engine.js';
-import { WebhookHandler } from '../webhooks/handler.js';
-import { PayloadValidator } from '../webhooks/payload-validator.js';
-import { TARLogger } from '../webhooks/tar-logger.js';
-import { TriggerProcessor } from '../webhooks/trigger-processor.js';
-import { ActionDelivery } from '../webhooks/action-delivery.js';
+import { initializeDatabase } from '../engine/persistence/database.js';
+import { MockAppClient } from '../engine/webhooks/app-client.js';
+import { DeduplicationEngine } from '../engine/webhooks/deduplication-engine.js';
+import { WebhookHandler } from '../engine/webhooks/handler.js';
+import { PayloadValidator } from '../engine/webhooks/payload-validator.js';
+import { TARLogger } from '../engine/webhooks/tar-logger.js';
+import { TriggerProcessor } from '../engine/webhooks/trigger-processor.js';
+import { ActionDelivery } from '../engine/webhooks/action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
 } from '../systems/contracts/person-employee.registry.js';

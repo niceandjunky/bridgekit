@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
-} from '../db/database.js';
+} from '../engine/persistence/database.js';
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
@@ -17,15 +17,15 @@ import {
   pollHrEmployees,
   reconcileEmployeeRecords,
 } from '../systems/app/processes.js';
-import { InMemoryLearningClient } from '../targets/learning-client.js';
-import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
-import { AppClientError, AppDatabaseClient } from '../webhooks/app-client.js';
-import { DeduplicationEngine } from '../webhooks/deduplication-engine.js';
-import { WebhookHandler } from '../webhooks/handler.js';
-import { PayloadValidator } from '../webhooks/payload-validator.js';
-import { TARLogger } from '../webhooks/tar-logger.js';
-import { TriggerProcessor } from '../webhooks/trigger-processor.js';
-import { ActionDelivery } from '../webhooks/action-delivery.js';
+import { InMemoryLearningClient } from '../drivers/cornerstone/learning-client.js';
+import { ActionDeliveryDriverRegistry } from '../engine/contracts/action-delivery-driver.js';
+import { AppClientError, AppDatabaseClient } from '../engine/webhooks/app-client.js';
+import { DeduplicationEngine } from '../engine/webhooks/deduplication-engine.js';
+import { WebhookHandler } from '../engine/webhooks/handler.js';
+import { PayloadValidator } from '../engine/webhooks/payload-validator.js';
+import { TARLogger } from '../engine/webhooks/tar-logger.js';
+import { TriggerProcessor } from '../engine/webhooks/trigger-processor.js';
+import { ActionDelivery } from '../engine/webhooks/action-delivery.js';
 import { bootstrap } from '../systems/bootstrap.js';
 import {
   createBridgekitProcessReactionRegistry,
