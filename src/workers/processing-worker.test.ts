@@ -23,6 +23,10 @@ const entityPersistenceModule = path.join(
   __dirname,
   '../systems/app/entity-persistence.ts',
 );
+const contractRegistryModule = path.join(
+  __dirname,
+  '../systems/contracts/person-employee.registry.ts',
+);
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -64,6 +68,7 @@ describe('runProcessingWorker', () => {
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
       entityPersistenceModules: [entityPersistenceModule],
+      contractRegistryModules: [contractRegistryModule],
     });
 
     const resultDb = initializeDatabase(
@@ -111,6 +116,7 @@ describe('runProcessingWorker', () => {
       dbPath: testDbPath,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
+      contractRegistryModules: [contractRegistryModule],
     })).rejects.toThrow('worker dependency unavailable');
 
     const resultDb = initializeDatabase(

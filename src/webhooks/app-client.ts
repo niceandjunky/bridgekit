@@ -123,10 +123,6 @@ function mappingKey(
   return JSON.stringify([String(entityId), String(internalId), targetSystem]);
 }
 
-function toMappingSystemId(systemId: string): string {
-  return systemId === 'hr' ? 'system-hr' : systemId;
-}
-
 export class AppDatabaseClient implements AppClient {
   private readonly entityPersistence: EntityPersistenceRegistry;
 
@@ -220,7 +216,7 @@ export class AppDatabaseClient implements AppClient {
     try {
       return this.database.resolveCanonicalIdentity(
         String(entity_id),
-        system_id,
+        this.entityPersistence.mappingSystemId(system_id),
         String(external_id),
       ) ?? null;
     } catch (error) {
@@ -237,7 +233,7 @@ export class AppDatabaseClient implements AppClient {
       return this.database.resolveMapping(
         String(entity_id),
         String(internal_id),
-        target_system,
+        this.entityPersistence.mappingSystemId(target_system),
       ) ?? null;
     } catch (error) {
       throw toAppClientError('resolveMapping', error);
@@ -254,7 +250,7 @@ export class AppDatabaseClient implements AppClient {
       this.database.replaceMapping(
         String(entity_id),
         String(internal_id),
-        toMappingSystemId(target_system),
+        this.entityPersistence.mappingSystemId(target_system),
         String(external_id),
       );
     } catch (error) {
@@ -271,7 +267,7 @@ export class AppDatabaseClient implements AppClient {
       this.database.archiveMapping(
         String(entity_id),
         String(internal_id),
-        toMappingSystemId(target_system),
+        this.entityPersistence.mappingSystemId(target_system),
       );
     } catch (error) {
       throw toAppClientError('archiveMapping', error);
@@ -286,7 +282,7 @@ export class AppDatabaseClient implements AppClient {
     try {
       this.database.archiveMappingByExternalId(
         String(entity_id),
-        toMappingSystemId(target_system),
+        this.entityPersistence.mappingSystemId(target_system),
         String(external_id),
       );
     } catch (error) {

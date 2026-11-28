@@ -164,6 +164,50 @@ describe('AppDatabaseClient errors', () => {
 });
 
 describe('AppDatabaseClient', () => {
+  it('uses contributed mapping System identifiers for every mapping path', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      seedAppRegistry(database);
+      database.prepare(`
+        INSERT INTO systems (id, name, type)
+        VALUES ('booking-canonical', 'Booking', 'mysql')
+      `).run();
+      const client = new AppDatabaseClient(
+        database,
+        createEntityPersistenceContribution({
+          mappingSystemIds: {
+            booking: 'booking-canonical',
+          },
+        }),
+      );
+
+      await client.replaceMapping(
+        'entity-employee',
+        'employee-1',
+        'booking',
+        'BOOKING-1',
+      );
+      await expect(client.resolveCanonicalIdentity(
+        'entity-employee',
+        'booking',
+        'BOOKING-1',
+      )).resolves.toBe('employee-1');
+      await client.archiveMapping(
+        'entity-employee',
+        'employee-1',
+        'booking',
+      );
+      await expect(client.resolveMapping(
+        'entity-employee',
+        'employee-1',
+        'booking',
+      )).resolves.toBeNull();
+    } finally {
+      database.close();
+    }
+  });
+
   it('uses a host-supplied entity repository', async () => {
     const database = initializeDatabase(':memory:');
     const person = {

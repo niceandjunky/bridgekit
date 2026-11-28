@@ -173,6 +173,10 @@ const compatibilityEntityPersistenceModule = path.join(
   path.dirname(modulePath),
   `app/entity-persistence${workerExtension}`,
 );
+const compatibilityContractRegistryModule = path.join(
+  path.dirname(modulePath),
+  `contracts/person-employee.registry${workerExtension}`,
+);
 
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
@@ -206,6 +210,9 @@ function createDefaultWorkerJobs(
           entityPersistenceModules: [
             compatibilityEntityPersistenceModule,
           ],
+          contractRegistryModules: [
+            compatibilityContractRegistryModule,
+          ],
           ...(processReactionModule === undefined
             ? {}
             : { processReactionModule }),
@@ -231,6 +238,12 @@ function createDefaultWorkerJobs(
               ? []
               : [actionDeliveryDriverModule]),
           ],
+          entityPersistenceModules: [
+            compatibilityEntityPersistenceModule,
+          ],
+          ...(processReactionModule === undefined
+            ? {}
+            : { hostContributionModules: [processReactionModule] }),
           mockOutbound,
           operationContracts: operationRegistry.serialize(),
         },
