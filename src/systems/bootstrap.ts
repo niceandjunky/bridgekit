@@ -4,8 +4,6 @@ import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
-  SYSTEM_REGISTRY,
-  SYNC_POLICIES,
   validatePolicies,
   validateRegistry,
   type SyncPolicy,
@@ -23,6 +21,8 @@ import {
   type AppPersistence,
 } from '../engine/persistence/database.js';
 import {
+  bridgekitSyncPolicies,
+  bridgekitSystemRegistry,
   bridgekitSystemContribution,
   createBridgekitProcessReactionRegistry,
 } from './contribution.js';
@@ -55,15 +55,9 @@ import {
   type ActionDeliveryDriverRegistry,
 } from '../engine/contracts/action-delivery-driver.js';
 import {
-  compatibilityActionDeliveryDriverContributions,
-} from '../drivers/cornerstone/action-delivery-drivers.js';
-import {
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
 } from '../engine/contracts/entity-persistence.js';
-import {
-  personEmployeeEntityPersistence,
-} from './app/entity-persistence.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -126,11 +120,11 @@ export interface BootstrapDependencies {
     registered?: RegistryConfiguration,
   ) => HostContribution;
   validateRegistry: (
-    registry?: Readonly<Record<string, SystemRegistryEntry>>,
+    registry: Readonly<Record<string, SystemRegistryEntry>>,
   ) => true;
   validatePolicies: (
-    policies?: readonly SyncPolicy[],
-    registry?: Readonly<Record<string, SystemRegistryEntry>>,
+    policies: readonly SyncPolicy[],
+    registry: Readonly<Record<string, SystemRegistryEntry>>,
   ) => true;
   validateSystemConfigs: (
     environment?: Readonly<Record<string, string | undefined>>,
@@ -165,15 +159,7 @@ export interface BootstrapOptions {
 const modulePath = fileURLToPath(import.meta.url);
 const workerRoot = path.join(path.dirname(modulePath), '../engine/workers');
 const workerExtension = path.extname(modulePath);
-const compatibilityActionDeliveryDriverModule = path.join(
-  path.dirname(modulePath),
-  `../drivers/cornerstone/action-delivery-drivers${workerExtension}`,
-);
-const compatibilityEntityPersistenceModule = path.join(
-  path.dirname(modulePath),
-  `app/entity-persistence${workerExtension}`,
-);
-const compatibilitySystemContributionModule = path.join(
+const bridgekitContributionModule = path.join(
   path.dirname(modulePath),
   `contribution${workerExtension}`,
 );
@@ -207,11 +193,8 @@ function createDefaultWorkerJobs(
           dbPath: appConnection,
           driver: appConfig.type,
           operationContracts: operationRegistry.serialize(),
-          entityPersistenceModules: [
-            compatibilityEntityPersistenceModule,
-          ],
           processReactionModules: [
-            compatibilitySystemContributionModule,
+            bridgekitContributionModule,
             ...(processReactionModule === undefined
               ? []
               : [processReactionModule]),
@@ -233,17 +216,17 @@ function createDefaultWorkerJobs(
           driver: appConfig.type,
           systemConnections,
           actionDeliveryDriverModules: [
-            compatibilityActionDeliveryDriverModule,
+            bridgekitContributionModule,
             ...(actionDeliveryDriverModule === undefined
               ? []
               : [actionDeliveryDriverModule]),
           ],
-          entityPersistenceModules: [
-            compatibilityEntityPersistenceModule,
+          hostContributionModules: [
+            bridgekitContributionModule,
+            ...(processReactionModule === undefined
+              ? []
+              : [processReactionModule]),
           ],
-          ...(processReactionModule === undefined
-            ? {}
-            : { hostContributionModules: [processReactionModule] }),
           mockOutbound,
           operationContracts: operationRegistry.serialize(),
         },
@@ -320,7 +303,7 @@ export function getSystemConnection(
 export async function bootstrap(
   options: BootstrapOptions = {},
 ): Promise<BootstrapContext> {
-  const policies = options.policies ?? SYNC_POLICIES;
+  const policies = options.policies ?? bridgekitSyncPolicies;
   const dependencies = {
     ...defaultDependencies,
     ...options.dependencies,
@@ -331,8 +314,9 @@ export async function bootstrap(
   let processReactionRegistry: ProcessReactionRegistry;
   let driverRegistry: ActionDeliveryDriverRegistry;
   let contribution: HostContribution | undefined;
-  let entityPersistence = personEmployeeEntityPersistence;
-  let registry = options.registry ?? SYSTEM_REGISTRY;
+  let entityPersistence =
+    getEntityPersistenceContribution(bridgekitSystemContribution);
+  let registry = options.registry ?? bridgekitSystemRegistry;
   try {
     if (options.contribution !== undefined) {
       contribution = dependencies.validateHostContribution(
@@ -340,7 +324,7 @@ export async function bootstrap(
         bridgekitSystemContribution,
       );
       entityPersistence = mergeEntityPersistenceContributions(
-        personEmployeeEntityPersistence,
+        entityPersistence,
         getEntityPersistenceContribution(contribution),
       );
       registry = {
@@ -428,7 +412,7 @@ export async function bootstrap(
       (options.environment?.MOCK_OUTBOUND ?? config.mockOutbound) === 'true';
     driverRegistry = createActionDeliveryDriverRegistry(
       [
-        ...compatibilityActionDeliveryDriverContributions,
+        ...bridgekitSystemContribution.drivers,
         ...(contribution?.drivers ?? []),
       ],
       systemConfigs,

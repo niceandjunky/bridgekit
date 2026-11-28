@@ -6,8 +6,21 @@ import { z } from 'zod';
 import {
   envSchema,
   formatValidationError,
-  validateSystemConfigs,
+  validateSystemConfigs as validateInjectedSystemConfigs,
 } from './env.js';
+
+const systemRegistry = {
+  app: { enabled: true },
+  hr: { enabled: true },
+  learning: { enabled: true },
+  crm: { enabled: false },
+} as const;
+
+function validateSystemConfigs(
+  environment: Readonly<Record<string, string | undefined>>,
+) {
+  return validateInjectedSystemConfigs(environment, systemRegistry);
+}
 
 describe('per-system environment configuration', () => {
   it('requires an SQLite APP system connection and resolves its relative path', () => {

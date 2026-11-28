@@ -25,8 +25,8 @@ Current Adapter registrations:
 
 | Source | Event | Target operation |
 | --- | --- | --- |
-| `hr` | `new-employee-joins` | Learning `createEmployee` |
-| `hr` | `employee-updated` | Learning `updateEmployee` |
+| `hr` | `new-employee-joins` | Learning `learning.createEmployee` |
+| `hr` | `employee-updated` | Learning `learning.updateEmployee` |
 
 An accepted Trigger with no matching Adapter is processed successfully with zero Actions. CMS, recruitment, CRM, booking, polling, reconciliation, and generic per-system webhooks are not Current integrations.
 

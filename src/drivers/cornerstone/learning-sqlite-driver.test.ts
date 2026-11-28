@@ -53,7 +53,7 @@ describe('LearningSqliteDriver', () => {
 
     const outcome = await driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-1',
         firstName: 'Avery',
@@ -110,7 +110,7 @@ describe('LearningSqliteDriver', () => {
 
     const outcome = await driver.deliver({
       targetSystem: 'learning',
-      operation: 'updateEmployee',
+      operation: 'learning.updateEmployee',
       targetId: '1',
       payload: {
         firstName: 'Avery-Rose',
@@ -144,7 +144,7 @@ describe('LearningSqliteDriver', () => {
 
     const outcome = await driver.deliver({
       targetSystem: 'learning',
-      operation: 'updateEmployee',
+      operation: 'learning.updateEmployee',
       targetId: 'missing',
       payload: { department: 'Engineering' },
       idempotencyKey: 'transaction-3#0',
@@ -168,7 +168,7 @@ describe('LearningSqliteDriver', () => {
 
     await expect(driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-1',
         firstName: 'Avery',
@@ -190,7 +190,7 @@ describe('LearningSqliteDriver', () => {
 
     await expect(driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-1',
         firstName: 'Avery',
@@ -219,7 +219,7 @@ describe('LearningSqliteDriver', () => {
 
     await expect(driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-1',
         firstName: 'Avery',
@@ -247,7 +247,7 @@ describe('LearningSqliteDriver', () => {
 
     await expect(driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-1',
         firstName: 'Avery',
@@ -271,7 +271,7 @@ describe('LearningSqliteDriver', () => {
 
     const outcome = await driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-1',
         firstName: 'Avery',
@@ -299,7 +299,7 @@ describe('LearningSqliteDriver', () => {
 
     await expect(driver.deliver({
       targetSystem: 'learning',
-      operation: 'updateEmployee',
+      operation: 'learning.updateEmployee',
       payload: { department: 'Engineering' },
       idempotencyKey: 'transaction-8#0',
     })).resolves.toEqual({

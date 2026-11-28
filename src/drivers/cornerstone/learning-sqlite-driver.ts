@@ -54,7 +54,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     if (unsupported !== undefined) {
       return unsupported;
     }
-    if (request.operation === 'updateEmployee' && !request.targetId) {
+    if (request.operation === 'learning.updateEmployee' && !request.targetId) {
       return {
         status: 'terminal_failure',
         message: 'Learning employee update requires a resolved target identifier',
@@ -62,25 +62,25 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     }
     let prepared:
       | {
-        operation: 'createEmployee';
+        operation: 'learning.createEmployee';
         payload: z.infer<typeof createEmployeeSchema>;
       }
       | {
-        operation: 'updateEmployee';
+        operation: 'learning.updateEmployee';
         payload: z.infer<typeof updateEmployeeSchema>;
       };
-    if (request.operation === 'createEmployee') {
+    if (request.operation === 'learning.createEmployee') {
       const parsed = createEmployeeSchema.safeParse(request.payload);
       if (!parsed.success) {
         return invalidPayload('payload', parsed.error);
       }
-      prepared = { operation: 'createEmployee', payload: parsed.data };
+      prepared = { operation: 'learning.createEmployee', payload: parsed.data };
     } else {
       const parsed = updateEmployeeSchema.safeParse(request.payload);
       if (!parsed.success) {
         return invalidPayload('update', parsed.error);
       }
-      prepared = { operation: 'updateEmployee', payload: parsed.data };
+      prepared = { operation: 'learning.updateEmployee', payload: parsed.data };
     }
 
     const outcome = this.sqlite.execute((database) => {
@@ -88,7 +88,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       if (schemaFailure !== undefined) {
         return schemaFailure;
       }
-      return prepared.operation === 'createEmployee'
+      return prepared.operation === 'learning.createEmployee'
         ? this.createEmployee(database, prepared.payload)
         : this.updateEmployee(
           database,

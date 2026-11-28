@@ -3,7 +3,7 @@ import type { HostContributionInput } from '../../engine/contracts/host-contribu
 import { LearningApiDriver } from './learning-client.js';
 import { LearningSqliteDriver } from './learning-sqlite-driver.js';
 
-export const compatibilityActionDeliveryDriverContributions = [
+export const learningActionDeliveryDriverContributions = [
   {
     name: 'learning-api',
     system: 'learning',
@@ -40,7 +40,7 @@ export const compatibilityActionDeliveryDriverContributions = [
 ] satisfies HostContributionInput['drivers'];
 
 const contribution = {
-  drivers: compatibilityActionDeliveryDriverContributions,
+  drivers: learningActionDeliveryDriverContributions,
 } satisfies HostContributionInput;
 
 export default contribution;

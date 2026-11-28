@@ -6,9 +6,24 @@ export interface PollingRecord {
   payload: unknown;
 }
 
+export interface PollingSystemRegistration {
+  readonly id: string;
+  readonly name: string;
+  readonly connectionType: string;
+}
+
+export interface PollingEntityRegistration {
+  readonly id: string;
+  readonly name: string;
+  readonly schema: unknown;
+}
+
 export interface PollingPersistence {
   readonly open: boolean;
-  ensurePollingEntities(): void;
+  ensurePollingEntities(
+    system: PollingSystemRegistration,
+    entity: PollingEntityRegistration,
+  ): void;
   beginPollingRun(
     pollingRunId: string,
     systemId: string,

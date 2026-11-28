@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { AppPersistence } from '../persistence/database.js';
 import type {
   MappingIntent,
-} from '../../adapters/registry.js';
+} from '../contracts/process-reaction.js';
 import {
   ActionDeliveryDriverRegistry,
   type ActionDeliveryConnectionType,
@@ -145,14 +145,6 @@ export class ActionDelivery {
       );
       return;
     }
-    if (action.operation === 'updateEmployee' && !action.target_id) {
-      this.recordTerminal(
-        action,
-        'CONTRACT: updateEmployee requires a target identifier',
-      );
-      return;
-    }
-
     let payload: unknown;
     try {
       payload = JSON.parse(action.transformed_payload) as unknown;

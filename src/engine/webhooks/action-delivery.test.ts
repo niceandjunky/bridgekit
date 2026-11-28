@@ -13,7 +13,7 @@ import {
   createActionDeliveryDriverRegistry,
 } from '../contracts/action-delivery-driver.js';
 import {
-  compatibilityActionDeliveryDriverContributions,
+  learningActionDeliveryDriverContributions,
 } from '../../drivers/cornerstone/action-delivery-drivers.js';
 import { LearningApiDriver } from '../../drivers/cornerstone/learning-client.js';
 import {
@@ -72,7 +72,7 @@ describe('ActionDelivery', () => {
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      options.operation ?? 'createEmployee',
+      options.operation ?? 'learning.createEmployee',
       options.targetId,
       options.mappingIntent,
     );
@@ -109,7 +109,7 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({
       status: 'SUCCESS',
       delivery_attempts: 1,
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
     });
     expect(db.prepare(`
       SELECT status, http_status
@@ -308,7 +308,7 @@ describe('ActionDelivery', () => {
         operationRegistry,
         connectionTypes: { learning: 'sqlite' },
         driverRegistry: createActionDeliveryDriverRegistry(
-          compatibilityActionDeliveryDriverContributions,
+          learningActionDeliveryDriverContributions,
           {
             learning: {
               type: 'sqlite',
@@ -625,7 +625,7 @@ describe('ActionDelivery', () => {
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
     }]);
     logger.logActionSet(db, second, [{
       actionIndex: 0,
@@ -636,7 +636,7 @@ describe('ActionDelivery', () => {
         lastName: 'Lee',
         email: 'jordan@example.test',
       },
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
     }]);
     logger.updateTriggerStatus(db, first, 'processed');
     logger.updateTriggerStatus(db, second, 'processed');

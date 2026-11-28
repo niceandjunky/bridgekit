@@ -4,15 +4,18 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import Database from 'better-sqlite3';
 import { HealthCheck } from './health-check.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../persistence/database.js';
 
 describe('HealthCheck', () => {
   let healthCheck: HealthCheck;
-  let db: Database.Database;
+  let db: DatabaseConnection;
 
   beforeEach(() => {
-    db = new Database(':memory:');
+    db = initializeDatabase(':memory:');
     healthCheck = new HealthCheck(db);
   });
 
@@ -36,7 +39,7 @@ describe('HealthCheck', () => {
     });
 
     it('returns unhealthy when database is unavailable', () => {
-      const closedDb = new Database(':memory:');
+      const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
       const badHealthCheck = new HealthCheck(closedDb);

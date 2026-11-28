@@ -27,10 +27,8 @@ import { separateProcessingAndDelivery } from './migrations/013_separate_process
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import {
   emptyEntityPersistenceContribution,
-  EntityPersistenceRegistry,
   runEntityPersistenceMigrations,
   type EntityPersistenceContribution,
-  type EntityRepository,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 
@@ -80,31 +78,16 @@ export interface PollingRecord {
   payload: unknown;
 }
 
-export interface PersonProjection {
-  readonly firstName?: string | null;
-  readonly lastName?: string | null;
-  readonly email?: string | null;
+export interface PollingSystemRegistration {
+  id: string;
+  name: string;
+  connectionType: string;
 }
 
-export interface CanonicalPerson extends Required<PersonProjection> {
-  readonly id: string;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly deletedAt: string | null;
-}
-
-export interface EmployeeProjection {
-  readonly personId: string;
-  readonly managerEmployeeId?: string | null;
-}
-
-export interface CanonicalEmployee {
-  readonly id: string;
-  readonly personId: string;
-  readonly managerEmployeeId: string | null;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly deletedAt: string | null;
+export interface PollingEntityRegistration {
+  id: string;
+  name: string;
+  schema: unknown;
 }
 
 export interface AppPersistence {
@@ -138,21 +121,13 @@ export interface AppPersistence {
     targetSystem: string,
     externalId: string,
   ): void;
-  createPerson(projection: PersonProjection): CanonicalPerson;
-  loadPerson(id: string): CanonicalPerson | null;
-  updatePersonProjection(id: string, projection: PersonProjection): void;
-  createEmployee(projection: EmployeeProjection): CanonicalEmployee;
-  loadEmployee(id: string): CanonicalEmployee | null;
-  updateEmployeeProjection(
-    id: string,
-    projection: Partial<EmployeeProjection>,
-  ): void;
-  softDeletePerson(id: string): void;
-  softDeleteEmployee(id: string): void;
   isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
   cacheEvent(sourceSystem: string, sourceId: string): void;
   deleteExpiredRecords(retentionDays: number): number;
-  ensurePollingEntities(): void;
+  ensurePollingEntities(
+    system: PollingSystemRegistration,
+    entity: PollingEntityRegistration,
+  ): void;
   beginPollingRun(
     pollingRunId: string,
     systemId: string,
@@ -354,7 +329,7 @@ export function initializeDatabase(
     throw error;
   }
   
-  return new SqliteAppPersistence(db, entityPersistence);
+  return new SqliteAppPersistence(db);
 }
 
 export function initializeAppPersistence(
@@ -376,30 +351,14 @@ export function initializeAppPersistence(
 export function checkAppPersistenceHealth(
   persistence: AppPersistence,
 ): void {
-  if (typeof persistence.checkHealth === 'function') {
-    persistence.checkHealth();
-    return;
-  }
-  const legacy = persistence as AppPersistence & {
-    prepare?: (sql: string) => { get(): unknown };
-  };
-  if (legacy.prepare) {
-    legacy.prepare('SELECT 1').get();
-    return;
-  }
-  throw new Error('APP persistence health check is not implemented');
+  persistence.checkHealth();
 }
 
 class SqliteAppPersistence implements AppPersistence {
   public readonly driver = 'sqlite';
   public readonly tar: TarPersistence;
-  private readonly entityPersistence: EntityPersistenceRegistry;
 
-  public constructor(
-    private readonly database: Database.Database,
-    contribution: EntityPersistenceContribution,
-  ) {
-    this.entityPersistence = new EntityPersistenceRegistry(contribution);
+  public constructor(private readonly database: Database.Database) {
     const repository = new SqliteTarRepository();
     this.tar = {
       listPendingTriggers: (staleBefore, limit) =>
@@ -632,48 +591,6 @@ class SqliteAppPersistence implements AppPersistence {
     `).run(entityId, targetSystem, externalId);
   }
 
-  public createPerson(
-    projection: PersonProjection,
-  ): CanonicalPerson {
-    return this.personRepository.create(this, projection);
-  }
-
-  public loadPerson(id: string): CanonicalPerson | null {
-    return this.personRepository.load(this, id);
-  }
-
-  public updatePersonProjection(
-    id: string,
-    projection: PersonProjection,
-  ): void {
-    this.personRepository.update(this, id, projection);
-  }
-
-  public createEmployee(
-    projection: EmployeeProjection,
-  ): CanonicalEmployee {
-    return this.employeeRepository.create(this, projection);
-  }
-
-  public loadEmployee(id: string): CanonicalEmployee | null {
-    return this.employeeRepository.load(this, id);
-  }
-
-  public updateEmployeeProjection(
-    id: string,
-    projection: Partial<EmployeeProjection>,
-  ): void {
-    this.employeeRepository.update(this, id, projection);
-  }
-
-  public softDeletePerson(id: string): void {
-    this.personRepository.softDelete(this, id);
-  }
-
-  public softDeleteEmployee(id: string): void {
-    this.employeeRepository.softDelete(this, id);
-  }
-
   public isDuplicate(
     sourceSystem: string,
     sourceId: string,
@@ -727,20 +644,20 @@ class SqliteAppPersistence implements AppPersistence {
     })();
   }
 
-  public ensurePollingEntities(): void {
+  public ensurePollingEntities(
+    system: PollingSystemRegistration,
+    entity: PollingEntityRegistration,
+  ): void {
     this.database.prepare(`
       INSERT INTO systems (id, name, type, enabled)
-      VALUES ('system-hr', 'HR', 'postgres', 1)
+      VALUES (?, ?, ?, 1)
       ON CONFLICT(id) DO NOTHING
-    `).run();
+    `).run(system.id, system.name, system.connectionType);
     this.database.prepare(`
       INSERT INTO entities (id, name, zod_schema)
-      VALUES ('entity-employee', 'Employee', ?)
+      VALUES (?, ?, ?)
       ON CONFLICT(id) DO NOTHING
-    `).run(JSON.stringify({
-      identifierFields: ['email'],
-      externalIdField: 'id',
-    }));
+    `).run(entity.id, entity.name, JSON.stringify(entity.schema));
   }
 
   public beginPollingRun(
@@ -1110,29 +1027,6 @@ class SqliteAppPersistence implements AppPersistence {
 
   public close(): void {
     this.database.close();
-  }
-
-  private get personRepository(): EntityRepository<
-    CanonicalPerson,
-    PersonProjection
-  > {
-    return this.entityPersistence.getRepositoryForEntity<
-      EntityRepository<CanonicalPerson, PersonProjection>
-    >('Person');
-  }
-
-  private get employeeRepository(): EntityRepository<
-    CanonicalEmployee,
-    EmployeeProjection,
-    Partial<EmployeeProjection>
-  > {
-    return this.entityPersistence.getRepositoryForEntity<
-      EntityRepository<
-        CanonicalEmployee,
-        EmployeeProjection,
-        Partial<EmployeeProjection>
-      >
-    >('Employee');
   }
 
 }

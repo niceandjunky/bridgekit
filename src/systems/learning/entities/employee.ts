@@ -106,13 +106,13 @@ const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
   );
 
 const create = z.object({
-  operation: z.literal('createEmployee'),
+  operation: z.literal('learning.createEmployee'),
   payload: learningEmployeeCreateSchema,
   targetId: z.never().optional(),
 }).passthrough();
 
 const update = z.object({
-  operation: z.literal('updateEmployee'),
+  operation: z.literal('learning.updateEmployee'),
   targetId: z.string().min(1),
   payload: learningEmployeeUpdateSchema,
 }).passthrough();
@@ -124,22 +124,20 @@ const deliveryBase = z.object({
 
 export const learningEmployeeActionOperations = [
   {
-    operation: 'createEmployee',
-    legacyCompatibility: true,
+    operation: 'learning.createEmployee',
     processOutputSchema: z.toJSONSchema(create),
     driverInputSchema: z.toJSONSchema(deliveryBase.extend({
-      operation: z.literal('createEmployee'),
+      operation: z.literal('learning.createEmployee'),
       payload: learningEmployeeCreateSchema,
       targetId: z.never().optional(),
     }).passthrough()),
   },
   {
-    operation: 'updateEmployee',
-    legacyCompatibility: true,
+    operation: 'learning.updateEmployee',
     processOutputSchema: requireNonEmptyPayload(z.toJSONSchema(update)),
     driverInputSchema: requireNonEmptyPayload(
       z.toJSONSchema(deliveryBase.extend({
-        operation: z.literal('updateEmployee'),
+        operation: z.literal('learning.updateEmployee'),
         targetId: z.string().min(1),
         payload: learningEmployeeUpdateSchema,
       }).passthrough()),
@@ -151,7 +149,7 @@ export function createPersonEmployeeActionOperationRegistry(
 ): ActionOperationRegistry {
   const registry = new ActionOperationRegistry();
   for (const operation of learningEmployeeActionOperations) {
-    registry.registerCompatibility(operation);
+    registry.register(operation);
   }
   return registry;
 }

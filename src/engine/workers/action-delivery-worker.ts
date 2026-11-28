@@ -23,7 +23,6 @@ import {
   validateHostDriverContributions,
 } from '../contracts/host-contribution.js';
 import {
-  createEntityPersistenceContribution,
   emptyEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
@@ -36,7 +35,6 @@ export interface ActionDeliveryWorkerData {
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   systemConnections?: SystemConfigs;
   actionDeliveryDriverModules?: readonly string[];
-  entityPersistenceModules?: readonly string[];
   hostContributionModules?: readonly string[];
   mockOutbound?: boolean;
   operationContracts: readonly SerializableActionOperationContract[];
@@ -60,7 +58,6 @@ const actionDeliveryWorkerDataSchema = z.object({
     ]),
   ).optional(),
   actionDeliveryDriverModules: z.array(z.string().min(1)).optional(),
-  entityPersistenceModules: z.array(z.string().min(1)).optional(),
   hostContributionModules: z.array(z.string().min(1)).optional(),
   mockOutbound: z.boolean().optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
@@ -100,15 +97,6 @@ export async function runActionDeliveryWorker(
     );
     let entityPersistence: EntityPersistenceContribution =
       emptyEntityPersistenceContribution;
-    for (const modulePath of configData?.entityPersistenceModules ?? []) {
-      const contributionModule = await import(modulePath) as {
-        default: EntityPersistenceContribution;
-      };
-      entityPersistence = mergeEntityPersistenceContributions(
-        entityPersistence,
-        createEntityPersistenceContribution(contributionModule.default),
-      );
-    }
     for (const modulePath of configData?.hostContributionModules ?? []) {
       const contributionModule = await import(modulePath) as {
         default: HostContribution;

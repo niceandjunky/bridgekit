@@ -2,6 +2,9 @@
 import type {
   ProcessReactionAppClient,
 } from './app-client.js';
+import type {
+  EntityMaterializationIntent,
+} from './entity-persistence.js';
 
 export interface BusinessEvent {
   readonly sourceSystem: string;
@@ -23,6 +26,37 @@ export interface ProcessReactionContext {
   readonly targetSystem: string;
   readonly appClient: ProcessReactionAppClient;
 }
+
+export interface MappingIntent {
+  entityId: string;
+  internalId: string;
+  targetSystem: string;
+  externalId?: string;
+  sourceSystem?: string;
+  sourceExternalId?: string;
+}
+
+export type DeferredMappingIntent = Omit<MappingIntent, 'internalId'>;
+
+interface ProcessReactionOutputBase {
+  readonly operation: string;
+  readonly payload: unknown;
+  readonly targetId?: string;
+}
+
+export type ProcessReactionOutput = ProcessReactionOutputBase & (
+  | {
+    readonly mappingIntent?: MappingIntent;
+    readonly materializationIntent?: never;
+  }
+  | {
+    readonly mappingIntent: DeferredMappingIntent;
+    readonly materializationIntent: EntityMaterializationIntent & {
+      readonly sourceSystem: string;
+      readonly sourceExternalId: string;
+    };
+  }
+);
 
 export interface ProcessReaction<Prepared = unknown> {
   readonly name: string;

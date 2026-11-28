@@ -5,16 +5,14 @@ import {
   HrNewEmployeeJoinsToLearningAdapter,
   hrNewEmployeeJoinsToLearningProcess,
 } from './hr-new-employee-joins.js';
-import type {
-  WebhookAdapterContext,
-  WebhookTrigger,
-} from '../../../adapters/registry.js';
 import {
-  createProcessReactionRegistry,
+  ProcessReactionRegistry,
   registerProcessReactionContributions,
-} from '../../../adapters/registry.js';
+  type ProcessReactionContext,
+  type ProcessReactionTrigger,
+} from '../../../engine/contracts/process-reaction.js';
 
-function trigger(overrides: Record<string, unknown> = {}): WebhookTrigger {
+function trigger(overrides: Record<string, unknown> = {}): ProcessReactionTrigger {
   return {
     transactionId: 'transaction-1',
     system: 'hr',
@@ -35,7 +33,7 @@ function trigger(overrides: Record<string, unknown> = {}): WebhookTrigger {
   };
 }
 
-function context(appClient: MockAppClient): WebhookAdapterContext {
+function context(appClient: MockAppClient): ProcessReactionContext {
   return {
     transactionId: 'transaction-1',
     system: 'hr',
@@ -48,7 +46,7 @@ function context(appClient: MockAppClient): WebhookAdapterContext {
 
 describe('HrNewEmployeeJoinsToLearningAdapter', () => {
   it('is registered for production HR new-employee-joins events', () => {
-    const registry = createProcessReactionRegistry();
+    const registry = new ProcessReactionRegistry();
     registerProcessReactionContributions(
       registry,
       [hrNewEmployeeJoinsToLearningProcess],
@@ -87,7 +85,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
     const operation = adapter.transform(source, prepared, adapterContext);
 
     expect(operation).toEqual({
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-42',
         firstName: 'Avery',
@@ -139,7 +137,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
     const prepared = await adapter.prepare(source, adapterContext);
 
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-42',
         firstName: 'Avery',
@@ -168,7 +166,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
     const prepared = await adapter.prepare(source, adapterContext);
 
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-42',
         firstName: 'Avery',

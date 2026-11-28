@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import { config } from '../../env.js';
 import type { ApiAuthentication } from './authentication.js';
 import type { PaginationPolicy } from './pagination.js';
 
@@ -147,7 +146,7 @@ export class ApiDriver {
 
 export function shouldMockApiOutbound(
   baseUrl: string,
-  mockOutbound = config.mockOutbound === 'true',
+  mockOutbound = false,
 ): boolean {
   if (!mockOutbound) {
     return false;
