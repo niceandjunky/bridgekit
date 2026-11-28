@@ -7,7 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { ActionOperationRegistry } from '../contracts/action-operation.js';
-import { initializeDatabase } from '../persistence/database.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../persistence/database.js';
 import {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
@@ -32,7 +35,7 @@ import {
 import { TARLogger } from './tar-logger.js';
 
 describe('ActionDelivery', () => {
-  let db: Database.Database;
+  let db: DatabaseConnection;
   let operationRegistry: ActionOperationRegistry;
 
   beforeEach(() => {
@@ -578,6 +581,11 @@ describe('ActionDelivery', () => {
           );
         }
       },
+      async resolveCanonicalIdentity() {
+        return null;
+      },
+      async archiveMapping() {},
+      async archiveMappingByExternalId() {},
     };
     const delivery = new ActionDelivery(db, {
       appClient,

@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
+  type DatabaseConnection,
 } from '../../../engine/persistence/database.js';
 import {
   SqliteHrEmployeeSource,
@@ -23,7 +24,7 @@ import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
 
-function initializeDatabase(dbPath?: string): Database.Database {
+function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
@@ -32,7 +33,7 @@ function initializeDatabase(dbPath?: string): Database.Database {
 }
 
 describe('polling processes', () => {
-  let appDb: Database.Database;
+  let appDb: DatabaseConnection;
 
   beforeEach(() => {
     appDb = initializeDatabase(':memory:');
@@ -56,7 +57,7 @@ describe('polling processes', () => {
 
   it('creates an executable HR polling worker with interval and dependencies', async () => {
     const hrDatabase = {
-      prepare: () => ({
+      prepare: (_sql: string) => ({
         all: () => [{
           id: 'emp-1',
           email: 'jane@example.com',

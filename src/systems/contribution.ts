@@ -86,7 +86,9 @@ export const bridgekitSyncPolicies: readonly SyncPolicy[] = [
   },
 ];
 
-export const bridgekitSystemRegistry = {
+export const bridgekitSystemRegistry: Readonly<
+  Record<string, { enabled: boolean; description: string }>
+> = {
   app: {
     enabled: true,
     description: 'Central mapping ledger',

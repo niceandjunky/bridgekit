@@ -7,12 +7,13 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import type { DatabaseConnection } from '../engine/persistence/database.js';
 import {
   pollHrEmployees,
   reconcileEmployeeRecords,
-} from '../systems/app/processes';
-import type { ServerRuntime } from '../server';
-import type { ContractRegistry } from '../systems/contracts/types';
+} from '../systems/app/processes.js';
+import type { ServerRuntime } from '../server.js';
+import type { ContractRegistry } from '../systems/contracts/types.js';
 import hostContribution from './fixtures/host-process-contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';
@@ -159,7 +160,7 @@ async function waitFor<T>(
 }
 
 async function configureIdentityMappings(
-  database: Database.Database,
+  database: DatabaseConnection,
   hrBaseUrl: string,
   learningBaseUrl: string,
   employee: Record<string, unknown>,
@@ -332,7 +333,7 @@ describe('pluggable architecture runtime e2e', () => {
     });
 
     vi.resetModules();
-    const { main } = await import('../server');
+    const { main } = await import('../server.js');
     runtime = await main({
       host: '127.0.0.1',
       port: 0,
@@ -699,25 +700,29 @@ describe('pluggable architecture runtime e2e', () => {
     });
 
     vi.resetModules();
-    const { main } = await import('../server');
-    runtime = await main({
+    const { main } = await import('../server.js');
+    const startedRuntime = await main({
       host: '127.0.0.1',
       port: 0,
       registerSignalHandlers: false,
     });
-    runtime.bootstrapContext.database.pragma('busy_timeout = 5000');
-    expect(runtime.bootstrapContext.workers.map(({ name }) => name)).toEqual(
+    runtime = startedRuntime;
+    startedRuntime.bootstrapContext.database.pragma('busy_timeout = 5000');
+    expect(startedRuntime.bootstrapContext.workers.map(
+      ({ name }: { name: string }) => name,
+    )).toEqual(
       expect.arrayContaining(['processing-worker', 'cleanup-worker']),
     );
     await configureIdentityMappings(
-      runtime.bootstrapContext.database,
+      startedRuntime.bootstrapContext.database,
       hr.baseUrl,
       learning.baseUrl,
       manager,
+      startedRuntime.bootstrapContext.contractRegistry,
     );
 
     const response = await fetch(
-      `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
+      `${runtimeUrl(startedRuntime)}/webhooks/hr/new-employee-joins`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -785,8 +790,8 @@ describe('pluggable architecture runtime e2e', () => {
 
     vi.resetModules();
     const [{ main }, { bootstrap }] = await Promise.all([
-      import('../server'),
-      import('../systems/bootstrap'),
+      import('../server.js'),
+      import('../systems/bootstrap.js'),
     ]);
     runtime = await main({
       host: '127.0.0.1',
@@ -876,7 +881,7 @@ describe('pluggable architecture runtime e2e', () => {
     });
 
     vi.resetModules();
-    const { main } = await import('../server');
+    const { main } = await import('../server.js');
     runtime = await main({
       host: '127.0.0.1',
       port: 0,
@@ -991,7 +996,7 @@ describe('pluggable architecture runtime e2e', () => {
       });
 
       vi.resetModules();
-      const { main } = await import('../server');
+      const { main } = await import('../server.js');
       await expect(main({
         host: '127.0.0.1',
         port: 0,

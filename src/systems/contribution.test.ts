@@ -115,6 +115,12 @@ describe('System contribution registry', () => {
       transform: 'person-display-name-to-names',
       canonicalPaths: ['Person.firstName', 'Person.lastName'],
     });
+    if (transform.cardinality !== 'many-to-one') {
+      throw new Error('Expected a many-to-one name transform');
+    }
+    if (inverse.cardinality !== 'one-to-many') {
+      throw new Error('Expected a one-to-many inverse name transform');
+    }
     expect(transform.apply(['Ada', 'Lovelace'])).toBe('Ada Lovelace');
     expect(inverse.apply('Ada Lovelace')).toEqual(['Ada', 'Lovelace']);
   });

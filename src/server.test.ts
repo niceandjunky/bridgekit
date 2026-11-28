@@ -492,6 +492,7 @@ describe('Server Bootstrap', () => {
       );
       const routeDb = initializeDatabase(routeDbPath);
       const runtime = await main({
+        // @ts-expect-error Route registration only consumes a subset of the bootstrap context.
         bootstrapApplication: async () => ({
           config: {
             registry: {},

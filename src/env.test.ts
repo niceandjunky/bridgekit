@@ -518,7 +518,6 @@ describe('formatValidationError', () => {
         code: z.ZodIssueCode.custom,
         message: 'Invalid value',
         path: ['PORT'],
-        fatal: false,
       },
     ]);
     const result = formatValidationError(error);
@@ -531,13 +530,11 @@ describe('formatValidationError', () => {
         code: z.ZodIssueCode.custom,
         message: 'Invalid port',
         path: ['PORT'],
-        fatal: false,
       },
       {
         code: z.ZodIssueCode.custom,
         message: 'Secret required',
         path: ['HR_WEBHOOK_SECRET'],
-        fatal: false,
       },
     ]);
     const result = formatValidationError(error);
@@ -550,7 +547,6 @@ describe('formatValidationError', () => {
         code: z.ZodIssueCode.custom,
         message: 'Error message',
         path: ['nested', 'field'],
-        fatal: false,
       },
     ]);
     const result = formatValidationError(error);

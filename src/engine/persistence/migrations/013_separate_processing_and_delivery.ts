@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-import type Database from 'better-sqlite3';
+interface ProcessingMigrationDatabase {
+  prepare(sql: string): {
+    all(...parameters: unknown[]): unknown[];
+  };
+  exec(sql: string): unknown;
+}
 
-export function separateProcessingAndDelivery(db: Database.Database): void {
+export function separateProcessingAndDelivery(
+  db: ProcessingMigrationDatabase,
+): void {
   addColumn(db, 'triggers', 'processing_attempts', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'triggers', 'processing_error', 'TEXT');
   addColumn(db, 'actions', 'operation', 'TEXT');
@@ -50,7 +57,7 @@ export function separateProcessingAndDelivery(db: Database.Database): void {
 }
 
 function addColumn(
-  db: Database.Database,
+  db: ProcessingMigrationDatabase,
   table: string,
   column: string,
   definition: string,

@@ -10,7 +10,6 @@
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
-import Database from 'better-sqlite3';
 import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
 import { PayloadValidator } from './payload-validator.js';
 import { DeduplicationEngine } from './deduplication-engine.js';
@@ -26,6 +25,7 @@ import {
 } from '../../systems/contribution.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
+  type DatabaseConnection,
 } from '../persistence/database.js';
 import { ActionDelivery } from './action-delivery.js';
 import {
@@ -59,7 +59,7 @@ function createProcessReactionRegistry(): ProcessReactionRegistry {
   return registry;
 }
 
-function initializeDatabase(dbPath?: string): Database.Database {
+function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
@@ -134,7 +134,7 @@ function signPayload(payload: unknown, secret: string): string {
 
 describe('TAR Logging', () => {
   let handler: WebhookHandler;
-  let db: Database.Database;
+  let db: DatabaseConnection;
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeAll(() => {
@@ -207,9 +207,9 @@ describe('TAR Logging', () => {
         .prepare('SELECT * FROM triggers WHERE id = ?')
         .get(transactionId) as TriggerRow | undefined;
       expect(trigger).toBeDefined();
-      expect(trigger.source_system).toBe('hr');
-      expect(trigger.event_type).toBe('new-employee-joins');
-      expect(trigger.status).toBe('pending');
+      expect(trigger!.source_system).toBe('hr');
+      expect(trigger!.event_type).toBe('new-employee-joins');
+      expect(trigger!.status).toBe('pending');
 
       // Action and Result are produced by the TriggerProcessor
       expect(await processTriggers()).toBe(1);
@@ -223,15 +223,15 @@ describe('TAR Logging', () => {
         .prepare('SELECT * FROM actions WHERE transaction_id = ?')
         .get(transactionId) as ActionRow | undefined;
       expect(action).toBeDefined();
-      expect(action.target_system).toBe('cornerstone');
-      expect(action.action_index).toBe(0);
+      expect(action!.target_system).toBe('cornerstone');
+      expect(action!.action_index).toBe(0);
 
       const result = db
         .prepare('SELECT * FROM results WHERE transaction_id = ?')
         .get(transactionId) as ResultRow | undefined;
       expect(result).toBeDefined();
-      expect(result.status).toBe('SUCCESS');
-      expect(result.action_index).toBe(action.action_index);
+      expect(result!.status).toBe('SUCCESS');
+      expect(result!.action_index).toBe(action!.action_index);
     });
 
     it('should use same transactionId across Trigger, Action, Result', async () => {
@@ -289,8 +289,8 @@ describe('TAR Logging', () => {
         (candidate) => (candidate as { target_system: string }).target_system === 'cornerstone',
       ) as ActionRow | undefined;
       expect(action).toBeDefined();
-      expect(action.target_system).toBe('cornerstone');
-      expect(action.created_at).toBeDefined();
+      expect(action!.target_system).toBe('cornerstone');
+      expect(action!.created_at).toBeDefined();
     });
 
     it('should store the transformed payload on the Action', async () => {
@@ -311,9 +311,9 @@ describe('TAR Logging', () => {
 
       const result = db.prepare('SELECT * FROM results').get() as ResultRow | undefined;
       expect(result).toBeDefined();
-      expect(result.status).toBe('SUCCESS');
-      expect(result.http_status).toBe(200);
-      expect(result.created_at).toBeDefined();
+      expect(result!.status).toBe('SUCCESS');
+      expect(result!.http_status).toBe(200);
+      expect(result!.created_at).toBeDefined();
     });
 
     it('should reference correct Action in Result', async () => {

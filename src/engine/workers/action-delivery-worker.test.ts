@@ -43,7 +43,7 @@ describe('runActionDeliveryWorker', () => {
     db.close();
 
     const operationRegistry = createPersonEmployeeActionOperationRegistry();
-    for (const operation of hostContribution.operations) {
+    for (const operation of hostContribution.operations ?? []) {
       operationRegistry.register(operation);
     }
     const contributionModule = new URL(

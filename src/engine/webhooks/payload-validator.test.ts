@@ -56,19 +56,19 @@ describe('PayloadValidator', () => {
     });
 
     it('rejects CloudEvent with missing type', () => {
-      const cloudEvent = createValidCloudEvent();
+      const cloudEvent: Record<string, unknown> = createValidCloudEvent();
       delete cloudEvent.type;
       expect(() => validator.validate(cloudEvent)).toThrow(ValidationError);
     });
 
     it('rejects CloudEvent with missing source', () => {
-      const cloudEvent = createValidCloudEvent();
+      const cloudEvent: Record<string, unknown> = createValidCloudEvent();
       delete cloudEvent.source;
       expect(() => validator.validate(cloudEvent)).toThrow(ValidationError);
     });
 
     it('rejects CloudEvent with missing id', () => {
-      const cloudEvent = createValidCloudEvent();
+      const cloudEvent: Record<string, unknown> = createValidCloudEvent();
       delete cloudEvent.id;
       expect(() => validator.validate(cloudEvent)).toThrow(ValidationError);
     });
