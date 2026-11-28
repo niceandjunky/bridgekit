@@ -22,6 +22,7 @@ export interface DeliveryFailure {
   status: 'retryable_failure' | 'terminal_failure';
   message: string;
   ambiguous?: boolean;
+  retryHint?: Readonly<{ retryAfterMs: number }>;
   transportMetadata?: Readonly<Record<string, unknown>>;
 }
 
