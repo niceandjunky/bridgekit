@@ -10,6 +10,7 @@ import {
 import type { RegistryConfiguration } from '../../systems/contracts/types.js';
 import {
   ActionOperationRegistry,
+  registerActionOperationContributions,
   serializableActionOperationContractSchema,
 } from './action-operation.js';
 import type {
@@ -121,16 +122,24 @@ const hostEntityMaterializerContributionSchema = z
 
 const hostContributionSchema = z
   .object({
-    systems: z.array(systemDefinitionSchema).default([]),
-    canonicalEntities: z.array(canonicalEntityDefinitionSchema).default([]),
-    contracts: z.array(systemEntityContractSchema).default([]),
-    transforms: z.array(mappingTransformDefinitionSchema).default([]),
-    operations: z.array(serializableActionOperationContractSchema).default([]),
-    processes: z.array(hostProcessContributionSchema).default([]),
-    drivers: z.array(hostDriverContributionSchema).default([]),
-    entityRepositories: z.array(hostEntityRepositoryContributionSchema).default([]),
-    migrations: z.array(hostMigrationContributionSchema).default([]),
-    materializers: z.array(hostEntityMaterializerContributionSchema).default([]),
+    systems: z.array(systemDefinitionSchema).readonly().default([]),
+    canonicalEntities: z.array(canonicalEntityDefinitionSchema)
+      .readonly()
+      .default([]),
+    contracts: z.array(systemEntityContractSchema).readonly().default([]),
+    transforms: z.array(mappingTransformDefinitionSchema).readonly().default([]),
+    operations: z.array(serializableActionOperationContractSchema)
+      .readonly()
+      .default([]),
+    processes: z.array(hostProcessContributionSchema).readonly().default([]),
+    drivers: z.array(hostDriverContributionSchema).readonly().default([]),
+    entityRepositories: z.array(hostEntityRepositoryContributionSchema)
+      .readonly()
+      .default([]),
+    migrations: z.array(hostMigrationContributionSchema).readonly().default([]),
+    materializers: z.array(hostEntityMaterializerContributionSchema)
+      .readonly()
+      .default([]),
     mappingSystemIds: z.record(nameSchema, nameSchema).default({}),
   })
   .strict();
@@ -164,9 +173,7 @@ export function validateHostContribution(
     mappingSystemIds: parsed.mappingSystemIds,
   });
   const operationRegistry = new ActionOperationRegistry();
-  for (const operation of parsed.operations) {
-    operationRegistry.register(operation);
-  }
+  registerActionOperationContributions(operationRegistry, parsed.operations);
   const registry = {
     systems: [...(registered?.systems ?? []), ...parsed.systems],
     canonicalEntities: [

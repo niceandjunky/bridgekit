@@ -12,9 +12,6 @@
  */
 
 import type { PersonProjection } from '../db/database.js';
-import { HrEmployeeUpdatedToLearningAdapter } from './hr-employee-updated-to-learning.adapter.js';
-import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.adapter.js';
-import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import type { ActionOperation } from '../engine/contracts/action-operation.js';
 import {
@@ -24,11 +21,11 @@ import {
   type ProcessReactionTrigger,
 } from '../engine/contracts/process-reaction.js';
 import type {
-  HostProcessContribution,
-} from '../engine/contracts/host-contribution.js';
-import type {
   EntityMaterializationIntent,
 } from '../engine/contracts/entity-persistence.js';
+
+export { registerProcessReactionContributions }
+  from '../engine/contracts/process-reaction.js';
 
 export type WebhookTrigger = ProcessReactionTrigger;
 
@@ -82,29 +79,6 @@ export interface MatchedAdapter {
 
 type AdapterRegistry = Record<string, Record<string, WebhookAdapter[]>>;
 const dynamicRegistry: AdapterRegistry = {};
-const defaultRegistries = new WeakMap<ContractRegistry, AdapterRegistry>();
-
-function getDefaultRegistry(contractRegistry: ContractRegistry): AdapterRegistry {
-  const existing = defaultRegistries.get(contractRegistry);
-  if (existing !== undefined) {
-    return existing;
-  }
-  const registry: AdapterRegistry = {
-    hr: {
-      'new-employee-joins': [
-        new HrNewEmployeeJoinsToLearningAdapter(contractRegistry),
-      ],
-      'employee-updated': [
-        new HrEmployeeUpdatedToLearningAdapter(contractRegistry),
-      ],
-      'employee-role-changed': [],
-      'employee-left': [],
-      'employee-rehired': [],
-    },
-  };
-  defaultRegistries.set(contractRegistry, registry);
-  return registry;
-}
 
 /**
  * Find adapters for a given (system, event) combination.
@@ -118,9 +92,9 @@ function getDefaultRegistry(contractRegistry: ContractRegistry): AdapterRegistry
 export function findAdapters(
   system: string,
   event: string,
-  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+  _contractRegistry?: ContractRegistry,
 ): MatchedAdapter[] {
-  return createProcessReactionRegistry(contractRegistry)
+  return createProcessReactionRegistry()
     .find({ sourceSystem: system, event })
     .map(({ reaction, actionIndex }) => ({
       adapter: reaction,
@@ -129,37 +103,11 @@ export function findAdapters(
 }
 
 export function createProcessReactionRegistry(
-  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+  _contractRegistry?: ContractRegistry,
 ): ProcessReactionRegistry {
   const registry = new ProcessReactionRegistry();
-  registerAdapterContributions(registry, getDefaultRegistry(contractRegistry));
   registerAdapterContributions(registry, dynamicRegistry);
   return registry;
-}
-
-export function registerProcessReactionContributions(
-  registry: ProcessReactionRegistry,
-  contributions: readonly HostProcessContribution[],
-): void {
-  for (const contribution of contributions) {
-    if (contribution.targetSystem === undefined) {
-      throw new Error(
-        `Process Reaction ${contribution.name} requires a target System`,
-      );
-    }
-    const processReaction = contribution.process;
-    registry.register({
-      sourceSystem: contribution.sourceSystem,
-      event: contribution.event,
-    }, {
-      name: contribution.name,
-      targetSystem: contribution.targetSystem,
-      prepare: (trigger, context) =>
-        processReaction.prepare(trigger, context),
-      transform: (trigger, prepared, context) =>
-        processReaction.transform(trigger, prepared, context),
-    });
-  }
 }
 
 function registerAdapterContributions(

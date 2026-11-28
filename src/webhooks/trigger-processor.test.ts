@@ -18,6 +18,9 @@ import {
   type WebhookAdapter,
 } from '../adapters/registry.js';
 import {
+  createBridgekitProcessReactionRegistry,
+} from '../systems/contribution.js';
+import {
   AppDatabaseClient,
   AppClientError,
   MockAppClient,
@@ -115,7 +118,7 @@ describe('TriggerProcessor', () => {
     expect(await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
       deliver: async () => {
         throw new Error('delivery must be owned by Action Delivery');
       },
@@ -206,7 +209,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     }).processPending();
 
     expect(db.prepare(`
@@ -256,7 +259,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     }).processPending();
 
     expect(db.prepare(`
@@ -297,7 +300,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     }).processPending();
 
     expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(id))
@@ -324,7 +327,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     }).processPending();
 
     expect(db.prepare(`
@@ -357,7 +360,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
       tarLogger: brokenLogger,
       entityPersistence: personEmployeeEntityPersistence,
     }).processPending();
@@ -377,7 +380,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
       entityPersistence: personEmployeeEntityPersistence,
     }).processPending();
 
@@ -437,7 +440,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
       entityPersistence,
     }).processPending();
 
@@ -499,7 +502,7 @@ describe('TriggerProcessor', () => {
     const processor = new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     });
 
     await processor.processPending();
@@ -545,7 +548,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     }).processPending();
 
     expect(db.prepare('SELECT status FROM triggers WHERE id IN (?, ?) ORDER BY id').all(
@@ -575,7 +578,7 @@ describe('TriggerProcessor', () => {
     const processor = new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
       maxAttempts: 2,
     });
 
@@ -600,7 +603,7 @@ describe('TriggerProcessor', () => {
     await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     }).processPending();
 
     expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(id))
@@ -618,7 +621,7 @@ describe('TriggerProcessor', () => {
     const processed = await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     }).processPending();
 
     expect(processed).toBe(1);
@@ -647,7 +650,7 @@ describe('TriggerProcessor', () => {
     expect(await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
     }).processPending()).toBe(1);
     expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(stale))
       .toEqual({ status: 'processed' });

@@ -12,7 +12,7 @@ import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
-import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules.js';
+import { EmployeeMatchingRules } from '../systems/app/entities/employee.js';
 import {
   pollHrEmployees,
   reconcileEmployeeRecords,
@@ -28,8 +28,8 @@ import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { ActionDelivery } from '../webhooks/action-delivery.js';
 import { bootstrap } from '../systems/bootstrap.js';
 import {
-  createProcessReactionRegistry,
-} from '../adapters/registry.js';
+  createBridgekitProcessReactionRegistry,
+} from '../systems/contribution.js';
 import hostProcessContribution from './fixtures/host-process-contribution.js';
 import {
   personEmployeeEntityPersistence,
@@ -581,7 +581,7 @@ describe('pluggable architecture integration', () => {
       appClient,
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
       entityPersistence: personEmployeeEntityPersistence,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(),
     });
     const delivery = new ActionDelivery(database, {
       appClient,
@@ -772,7 +772,7 @@ describe('pluggable architecture integration', () => {
       ),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
       entityPersistence: personEmployeeEntityPersistence,
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(),
     }).processPending()).toBe(0);
 
     expect(learningClient.requests).toEqual([]);
