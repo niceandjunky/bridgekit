@@ -184,4 +184,29 @@ describe('ApiDriver', () => {
     ]);
     expect(fetchRequest.mock.calls.map(([url]) => url)).toEqual(expectedUrls);
   });
+
+  it('rejects authenticated next links on another origin', async () => {
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ next: 'https://untrusted.example.test/employees?page=2' }),
+      { status: 200 },
+    ));
+    const driver = new ApiDriver({
+      baseUrl: 'https://vendor.example.test',
+      authentication: staticBearerAuthentication('secret'),
+      mockOutbound: false,
+      fetch: fetchRequest,
+    });
+
+    await expect(driver.paginate(
+      { path: '/employees' },
+      nextLinkPagination({
+        getNextLink: ({ body }) => (
+          body as { next: string }
+        ).next,
+      }),
+    )).rejects.toThrow(
+      'Pagination next link must stay on origin https://vendor.example.test',
+    );
+    expect(fetchRequest).toHaveBeenCalledOnce();
+  });
 });

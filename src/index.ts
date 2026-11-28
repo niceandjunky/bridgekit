@@ -97,9 +97,7 @@ export {
 } from './targets/learning-client.js';
 export { ApiDriver, extractApiRetryHint } from './drivers/api/api-driver.js';
 export {
-  bearerAuthentication,
   oauthAuthentication,
-  oauthTokenAuthentication,
   staticBearerAuthentication,
 } from './drivers/api/authentication.js';
 export {

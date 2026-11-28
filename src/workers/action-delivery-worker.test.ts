@@ -205,6 +205,58 @@ describe('runActionDeliveryWorker', () => {
     resultDb.close();
   });
 
+  it('constructs OAuth drivers without credentials in worker data', async () => {
+    const db = initializeDatabase(testDbPath);
+    const logger = new TARLogger();
+    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logAction(
+      db,
+      'transaction-1',
+      0,
+      'learning',
+      {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+      'createEmployee',
+    );
+    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.close();
+    const fetchRequest = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ id: 'learning-1' }), { status: 201 }),
+    );
+    const oauthDriverModule = new URL(
+      '../__tests__/fixtures/oauth-learning-driver.ts',
+      import.meta.url,
+    ).href;
+
+    expect(await runActionDeliveryWorker({
+      dbPath: testDbPath,
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+        },
+      },
+      actionDeliveryDriverModules: [oauthDriverModule],
+      mockOutbound: false,
+      operationContracts:
+        createPersonEmployeeActionOperationRegistry().serialize(),
+    })).toBe(1);
+
+    expect(fetchRequest).toHaveBeenCalledOnce();
+    expect(fetchRequest).toHaveBeenCalledWith(
+      'https://learning.example.test/api/employees',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer worker-access-token',
+        }),
+      }),
+    );
+  });
+
   it('records a FAILED TAR state before rethrowing worker errors', async () => {
     initializeDatabase(testDbPath).close();
     vi.spyOn(TARLogger.prototype, 'listPendingActions')
