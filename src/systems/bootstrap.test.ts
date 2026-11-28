@@ -187,6 +187,47 @@ describe('bootstrap', () => {
     });
   });
 
+  it('validates a partial contribution against legacy registrations', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+
+    const context = await bootstrap({
+      contribution: {
+        processes: [{
+          name: 'hr-created-host-process',
+          sourceSystem: 'hr',
+          targetSystem: 'learning',
+          event: 'created',
+          entity: 'Employee',
+          process: {
+            prepare: () => undefined,
+            transform: () => undefined,
+          },
+        }],
+      },
+      registry: {
+        app: { enabled: true },
+      },
+      policies: [],
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+      },
+      workerJobs: [],
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        createWorkerScheduler: vi.fn().mockReturnValue({
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(context.contribution?.processes[0]?.sourceSystem).toBe('hr');
+  });
+
   it('rejects an invalid host contribution before environment or database initialization', async () => {
     const validateSystemConfigs = vi.fn();
     const initializeDatabase = vi.fn();
