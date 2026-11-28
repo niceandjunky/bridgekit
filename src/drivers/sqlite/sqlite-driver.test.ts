@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SqliteDriver } from './sqlite-driver.js';
+import {
+  classifySqliteFailure,
+  SqliteDriver,
+} from './sqlite-driver.js';
 
 describe('SqliteDriver', () => {
   let directory: string;
@@ -59,6 +62,7 @@ describe('SqliteDriver', () => {
       kind: 'operation',
       retryable: true,
       ambiguous: true,
+      detail: 'operation rejected',
       message: 'SQLite operation failed ambiguously: operation rejected',
     });
     expect(fixture.prepare('SELECT value FROM records').all()).toEqual([]);
@@ -75,6 +79,7 @@ describe('SqliteDriver', () => {
       kind: 'open',
       retryable: true,
       ambiguous: false,
+      detail: expect.stringContaining('unable to open database file'),
       message: expect.stringContaining('Could not open SQLite database'),
     });
     expect(fs.existsSync(missingPath)).toBe(false);
@@ -94,6 +99,7 @@ describe('SqliteDriver', () => {
       code: 'SQLITE_ERROR',
       retryable: true,
       ambiguous: true,
+      detail: 'no such table: missing_records',
       message: expect.stringContaining('no such table: missing_records'),
     });
   });
@@ -114,6 +120,7 @@ describe('SqliteDriver', () => {
       code: 'SQLITE_CONSTRAINT_UNIQUE',
       retryable: true,
       ambiguous: true,
+      detail: 'UNIQUE constraint failed: records.value',
       message: expect.stringContaining('UNIQUE constraint failed'),
     });
   });
@@ -136,7 +143,24 @@ describe('SqliteDriver', () => {
       kind: 'busy',
       retryable: true,
       ambiguous: false,
+      detail: expect.stringContaining('database is locked'),
       message: expect.stringContaining('database is busy'),
+    });
+  });
+
+  it.each([
+    ['SQLITE_BUSY_SNAPSHOT', 'busy'],
+    ['SQLITE_LOCKED_SHAREDCACHE', 'locked'],
+  ] as const)('classifies extended %s errors as %s', (code, kind) => {
+    const outcome = classifySqliteFailure(
+      new Database.SqliteError('database unavailable', code),
+    );
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      kind,
+      retryable: true,
+      ambiguous: false,
     });
   });
 });
