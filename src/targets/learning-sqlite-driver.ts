@@ -172,35 +172,32 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
 }
 
 function learningSqliteFailure(failure: SqliteFailure): DeliveryOutcome {
-  const detail = failure.message.includes(': ')
-    ? failure.message.slice(failure.message.indexOf(': ') + 2)
-    : failure.message;
   if (
     failure.code === 'SQLITE_CONSTRAINT'
     || failure.code?.startsWith('SQLITE_CONSTRAINT_')
   ) {
     return {
       status: 'terminal_failure',
-      message: `Learning SQLite rejected the Action: ${detail}`,
+      message: `Learning SQLite rejected the Action: ${failure.detail}`,
     };
   }
   if (
     failure.code === 'SQLITE_ERROR'
-    && isMissingSchemaError(failure.message)
+    && isMissingSchemaError(failure.detail)
   ) {
     return {
       status: 'terminal_failure',
-      message: `Learning SQLite schema is invalid: ${detail}`,
+      message: `Learning SQLite schema is invalid: ${failure.detail}`,
     };
   }
   return {
     status: 'retryable_failure',
     ambiguous: failure.ambiguous,
     message: failure.kind === 'open'
-      ? `Could not open Learning SQLite database: ${detail}`
+      ? `Could not open Learning SQLite database: ${failure.detail}`
       : failure.kind === 'busy' || failure.kind === 'locked'
-        ? `Learning SQLite database is ${failure.kind}: ${detail}`
-        : `Learning SQLite delivery failed ambiguously: ${detail}`,
+        ? `Learning SQLite database is ${failure.kind}: ${failure.detail}`
+        : `Learning SQLite delivery failed ambiguously: ${failure.detail}`,
   };
 }
 

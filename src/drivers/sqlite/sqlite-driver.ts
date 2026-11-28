@@ -21,6 +21,7 @@ export interface SqliteFailure {
   code?: string;
   retryable: boolean;
   ambiguous: boolean;
+  detail: string;
   message: string;
 }
 
@@ -41,12 +42,14 @@ export class SqliteDriver {
           : {}),
       });
     } catch (error) {
+      const detail = errorMessage(error);
       return {
         ok: false,
         kind: 'open',
         retryable: true,
         ambiguous: false,
-        message: `Could not open SQLite database: ${errorMessage(error)}`,
+        detail,
+        message: `Could not open SQLite database: ${detail}`,
       };
     }
 
@@ -63,14 +66,16 @@ export class SqliteDriver {
 
 export function classifySqliteFailure(error: unknown): SqliteFailure {
   const code = error instanceof Database.SqliteError ? error.code : undefined;
-  if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED') {
-    const locked = code === 'SQLITE_LOCKED';
+  const detail = errorMessage(error);
+  if (code?.startsWith('SQLITE_BUSY') || code?.startsWith('SQLITE_LOCKED')) {
+    const locked = code.startsWith('SQLITE_LOCKED');
     return {
       ok: false,
       kind: locked ? 'locked' : 'busy',
       retryable: true,
       ambiguous: false,
-      message: `SQLite database is ${locked ? 'locked' : 'busy'}: ${errorMessage(error)}`,
+      detail,
+      message: `SQLite database is ${locked ? 'locked' : 'busy'}: ${detail}`,
     };
   }
   return {
@@ -79,7 +84,8 @@ export function classifySqliteFailure(error: unknown): SqliteFailure {
     ...(code ? { code } : {}),
     retryable: true,
     ambiguous: true,
-    message: `SQLite operation failed ambiguously: ${errorMessage(error)}`,
+    detail,
+    message: `SQLite operation failed ambiguously: ${detail}`,
   };
 }
 
