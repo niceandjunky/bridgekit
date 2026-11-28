@@ -49,6 +49,11 @@ import {
 import type {
   ProcessReactionRegistry,
 } from '../engine/contracts/process-reaction.js';
+import {
+  createActionDeliveryDriverRegistry,
+  createCompatibilityActionDeliveryDriverContributions,
+  type ActionDeliveryDriverRegistry,
+} from '../targets/action-delivery-driver.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -59,6 +64,7 @@ export interface BootstrapContext {
   contractRegistry: ContractRegistry;
   operationRegistry: ActionOperationRegistry;
   processReactionRegistry: ProcessReactionRegistry;
+  driverRegistry: ActionDeliveryDriverRegistry;
   contribution?: HostContribution;
 }
 
@@ -136,6 +142,7 @@ export interface BootstrapDependencies {
 export interface BootstrapOptions {
   contribution?: HostContributionInput;
   processReactionModule?: string;
+  actionDeliveryDriverModule?: string;
   registry?: Readonly<Record<string, SystemRegistryEntry>>;
   policies?: readonly SyncPolicy[];
   environment?: Readonly<Record<string, string | undefined>>;
@@ -150,7 +157,9 @@ const workerExtension = path.extname(modulePath);
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
   operationRegistry: ActionOperationRegistry,
+  mockOutbound: boolean,
   processReactionModule?: string,
+  actionDeliveryDriverModule?: string,
 ): readonly BootstrapWorker[] {
   const appConfig = systemConfigs.app;
   if (!appConfig) {
@@ -160,24 +169,9 @@ function createDefaultWorkerJobs(
     throw new Error('APP system connection must use sqlite');
   }
   const appConnection = appConfig.connectionString;
-  const learningConfig = systemConfigs.learning;
-  const systemConnectionTypes = Object.fromEntries(
-    Object.entries(systemConfigs)
-      .filter(([name]) => name !== 'app')
-      .map(([name, systemConfig]) => [name, systemConfig.type]),
+  const systemConnections = Object.fromEntries(
+    Object.entries(systemConfigs).filter(([name]) => name !== 'app'),
   );
-  const learningApi: Readonly<Record<string, string>> = learningConfig?.type === 'api'
-    ? {
-        learningApiUrl: learningConfig.apiUrl,
-        learningApiToken: learningConfig.apiToken,
-      }
-    : {};
-  const learningSqlite: Readonly<Record<string, string>> =
-    learningConfig?.type === 'sqlite'
-      ? {
-          learningConnectionString: learningConfig.connectionString,
-        }
-      : {};
   const jobs: BootstrapWorker[] = [
     {
       name: 'processing-worker',
@@ -207,10 +201,13 @@ function createDefaultWorkerJobs(
         workerData: {
           dbPath: appConnection,
           driver: appConfig.type,
-          systemConnectionTypes,
-          ...learningApi,
-          ...learningSqlite,
-          mockOutbound: config.mockOutbound === 'true',
+          systemConnections,
+          ...(actionDeliveryDriverModule === undefined
+            ? {}
+            : {
+                actionDeliveryDriverModules: [actionDeliveryDriverModule],
+              }),
+          mockOutbound,
           operationContracts: operationRegistry.serialize(),
         },
       },
@@ -297,6 +294,7 @@ export async function bootstrap(
   let contractRegistry: ContractRegistry;
   let operationRegistry: ActionOperationRegistry;
   let processReactionRegistry: ProcessReactionRegistry;
+  let driverRegistry: ActionDeliveryDriverRegistry;
   let contribution: HostContribution | undefined;
   let registry = options.registry ?? SYSTEM_REGISTRY;
   try {
@@ -360,15 +358,35 @@ export async function bootstrap(
         'Process Reaction contributions require a processReactionModule for isolated workers',
       );
     }
+    if (
+      contribution?.drivers.length
+      && options.actionDeliveryDriverModule === undefined
+      && options.workerJobs === undefined
+    ) {
+      throw new Error(
+        'Driver contributions require an actionDeliveryDriverModule for isolated workers',
+      );
+    }
   } catch (error) {
     throw bootstrapError(1, 'registry validation', error);
   }
 
   let systemConfigs: SystemConfigs;
+  let mockOutbound: boolean;
   try {
     systemConfigs = dependencies.validateSystemConfigs(
       options.environment,
       registry,
+    );
+    mockOutbound =
+      (options.environment?.MOCK_OUTBOUND ?? config.mockOutbound) === 'true';
+    driverRegistry = createActionDeliveryDriverRegistry(
+      [
+        ...createCompatibilityActionDeliveryDriverContributions(),
+        ...(contribution?.drivers ?? []),
+      ],
+      systemConfigs,
+      mockOutbound,
     );
   } catch (error) {
     throw bootstrapError(2, 'environment validation', error);
@@ -438,8 +456,12 @@ export async function bootstrap(
     ?? createDefaultWorkerJobs(
       systemConfigs,
       operationRegistry,
+      mockOutbound,
       contribution?.processes.length
         ? options.processReactionModule
+        : undefined,
+      contribution?.drivers.length
+        ? options.actionDeliveryDriverModule
         : undefined,
     );
   let scheduler: WorkerScheduler | undefined;
@@ -514,6 +536,7 @@ export async function bootstrap(
     contractRegistry,
     operationRegistry,
     processReactionRegistry,
+    driverRegistry,
     ...(contribution === undefined ? {} : { contribution }),
   };
 }

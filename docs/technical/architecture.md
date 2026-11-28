@@ -146,6 +146,12 @@ contribution supplies:
 - extensible operation registration and payload validation;
 - host-owned entity repositories and explicit migrations.
 
+Action Delivery Driver contributions bind one System and Connection Type, name
+the required fields in that generic System Connection, and provide a factory.
+Composition resolves these bindings before constructing a registry. Isolated
+workers receive the connection record and host module reference rather than
+vendor-specific configuration fields.
+
 Durable Actions use a namespaced operation key and a payload validated by the
 registered Process and Driver. The engine persists and retries the operation but
 does not maintain a closed union of host-specific operations.

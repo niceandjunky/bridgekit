@@ -15,6 +15,7 @@ import {
   reconcileEmployeeRecords,
 } from '../systems/app/processes.js';
 import { InMemoryLearningClient } from '../targets/learning-client.js';
+import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
 import { AppClientError, AppDatabaseClient } from '../webhooks/app-client.js';
 import { DeduplicationEngine } from '../webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../webhooks/handler.js';
@@ -132,6 +133,10 @@ describe('pluggable architecture integration', () => {
     const context = await bootstrap({
       contribution: hostProcessContribution,
       processReactionModule: new URL(
+        './fixtures/host-process-contribution.ts',
+        import.meta.url,
+      ).href,
+      actionDeliveryDriverModule: new URL(
         './fixtures/host-process-contribution.ts',
         import.meta.url,
       ).href,
@@ -563,8 +568,9 @@ describe('pluggable architecture integration', () => {
     const delivery = new ActionDelivery(database, {
       appClient,
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
-      learningClient,
       connectionTypes: { learning: 'api' },
+      driverRegistry: new ActionDeliveryDriverRegistry()
+        .register('learning', 'api', learningClient),
     });
 
     expect(await processor.processPending()).toBe(1);

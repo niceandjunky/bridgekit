@@ -4,15 +4,13 @@ import type { AppPersistence } from '../db/database.js';
 import type {
   MappingIntent,
 } from '../adapters/registry.js';
-import type { LearningClient } from '../targets/learning-client.js';
-import { LearningSqliteDriver } from '../targets/learning-sqlite-driver.js';
 import {
   ActionDeliveryDriverRegistry,
   type ActionDeliveryConnectionType,
   type DeliveryOutcome,
   type DeliveryRequest,
 } from '../targets/action-delivery-driver.js';
-import { config, type SystemConfigs } from '../env.js';
+import { config } from '../env.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import {
   TARLogger,
@@ -35,9 +33,7 @@ export class DeliveryError extends Error {
 export interface ActionDeliveryOptions {
   appClient: AppClient;
   deliver?: DeliveryFn;
-  learningClient?: LearningClient;
   connectionTypes?: Readonly<Record<string, ActionDeliveryConnectionType>>;
-  systemConfigs?: SystemConfigs;
   driverRegistry?: ActionDeliveryDriverRegistry;
   tarLogger?: TARLogger;
   claimTimeoutMs?: number;
@@ -80,10 +76,8 @@ export class ActionDelivery {
   ) {
     this.tarLogger = options.tarLogger ?? new TARLogger();
     this.deliver = options.deliver ?? createDefaultDeliver(
-      options.learningClient,
       options.connectionTypes,
       options.driverRegistry,
-      options.systemConfigs,
     );
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
@@ -502,10 +496,8 @@ function errorMessage(error: unknown): string {
 }
 
 function createDefaultDeliver(
-  learningClient?: LearningClient,
   connectionTypes: Readonly<Record<string, ActionDeliveryConnectionType>> = {},
   configuredRegistry?: ActionDeliveryDriverRegistry,
-  configuredSystems: SystemConfigs = config.systemConfigs,
 ): DeliveryFn {
   return async ({ targetSystem, operation, targetId, payload, idempotencyKey }) => {
     const selectedType = connectionTypes[targetSystem];
@@ -516,28 +508,6 @@ function createDefaultDeliver(
       );
     }
     const registry = configuredRegistry ?? new ActionDeliveryDriverRegistry();
-    if (
-      targetSystem === 'learning'
-      && learningClient
-      && !configuredRegistry
-    ) {
-      registry.register('learning', 'api', learningClient);
-    }
-    if (
-      targetSystem === 'learning'
-      && selectedType === 'sqlite'
-      && configuredSystems.learning?.type === 'sqlite'
-      && !registry.has('learning', 'sqlite')
-    ) {
-      registry.register(
-        'learning',
-        'sqlite',
-        new LearningSqliteDriver({
-          connectionString: configuredSystems.learning.connectionString,
-        }),
-      );
-    }
-
     let driver;
     try {
       driver = registry.resolve(targetSystem, selectedType);
