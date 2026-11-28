@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import {
+  createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
   personEmployeeRegistryConfiguration,
 } from './person-employee.registry.js';
+import { ActionOperationRegistry } from '../../engine/contracts/action-operation.js';
 import {
   createContractRegistry,
   defineCanonicalEntity,
@@ -13,6 +15,33 @@ import {
 const personEmployeeRegistry = getPersonEmployeeRegistry();
 
 describe('Person and Employee registry', () => {
+  it('requires update payloads after worker contract serialization', () => {
+    const operationRegistry = createPersonEmployeeActionOperationRegistry();
+    const registries = [
+      operationRegistry,
+      ActionOperationRegistry.deserialize(operationRegistry.serialize()),
+    ];
+    const processOutput = {
+      operation: 'updateEmployee',
+      targetId: 'employee-1',
+      payload: {},
+    };
+    const driverInput = {
+      targetSystem: 'learning',
+      operation: 'updateEmployee',
+      targetId: 'employee-1',
+      payload: {},
+      idempotencyKey: 'transaction-1#0',
+    };
+
+    for (const registry of registries) {
+      expect(() => registry.validateProcessOutput(processOutput))
+        .toThrowError(/INVALID_PROCESS_OUTPUT/);
+      expect(() => registry.validateDriverInput(driverInput))
+        .toThrowError(/INVALID_DRIVER_INPUT/);
+    }
+  });
+
   it('resolves versioned canonical entities, Systems, and inherited members', () => {
     const person = personEmployeeRegistry.getCanonicalEntity('Person');
     const employee = personEmployeeRegistry.getCanonicalEntity('Employee');

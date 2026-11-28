@@ -415,13 +415,34 @@ export function createPersonEmployeeActionOperationRegistry(
     })
     .registerCompatibility({
       operation: 'updateEmployee',
-      processOutputSchema: z.toJSONSchema(update),
-      driverInputSchema: z.toJSONSchema(deliveryBase.extend({
-        operation: z.literal('updateEmployee'),
-        targetId: z.string().min(1),
-        payload: learningEmployeeUpdateSchema,
-      }).passthrough()),
+      processOutputSchema: requireNonEmptyPayload(z.toJSONSchema(update)),
+      driverInputSchema: requireNonEmptyPayload(
+        z.toJSONSchema(deliveryBase.extend({
+          operation: z.literal('updateEmployee'),
+          targetId: z.string().min(1),
+          payload: learningEmployeeUpdateSchema,
+        }).passthrough()),
+      ),
     });
+}
+
+function requireNonEmptyPayload(
+  jsonSchema: unknown,
+): Record<string, unknown> {
+  const objectSchema = z.record(z.string(), z.unknown());
+  const operation = objectSchema.parse(jsonSchema);
+  const properties = objectSchema.parse(operation.properties);
+  const payload = objectSchema.parse(properties.payload);
+  return {
+    ...operation,
+    properties: {
+      ...properties,
+      payload: {
+        ...payload,
+        minProperties: 1,
+      },
+    },
+  };
 }
 
 export function parseHrEmployeeInbound(
