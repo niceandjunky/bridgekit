@@ -105,7 +105,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
     _context: ProcessReactionContext,
   ) {
     const operation = {
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: toLearningEmployeeCreatePayload(
         prepared.employee,
         prepared.managerLearningId,

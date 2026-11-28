@@ -883,7 +883,21 @@ describe('pluggable architecture runtime e2e', () => {
       registerSignalHandlers: false,
     });
     runtime.bootstrapContext.database.pragma('busy_timeout = 5000');
-    runtime.bootstrapContext.database.ensurePollingEntities();
+    runtime.bootstrapContext.database.ensurePollingEntities(
+      {
+        id: HR_SYSTEM_ID,
+        name: 'HR',
+        connectionType: 'sqlite',
+      },
+      {
+        id: EMPLOYEE_ENTITY_ID,
+        name: 'Employee',
+        schema: {
+          identifierFields: ['email'],
+          externalIdField: 'id',
+        },
+      },
+    );
     runtime.bootstrapContext.database.prepare(`
       INSERT INTO systems (id, name, type, enabled)
       VALUES (?, 'Learning', 'sqlite', 1)

@@ -23,13 +23,13 @@ describe('System contribution registry', () => {
       ActionOperationRegistry.deserialize(operationRegistry.serialize()),
     ];
     const processOutput = {
-      operation: 'updateEmployee',
+      operation: 'learning.updateEmployee',
       targetId: 'employee-1',
       payload: {},
     };
     const driverInput = {
       targetSystem: 'learning',
-      operation: 'updateEmployee',
+      operation: 'learning.updateEmployee',
       targetId: 'employee-1',
       payload: {},
       idempotencyKey: 'transaction-1#0',

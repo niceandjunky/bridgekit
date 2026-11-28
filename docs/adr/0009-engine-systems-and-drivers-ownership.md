@@ -3,7 +3,7 @@
 > **Audience:** Maintainers restructuring Bridgekit for host-owned integrations
 > and a future engine package split.
 
-**Status:** Accepted design, not fully implemented  
+**Status:** Accepted and implemented
 **Date:** 2026-11-28  
 **Authors:** @niceandjunky, Copilot  
 **Related:** ADR-0001, ADR-0005, ADR-0006, ADR-0007, ADR-0008
@@ -134,6 +134,12 @@ The current engine and host remain in one package. Publication as separate
 engine and host packages is deferred until these seams and their migrations are
 stable.
 
+`npm run architecture:check` enforces these rules over direct and transitive
+production imports. The Bridgekit composition root contributes its System,
+Driver, persistence, process, and operation modules through one public host
+contribution module; workers reconstruct the registries from explicit module
+references rather than compatibility defaults.
+
 ## Alternatives considered
 
 ### Keep the current shared directories and add configuration flags
@@ -165,14 +171,14 @@ limiting. Small composable capabilities provide localized overrides.
 
 ## Consequences
 
-- The next structural refactor must remove concrete HR, Learning, vendor, and
-  Employee knowledge from engine-owned operation types, registries, and worker
-  setup.
+- Concrete HR, Learning, vendor, and Employee knowledge has been removed from
+  engine-owned operation types, persistence interfaces, registries, and worker
+  setup. Learning operations are namespaced.
 - A composition-level integration test becomes the primary proof that a
   host-supplied System and Driver work without engine edits.
 - Existing Trigger, Action, Result, System Connection, Adapter, and identity
   contracts must be preserved during reorganization.
-- Host-owned migrations and repositories become part of the public extension
+- Host-owned migrations and repositories are part of the public extension
   interface, increasing explicit startup work while preserving schema review.
 - Polling, reconciliation, temporary sync tables, deletion policy, and matching
   ambiguity remain Planned and require a separate design decision.
@@ -181,7 +187,7 @@ limiting. Small composable capabilities provide localized overrides.
 
 ## Verification
 
-The implementing slice must verify:
+Verification:
 
 - host-supplied contribution routing and driver delivery without concrete
   engine imports;
@@ -190,6 +196,7 @@ The implementing slice must verify:
 - explicit migration ordering and registry-to-schema validation;
 - engine/System/Driver dependency rules;
 - `MOCK_OUTBOUND=true` focused Vitest runs;
+- `npm run architecture:check`;
 - `npm run type-check`;
 - `npm run lint`.
 

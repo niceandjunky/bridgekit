@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
-import { config } from '../../env.js';
 import {
   ApiDriver,
   shouldMockApiOutbound,
@@ -88,7 +87,7 @@ export class LearningApiDriver implements LearningClient {
   private shouldMockOutbound(): boolean {
     return shouldMockApiOutbound(
       this.baseUrl,
-      this.options.mockOutbound ?? config.mockOutbound === 'true',
+    this.options.mockOutbound ?? process.env.MOCK_OUTBOUND === 'true',
     );
   }
 
@@ -101,7 +100,7 @@ export class LearningApiDriver implements LearningClient {
       if (!this.shouldMockOutbound()) {
         return undefined;
       }
-      const externalId = request.operation === 'createEmployee'
+      const externalId = request.operation === 'learning.createEmployee'
         ? `mock-${request.idempotencyKey}`
         : request.targetId;
       return {
@@ -240,7 +239,7 @@ async function deliverLearningOperation(
   mockOutcome?: () => DeliveryOutcome | undefined,
 ): Promise<DeliveryOutcome> {
   if (
-    request.operation === 'updateEmployee'
+    request.operation === 'learning.updateEmployee'
     && !request.targetId
   ) {
     return {
@@ -253,7 +252,7 @@ async function deliverLearningOperation(
     return mocked;
   }
   try {
-    const response = request.operation === 'createEmployee'
+    const response = request.operation === 'learning.createEmployee'
       ? await client.createEmployee(request.payload, request.idempotencyKey)
       : await client.updateEmployee(
           request.targetId ?? '',

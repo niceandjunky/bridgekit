@@ -2,8 +2,13 @@
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { z } from 'zod';
+import type {
+  ApiSystemConnection,
+  SqliteSystemConnection,
+  SystemConnection,
+  SystemConnections,
+} from './engine/contracts/action-delivery-driver.js';
 import {
-  SYSTEM_REGISTRY,
   validateRegistry,
   type SystemRegistryEntry,
 } from './systems/registry.js';
@@ -145,19 +150,10 @@ export const envSchema = z
 
 type ConfigType = z.infer<typeof envSchema>;
 
-export interface SqliteSystemConfig {
-  type: 'sqlite';
-  connectionString: string;
-}
-
-export interface ApiSystemConfig {
-  type: 'api';
-  apiUrl: string;
-  apiToken?: string;
-}
-
-export type SystemConfig = SqliteSystemConfig | ApiSystemConfig;
-export type SystemConfigs = Readonly<Record<string, SystemConfig>>;
+export type SqliteSystemConfig = SqliteSystemConnection;
+export type ApiSystemConfig = ApiSystemConnection;
+export type SystemConfig = SystemConnection;
+export type SystemConfigs = SystemConnections;
 
 function resolveSqlitePath(connectionString: string): string {
   return connectionString === ':memory:'
@@ -167,8 +163,11 @@ function resolveSqlitePath(connectionString: string): string {
 
 export function validateSystemConfigs(
   environment: Readonly<Record<string, string | undefined>> = process.env,
-  registry: Readonly<Record<string, SystemRegistryEntry>> = SYSTEM_REGISTRY,
+  registry?: Readonly<Record<string, SystemRegistryEntry>>,
 ): SystemConfigs {
+  if (registry === undefined) {
+    throw new Error('A System registry is required');
+  }
   validateRegistry(registry);
   const systems: Record<string, SystemConfig> = {};
 
@@ -268,18 +267,7 @@ try {
   process.exit(1);
 }
 
-let systemConfigs: SystemConfigs;
-try {
-  systemConfigs = validateSystemConfigs(process.env);
-} catch (error) {
-  if (process.env.NODE_ENV === 'test') {
-    systemConfigs = {};
-  } else {
-    const message = formatValidationError(error);
-    console.error(`[env] Configuration validation failed: ${message}`);
-    process.exit(1);
-  }
-}
+const systemConfigs: SystemConfigs = {};
 
 export const config: Readonly<{
   hmacVerify: ConfigType['HMAC_VERIFY'];

@@ -16,7 +16,7 @@ const testDbPath = path.join(
   __dirname,
   '../../../.test-data/action-delivery-worker.db',
 );
-const compatibilityActionDeliveryDriverModule = new URL(
+const learningActionDeliveryDriverModule = new URL(
   '../../drivers/cornerstone/action-delivery-drivers.ts',
   import.meta.url,
 ).href;
@@ -100,7 +100,7 @@ describe('runActionDeliveryWorker', () => {
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      'createEmployee',
+      'learning.createEmployee',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
@@ -115,7 +115,7 @@ describe('runActionDeliveryWorker', () => {
         },
       },
       actionDeliveryDriverModules: [
-        compatibilityActionDeliveryDriverModule,
+        learningActionDeliveryDriverModule,
       ],
       mockOutbound: true,
       operationContracts:
@@ -154,7 +154,7 @@ describe('runActionDeliveryWorker', () => {
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      'createEmployee',
+      'learning.createEmployee',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
@@ -175,7 +175,7 @@ describe('runActionDeliveryWorker', () => {
         },
       },
       actionDeliveryDriverModules: [
-        compatibilityActionDeliveryDriverModule,
+        learningActionDeliveryDriverModule,
       ],
       mockOutbound: false,
       operationContracts:
@@ -220,7 +220,7 @@ describe('runActionDeliveryWorker', () => {
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      'createEmployee',
+      'learning.createEmployee',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
@@ -300,7 +300,7 @@ describe('runActionDeliveryWorker', () => {
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      'createEmployee',
+      'learning.createEmployee',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();

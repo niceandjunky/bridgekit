@@ -14,22 +14,32 @@ import {
 import type {
   ContractRegistry,
 } from '../contracts/types.js';
-import type {
-  CanonicalEmployee,
-  CanonicalPerson,
-  EmployeeProjection as PersistedEmployeeProjection,
-  PersonProjection as PersistedPersonProjection,
-} from '../../engine/persistence/database.js';
 
-interface PersonProjection extends PersistedPersonProjection {
+export interface PersonProjection {
   readonly firstName?: string | null;
   readonly lastName?: string | null;
   readonly email?: string | null;
 }
 
-interface EmployeeProjection extends PersistedEmployeeProjection {
+export interface CanonicalPerson extends Required<PersonProjection> {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly deletedAt: string | null;
+}
+
+export interface EmployeeProjection {
   readonly personId: string;
   readonly managerEmployeeId?: string | null;
+}
+
+export interface CanonicalEmployee {
+  readonly id: string;
+  readonly personId: string;
+  readonly managerEmployeeId: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly deletedAt: string | null;
 }
 
 type PersonRepository = EntityRepository<CanonicalPerson, PersonProjection>;

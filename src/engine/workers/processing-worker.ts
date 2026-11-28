@@ -19,9 +19,9 @@ import { config } from '../../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../persistence/database.js';
 import {
-  createProcessReactionRegistry,
+  ProcessReactionRegistry,
   registerProcessReactionContributions,
-} from '../../adapters/registry.js';
+} from '../contracts/process-reaction.js';
 import {
   ActionOperationRegistry,
   serializableActionOperationContractSchema,
@@ -34,7 +34,6 @@ import {
 } from '../contracts/host-contribution.js';
 import {
   emptyEntityPersistenceContribution,
-  createEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
@@ -51,9 +50,7 @@ export interface ProcessingWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   operationContracts: readonly SerializableActionOperationContract[];
-  processReactionModule?: string;
   processReactionModules?: readonly string[];
-  entityPersistenceModules?: readonly string[];
   contractRegistryModules?: readonly string[];
 }
 
@@ -61,9 +58,7 @@ const processingWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
-  processReactionModule: z.string().min(1).optional(),
   processReactionModules: z.array(z.string().min(1)).optional(),
-  entityPersistenceModules: z.array(z.string().min(1)).optional(),
   contractRegistryModules: z.array(z.string().min(1)).optional(),
 });
 
@@ -95,22 +90,7 @@ async function runProcessingWorker(
   }
   let entityPersistence: EntityPersistenceContribution =
     emptyEntityPersistenceContribution;
-  for (const modulePath of configData?.entityPersistenceModules ?? []) {
-    const contributionModule = await import(modulePath) as {
-      default: EntityPersistenceContribution;
-    };
-    entityPersistence = mergeEntityPersistenceContributions(
-      entityPersistence,
-      createEntityPersistenceContribution(contributionModule.default),
-    );
-  }
-  const processReactionModules = [
-    ...(configData?.processReactionModules ?? []),
-    ...(configData?.processReactionModule === undefined
-      ? []
-      : [configData.processReactionModule]),
-  ];
-  for (const modulePath of processReactionModules) {
+  for (const modulePath of configData?.processReactionModules ?? []) {
     const contributionModule = await import(modulePath) as {
       default: HostContributionInput;
     };
@@ -138,8 +118,7 @@ async function runProcessingWorker(
     if (configData?.operationContracts === undefined) {
       throw new Error('Operation contracts are required for processing workers');
     }
-    const processReactionRegistry =
-      createProcessReactionRegistry();
+    const processReactionRegistry = new ProcessReactionRegistry();
     for (const contribution of contributions) {
       registerProcessReactionContributions(
         processReactionRegistry,

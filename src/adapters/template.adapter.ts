@@ -206,7 +206,7 @@ describe('TemplateSyncAdapter', () => {
 /**
  * REGISTRATION: Add this adapter to the registry.
  *
- * File: src/adapters/registry.ts (or wherever your registry lives)
+ * File: the host contribution module
  *
  * Example:
  * const adaptersRegistry = {
@@ -249,7 +249,7 @@ describe('TemplateSyncAdapter', () => {
  * 1. Copy this file to: src/adapters/{sourceSystem}-{eventType}-to-{targetSystem}.adapter.ts
  * 2. Update the schemas and business logic (sections 1–4 above)
  * 3. Write unit tests (section with @vitest)
- * 4. Register the adapter in src/adapters/registry.ts
+ * 4. Register the Process Reaction in the host contribution
  * 5. Add polling config if needed (optional section)
  * 6. Run: npm test -- {your-adapter}.adapter.test.ts
  * 7. Submit PR for review

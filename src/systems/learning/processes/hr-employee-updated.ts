@@ -121,7 +121,7 @@ export class HrEmployeeUpdatedToLearningAdapter
     _context: ProcessReactionContext,
   ) {
     return {
-      operation: 'updateEmployee',
+      operation: 'learning.updateEmployee',
       targetId: prepared.learningEmployeeId,
       payload: toLearningEmployeeUpdatePayload(
         prepared.update,

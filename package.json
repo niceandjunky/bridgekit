@@ -17,6 +17,7 @@
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
+    "architecture:check": "vitest run src/engine/architecture-boundaries.test.ts",
     "lint": "eslint src",
     "type-check": "tsc --noEmit"
   },

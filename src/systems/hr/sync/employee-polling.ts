@@ -60,7 +60,21 @@ export async function pollHrEmployees(
       throw new Error('APP database is unavailable');
     }
 
-    options.appDatabase.ensurePollingEntities();
+    options.appDatabase.ensurePollingEntities(
+      {
+        id: HR_SYSTEM_ID,
+        name: 'HR',
+        connectionType: 'postgres',
+      },
+      {
+        id: EMPLOYEE_ENTITY_ID,
+        name: 'Employee',
+        schema: {
+          identifierFields: ['email'],
+          externalIdField: 'id',
+        },
+      },
+    );
     options.appDatabase.beginPollingRun(
       pollingRunId,
       HR_SYSTEM_ID,

@@ -7,8 +7,8 @@
 ## Ownership areas
 
 Bridgekit is organized as a reusable engine plus host-owned integrations. The
-physical package split remains deferred, but current modules follow the
-accepted ownership model.
+physical package split remains deferred; the dependency direction is enforced
+inside the current package.
 
 | Area | Owns | Must not own |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ System. Canonical definitions may be organized below APP, while APP Database
 operations and entity materialization remain separate from System business
 rules and external drivers.
 
-### Target source layout
+### Current source layout
 
 ```text
 src/
@@ -50,10 +50,10 @@ src/
     learning/sync/
 ```
 
-This layout is directional rather than a claim that every listed capability is
-implemented. Empty placeholders must not be created for Planned work. The
-physical package split is deferred; this organization first makes dependency
-direction and extraction possible inside the current package.
+This layout contains only implemented capabilities. Empty placeholders are not
+created for Planned work. Polling and reconciliation contracts remain documented
+as Planned even where current HR reconciliation tests and fixtures exercise the
+deferred design.
 
 ## Runtime topology
 
@@ -101,8 +101,10 @@ HTTP ingestion -> APP Database
 - Business capability remains separate from generic route acceptance.
 - Engine modules depend on public System and Driver contribution contracts, not
   concrete HR, Learning, Zellis, or Cornerstone implementations.
-- A host composition root supplies the registries and ordered migrations used by
-  requests and workers. Modules must not mutate global registries on import.
+- The Bridgekit host composition root supplies one declarative contribution for
+  Systems, Processes, Drivers, repositories, migrations, and operation
+  contracts. Requests and workers receive explicit registries rather than mutate
+  global registries on import.
 - Trigger Processing receives an injected Process Reaction registry. Reactions
   are contributed for a source Business Event and sorted by target System,
   then reaction name, to assign stable zero-based Action indexes.
@@ -121,6 +123,11 @@ HTTP ingestion -> APP Database
   representation before canonical mapping. Polling remains Planned until its
   detailed design and acceptance coverage are implemented.
 
+The production import graph is checked by
+`npm run architecture:check`. The check rejects direct and transitive
+engine-to-host dependencies, System business-to-engine implementation
+dependencies, and Driver-to-System business dependencies.
+
 ## Integration vocabulary
 
 | Term | Responsibility |
@@ -135,8 +142,8 @@ HTTP ingestion -> APP Database
 A System Connection does not perform domain transformation. An Adapter does not own HTTP or database delivery. The Action Delivery registry selects a driver by destination System and Connection Type.
 
 Adapters are currently the implemented representation of destination Process
-Reactions. The structural refactor may relocate and rename those modules, but
-must preserve their current prepare/transform contract and observable behavior.
+Reactions. Host Process modules implement the public prepare/transform contract
+and return namespaced operation keys.
 
 ## Public extension seam
 
@@ -156,9 +163,10 @@ Composition resolves these bindings before constructing a registry. Isolated
 workers receive the connection record and host module reference rather than
 vendor-specific configuration fields.
 
-Durable Actions use a namespaced operation key and a payload validated by the
-registered Process and Driver. The engine persists and retries the operation but
-does not maintain a closed union of host-specific operations.
+Durable Actions use a namespaced operation key and an opaque payload validated by
+the registered Process and Driver contracts. The engine persists and retries the
+operation without compatibility operation identifiers, host-specific operation
+unions, or host materialization branches.
 
 The public seam is intentionally narrower than the implementation. Database
 rows, Fastify request internals, Bree jobs, concrete worker classes, and

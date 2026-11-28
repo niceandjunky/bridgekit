@@ -40,7 +40,7 @@ describe('HttpLearningClient', () => {
 
     await expect(driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: { employeeId: 'employee-42' },
       idempotencyKey: 'transaction-1#0',
     })).resolves.toEqual({
@@ -71,7 +71,7 @@ describe('HttpLearningClient', () => {
     });
     const request = {
       targetSystem: 'learning',
-      operation: 'createEmployee' as const,
+      operation: 'learning.createEmployee' as const,
       payload: { employeeId: 'employee-42' },
       idempotencyKey: 'transaction-1#0',
     };
@@ -115,7 +115,7 @@ describe('HttpLearningClient', () => {
 
     await expect(driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: { employeeId: 'employee-42' },
       idempotencyKey: 'transaction-1#0',
     })).resolves.toEqual({
@@ -148,7 +148,7 @@ describe('HttpLearningClient', () => {
 
     await expect(driver.deliver({
       targetSystem: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: { employeeId: 'employee-42' },
       idempotencyKey: 'transaction-1#0',
     })).resolves.toEqual({

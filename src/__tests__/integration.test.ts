@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID, createHmac } from 'crypto';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
 import {
-  createProcessReactionRegistry,
-  registerAdapter,
-  type WebhookAdapter,
-} from '../adapters/registry.js';
+  ProcessReactionRegistry,
+  type ProcessReaction,
+} from '../engine/contracts/process-reaction.js';
 import {
   createBridgekitProcessReactionRegistry,
 } from '../systems/contribution.js';
@@ -26,7 +25,7 @@ const TEST_SECRET = 'test-webhook-secret';
 const SOURCE_SYSTEM = 'integration-local';
 const EVENT_TYPE = 'employee-created';
 
-const testAdapter: WebhookAdapter = {
+const testAdapter: ProcessReaction = {
   name: 'integration-local-adapter',
   targetSystem: 'learning',
   async prepare(trigger) {
@@ -34,7 +33,7 @@ const testAdapter: WebhookAdapter = {
   },
   transform(_trigger, _prepared) {
     return {
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'employee-1',
         firstName: 'Avery',
@@ -73,9 +72,14 @@ describe('local TAR integration', () => {
   let processor: TriggerProcessor;
   let delivery: ActionDelivery;
 
-  beforeAll(() => {
-    registerAdapter(SOURCE_SYSTEM, EVENT_TYPE, testAdapter);
-  });
+  function createProcessReactionRegistry(): ProcessReactionRegistry {
+    const registry = new ProcessReactionRegistry();
+    registry.register(
+      { sourceSystem: SOURCE_SYSTEM, event: EVENT_TYPE },
+      testAdapter,
+    );
+    return createBridgekitProcessReactionRegistry(undefined, registry);
+  }
 
   beforeEach(() => {
     database = initializeDatabase(':memory:');
@@ -89,7 +93,7 @@ describe('local TAR integration', () => {
     processor = new TriggerProcessor(database, {
       appClient: new MockAppClient(),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
-      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
+      processReactionRegistry: createProcessReactionRegistry(),
     });
     delivery = new ActionDelivery(database, {
       appClient: new MockAppClient(),

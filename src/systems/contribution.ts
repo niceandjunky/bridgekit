@@ -32,12 +32,17 @@ import {
 } from './learning/entities/employee.js';
 import {
   createHrEmployeeUpdatedToLearningProcess,
-  hrEmployeeUpdatedToLearningProcess,
 } from './learning/processes/hr-employee-updated.js';
 import {
   createHrNewEmployeeJoinsToLearningProcess,
-  hrNewEmployeeJoinsToLearningProcess,
 } from './learning/processes/hr-new-employee-joins.js';
+import {
+  learningActionDeliveryDriverContributions,
+} from '../drivers/cornerstone/action-delivery-drivers.js';
+import {
+  personEmployeeEntityPersistence,
+} from './app/entity-persistence.js';
+import type { SyncPolicy } from './registry.js';
 
 export const bridgekitSystemContribution: HostContribution =
   defineHostContribution({
@@ -58,11 +63,44 @@ export const bridgekitSystemContribution: HostContribution =
       personDisplayNameToNamesTransform,
     ],
     operations: learningEmployeeActionOperations,
-    processes: [
-      hrNewEmployeeJoinsToLearningProcess,
-      hrEmployeeUpdatedToLearningProcess,
-    ],
+    processes: createBridgekitProcessContributions(),
+    drivers: learningActionDeliveryDriverContributions,
+    entityRepositories: personEmployeeEntityPersistence.repositories,
+    migrations: personEmployeeEntityPersistence.migrations.map(
+      (migration) => ({
+        ...migration,
+        dependsOn: [...migration.dependsOn],
+      }),
+    ),
+    materializers: personEmployeeEntityPersistence.materializers,
+    mappingSystemIds: personEmployeeEntityPersistence.mappingSystemIds,
   });
+
+export const bridgekitSyncPolicies: readonly SyncPolicy[] = [
+  {
+    source: 'hr',
+    target: 'learning',
+    entity: 'Employee',
+    fullCoverage: true,
+    exclusive: true,
+  },
+];
+
+export const bridgekitSystemRegistry = {
+  app: {
+    enabled: true,
+    description: 'Central mapping ledger',
+  },
+  ...Object.fromEntries(
+    bridgekitSystemContribution.systems.map((system) => [
+      system.name,
+      {
+        enabled: system.enabled,
+        description: system.label,
+      },
+    ]),
+  ),
+};
 
 export function createBridgekitProcessReactionRegistry(
   contractRegistry?: ContractRegistry,
@@ -70,12 +108,18 @@ export function createBridgekitProcessReactionRegistry(
 ): ProcessReactionRegistry {
   registerProcessReactionContributions(
     registry,
-    [
-      createHrNewEmployeeJoinsToLearningProcess(contractRegistry),
-      createHrEmployeeUpdatedToLearningProcess(contractRegistry),
-    ],
+    createBridgekitProcessContributions(contractRegistry),
   );
   return registry;
+}
+
+function createBridgekitProcessContributions(
+  contractRegistry?: ContractRegistry,
+): HostContribution['processes'] {
+  return [
+    createHrNewEmployeeJoinsToLearningProcess(contractRegistry),
+    createHrEmployeeUpdatedToLearningProcess(contractRegistry),
+  ];
 }
 
 export default bridgekitSystemContribution;

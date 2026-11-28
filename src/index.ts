@@ -154,6 +154,6 @@ export type {
   DeliveryFailure,
 } from './engine/contracts/action-delivery-driver.js';
 export type {
-  WebhookAdapter,
-  WebhookAdapterContext,
-} from './adapters/registry.js';
+  MappingIntent,
+  ProcessReactionOutput,
+} from './engine/contracts/process-reaction.js';
