@@ -41,7 +41,7 @@ function adapter(
     async prepare(trigger) {
       return trigger.payload;
     },
-    transform(_trigger, prepared) {
+    transform(_trigger, _prepared) {
       return {
         operation: 'createEmployee',
         payload: {
@@ -49,7 +49,6 @@ function adapter(
           firstName: 'Avery',
           lastName: 'Stone',
           email: 'avery@example.test',
-          prepared,
         },
         ...(mappingIntent
           ? {
@@ -117,14 +116,14 @@ describe('TriggerProcessor', () => {
       {
         action_index: 0,
         target_system: 'learning',
-        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test","prepared":{"id":"source-1"}}',
+        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
         operation: 'createEmployee',
         status: 'PENDING',
       },
       {
         action_index: 1,
         target_system: 'payroll',
-        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test","prepared":{"id":"source-1"}}',
+        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
         operation: 'createEmployee',
         status: 'PENDING',
       },
@@ -225,6 +224,40 @@ describe('TriggerProcessor', () => {
       transformed_payload: '{"memberId":"member-42"}',
       status: 'PENDING',
     });
+  });
+
+  it('rejects a target identifier on legacy createEmployee output', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', {
+      name: 'invalid-create-target',
+      targetSystem: 'learning',
+      async prepare() {
+        return {};
+      },
+      transform() {
+        return {
+          operation: 'createEmployee',
+          targetId: 'unexpected-target',
+          payload: {
+            employeeId: 'employee-1',
+            firstName: 'Avery',
+            lastName: 'Stone',
+            email: 'avery@example.test',
+          },
+        };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+    }).processPending();
+
+    expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(id))
+      .toEqual({ status: 'failed' });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?')
+      .get(id)).toEqual({ count: 0 });
   });
 
   it('does not commit a partial Action set when one Adapter fails', async () => {

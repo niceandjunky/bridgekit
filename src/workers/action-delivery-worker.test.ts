@@ -6,6 +6,9 @@ import { fileURLToPath } from 'url';
 import { initializeDatabase } from '../db/database.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import { runActionDeliveryWorker } from './action-delivery-worker.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
@@ -45,6 +48,8 @@ describe('runActionDeliveryWorker', () => {
       learningApiUrl: 'https://learning.example.test/api',
       learningApiToken: 'secret',
       mockOutbound: true,
+      operationContracts:
+        createPersonEmployeeActionOperationRegistry().serialize(),
     })).toBe(1);
 
     const resultDb = initializeDatabase(testDbPath);
@@ -73,6 +78,8 @@ describe('runActionDeliveryWorker', () => {
 
     await expect(runActionDeliveryWorker({
       dbPath: testDbPath,
+      operationContracts:
+        createPersonEmployeeActionOperationRegistry().serialize(),
     })).rejects.toThrow('delivery worker dependency unavailable');
 
     const resultDb = initializeDatabase(testDbPath);
@@ -114,6 +121,8 @@ describe('runActionDeliveryWorker', () => {
       dbPath: testDbPath,
       learningConnectionType: 'sqlite',
       mockOutbound: false,
+      operationContracts:
+        createPersonEmployeeActionOperationRegistry().serialize(),
     })).toBe(1);
 
     const resultDb = initializeDatabase(testDbPath);

@@ -6,6 +6,9 @@ import { fileURLToPath } from 'url';
 import { initializeDatabase } from '../db/database.js';
 import { runProcessingWorker } from './processing-worker.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
@@ -46,6 +49,8 @@ describe('runProcessingWorker', () => {
 
     const processed = await runProcessingWorker({
       dbPath: testDbPath,
+      operationContracts:
+        createPersonEmployeeActionOperationRegistry().serialize(),
     });
 
     const resultDb = initializeDatabase(testDbPath);
@@ -83,6 +88,8 @@ describe('runProcessingWorker', () => {
 
     await expect(runProcessingWorker({
       dbPath: testDbPath,
+      operationContracts:
+        createPersonEmployeeActionOperationRegistry().serialize(),
     })).rejects.toThrow('worker dependency unavailable');
 
     const resultDb = initializeDatabase(testDbPath);

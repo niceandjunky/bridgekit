@@ -390,12 +390,13 @@ export function createPersonEmployeeActionOperationRegistry(
 ): ActionOperationRegistry {
   const create = z.object({
     operation: z.literal('createEmployee'),
-    payload: z.unknown(),
+    payload: learningEmployeeCreateSchema,
+    targetId: z.never().optional(),
   }).passthrough();
   const update = z.object({
     operation: z.literal('updateEmployee'),
     targetId: z.string().min(1),
-    payload: z.unknown(),
+    payload: learningEmployeeUpdateSchema,
   }).passthrough();
   const deliveryBase = z.object({
     targetSystem: z.string().min(1),
@@ -408,7 +409,8 @@ export function createPersonEmployeeActionOperationRegistry(
       processOutputSchema: z.toJSONSchema(create),
       driverInputSchema: z.toJSONSchema(deliveryBase.extend({
         operation: z.literal('createEmployee'),
-        payload: z.unknown(),
+        payload: learningEmployeeCreateSchema,
+        targetId: z.never().optional(),
       }).passthrough()),
     })
     .register({
@@ -417,7 +419,7 @@ export function createPersonEmployeeActionOperationRegistry(
       driverInputSchema: z.toJSONSchema(deliveryBase.extend({
         operation: z.literal('updateEmployee'),
         targetId: z.string().min(1),
-        payload: z.unknown(),
+        payload: learningEmployeeUpdateSchema,
       }).passthrough()),
     });
 }

@@ -55,10 +55,15 @@ const testAdapter: WebhookAdapter = {
   async prepare(trigger) {
     return trigger.payload;
   },
-  transform(_trigger, prepared) {
+  transform(_trigger, _prepared) {
     return {
       operation: 'createEmployee',
-      payload: { prepared },
+      payload: {
+        employeeId: 'emp-123',
+        firstName: 'Jane',
+        lastName: 'Doe',
+        email: 'jane.doe@example.com',
+      },
     };
   },
 };
