@@ -5,6 +5,8 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { z } from 'zod';
+import { ActionOperationRegistry } from '../engine/contracts/action-operation.js';
 import { initializeDatabase } from '../db/database.js';
 import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
 import { LearningApiDriver } from '../targets/learning-client.js';
@@ -35,7 +37,7 @@ describe('ActionDelivery', () => {
     logger: TARLogger,
     options: {
       targetSystem?: string;
-      operation?: 'createEmployee' | 'updateEmployee';
+      operation?: string;
       targetId?: string;
       payload?: unknown;
       mappingIntent?: {
@@ -111,6 +113,114 @@ describe('ActionDelivery', () => {
       FROM triggers
       WHERE id = ?
     `).get(transactionId)).toEqual({ status: 'processed' });
+  });
+
+  it('terminally rejects an invalid registered Driver input', async () => {
+    const logger = new TARLogger();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.object({
+        operation: z.literal('host.provisionMember'),
+      }),
+      driverInputSchema: z.object({
+        targetSystem: z.string().min(1),
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        idempotencyKey: z.string().min(1),
+      }),
+    });
+    const transactionId = addAction(logger, {
+      operation: 'host.provisionMember',
+      payload: { memberId: 42 },
+    });
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
+      },
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: expect.stringContaining('CONTRACT: INVALID_DRIVER_INPUT'),
+    });
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'FAILED' });
+  });
+
+  it('terminally rejects an unregistered durable operation', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      operation: 'host.unregistered',
+      payload: {},
+    });
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry: new ActionOperationRegistry(),
+      deliver: async () => {
+        throw new Error('unregistered operations must not reach delivery');
+      },
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: 'CONTRACT: UNREGISTERED_OPERATION: host.unregistered',
+    });
+  });
+
+  it('delivers a valid registered non-Employee operation', async () => {
+    const logger = new TARLogger();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.object({
+        operation: z.literal('host.provisionMember'),
+      }),
+      driverInputSchema: z.object({
+        targetSystem: z.literal('learning'),
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        idempotencyKey: z.string().min(1),
+      }),
+    });
+    const transactionId = addAction(logger, {
+      operation: 'host.provisionMember',
+      payload: { memberId: 'member-42' },
+    });
+    let deliveredPayload: unknown;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async (request) => {
+        deliveredPayload = request.payload;
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
+      },
+    }).processPending();
+
+    expect(deliveredPayload).toEqual({ memberId: 'member-42' });
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
   });
 
   it('selects a driver by destination System and Connection Type', async () => {
