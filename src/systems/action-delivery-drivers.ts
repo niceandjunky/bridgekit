@@ -13,6 +13,9 @@ export const compatibilityActionDeliveryDriverContributions = [
       if (connection.type !== 'api') {
         throw new Error('Learning API Driver requires an api connection');
       }
+      if (!connection.apiToken) {
+        throw new Error('Learning API Driver requires apiToken');
+      }
       return new LearningApiDriver({
         baseUrl: connection.apiUrl,
         token: connection.apiToken,

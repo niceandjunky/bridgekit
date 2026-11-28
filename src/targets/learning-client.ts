@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
 import { config } from '../env.js';
+import {
+  ApiDriver,
+  shouldMockApiOutbound,
+  type ApiRequest,
+  type ApiRetryHintPolicy,
+  type ApiRetryHint,
+} from '../drivers/api/api-driver.js';
+import {
+  staticBearerAuthentication,
+  type ApiAuthentication,
+} from '../drivers/api/authentication.js';
 import type {
   ActionDeliveryDriver,
   DeliveryOutcome,
   DeliveryRequest,
 } from './action-delivery-driver.js';
-import { isSuccessHttpStatus } from './http-status.js';
+import { classifyHttpStatus, isSuccessHttpStatus } from './http-status.js';
 import { unsupportedLearningOperation } from './learning-operation.js';
 
 export interface LearningDeliveryResponse {
   httpStatus: number;
   body: unknown;
   externalId?: string;
+  retryHint?: ApiRetryHint;
 }
 export interface LearningClient extends ActionDeliveryDriver {
   createEmployee(
@@ -28,35 +40,56 @@ export interface LearningClient extends ActionDeliveryDriver {
 
 export interface HttpLearningClientOptions {
   baseUrl: string;
-  token: string;
+  token?: string;
+  authentication?: ApiAuthentication;
   timeoutMs?: number;
   mockOutbound?: boolean;
   fetch?: typeof globalThis.fetch;
+  createEmployeePath?: string;
+  updateEmployeePath?: (employeeId: string) => string;
+  extractExternalId?: (body: unknown) => string | undefined;
+  decodeResponse?: (
+    responseText: string,
+    response: Response,
+  ) => unknown | Promise<unknown>;
+  prepareRequest?: (request: ApiRequest) => ApiRequest | Promise<ApiRequest>;
+  retryHintPolicy?: ApiRetryHintPolicy;
 }
 
 const learningEmployeeResponseSchema = z.object({
   id: z.union([z.string(), z.number()]).transform(String),
 }).passthrough();
 
-function isLoopbackUrl(url: string): boolean {
-  const hostname = new URL(url).hostname;
-  return hostname === 'localhost'
-    || hostname === '127.0.0.1'
-    || hostname === '[::1]';
-}
-
 export class LearningApiDriver implements LearningClient {
   private readonly baseUrl: string;
-  private readonly fetchImpl: typeof globalThis.fetch | undefined;
+  private readonly api: ApiDriver;
 
   public constructor(private readonly options: HttpLearningClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
-    this.fetchImpl = options.fetch;
+    const authentication = options.authentication
+      ?? (options.token
+        ? staticBearerAuthentication(options.token)
+        : undefined);
+    if (!authentication && !this.shouldMockOutbound()) {
+      throw new Error('Learning API Driver requires authentication');
+    }
+    this.api = new ApiDriver({
+      baseUrl: this.baseUrl,
+      authentication,
+      mockOutbound: false,
+      timeoutMs: options.timeoutMs,
+      fetch: options.fetch,
+      prepareRequest: options.prepareRequest,
+      decodeResponse: options.decodeResponse,
+      retryHintPolicy: options.retryHintPolicy,
+    });
   }
 
   private shouldMockOutbound(): boolean {
-    return (this.options.mockOutbound ?? config.mockOutbound === 'true')
-      && !isLoopbackUrl(this.baseUrl);
+    return shouldMockApiOutbound(
+      this.baseUrl,
+      this.options.mockOutbound ?? config.mockOutbound === 'true',
+    );
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
@@ -94,29 +127,24 @@ export class LearningApiDriver implements LearningClient {
       };
     }
 
-    const response = await (this.fetchImpl ?? globalThis.fetch)(
-      `${this.baseUrl}/employees`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${this.options.token}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': idempotencyKey,
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 10_000),
+    const response = await this.api.request({
+      path: this.options.createEmployeePath ?? '/employees',
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': idempotencyKey,
       },
-    );
-    const responseText = await response.text();
-    const body: unknown = parseResponseBody(responseText);
-    const parsed = isSuccessHttpStatus(response.status)
-      ? learningEmployeeResponseSchema.safeParse(body)
+      body: payload,
+    });
+    const externalId = isSuccessHttpStatus(response.httpStatus)
+      ? this.options.extractExternalId?.(response.body)
+        ?? parseEmployeeExternalId(response.body)
       : undefined;
 
     return {
-      httpStatus: response.status,
-      body,
-      ...(parsed?.success ? { externalId: parsed.data.id } : {}),
+      httpStatus: response.httpStatus,
+      body: response.body,
+      ...(externalId ? { externalId } : {}),
+      ...(response.retryHint ? { retryHint: response.retryHint } : {}),
     };
   }
 
@@ -132,42 +160,29 @@ export class LearningApiDriver implements LearningClient {
       };
     }
 
-    const response = await (this.fetchImpl ?? globalThis.fetch)(
-      `${this.baseUrl}/employees/${encodeURIComponent(employeeId)}`,
-      {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${this.options.token}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': idempotencyKey,
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 10_000),
+    const response = await this.api.request({
+      path: this.options.updateEmployeePath?.(employeeId)
+        ?? `/employees/${encodeURIComponent(employeeId)}`,
+      method: 'PATCH',
+      headers: {
+        'Idempotency-Key': idempotencyKey,
       },
-    );
-    const responseText = await response.text();
+      body: payload,
+    });
 
     return {
-      httpStatus: response.status,
-      body: parseResponseBody(responseText),
+      httpStatus: response.httpStatus,
+      body: response.body,
+      ...(response.retryHint ? { retryHint: response.retryHint } : {}),
     };
   }
 }
 
 export { LearningApiDriver as HttpLearningClient };
 
-function parseResponseBody(responseText: string): unknown {
-  if (!responseText) {
-    return null;
-  }
-  try {
-    return JSON.parse(responseText) as unknown;
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      return responseText;
-    }
-    throw error;
-  }
+function parseEmployeeExternalId(body: unknown): string | undefined {
+  const parsed = learningEmployeeResponseSchema.safeParse(body);
+  return parsed.success ? parsed.data.id : undefined;
 }
 
 export class InMemoryLearningClient implements LearningClient {
@@ -263,7 +278,8 @@ function normalizeLearningResponse(
     httpStatus: response.httpStatus,
     body: response.body,
   };
-  if (isSuccessHttpStatus(response.httpStatus)) {
+  const classification = classifyHttpStatus(response.httpStatus);
+  if (classification === 'success') {
     return {
       status: 'success',
       ...(response.externalId ? { externalId: response.externalId } : {}),
@@ -272,10 +288,9 @@ function normalizeLearningResponse(
   }
 
   return {
-    status: response.httpStatus >= 500 && response.httpStatus <= 599
-      ? 'retryable_failure'
-      : 'terminal_failure',
+    status: classification,
     message: `target responded with HTTP ${response.httpStatus}`,
+    ...(response.retryHint ? { retryHint: response.retryHint } : {}),
     transportMetadata,
   };
 }

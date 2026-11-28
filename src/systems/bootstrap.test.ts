@@ -87,6 +87,60 @@ describe('bootstrap', () => {
     );
   });
 
+  it('uses a tokenless custom Driver when compatibility auth is unavailable', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const driver = {
+      deliver: vi.fn().mockResolvedValue({ status: 'success' }),
+    };
+    const factory = vi.fn().mockReturnValue(driver);
+    const createWorkerScheduler = vi.fn().mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    const context = await bootstrap({
+      contribution: {
+        drivers: [{
+          name: 'learning-oauth',
+          system: 'learning',
+          connectionType: 'api',
+          requiredRuntimeConfiguration: ['apiUrl'],
+          factory,
+        }],
+      },
+      registry: {
+        app: { enabled: true },
+        learning: { enabled: true },
+      },
+      policies: [],
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        MOCK_OUTBOUND: 'false',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+      },
+      actionDeliveryDriverModule: '/fixtures/oauth-contribution.js',
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        initializeSystemConnection: vi.fn().mockResolvedValue({}),
+        createWorkerScheduler,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(factory).toHaveBeenCalledWith({
+      connection: {
+        type: 'api',
+        apiUrl: 'https://learning.example.test/api',
+      },
+      mockOutbound: false,
+    });
+    expect(context.driverRegistry.resolve('learning', 'api')).toBe(driver);
+  });
+
   it('passes operation contracts to both durable worker jobs', async () => {
     const database = {
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),

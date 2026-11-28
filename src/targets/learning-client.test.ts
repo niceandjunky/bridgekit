@@ -4,6 +4,7 @@ import {
   HttpLearningClient,
   LearningApiDriver,
 } from './learning-client.js';
+import { oauthAuthentication } from '../drivers/api/authentication.js';
 
 describe('HttpLearningClient', () => {
   it('rejects operations outside its Employee contract', async () => {
@@ -98,6 +99,121 @@ describe('HttpLearningClient', () => {
       ambiguous: true,
       message: 'connection closed after request',
     });
+  });
+
+  it('classifies a rate limit response as retryable with its hint', async () => {
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      'rate limited',
+      { status: 429, headers: { 'Retry-After': '30' } },
+    ));
+    const driver = new LearningApiDriver({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: false,
+      fetch: fetchRequest,
+    });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'createEmployee',
+      payload: { employeeId: 'employee-42' },
+      idempotencyKey: 'transaction-1#0',
+    })).resolves.toEqual({
+      status: 'retryable_failure',
+      message: 'target responded with HTTP 429',
+      retryHint: { retryAfterMs: 30_000 },
+      transportMetadata: {
+        transport: 'http',
+        httpStatus: 429,
+        body: 'rate limited',
+      },
+    });
+  });
+
+  it('uses injected OAuth authentication and returns a rate-limit hint once', async () => {
+    const getAccessToken = vi.fn().mockResolvedValue('oauth-access-token');
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      'temporarily unavailable',
+      {
+        status: 503,
+        headers: { 'Retry-After': '60' },
+      },
+    ));
+    const driver = new LearningApiDriver({
+      baseUrl: 'https://learning.example.test/api',
+      authentication: oauthAuthentication({ getAccessToken }),
+      mockOutbound: false,
+      fetch: fetchRequest,
+    });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'createEmployee',
+      payload: { employeeId: 'employee-42' },
+      idempotencyKey: 'transaction-1#0',
+    })).resolves.toEqual({
+      status: 'retryable_failure',
+      message: 'target responded with HTTP 503',
+      retryHint: { retryAfterMs: 60_000 },
+      transportMetadata: {
+        transport: 'http',
+        httpStatus: 503,
+        body: 'temporarily unavailable',
+      },
+    });
+    expect(fetchRequest).toHaveBeenCalledOnce();
+    expect(fetchRequest).toHaveBeenCalledWith(
+      'https://learning.example.test/api/employees',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer oauth-access-token',
+        }),
+      }),
+    );
+  });
+
+  it('keeps vendor-specific endpoints, headers, and envelopes overrideable', async () => {
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      '{"employee":{"identifier":"learning-42"}}',
+      { status: 201 },
+    ));
+    const driver = new LearningApiDriver({
+      baseUrl: 'https://learning.example.test',
+      token: 'secret',
+      createEmployeePath: '/v2/people',
+      extractExternalId: (body) => (
+        body as { employee: { identifier: string } }
+      ).employee.identifier,
+      prepareRequest: (request) => ({
+        ...request,
+        headers: {
+          ...request.headers,
+          'X-Learning-Schema': 'v2',
+        },
+      }),
+      mockOutbound: false,
+      fetch: fetchRequest,
+    });
+
+    await expect(driver.createEmployee(
+      { employeeId: 'employee-42' },
+      'transaction-1#0',
+    )).resolves.toEqual({
+      httpStatus: 201,
+      body: { employee: { identifier: 'learning-42' } },
+      externalId: 'learning-42',
+    });
+    expect(fetchRequest).toHaveBeenCalledWith(
+      'https://learning.example.test/v2/people',
+      expect.objectContaining({
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'transaction-1#0',
+          'X-Learning-Schema': 'v2',
+          Authorization: 'Bearer secret',
+        },
+      }),
+    );
   });
 
   it('creates an employee with the stable idempotency key', async () => {
@@ -201,7 +317,6 @@ describe('HttpLearningClient', () => {
     const fetchRequest = vi.fn<typeof fetch>();
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
-      token: 'secret',
       mockOutbound: true,
       fetch: fetchRequest,
     });

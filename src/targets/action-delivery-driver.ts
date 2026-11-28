@@ -22,6 +22,7 @@ export interface DeliveryFailure {
   status: 'retryable_failure' | 'terminal_failure';
   message: string;
   ambiguous?: boolean;
+  retryHint?: Readonly<{ retryAfterMs: number }>;
   transportMetadata?: Readonly<Record<string, unknown>>;
 }
 
@@ -87,6 +88,12 @@ export function createActionDeliveryDriverRegistry(
   mockOutbound = false,
 ): ActionDeliveryDriverRegistry {
   const registry = new ActionDeliveryDriverRegistry();
+  const missingConfigurationFailures = new Map<string, {
+    system: string;
+    connectionType: ActionDeliveryConnectionType;
+    driverName: string;
+    fields: string[];
+  }>();
   for (const contribution of contributions) {
     const connection = systemConnections[contribution.system];
     if (
@@ -101,9 +108,17 @@ export function createActionDeliveryDriverRegistry(
         return typeof value !== 'string' || value.length === 0;
       });
     if (missingConfiguration.length > 0) {
-      throw new Error(
-        `Driver ${contribution.name} requires runtime configuration: ${missingConfiguration.join(', ')}`,
-      );
+        const key = driverKey(
+          contribution.system,
+          contribution.connectionType,
+        );
+        missingConfigurationFailures.set(key, {
+          system: contribution.system,
+          connectionType: contribution.connectionType,
+          driverName: contribution.name,
+          fields: missingConfiguration,
+        });
+        continue;
     }
     const driver = contribution.factory({ connection, mockOutbound });
     if (typeof driver.deliver !== 'function') {
@@ -116,6 +131,16 @@ export function createActionDeliveryDriverRegistry(
       contribution.connectionType,
       driver,
     );
+  }
+  for (const [
+    ,
+    { system, connectionType, driverName, fields },
+  ] of missingConfigurationFailures) {
+    if (!registry.has(system, connectionType)) {
+      throw new Error(
+        `Driver ${driverName} requires runtime configuration: ${fields.join(', ')}`,
+      );
+    }
   }
   return registry;
 }

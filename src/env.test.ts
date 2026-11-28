@@ -89,6 +89,20 @@ describe('per-system environment configuration', () => {
     expect(systems.learning).not.toHaveProperty('connectionString');
   });
 
+  it('allows API runtime configuration with injected driver authentication', () => {
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      LEARNING_CONNECTION_TYPE: 'api',
+      LEARNING_API_URL: 'https://learning.example.test/api',
+    });
+
+    expect(systems.learning).toEqual({
+      type: 'api',
+      apiUrl: 'https://learning.example.test/api',
+    });
+  });
+
   it('rejects invalid and incomplete external connection branches', () => {
     expect(() => validateSystemConfigs({
       APP_CONNECTION_TYPE: 'sqlite',
@@ -100,12 +114,6 @@ describe('per-system environment configuration', () => {
       APP_CONNECTION_STRING: ':memory:',
       HR_CONNECTION_TYPE: 'sqlite',
     })).toThrow('HR_CONNECTION_STRING is required for sqlite system hr');
-    expect(() => validateSystemConfigs({
-      APP_CONNECTION_TYPE: 'sqlite',
-      APP_CONNECTION_STRING: ':memory:',
-      LEARNING_CONNECTION_TYPE: 'api',
-      LEARNING_API_URL: 'https://learning.example.test/api',
-    })).toThrow('LEARNING_API_TOKEN is required for api system learning');
   });
 
   it('does not configure disabled or legacy external entries', () => {

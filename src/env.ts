@@ -153,7 +153,7 @@ export interface SqliteSystemConfig {
 export interface ApiSystemConfig {
   type: 'api';
   apiUrl: string;
-  apiToken: string;
+  apiToken?: string;
 }
 
 export type SystemConfig = SqliteSystemConfig | ApiSystemConfig;
@@ -220,7 +220,10 @@ export function validateSystemConfigs(
     const tokenVar = `${prefix}_API_TOKEN`;
     const apiResult = z.object({
       apiUrl: z.url(`${urlVar} must be a valid URL`).min(1, `${urlVar} is required for api system ${name}`),
-      apiToken: z.string().trim().min(1, `${tokenVar} is required for api system ${name}`),
+      apiToken: z.string()
+        .trim()
+        .min(1, `${tokenVar} must not be empty`)
+        .optional(),
     }).safeParse({
       apiUrl: environment[urlVar],
       apiToken: environment[tokenVar],
@@ -230,14 +233,16 @@ export function validateSystemConfigs(
       const message = missingUrl
         ? `${urlVar} is required for api system ${name}`
         : apiResult.error.issues[0]?.path[0] === 'apiToken'
-          ? `${tokenVar} is required for api system ${name}`
+          ? `${tokenVar} must not be empty`
           : `${urlVar} must be a valid URL`;
       throw new Error(message);
     }
     systems[name] = {
       type: 'api',
       apiUrl: apiResult.data.apiUrl,
-      apiToken: apiResult.data.apiToken,
+      ...(apiResult.data.apiToken
+        ? { apiToken: apiResult.data.apiToken }
+        : {}),
     };
   }
 
