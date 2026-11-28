@@ -28,6 +28,8 @@ import {
   materialiseCanonicalPersonEmployee,
   validateCanonicalPersonEmployeeSchema,
 } from './migrations/014_canonical_person_employee.js';
+import type { ContractRegistry } from '../systems/contracts/types.js';
+import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 
 type WithoutDatabase<F> = F extends (
@@ -345,7 +347,10 @@ export interface ReconciliationRunRecord {
  * @param dbPath - Path to the SQLite database file (defaults to .data/app.db)
  * @returns An open Database connection ready for queries
  */
-export function initializeDatabase(dbPath?: string): DatabaseConnection {
+export function initializeDatabase(
+  dbPath?: string,
+  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+): DatabaseConnection {
   const finalPath = dbPath || path.join(__dirname, '../../.data/app.db');
   
   // Create parent directory if it doesn't exist
@@ -363,7 +368,7 @@ export function initializeDatabase(dbPath?: string): DatabaseConnection {
   db.pragma('foreign_keys = ON');
   
   try {
-    runMigrations(db);
+    runMigrations(db, contractRegistry);
   } catch (error) {
     db.close();
     throw error;
@@ -374,13 +379,14 @@ export function initializeDatabase(dbPath?: string): DatabaseConnection {
 
 export function initializeAppPersistence(
   options: AppPersistenceOptions,
+  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
 ): AppPersistence {
   if (options.driver !== 'sqlite') {
     throw new Error(
       `APP Database driver ${options.driver} is Planned; the only Current driver is sqlite`,
     );
   }
-  return initializeDatabase(options.connection);
+  return initializeDatabase(options.connection, contractRegistry);
 }
 
 export function checkAppPersistenceHealth(
@@ -1291,7 +1297,10 @@ class SqliteAppPersistence implements AppPersistence {
  * Run all pending migrations.
  * This function is idempotent and safe to call multiple times.
  */
-function runMigrations(db: Database.Database): void {
+function runMigrations(
+  db: Database.Database,
+  contractRegistry: ContractRegistry,
+): void {
   // Create a schema version table if it doesn't exist
   db.exec(`
     CREATE TABLE IF NOT EXISTS _schema_version (
@@ -1337,7 +1346,7 @@ function runMigrations(db: Database.Database): void {
     }
   }
 
-  validateCanonicalPersonEmployeeSchema(db);
+  validateCanonicalPersonEmployeeSchema(db, contractRegistry);
 }
 
 /**

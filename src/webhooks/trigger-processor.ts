@@ -13,6 +13,7 @@ import { TARLogger } from './tar-logger.js';
 import type { LearningClient } from '../targets/learning-client.js';
 import { config } from '../env.js';
 import type { DeliveryFn } from './action-delivery.js';
+import type { ContractRegistry } from '../systems/contracts/types.js';
 
 export {
   DeliveryError,
@@ -31,6 +32,7 @@ export interface TriggerProcessorOptions {
   batchSize?: number;
   maxAttempts?: number;
   now?: () => Date;
+  contractRegistry?: ContractRegistry;
 }
 
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -143,7 +145,11 @@ export class TriggerProcessor {
       targetSystem: string;
       operation: TransformedOperation;
     }> = [];
-    for (const { adapter, actionIndex } of findAdapters(trigger.system, trigger.event)) {
+    for (const { adapter, actionIndex } of findAdapters(
+      trigger.system,
+      trigger.event,
+      this.options.contractRegistry,
+    )) {
       actions.push(await this.prepareAction(trigger, adapter, actionIndex));
     }
 

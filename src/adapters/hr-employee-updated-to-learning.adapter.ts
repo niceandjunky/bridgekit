@@ -5,6 +5,7 @@ import {
   toLearningEmployeeUpdatePayload,
   type CanonicalEmployee,
 } from '../systems/contracts/person-employee.registry.js';
+import type { ContractRegistry } from '../systems/contracts/types.js';
 import type {
   TransformedOperation,
   WebhookAdapter,
@@ -23,11 +24,19 @@ export class HrEmployeeUpdatedToLearningAdapter
   public readonly name = 'hr-employee-updated-to-learning';
   public readonly targetSystem = 'learning';
 
+  public constructor(
+    private readonly contractRegistry?: ContractRegistry,
+  ) {}
+
   public async prepare(
     trigger: WebhookTrigger,
     context: WebhookAdapterContext,
   ): Promise<PreparedEmployeeUpdate> {
-    const update = parseHrEmployeeInbound(trigger.payload, 'update');
+    const update = parseHrEmployeeInbound(
+      trigger.payload,
+      'update',
+      this.contractRegistry,
+    );
     const canonicalEmployeeId = await context.appClient
       .resolveCanonicalIdentity(
         'entity-employee',

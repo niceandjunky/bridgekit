@@ -22,6 +22,10 @@ import {
   initializeDatabase,
   type AppPersistence,
 } from '../db/database.js';
+import {
+  getPersonEmployeeRegistry,
+} from './contracts/person-employee.registry.js';
+import type { ContractRegistry } from './contracts/types.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -29,6 +33,7 @@ export interface BootstrapContext {
   connections: Readonly<Record<string, SystemConnectionState>>;
   workers: readonly BootstrapWorker[];
   scheduler: WorkerScheduler;
+  contractRegistry: ContractRegistry;
 }
 
 export interface ValidatedBootstrapConfig {
@@ -70,6 +75,7 @@ export interface WorkerSchedulerOptions {
 }
 
 export interface BootstrapDependencies {
+  createContractRegistry: () => ContractRegistry;
   validateRegistry: (
     registry?: Readonly<Record<string, SystemRegistryEntry>>,
   ) => true;
@@ -81,7 +87,10 @@ export interface BootstrapDependencies {
     environment?: Readonly<Record<string, string | undefined>>,
     registry?: Readonly<Record<string, SystemRegistryEntry>>,
   ) => SystemConfigs;
-  initializeDatabase: (dbPath?: string) => AppPersistence;
+  initializeDatabase: (
+    dbPath?: string,
+    contractRegistry?: ContractRegistry,
+  ) => AppPersistence;
   initializeSystemConnection: (
     name: string,
     config: SystemConfig,
@@ -184,6 +193,7 @@ function createDefaultWorkerJobs(
 }
 
 const defaultDependencies: BootstrapDependencies = {
+  createContractRegistry: getPersonEmployeeRegistry,
   validateRegistry,
   validatePolicies,
   validateSystemConfigs,
@@ -240,7 +250,9 @@ export async function bootstrap(
     ...options.dependencies,
   };
 
+  let contractRegistry: ContractRegistry;
   try {
+    contractRegistry = dependencies.createContractRegistry();
     dependencies.validateRegistry(registry);
     dependencies.validatePolicies(policies, registry);
   } catch (error) {
@@ -266,7 +278,10 @@ export async function bootstrap(
     if (appConfig.type !== 'sqlite') {
       throw new Error('APP system connection must use sqlite');
     }
-    database = dependencies.initializeDatabase(appConfig.connectionString);
+    database = dependencies.initializeDatabase(
+      appConfig.connectionString,
+      contractRegistry,
+    );
     checkAppPersistenceHealth(database);
   } catch (error) {
     if (database !== undefined) {
@@ -384,5 +399,6 @@ export async function bootstrap(
     connections,
     workers,
     scheduler,
+    contractRegistry,
   };
 }

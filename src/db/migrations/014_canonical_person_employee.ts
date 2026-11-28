@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import type Database from 'better-sqlite3';
-import {
-  employeeEntityDefinition,
-  personEntityDefinition,
-} from '../../systems/contracts/person-employee.registry.js';
+import type {
+  CanonicalScalarType,
+  ContractRegistry,
+} from '../../systems/contracts/types.js';
 
 const lifecycleColumns = ['id', 'created_at', 'updated_at', 'deleted_at'];
 
@@ -144,24 +144,46 @@ export function materialiseCanonicalPersonEmployee(
 
 export function validateCanonicalPersonEmployeeSchema(
   db: Database.Database,
+  registry: ContractRegistry,
 ): void {
+  const personEntity = registry.getCanonicalEntity('Person');
+  const employeeEntity = registry.getCanonicalEntity('Employee');
   validateEntityTable(
     db,
-    personEntityDefinition.tableName,
-    personEntityDefinition.fields
+    personEntity.tableName,
+    personEntity.fields
       .filter(({ persistence }) => persistence === 'persistent')
-      .map(({ name, columnName }) => columnName ?? name),
+      .map(({ name, columnName, type }) => ({
+        name: columnName ?? name,
+        type: sqliteAffinity(type),
+        required: false,
+      })),
+    [],
     [],
   );
   validateEntityTable(
     db,
-    employeeEntityDefinition.tableName,
-    employeeEntityDefinition.relationships
+    employeeEntity.tableName,
+    employeeEntity.relationships
       .filter(({ persistence }) => persistence === 'persistent')
-      .map(({ name, columnName }) => columnName ?? name),
+      .map(({ name, columnName }) => ({
+        name: columnName ?? name,
+        type: 'TEXT',
+        required: relationshipIsParent(
+          employeeEntity.parentEntity,
+          name,
+          employeeEntity.relationships,
+        ),
+      })),
+    employeeEntity.parentEntity === undefined
+      ? []
+      : employeeEntity.relationships
+        .filter(({ targetEntity }) => targetEntity === employeeEntity.parentEntity)
+        .filter(({ persistence }) => persistence === 'persistent')
+        .map(({ name, columnName }) => columnName ?? name),
     [
-      { column: 'person_id', table: personEntityDefinition.tableName },
-      { column: 'manager_employee_id', table: employeeEntityDefinition.tableName },
+      { column: 'person_id', table: personEntity.tableName },
+      { column: 'manager_employee_id', table: employeeEntity.tableName },
     ],
   );
 }
@@ -169,21 +191,64 @@ export function validateCanonicalPersonEmployeeSchema(
 function validateEntityTable(
   db: Database.Database,
   table: string,
-  persistentColumns: readonly string[],
+  persistentColumns: readonly ExpectedColumn[],
+  requiredRelationshipColumns: readonly string[],
   foreignKeys: readonly { column: string; table: string }[],
 ): void {
-  const actualColumns = (
-    db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
-  ).map(({ name }) => name);
-  const expectedColumns = [...lifecycleColumns.slice(0, 1), ...persistentColumns,
-    ...lifecycleColumns.slice(1)];
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+    type: string;
+    notnull: number;
+    pk: number;
+  }>;
+  const actualColumns = columns.map(({ name }) => name);
+  const expectedColumns = [
+    { name: lifecycleColumns[0]!, type: 'TEXT', required: false },
+    ...persistentColumns,
+    { name: lifecycleColumns[1]!, type: 'NUMERIC', required: true },
+    { name: lifecycleColumns[2]!, type: 'NUMERIC', required: true },
+    { name: lifecycleColumns[3]!, type: 'NUMERIC', required: false },
+  ];
   if (
     actualColumns.length !== expectedColumns.length ||
-    actualColumns.some((column, index) => column !== expectedColumns[index])
+    actualColumns.some(
+      (column, index) => column !== expectedColumns[index]?.name,
+    )
   ) {
     throw new Error(
-      `APP schema drift for ${table}: expected columns ${expectedColumns.join(', ')}`,
+      `APP schema drift for ${table}: expected columns ` +
+        `${expectedColumns.map(({ name }) => name).join(', ')}`,
     );
+  }
+
+  if (columns.find(({ name }) => name === 'id')?.pk !== 1) {
+    throw new Error(
+      `APP schema drift for ${table}: id must be a primary key`,
+    );
+  }
+  for (const column of [
+    ...requiredRelationshipColumns,
+    ...expectedColumns
+      .filter(({ required }) => required)
+      .map(({ name }) => name),
+  ]) {
+    if (columns.find((candidate) => candidate.name === column)?.notnull !== 1) {
+      throw new Error(
+        `APP schema drift for ${table}: ${column} must be NOT NULL`,
+      );
+    }
+  }
+  for (const expected of expectedColumns) {
+    const actual = columns.find(({ name }) => name === expected.name);
+    if (
+      actual === undefined ||
+      sqliteAffinityName(actual.type) !== expected.type
+    ) {
+      throw new Error(
+        `APP schema drift for ${table}: ${expected.name} must use a ` +
+          `${expected.type} type`,
+      );
+    }
   }
 
   const actualForeignKeys = db.prepare(`PRAGMA foreign_key_list(${table})`)
@@ -199,4 +264,57 @@ function validateEntityTable(
       );
     }
   }
+}
+
+interface ExpectedColumn {
+  readonly name: string;
+  readonly type: 'TEXT' | 'INTEGER' | 'REAL' | 'NUMERIC';
+  readonly required: boolean;
+}
+
+function sqliteAffinity(type: CanonicalScalarType): ExpectedColumn['type'] {
+  if (type === 'integer' || type === 'boolean') {
+    return 'INTEGER';
+  }
+  if (type === 'decimal') {
+    return 'REAL';
+  }
+  return 'TEXT';
+}
+
+function sqliteAffinityName(type: string): ExpectedColumn['type'] {
+  const declared = type.toUpperCase();
+  if (declared.includes('INT')) {
+    return 'INTEGER';
+  }
+  if (
+    declared.includes('CHAR') ||
+    declared.includes('CLOB') ||
+    declared.includes('TEXT')
+  ) {
+    return 'TEXT';
+  }
+  if (
+    declared.includes('REAL') ||
+    declared.includes('FLOA') ||
+    declared.includes('DOUB')
+  ) {
+    return 'REAL';
+  }
+  return 'NUMERIC';
+}
+
+function relationshipIsParent(
+  parentEntity: string | undefined,
+  relationshipName: string,
+  relationships: readonly {
+    name: string;
+    targetEntity: string;
+  }[],
+): boolean {
+  return parentEntity !== undefined &&
+    relationships.some((relationship) =>
+      relationship.name === relationshipName &&
+      relationship.targetEntity === parentEntity,
+    );
 }
