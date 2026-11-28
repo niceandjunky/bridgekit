@@ -18,6 +18,12 @@ import {
   normaliseIdentityValue,
 } from './entities/employee.matching-rules.js';
 import type { ContractRegistry } from '../contracts/types.js';
+import {
+  EntityPersistenceRegistry,
+} from '../../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from './entity-persistence.js';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
@@ -37,6 +43,9 @@ export type PollingWorkerInterface = PollingProcess;
 
 export type ReconciliationWorkerInterface = PollingProcess;
 export type ReconciliationProcessRegistry = PollingProcessRegistry;
+const entityPersistence = new EntityPersistenceRegistry(
+  personEmployeeEntityPersistence,
+);
 
 export type ReconciliationSyncPolicy =
   Partial<Pick<SyncPolicy, 'fullCoverage' | 'exclusive'>>;
@@ -811,12 +820,14 @@ function materialiseEmployeeIdentity(
   database: AppPersistence,
   record: Record<string, unknown>,
 ): string {
-  const person = database.createPerson({
-    firstName: stringValue(record.firstName),
-    lastName: stringValue(record.lastName),
-    email: stringValue(record.email),
-  });
-  return database.createEmployee({ personId: person.id }).id;
+  return entityPersistence.materialize(database, {
+    entityId: 'entity-employee',
+    person: {
+      firstName: stringValue(record.firstName),
+      lastName: stringValue(record.lastName),
+      email: stringValue(record.email),
+    },
+  }).internalId;
 }
 
 function createIdentityPlan(

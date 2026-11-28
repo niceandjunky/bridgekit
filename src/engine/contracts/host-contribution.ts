@@ -20,6 +20,12 @@ import type {
   ActionDeliveryDriver,
   ActionDeliveryDriverFactory,
 } from '../../targets/action-delivery-driver.js';
+import {
+  createEntityPersistenceContribution,
+  type EntityMaterializer,
+  type EntityPersistenceDatabase,
+  type EntityPersistenceContribution,
+} from './entity-persistence.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 const functionSchema = <T extends (...args: never[]) => unknown>() =>
@@ -93,8 +99,23 @@ const hostEntityRepositoryContributionSchema = z
 const hostMigrationContributionSchema = z
   .object({
     name: nameSchema,
-    apply: functionSchema<(...args: never[]) => unknown>(),
+    apply: functionSchema<
+      (database: EntityPersistenceDatabase) => unknown
+    >(),
     dependsOn: z.array(nameSchema).default([]),
+    adoptedEngineVersion: z.number().int().positive().optional(),
+    validate: functionSchema<
+      (database: EntityPersistenceDatabase, registry: unknown) => void
+    >().optional(),
+  })
+  .strict();
+
+const hostEntityMaterializerContributionSchema = z
+  .object({
+    name: nameSchema,
+    entity: nameSchema,
+    entityId: nameSchema,
+    materialize: functionSchema<EntityMaterializer['materialize']>(),
   })
   .strict();
 
@@ -109,6 +130,8 @@ const hostContributionSchema = z
     drivers: z.array(hostDriverContributionSchema).default([]),
     entityRepositories: z.array(hostEntityRepositoryContributionSchema).default([]),
     migrations: z.array(hostMigrationContributionSchema).default([]),
+    materializers: z.array(hostEntityMaterializerContributionSchema).default([]),
+    mappingSystemIds: z.record(nameSchema, nameSchema).default({}),
   })
   .strict();
 
@@ -119,6 +142,8 @@ export type HostDriverContribution = HostContribution['drivers'][number];
 export type HostEntityRepositoryContribution =
   HostContribution['entityRepositories'][number];
 export type HostMigrationContribution = HostContribution['migrations'][number];
+export type HostEntityMaterializerContribution =
+  HostContribution['materializers'][number];
 
 export function defineHostContribution(
   input: HostContributionInput,
@@ -132,7 +157,12 @@ export function validateHostContribution(
 ): HostContribution {
   const parsed = hostContributionSchema.parse(contribution);
   validateCapabilityNames(parsed);
-  validateMigrationDependencies(parsed.migrations);
+  createEntityPersistenceContribution({
+    migrations: parsed.migrations,
+    repositories: parsed.entityRepositories,
+    materializers: parsed.materializers,
+    mappingSystemIds: parsed.mappingSystemIds,
+  });
   const operationRegistry = new ActionOperationRegistry();
   for (const operation of parsed.operations) {
     operationRegistry.register(operation);
@@ -159,6 +189,17 @@ export function validateHostDriverContributions(
   }).parse(contribution).drivers;
 }
 
+export function getEntityPersistenceContribution(
+  contribution: HostContribution,
+): EntityPersistenceContribution {
+  return createEntityPersistenceContribution({
+    migrations: contribution.migrations,
+    repositories: contribution.entityRepositories,
+    materializers: contribution.materializers,
+    mappingSystemIds: contribution.mappingSystemIds,
+  });
+}
+
 function validateContributionReferences(
   contribution: HostContribution,
   registry: RegistryConfiguration,
@@ -167,6 +208,11 @@ function validateContributionReferences(
   const entities = new Set(
     registry.canonicalEntities.map((entity) => entity.name),
   );
+  if (registry.systems.some(({ name }) => name.toLowerCase() === 'app')) {
+    throw new Error(
+      'APP is a platform-owned canonical projection, not a System',
+    );
+  }
 
   for (const process of contribution.processes) {
     if (!systems.has(process.sourceSystem)) {
@@ -202,6 +248,13 @@ function validateContributionReferences(
       );
     }
   }
+  for (const materializer of contribution.materializers) {
+    if (!entities.has(materializer.entity)) {
+      throw new Error(
+        `Entity materializer ${materializer.name} references unknown entity ${materializer.entity}`,
+      );
+    }
+  }
 }
 
 function validateCapabilityNames(contribution: HostContribution): void {
@@ -211,6 +264,7 @@ function validateCapabilityNames(contribution: HostContribution): void {
     ...contribution.drivers,
     ...contribution.entityRepositories,
     ...contribution.migrations,
+    ...contribution.materializers,
   ];
 
   for (const capability of capabilities) {
@@ -218,19 +272,6 @@ function validateCapabilityNames(contribution: HostContribution): void {
       throw new Error(`Duplicate contribution name ${capability.name}`);
     }
     names.add(capability.name);
-  }
-}
-
-function validateUniqueNames(
-  contributions: readonly { readonly name: string }[],
-  kind: string,
-): void {
-  const names = new Set<string>();
-  for (const contribution of contributions) {
-    if (names.has(contribution.name)) {
-      throw new Error(`Duplicate ${kind} name ${contribution.name}`);
-    }
-    names.add(contribution.name);
   }
 }
 
@@ -252,28 +293,4 @@ function hasCallableCapability(value: unknown): value is object {
     current = Object.getPrototypeOf(current);
   }
   return false;
-}
-
-function validateMigrationDependencies(
-  migrations: readonly HostMigrationContribution[],
-): void {
-  validateUniqueNames(migrations, 'migration');
-  const registered = new Set(migrations.map((migration) => migration.name));
-  const declared = new Set<string>();
-
-  for (const migration of migrations) {
-    for (const dependency of migration.dependsOn) {
-      if (!registered.has(dependency)) {
-        throw new Error(
-          `Migration ${migration.name} references unknown dependency ${dependency}`,
-        );
-      }
-      if (!declared.has(dependency)) {
-        throw new Error(
-          `Migration ${migration.name} references dependency ${dependency} before it is declared`,
-        );
-      }
-    }
-    declared.add(migration.name);
-  }
 }

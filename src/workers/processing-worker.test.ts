@@ -8,12 +8,24 @@ import { runProcessingWorker } from './processing-worker.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import {
   createPersonEmployeeActionOperationRegistry,
+  getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
   __dirname,
   '../../.test-data/processing-worker.db',
+);
+const entityPersistenceModule = path.join(
+  __dirname,
+  '../systems/app/entity-persistence.ts',
+);
+const contractRegistryModule = path.join(
+  __dirname,
+  '../systems/contracts/person-employee.registry.ts',
 );
 
 afterEach(() => {
@@ -23,7 +35,11 @@ afterEach(() => {
 
 describe('runProcessingWorker', () => {
   it('processes a production HR trigger into a durable Action without delivery', async () => {
-    const db = initializeDatabase(testDbPath);
+    const db = initializeDatabase(
+      testDbPath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
     db.prepare(`
       INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
     `).run();
@@ -51,9 +67,15 @@ describe('runProcessingWorker', () => {
       dbPath: testDbPath,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
+      entityPersistenceModules: [entityPersistenceModule],
+      contractRegistryModules: [contractRegistryModule],
     });
 
-    const resultDb = initializeDatabase(testDbPath);
+    const resultDb = initializeDatabase(
+      testDbPath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
     const trigger = resultDb
       .prepare('SELECT status FROM triggers WHERE id = ?')
       .get('transaction-1') as { status: string };
@@ -80,7 +102,11 @@ describe('runProcessingWorker', () => {
   });
 
   it('records a FAILED TAR state before rethrowing worker errors', async () => {
-    initializeDatabase(testDbPath).close();
+    initializeDatabase(
+      testDbPath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    ).close();
     vi.spyOn(TARLogger.prototype, 'listPendingTriggers')
       .mockImplementation(() => {
         throw new Error('worker dependency unavailable');
@@ -90,9 +116,14 @@ describe('runProcessingWorker', () => {
       dbPath: testDbPath,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
+      contractRegistryModules: [contractRegistryModule],
     })).rejects.toThrow('worker dependency unavailable');
 
-    const resultDb = initializeDatabase(testDbPath);
+    const resultDb = initializeDatabase(
+      testDbPath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
     const result = resultDb.prepare(`
       SELECT r.status, r.message
       FROM results r

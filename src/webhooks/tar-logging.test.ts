@@ -22,13 +22,27 @@ import {
   registerAdapter,
   type WebhookAdapter,
 } from '../adapters/registry.js';
-import { initializeDatabase } from '../db/database.js';
+import {
+  initializeDatabase as initializeDatabaseWithContribution,
+} from '../db/database.js';
 import { ActionDelivery } from './action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
+  getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 
 const TEST_SECRET = 'test-webhook-secret';
+
+function initializeDatabase(dbPath?: string): Database.Database {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    getPersonEmployeeRegistry(),
+    personEmployeeEntityPersistence,
+  );
+}
 
 interface TriggerRow {
   id: string;
@@ -145,6 +159,7 @@ describe('TAR Logging', () => {
       appClient: new MockAppClient(),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
       processReactionRegistry: createProcessReactionRegistry(),
+      entityPersistence: personEmployeeEntityPersistence,
     }).processPending();
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),

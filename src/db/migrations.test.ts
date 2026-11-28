@@ -15,18 +15,38 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import {
   initializeAppPersistence,
-  initializeDatabase,
+  initializeDatabase as initializeDatabaseWithContribution,
 } from './database.js';
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import Database from 'better-sqlite3';
 import {
+  getPersonEmployeeRegistry,
   employeeEntityDefinition,
   personEntityDefinition,
 } from '../systems/contracts/person-employee.registry.js';
+import {
+  createEntityPersistenceContribution,
+  mergeEntityPersistenceContributions,
+} from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(__dirname, '../../.test-data/test-app.db');
+
+function initializeDatabase(
+  dbPath?: string,
+  contractRegistry = getPersonEmployeeRegistry(),
+  entityPersistence = personEmployeeEntityPersistence,
+) {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    contractRegistry,
+    entityPersistence,
+  );
+}
 
 describe('Database Migrations', () => {
   beforeEach(() => {
@@ -778,6 +798,50 @@ describe('Database Migrations', () => {
   });
 
   describe('migration #8: pluggable architecture tables', () => {
+    it('runs host entity migrations after engine migrations and validates last', () => {
+      const calls: string[] = [];
+      const hostPersistence = createEntityPersistenceContribution({
+        migrations: [{
+          name: 'host-members',
+          apply: (database) => {
+            const actions = database.prepare(`
+              SELECT name FROM sqlite_master
+              WHERE type = 'table' AND name = 'actions'
+            `).get();
+            expect(actions).toEqual({ name: 'actions' });
+            database.exec(`
+              CREATE TABLE host_members (
+                id TEXT PRIMARY KEY
+              )
+            `);
+            calls.push('apply');
+          },
+          validate: (database) => {
+            expect(database.prepare(`
+              SELECT name FROM sqlite_master
+              WHERE type = 'table' AND name = 'host_members'
+            `).get()).toEqual({ name: 'host_members' });
+            calls.push('validate');
+          },
+        }],
+      });
+      const db = initializeDatabase(
+        testDbPath,
+        undefined,
+        mergeEntityPersistenceContributions(
+          personEmployeeEntityPersistence,
+          hostPersistence,
+        ),
+      );
+
+      try {
+        expect(calls).toEqual(['apply', 'validate']);
+        expect(db.prepare('PRAGMA table_info(people)').all()).toHaveLength(7);
+      } finally {
+        db.close();
+      }
+    });
+
     it('should create tables, foreign keys, indices, and enforce basic CRUD constraints', () => {
       const db = initializeDatabase(testDbPath);
       db.close();
@@ -1227,6 +1291,10 @@ describe('Database Migrations', () => {
           '2026-01-02 03:04:05',
         );
         db.prepare('DELETE FROM _schema_version WHERE version = 14').run();
+        db.prepare(`
+          DELETE FROM _entity_schema_version
+          WHERE name = 'canonical-person-employee'
+        `).run();
         db.close();
 
         const migrated = initializeDatabase(testDbPath);

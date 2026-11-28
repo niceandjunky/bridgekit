@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-import type Database from 'better-sqlite3';
 import type {
   CanonicalScalarType,
   ContractRegistry,
 } from '../../systems/contracts/types.js';
+import type {
+  EntityPersistenceDatabase,
+} from '../../engine/contracts/entity-persistence.js';
 
 const lifecycleColumns = ['id', 'created_at', 'updated_at', 'deleted_at'];
 
 export function materialiseCanonicalPersonEmployee(
-  db: Database.Database,
+  db: EntityPersistenceDatabase,
 ): void {
   const mappingColumns = new Set(
     (db.prepare('PRAGMA table_info(mappings)').all() as Array<{ name: string }>)
@@ -140,10 +142,11 @@ export function materialiseCanonicalPersonEmployee(
       ON employees(manager_employee_id)
       WHERE deleted_at IS NULL;
   `);
+
 }
 
 export function validateCanonicalPersonEmployeeSchema(
-  db: Database.Database,
+  db: EntityPersistenceDatabase,
   registry: ContractRegistry,
 ): void {
   const personEntity = registry.getCanonicalEntity('Person');
@@ -189,7 +192,7 @@ export function validateCanonicalPersonEmployeeSchema(
 }
 
 function validateEntityTable(
-  db: Database.Database,
+  db: EntityPersistenceDatabase,
   table: string,
   persistentColumns: readonly ExpectedColumn[],
   requiredRelationshipColumns: readonly string[],

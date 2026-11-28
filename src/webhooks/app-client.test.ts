@@ -1,14 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import {
-  initializeDatabase,
+  initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../db/database.js';
 import {
   AppClientError,
-  AppDatabaseClient,
+  AppDatabaseClient as BaseAppDatabaseClient,
   MockAppClient,
 } from './app-client.js';
+import {
+  createEntityPersistenceContribution,
+  type EntityPersistenceContribution,
+} from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../systems/contracts/person-employee.registry.js';
+
+class AppDatabaseClient extends BaseAppDatabaseClient {
+  public constructor(
+    database: DatabaseConnection,
+    contribution: EntityPersistenceContribution =
+      personEmployeeEntityPersistence,
+  ) {
+    super(database, contribution);
+  }
+}
+
+function initializeDatabase(dbPath: string): DatabaseConnection {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    getPersonEmployeeRegistry(),
+    personEmployeeEntityPersistence,
+  );
+}
 
 function seedAppRegistry(database: DatabaseConnection): void {
   database.prepare(`
@@ -136,6 +164,85 @@ describe('AppDatabaseClient errors', () => {
 });
 
 describe('AppDatabaseClient', () => {
+  it('uses contributed mapping System identifiers for every mapping path', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      seedAppRegistry(database);
+      database.prepare(`
+        INSERT INTO systems (id, name, type)
+        VALUES ('booking-canonical', 'Booking', 'mysql')
+      `).run();
+      const client = new AppDatabaseClient(
+        database,
+        createEntityPersistenceContribution({
+          mappingSystemIds: {
+            booking: 'booking-canonical',
+          },
+        }),
+      );
+
+      await client.replaceMapping(
+        'entity-employee',
+        'employee-1',
+        'booking',
+        'BOOKING-1',
+      );
+      await expect(client.resolveCanonicalIdentity(
+        'entity-employee',
+        'booking',
+        'BOOKING-1',
+      )).resolves.toBe('employee-1');
+      await client.archiveMapping(
+        'entity-employee',
+        'employee-1',
+        'booking',
+      );
+      await expect(client.resolveMapping(
+        'entity-employee',
+        'employee-1',
+        'booking',
+      )).resolves.toBeNull();
+    } finally {
+      database.close();
+    }
+  });
+
+  it('uses a host-supplied entity repository', async () => {
+    const database = initializeDatabase(':memory:');
+    const person = {
+      id: 'host-person-1',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      deletedAt: null,
+    };
+    const create = (receivedDatabase: unknown, projection: unknown) => {
+      expect(receivedDatabase).toBe(database);
+      expect(projection).toEqual({ email: 'ada@example.com' });
+      return person;
+    };
+    const client = new AppDatabaseClient(
+      database,
+      createEntityPersistenceContribution({
+        repositories: [{
+          name: 'PersonRepository',
+          entity: 'Person',
+          repository: { create },
+        }],
+      }),
+    );
+
+    try {
+      await expect(client.createPerson({ email: 'ada@example.com' }))
+        .resolves.toBe(person);
+    } finally {
+      database.close();
+    }
+  });
+
   it('creates and loads UUID-backed Person and Employee records', async () => {
     const database = initializeDatabase(':memory:');
 
