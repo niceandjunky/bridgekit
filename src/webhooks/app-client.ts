@@ -13,42 +13,17 @@ import {
   type EntityPersistenceContribution,
   type EntityRepository,
 } from '../engine/contracts/entity-persistence.js';
+import {
+  AppClientError,
+  type AppClientErrorReason,
+  type AppIdentifier,
+} from '../engine/contracts/app-client.js';
 
-export type AppIdentifier = string | number;
-
-export type AppClientErrorReason =
-  | 'MAPPING_NOT_FOUND'
-  | 'DATABASE_UNAVAILABLE'
-  | 'CONSTRAINT_VIOLATION';
-
-export class AppClientError extends Error {
-  public readonly cause: unknown;
-
-  public constructor(
-    public readonly operation:
-      | 'resolveCanonicalIdentity'
-      | 'resolveMapping'
-      | 'replaceMapping'
-      | 'archiveMapping'
-      | 'archiveMappingByExternalId'
-      | 'createPerson'
-      | 'loadPerson'
-      | 'updatePersonProjection'
-      | 'createEmployee'
-      | 'loadEmployee'
-      | 'updateEmployeeProjection'
-      | 'softDeletePerson'
-      | 'softDeleteEmployee',
-    public readonly reason: AppClientErrorReason,
-    cause: unknown,
-  ) {
-    super(
-      `AppClient ${operation} failed (${reason}): ${cause instanceof Error ? cause.message : String(cause)}`,
-    );
-    this.name = 'AppClientError';
-    this.cause = cause;
-  }
-}
+export {
+  AppClientError,
+  type AppClientErrorReason,
+  type AppIdentifier,
+} from '../engine/contracts/app-client.js';
 
 function toAppClientError(
   operation: AppClientError['operation'],

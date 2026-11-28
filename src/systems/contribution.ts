@@ -6,13 +6,13 @@ import {
 import type {
   ProcessReactionRegistry,
 } from '../engine/contracts/process-reaction.js';
+import {
+  ProcessReactionRegistry as RuntimeProcessReactionRegistry,
+  registerProcessReactionContributions,
+} from '../engine/contracts/process-reaction.js';
 import type {
   ContractRegistry,
 } from './contracts/types.js';
-import {
-  createProcessReactionRegistry,
-  registerProcessReactionContributions,
-} from '../adapters/registry.js';
 import {
   employeeEntityDefinition,
 } from './app/entities/employee.js';
@@ -66,8 +66,8 @@ export const bridgekitSystemContribution: HostContribution =
 
 export function createBridgekitProcessReactionRegistry(
   contractRegistry?: ContractRegistry,
+  registry: ProcessReactionRegistry = new RuntimeProcessReactionRegistry(),
 ): ProcessReactionRegistry {
-  const registry = createProcessReactionRegistry();
   registerProcessReactionContributions(
     registry,
     [

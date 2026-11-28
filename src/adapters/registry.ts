@@ -21,11 +21,11 @@ import {
   type ProcessReactionTrigger,
 } from '../engine/contracts/process-reaction.js';
 import type {
-  HostProcessContribution,
-} from '../engine/contracts/host-contribution.js';
-import type {
   EntityMaterializationIntent,
 } from '../engine/contracts/entity-persistence.js';
+
+export { registerProcessReactionContributions }
+  from '../engine/contracts/process-reaction.js';
 
 export type WebhookTrigger = ProcessReactionTrigger;
 
@@ -108,31 +108,6 @@ export function createProcessReactionRegistry(
   const registry = new ProcessReactionRegistry();
   registerAdapterContributions(registry, dynamicRegistry);
   return registry;
-}
-
-export function registerProcessReactionContributions(
-  registry: ProcessReactionRegistry,
-  contributions: readonly HostProcessContribution[],
-): void {
-  for (const contribution of contributions) {
-    if (contribution.targetSystem === undefined) {
-      throw new Error(
-        `Process Reaction ${contribution.name} requires a target System`,
-      );
-    }
-    const processReaction = contribution.process;
-    registry.register({
-      sourceSystem: contribution.sourceSystem,
-      event: contribution.event,
-    }, {
-      name: contribution.name,
-      targetSystem: contribution.targetSystem,
-      prepare: (trigger, context) =>
-        processReaction.prepare(trigger, context),
-      transform: (trigger, prepared, context) =>
-        processReaction.transform(trigger, prepared, context),
-    });
-  }
 }
 
 function registerAdapterContributions(

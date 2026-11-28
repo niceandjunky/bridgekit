@@ -2,10 +2,10 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
-  AppPersistence,
   PersistedSyncLog,
+  ReconciliationPersistence,
   ReconciliationState,
-} from '../../../db/database.js';
+} from '../../../engine/contracts/reconciliation-persistence.js';
 import {
   EntityPersistenceRegistry,
 } from '../../../engine/contracts/entity-persistence.js';
@@ -49,7 +49,7 @@ export type ReconciliationSyncPolicy =
   Partial<Pick<SyncPolicy, 'fullCoverage' | 'exclusive'>>;
 
 export interface ReconciliationProcessDependencies {
-  appDatabase: AppPersistence;
+  appDatabase: ReconciliationPersistence;
   sourceSystemId: string;
   targetSystemId: string;
   entityId: string;
@@ -488,7 +488,7 @@ export async function reconcileEmployeeRecords(
 }
 
 function selectLatestSyncLogs(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   source: boolean,
 ): PersistedSyncLog[] {
@@ -509,7 +509,7 @@ function parseEmployeeSyncLog(
 }
 
 function reviewMappedAuthorityConflicts(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   records: readonly ParsedSyncLog[],
   rules: MatchingRules,
@@ -542,7 +542,7 @@ function reviewMappedAuthorityConflicts(
 }
 
 function queuePendingGroup(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
@@ -577,7 +577,7 @@ function queuePendingGroup(
 }
 
 function findSharedPendingIdentities(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   records: readonly ParsedSyncLog[],
 ): ReadonlySet<string> {
@@ -668,7 +668,7 @@ function setOutcome(
 }
 
 function upsertMapping(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   internalId: string,
@@ -682,7 +682,7 @@ function upsertMapping(
 }
 
 function materialiseEmployeeIdentity(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   record: Record<string, unknown>,
 ): string {
   return entityPersistence.materialize(database, {
@@ -703,7 +703,7 @@ function createIdentityPlan(
 }
 
 function resolveIdentityPlan(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   identity: ReconciliationIdentityPlan,
 ): string {
   identity.internalId ??= materialiseEmployeeIdentity(database, identity.record);
@@ -715,7 +715,7 @@ function stringValue(value: unknown): string | undefined {
 }
 
 function findActiveIdentity(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
@@ -727,7 +727,7 @@ function findActiveIdentity(
 }
 
 function findUnmappedIdentity(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
@@ -739,7 +739,7 @@ function findUnmappedIdentity(
 }
 
 function archiveSupersededReconciliationMappings(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   desiredMappings: Map<string, Array<{
@@ -761,7 +761,7 @@ function validateSyncPolicy(
   policy: ReconciliationSyncPolicy | undefined,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
 ): boolean {
   const fullCoverage = policy?.fullCoverage ?? true;
@@ -787,7 +787,7 @@ function validateSyncPolicy(
 }
 
 function findMappedIdentity(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
@@ -799,7 +799,7 @@ function findMappedIdentity(
 }
 
 function hasOtherMappedExternalRecord(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   internalId: string,
@@ -812,7 +812,7 @@ function hasOtherMappedExternalRecord(
 }
 
 function markSyncLogsState(
-  database: AppPersistence,
+  database: ReconciliationPersistence,
   logs: PersistedSyncLog[],
   state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
 ): void {

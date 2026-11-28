@@ -41,12 +41,12 @@ import {
 } from '../engine/contracts/host-contribution.js';
 import {
   ActionOperationRegistry as RuntimeActionOperationRegistry,
+  registerActionOperationContributions,
   type ActionOperationRegistry,
-  type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
 import {
   registerProcessReactionContributions,
-} from '../adapters/registry.js';
+} from '../engine/contracts/process-reaction.js';
 import type {
   ProcessReactionRegistry,
 } from '../engine/contracts/process-reaction.js';
@@ -293,19 +293,6 @@ const defaultDependencies: BootstrapDependencies = {
     }),
   logger: console,
 };
-
-function registerActionOperationContributions(
-  registry: ActionOperationRegistry,
-  contributions: readonly SerializableActionOperationContract[],
-): void {
-  for (const operation of contributions) {
-    if (operation.legacyCompatibility === true) {
-      registry.registerCompatibility(operation);
-    } else {
-      registry.register(operation);
-    }
-  }
-}
 
 function bootstrapError(step: number, name: string, error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
