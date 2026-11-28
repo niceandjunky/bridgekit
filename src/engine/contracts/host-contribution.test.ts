@@ -134,15 +134,18 @@ describe('defineHostContribution', () => {
     })).toThrow('transform');
   });
 
-  it('keeps APP as a platform projection rather than an external System', () => {
+  it.each(['app', 'APP', 'App'])(
+    'keeps %s as a platform projection rather than an external System',
+    (name) => {
     expect(() => defineHostContribution({
       systems: [{
-        name: 'app',
-        label: 'APP',
+        name,
+        label: name,
         role: 'bidirectional',
       }],
     })).toThrow('APP is a platform-owned canonical projection, not a System');
-  });
+    },
+  );
 
   it('rejects duplicate process names', () => {
     const process = {
