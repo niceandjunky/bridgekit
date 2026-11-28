@@ -15,12 +15,27 @@ export type {
   DatabaseConnection,
 } from './db/database.js';
 export { bootstrap } from './systems/bootstrap.js';
+export {
+  defineHostContribution,
+  validateHostContribution,
+} from './engine/contracts/host-contribution.js';
 export type {
   BootstrapContext,
   BootstrapOptions,
   BootstrapWorker,
   ValidatedBootstrapConfig,
 } from './systems/bootstrap.js';
+export type {
+  HostContribution,
+  HostContributionInput,
+  HostDriver,
+  HostDriverContribution,
+  HostEntityRepository,
+  HostEntityRepositoryContribution,
+  HostMigrationContribution,
+  HostProcess,
+  HostProcessContribution,
+} from './engine/contracts/host-contribution.js';
 
 // New decomposed classes (Phase 1)
 export { PayloadValidator, ValidationError } from './webhooks/payload-validator.js';
