@@ -4,7 +4,10 @@ import type { DeliveryOutcome } from '../../engine/contracts/action-delivery-dri
 export function unsupportedLearningOperation(
   operation: string,
 ): DeliveryOutcome | undefined {
-  if (operation === 'createEmployee' || operation === 'updateEmployee') {
+  if (
+    operation === 'learning.createEmployee'
+    || operation === 'learning.updateEmployee'
+  ) {
     return undefined;
   }
   return {

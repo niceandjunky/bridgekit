@@ -10,13 +10,9 @@ import {
 } from '../../systems/contracts/person-employee.registry.js';
 import {
   ProcessReactionRegistry,
+  type ProcessReaction,
 } from '../contracts/process-reaction.js';
 import { initializeDatabase } from '../persistence/database.js';
-import {
-  createProcessReactionRegistry,
-  registerAdapter,
-  type WebhookAdapter,
-} from '../../adapters/registry.js';
 import {
   createBridgekitProcessReactionRegistry,
 } from '../../systems/contribution.js';
@@ -35,6 +31,33 @@ import {
 } from '../../systems/app/entity-persistence.js';
 
 let sequence = 0;
+const adapterRegistry = new Map<
+  string,
+  Array<{ event: string; adapter: ProcessReaction }>
+>();
+
+function registerAdapter(
+  system: string,
+  event: string,
+  adapter: ProcessReaction,
+): void {
+  const contributions = adapterRegistry.get(system) ?? [];
+  contributions.push({ event, adapter });
+  adapterRegistry.set(system, contributions);
+}
+
+function createProcessReactionRegistry(): ProcessReactionRegistry {
+  const registry = new ProcessReactionRegistry();
+  for (const [sourceSystem, contributions] of adapterRegistry) {
+    for (const contribution of contributions) {
+      registry.register(
+        { sourceSystem, event: contribution.event },
+        contribution.adapter,
+      );
+    }
+  }
+  return registry;
+}
 
 function uniqueSystem(): string {
   sequence += 1;
@@ -48,7 +71,7 @@ function adapter(
     internalId: string;
     externalId?: string;
   },
-): WebhookAdapter {
+): ProcessReaction {
   return {
     name: `${targetSystem}-adapter`,
     targetSystem,
@@ -57,7 +80,7 @@ function adapter(
     },
     transform(_trigger, _prepared) {
       return {
-        operation: 'createEmployee',
+        operation: 'learning.createEmployee',
         payload: {
           employeeId: 'employee-1',
           firstName: 'Avery',
@@ -136,14 +159,14 @@ describe('TriggerProcessor', () => {
         action_index: 0,
         target_system: 'learning',
         transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
-        operation: 'createEmployee',
+        operation: 'learning.createEmployee',
         status: 'PENDING',
       },
       {
         action_index: 1,
         target_system: 'payroll',
         transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
-        operation: 'createEmployee',
+        operation: 'learning.createEmployee',
         status: 'PENDING',
       },
     ]);
@@ -174,7 +197,7 @@ describe('TriggerProcessor', () => {
     `).all(id)).toEqual([{
       action_index: 0,
       target_system: 'learning',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
     }]);
   });
 
@@ -284,7 +307,7 @@ describe('TriggerProcessor', () => {
       },
       transform() {
         return {
-          operation: 'createEmployee',
+          operation: 'learning.createEmployee',
           targetId: 'unexpected-target',
           payload: {
             employeeId: 'employee-1',
@@ -319,7 +342,7 @@ describe('TriggerProcessor', () => {
         throw new Error('temporarily unavailable');
       },
       transform() {
-        return { operation: 'createEmployee', payload: {} };
+        return { operation: 'learning.createEmployee', payload: {} };
       },
     });
     const id = insertTrigger(system, 'created');
@@ -487,7 +510,7 @@ describe('TriggerProcessor', () => {
       },
       transform() {
         return {
-          operation: 'createEmployee',
+          operation: 'learning.createEmployee',
           payload: {
             employeeId: 'employee-1',
             firstName: 'Avery',
@@ -527,7 +550,7 @@ describe('TriggerProcessor', () => {
         );
       },
       transform() {
-        return { operation: 'createEmployee', payload: {} };
+        return { operation: 'learning.createEmployee', payload: {} };
       },
     });
     const invalid = insertTrigger(terminal, 'created');
@@ -571,7 +594,7 @@ describe('TriggerProcessor', () => {
         throw new Error('database unavailable');
       },
       transform() {
-        return { operation: 'createEmployee', payload: {} };
+        return { operation: 'learning.createEmployee', payload: {} };
       },
     });
     const id = insertTrigger(system, 'created');

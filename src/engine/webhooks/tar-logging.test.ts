@@ -18,10 +18,9 @@ import { TARLogger } from './tar-logger.js';
 import { TriggerProcessor } from './trigger-processor.js';
 import { MockAppClient } from './app-client.js';
 import {
-  createProcessReactionRegistry,
-  registerAdapter,
-  type WebhookAdapter,
-} from '../../adapters/registry.js';
+  ProcessReactionRegistry,
+  type ProcessReaction,
+} from '../contracts/process-reaction.js';
 import {
   createBridgekitProcessReactionRegistry,
 } from '../../systems/contribution.js';
@@ -38,6 +37,27 @@ import {
 } from '../../systems/app/entity-persistence.js';
 
 const TEST_SECRET = 'test-webhook-secret';
+const registeredAdapters: Array<{
+  sourceSystem: string;
+  event: string;
+  adapter: ProcessReaction;
+}> = [];
+
+function registerAdapter(
+  sourceSystem: string,
+  event: string,
+  adapter: ProcessReaction,
+): void {
+  registeredAdapters.push({ sourceSystem, event, adapter });
+}
+
+function createProcessReactionRegistry(): ProcessReactionRegistry {
+  const registry = new ProcessReactionRegistry();
+  for (const { sourceSystem, event, adapter } of registeredAdapters) {
+    registry.register({ sourceSystem, event }, adapter);
+  }
+  return registry;
+}
 
 function initializeDatabase(dbPath?: string): Database.Database {
   return initializeDatabaseWithContribution(
@@ -70,7 +90,7 @@ interface ResultRow {
   created_at: string;
 }
 
-const testAdapter: WebhookAdapter = {
+const testAdapter: ProcessReaction = {
   name: 'tar-logging-test-adapter',
   targetSystem: 'cornerstone',
   async prepare(trigger) {
@@ -78,7 +98,7 @@ const testAdapter: WebhookAdapter = {
   },
   transform(_trigger, _prepared) {
     return {
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
       payload: {
         employeeId: 'emp-123',
         firstName: 'Jane',

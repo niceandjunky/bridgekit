@@ -19,10 +19,6 @@ const testDbPath = path.join(
   __dirname,
   '../../../.test-data/processing-worker.db',
 );
-const entityPersistenceModule = path.join(
-  __dirname,
-  '../../systems/app/entity-persistence.ts',
-);
 const systemContributionModule = path.join(
   __dirname,
   '../../systems/contribution.ts',
@@ -67,7 +63,6 @@ describe('runProcessingWorker', () => {
       dbPath: testDbPath,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
-      entityPersistenceModules: [entityPersistenceModule],
       processReactionModules: [systemContributionModule],
     });
 
@@ -94,7 +89,7 @@ describe('runProcessingWorker', () => {
     expect(trigger.status).toBe('processed');
     expect(action).toMatchObject({
       status: 'PENDING',
-      operation: 'createEmployee',
+      operation: 'learning.createEmployee',
     });
     expect(JSON.parse(action.transformed_payload)).toMatchObject({
       employeeId: 'employee-1',

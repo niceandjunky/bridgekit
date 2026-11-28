@@ -5,16 +5,14 @@ import {
   HrEmployeeUpdatedToLearningAdapter,
   hrEmployeeUpdatedToLearningProcess,
 } from './hr-employee-updated.js';
-import type {
-  WebhookAdapterContext,
-  WebhookTrigger,
-} from '../../../adapters/registry.js';
 import {
-  createProcessReactionRegistry,
+  ProcessReactionRegistry,
   registerProcessReactionContributions,
-} from '../../../adapters/registry.js';
+  type ProcessReactionContext,
+  type ProcessReactionTrigger,
+} from '../../../engine/contracts/process-reaction.js';
 
-function trigger(overrides: Record<string, unknown> = {}): WebhookTrigger {
+function trigger(overrides: Record<string, unknown> = {}): ProcessReactionTrigger {
   return {
     transactionId: 'transaction-1',
     system: 'hr',
@@ -32,7 +30,7 @@ function trigger(overrides: Record<string, unknown> = {}): WebhookTrigger {
   };
 }
 
-function context(appClient: MockAppClient): WebhookAdapterContext {
+function context(appClient: MockAppClient): ProcessReactionContext {
   return {
     transactionId: 'transaction-1',
     system: 'hr',
@@ -45,7 +43,7 @@ function context(appClient: MockAppClient): WebhookAdapterContext {
 
 describe('HrEmployeeUpdatedToLearningAdapter', () => {
   it('is registered for production HR employee-updated events', () => {
-    const registry = createProcessReactionRegistry();
+    const registry = new ProcessReactionRegistry();
     registerProcessReactionContributions(
       registry,
       [hrEmployeeUpdatedToLearningProcess],
@@ -94,7 +92,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     const operation = adapter.transform(source, prepared, adapterContext);
 
     expect(operation).toEqual({
-      operation: 'updateEmployee',
+      operation: 'learning.updateEmployee',
       targetId: 'learning-employee-42',
       payload: {
         firstName: 'Avery',
@@ -184,7 +182,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     const prepared = await adapter.prepare(source, adapterContext);
 
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
-      operation: 'updateEmployee',
+      operation: 'learning.updateEmployee',
       targetId: 'learning-employee-42',
       payload: {
         firstName: 'Avery',

@@ -8,7 +8,7 @@
 
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
-import type { MappingIntent } from '../../adapters/registry.js';
+import type { MappingIntent } from '../contracts/process-reaction.js';
 import type { ActionOperation } from '../contracts/action-operation.js';
 
 export class TriggerLogError extends Error {

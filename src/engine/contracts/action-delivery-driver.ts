@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ActionOperation } from './action-operation.js';
-import type { SystemConfig } from '../../env.js';
 
 export type ActionDeliveryConnectionType = 'sqlite' | 'api';
+
+export interface SqliteSystemConnection {
+  type: 'sqlite';
+  connectionString: string;
+}
+
+export interface ApiSystemConnection {
+  type: 'api';
+  apiUrl: string;
+  apiToken?: string;
+}
+
+export type SystemConnection = SqliteSystemConnection | ApiSystemConnection;
+export type SystemConnections = Readonly<Record<string, SystemConnection>>;
 
 export interface DeliveryRequest {
   targetSystem: string;
@@ -33,7 +46,7 @@ export interface ActionDeliveryDriver {
 }
 
 export interface ActionDeliveryDriverFactoryContext {
-  connection: SystemConfig;
+  connection: SystemConnection;
   mockOutbound: boolean;
 }
 
@@ -84,7 +97,7 @@ export class ActionDeliveryDriverRegistry {
 
 export function createActionDeliveryDriverRegistry(
   contributions: readonly ActionDeliveryDriverContribution[],
-  systemConnections: Readonly<Record<string, SystemConfig>>,
+  systemConnections: SystemConnections,
   mockOutbound = false,
 ): ActionDeliveryDriverRegistry {
   const registry = new ActionDeliveryDriverRegistry();

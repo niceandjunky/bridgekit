@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ZodError } from 'zod';
 import type { AppPersistence } from '../persistence/database.js';
-import {
-  type TransformedOperation,
-  type WebhookAdapter,
-  type WebhookAdapterContext,
-  type WebhookTrigger,
-} from '../../adapters/registry.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
 import { config } from '../../env.js';
-import type { DeliveryFn } from './action-delivery.js';
 import type {
+  ProcessReaction,
+  ProcessReactionContext,
+  ProcessReactionOutput,
   ProcessReactionRegistry,
+  ProcessReactionTrigger,
 } from '../contracts/process-reaction.js';
 import {
   type ActionOperationRegistry,
@@ -31,10 +28,6 @@ export {
 
 export interface TriggerProcessorOptions {
   appClient: AppClient;
-  /** @deprecated Trigger Processing never performs delivery. */
-  deliver?: DeliveryFn;
-  /** @deprecated Configure the Action Delivery worker instead. */
-  learningClient?: unknown;
   tarLogger?: TARLogger;
   claimTimeoutMs?: number;
   batchSize?: number;
@@ -149,7 +142,7 @@ export class TriggerProcessor {
     } catch (error) {
       throw new TriggerProcessingError('INVALID_INPUT', error, false);
     }
-    const trigger: WebhookTrigger = {
+    const trigger: ProcessReactionTrigger = {
       transactionId: candidate.id,
       system: candidate.source_system,
       event: candidate.event_type,
@@ -159,7 +152,7 @@ export class TriggerProcessor {
     const actions: Array<{
       actionIndex: number;
       targetSystem: string;
-      operation: TransformedOperation;
+      operation: ProcessReactionOutput;
     }> = [];
     for (const { reaction, actionIndex } of
       this.options.processReactionRegistry.find({
@@ -233,15 +226,15 @@ export class TriggerProcessor {
   }
 
   private async prepareAction(
-    trigger: WebhookTrigger,
-    adapter: WebhookAdapter,
+    trigger: ProcessReactionTrigger,
+    adapter: ProcessReaction,
     actionIndex: number,
   ): Promise<{
     actionIndex: number;
     targetSystem: string;
-    operation: TransformedOperation;
+    operation: ProcessReactionOutput;
   }> {
-    const context: WebhookAdapterContext = {
+    const context: ProcessReactionContext = {
       transactionId: trigger.transactionId,
       system: trigger.system,
       event: trigger.event,
@@ -274,10 +267,10 @@ export class TriggerProcessor {
     } catch (error) {
       throw new TriggerProcessingError('TRANSFORMATION', error, false);
     }
-    let operation: TransformedOperation;
+    let operation: ProcessReactionOutput;
     try {
       this.operationRegistry.validateProcessOutput(output);
-      if (!isTransformedOperation(output)) {
+      if (!isProcessReactionOutput(output)) {
         throw new Error(
           'Process output must include operation and payload properties',
         );
@@ -294,9 +287,9 @@ export class TriggerProcessor {
   }
 }
 
-function isTransformedOperation(
+function isProcessReactionOutput(
   input: unknown,
-): input is TransformedOperation {
+): input is ProcessReactionOutput {
   return (
     typeof input === 'object'
     && input !== null

@@ -10,20 +10,7 @@ export class AppClientError extends Error {
   public readonly cause: unknown;
 
   public constructor(
-    public readonly operation:
-      | 'resolveCanonicalIdentity'
-      | 'resolveMapping'
-      | 'replaceMapping'
-      | 'archiveMapping'
-      | 'archiveMappingByExternalId'
-      | 'createPerson'
-      | 'loadPerson'
-      | 'updatePersonProjection'
-      | 'createEmployee'
-      | 'loadEmployee'
-      | 'updateEmployeeProjection'
-      | 'softDeletePerson'
-      | 'softDeleteEmployee',
+    public readonly operation: string,
     public readonly reason: AppClientErrorReason,
     cause: unknown,
   ) {

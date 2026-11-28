@@ -9,8 +9,7 @@ export const serializableActionOperationContractSchema = z.object({
   operation: z.string(),
   processOutputSchema: z.record(z.string(), z.unknown()),
   driverInputSchema: z.record(z.string(), z.unknown()),
-  legacyCompatibility: z.boolean().optional(),
-});
+}).strict();
 
 export type SerializableActionOperationContract =
   z.infer<typeof serializableActionOperationContractSchema>;
@@ -39,15 +38,7 @@ export class ActionOperationRegistry {
     return this.add(contract);
   }
 
-  /** Registers an explicitly supported legacy identifier during migration. */
-  public registerCompatibility(contract: ActionOperationContract): this {
-    return this.add(contract, true);
-  }
-
-  private add(
-    contract: ActionOperationContract,
-    legacyCompatibility = false,
-  ): this {
+  private add(contract: ActionOperationContract): this {
     if (this.contracts.has(contract.operation)) {
       throw new ActionOperationContractError(
         `DUPLICATE_OPERATION: ${contract.operation}`,
@@ -57,7 +48,6 @@ export class ActionOperationRegistry {
     this.contracts.set(contract.operation, {
       definition: {
         ...contract,
-        ...(legacyCompatibility ? { legacyCompatibility: true } : {}),
       },
       processOutputSchema: z.fromJSONSchema(
         contract.processOutputSchema,
@@ -88,11 +78,7 @@ export class ActionOperationRegistry {
   ): ActionOperationRegistry {
     const registry = new ActionOperationRegistry();
     for (const contract of contracts) {
-      if (contract.legacyCompatibility === true) {
-        registry.registerCompatibility(contract);
-      } else {
-        registry.register(contract);
-      }
+      registry.register(contract);
     }
     return registry;
   }
@@ -125,11 +111,7 @@ export function registerActionOperationContributions(
   contributions: readonly ActionOperationContract[],
 ): void {
   for (const operation of contributions) {
-    if (operation.legacyCompatibility === true) {
-      registry.registerCompatibility(operation);
-    } else {
-      registry.register(operation);
-    }
+    registry.register(operation);
   }
 }
 

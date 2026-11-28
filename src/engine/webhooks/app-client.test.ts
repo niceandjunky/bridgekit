@@ -6,12 +6,9 @@ import {
 } from '../persistence/database.js';
 import {
   AppClientError,
-  AppDatabaseClient as BaseAppDatabaseClient,
-  MockAppClient,
 } from './app-client.js';
 import {
   createEntityPersistenceContribution,
-  type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import {
   personEmployeeEntityPersistence,
@@ -19,16 +16,10 @@ import {
 import {
   getPersonEmployeeRegistry,
 } from '../../systems/contracts/person-employee.registry.js';
-
-class AppDatabaseClient extends BaseAppDatabaseClient {
-  public constructor(
-    database: DatabaseConnection,
-    contribution: EntityPersistenceContribution =
-      personEmployeeEntityPersistence,
-  ) {
-    super(database, contribution);
-  }
-}
+import {
+  AppDatabaseClient,
+  MockAppClient,
+} from '../../systems/app/client.js';
 
 function initializeDatabase(dbPath: string): DatabaseConnection {
   return initializeDatabaseWithContribution(

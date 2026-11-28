@@ -10,6 +10,7 @@ import { bootstrap, getSystemConnection } from './bootstrap.js';
 describe('bootstrap', () => {
   it('constructs a Driver registry from host factories and configured bindings', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const driver = {
@@ -75,7 +76,7 @@ describe('bootstrap', () => {
         },
       },
       actionDeliveryDriverModules: expect.arrayContaining([
-        expect.stringMatching(/action-delivery-drivers\.(?:js|ts)$/),
+        expect.stringMatching(/contribution\.(?:js|ts)$/),
         '/fixtures/host-contribution.js',
       ]),
     }));
@@ -89,6 +90,7 @@ describe('bootstrap', () => {
 
   it('uses a tokenless custom Driver when compatibility auth is unavailable', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const driver = {
@@ -143,6 +145,7 @@ describe('bootstrap', () => {
 
   it('passes operation contracts to both durable worker jobs', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const createWorkerScheduler = vi.fn().mockReturnValue({
@@ -196,6 +199,7 @@ describe('bootstrap', () => {
 
   it('composes a validated host contribution before APP database initialization', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const contractRegistry = {
@@ -287,6 +291,7 @@ describe('bootstrap', () => {
 
   it('adds a host contribution beside the legacy HR and Learning contracts', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
 
@@ -331,6 +336,7 @@ describe('bootstrap', () => {
 
   it('adds contributed Systems to runtime environment validation', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const validateSystemConfigs = vi.fn().mockReturnValue({
@@ -381,6 +387,7 @@ describe('bootstrap', () => {
 
   it('validates a partial contribution against legacy registrations', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
 
@@ -453,6 +460,7 @@ describe('bootstrap', () => {
 
   it('exposes one validated contract registry for runtime consumers', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const contractRegistry = {
@@ -498,6 +506,7 @@ describe('bootstrap', () => {
 
   it('fails explicitly when a runtime capability lookup is not configured', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
 
@@ -587,6 +596,7 @@ describe('bootstrap', () => {
 
   it('validates environment variables for the injected registry', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
 
@@ -617,6 +627,7 @@ describe('bootstrap', () => {
   it('initializes and probes the APP database from validated configuration', async () => {
     const queryProbe = vi.fn().mockReturnValue({ ok: 1 });
     const database = {
+      checkHealth: queryProbe,
       prepare: vi.fn().mockReturnValue({ get: queryProbe }),
     } as unknown as DatabaseConnection;
     const initializeDatabase = vi.fn().mockReturnValue(database);
@@ -673,10 +684,8 @@ describe('bootstrap', () => {
   it('closes the APP database when its connectivity probe fails', async () => {
     const close = vi.fn();
     const database = {
-      prepare: vi.fn().mockReturnValue({
-        get: vi.fn(() => {
-          throw new Error('database is read-only');
-        }),
+      checkHealth: vi.fn(() => {
+        throw new Error('database is read-only');
       }),
       close,
     } as unknown as DatabaseConnection;
@@ -704,6 +713,7 @@ describe('bootstrap', () => {
 
   it('records unavailable external systems without blocking startup', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const initializeSystemConnection = vi.fn()
@@ -749,6 +759,7 @@ describe('bootstrap', () => {
 
   it('starts configured workers and logs the startup summary', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const start = vi.fn();
@@ -797,7 +808,7 @@ describe('bootstrap', () => {
       '[bootstrap] Enabled systems: app, hr, learning',
     );
     expect(info).toHaveBeenCalledWith(
-      '[bootstrap] Sync policies: hr -> learning (Employee), hr -> crm (Employee)',
+      '[bootstrap] Sync policies: hr -> learning (Employee)',
     );
     expect(info).toHaveBeenCalledWith(
       '[bootstrap] Workers: poll-hr (1000ms), reconcile-hr-learning (2000ms)',
@@ -806,6 +817,7 @@ describe('bootstrap', () => {
 
   it('passes the validated APP database path to default workers', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const createWorkerScheduler = vi.fn().mockReturnValue({
@@ -885,6 +897,7 @@ describe('bootstrap', () => {
 
   it('passes a validated Learning SQLite connection to Action Delivery', async () => {
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
     } as unknown as DatabaseConnection;
     const createWorkerScheduler = vi.fn().mockReturnValue({
@@ -922,6 +935,7 @@ describe('bootstrap', () => {
   it('closes the APP database when worker initialization fails', async () => {
     const close = vi.fn();
     const database = {
+      checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
       close,
     } as unknown as DatabaseConnection;

@@ -11,9 +11,6 @@ import {
   type EntityPersistenceContribution,
 } from '../../engine/contracts/entity-persistence.js';
 import {
-  AppDatabaseClient as EngineAppDatabaseClient,
-} from '../../engine/webhooks/app-client.js';
-import {
   getPersonEmployeeRegistry,
 } from '../contracts/person-employee.registry.js';
 import type {
@@ -59,17 +56,4 @@ export function initializeAppPersistence(
   );
 }
 
-export class AppDatabaseClient extends EngineAppDatabaseClient {
-  public constructor(
-    database: AppPersistence,
-    contribution: EntityPersistenceContribution =
-      personEmployeeEntityPersistence,
-  ) {
-    super(database, contribution === personEmployeeEntityPersistence
-      ? contribution
-      : mergeEntityPersistenceContributions(
-        personEmployeeEntityPersistence,
-        contribution,
-      ));
-  }
-}
+export { AppDatabaseClient } from './client.js';
