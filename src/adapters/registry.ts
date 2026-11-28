@@ -116,16 +116,12 @@ export function findAdapters(
   event: string,
   contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
 ): MatchedAdapter[] {
-  const defaultRegistry = getDefaultRegistry(contractRegistry);
-  const adapters = [
-    ...(defaultRegistry[system]?.[event] ?? []),
-    ...(dynamicRegistry[system]?.[event] ?? []),
-  ];
-  return [...adapters]
-    .sort((a, b) =>
-      a.targetSystem.localeCompare(b.targetSystem) || a.name.localeCompare(b.name),
-    )
-    .map((adapter, actionIndex) => ({ adapter, actionIndex }));
+  return createProcessReactionRegistry(contractRegistry)
+    .find({ sourceSystem: system, event })
+    .map(({ reaction, actionIndex }) => ({
+      adapter: reaction,
+      actionIndex,
+    }));
 }
 
 export function createProcessReactionRegistry(
