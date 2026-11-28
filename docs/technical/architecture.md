@@ -99,6 +99,13 @@ HTTP ingestion -> APP Database
   concrete HR, Learning, Zellis, or Cornerstone implementations.
 - A host composition root supplies the registries and ordered migrations used by
   requests and workers. Modules must not mutate global registries on import.
+- Trigger Processing receives an injected Process Reaction registry. Reactions
+  are contributed for a source Business Event and sorted by target System,
+  then reaction name, to assign stable zero-based Action indexes.
+- Callable host reactions use an explicit module reference at startup. The
+  isolated processing worker imports that host-owned module and reconstructs
+  the validated registry instead of transferring functions out of the
+  composition root.
 - System modules depend on public engine contracts, never worker, database-row,
   Fastify, or Bree implementation details.
 - The engine owns retry execution and records each outbound attempt. Drivers

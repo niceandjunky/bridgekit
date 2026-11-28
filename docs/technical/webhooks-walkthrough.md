@@ -18,7 +18,7 @@ The webhook path durably records a Trigger before acknowledgement. The APP Datab
 
 ## 4. Construct Actions
 
-The Trigger Processing stage resolves registered Adapters and atomically records the complete Action set. Follow its Current claim and retry ownership in the [runtime worker lifecycle](./runtime.md#trigger-processing).
+The Trigger Processing stage selects matching destination Process Reactions from its injected registry and atomically records the complete Action set. Follow its Current claim and retry ownership in the [runtime worker lifecycle](./runtime.md#trigger-processing).
 
 Adapter responsibility and the separation of preparation, transformation, and delivery are recorded in [ADR-0006](../adr/0006-async-trigger-processing-and-adapter-preparation.md).
 

@@ -42,6 +42,13 @@ import {
 import type {
   ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
+import {
+  createProcessReactionRegistry,
+  registerProcessReactionContributions,
+} from '../adapters/registry.js';
+import type {
+  ProcessReactionRegistry,
+} from '../engine/contracts/process-reaction.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -51,6 +58,7 @@ export interface BootstrapContext {
   scheduler: WorkerScheduler;
   contractRegistry: ContractRegistry;
   operationRegistry: ActionOperationRegistry;
+  processReactionRegistry: ProcessReactionRegistry;
   contribution?: HostContribution;
 }
 
@@ -127,6 +135,7 @@ export interface BootstrapDependencies {
 
 export interface BootstrapOptions {
   contribution?: HostContributionInput;
+  processReactionModule?: string;
   registry?: Readonly<Record<string, SystemRegistryEntry>>;
   policies?: readonly SyncPolicy[];
   environment?: Readonly<Record<string, string | undefined>>;
@@ -141,6 +150,7 @@ const workerExtension = path.extname(modulePath);
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
   operationRegistry: ActionOperationRegistry,
+  processReactionModule?: string,
 ): readonly BootstrapWorker[] {
   const appConfig = systemConfigs.app;
   if (!appConfig) {
@@ -179,6 +189,9 @@ function createDefaultWorkerJobs(
           dbPath: appConnection,
           driver: appConfig.type,
           operationContracts: operationRegistry.serialize(),
+          ...(processReactionModule === undefined
+            ? {}
+            : { processReactionModule }),
         },
       },
     },
@@ -283,6 +296,7 @@ export async function bootstrap(
 
   let contractRegistry: ContractRegistry;
   let operationRegistry: ActionOperationRegistry;
+  let processReactionRegistry: ProcessReactionRegistry;
   let contribution: HostContribution | undefined;
   let registry = options.registry ?? SYSTEM_REGISTRY;
   try {
@@ -331,6 +345,20 @@ export async function bootstrap(
     operationRegistry = createPersonEmployeeActionOperationRegistry();
     for (const operation of contribution?.operations ?? []) {
       operationRegistry.register(operation);
+    }
+    processReactionRegistry = createProcessReactionRegistry(contractRegistry);
+    registerProcessReactionContributions(
+      processReactionRegistry,
+      contribution?.processes ?? [],
+    );
+    if (
+      contribution?.processes.length
+      && options.processReactionModule === undefined
+      && options.workerJobs === undefined
+    ) {
+      throw new Error(
+        'Process Reaction contributions require a processReactionModule for isolated workers',
+      );
     }
   } catch (error) {
     throw bootstrapError(1, 'registry validation', error);
@@ -407,7 +435,13 @@ export async function bootstrap(
   }
 
   const workers = options.workerJobs
-    ?? createDefaultWorkerJobs(systemConfigs, operationRegistry);
+    ?? createDefaultWorkerJobs(
+      systemConfigs,
+      operationRegistry,
+      contribution?.processes.length
+        ? options.processReactionModule
+        : undefined,
+    );
   let scheduler: WorkerScheduler | undefined;
   try {
     scheduler = dependencies.createWorkerScheduler({
@@ -479,6 +513,7 @@ export async function bootstrap(
     scheduler,
     contractRegistry,
     operationRegistry,
+    processReactionRegistry,
     ...(contribution === undefined ? {} : { contribution }),
   };
 }

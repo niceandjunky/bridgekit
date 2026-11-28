@@ -15,6 +15,9 @@ import { TARLogger } from '../webhooks/tar-logger.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { bootstrap, type BootstrapContext } from './bootstrap.js';
 import type { ContractRegistry } from './contracts/types.js';
+import {
+  createProcessReactionRegistry,
+} from '../adapters/registry.js';
 
 const environment = {
   APP_CONNECTION_TYPE: 'sqlite',
@@ -113,7 +116,7 @@ describe('bootstrap integration', () => {
 
     const processor = new TriggerProcessor(context.database, {
       appClient: new AppDatabaseClient(context.database),
-      contractRegistry,
+      processReactionRegistry: createProcessReactionRegistry(contractRegistry),
       operationRegistry: context.operationRegistry,
     });
     expect(await processor.processPending()).toBe(0);

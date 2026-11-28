@@ -23,6 +23,9 @@ export {
   ActionOperationContractError,
   ActionOperationRegistry,
 } from './engine/contracts/action-operation.js';
+export {
+  ProcessReactionRegistry,
+} from './engine/contracts/process-reaction.js';
 export type {
   BootstrapContext,
   BootstrapOptions,
@@ -45,6 +48,13 @@ export type {
   ActionOperationContract,
   SerializableActionOperationContract,
 } from './engine/contracts/action-operation.js';
+export type {
+  BusinessEvent,
+  MatchedProcessReaction,
+  ProcessReaction,
+  ProcessReactionContext,
+  ProcessReactionTrigger,
+} from './engine/contracts/process-reaction.js';
 
 // New decomposed classes (Phase 1)
 export { PayloadValidator, ValidationError } from './webhooks/payload-validator.js';
