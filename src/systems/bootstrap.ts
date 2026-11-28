@@ -42,6 +42,12 @@ import {
 import type {
   ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
+import {
+  createProcessReactionRegistry,
+} from '../adapters/registry.js';
+import type {
+  ProcessReactionRegistry,
+} from '../engine/contracts/process-reaction.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -51,6 +57,7 @@ export interface BootstrapContext {
   scheduler: WorkerScheduler;
   contractRegistry: ContractRegistry;
   operationRegistry: ActionOperationRegistry;
+  processReactionRegistry: ProcessReactionRegistry;
   contribution?: HostContribution;
 }
 
@@ -283,6 +290,7 @@ export async function bootstrap(
 
   let contractRegistry: ContractRegistry;
   let operationRegistry: ActionOperationRegistry;
+  let processReactionRegistry: ProcessReactionRegistry;
   let contribution: HostContribution | undefined;
   let registry = options.registry ?? SYSTEM_REGISTRY;
   try {
@@ -331,6 +339,25 @@ export async function bootstrap(
     operationRegistry = createPersonEmployeeActionOperationRegistry();
     for (const operation of contribution?.operations ?? []) {
       operationRegistry.register(operation);
+    }
+    processReactionRegistry = createProcessReactionRegistry(contractRegistry);
+    for (const process of contribution?.processes ?? []) {
+      if (process.targetSystem === undefined) {
+        throw new Error(
+          `Process Reaction ${process.name} requires a target System`,
+        );
+      }
+      processReactionRegistry.register({
+        sourceSystem: process.sourceSystem,
+        event: process.event,
+      }, {
+        name: process.name,
+        targetSystem: process.targetSystem,
+        prepare: (trigger, context) =>
+          process.process.prepare(trigger, context),
+        transform: (trigger, prepared, context) =>
+          process.process.transform(trigger, prepared, context),
+      });
     }
   } catch (error) {
     throw bootstrapError(1, 'registry validation', error);
@@ -479,6 +506,7 @@ export async function bootstrap(
     scheduler,
     contractRegistry,
     operationRegistry,
+    processReactionRegistry,
     ...(contribution === undefined ? {} : { contribution }),
   };
 }

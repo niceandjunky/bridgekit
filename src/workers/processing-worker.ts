@@ -20,6 +20,9 @@ import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
 import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
 import {
+  createProcessReactionRegistry,
+} from '../adapters/registry.js';
+import {
   ActionOperationRegistry,
   serializableActionOperationContractSchema,
   type SerializableActionOperationContract,
@@ -56,7 +59,7 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       maxAttempts: config.triggerProcessingMaxAttempts,
-      contractRegistry,
+      processReactionRegistry: createProcessReactionRegistry(contractRegistry),
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,
       ),
