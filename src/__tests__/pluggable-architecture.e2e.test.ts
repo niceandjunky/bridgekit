@@ -960,7 +960,7 @@ describe('pluggable architecture runtime e2e', () => {
       branchEnvironment: {
         LEARNING_API_URL: 'https://learning.example.test',
       },
-      expectedError: 'LEARNING_API_TOKEN is required for api system learning',
+      expectedError: 'Driver learning-api requires runtime configuration: apiToken',
     },
   ])('rejects an incomplete Learning $connection target configuration',
     async ({ connection, branchEnvironment, expectedError }) => {
