@@ -28,4 +28,3 @@ export function oauthAuthentication(
     headers.Authorization = `Bearer ${token}`;
   };
 }
-
