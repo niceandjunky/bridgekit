@@ -7,7 +7,7 @@ import {
   loadMatchingRules,
   matchRecords,
   type MatchingRules,
-} from './employee.matching-rules';
+} from './employee.js';
 
 describe('employee matching rules', () => {
   it('configures the employee identity fields', () => {

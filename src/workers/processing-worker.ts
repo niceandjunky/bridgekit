@@ -52,6 +52,7 @@ export interface ProcessingWorkerData {
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   operationContracts: readonly SerializableActionOperationContract[];
   processReactionModule?: string;
+  processReactionModules?: readonly string[];
   entityPersistenceModules?: readonly string[];
   contractRegistryModules?: readonly string[];
 }
@@ -61,6 +62,7 @@ const processingWorkerDataSchema = z.object({
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
   processReactionModule: z.string().min(1).optional(),
+  processReactionModules: z.array(z.string().min(1)).optional(),
   entityPersistenceModules: z.array(z.string().min(1)).optional(),
   contractRegistryModules: z.array(z.string().min(1)).optional(),
 });
@@ -72,7 +74,9 @@ async function runProcessingWorker(
   configData?: ProcessingWorkerData,
 ): Promise<number> {
   const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
-  let contribution: ReturnType<typeof validateHostContribution> | undefined;
+  const contributions: Array<
+    ReturnType<typeof validateHostContribution>
+  > = [];
   let registryConfiguration: RegistryConfiguration = {
     systems: [],
     canonicalEntities: [],
@@ -99,14 +103,21 @@ async function runProcessingWorker(
       createEntityPersistenceContribution(contributionModule.default),
     );
   }
-  if (configData?.processReactionModule !== undefined) {
-    const contributionModule = await import(
-      configData.processReactionModule
-    ) as { default: HostContributionInput };
-    contribution = validateHostContribution(
+  const processReactionModules = [
+    ...(configData?.processReactionModules ?? []),
+    ...(configData?.processReactionModule === undefined
+      ? []
+      : [configData.processReactionModule]),
+  ];
+  for (const modulePath of processReactionModules) {
+    const contributionModule = await import(modulePath) as {
+      default: HostContributionInput;
+    };
+    const contribution = validateHostContribution(
       contributionModule.default,
       registryConfiguration,
     );
+    contributions.push(contribution);
     registryConfiguration = mergeRegistryConfigurations(
       registryConfiguration,
       contribution,
@@ -127,8 +138,8 @@ async function runProcessingWorker(
       throw new Error('Operation contracts are required for processing workers');
     }
     const processReactionRegistry =
-      createProcessReactionRegistry(contractRegistry);
-    if (contribution !== undefined) {
+      createProcessReactionRegistry();
+    for (const contribution of contributions) {
       registerProcessReactionContributions(
         processReactionRegistry,
         contribution.processes,

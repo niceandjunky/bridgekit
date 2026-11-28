@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { MockAppClient } from '../webhooks/app-client.js';
+import { MockAppClient } from '../../../webhooks/app-client.js';
 import {
   HrEmployeeUpdatedToLearningAdapter,
-} from './hr-employee-updated-to-learning.adapter.js';
+  hrEmployeeUpdatedToLearningProcess,
+} from './hr-employee-updated.js';
 import type {
   WebhookAdapterContext,
   WebhookTrigger,
-} from './registry.js';
-import { findAdapters } from './registry.js';
+} from '../../../adapters/registry.js';
+import {
+  createProcessReactionRegistry,
+  registerProcessReactionContributions,
+} from '../../../adapters/registry.js';
 
 function trigger(overrides: Record<string, unknown> = {}): WebhookTrigger {
   return {
@@ -41,8 +45,17 @@ function context(appClient: MockAppClient): WebhookAdapterContext {
 
 describe('HrEmployeeUpdatedToLearningAdapter', () => {
   it('is registered for production HR employee-updated events', () => {
+    const registry = createProcessReactionRegistry();
+    registerProcessReactionContributions(
+      registry,
+      [hrEmployeeUpdatedToLearningProcess],
+    );
+
     expect(
-      findAdapters('hr', 'employee-updated').map(({ adapter }) => adapter.name),
+      registry.find({
+        sourceSystem: 'hr',
+        event: 'employee-updated',
+      }).map(({ reaction }) => reaction.name),
     ).toEqual(['hr-employee-updated-to-learning']);
   });
 

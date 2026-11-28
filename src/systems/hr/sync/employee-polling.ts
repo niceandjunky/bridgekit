@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from 'crypto';
+import type {
+  AppPersistence,
+} from '../../../db/database.js';
+import {
+  hrEmployeeRecordSchema,
+  type HrEmployeeRecord,
+} from '../entities/employee.js';
+
+export const EmployeeSchema = hrEmployeeRecordSchema;
+export type Employee = HrEmployeeRecord;
+
+export interface PollingProcess {
+  name: string;
+  intervalMs: number;
+  run(): Promise<void>;
+}
+
+export type PollingProcessRegistry = Map<
+  string,
+  PollingProcess
+>;
+
+export type PollingWorkerInterface = PollingProcess;
+
+export interface HrDatabase {
+  prepare(sql: string): {
+    all(...params: unknown[]): unknown[];
+  };
+}
+
+export interface PollHrEmployeesOptions {
+  appDatabase: AppPersistence;
+  hrDatabase: HrDatabase;
+  syncRunId?: string;
+}
+
+export interface PollHrEmployeesResult {
+  syncRunId: string;
+  recordCount: number;
+  status: 'SUCCESS';
+}
+
+export interface HrEmployeePollingDependencies {
+  appDatabase: AppPersistence;
+  hrDatabase: HrDatabase;
+  syncRunId?: string;
+}
+
+const HR_SYSTEM_ID = 'system-hr';
+const EMPLOYEE_ENTITY_ID = 'entity-employee';
+
+export async function pollHrEmployees(
+  options: PollHrEmployeesOptions,
+): Promise<PollHrEmployeesResult> {
+  const syncRunId = options.syncRunId ?? randomUUID();
+  const pollingRunId = randomUUID();
+
+  try {
+    if (!options.appDatabase.open) {
+      throw new Error('APP database is unavailable');
+    }
+
+    options.appDatabase.ensurePollingEntities();
+    options.appDatabase.beginPollingRun(
+      pollingRunId,
+      HR_SYSTEM_ID,
+      EMPLOYEE_ENTITY_ID,
+    );
+
+    const rows = options.hrDatabase.prepare(
+      'SELECT * FROM employees',
+    ).all() as Array<Record<string, unknown>>;
+
+    const employees = rows.map((row) => EmployeeSchema.parse({
+      id: row.id,
+      email: row.email,
+      firstName: row.firstName ?? row.first_name,
+      lastName: row.lastName ?? row.last_name,
+    }));
+
+    options.appDatabase.completePollingRun(
+      pollingRunId,
+      HR_SYSTEM_ID,
+      EMPLOYEE_ENTITY_ID,
+      syncRunId,
+      employees.map((employee) => ({
+        id: randomUUID(),
+        externalId: employee.id,
+        identifier: employee.email ?? null,
+        payload: employee,
+      })),
+    );
+
+    return {
+      syncRunId,
+      recordCount: employees.length,
+      status: 'SUCCESS',
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const cause = error instanceof Error ? error : new Error(message);
+    const pollingError = new Error(`HR employee polling failed: ${message}`, {
+      cause,
+    });
+
+    if (options.appDatabase.open) {
+      try {
+        options.appDatabase.failPollingRun(
+          pollingRunId,
+          pollingError.message,
+        );
+      } catch {
+        // Preserve the original polling failure if APP logging also fails.
+      }
+    }
+
+    throw pollingError;
+  }
+}
+
+export const hrEmployeePollingProcess: Omit<PollingProcess, 'intervalMs'> = {
+  name: 'hr-employees',
+  run: async () => {
+    throw new Error('Configure hrEmployeePollingProcess via createHrEmployeePollingProcess');
+  },
+};
+
+export function createHrEmployeePollingProcess(
+  dependencies: HrEmployeePollingDependencies,
+  intervalMs = 21600000,
+): PollingProcess {
+  return {
+    name: 'hr-employees',
+    intervalMs,
+    run: async () => {
+      await pollHrEmployees(dependencies);
+    },
+  };
+}
+
+export function registerPollingProcess(
+  registry: PollingProcessRegistry,
+  process: Omit<PollingProcess, 'intervalMs'>,
+  intervalMs: number,
+): PollingProcess {
+  if (!Number.isInteger(intervalMs) || intervalMs <= 0) {
+    throw new Error('Polling interval must be a positive integer');
+  }
+
+  const registered: PollingProcess = {
+    ...process,
+    intervalMs,
+  };
+  registry.set(process.name, registered);
+  return registered;
+}

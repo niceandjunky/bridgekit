@@ -18,8 +18,8 @@ import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { bootstrap, type BootstrapContext } from './bootstrap.js';
 import type { ContractRegistry } from './contracts/types.js';
 import {
-  createProcessReactionRegistry,
-} from '../adapters/registry.js';
+  createBridgekitProcessReactionRegistry,
+} from './contribution.js';
 import {
   personEmployeeEntityPersistence,
 } from './app/entity-persistence.js';
@@ -135,7 +135,9 @@ describe('bootstrap integration', () => {
         context.database,
         context.entityPersistence,
       ),
-      processReactionRegistry: createProcessReactionRegistry(contractRegistry),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(
+        contractRegistry,
+      ),
       operationRegistry: context.operationRegistry,
       entityPersistence: context.entityPersistence,
     });

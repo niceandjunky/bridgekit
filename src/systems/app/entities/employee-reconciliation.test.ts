@@ -1,26 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
-import { randomUUID } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
-} from '../../db/database.js';
+} from '../../../db/database.js';
 import {
-  EmployeeSchema,
-  pollHrEmployees,
-  registerPollingProcess,
   createReconciliationProcess,
   registerReconciliationProcess,
-  hrEmployeePollingProcess,
-  createHrEmployeePollingProcess,
-  type PollingProcessRegistry,
-} from './processes.js';
+} from './employee-reconciliation.js';
 import {
   personEmployeeEntityPersistence,
-} from './entity-persistence.js';
+} from '../entity-persistence.js';
 import {
   getPersonEmployeeRegistry,
-} from '../contracts/person-employee.registry.js';
+} from '../../contracts/person-employee.registry.js';
 
 function initializeDatabase(dbPath?: string): Database.Database {
   return initializeDatabaseWithContribution(
@@ -91,27 +84,16 @@ function createEmployeeReconciliationProcess(
   }, 5000);
 }
 
-describe('polling processes', () => {
+describe('employee reconciliation process', () => {
   let appDb: Database.Database;
 
   beforeEach(() => {
     appDb = initializeDatabase(':memory:');
+    insertReconciliationFixture(appDb);
   });
 
   afterEach(() => {
     appDb.close();
-  });
-
-  it('registers a polling process with a configurable interval', () => {
-    const registry: PollingProcessRegistry = new Map();
-
-    registerPollingProcess(
-      registry,
-      hrEmployeePollingProcess,
-      1234,
-    );
-
-    expect(registry.get('hr-employees')?.intervalMs).toBe(1234);
   });
 
   it('rejects a non-positive reconciliation interval', () => {
@@ -128,7 +110,7 @@ describe('polling processes', () => {
   });
 
   it('registers a reconciliation process with a positive interval', () => {
-    const registry: PollingProcessRegistry = new Map();
+    const registry = new Map();
     const process = createReconciliationProcess({
       appDatabase: appDb,
       sourceSystemId: 'system-hr',
@@ -146,230 +128,6 @@ describe('polling processes', () => {
       10000,
     ).intervalMs).toBe(10000);
     expect(registry.get(process.name)?.intervalMs).toBe(10000);
-  });
-
-  it('creates an executable HR polling worker with interval and dependencies', async () => {
-    const hrDatabase = {
-      prepare: () => ({
-        all: () => [{
-          id: 'emp-1',
-          email: 'jane@example.com',
-          first_name: 'Jane',
-          last_name: 'Doe',
-        }],
-      }),
-    };
-    const process = createHrEmployeePollingProcess({
-      appDatabase: appDb,
-      hrDatabase,
-    }, 5000);
-
-    await process.run();
-
-    expect(process.intervalMs).toBe(5000);
-    expect(appDb.prepare(
-      'SELECT COUNT(*) AS count FROM sync_logs',
-    ).get()).toEqual({ count: 1 });
-  });
-
-  it('validates employee identifier fields', () => {
-    expect(EmployeeSchema.parse({
-      id: 'emp-1',
-      email: 'jane@example.com',
-    })).toEqual({
-      id: 'emp-1',
-      email: 'jane@example.com',
-    });
-
-    expect(() => EmployeeSchema.parse({ email: 'jane@example.com' }))
-      .toThrow();
-  });
-
-  it('writes a snapshot and polling run to the APP database', async () => {
-    const hrDb = new Database(':memory:');
-    hrDb.exec(`
-      CREATE TABLE employees (
-        id TEXT PRIMARY KEY,
-        email TEXT,
-        first_name TEXT,
-        last_name TEXT
-      )
-    `);
-    hrDb.prepare(`
-      INSERT INTO employees (id, email, first_name, last_name)
-      VALUES (?, ?, ?, ?)
-    `).run('emp-1', 'jane@example.com', 'Jane', 'Doe');
-
-    const syncRunId = randomUUID();
-    const result = await pollHrEmployees({
-      appDatabase: appDb,
-      hrDatabase: hrDb,
-      syncRunId,
-    });
-
-    expect(result.recordCount).toBe(1);
-    expect(appDb.prepare(
-      'SELECT external_id, identifier, sync_run_id FROM sync_logs',
-    ).get()).toEqual({
-      external_id: 'emp-1',
-      identifier: 'jane@example.com',
-      sync_run_id: syncRunId,
-    });
-    expect(appDb.prepare(
-      'SELECT record_count, status FROM polling_runs',
-    ).get()).toEqual({
-      record_count: 1,
-      status: 'SUCCESS',
-    });
-
-    hrDb.close();
-  });
-
-  it('does not duplicate sync logs when rerunning the same sync run', async () => {
-    const hrDb = new Database(':memory:');
-    hrDb.exec(`
-      CREATE TABLE employees (
-        id TEXT PRIMARY KEY,
-        email TEXT,
-        first_name TEXT,
-        last_name TEXT
-      )
-    `);
-    hrDb.prepare(`
-      INSERT INTO employees (id, email, first_name, last_name)
-      VALUES (?, ?, ?, ?)
-    `).run('emp-1', 'jane@example.com', 'Jane', 'Doe');
-
-    const syncRunId = randomUUID();
-    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb, syncRunId });
-    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb, syncRunId });
-
-    expect(appDb.prepare(
-      'SELECT COUNT(*) AS count FROM sync_logs WHERE sync_run_id = ?',
-    ).get(syncRunId)).toEqual({ count: 1 });
-
-    hrDb.close();
-  });
-
-  it('archives mappings removed from the latest external snapshot', async () => {
-    const hrDb = new Database(':memory:');
-    hrDb.exec(`
-      CREATE TABLE employees (
-        id TEXT PRIMARY KEY,
-        email TEXT,
-        first_name TEXT,
-        last_name TEXT
-      )
-    `);
-    const insertEmployee = hrDb.prepare(`
-      INSERT INTO employees (id, email, first_name, last_name)
-      VALUES (?, ?, ?, ?)
-    `);
-    insertEmployee.run('emp-1', 'jane@example.com', 'Jane', 'Doe');
-    insertEmployee.run(
-      'emp-pending',
-      'pending@example.com',
-      'Pending',
-      'Employee',
-    );
-    insertEmployee.run(
-      'emp-unmapped',
-      'unmapped@example.com',
-      'Unmapped',
-      'Employee',
-    );
-    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb });
-    appDb.replaceMapping(
-      'entity-employee',
-      'canonical-1',
-      'system-hr',
-      'emp-1',
-    );
-    const insertMapping = appDb.prepare(`
-      INSERT INTO mappings (
-        id, entity_id, system_id, internal_id, external_id, state
-      ) VALUES (?, 'entity-employee', 'system-hr', ?, ?, ?)
-    `);
-    insertMapping.run(
-      'mapping-pending',
-      'canonical-pending',
-      'emp-pending',
-      'PENDING_MANUAL_REVIEW',
-    );
-    insertMapping.run(
-      'mapping-unmapped',
-      'canonical-unmapped',
-      'emp-unmapped',
-      'UNMAPPED',
-    );
-
-    hrDb.prepare('DELETE FROM employees').run();
-    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb });
-
-    expect(appDb.prepare(`
-      SELECT state, archived_at FROM mappings
-      WHERE entity_id = 'entity-employee'
-        AND system_id = 'system-hr'
-        AND state = 'ARCHIVED'
-      ORDER BY external_id
-    `).all()).toEqual([{
-      state: 'ARCHIVED',
-      archived_at: expect.any(String),
-    }, {
-      state: 'ARCHIVED',
-      archived_at: expect.any(String),
-    }, {
-      state: 'ARCHIVED',
-      archived_at: expect.any(String),
-    }]);
-    hrDb.close();
-  });
-
-  it('fails and records FAILED when the HR database is unavailable', async () => {
-    await expect(pollHrEmployees({
-      appDatabase: appDb,
-      hrDatabase: {
-        prepare: () => ({
-          all: () => {
-            throw new Error('HR unavailable');
-          },
-        }),
-      },
-    })).rejects.toThrow('HR employee polling failed: HR unavailable');
-
-    expect(appDb.prepare(
-      'SELECT status, error_message FROM polling_runs',
-    ).get()).toEqual({
-      status: 'FAILED',
-      error_message: 'HR employee polling failed: HR unavailable',
-    });
-  });
-
-  it('fails clearly when the APP database is unavailable', async () => {
-    const closedDatabase = initializeDatabase(':memory:');
-    closedDatabase.close();
-
-    await expect(pollHrEmployees({
-      appDatabase: closedDatabase,
-      hrDatabase: {
-        prepare: () => ({
-          all: () => [{ id: 'emp-1', email: 'jane@example.com' }],
-        }),
-      },
-    })).rejects.toThrow('HR employee polling failed');
-  });
-});
-
-describe('employee reconciliation process', () => {
-  let appDb: Database.Database;
-
-  beforeEach(() => {
-    appDb = initializeDatabase(':memory:');
-    insertReconciliationFixture(appDb);
-  });
-
-  afterEach(() => {
-    appDb.close();
   });
 
   it('maps a unique full match to one canonical identity', async () => {

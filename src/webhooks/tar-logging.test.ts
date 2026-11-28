@@ -18,10 +18,12 @@ import { TARLogger } from './tar-logger.js';
 import { TriggerProcessor } from './trigger-processor.js';
 import { MockAppClient } from './app-client.js';
 import {
-  createProcessReactionRegistry,
   registerAdapter,
   type WebhookAdapter,
 } from '../adapters/registry.js';
+import {
+  createBridgekitProcessReactionRegistry,
+} from '../systems/contribution.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
 } from '../db/database.js';
@@ -158,7 +160,7 @@ describe('TAR Logging', () => {
     const processed = await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
-      processReactionRegistry: createProcessReactionRegistry(),
+      processReactionRegistry: createBridgekitProcessReactionRegistry(),
       entityPersistence: personEmployeeEntityPersistence,
     }).processPending();
     await new ActionDelivery(db, {

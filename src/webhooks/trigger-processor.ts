@@ -9,7 +9,6 @@ import {
 } from '../adapters/registry.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
-import type { LearningClient } from '../targets/learning-client.js';
 import { config } from '../env.js';
 import type { DeliveryFn } from './action-delivery.js';
 import type {
@@ -34,8 +33,6 @@ export interface TriggerProcessorOptions {
   appClient: AppClient;
   /** @deprecated Trigger Processing never performs delivery. */
   deliver?: DeliveryFn;
-  /** @deprecated Configure the Action Delivery worker instead. */
-  learningClient?: LearningClient;
   tarLogger?: TARLogger;
   claimTimeoutMs?: number;
   batchSize?: number;

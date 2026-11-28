@@ -23,10 +23,9 @@ import {
   type AppPersistence,
 } from '../db/database.js';
 import {
-  createPersonEmployeeActionOperationRegistry,
-  getPersonEmployeeRegistry,
-  personEmployeeRegistryConfiguration,
-} from './contracts/person-employee.registry.js';
+  bridgekitSystemContribution,
+  createBridgekitProcessReactionRegistry,
+} from './contribution.js';
 import {
   createContractRegistry as createRegistry,
 } from './contracts/registry.js';
@@ -40,11 +39,12 @@ import {
   type HostContribution,
   type HostContributionInput,
 } from '../engine/contracts/host-contribution.js';
-import type {
-  ActionOperationRegistry,
+import {
+  ActionOperationRegistry as RuntimeActionOperationRegistry,
+  type ActionOperationRegistry,
+  type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
 import {
-  createProcessReactionRegistry,
   registerProcessReactionContributions,
 } from '../adapters/registry.js';
 import type {
@@ -173,9 +173,9 @@ const compatibilityEntityPersistenceModule = path.join(
   path.dirname(modulePath),
   `app/entity-persistence${workerExtension}`,
 );
-const compatibilityContractRegistryModule = path.join(
+const compatibilitySystemContributionModule = path.join(
   path.dirname(modulePath),
-  `contracts/person-employee.registry${workerExtension}`,
+  `contribution${workerExtension}`,
 );
 
 function createDefaultWorkerJobs(
@@ -210,12 +210,12 @@ function createDefaultWorkerJobs(
           entityPersistenceModules: [
             compatibilityEntityPersistenceModule,
           ],
-          contractRegistryModules: [
-            compatibilityContractRegistryModule,
+          processReactionModules: [
+            compatibilitySystemContributionModule,
+            ...(processReactionModule === undefined
+              ? []
+              : [processReactionModule]),
           ],
-          ...(processReactionModule === undefined
-            ? {}
-            : { processReactionModule }),
         },
       },
     },
@@ -269,9 +269,7 @@ function createDefaultWorkerJobs(
 
 const defaultDependencies: BootstrapDependencies = {
   createContractRegistry: (configuration) =>
-    configuration === undefined
-      ? getPersonEmployeeRegistry()
-      : createRegistry(configuration),
+    createRegistry(configuration ?? bridgekitSystemContribution),
   validateHostContribution,
   validateRegistry,
   validatePolicies,
@@ -295,6 +293,19 @@ const defaultDependencies: BootstrapDependencies = {
     }),
   logger: console,
 };
+
+function registerActionOperationContributions(
+  registry: ActionOperationRegistry,
+  contributions: readonly SerializableActionOperationContract[],
+): void {
+  for (const operation of contributions) {
+    if (operation.legacyCompatibility === true) {
+      registry.registerCompatibility(operation);
+    } else {
+      registry.register(operation);
+    }
+  }
+}
 
 function bootstrapError(step: number, name: string, error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
@@ -339,7 +350,7 @@ export async function bootstrap(
     if (options.contribution !== undefined) {
       contribution = dependencies.validateHostContribution(
         options.contribution,
-        personEmployeeRegistryConfiguration,
+        bridgekitSystemContribution,
       );
       entityPersistence = mergeEntityPersistenceContributions(
         personEmployeeEntityPersistence,
@@ -363,30 +374,36 @@ export async function bootstrap(
         ? undefined
         : {
             canonicalEntities: [
-              ...personEmployeeRegistryConfiguration.canonicalEntities,
+              ...bridgekitSystemContribution.canonicalEntities,
               ...contribution.canonicalEntities,
             ],
             systems: [
-              ...personEmployeeRegistryConfiguration.systems,
+              ...bridgekitSystemContribution.systems,
               ...contribution.systems,
             ],
             contracts: [
-              ...personEmployeeRegistryConfiguration.contracts,
+              ...bridgekitSystemContribution.contracts,
               ...contribution.contracts,
             ],
             transforms: [
-              ...personEmployeeRegistryConfiguration.transforms,
+              ...bridgekitSystemContribution.transforms,
               ...contribution.transforms,
             ],
           },
     );
     dependencies.validateRegistry(registry);
     dependencies.validatePolicies(policies, registry);
-    operationRegistry = createPersonEmployeeActionOperationRegistry();
-    for (const operation of contribution?.operations ?? []) {
-      operationRegistry.register(operation);
-    }
-    processReactionRegistry = createProcessReactionRegistry(contractRegistry);
+    operationRegistry = new RuntimeActionOperationRegistry();
+    registerActionOperationContributions(
+      operationRegistry,
+      bridgekitSystemContribution.operations,
+    );
+    registerActionOperationContributions(
+      operationRegistry,
+      contribution?.operations ?? [],
+    );
+    processReactionRegistry =
+      createBridgekitProcessReactionRegistry(contractRegistry);
     registerProcessReactionContributions(
       processReactionRegistry,
       contribution?.processes ?? [],
