@@ -51,7 +51,7 @@ const actionDeliveryWorkerDataSchema = z.object({
       z.object({
         type: z.literal('api'),
         apiUrl: z.url(),
-        apiToken: z.string().min(1),
+        apiToken: z.string().min(1).optional(),
       }).strict(),
       z.object({
         type: z.literal('sqlite'),

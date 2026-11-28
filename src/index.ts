@@ -96,6 +96,20 @@ export {
   LearningApiDriver,
 } from './targets/learning-client.js';
 export {
+  ApiDriver,
+  extractApiRetryHint,
+  shouldMockApiOutbound,
+} from './drivers/api/api-driver.js';
+export {
+  oauthAuthentication,
+  staticBearerAuthentication,
+} from './drivers/api/authentication.js';
+export {
+  nextLinkPagination,
+  offsetLimitPagination,
+  pageNumberPagination,
+} from './drivers/api/pagination.js';
+export {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
 } from './targets/action-delivery-driver.js';
@@ -104,6 +118,25 @@ export type {
   AppIdentifier,
   AppMappingFixture,
 } from './webhooks/app-client.js';
+export type {
+  ApiDriverOptions,
+  ApiRequest,
+  ApiResponse,
+  ApiRetryHint,
+  ApiRetryHintPolicy,
+} from './drivers/api/api-driver.js';
+export type {
+  ApiAuthentication,
+  AuthenticationRequest,
+  OAuthTokenProvider,
+} from './drivers/api/authentication.js';
+export type {
+  NextLinkPaginationOptions,
+  OffsetLimitPaginationOptions,
+  PageNumberPaginationOptions,
+  PaginationContext,
+  PaginationPolicy,
+} from './drivers/api/pagination.js';
 export type {
   LearningClient,
   LearningDeliveryResponse,
