@@ -79,8 +79,6 @@ export async function runActionDeliveryWorker(
     if (configData?.operationContracts === undefined) {
       throw new Error('Operation contracts are required for delivery workers');
     }
-    const mockOutbound = configData?.mockOutbound
-      ?? config.mockOutbound === 'true';
     const systemConnections = configData?.systemConnections ?? {};
     const connectionTypes = Object.fromEntries(
       Object.entries(systemConnections)
@@ -98,7 +96,7 @@ export async function runActionDeliveryWorker(
     const driverRegistry = createActionDeliveryDriverRegistry(
       contributions,
       systemConnections,
-      mockOutbound,
+      configData?.mockOutbound ?? config.mockOutbound === 'true',
     );
     let entityPersistence: EntityPersistenceContribution =
       emptyEntityPersistenceContribution;
@@ -122,7 +120,8 @@ export async function runActionDeliveryWorker(
     }
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, entityPersistence),
-      mockOutbound,
+      mockOutbound: configData?.mockOutbound
+        ?? config.mockOutbound === 'true',
       connectionTypes,
       driverRegistry,
       maxAttempts: config.actionDeliveryMaxAttempts,

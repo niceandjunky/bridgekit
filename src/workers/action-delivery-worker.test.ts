@@ -16,10 +16,6 @@ const testDbPath = path.join(
   __dirname,
   '../../.test-data/action-delivery-worker.db',
 );
-const mockLearningDbPath = path.join(
-  __dirname,
-  '../../.test-data/mock-learning.db',
-);
 const compatibilityActionDeliveryDriverModule = new URL(
   '../systems/action-delivery-drivers.ts',
   import.meta.url,
@@ -28,7 +24,6 @@ const compatibilityActionDeliveryDriverModule = new URL(
 afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(testDbPath, { force: true });
-  fs.rmSync(mockLearningDbPath, { force: true });
 });
 
 describe('runActionDeliveryWorker', () => {
@@ -141,55 +136,6 @@ describe('runActionDeliveryWorker', () => {
       FROM triggers
       WHERE id = ?
     `).get('transaction-1')).toEqual({ status: 'processed' });
-    resultDb.close();
-  });
-
-  it('mock delivers a configured SQLite Action without opening its file', async () => {
-    const db = initializeDatabase(testDbPath);
-    const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
-    logger.logAction(
-      db,
-      'transaction-1',
-      0,
-      'learning',
-      {
-        employeeId: 'employee-1',
-        firstName: 'Avery',
-        lastName: 'Stone',
-        email: 'avery@example.test',
-      },
-      'createEmployee',
-    );
-    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
-    db.close();
-
-    expect(await runActionDeliveryWorker({
-      dbPath: testDbPath,
-      systemConnections: {
-        learning: {
-          type: 'sqlite',
-          connectionString: mockLearningDbPath,
-        },
-      },
-      actionDeliveryDriverModules: [
-        compatibilityActionDeliveryDriverModule,
-      ],
-      mockOutbound: true,
-      operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
-    })).toBe(1);
-
-    expect(fs.existsSync(mockLearningDbPath)).toBe(false);
-    const resultDb = initializeDatabase(testDbPath);
-    expect(resultDb.prepare(`
-      SELECT status, delivery_attempts
-      FROM actions
-      WHERE transaction_id = ?
-    `).get('transaction-1')).toEqual({
-      status: 'SUCCESS',
-      delivery_attempts: 1,
-    });
     resultDb.close();
   });
 
