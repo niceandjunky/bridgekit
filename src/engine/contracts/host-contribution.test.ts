@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest';
+import { defineHostContribution } from './host-contribution.js';
+
+describe('defineHostContribution', () => {
+  it('normalizes a minimal host-owned System contribution', () => {
+    const contribution = defineHostContribution({
+      systems: [
+        {
+          name: 'host',
+          label: 'Host',
+          role: 'bidirectional',
+        },
+      ],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+    });
+
+    expect(contribution).toEqual({
+      systems: [
+        {
+          name: 'host',
+          label: 'Host',
+          role: 'bidirectional',
+          enabled: true,
+        },
+      ],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+      processes: [],
+      drivers: [],
+      entityRepositories: [],
+      migrations: [],
+    });
+  });
+
+  it('keeps contribution modules independent from global registry state', () => {
+    const input = {
+      systems: [{
+        name: 'host',
+        label: 'Host',
+        role: 'source' as const,
+      }],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+    };
+
+    const first = defineHostContribution(input);
+    const second = defineHostContribution(input);
+
+    expect(first).toEqual(second);
+    expect(first).not.toBe(second);
+  });
+
+  it('preserves host-owned process implementations', () => {
+    class SyncProcess {
+      readonly kind = 'host-process';
+
+      prepare(): undefined {
+        return undefined;
+      }
+
+      transform(): { operation: string } {
+        return { operation: 'sync' };
+      }
+    }
+    const process = new SyncProcess();
+
+    const contribution = defineHostContribution({
+      systems: [{
+        name: 'host',
+        label: 'Host',
+        role: 'source',
+      }],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+      processes: [{
+        name: 'sync',
+        sourceSystem: 'host',
+        event: 'created',
+        process,
+      }],
+    });
+
+    expect(contribution.processes[0]?.process).toBe(process);
+  });
+
+  it('rejects malformed process contributions', () => {
+    expect(() => defineHostContribution({
+      systems: [{
+        name: 'host',
+        label: 'Host',
+        role: 'source',
+      }],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+      processes: [{
+        name: 'sync',
+        sourceSystem: 'host',
+        event: 'created',
+        process: {
+          prepare: () => undefined,
+        },
+      }],
+    })).toThrow('transform');
+  });
+
+  it('rejects duplicate process names', () => {
+    const process = {
+      name: 'sync',
+      sourceSystem: 'host',
+      event: 'created',
+      process: {
+        prepare: () => undefined,
+        transform: () => ({ operation: 'sync' }),
+      },
+    };
+
+    expect(() => defineHostContribution({
+      systems: [{
+        name: 'host',
+        label: 'Host',
+        role: 'source',
+      }],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+      processes: [process, process],
+    })).toThrow('Duplicate process name sync');
+  });
+
+  it('rejects a process dependency that was not registered', () => {
+    expect(() => defineHostContribution({
+      systems: [{
+        name: 'host',
+        label: 'Host',
+        role: 'source',
+      }],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+      processes: [{
+        name: 'sync',
+        sourceSystem: 'host',
+        event: 'created',
+        process: {
+          prepare: () => undefined,
+          transform: () => ({ operation: 'sync' }),
+        },
+        dependsOn: ['MissingRepository'],
+      }],
+    })).toThrow(
+      'Process sync references unknown dependency MissingRepository',
+    );
+  });
+
+  it('preserves valid migration declaration order', () => {
+    const contribution = defineHostContribution({
+      systems: [],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+      migrations: [
+        {
+          name: 'base',
+          apply: () => undefined,
+        },
+        {
+          name: 'entities',
+          dependsOn: ['base'],
+          apply: () => undefined,
+        },
+      ],
+    });
+
+    expect(contribution.migrations.map(({ name }) => name)).toEqual([
+      'base',
+      'entities',
+    ]);
+  });
+
+  it.each([
+    {
+      name: 'missing migration',
+      migrations: [
+        {
+          name: 'employees',
+          dependsOn: ['missing'],
+          apply: () => undefined,
+        },
+      ],
+      message: 'Migration employees references unknown dependency missing',
+    },
+    {
+      name: 'later migration',
+      migrations: [
+        {
+          name: 'employees',
+          dependsOn: ['base'],
+          apply: () => undefined,
+        },
+        {
+          name: 'base',
+          apply: () => undefined,
+        },
+      ],
+      message: 'Migration employees references dependency base before it is declared',
+    },
+  ])('rejects $name dependencies', ({ migrations, message }) => {
+    expect(() => defineHostContribution({
+      systems: [],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+      migrations,
+    })).toThrow(message);
+  });
+
+  it.each([
+    {
+      field: 'process',
+      contribution: {
+        processes: [{
+          name: 'sync',
+          sourceSystem: 'missing',
+          event: 'created',
+          process: {
+            prepare: () => undefined,
+            transform: () => ({ operation: 'sync' }),
+          },
+        }],
+      },
+      message: 'Process sync references unknown source System missing',
+    },
+    {
+      field: 'driver',
+      contribution: {
+        drivers: [{
+          name: 'missing-api',
+          system: 'missing',
+          connectionType: 'api',
+          driver: {
+            deliver: () => Promise.resolve({ status: 'success' }),
+          },
+        }],
+      },
+      message: 'Driver missing-api references unknown System missing',
+    },
+    {
+      field: 'entity repository',
+      contribution: {
+        entityRepositories: [{
+          name: 'MissingRepository',
+          entity: 'Missing',
+          repository: {},
+        }],
+      },
+      message: 'Entity repository MissingRepository references unknown entity Missing',
+    },
+  ])('rejects an unregistered $field dependency', ({ contribution, message }) => {
+    expect(() => defineHostContribution({
+      systems: [{
+        name: 'app',
+        label: 'APP',
+        role: 'bidirectional',
+      }],
+      canonicalEntities: [{
+        name: 'Entity',
+        tableName: 'entities',
+        fields: [],
+        relationships: [],
+      }],
+      contracts: [],
+      transforms: [],
+      ...contribution,
+    })).toThrow(message);
+  });
+});

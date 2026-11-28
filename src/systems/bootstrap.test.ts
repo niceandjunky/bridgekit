@@ -7,6 +7,217 @@ import type { ContractRegistry } from './contracts/types.js';
 import { bootstrap, getSystemConnection } from './bootstrap.js';
 
 describe('bootstrap', () => {
+  it('composes a validated host contribution before APP database initialization', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const contractRegistry = {
+      getCanonicalEntity: vi.fn(),
+      getSystem: vi.fn(),
+      getContract: vi.fn(),
+      getField: vi.fn(),
+      getRelationship: vi.fn(),
+      getTransform: vi.fn(),
+    } as unknown as ContractRegistry;
+    const createHostContractRegistry = vi.fn().mockReturnValue(contractRegistry);
+    const initializeDatabase = vi.fn().mockReturnValue(database);
+    const contribution = {
+      systems: [
+        {
+          name: 'app',
+          label: 'APP',
+          role: 'bidirectional',
+        },
+      ],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+    } as const;
+
+    const context = await bootstrap({
+      contribution,
+      registry: {
+        app: { enabled: true },
+      },
+      policies: [],
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+      },
+      workerJobs: [],
+      dependencies: {
+        createContractRegistry: createHostContractRegistry,
+        initializeDatabase,
+        createWorkerScheduler: vi.fn().mockReturnValue({
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(createHostContractRegistry).toHaveBeenCalledWith({
+      systems: expect.arrayContaining([
+        {
+          name: 'app',
+          label: 'APP',
+          role: 'bidirectional',
+          enabled: true,
+        },
+        expect.objectContaining({ name: 'hr' }),
+        expect.objectContaining({ name: 'learning' }),
+      ]),
+      canonicalEntities: expect.arrayContaining([
+        expect.objectContaining({ name: 'Person' }),
+        expect.objectContaining({ name: 'Employee' }),
+      ]),
+      contracts: expect.arrayContaining([
+        expect.objectContaining({ name: 'hr-employee' }),
+        expect.objectContaining({ name: 'learning-employee' }),
+      ]),
+      transforms: expect.arrayContaining([
+        expect.objectContaining({ name: 'person-names-to-display-name' }),
+      ]),
+    });
+    expect(context.contribution?.systems).toEqual([
+      {
+        name: 'app',
+        label: 'APP',
+        role: 'bidirectional',
+        enabled: true,
+      },
+    ]);
+    expect(initializeDatabase).toHaveBeenCalledWith(
+      ':memory:',
+      contractRegistry,
+    );
+  });
+
+  it('adds a host contribution beside the legacy HR and Learning contracts', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+
+    const context = await bootstrap({
+      contribution: {
+        systems: [{
+          name: 'booking',
+          label: 'Booking',
+          role: 'source',
+        }],
+        canonicalEntities: [],
+        contracts: [],
+        transforms: [],
+      },
+      registry: {
+        app: { enabled: true },
+      },
+      policies: [],
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+      },
+      workerJobs: [],
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        createWorkerScheduler: vi.fn().mockReturnValue({
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(context.contractRegistry.getSystem('booking').label).toBe('Booking');
+    expect(context.contractRegistry.getSystem('hr').label).toBe(
+      'Human Resources',
+    );
+    expect(context.contractRegistry.getSystem('learning').label).toBe(
+      'Learning',
+    );
+  });
+
+  it('adds contributed Systems to runtime environment validation', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const validateSystemConfigs = vi.fn().mockReturnValue({
+      app: {
+        type: 'sqlite',
+        connectionString: ':memory:',
+      },
+    });
+
+    const context = await bootstrap({
+      contribution: {
+        systems: [{
+          name: 'booking',
+          label: 'Booking',
+          role: 'source',
+        }],
+        canonicalEntities: [],
+        contracts: [],
+        transforms: [],
+      },
+      policies: [],
+      workerJobs: [],
+      dependencies: {
+        validateSystemConfigs,
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        createWorkerScheduler: vi.fn().mockReturnValue({
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(validateSystemConfigs).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        booking: {
+          enabled: true,
+          description: 'Booking',
+        },
+      }),
+    );
+    expect(context.config.registry.booking).toEqual({
+      enabled: true,
+      description: 'Booking',
+    });
+  });
+
+  it('rejects an invalid host contribution before environment or database initialization', async () => {
+    const validateSystemConfigs = vi.fn();
+    const initializeDatabase = vi.fn();
+    const createWorkerScheduler = vi.fn();
+
+    await expect(bootstrap({
+      contribution: {
+        systems: [],
+        canonicalEntities: [],
+        contracts: [],
+        transforms: [],
+        migrations: [{
+          name: 'entities',
+          dependsOn: ['missing'],
+          apply: () => undefined,
+        }],
+      },
+      dependencies: {
+        validateSystemConfigs,
+        initializeDatabase,
+        createWorkerScheduler,
+      },
+    })).rejects.toThrow(
+      'Bootstrap step 1 (registry validation) failed: Migration entities references unknown dependency missing',
+    );
+
+    expect(validateSystemConfigs).not.toHaveBeenCalled();
+    expect(initializeDatabase).not.toHaveBeenCalled();
+    expect(createWorkerScheduler).not.toHaveBeenCalled();
+  });
+
   it('exposes one validated contract registry for runtime consumers', async () => {
     const database = {
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
