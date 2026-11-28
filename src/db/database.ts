@@ -27,8 +27,10 @@ import { separateProcessingAndDelivery } from './migrations/013_separate_process
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import {
   emptyEntityPersistenceContribution,
+  EntityPersistenceRegistry,
   runEntityPersistenceMigrations,
   type EntityPersistenceContribution,
+  type EntityRepository,
 } from '../engine/contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 
@@ -136,6 +138,17 @@ export interface AppPersistence {
     targetSystem: string,
     externalId: string,
   ): void;
+  createPerson(projection: PersonProjection): CanonicalPerson;
+  loadPerson(id: string): CanonicalPerson | null;
+  updatePersonProjection(id: string, projection: PersonProjection): void;
+  createEmployee(projection: EmployeeProjection): CanonicalEmployee;
+  loadEmployee(id: string): CanonicalEmployee | null;
+  updateEmployeeProjection(
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): void;
+  softDeletePerson(id: string): void;
+  softDeleteEmployee(id: string): void;
   isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
   cacheEvent(sourceSystem: string, sourceId: string): void;
   deleteExpiredRecords(retentionDays: number): number;
@@ -341,7 +354,7 @@ export function initializeDatabase(
     throw error;
   }
   
-  return new SqliteAppPersistence(db);
+  return new SqliteAppPersistence(db, entityPersistence);
 }
 
 export function initializeAppPersistence(
@@ -380,8 +393,13 @@ export function checkAppPersistenceHealth(
 class SqliteAppPersistence implements AppPersistence {
   public readonly driver = 'sqlite';
   public readonly tar: TarPersistence;
+  private readonly entityPersistence: EntityPersistenceRegistry;
 
-  public constructor(private readonly database: Database.Database) {
+  public constructor(
+    private readonly database: Database.Database,
+    contribution: EntityPersistenceContribution,
+  ) {
+    this.entityPersistence = new EntityPersistenceRegistry(contribution);
     const repository = new SqliteTarRepository();
     this.tar = {
       listPendingTriggers: (staleBefore, limit) =>
@@ -612,6 +630,48 @@ class SqliteAppPersistence implements AppPersistence {
           AND external_id = ?
           AND state = 'MAPPED'
     `).run(entityId, targetSystem, externalId);
+  }
+
+  public createPerson(
+    projection: PersonProjection,
+  ): CanonicalPerson {
+    return this.personRepository.create(this, projection);
+  }
+
+  public loadPerson(id: string): CanonicalPerson | null {
+    return this.personRepository.load(this, id);
+  }
+
+  public updatePersonProjection(
+    id: string,
+    projection: PersonProjection,
+  ): void {
+    this.personRepository.update(this, id, projection);
+  }
+
+  public createEmployee(
+    projection: EmployeeProjection,
+  ): CanonicalEmployee {
+    return this.employeeRepository.create(this, projection);
+  }
+
+  public loadEmployee(id: string): CanonicalEmployee | null {
+    return this.employeeRepository.load(this, id);
+  }
+
+  public updateEmployeeProjection(
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): void {
+    this.employeeRepository.update(this, id, projection);
+  }
+
+  public softDeletePerson(id: string): void {
+    this.personRepository.softDelete(this, id);
+  }
+
+  public softDeleteEmployee(id: string): void {
+    this.employeeRepository.softDelete(this, id);
   }
 
   public isDuplicate(
@@ -1050,6 +1110,29 @@ class SqliteAppPersistence implements AppPersistence {
 
   public close(): void {
     this.database.close();
+  }
+
+  private get personRepository(): EntityRepository<
+    CanonicalPerson,
+    PersonProjection
+  > {
+    return this.entityPersistence.getRepositoryForEntity<
+      EntityRepository<CanonicalPerson, PersonProjection>
+    >('Person');
+  }
+
+  private get employeeRepository(): EntityRepository<
+    CanonicalEmployee,
+    EmployeeProjection,
+    Partial<EmployeeProjection>
+  > {
+    return this.entityPersistence.getRepositoryForEntity<
+      EntityRepository<
+        CanonicalEmployee,
+        EmployeeProjection,
+        Partial<EmployeeProjection>
+      >
+    >('Employee');
   }
 
 }
