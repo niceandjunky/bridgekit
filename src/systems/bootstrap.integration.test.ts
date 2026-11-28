@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../server.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
+  type DatabaseConnection,
 } from '../engine/persistence/database.js';
 import { AppDatabaseClient } from '../engine/webhooks/app-client.js';
 import { DeduplicationEngine } from '../engine/webhooks/deduplication-engine.js';
@@ -40,7 +41,7 @@ const inMemoryRegistry = {
 const runtimes: BootstrapContext[] = [];
 const temporaryDirectories: string[] = [];
 
-function initializeDatabase(dbPath?: string): Database.Database {
+function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),

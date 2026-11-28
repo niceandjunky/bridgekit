@@ -53,8 +53,8 @@ export interface PersistenceRunResult {
 
 export interface PersistenceStatement {
   run(...parameters: unknown[]): PersistenceRunResult;
-  get(...parameters: unknown[]): unknown;
-  all(...parameters: unknown[]): unknown[];
+  get<Row = unknown>(...parameters: unknown[]): Row | undefined;
+  all<Row = unknown>(...parameters: unknown[]): Row[];
 }
 
 export interface PersistedSyncLog {
@@ -451,8 +451,10 @@ class SqliteAppPersistence implements AppPersistence {
     const statement = this.database.prepare(sql);
     return {
       run: (...parameters) => statement.run(...parameters),
-      get: (...parameters) => statement.get(...parameters),
-      all: (...parameters) => statement.all(...parameters),
+      get: <Row>(...parameters: unknown[]) =>
+        statement.get(...parameters) as Row | undefined,
+      all: <Row>(...parameters: unknown[]) =>
+        statement.all(...parameters) as Row[],
     };
   }
 

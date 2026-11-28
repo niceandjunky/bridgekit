@@ -18,7 +18,7 @@ import {
 import {
   checkAppPersistenceHealth,
   initializeDatabase,
-  type AppPersistence,
+  type DatabaseConnection,
 } from '../engine/persistence/database.js';
 import {
   bridgekitSyncPolicies,
@@ -61,7 +61,7 @@ import {
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
-  database: AppPersistence;
+  database: DatabaseConnection;
   connections: Readonly<Record<string, SystemConnectionState>>;
   workers: readonly BootstrapWorker[];
   scheduler: WorkerScheduler;
@@ -134,7 +134,7 @@ export interface BootstrapDependencies {
     dbPath?: string,
     contractRegistry?: ContractRegistry,
     entityPersistence?: EntityPersistenceContribution,
-  ) => AppPersistence;
+  ) => DatabaseConnection;
   initializeSystemConnection: (
     name: string,
     config: SystemConfig,
@@ -422,7 +422,7 @@ export async function bootstrap(
     throw bootstrapError(2, 'environment validation', error);
   }
 
-  let database: AppPersistence | undefined;
+  let database: DatabaseConnection | undefined;
   try {
     const appConfig = systemConfigs.app;
     if (!appConfig) {

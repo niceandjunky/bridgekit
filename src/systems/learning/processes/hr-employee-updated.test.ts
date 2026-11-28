@@ -140,10 +140,12 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
 
   it('rejects an update payload without changed fields', async () => {
     const adapter = new HrEmployeeUpdatedToLearningAdapter();
-    const source = trigger();
-    source.payload = {
-      data: {
-        employeeId: 'employee-42',
+    const source = {
+      ...trigger(),
+      payload: {
+        data: {
+          employeeId: 'employee-42',
+        },
       },
     };
 

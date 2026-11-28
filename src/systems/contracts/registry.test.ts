@@ -6,8 +6,8 @@ import {
   defineMappingTransform,
   defineSystem,
   defineSystemEntityContract,
-} from './registry';
-import type { RegistryConfiguration } from './registry';
+} from './registry.js';
+import type { RegistryConfiguration } from './registry.js';
 
 describe('contract registry', () => {
   it('constructs validated definitions and resolves them through public lookups', () => {
@@ -493,6 +493,7 @@ describe('contract registry', () => {
       defineCanonicalEntity({
         name: 'Entity',
         tableName: 'entities',
+        // @ts-expect-error Runtime validation deliberately receives an invalid field.
         fields: [{ name: 'value', persistence: 'persistent', ...invalidField }],
         relationships: [],
       }),
@@ -514,6 +515,7 @@ describe('contract registry', () => {
 
   it('rejects transform cardinalities with incompatible field counts', () => {
     expect(() =>
+      // @ts-expect-error Runtime validation deliberately receives incompatible paths.
       defineMappingTransform({
         name: 'broken-cardinality',
         cardinality: 'one-to-one',

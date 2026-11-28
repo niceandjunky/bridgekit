@@ -7,6 +7,8 @@ import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
+  type AppPersistence,
+  type DatabaseConnection,
 } from '../engine/persistence/database.js';
 import {
   createPersonEmployeeActionOperationRegistry,
@@ -39,7 +41,7 @@ const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
 
-function initializeDatabase(dbPath?: string): Database.Database {
+function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
@@ -47,7 +49,7 @@ function initializeDatabase(dbPath?: string): Database.Database {
   );
 }
 
-function createWebhookHandler(database: Database.Database): WebhookHandler {
+function createWebhookHandler(database: AppPersistence): WebhookHandler {
   return new WebhookHandler(
     database,
     { webhookSecrets: {}, hmacVerify: false },
@@ -83,7 +85,7 @@ function seedHrDatabase(employees: Array<Record<string, unknown>>): Database.Dat
 }
 
 function seedLearningSnapshot(
-  database: Database.Database,
+  database: DatabaseConnection,
   externalId: string,
   employee: Record<string, unknown>,
 ): void {
@@ -122,7 +124,7 @@ function cloudEvent(
 }
 
 describe('pluggable architecture integration', () => {
-  let database: Database.Database;
+  let database: DatabaseConnection;
   let hrDatabase: Database.Database;
 
   beforeEach(() => {

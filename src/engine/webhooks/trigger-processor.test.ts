@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { ActionOperationRegistry } from '../contracts/action-operation.js';
@@ -12,7 +11,10 @@ import {
   ProcessReactionRegistry,
   type ProcessReaction,
 } from '../contracts/process-reaction.js';
-import { initializeDatabase } from '../persistence/database.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../persistence/database.js';
 import {
   createBridgekitProcessReactionRegistry,
 } from '../../systems/contribution.js';
@@ -101,7 +103,7 @@ function adapter(
 }
 
 describe('TriggerProcessor', () => {
-  let db: Database.Database;
+  let db: DatabaseConnection;
   let operationRegistry: ActionOperationRegistry;
 
   beforeEach(() => {
@@ -142,9 +144,6 @@ describe('TriggerProcessor', () => {
       appClient: new MockAppClient(),
       operationRegistry,
       processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
-      deliver: async () => {
-        throw new Error('delivery must be owned by Action Delivery');
-      },
     }).processPending()).toBe(1);
 
     expect(db.prepare('SELECT status FROM triggers WHERE id = ?').get(id))

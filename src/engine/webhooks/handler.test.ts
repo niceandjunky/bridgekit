@@ -84,12 +84,17 @@ describe('WebhookHandler (Business Logic)', () => {
 
       const result = await handler.handleWebhook('hr', 'new-employee', payload, rawBody, signature);
 
-      const trigger = db.prepare('SELECT * FROM triggers WHERE id = ?').get(result.transactionId);
+      const trigger = db.prepare('SELECT * FROM triggers WHERE id = ?').get<{
+        source_system: string;
+        event_type: string;
+        source_id: string;
+        status: string;
+      }>(result.transactionId);
       expect(trigger).toBeDefined();
-      expect(trigger.source_system).toBe('hr');
-      expect(trigger.event_type).toBe('new-employee');
-      expect(trigger.source_id).toBe(payload.id);
-      expect(trigger.status).toBe('pending');
+      expect(trigger!.source_system).toBe('hr');
+      expect(trigger!.event_type).toBe('new-employee');
+      expect(trigger!.source_id).toBe(payload.id);
+      expect(trigger!.status).toBe('pending');
     });
 
     it('adds event to dedup cache', async () => {

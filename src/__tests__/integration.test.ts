@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID, createHmac } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type Database from 'better-sqlite3';
 import {
   ProcessReactionRegistry,
   type ProcessReaction,
@@ -9,7 +8,10 @@ import {
 import {
   createBridgekitProcessReactionRegistry,
 } from '../systems/contribution.js';
-import { initializeDatabase } from '../engine/persistence/database.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../engine/persistence/database.js';
 import { MockAppClient } from '../engine/webhooks/app-client.js';
 import { DeduplicationEngine } from '../engine/webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../engine/webhooks/handler.js';
@@ -67,7 +69,7 @@ function signature(payload: unknown): string {
 }
 
 describe('local TAR integration', () => {
-  let database: Database.Database;
+  let database: DatabaseConnection;
   let handler: WebhookHandler;
   let processor: TriggerProcessor;
   let delivery: ActionDelivery;

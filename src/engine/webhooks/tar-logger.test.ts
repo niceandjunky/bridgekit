@@ -11,6 +11,8 @@ import {
   type DatabaseConnection,
 } from '../persistence/database.js';
 
+type SqliteRow = Record<string, string | number | null>;
+
 describe('TARLogger', () => {
   let logger: TARLogger;
   let db: DatabaseConnection;
@@ -47,7 +49,7 @@ describe('TARLogger', () => {
 
       logger.logTrigger(db, transactionId, 'hr', 'new-employee', 'emp-123', payload);
 
-      const row = db.prepare('SELECT * FROM triggers WHERE id = ?').get(transactionId);
+      const row = db.prepare('SELECT * FROM triggers WHERE id = ?').get<SqliteRow>(transactionId)!;
       expect(row).toBeDefined();
       expect(row.source_system).toBe('hr');
       expect(row.event_type).toBe('new-employee');
@@ -62,8 +64,8 @@ describe('TARLogger', () => {
 
       logger.logTrigger(db, transactionId, 'hr', 'event', 'id', payload);
 
-      const row = db.prepare('SELECT * FROM triggers WHERE id = ?').get(transactionId);
-      expect(JSON.parse(row.raw_payload)).toEqual(payload);
+      const row = db.prepare('SELECT * FROM triggers WHERE id = ?').get<SqliteRow>(transactionId)!;
+      expect(JSON.parse(String(row.raw_payload))).toEqual(payload);
     });
 
     it('throws TriggerLogError on database error', () => {
@@ -85,7 +87,7 @@ describe('TARLogger', () => {
       const actionId = logger.logAction(db, transactionId, 0, 'cornerstone', payload);
 
       expect(actionId).toBeDefined();
-      const row = db.prepare('SELECT * FROM actions WHERE id = ?').get(actionId);
+      const row = db.prepare('SELECT * FROM actions WHERE id = ?').get<SqliteRow>(actionId)!;
       expect(row).toBeDefined();
       expect(row.transaction_id).toBe(transactionId);
       expect(row.action_index).toBe(0);
@@ -101,8 +103,8 @@ describe('TARLogger', () => {
 
       const actionId = logger.logAction(db, transactionId, 0, 'target', payload);
 
-      const row = db.prepare('SELECT * FROM actions WHERE id = ?').get(actionId);
-      expect(JSON.parse(row.transformed_payload)).toEqual(payload);
+      const row = db.prepare('SELECT * FROM actions WHERE id = ?').get<SqliteRow>(actionId)!;
+      expect(JSON.parse(String(row.transformed_payload))).toEqual(payload);
     });
 
     it('returns the existing action ID when re-logged for the same index', () => {
@@ -113,7 +115,7 @@ describe('TARLogger', () => {
       const second = logger.logAction(db, transactionId, 1, 'cornerstone', { a: 1 });
 
       expect(second).toBe(first);
-      const count = db.prepare('SELECT COUNT(*) AS n FROM actions WHERE transaction_id = ?').get(transactionId);
+      const count = db.prepare('SELECT COUNT(*) AS n FROM actions WHERE transaction_id = ?').get<SqliteRow>(transactionId)!;
       expect(count.n).toBe(1);
     });
 
@@ -153,7 +155,7 @@ describe('TARLogger', () => {
 
       expect(logger.claimTrigger(db, transactionId)).toBe(true);
       expect(logger.claimTrigger(db, transactionId)).toBe(false);
-      const row = db.prepare('SELECT status FROM triggers WHERE id = ?').get(transactionId);
+      const row = db.prepare('SELECT status FROM triggers WHERE id = ?').get<SqliteRow>(transactionId)!;
       expect(row.status).toBe('processing');
     });
 
@@ -185,7 +187,7 @@ describe('TARLogger', () => {
 
       logger.logResult(db, transactionId, 0, 200, responsePayload, 'SUCCESS');
 
-      const row = db.prepare('SELECT * FROM results WHERE transaction_id = ?').get(transactionId);
+      const row = db.prepare('SELECT * FROM results WHERE transaction_id = ?').get<SqliteRow>(transactionId)!;
       expect(row).toBeDefined();
       expect(row.transaction_id).toBe(transactionId);
       expect(row.action_index).toBe(0);
@@ -202,8 +204,8 @@ describe('TARLogger', () => {
 
       logger.logResult(db, transactionId, 0, 400, responsePayload, 'FAILED');
 
-      const row = db.prepare('SELECT * FROM results WHERE transaction_id = ?').get(transactionId);
-      expect(JSON.parse(row.response_payload)).toEqual(responsePayload);
+      const row = db.prepare('SELECT * FROM results WHERE transaction_id = ?').get<SqliteRow>(transactionId)!;
+      expect(JSON.parse(String(row.response_payload))).toEqual(responsePayload);
     });
 
     it('overwrites the current-state Result for the same action index', () => {
@@ -214,7 +216,7 @@ describe('TARLogger', () => {
       logger.logResult(db, transactionId, 0, null, null, 'RETRY_PENDING', 'mapping failed');
       logger.logResult(db, transactionId, 0, 200, { externalId: 'LEARN-42' }, 'SUCCESS');
 
-      const rows = db.prepare('SELECT * FROM results WHERE transaction_id = ?').all(transactionId);
+      const rows = db.prepare('SELECT * FROM results WHERE transaction_id = ?').all<SqliteRow>(transactionId);
       expect(rows).toHaveLength(1);
       expect(rows[0].status).toBe('SUCCESS');
       expect(rows[0].http_status).toBe(200);
@@ -228,7 +230,7 @@ describe('TARLogger', () => {
 
       logger.logResult(db, transactionId, 0, null, null, 'FAILED', 'transform failed');
 
-      const row = db.prepare('SELECT * FROM results WHERE transaction_id = ?').get(transactionId);
+      const row = db.prepare('SELECT * FROM results WHERE transaction_id = ?').get<SqliteRow>(transactionId)!;
       expect(row.response_payload).toBeNull();
       expect(row.message).toBe('transform failed');
     });
@@ -250,7 +252,7 @@ describe('TARLogger', () => {
 
       logger.updateTriggerStatus(db, transactionId, 'processing');
 
-      const row = db.prepare('SELECT status FROM triggers WHERE id = ?').get(transactionId);
+      const row = db.prepare('SELECT status FROM triggers WHERE id = ?').get<SqliteRow>(transactionId)!;
       expect(row.status).toBe('processing');
     });
 

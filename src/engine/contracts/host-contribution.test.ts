@@ -127,6 +127,7 @@ describe('defineHostContribution', () => {
         name: 'sync',
         sourceSystem: 'host',
         event: 'created',
+        // @ts-expect-error Runtime validation deliberately receives a malformed process.
         process: {
           prepare: () => undefined,
         },
@@ -332,6 +333,7 @@ describe('defineHostContribution', () => {
       message: 'Entity repository MissingRepository references unknown entity Missing',
     },
   ])('rejects an unregistered $field dependency', ({ contribution, message }) => {
+    // @ts-expect-error Runtime validation deliberately receives an invalid contribution.
     expect(() => defineHostContribution({
       systems: [{
         name: 'host',

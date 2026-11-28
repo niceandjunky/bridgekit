@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
+  type DatabaseConnection,
 } from '../../../engine/persistence/database.js';
 import {
   createReconciliationProcess,
@@ -15,7 +15,7 @@ import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
 
-function initializeDatabase(dbPath?: string): Database.Database {
+function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
@@ -24,7 +24,7 @@ function initializeDatabase(dbPath?: string): Database.Database {
 }
 
 function insertReconciliationFixture(
-  database: Database.Database,
+  database: DatabaseConnection,
 ): void {
   database.prepare(
     'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
@@ -42,7 +42,7 @@ function insertReconciliationFixture(
 }
 
 function insertSyncLog(
-  database: Database.Database,
+  database: DatabaseConnection,
   options: {
     id: string;
     systemId: string;
@@ -74,7 +74,7 @@ function insertSyncLog(
 }
 
 function createEmployeeReconciliationProcess(
-  database: Database.Database,
+  database: DatabaseConnection,
 ) {
   return createReconciliationProcess({
     appDatabase: database,
@@ -85,7 +85,7 @@ function createEmployeeReconciliationProcess(
 }
 
 describe('employee reconciliation process', () => {
-  let appDb: Database.Database;
+  let appDb: DatabaseConnection;
 
   beforeEach(() => {
     appDb = initializeDatabase(':memory:');
