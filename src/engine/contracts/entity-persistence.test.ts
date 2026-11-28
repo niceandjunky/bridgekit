@@ -5,6 +5,8 @@ import {
   EntityPersistenceRegistry,
   mergeEntityPersistenceContributions,
   runEntityPersistenceMigrations,
+  type EntityMaterializationContext,
+  type EntityMaterializationIntent,
   type EntityPersistenceDatabase,
 } from './entity-persistence.js';
 
@@ -130,12 +132,15 @@ describe('entity persistence contribution', () => {
       name: 'CompatibilityMaterializer',
       entity: 'Employee',
       entityId: 'entity-employee',
-      materialize: () => ({ internalId: 'compatibility' }),
-    };
-    const hostMaterializer = {
-      ...compatibilityMaterializer,
-      name: 'HostMaterializer',
-      materialize: () => ({ internalId: 'host' }),
+      materialize: (
+        _intent: EntityMaterializationIntent,
+        context: EntityMaterializationContext,
+      ) => ({
+        internalId: context.repositoriesByEntity.get('Employee') ===
+          hostRepository
+          ? 'host'
+          : 'compatibility',
+      }),
     };
 
     const merged = mergeEntityPersistenceContributions(
@@ -149,16 +154,16 @@ describe('entity persistence contribution', () => {
       }),
       createEntityPersistenceContribution({
         repositories: [{
-          name: 'EmployeeRepository',
+          name: 'HostEmployeeRepository',
           entity: 'Employee',
           repository: hostRepository,
         }],
-        materializers: [hostMaterializer],
+        materializers: [],
       }),
     );
     const registry = new EntityPersistenceRegistry(merged);
 
-    expect(registry.getRepository('EmployeeRepository')).toBe(hostRepository);
+    expect(registry.getRepositoryForEntity('Employee')).toBe(hostRepository);
     expect(registry.materialize(createDatabase(), {
       entityId: 'entity-employee',
     })).toEqual({ internalId: 'host' });

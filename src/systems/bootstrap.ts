@@ -592,6 +592,7 @@ function contributionRequiresProcessingModule(
     contribution.processes.length > 0 ||
     contribution.migrations.length > 0 ||
     contribution.entityRepositories.length > 0 ||
-    contribution.materializers.length > 0
+    contribution.materializers.length > 0 ||
+    Object.keys(contribution.mappingSystemIds).length > 0
   );
 }

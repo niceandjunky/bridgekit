@@ -56,6 +56,7 @@ export interface EntityMaterializationResult {
 export interface EntityMaterializationContext {
   readonly database: unknown;
   readonly repositories: ReadonlyMap<string, object>;
+  readonly repositoriesByEntity: ReadonlyMap<string, object>;
 }
 
 export interface EntityMaterializer {
@@ -221,6 +222,7 @@ export class EntityPersistenceRegistry {
     const result = materializer.materialize(intent, {
       database,
       repositories: this.repositories,
+      repositoriesByEntity: this.repositoriesByEntity,
     });
     if (
       typeof result.internalId !== 'string' ||
