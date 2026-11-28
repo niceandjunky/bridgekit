@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { TargetOperation } from '../adapters/registry.js';
+import type { ActionOperation } from '../engine/contracts/action-operation.js';
 
 export type ActionDeliveryConnectionType = 'sqlite' | 'api';
 
 export interface DeliveryRequest {
   targetSystem: string;
-  operation: TargetOperation;
+  operation: ActionOperation;
   targetId?: string;
   payload: unknown;
   idempotencyKey: string;

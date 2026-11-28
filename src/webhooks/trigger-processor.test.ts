@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
+import { ActionOperationRegistry } from '../engine/contracts/action-operation.js';
 import { initializeDatabase } from '../db/database.js';
 import {
   registerAdapter,
@@ -117,6 +119,98 @@ describe('TriggerProcessor', () => {
     ]);
     expect(db.prepare('SELECT * FROM results WHERE transaction_id = ?').all(id))
       .toEqual([]);
+  });
+
+  it('terminally rejects malformed registered Process output', async () => {
+    const system = uniqueSystem();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.object({
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+      }),
+      driverInputSchema: z.object({
+        operation: z.literal('host.provisionMember'),
+      }),
+    });
+    registerAdapter(system, 'created', {
+      name: 'host-provision-member',
+      targetSystem: 'learning',
+      async prepare() {
+        return {};
+      },
+      transform() {
+        return {
+          operation: 'host.provisionMember',
+          payload: {},
+        };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, processing_error
+      FROM triggers
+      WHERE id = ?
+    `).get(id)).toEqual({
+      status: 'failed',
+      processing_error: expect.stringContaining('CONTRACT:'),
+    });
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(id)).toEqual({ count: 0 });
+  });
+
+  it('persists a valid registered non-Employee operation', async () => {
+    const system = uniqueSystem();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.object({
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+      }),
+      driverInputSchema: z.object({
+        operation: z.literal('host.provisionMember'),
+      }),
+    });
+    registerAdapter(system, 'created', {
+      name: 'host-provision-member',
+      targetSystem: 'learning',
+      async prepare() {
+        return {};
+      },
+      transform() {
+        return {
+          operation: 'host.provisionMember',
+          targetId: 'learning-member-42',
+          payload: { memberId: 'member-42' },
+        };
+      },
+    });
+    const id = insertTrigger(system, 'created');
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT operation, target_id, transformed_payload, status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(id)).toEqual({
+      operation: 'host.provisionMember',
+      target_id: 'learning-member-42',
+      transformed_payload: '{"memberId":"member-42"}',
+      status: 'PENDING',
+    });
   });
 
   it('does not commit a partial Action set when one Adapter fails', async () => {
