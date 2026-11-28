@@ -404,7 +404,7 @@ export function createPersonEmployeeActionOperationRegistry(
   });
 
   return new ActionOperationRegistry()
-    .register({
+    .registerCompatibility({
       operation: 'createEmployee',
       processOutputSchema: z.toJSONSchema(create),
       driverInputSchema: z.toJSONSchema(deliveryBase.extend({
@@ -413,7 +413,7 @@ export function createPersonEmployeeActionOperationRegistry(
         targetId: z.never().optional(),
       }).passthrough()),
     })
-    .register({
+    .registerCompatibility({
       operation: 'updateEmployee',
       processOutputSchema: z.toJSONSchema(update),
       driverInputSchema: z.toJSONSchema(deliveryBase.extend({
