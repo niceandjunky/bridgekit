@@ -62,8 +62,8 @@ export class ProcessReactionRegistry {
   public find(event: BusinessEvent): MatchedProcessReaction[] {
     const reactions = [...(this.reactions.get(reactionKey(event)) ?? [])];
     reactions.sort((left, right) =>
-      left.targetSystem.localeCompare(right.targetSystem)
-      || left.name.localeCompare(right.name),
+      compareCodePoints(left.targetSystem, right.targetSystem)
+      || compareCodePoints(left.name, right.name),
     );
     return reactions.map((reaction, actionIndex) => ({
       reaction,
@@ -74,4 +74,10 @@ export class ProcessReactionRegistry {
 
 function reactionKey(event: BusinessEvent): string {
   return `${event.sourceSystem}\0${event.event}`;
+}
+
+function compareCodePoints(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
 }

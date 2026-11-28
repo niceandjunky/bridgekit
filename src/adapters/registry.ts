@@ -129,23 +129,22 @@ export function createProcessReactionRegistry(
   contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
 ): ProcessReactionRegistry {
   const registry = new ProcessReactionRegistry();
-  for (const [system, events] of Object.entries(
-    getDefaultRegistry(contractRegistry),
-  )) {
-    for (const [event, adapters] of Object.entries(events)) {
-      for (const adapter of adapters) {
-        registry.register({ sourceSystem: system, event }, adapter);
-      }
-    }
-  }
-  for (const [system, events] of Object.entries(dynamicRegistry)) {
-    for (const [event, adapters] of Object.entries(events)) {
-      for (const adapter of adapters) {
-        registry.register({ sourceSystem: system, event }, adapter);
-      }
-    }
-  }
+  registerAdapterContributions(registry, getDefaultRegistry(contractRegistry));
+  registerAdapterContributions(registry, dynamicRegistry);
   return registry;
+}
+
+function registerAdapterContributions(
+  registry: ProcessReactionRegistry,
+  contributions: AdapterRegistry,
+): void {
+  for (const [system, events] of Object.entries(contributions)) {
+    for (const [event, adapters] of Object.entries(events)) {
+      for (const adapter of adapters) {
+        registry.register({ sourceSystem: system, event }, adapter);
+      }
+    }
+  }
 }
 
 /**

@@ -23,6 +23,9 @@ import { bootstrap } from '../systems/bootstrap.js';
 import {
   createProcessReactionRegistry,
 } from '../adapters/registry.js';
+import {
+  runProcessingWorker,
+} from '../workers/processing-worker.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -171,11 +174,14 @@ describe('pluggable architecture integration', () => {
       }, 'hr.member-created'),
     );
 
-    expect(await new TriggerProcessor(context.database, {
-      appClient: new AppDatabaseClient(context.database),
-      operationRegistry: context.operationRegistry,
+    expect(await runProcessingWorker({
+      dbPath: ':memory:',
+      driver: 'sqlite',
+      operationContracts: context.operationRegistry.serialize(),
+    }, {
+      database: context.database,
       processReactionRegistry: context.processReactionRegistry,
-    }).processPending()).toBe(1);
+    })).toBe(1);
     expect(context.database.prepare(`
       SELECT target_system, operation, transformed_payload, status
       FROM actions
