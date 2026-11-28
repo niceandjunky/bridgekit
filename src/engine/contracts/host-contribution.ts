@@ -12,14 +12,25 @@ import {
   ActionOperationRegistry,
   serializableActionOperationContractSchema,
 } from './action-operation.js';
+import type {
+  ProcessReactionContext,
+  ProcessReactionTrigger,
+} from './process-reaction.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 const functionSchema = <T extends (...args: never[]) => unknown>() =>
   z.custom<T>((value) => typeof value === 'function', 'must be a function');
 
 export interface HostProcess {
-  prepare(...args: never[]): unknown;
-  transform(...args: never[]): unknown;
+  prepare(
+    trigger: ProcessReactionTrigger,
+    context: ProcessReactionContext,
+  ): unknown;
+  transform(
+    trigger: ProcessReactionTrigger,
+    prepared: unknown,
+    context: ProcessReactionContext,
+  ): unknown;
 }
 
 export interface HostDriver {

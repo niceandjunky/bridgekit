@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { initializeDatabase } from '../db/database.js';
 import {
   createPersonEmployeeActionOperationRegistry,
@@ -18,6 +19,10 @@ import { PayloadValidator } from '../webhooks/payload-validator.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { ActionDelivery } from '../webhooks/action-delivery.js';
+import { bootstrap } from '../systems/bootstrap.js';
+import {
+  createProcessReactionRegistry,
+} from '../adapters/registry.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -108,6 +113,80 @@ describe('pluggable architecture integration', () => {
   afterEach(() => {
     hrDatabase?.close();
     database.close();
+  });
+
+  it('persists Actions from a host Process Reaction contribution', async () => {
+    const context = await bootstrap({
+      contribution: {
+        operations: [{
+          operation: 'host.provisionMember',
+          processOutputSchema: z.toJSONSchema(z.object({
+            operation: z.literal('host.provisionMember'),
+            payload: z.object({ memberId: z.string().min(1) }),
+          })),
+          driverInputSchema: z.toJSONSchema(z.object({
+            operation: z.literal('host.provisionMember'),
+            payload: z.object({ memberId: z.string().min(1) }),
+          })),
+        }],
+        processes: [{
+          name: 'host-provision-member',
+          sourceSystem: 'hr',
+          event: 'member-created',
+          targetSystem: 'learning',
+          process: {
+            prepare: (trigger) => trigger.payload,
+            transform: (_trigger, prepared) => ({
+              operation: 'host.provisionMember',
+              payload: {
+                memberId: (
+                  prepared as {
+                    data: { memberId: string };
+                  }
+                ).data.memberId,
+              },
+            }),
+          },
+        }],
+      },
+      workerJobs: [],
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+      },
+      dependencies: {
+        createWorkerScheduler: vi.fn().mockReturnValue({
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+    const webhookHandler = createWebhookHandler(context.database);
+    const result = await webhookHandler.handleWebhook(
+      'hr',
+      'member-created',
+      cloudEvent('host-event-1', {
+        memberId: 'member-42',
+      }, 'hr.member-created'),
+    );
+
+    expect(await new TriggerProcessor(context.database, {
+      appClient: new AppDatabaseClient(context.database),
+      operationRegistry: context.operationRegistry,
+      processReactionRegistry: context.processReactionRegistry,
+    }).processPending()).toBe(1);
+    expect(context.database.prepare(`
+      SELECT target_system, operation, transformed_payload, status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({
+      target_system: 'learning',
+      operation: 'host.provisionMember',
+      transformed_payload: '{"memberId":"member-42"}',
+      status: 'PENDING',
+    });
+    context.database.close();
   });
 
   it('categorizes reconciliation matches and records sync-policy outcomes', async () => {
@@ -481,6 +560,7 @@ describe('pluggable architecture integration', () => {
     const processor = new TriggerProcessor(database, {
       appClient,
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      processReactionRegistry: createProcessReactionRegistry(),
     });
     const delivery = new ActionDelivery(database, {
       appClient,
@@ -666,6 +746,7 @@ describe('pluggable architecture integration', () => {
     expect(await new TriggerProcessor(database, {
       appClient: new AppDatabaseClient(database),
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      processReactionRegistry: createProcessReactionRegistry(),
     }).processPending()).toBe(0);
 
     expect(learningClient.requests).toEqual([]);

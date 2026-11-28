@@ -2,7 +2,6 @@
 import { ZodError } from 'zod';
 import type { AppPersistence } from '../db/database.js';
 import {
-  findAdapters,
   type TransformedOperation,
   type WebhookAdapter,
   type WebhookAdapterContext,
@@ -13,7 +12,9 @@ import { TARLogger } from './tar-logger.js';
 import type { LearningClient } from '../targets/learning-client.js';
 import { config } from '../env.js';
 import type { DeliveryFn } from './action-delivery.js';
-import type { ContractRegistry } from '../systems/contracts/types.js';
+import type {
+  ProcessReactionRegistry,
+} from '../engine/contracts/process-reaction.js';
 import {
   type ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
@@ -35,7 +36,7 @@ export interface TriggerProcessorOptions {
   batchSize?: number;
   maxAttempts?: number;
   now?: () => Date;
-  contractRegistry?: ContractRegistry;
+  processReactionRegistry: ProcessReactionRegistry;
   operationRegistry: ActionOperationRegistry;
 }
 
@@ -151,12 +152,12 @@ export class TriggerProcessor {
       targetSystem: string;
       operation: TransformedOperation;
     }> = [];
-    for (const { adapter, actionIndex } of findAdapters(
-      trigger.system,
-      trigger.event,
-      this.options.contractRegistry,
-    )) {
-      actions.push(await this.prepareAction(trigger, adapter, actionIndex));
+    for (const { reaction, actionIndex } of
+      this.options.processReactionRegistry.find({
+        sourceSystem: trigger.system,
+        event: trigger.event,
+      })) {
+      actions.push(await this.prepareAction(trigger, reaction, actionIndex));
     }
 
     this.db.transaction(() => {
@@ -263,14 +264,21 @@ export class TriggerProcessor {
       );
     }
 
-    let operation: TransformedOperation;
+    let output: unknown;
     try {
-      operation = adapter.transform(trigger, prepared, context);
+      output = adapter.transform(trigger, prepared, context);
     } catch (error) {
       throw new TriggerProcessingError('TRANSFORMATION', error, false);
     }
+    let operation: TransformedOperation;
     try {
-      this.operationRegistry.validateProcessOutput(operation);
+      this.operationRegistry.validateProcessOutput(output);
+      if (!isTransformedOperation(output)) {
+        throw new Error(
+          'Process output must include operation and payload properties',
+        );
+      }
+      operation = output;
     } catch (error) {
       throw new TriggerProcessingError('CONTRACT', error, false);
     }
@@ -280,6 +288,18 @@ export class TriggerProcessor {
       operation,
     };
   }
+}
+
+function isTransformedOperation(
+  input: unknown,
+): input is TransformedOperation {
+  return (
+    typeof input === 'object'
+    && input !== null
+    && 'operation' in input
+    && typeof input.operation === 'string'
+    && 'payload' in input
+  );
 }
 
 class TriggerProcessingError extends Error {

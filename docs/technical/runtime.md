@@ -70,7 +70,7 @@ There is no **Current** polling, reconciliation, Core shipping, or delivery-repl
 
 ### Trigger Processing
 
-The worker claims pending or stale Triggers. For every matching registered Adapter, it runs `prepare`, then deterministic `transform`, and atomically writes the complete Action set. No matching Adapters is a successful zero-Action result.
+The worker claims pending or stale Triggers. For every Process Reaction selected from its injected registry, it runs `prepare`, then deterministic `transform`, and atomically writes the complete Action set. Matching reactions are ordered by target System and reaction name. No matching reaction is a successful zero-Action result.
 
 - Action operation identifiers are registered strings. Operation contracts declare serializable Process and Driver JSON Schemas; unregistered or malformed Adapter output fails the Trigger terminally.
 - Retry cap: `TRIGGER_PROCESSING_MAX_ATTEMPTS`.
