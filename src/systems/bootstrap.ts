@@ -25,13 +25,7 @@ import {
 import {
   getPersonEmployeeRegistry,
 } from './contracts/person-employee.registry.js';
-import {
-  createContractRegistry as validateContractRegistry,
-} from './contracts/registry.js';
-import type {
-  ContractRegistry,
-  RegistryConfiguration,
-} from './contracts/types.js';
+import type { ContractRegistry } from './contracts/types.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -81,9 +75,7 @@ export interface WorkerSchedulerOptions {
 }
 
 export interface BootstrapDependencies {
-  createContractRegistry: (
-    configuration?: RegistryConfiguration,
-  ) => ContractRegistry;
+  createContractRegistry: () => ContractRegistry;
   validateRegistry: (
     registry?: Readonly<Record<string, SystemRegistryEntry>>,
   ) => true;
@@ -114,7 +106,6 @@ export interface BootstrapOptions {
   policies?: readonly SyncPolicy[];
   environment?: Readonly<Record<string, string | undefined>>;
   workerJobs?: readonly BootstrapWorker[];
-  contractRegistryConfiguration?: RegistryConfiguration;
   dependencies?: Partial<BootstrapDependencies>;
 }
 
@@ -202,10 +193,7 @@ function createDefaultWorkerJobs(
 }
 
 const defaultDependencies: BootstrapDependencies = {
-  createContractRegistry: (configuration) =>
-    configuration === undefined
-      ? getPersonEmployeeRegistry()
-      : validateContractRegistry(configuration),
+  createContractRegistry: getPersonEmployeeRegistry,
   validateRegistry,
   validatePolicies,
   validateSystemConfigs,
@@ -264,9 +252,7 @@ export async function bootstrap(
 
   let contractRegistry: ContractRegistry;
   try {
-    contractRegistry = dependencies.createContractRegistry(
-      options.contractRegistryConfiguration,
-    );
+    contractRegistry = dependencies.createContractRegistry();
     dependencies.validateRegistry(registry);
     dependencies.validatePolicies(policies, registry);
   } catch (error) {

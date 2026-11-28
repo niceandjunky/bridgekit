@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
+import {
+  hrSystemDefinition,
+  learningSystemDefinition,
+} from './contracts/person-employee.registry.js';
+
 export interface SystemRegistryEntry {
   enabled: boolean;
   description?: string;
@@ -18,12 +23,12 @@ export const SYSTEM_REGISTRY: Readonly<Record<string, SystemRegistryEntry>> = {
     description: 'Central mapping ledger',
   },
   hr: {
-    enabled: true,
-    description: 'Human Resources',
+    enabled: hrSystemDefinition.enabled,
+    description: hrSystemDefinition.label,
   },
   learning: {
-    enabled: true,
-    description: 'Learning',
+    enabled: learningSystemDefinition.enabled,
+    description: learningSystemDefinition.label,
   },
   crm: {
     enabled: false,

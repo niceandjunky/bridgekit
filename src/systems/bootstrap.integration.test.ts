@@ -179,6 +179,42 @@ describe('bootstrap integration', () => {
     expect(createWorkerScheduler).not.toHaveBeenCalled();
   });
 
+  it('rejects registry-declared columns with incompatible SQLite types', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-bootstrap-'));
+    temporaryDirectories.push(directory);
+    const appPath = path.join(directory, 'typed-app.db');
+    initializeDatabase(appPath).close();
+
+    const drifted = new Database(appPath);
+    drifted.pragma('foreign_keys = OFF');
+    drifted.exec(`
+      ALTER TABLE people RENAME TO people_available;
+      CREATE TABLE people (
+        id TEXT PRIMARY KEY,
+        first_name TEXT,
+        last_name TEXT,
+        email INTEGER,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        deleted_at TIMESTAMP
+      );
+    `);
+    drifted.close();
+
+    await expect(bootstrap({
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: appPath,
+      },
+      workerJobs: [],
+      dependencies: {
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    })).rejects.toThrow(
+      /APP schema drift for people: email must use a TEXT type/i,
+    );
+  });
+
   it('does not create a configured external SQLite file during bootstrap', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-bootstrap-'));
     temporaryDirectories.push(directory);
