@@ -9,12 +9,17 @@ import { runActionDeliveryWorker } from './action-delivery-worker.js';
 import {
   createPersonEmployeeActionOperationRegistry,
 } from '../systems/contracts/person-employee.registry.js';
+import hostContribution from '../__tests__/fixtures/host-process-contribution.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
   __dirname,
   '../../.test-data/action-delivery-worker.db',
 );
+const compatibilityActionDeliveryDriverModule = new URL(
+  '../systems/action-delivery-drivers.ts',
+  import.meta.url,
+).href;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -22,6 +27,64 @@ afterEach(() => {
 });
 
 describe('runActionDeliveryWorker', () => {
+  it('reconstructs contributed Drivers and delivers a durable custom Action', async () => {
+    const db = initializeDatabase(testDbPath);
+    const logger = new TARLogger();
+    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logAction(
+      db,
+      'transaction-1',
+      0,
+      'learning',
+      { memberId: 'member-42' },
+      'host.provisionMember',
+    );
+    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.close();
+
+    const operationRegistry = createPersonEmployeeActionOperationRegistry();
+    for (const operation of hostContribution.operations) {
+      operationRegistry.register(operation);
+    }
+    const contributionModule = new URL(
+      '../__tests__/fixtures/host-process-contribution.ts',
+      import.meta.url,
+    ).href;
+
+    expect(await runActionDeliveryWorker({
+      dbPath: testDbPath,
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-token',
+        },
+      },
+      actionDeliveryDriverModules: [contributionModule],
+      mockOutbound: false,
+      operationContracts: operationRegistry.serialize(),
+    })).toBe(1);
+
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT status, http_status, message
+      FROM results
+      WHERE transaction_id = ?
+    `).get('transaction-1')).toEqual({
+      status: 'SUCCESS',
+      http_status: 201,
+      message: null,
+    });
+    expect(resultDb.prepare(`
+      SELECT delivery_external_id
+      FROM actions
+      WHERE transaction_id = ?
+    `).get('transaction-1')).toEqual({
+      delivery_external_id: 'host-member-1',
+    });
+    resultDb.close();
+  });
+
   it('delivers durable Actions independently of Trigger Processing', async () => {
     const db = initializeDatabase(testDbPath);
     const logger = new TARLogger();
@@ -44,9 +107,16 @@ describe('runActionDeliveryWorker', () => {
 
     expect(await runActionDeliveryWorker({
       dbPath: testDbPath,
-      learningConnectionType: 'api',
-      learningApiUrl: 'https://learning.example.test/api',
-      learningApiToken: 'secret',
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'secret',
+        },
+      },
+      actionDeliveryDriverModules: [
+        compatibilityActionDeliveryDriverModule,
+      ],
       mockOutbound: true,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
@@ -105,7 +175,7 @@ describe('runActionDeliveryWorker', () => {
       db,
       'transaction-1',
       0,
-      'learning',
+      'booking',
       {
         employeeId: 'employee-1',
         firstName: 'Avery',
@@ -119,7 +189,13 @@ describe('runActionDeliveryWorker', () => {
 
     expect(await runActionDeliveryWorker({
       dbPath: testDbPath,
-      learningConnectionType: 'sqlite',
+      systemConnections: {
+        booking: {
+          type: 'api',
+          apiUrl: 'https://booking.example.test/api',
+          apiToken: 'secret',
+        },
+      },
       mockOutbound: false,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
@@ -135,7 +211,7 @@ describe('runActionDeliveryWorker', () => {
     `).get('transaction-1')).toEqual({
       status: 'FAILED',
       message: expect.stringContaining(
-        'No Action Delivery Driver registered for learning/sqlite',
+        'No Action Delivery Driver registered for booking/api',
       ),
     });
     resultDb.close();

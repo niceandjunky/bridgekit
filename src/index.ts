@@ -17,6 +17,7 @@ export type {
 export { bootstrap } from './systems/bootstrap.js';
 export {
   defineHostContribution,
+  validateHostDriverContributions,
   validateHostContribution,
 } from './engine/contracts/host-contribution.js';
 export {
@@ -71,7 +72,10 @@ export {
   InMemoryLearningClient,
   LearningApiDriver,
 } from './targets/learning-client.js';
-export { ActionDeliveryDriverRegistry } from './targets/action-delivery-driver.js';
+export {
+  ActionDeliveryDriverRegistry,
+  createActionDeliveryDriverRegistry,
+} from './targets/action-delivery-driver.js';
 export type {
   AppClient,
   AppIdentifier,
@@ -85,6 +89,9 @@ export type {
 export type {
   ActionDeliveryConnectionType,
   ActionDeliveryDriver,
+  ActionDeliveryDriverContribution,
+  ActionDeliveryDriverFactory,
+  ActionDeliveryDriverFactoryContext,
   DeliveryOutcome,
   DeliveryRequest,
   DeliverySuccess,

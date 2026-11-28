@@ -6,12 +6,10 @@ import { z } from 'zod';
 import { ActionDelivery } from '../webhooks/action-delivery.js';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import {
-  ActionDeliveryDriverRegistry,
-  type ActionDeliveryConnectionType,
+  createActionDeliveryDriverRegistry,
+  type ActionDeliveryDriverContribution,
 } from '../targets/action-delivery-driver.js';
-import { LearningApiDriver } from '../targets/learning-client.js';
-import { LearningSqliteDriver } from '../targets/learning-sqlite-driver.js';
-import { config } from '../env.js';
+import { config, type SystemConfigs } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
 import {
@@ -19,19 +17,17 @@ import {
   serializableActionOperationContractSchema,
   type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
+import {
+  validateHostDriverContributions,
+} from '../engine/contracts/host-contribution.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ActionDeliveryWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-  systemConnectionTypes?: Readonly<
-    Record<string, ActionDeliveryConnectionType>
-  >;
-  learningConnectionType?: ActionDeliveryConnectionType;
-  learningApiUrl?: string;
-  learningApiToken?: string;
-  learningConnectionString?: string;
+  systemConnections?: SystemConfigs;
+  actionDeliveryDriverModules?: readonly string[];
   mockOutbound?: boolean;
   operationContracts: readonly SerializableActionOperationContract[];
 }
@@ -39,14 +35,21 @@ export interface ActionDeliveryWorkerData {
 const actionDeliveryWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
-  systemConnectionTypes: z.record(
+  systemConnections: z.record(
     z.string(),
-    z.enum(['sqlite', 'api']),
+    z.discriminatedUnion('type', [
+      z.object({
+        type: z.literal('api'),
+        apiUrl: z.url(),
+        apiToken: z.string().min(1),
+      }).strict(),
+      z.object({
+        type: z.literal('sqlite'),
+        connectionString: z.string().min(1),
+      }).strict(),
+    ]),
   ).optional(),
-  learningConnectionType: z.enum(['sqlite', 'api']).optional(),
-  learningApiUrl: z.url().optional(),
-  learningApiToken: z.string().min(1).optional(),
-  learningConnectionString: z.string().min(1).optional(),
+  actionDeliveryDriverModules: z.array(z.string().min(1)).optional(),
   mockOutbound: z.boolean().optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
 });
@@ -64,40 +67,25 @@ export async function runActionDeliveryWorker(
     if (configData?.operationContracts === undefined) {
       throw new Error('Operation contracts are required for delivery workers');
     }
-    const learningApiUrl = configData?.learningApiUrl;
-    const learningApiToken = configData?.learningApiToken;
-    const connectionTypes = configData?.systemConnectionTypes
-      ?? (configData?.learningConnectionType
-        ? { learning: configData.learningConnectionType }
-        : learningApiUrl && learningApiToken
-          ? { learning: 'api' as const }
-          : {});
-    const learningConnectionType = connectionTypes.learning;
-    const driverRegistry = new ActionDeliveryDriverRegistry();
-    if (
-      learningConnectionType === 'api'
-      && learningApiUrl
-      && learningApiToken
-    ) {
-      driverRegistry.register('learning', 'api', new LearningApiDriver({
-        baseUrl: learningApiUrl,
-        token: learningApiToken,
-        mockOutbound: configData?.mockOutbound
-          ?? config.mockOutbound === 'true',
-      }));
-    }
-    if (
-      learningConnectionType === 'sqlite'
-      && configData?.learningConnectionString
-    ) {
-      driverRegistry.register(
-        'learning',
-        'sqlite',
-        new LearningSqliteDriver({
-          connectionString: configData.learningConnectionString,
-        }),
+    const systemConnections = configData?.systemConnections ?? {};
+    const connectionTypes = Object.fromEntries(
+      Object.entries(systemConnections)
+        .map(([system, connection]) => [system, connection.type]),
+    );
+    const contributions: ActionDeliveryDriverContribution[] = [];
+    for (const modulePath of configData?.actionDeliveryDriverModules ?? []) {
+      const contributionModule = await import(
+        modulePath
+      ) as { default: unknown };
+      contributions.push(
+        ...validateHostDriverContributions(contributionModule.default),
       );
     }
+    const driverRegistry = createActionDeliveryDriverRegistry(
+      contributions,
+      systemConnections,
+      configData?.mockOutbound ?? config.mockOutbound === 'true',
+    );
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db),
       mockOutbound: configData?.mockOutbound

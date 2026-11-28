@@ -13,6 +13,7 @@ import {
 } from '../systems/app/processes';
 import type { ServerRuntime } from '../server';
 import type { ContractRegistry } from '../systems/contracts/types';
+import hostContribution from './fixtures/host-process-contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -118,7 +119,7 @@ async function startTestServer(
 }
 
 function cloudEvent(
-  type: 'hr.new-employee-joins' | 'hr.employee-updated',
+  type: string,
   data: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
@@ -763,6 +764,87 @@ describe('pluggable architecture runtime e2e', () => {
       result_status: 'SUCCESS',
     });
   }, 15_000);
+
+  it('delivers a host-contributed custom Action with Bree', async () => {
+    Object.assign(process.env, {
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: databasePath,
+      LEARNING_CONNECTION_TYPE: 'api',
+      HMAC_VERIFY: 'false',
+      MOCK_OUTBOUND: 'false',
+      LEARNING_API_URL: 'https://learning.example.test/api',
+      LEARNING_API_TOKEN: 'learning-test-token',
+      PROCESSING_INTERVAL_SECONDS: '1',
+      STUCK_THRESHOLD_SECONDS: '300',
+      CLEANUP_INTERVAL_SECONDS: '600',
+    });
+    const contributionModule = new URL(
+      './fixtures/host-process-contribution.ts',
+      import.meta.url,
+    ).href;
+
+    vi.resetModules();
+    const [{ main }, { bootstrap }] = await Promise.all([
+      import('../server'),
+      import('../systems/bootstrap'),
+    ]);
+    runtime = await main({
+      host: '127.0.0.1',
+      port: 0,
+      registerSignalHandlers: false,
+      bootstrapApplication: () => bootstrap({
+        contribution: hostContribution,
+        processReactionModule: contributionModule,
+        actionDeliveryDriverModule: contributionModule,
+      }),
+    });
+
+    const response = await fetch(
+      `${runtimeUrl(runtime)}/webhooks/hr/member-created`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(cloudEvent('hr.member-created', {
+          memberId: 'member-42',
+        })),
+      },
+    );
+    const body = await response.json() as {
+      accepted: boolean;
+      transactionId: string;
+    };
+    expect(response.status).toBe(202);
+    expect(body.accepted).toBe(true);
+
+    await waitFor(() => {
+      const result = runtime?.bootstrapContext.database.prepare(`
+        SELECT status, http_status
+        FROM results
+        WHERE transaction_id = ?
+      `).get(body.transactionId) as
+        | { status: string; http_status: number }
+        | undefined;
+      return result?.status === 'SUCCESS' ? result : undefined;
+    });
+    expect(runtime.bootstrapContext.database.prepare(`
+      SELECT target_system, operation, status, delivery_external_id
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(body.transactionId)).toEqual({
+      target_system: 'learning',
+      operation: 'host.provisionMember',
+      status: 'SUCCESS',
+      delivery_external_id: 'host-member-1',
+    });
+    expect(runtime.bootstrapContext.database.prepare(`
+      SELECT status, http_status
+      FROM results
+      WHERE transaction_id = ?
+    `).get(body.transactionId)).toEqual({
+      status: 'SUCCESS',
+      http_status: 201,
+    });
+  });
 
   it('routes Learning Actions through its configured SQLite connection', async () => {
     const learningDatabasePath = path.join(tempDirectory, 'learning.db');
