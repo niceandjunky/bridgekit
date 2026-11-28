@@ -2,12 +2,12 @@
 import { z } from 'zod';
 import type { ReconciliationState } from '../../../db/database.js';
 import {
-  employeeEntityDefinition,
-  personEntityDefinition,
+  getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
 import {
   normalisationPolicies,
   type CanonicalFieldDefinition,
+  type ContractRegistry,
   type NormalisationPolicy,
 } from '../../contracts/types.js';
 
@@ -87,10 +87,16 @@ export function deriveMatchingRules(
   };
 }
 
-export const EmployeeMatchingRules = deriveMatchingRules([
-  ...personEntityDefinition.fields,
-  ...employeeEntityDefinition.fields,
-]);
+export function deriveEmployeeMatchingRules(
+  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+): MatchingRules {
+  return deriveMatchingRules([
+    ...contractRegistry.getCanonicalEntity('Person').fields,
+    ...contractRegistry.getCanonicalEntity('Employee').fields,
+  ]);
+}
+
+export const EmployeeMatchingRules = deriveEmployeeMatchingRules();
 
 type MatchablePrimitive = string | number | boolean | bigint;
 

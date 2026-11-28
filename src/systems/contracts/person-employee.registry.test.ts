@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import {
-  personEmployeeRegistry,
+  getPersonEmployeeRegistry,
   personEmployeeRegistryConfiguration,
 } from './person-employee.registry.js';
 import {
@@ -9,6 +9,8 @@ import {
   defineCanonicalEntity,
   defineSystemEntityContract,
 } from './registry.js';
+
+const personEmployeeRegistry = getPersonEmployeeRegistry();
 
 describe('Person and Employee registry', () => {
   it('resolves versioned canonical entities, Systems, and inherited members', () => {

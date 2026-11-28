@@ -18,6 +18,7 @@ import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
+import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -36,14 +37,16 @@ const processingWorkerDataSchema = z.object({
  */
 async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<number> {
   const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
+  const contractRegistry = getPersonEmployeeRegistry();
   const db = initializeAppPersistence({
     connection: dbPath,
     driver: configData?.driver ?? 'sqlite',
-  });
+  }, contractRegistry);
   try {
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       maxAttempts: config.triggerProcessingMaxAttempts,
+      contractRegistry,
     });
     const processed = await processor.processPending();
     console.log(`[processing-worker] Processed ${processed} trigger(s)`);

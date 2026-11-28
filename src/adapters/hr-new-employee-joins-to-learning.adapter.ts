@@ -5,6 +5,7 @@ import {
   toLearningEmployeeCreatePayload,
   type CanonicalEmployee,
 } from '../systems/contracts/person-employee.registry.js';
+import type { ContractRegistry } from '../systems/contracts/types.js';
 import type {
   TransformedOperation,
   WebhookAdapter,
@@ -24,11 +25,19 @@ export class HrNewEmployeeJoinsToLearningAdapter
   public readonly name = 'hr-new-employee-joins-to-learning';
   public readonly targetSystem = 'learning';
 
+  public constructor(
+    private readonly contractRegistry?: ContractRegistry,
+  ) {}
+
   public async prepare(
     trigger: WebhookTrigger,
     context: WebhookAdapterContext,
   ): Promise<PreparedEmployee> {
-    const employee = parseHrEmployeeInbound(trigger.payload, 'create');
+    const employee = parseHrEmployeeInbound(
+      trigger.payload,
+      'create',
+      this.contractRegistry,
+    );
     let managerCanonicalId: string | undefined;
     let managerLearningId: string | undefined;
     if (employee.managerExternalId !== undefined) {

@@ -7,12 +7,12 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules';
 import {
   pollHrEmployees,
   reconcileEmployeeRecords,
 } from '../systems/app/processes';
 import type { ServerRuntime } from '../server';
+import type { ContractRegistry } from '../systems/contracts/types';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -162,6 +162,7 @@ async function configureIdentityMappings(
   hrBaseUrl: string,
   learningBaseUrl: string,
   employee: Record<string, unknown>,
+  contractRegistry: ContractRegistry,
 ): Promise<void> {
   const hrResponse = await fetch(`${hrBaseUrl}/employees`);
   const hrEmployees = await hrResponse.json() as Array<Record<string, unknown>>;
@@ -207,7 +208,7 @@ async function configureIdentityMappings(
     sourceSystemId: HR_SYSTEM_ID,
     targetSystemId: LEARNING_SYSTEM_ID,
     entityId: EMPLOYEE_ENTITY_ID,
-    matchingRules: EmployeeMatchingRules,
+    contractRegistry,
   });
 }
 
@@ -260,6 +261,8 @@ describe('pluggable architecture runtime e2e', () => {
     };
     const learningStarted = deferred();
     const releaseLearning = deferred();
+    const mappingLearningStarted = deferred();
+    const releaseMappingLearning = deferred();
     let learningCompleted = false;
     let retryLearningAttempts = 0;
     const hr = await startTestServer((request) => {
@@ -296,6 +299,8 @@ describe('pluggable architecture runtime e2e', () => {
           (request.body as { employeeId?: string }).employeeId
           === 'employee-retry-mapping'
         ) {
+          mappingLearningStarted.resolve();
+          await releaseMappingLearning.promise;
           return { status: 201, body: { id: 'learning-mapping-employee' } };
         }
         learningStarted.resolve();
@@ -338,6 +343,7 @@ describe('pluggable architecture runtime e2e', () => {
       hr.baseUrl,
       learning.baseUrl,
       manager,
+      runtime.bootstrapContext.contractRegistry,
     );
 
     const ingestion = await fetch(
@@ -542,11 +548,6 @@ describe('pluggable architecture runtime e2e', () => {
       `${retryLearningBody.transactionId}#0`,
     ]);
 
-    runtime.bootstrapContext.database.exec(`
-      ALTER TABLE mappings RENAME TO mappings_available;
-      CREATE VIEW mappings AS
-      SELECT * FROM mappings_available;
-    `);
     const mappingRetryResponse = await fetch(
       `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
       {
@@ -566,6 +567,13 @@ describe('pluggable architecture runtime e2e', () => {
       transactionId: string;
     };
     expect(mappingRetryResponse.status).toBe(202);
+    await mappingLearningStarted.promise;
+    runtime.bootstrapContext.database.exec(`
+      ALTER TABLE mappings RENAME TO mappings_available;
+      CREATE VIEW mappings AS
+      SELECT * FROM mappings_available;
+    `);
+    releaseMappingLearning.resolve();
 
     await waitFor(() => {
       const row = runtime?.bootstrapContext.database.prepare(`
