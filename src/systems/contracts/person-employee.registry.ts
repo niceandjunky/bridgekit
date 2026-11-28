@@ -15,6 +15,7 @@ import type {
   SystemDefinition,
   SystemEntityContract,
 } from './types.js';
+import { ActionOperationRegistry } from '../../engine/contracts/action-operation.js';
 
 export interface CanonicalEmployee {
   externalId: string;
@@ -384,6 +385,65 @@ const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
     (changes) => Object.values(changes).some((value) => value !== undefined),
     { message: 'Employee update must include at least one changed field' },
   );
+
+export function createPersonEmployeeActionOperationRegistry(
+): ActionOperationRegistry {
+  const create = z.object({
+    operation: z.literal('createEmployee'),
+    payload: learningEmployeeCreateSchema,
+    targetId: z.never().optional(),
+  }).passthrough();
+  const update = z.object({
+    operation: z.literal('updateEmployee'),
+    targetId: z.string().min(1),
+    payload: learningEmployeeUpdateSchema,
+  }).passthrough();
+  const deliveryBase = z.object({
+    targetSystem: z.string().min(1),
+    idempotencyKey: z.string().min(1),
+  });
+
+  return new ActionOperationRegistry()
+    .registerCompatibility({
+      operation: 'createEmployee',
+      processOutputSchema: z.toJSONSchema(create),
+      driverInputSchema: z.toJSONSchema(deliveryBase.extend({
+        operation: z.literal('createEmployee'),
+        payload: learningEmployeeCreateSchema,
+        targetId: z.never().optional(),
+      }).passthrough()),
+    })
+    .registerCompatibility({
+      operation: 'updateEmployee',
+      processOutputSchema: requireNonEmptyPayload(z.toJSONSchema(update)),
+      driverInputSchema: requireNonEmptyPayload(
+        z.toJSONSchema(deliveryBase.extend({
+          operation: z.literal('updateEmployee'),
+          targetId: z.string().min(1),
+          payload: learningEmployeeUpdateSchema,
+        }).passthrough()),
+      ),
+    });
+}
+
+function requireNonEmptyPayload(
+  jsonSchema: unknown,
+): Record<string, unknown> {
+  const objectSchema = z.record(z.string(), z.unknown());
+  const operation = objectSchema.parse(jsonSchema);
+  const properties = objectSchema.parse(operation.properties);
+  const payload = objectSchema.parse(properties.payload);
+  return {
+    ...operation,
+    properties: {
+      ...properties,
+      payload: {
+        ...payload,
+        minProperties: 1,
+      },
+    },
+  };
+}
 
 export function parseHrEmployeeInbound(
   payload: unknown,

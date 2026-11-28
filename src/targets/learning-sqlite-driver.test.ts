@@ -34,6 +34,20 @@ describe('LearningSqliteDriver', () => {
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
+  it('rejects operations outside its Employee contract', async () => {
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'host.provisionMember',
+      payload: { memberId: 'member-42' },
+      idempotencyKey: 'transaction-1#0',
+    })).resolves.toEqual({
+      status: 'terminal_failure',
+      message: 'Unsupported Learning operation host.provisionMember',
+    });
+  });
+
   it('creates a canonical employee and returns the generated identifier', async () => {
     const driver = new LearningSqliteDriver({ connectionString });
 

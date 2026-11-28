@@ -14,6 +14,9 @@ import type { LearningClient } from '../targets/learning-client.js';
 import { config } from '../env.js';
 import type { DeliveryFn } from './action-delivery.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
+import {
+  type ActionOperationRegistry,
+} from '../engine/contracts/action-operation.js';
 
 export {
   DeliveryError,
@@ -33,6 +36,7 @@ export interface TriggerProcessorOptions {
   maxAttempts?: number;
   now?: () => Date;
   contractRegistry?: ContractRegistry;
+  operationRegistry: ActionOperationRegistry;
 }
 
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -52,6 +56,7 @@ export class TriggerProcessor {
   private readonly batchSize: number;
   private readonly now: () => Date;
   private readonly maxAttempts: number;
+  private readonly operationRegistry: ActionOperationRegistry;
 
   public constructor(
     private readonly db: AppPersistence,
@@ -63,6 +68,7 @@ export class TriggerProcessor {
     this.maxAttempts = options.maxAttempts
       ?? config.triggerProcessingMaxAttempts;
     this.now = options.now ?? (() => new Date());
+    this.operationRegistry = options.operationRegistry;
   }
 
   /**
@@ -205,7 +211,7 @@ export class TriggerProcessor {
           ...action,
           operation: operation.operation,
           transformedPayload: operation.payload,
-          ...(operation.operation === 'updateEmployee'
+          ...(operation.targetId !== undefined
             ? { targetId: operation.targetId }
             : {}),
           ...(operation.mappingIntent
@@ -262,6 +268,11 @@ export class TriggerProcessor {
       operation = adapter.transform(trigger, prepared, context);
     } catch (error) {
       throw new TriggerProcessingError('TRANSFORMATION', error, false);
+    }
+    try {
+      this.operationRegistry.validateProcessOutput(operation);
+    } catch (error) {
+      throw new TriggerProcessingError('CONTRACT', error, false);
     }
     return {
       actionIndex,

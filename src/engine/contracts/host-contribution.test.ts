@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { defineHostContribution } from './host-contribution.js';
 
 describe('defineHostContribution', () => {
@@ -29,6 +30,7 @@ describe('defineHostContribution', () => {
       canonicalEntities: [],
       contracts: [],
       transforms: [],
+      operations: [],
       processes: [],
       drivers: [],
       entityRepositories: [],
@@ -53,6 +55,26 @@ describe('defineHostContribution', () => {
 
     expect(first).toEqual(second);
     expect(first).not.toBe(second);
+  });
+
+  it('preserves host operation contracts', () => {
+    const operation = {
+      operation: 'host.provisionMember',
+      processOutputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+      })),
+    };
+
+    const contribution = defineHostContribution({
+      operations: [operation],
+    });
+
+    expect(contribution.operations[0]).toStrictEqual(operation);
   });
 
   it('preserves host-owned process implementations', () => {

@@ -8,10 +8,8 @@
 
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
-import type {
-  MappingIntent,
-  TargetOperation,
-} from '../adapters/registry.js';
+import type { MappingIntent } from '../adapters/registry.js';
+import type { ActionOperation } from '../engine/contracts/action-operation.js';
 
 export class TriggerLogError extends Error {
   constructor(message: string) {
@@ -38,7 +36,7 @@ export interface ActionDefinition {
   actionIndex: number;
   targetSystem: string;
   transformedPayload: unknown;
-  operation: TargetOperation;
+  operation: ActionOperation;
   targetId?: string;
   mappingIntent?: MappingIntent;
 }
@@ -51,7 +49,7 @@ export interface PendingAction {
   transformed_payload: string;
   status: 'PENDING' | 'PROCESSING';
   idempotency_key: string;
-  operation: TargetOperation;
+  operation: ActionOperation;
   target_id: string | null;
   mapping_intent: string | null;
   delivery_attempts: number;
@@ -205,7 +203,7 @@ export class SqliteTarRepository {
     actionIndex: number,
     targetSystem: string,
     transformedPayload: unknown,
-    operation?: TargetOperation,
+    operation?: ActionOperation,
     targetId?: string,
     mappingIntent?: MappingIntent,
   ): string {
