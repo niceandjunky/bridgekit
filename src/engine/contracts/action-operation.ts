@@ -120,6 +120,19 @@ export class ActionOperationRegistry {
   }
 }
 
+export function registerActionOperationContributions(
+  registry: ActionOperationRegistry,
+  contributions: readonly ActionOperationContract[],
+): void {
+  for (const operation of contributions) {
+    if (operation.legacyCompatibility === true) {
+      registry.registerCompatibility(operation);
+    } else {
+      registry.register(operation);
+    }
+  }
+}
+
 function readOperation(input: unknown, boundary: string): string {
   if (
     typeof input !== 'object'

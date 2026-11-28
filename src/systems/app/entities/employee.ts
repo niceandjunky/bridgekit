@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
-import type { ReconciliationState } from '../../../db/database.js';
+import type {
+  ReconciliationState,
+} from '../../../engine/contracts/reconciliation-persistence.js';
 import {
-  getPersonEmployeeRegistry,
-} from '../../contracts/person-employee.registry.js';
+  defineCanonicalEntity,
+} from '../../contracts/registry.js';
+import {
+  personEntityDefinition,
+} from './person.js';
 import {
   normalisationPolicies,
   type CanonicalFieldDefinition,
@@ -17,6 +22,46 @@ export interface MatchingRules {
   normalisation?: Partial<Record<string, NormalisationPolicy>>;
   authoritativeSystems?: Partial<Record<string, string[]>>;
 }
+
+export const employeeEntityDefinition = defineCanonicalEntity({
+  name: 'Employee',
+  version: '0.1.0',
+  label: 'Employee',
+  labelPlural: 'Employees',
+  identityStrategy: 'app-uuid',
+  parentEntity: 'Person',
+  tableName: 'employees',
+  fields: [
+    {
+      name: 'department',
+      type: 'string',
+      persistence: 'transient',
+    },
+    {
+      name: 'startDate',
+      type: 'date',
+      persistence: 'transient',
+    },
+  ],
+  relationships: [
+    {
+      name: 'person',
+      targetEntity: 'Person',
+      cardinality: 'many-to-one',
+      resolution: 'identity',
+      persistence: 'persistent',
+      columnName: 'person_id',
+    },
+    {
+      name: 'manager',
+      targetEntity: 'Employee',
+      cardinality: 'many-to-one',
+      resolution: 'identity',
+      persistence: 'persistent',
+      columnName: 'manager_employee_id',
+    },
+  ],
+});
 
 const matchingRulesSchema = z
   .object({
@@ -88,12 +133,19 @@ export function deriveMatchingRules(
 }
 
 export function deriveEmployeeMatchingRules(
-  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+  contractRegistry?: ContractRegistry,
 ): MatchingRules {
-  return deriveMatchingRules([
-    ...contractRegistry.getCanonicalEntity('Person').fields,
-    ...contractRegistry.getCanonicalEntity('Employee').fields,
-  ]);
+  return deriveMatchingRules(
+    contractRegistry === undefined
+      ? [
+          ...personEntityDefinition.fields,
+          ...employeeEntityDefinition.fields,
+        ]
+      : [
+          ...contractRegistry.getCanonicalEntity('Person').fields,
+          ...contractRegistry.getCanonicalEntity('Employee').fields,
+        ],
+  );
 }
 
 export const EmployeeMatchingRules = deriveEmployeeMatchingRules();

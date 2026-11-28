@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-import { AppClientError } from '../webhooks/app-client.js';
+import type {
+  HostProcessContribution,
+} from '../../../engine/contracts/host-contribution.js';
+import {
+  AppClientError,
+} from '../../../engine/contracts/app-client.js';
+import type {
+  ProcessReaction,
+  ProcessReactionContext,
+  ProcessReactionTrigger,
+} from '../../../engine/contracts/process-reaction.js';
 import {
   parseHrEmployeeInbound,
-  toLearningEmployeeUpdatePayload,
   type CanonicalEmployee,
-} from '../systems/contracts/person-employee.registry.js';
-import type { ContractRegistry } from '../systems/contracts/types.js';
-import type {
-  TransformedOperation,
-  WebhookAdapter,
-  WebhookAdapterContext,
-  WebhookTrigger,
-} from './registry.js';
+} from '../../hr/events/employee.js';
+import {
+  hrEmployeeUpdatedEvent,
+} from '../../hr/events/employee.js';
+import type { ContractRegistry } from '../../contracts/types.js';
+import {
+  toLearningEmployeeUpdatePayload,
+} from '../entities/employee.js';
 
 interface PreparedEmployeeUpdate {
   update: CanonicalEmployee;
@@ -20,7 +29,7 @@ interface PreparedEmployeeUpdate {
 }
 
 export class HrEmployeeUpdatedToLearningAdapter
-  implements WebhookAdapter<PreparedEmployeeUpdate> {
+  implements ProcessReaction<PreparedEmployeeUpdate> {
   public readonly name = 'hr-employee-updated-to-learning';
   public readonly targetSystem = 'learning';
 
@@ -29,8 +38,8 @@ export class HrEmployeeUpdatedToLearningAdapter
   ) {}
 
   public async prepare(
-    trigger: WebhookTrigger,
-    context: WebhookAdapterContext,
+    trigger: ProcessReactionTrigger,
+    context: ProcessReactionContext,
   ): Promise<PreparedEmployeeUpdate> {
     const update = parseHrEmployeeInbound(
       trigger.payload,
@@ -107,10 +116,10 @@ export class HrEmployeeUpdatedToLearningAdapter
   }
 
   public transform(
-    _trigger: WebhookTrigger,
+    _trigger: ProcessReactionTrigger,
     prepared: PreparedEmployeeUpdate,
-    _context: WebhookAdapterContext,
-  ): TransformedOperation {
+    _context: ProcessReactionContext,
+  ) {
     return {
       operation: 'updateEmployee',
       targetId: prepared.learningEmployeeId,
@@ -121,3 +130,18 @@ export class HrEmployeeUpdatedToLearningAdapter
     };
   }
 }
+
+export function createHrEmployeeUpdatedToLearningProcess(
+  contractRegistry?: ContractRegistry,
+): HostProcessContribution {
+  return {
+    name: 'hr-employee-updated-to-learning',
+    ...hrEmployeeUpdatedEvent,
+    targetSystem: 'learning',
+    entity: 'Employee',
+    process: new HrEmployeeUpdatedToLearningAdapter(contractRegistry),
+  };
+}
+
+export const hrEmployeeUpdatedToLearningProcess =
+  createHrEmployeeUpdatedToLearningProcess();

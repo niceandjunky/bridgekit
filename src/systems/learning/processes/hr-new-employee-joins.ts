@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-import { AppClientError } from '../webhooks/app-client.js';
+import type {
+  HostProcessContribution,
+} from '../../../engine/contracts/host-contribution.js';
+import {
+  AppClientError,
+} from '../../../engine/contracts/app-client.js';
+import type {
+  ProcessReaction,
+  ProcessReactionContext,
+  ProcessReactionTrigger,
+} from '../../../engine/contracts/process-reaction.js';
 import {
   parseHrEmployeeInbound,
-  toLearningEmployeeCreatePayload,
   type CanonicalEmployee,
-} from '../systems/contracts/person-employee.registry.js';
-import type { ContractRegistry } from '../systems/contracts/types.js';
-import type {
-  TransformedOperation,
-  WebhookAdapter,
-  WebhookAdapterContext,
-  WebhookTrigger,
-} from './registry.js';
+} from '../../hr/events/employee.js';
+import {
+  hrNewEmployeeJoinsEvent,
+} from '../../hr/events/employee.js';
+import type { ContractRegistry } from '../../contracts/types.js';
+import {
+  toLearningEmployeeCreatePayload,
+} from '../entities/employee.js';
 
 interface PreparedEmployee {
   employee: CanonicalEmployee;
@@ -21,7 +30,7 @@ interface PreparedEmployee {
 }
 
 export class HrNewEmployeeJoinsToLearningAdapter
-  implements WebhookAdapter<PreparedEmployee> {
+  implements ProcessReaction<PreparedEmployee> {
   public readonly name = 'hr-new-employee-joins-to-learning';
   public readonly targetSystem = 'learning';
 
@@ -30,8 +39,8 @@ export class HrNewEmployeeJoinsToLearningAdapter
   ) {}
 
   public async prepare(
-    trigger: WebhookTrigger,
-    context: WebhookAdapterContext,
+    trigger: ProcessReactionTrigger,
+    context: ProcessReactionContext,
   ): Promise<PreparedEmployee> {
     const employee = parseHrEmployeeInbound(
       trigger.payload,
@@ -91,10 +100,10 @@ export class HrNewEmployeeJoinsToLearningAdapter
   }
 
   public transform(
-    _trigger: WebhookTrigger,
+    _trigger: ProcessReactionTrigger,
     prepared: PreparedEmployee,
-    _context: WebhookAdapterContext,
-  ): TransformedOperation {
+    _context: ProcessReactionContext,
+  ) {
     const operation = {
       operation: 'createEmployee',
       payload: toLearningEmployeeCreatePayload(
@@ -136,3 +145,18 @@ export class HrNewEmployeeJoinsToLearningAdapter
     };
   }
 }
+
+export function createHrNewEmployeeJoinsToLearningProcess(
+  contractRegistry?: ContractRegistry,
+): HostProcessContribution {
+  return {
+    name: 'hr-new-employee-joins-to-learning',
+    ...hrNewEmployeeJoinsEvent,
+    targetSystem: 'learning',
+    entity: 'Employee',
+    process: new HrNewEmployeeJoinsToLearningAdapter(contractRegistry),
+  };
+}
+
+export const hrNewEmployeeJoinsToLearningProcess =
+  createHrNewEmployeeJoinsToLearningProcess();
