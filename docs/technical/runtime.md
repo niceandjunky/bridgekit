@@ -89,6 +89,12 @@ Terminal or exhausted failures mark the Trigger `failed`.
 The delivery worker claims durable Actions independently and owns each attempt and current Result.
 
 - Each Action is resolved through an Action Delivery Driver registered for its destination System and configured Connection Type.
+- Host contributions declare the System, Connection Type, required runtime
+  configuration fields, and a Driver factory. Bootstrap resolves the configured
+  binding and constructs the registry; isolated delivery workers reconstruct it
+  from the host contribution module and generic System Connection records.
+- Learning API and SQLite Driver factories remain compatibility registrations;
+  their credentials and paths are carried only as generic System Connections.
 - The same registered operation contract validates the durable Driver input before transport dispatch, including inside isolated workers. Unregistered operations and invalid driver payloads produce terminal contract Results.
 - Drivers return transport-neutral success, retryable failure, or terminal failure outcomes; HTTP details remain optional transport metadata.
 - Unconfigured System Connections and unsupported driver capabilities produce explicit terminal Results.

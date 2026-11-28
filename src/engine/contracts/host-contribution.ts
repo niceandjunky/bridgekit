@@ -16,6 +16,10 @@ import type {
   ProcessReactionContext,
   ProcessReactionTrigger,
 } from './process-reaction.js';
+import type {
+  ActionDeliveryDriver,
+  ActionDeliveryDriverFactory,
+} from '../../targets/action-delivery-driver.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 const functionSchema = <T extends (...args: never[]) => unknown>() =>
@@ -33,9 +37,7 @@ export interface HostProcess {
   ): unknown;
 }
 
-export interface HostDriver {
-  deliver(...args: never[]): unknown;
-}
+export type HostDriver = ActionDeliveryDriver;
 
 export type HostEntityRepository = object;
 
@@ -52,11 +54,6 @@ const hostProcessSchema = z.custom<HostProcess>(
     hasMethod(value, 'prepare') &&
     hasMethod(value, 'transform'),
   'process must provide prepare and transform functions',
-);
-
-const hostDriverSchema = z.custom<HostDriver>(
-  (value) => hasMethod(value, 'deliver'),
-  'driver must provide a deliver function',
 );
 
 const hostEntityRepositorySchema = z.custom<HostEntityRepository>(
@@ -80,7 +77,8 @@ const hostDriverContributionSchema = z
     name: nameSchema,
     system: nameSchema,
     connectionType: z.enum(['api', 'sqlite']),
-    driver: hostDriverSchema,
+    requiredRuntimeConfiguration: z.array(nameSchema).default([]),
+    factory: functionSchema<ActionDeliveryDriverFactory>(),
   })
   .strict();
 
@@ -151,6 +149,14 @@ export function validateHostContribution(
   validateContributionReferences(parsed, registry);
   createContractRegistry(registry);
   return parsed;
+}
+
+export function validateHostDriverContributions(
+  contribution: unknown,
+): readonly HostDriverContribution[] {
+  return z.object({
+    drivers: z.array(hostDriverContributionSchema),
+  }).parse(contribution).drivers;
 }
 
 function validateContributionReferences(

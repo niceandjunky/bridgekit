@@ -202,9 +202,10 @@ describe('defineHostContribution', () => {
         name: 'sync',
         system: 'host',
         connectionType: 'api',
-        driver: {
-          deliver: () => undefined,
-        },
+        requiredRuntimeConfiguration: ['apiUrl', 'apiToken'],
+        factory: () => ({
+          deliver: async () => ({ status: 'success' }),
+        }),
       }],
     })).toThrow('Duplicate contribution name sync');
   });
@@ -294,9 +295,10 @@ describe('defineHostContribution', () => {
           name: 'missing-api',
           system: 'missing',
           connectionType: 'api',
-          driver: {
+          requiredRuntimeConfiguration: [],
+          factory: () => ({
             deliver: () => Promise.resolve({ status: 'success' }),
-          },
+          }),
         }],
       },
       message: 'Driver missing-api references unknown System missing',

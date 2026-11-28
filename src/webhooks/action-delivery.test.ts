@@ -8,7 +8,13 @@ import path from 'node:path';
 import { z } from 'zod';
 import { ActionOperationRegistry } from '../engine/contracts/action-operation.js';
 import { initializeDatabase } from '../db/database.js';
-import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
+import {
+  ActionDeliveryDriverRegistry,
+  createActionDeliveryDriverRegistry,
+} from '../targets/action-delivery-driver.js';
+import {
+  compatibilityActionDeliveryDriverContributions,
+} from '../systems/action-delivery-drivers.js';
 import { LearningApiDriver } from '../targets/learning-client.js';
 import {
   createPersonEmployeeActionOperationRegistry,
@@ -301,12 +307,15 @@ describe('ActionDelivery', () => {
         appClient: new MockAppClient(),
         operationRegistry,
         connectionTypes: { learning: 'sqlite' },
-        systemConfigs: {
-          learning: {
-            type: 'sqlite',
-            connectionString,
+        driverRegistry: createActionDeliveryDriverRegistry(
+          compatibilityActionDeliveryDriverContributions,
+          {
+            learning: {
+              type: 'sqlite',
+              connectionString,
+            },
           },
-        },
+        ),
       }).processPending();
 
       const resultDb = new Database(connectionString);

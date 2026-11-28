@@ -12,8 +12,10 @@ const contribution: HostContributionInput = {
       payload: z.object({ memberId: z.string().min(1) }),
     })),
     driverInputSchema: z.toJSONSchema(z.object({
+      targetSystem: z.literal('learning'),
       operation: z.literal('host.provisionMember'),
       payload: z.object({ memberId: z.string().min(1) }),
+      idempotencyKey: z.string().min(1),
     })),
   }],
   processes: [{
@@ -34,6 +36,22 @@ const contribution: HostContributionInput = {
         },
       }),
     },
+  }],
+  drivers: [{
+    name: 'host-learning-api',
+    system: 'learning',
+    connectionType: 'api',
+    requiredRuntimeConfiguration: ['apiUrl', 'apiToken'],
+    factory: () => ({
+      deliver: async () => ({
+        status: 'success',
+        externalId: 'host-member-1',
+        transportMetadata: {
+          httpStatus: 201,
+          body: { id: 'host-member-1' },
+        },
+      }),
+    }),
   }],
 };
 
