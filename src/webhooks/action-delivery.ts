@@ -18,6 +18,9 @@ import {
   TARLogger,
   type PendingAction,
 } from './tar-logger.js';
+import {
+  type ActionOperationRegistry,
+} from '../engine/contracts/action-operation.js';
 
 export type { DeliveryRequest } from '../targets/action-delivery-driver.js';
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryOutcome>;
@@ -42,6 +45,7 @@ export interface ActionDeliveryOptions {
   maxAttempts?: number;
   mockOutbound?: boolean;
   now?: () => Date;
+  operationRegistry: ActionOperationRegistry;
 }
 
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -68,6 +72,7 @@ export class ActionDelivery {
   private readonly batchSize: number;
   private readonly maxAttempts: number;
   private readonly now: () => Date;
+  private readonly operationRegistry: ActionOperationRegistry;
 
   public constructor(
     private readonly db: AppPersistence,
@@ -85,6 +90,7 @@ export class ActionDelivery {
     this.maxAttempts = options.maxAttempts
       ?? config.actionDeliveryMaxAttempts;
     this.now = options.now ?? (() => new Date());
+    this.operationRegistry = options.operationRegistry;
   }
 
   public async processPending(): Promise<number> {
@@ -166,15 +172,25 @@ export class ActionDelivery {
 
     const idempotencyKey =
       `${action.transaction_id}#${action.action_index}`;
+    const request: DeliveryRequest = {
+      targetSystem: action.target_system,
+      operation: action.operation,
+      ...(action.target_id ? { targetId: action.target_id } : {}),
+      payload,
+      idempotencyKey,
+    };
+    try {
+      this.operationRegistry.validateDriverInput(request);
+    } catch (error) {
+      this.recordTerminal(
+        action,
+        `CONTRACT: ${errorMessage(error)}`,
+      );
+      return;
+    }
     let outcome: DeliveryOutcome;
     try {
-      outcome = await this.deliver({
-        targetSystem: action.target_system,
-        operation: action.operation,
-        ...(action.target_id ? { targetId: action.target_id } : {}),
-        payload,
-        idempotencyKey,
-      });
+      outcome = await this.deliver(request);
     } catch (error) {
       const ambiguous = !(error instanceof DeliveryError) || error.ambiguous;
       const retryable = ambiguous || !(error instanceof DeliveryError);

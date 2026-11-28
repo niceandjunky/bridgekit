@@ -5,9 +5,14 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { z } from 'zod';
+import { ActionOperationRegistry } from '../engine/contracts/action-operation.js';
 import { initializeDatabase } from '../db/database.js';
 import { ActionDeliveryDriverRegistry } from '../targets/action-delivery-driver.js';
 import { LearningApiDriver } from '../targets/learning-client.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 import {
   AppClientError,
   MockAppClient,
@@ -22,9 +27,11 @@ import { TARLogger } from './tar-logger.js';
 
 describe('ActionDelivery', () => {
   let db: Database.Database;
+  let operationRegistry: ActionOperationRegistry;
 
   beforeEach(() => {
     db = initializeDatabase(':memory:');
+    operationRegistry = createPersonEmployeeActionOperationRegistry();
   });
 
   afterEach(() => {
@@ -35,7 +42,7 @@ describe('ActionDelivery', () => {
     logger: TARLogger,
     options: {
       targetSystem?: string;
-      operation?: 'createEmployee' | 'updateEmployee';
+      operation?: string;
       targetId?: string;
       payload?: unknown;
       mappingIntent?: {
@@ -53,7 +60,12 @@ describe('ActionDelivery', () => {
       transactionId,
       0,
       options.targetSystem ?? 'learning',
-      options.payload ?? { employeeId: 'employee-1' },
+      options.payload ?? {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
       options.operation ?? 'createEmployee',
       options.targetId,
       options.mappingIntent,
@@ -69,6 +81,7 @@ describe('ActionDelivery', () => {
 
     const delivered = await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async (request) => {
         calls.push(request);
         return {
@@ -113,6 +126,114 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({ status: 'processed' });
   });
 
+  it('terminally rejects an invalid registered Driver input', async () => {
+    const logger = new TARLogger();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
+        targetSystem: z.string().min(1),
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        idempotencyKey: z.string().min(1),
+      })),
+    });
+    const transactionId = addAction(logger, {
+      operation: 'host.provisionMember',
+      payload: { memberId: 42 },
+    });
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
+      },
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: expect.stringContaining('CONTRACT: INVALID_DRIVER_INPUT'),
+    });
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'FAILED' });
+  });
+
+  it('terminally rejects an unregistered durable operation', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      operation: 'host.unregistered',
+      payload: {},
+    });
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry: new ActionOperationRegistry(),
+      deliver: async () => {
+        throw new Error('unregistered operations must not reach delivery');
+      },
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: 'CONTRACT: UNREGISTERED_OPERATION: host.unregistered',
+    });
+  });
+
+  it('delivers a valid registered non-Employee operation', async () => {
+    const logger = new TARLogger();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
+        targetSystem: z.literal('learning'),
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        idempotencyKey: z.string().min(1),
+      })),
+    });
+    const transactionId = addAction(logger, {
+      operation: 'host.provisionMember',
+      payload: { memberId: 'member-42' },
+    });
+    let deliveredPayload: unknown;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async (request) => {
+        deliveredPayload = request.payload;
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
+      },
+    }).processPending();
+
+    expect(deliveredPayload).toEqual({ memberId: 'member-42' });
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
   it('selects a driver by destination System and Connection Type', async () => {
     const logger = new TARLogger();
     const transactionId = addAction(logger);
@@ -134,6 +255,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       connectionTypes: { learning: 'api' },
       driverRegistry: drivers,
       mockOutbound: false,
@@ -177,6 +299,7 @@ describe('ActionDelivery', () => {
     try {
       await new ActionDelivery(db, {
         appClient: new MockAppClient(),
+        operationRegistry,
         connectionTypes: { learning: 'sqlite' },
         systemConfigs: {
           learning: {
@@ -214,6 +337,7 @@ describe('ActionDelivery', () => {
     let retryCalls = 0;
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       maxAttempts: 2,
       deliver: async (request) => {
         if (request.targetSystem === 'invalid') {
@@ -268,6 +392,7 @@ describe('ActionDelivery', () => {
 
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async (request) => {
         keys.push(request.idempotencyKey);
         attempt += 1;
@@ -304,6 +429,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async () => {
         throw new DeliveryError('invalid destination contract', false);
       },
@@ -322,6 +448,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async () => {
         deliveries += 1;
         throw new Error('destination may have committed');
@@ -351,6 +478,7 @@ describe('ActionDelivery', () => {
     let deliveries = 0;
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       maxAttempts: 2,
       deliver: async () => {
         deliveries += 1;
@@ -395,6 +523,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       connectionTypes: { learning: 'api' },
       driverRegistry,
       mockOutbound: true,
@@ -443,6 +572,7 @@ describe('ActionDelivery', () => {
     };
     const delivery = new ActionDelivery(db, {
       appClient,
+      operationRegistry,
       deliver: async () => {
         deliveries += 1;
         return {
@@ -480,13 +610,23 @@ describe('ActionDelivery', () => {
     logger.logActionSet(db, first, [{
       actionIndex: 0,
       targetSystem: 'bad',
-      transformedPayload: {},
+      transformedPayload: {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
       operation: 'createEmployee',
     }]);
     logger.logActionSet(db, second, [{
       actionIndex: 0,
       targetSystem: 'good',
-      transformedPayload: {},
+      transformedPayload: {
+        employeeId: 'employee-2',
+        firstName: 'Jordan',
+        lastName: 'Lee',
+        email: 'jordan@example.test',
+      },
       operation: 'createEmployee',
     }]);
     logger.updateTriggerStatus(db, first, 'processed');
@@ -494,6 +634,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       deliver: async (request) => request.targetSystem === 'bad'
         ? {
             status: 'terminal_failure',
@@ -540,6 +681,7 @@ describe('ActionDelivery', () => {
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
+      operationRegistry,
       mockOutbound: false,
       ...options,
     }).processPending();

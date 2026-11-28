@@ -6,6 +6,7 @@ import type {
   DeliveryOutcome,
   DeliveryRequest,
 } from './action-delivery-driver.js';
+import { unsupportedLearningOperation } from './learning-operation.js';
 
 const createEmployeeSchema = z.object({
   employeeId: z.string().min(1),
@@ -43,6 +44,10 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
   public constructor(private readonly options: LearningSqliteDriverOptions) {}
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    const unsupported = unsupportedLearningOperation(request.operation);
+    if (unsupported !== undefined) {
+      return unsupported;
+    }
     if (request.operation === 'updateEmployee' && !request.targetId) {
       return {
         status: 'terminal_failure',

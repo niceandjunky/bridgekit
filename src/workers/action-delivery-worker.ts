@@ -14,6 +14,11 @@ import { LearningSqliteDriver } from '../targets/learning-sqlite-driver.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
+import {
+  ActionOperationRegistry,
+  serializableActionOperationContractSchema,
+  type SerializableActionOperationContract,
+} from '../engine/contracts/action-operation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -28,6 +33,7 @@ export interface ActionDeliveryWorkerData {
   learningApiToken?: string;
   learningConnectionString?: string;
   mockOutbound?: boolean;
+  operationContracts: readonly SerializableActionOperationContract[];
 }
 
 const actionDeliveryWorkerDataSchema = z.object({
@@ -42,6 +48,7 @@ const actionDeliveryWorkerDataSchema = z.object({
   learningApiToken: z.string().min(1).optional(),
   learningConnectionString: z.string().min(1).optional(),
   mockOutbound: z.boolean().optional(),
+  operationContracts: z.array(serializableActionOperationContractSchema),
 });
 
 export async function runActionDeliveryWorker(
@@ -54,6 +61,9 @@ export async function runActionDeliveryWorker(
     driver: configData?.driver ?? 'sqlite',
   });
   try {
+    if (configData?.operationContracts === undefined) {
+      throw new Error('Operation contracts are required for delivery workers');
+    }
     const learningApiUrl = configData?.learningApiUrl;
     const learningApiToken = configData?.learningApiToken;
     const connectionTypes = configData?.systemConnectionTypes
@@ -95,6 +105,9 @@ export async function runActionDeliveryWorker(
       connectionTypes,
       driverRegistry,
       maxAttempts: config.actionDeliveryMaxAttempts,
+      operationRegistry: ActionOperationRegistry.deserialize(
+        configData.operationContracts,
+      ),
     });
     const delivered = await delivery.processPending();
     console.log(`[action-delivery-worker] Completed ${delivered} Action attempt(s)`);

@@ -17,6 +17,7 @@ import { HrEmployeeUpdatedToLearningAdapter } from './hr-employee-updated-to-lea
 import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.adapter.js';
 import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
+import type { ActionOperation } from '../engine/contracts/action-operation.js';
 
 export interface WebhookTrigger {
   transactionId: string;
@@ -53,26 +54,22 @@ export interface CanonicalEmployeeMaterializationIntent {
   managerEmployeeId?: string;
 }
 
-export type TargetOperation = 'createEmployee' | 'updateEmployee';
+export type TargetOperation = ActionOperation;
 
 export type TransformedOperation = {
   payload: unknown;
 } & (
   | {
-    operation: Extract<TargetOperation, 'createEmployee'>;
+    operation: TargetOperation;
     mappingIntent?: MappingIntent;
     materializationIntent?: never;
+    targetId?: string;
   }
   | {
-    operation: Extract<TargetOperation, 'createEmployee'>;
+    operation: TargetOperation;
     mappingIntent: DeferredMappingIntent;
     materializationIntent: CanonicalEmployeeMaterializationIntent;
-  }
-  | {
-    operation: Extract<TargetOperation, 'updateEmployee'>;
-    targetId: string;
-    mappingIntent?: never;
-    materializationIntent?: never;
+    targetId?: never;
   }
 );
 

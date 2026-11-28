@@ -114,6 +114,7 @@ describe('bootstrap integration', () => {
     const processor = new TriggerProcessor(context.database, {
       appClient: new AppDatabaseClient(context.database),
       contractRegistry,
+      operationRegistry: context.operationRegistry,
     });
     expect(await processor.processPending()).toBe(0);
     expect(getTransform).toHaveBeenCalledOnce();

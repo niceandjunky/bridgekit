@@ -7,13 +7,13 @@ import type {
   DeliveryRequest,
 } from './action-delivery-driver.js';
 import { isSuccessHttpStatus } from './http-status.js';
+import { unsupportedLearningOperation } from './learning-operation.js';
 
 export interface LearningDeliveryResponse {
   httpStatus: number;
   body: unknown;
   externalId?: string;
 }
-
 export interface LearningClient extends ActionDeliveryDriver {
   createEmployee(
     payload: unknown,
@@ -60,6 +60,10 @@ export class LearningApiDriver implements LearningClient {
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    const unsupported = unsupportedLearningOperation(request.operation);
+    if (unsupported !== undefined) {
+      return unsupported;
+    }
     return deliverLearningOperation(this, request, () => {
       if (!this.shouldMockOutbound()) {
         return undefined;
@@ -193,6 +197,10 @@ export class InMemoryLearningClient implements LearningClient {
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    const unsupported = unsupportedLearningOperation(request.operation);
+    if (unsupported !== undefined) {
+      return unsupported;
+    }
     return deliverLearningOperation(this, request);
   }
 
@@ -262,6 +270,7 @@ function normalizeLearningResponse(
       transportMetadata,
     };
   }
+
   return {
     status: response.httpStatus >= 500 && response.httpStatus <= 599
       ? 'retryable_failure'
