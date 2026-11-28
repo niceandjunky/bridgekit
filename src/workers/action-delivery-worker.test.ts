@@ -16,6 +16,10 @@ const testDbPath = path.join(
   __dirname,
   '../../.test-data/action-delivery-worker.db',
 );
+const compatibilityActionDeliveryDriverModule = new URL(
+  '../systems/action-delivery-drivers.ts',
+  import.meta.url,
+).href;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -110,6 +114,9 @@ describe('runActionDeliveryWorker', () => {
           apiToken: 'secret',
         },
       },
+      actionDeliveryDriverModules: [
+        compatibilityActionDeliveryDriverModule,
+      ],
       mockOutbound: true,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),

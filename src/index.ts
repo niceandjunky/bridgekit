@@ -17,6 +17,7 @@ export type {
 export { bootstrap } from './systems/bootstrap.js';
 export {
   defineHostContribution,
+  validateHostDriverContributions,
   validateHostContribution,
 } from './engine/contracts/host-contribution.js';
 export {
@@ -74,7 +75,6 @@ export {
 export {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
-  createCompatibilityActionDeliveryDriverContributions,
 } from './targets/action-delivery-driver.js';
 export type {
   AppClient,

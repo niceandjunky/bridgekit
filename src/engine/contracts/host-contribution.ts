@@ -151,6 +151,14 @@ export function validateHostContribution(
   return parsed;
 }
 
+export function validateHostDriverContributions(
+  contribution: unknown,
+): readonly HostDriverContribution[] {
+  return z.object({
+    drivers: z.array(hostDriverContributionSchema),
+  }).parse(contribution).drivers;
+}
+
 function validateContributionReferences(
   contribution: HostContribution,
   registry: RegistryConfiguration,
