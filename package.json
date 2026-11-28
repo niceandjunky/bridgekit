@@ -2,7 +2,17 @@
   "name": "bridgekit",
   "version": "0.1.0",
   "description": "Webhook ingestion and event buffering middleware for multi-system integration",
-  "main": "dist/index.js",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -19,7 +29,8 @@
     "license:fix": "node scripts/license-headers.mjs --write",
     "architecture:check": "vitest run src/engine/architecture-boundaries.test.ts",
     "lint": "eslint src",
-    "type-check": "tsc --noEmit"
+    "type-check": "tsc --noEmit",
+    "prepublishOnly": "npm run lint && npm run type-check && MOCK_OUTBOUND=true npm run test:run && npm run license:check && npm run build"
   },
   "keywords": [
     "webhook",
