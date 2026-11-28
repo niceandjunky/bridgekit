@@ -238,6 +238,7 @@ describe('runActionDeliveryWorker', () => {
         learning: {
           type: 'api',
           apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-token',
         },
       },
       actionDeliveryDriverModules: [oauthDriverModule],

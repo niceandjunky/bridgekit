@@ -53,11 +53,9 @@ export const envSchema = z
       .optional(),
     LEARNING_API_URL: z
       .string()
-      .url()
       .optional(),
     LEARNING_API_TOKEN: z
       .string()
-      .min(1)
       .optional(),
     PROCESSING_INTERVAL_SECONDS: z
       .string()
@@ -161,6 +159,20 @@ function resolveSqlitePath(connectionString: string): string {
     : path.resolve(process.cwd(), connectionString);
 }
 
+function requireEmptyBranchVariable(
+  environment: Readonly<Record<string, string | undefined>>,
+  variable: string,
+  type: 'sqlite' | 'api',
+  system: string,
+): void {
+  const value = environment[variable];
+  if (value !== undefined && value.trim() !== '') {
+    throw new Error(
+      `${variable} must be empty for ${type} system ${system}`,
+    );
+  }
+}
+
 export function validateSystemConfigs(
   environment: Readonly<Record<string, string | undefined>> = process.env,
   registry?: Readonly<Record<string, SystemRegistryEntry>>,
@@ -199,6 +211,18 @@ export function validateSystemConfigs(
 
     if (configuredType === 'sqlite') {
       const connectionVar = `${prefix}_CONNECTION_STRING`;
+      requireEmptyBranchVariable(
+        environment,
+        `${prefix}_API_URL`,
+        configuredType,
+        name,
+      );
+      requireEmptyBranchVariable(
+        environment,
+        `${prefix}_API_TOKEN`,
+        configuredType,
+        name,
+      );
       const connectionResult = z.string()
         .trim()
         .min(1, `${connectionVar} is required for ${configuredType} system ${name}`)
@@ -217,31 +241,37 @@ export function validateSystemConfigs(
 
     const urlVar = `${prefix}_API_URL`;
     const tokenVar = `${prefix}_API_TOKEN`;
+    requireEmptyBranchVariable(
+      environment,
+      `${prefix}_CONNECTION_STRING`,
+      configuredType,
+      name,
+    );
     const apiResult = z.object({
-      apiUrl: z.url(`${urlVar} must be a valid URL`).min(1, `${urlVar} is required for api system ${name}`),
+      apiUrl: z.string()
+        .trim()
+        .min(1, `${urlVar} is required for api system ${name}`)
+        .pipe(z.url(`${urlVar} must be a valid URL`)),
       apiToken: z.string()
         .trim()
-        .min(1, `${tokenVar} must not be empty`)
-        .optional(),
+        .min(1, `${tokenVar} is required for api system ${name}`),
     }).safeParse({
       apiUrl: environment[urlVar],
       apiToken: environment[tokenVar],
     });
     if (!apiResult.success) {
-      const missingUrl = !environment[urlVar];
+      const missingUrl = !environment[urlVar]?.trim();
       const message = missingUrl
         ? `${urlVar} is required for api system ${name}`
         : apiResult.error.issues[0]?.path[0] === 'apiToken'
-          ? `${tokenVar} must not be empty`
+          ? `${tokenVar} is required for api system ${name}`
           : `${urlVar} must be a valid URL`;
       throw new Error(message);
     }
     systems[name] = {
       type: 'api',
       apiUrl: apiResult.data.apiUrl,
-      ...(apiResult.data.apiToken
-        ? { apiToken: apiResult.data.apiToken }
-        : {}),
+      apiToken: apiResult.data.apiToken,
     };
   }
 

@@ -88,7 +88,7 @@ describe('bootstrap', () => {
     );
   });
 
-  it('uses a tokenless custom Driver when compatibility auth is unavailable', async () => {
+  it('passes the required API token to a custom Driver', async () => {
     const database = {
       checkHealth: vi.fn(),
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
@@ -123,6 +123,7 @@ describe('bootstrap', () => {
         MOCK_OUTBOUND: 'false',
         LEARNING_CONNECTION_TYPE: 'api',
         LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
       },
       actionDeliveryDriverModule: '/fixtures/oauth-contribution.js',
       dependencies: {
@@ -137,6 +138,7 @@ describe('bootstrap', () => {
       connection: {
         type: 'api',
         apiUrl: 'https://learning.example.test/api',
+        apiToken: 'learning-token',
       },
       mockOutbound: false,
     });

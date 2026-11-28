@@ -85,6 +85,24 @@ describe('per-system environment configuration', () => {
     expect(existsSync(externalPath)).toBe(false);
   });
 
+  it('requires SQLite systems to leave API configuration empty', () => {
+    const baseEnvironment = {
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'sqlite',
+      HR_CONNECTION_STRING: ':memory:',
+    };
+
+    expect(() => validateSystemConfigs({
+      ...baseEnvironment,
+      HR_API_URL: 'https://hr.example.test/api',
+    })).toThrow('HR_API_URL must be empty for sqlite system hr');
+    expect(() => validateSystemConfigs({
+      ...baseEnvironment,
+      HR_API_TOKEN: 'hr-token',
+    })).toThrow('HR_API_TOKEN must be empty for sqlite system hr');
+  });
+
   it('validates only the selected API branch for an external system', () => {
     const systems = validateSystemConfigs({
       APP_CONNECTION_TYPE: 'sqlite',
@@ -102,18 +120,24 @@ describe('per-system environment configuration', () => {
     expect(systems.learning).not.toHaveProperty('connectionString');
   });
 
-  it('allows API runtime configuration with injected driver authentication', () => {
-    const systems = validateSystemConfigs({
+  it('requires API systems to leave SQLite configuration empty', () => {
+    expect(() => validateSystemConfigs({
       APP_CONNECTION_TYPE: 'sqlite',
       APP_CONNECTION_STRING: ':memory:',
       LEARNING_CONNECTION_TYPE: 'api',
       LEARNING_API_URL: 'https://learning.example.test/api',
-    });
+      LEARNING_API_TOKEN: 'learning-token',
+      LEARNING_CONNECTION_STRING: ':memory:',
+    })).toThrow('LEARNING_CONNECTION_STRING must be empty for api system learning');
+  });
 
-    expect(systems.learning).toEqual({
-      type: 'api',
-      apiUrl: 'https://learning.example.test/api',
-    });
+  it('requires API system authentication', () => {
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'api',
+      HR_API_URL: 'https://hr.example.test/api',
+    })).toThrow('HR_API_TOKEN is required for api system hr');
   });
 
   it('rejects invalid and incomplete external connection branches', () => {
@@ -253,6 +277,17 @@ describe('env schema', () => {
     });
 
     describe('Learning HTTP validation', () => {
+      it('allows inactive API variables to remain blank', () => {
+        expect(envSchema.parse({
+          HMAC_VERIFY: 'false',
+          LEARNING_API_URL: '',
+          LEARNING_API_TOKEN: '',
+        })).toMatchObject({
+          LEARNING_API_URL: '',
+          LEARNING_API_TOKEN: '',
+        });
+      });
+
       it('defers selected external branch validation to system configuration', () => {
         expect(envSchema.parse({
           HMAC_VERIFY: 'false',

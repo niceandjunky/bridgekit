@@ -38,7 +38,7 @@ Webhook authentication variables and signature behavior are defined in the [webh
 
 Relative SQLite paths resolve from the process working directory. Bootstrap never creates external SQLite files or migrates external schemas. Configuring the `sqlite` branch requires only `<SYSTEM>_CONNECTION_STRING`; configuring the `api` branch requires only `<SYSTEM>_API_URL` and `<SYSTEM>_API_TOKEN`.
 
-The selected branch is exclusive. Mixing variables from a different Connection Type does not override the selected branch, and an incomplete selected branch fails configuration validation before the APP Database opens.
+The selected branch is exclusive. Variables for the other Connection Type must be unset or blank; startup rejects populated cross-branch variables. An incomplete selected branch also fails configuration validation before the APP Database opens.
 
 ## APP Database
 

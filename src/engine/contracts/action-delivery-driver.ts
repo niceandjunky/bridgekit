@@ -11,7 +11,7 @@ export interface SqliteSystemConnection {
 export interface ApiSystemConnection {
   type: 'api';
   apiUrl: string;
-  apiToken?: string;
+  apiToken: string;
 }
 
 export type SystemConnection = SqliteSystemConnection | ApiSystemConnection;
