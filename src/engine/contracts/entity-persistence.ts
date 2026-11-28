@@ -102,6 +102,10 @@ export function createEntityPersistenceContribution(
   validateMigrationDependencies(contribution.migrations);
   validateUniqueNames(contribution.repositories, 'entity repository');
   validateUniqueNames(contribution.materializers, 'entity materializer');
+  validateUniqueEntityRegistrations(
+    contribution.repositories,
+    'entity repository',
+  );
   const materializerEntities = new Set<string>();
   for (const materializer of contribution.materializers) {
     if (materializerEntities.has(materializer.entityId)) {
@@ -285,5 +289,23 @@ function validateUniqueNames(
       throw new Error(`Duplicate ${kind} name ${contribution.name}`);
     }
     names.add(contribution.name);
+  }
+}
+
+function validateUniqueEntityRegistrations(
+  contributions: readonly {
+    readonly name: string;
+    readonly entity: string;
+  }[],
+  kind: string,
+): void {
+  const entities = new Set<string>();
+  for (const contribution of contributions) {
+    if (entities.has(contribution.entity)) {
+      throw new Error(
+        `Duplicate ${kind} for entity ${contribution.entity}`,
+      );
+    }
+    entities.add(contribution.entity);
   }
 }

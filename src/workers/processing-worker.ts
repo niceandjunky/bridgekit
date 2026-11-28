@@ -19,10 +19,6 @@ import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
 import {
-  getPersonEmployeeRegistry,
-  personEmployeeRegistryConfiguration,
-} from '../systems/contracts/person-employee.registry.js';
-import {
   createProcessReactionRegistry,
   registerProcessReactionContributions,
 } from '../adapters/registry.js';
@@ -45,6 +41,9 @@ import {
 import {
   createContractRegistry,
 } from '../systems/contracts/registry.js';
+import type {
+  RegistryConfiguration,
+} from '../systems/contracts/types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -54,6 +53,7 @@ export interface ProcessingWorkerData {
   operationContracts: readonly SerializableActionOperationContract[];
   processReactionModule?: string;
   entityPersistenceModules?: readonly string[];
+  contractRegistryModules?: readonly string[];
 }
 
 const processingWorkerDataSchema = z.object({
@@ -62,6 +62,7 @@ const processingWorkerDataSchema = z.object({
   operationContracts: z.array(serializableActionOperationContractSchema),
   processReactionModule: z.string().min(1).optional(),
   entityPersistenceModules: z.array(z.string().min(1)).optional(),
+  contractRegistryModules: z.array(z.string().min(1)).optional(),
 });
 
 /**
@@ -72,7 +73,21 @@ async function runProcessingWorker(
 ): Promise<number> {
   const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
   let contribution: ReturnType<typeof validateHostContribution> | undefined;
-  let contractRegistry = getPersonEmployeeRegistry();
+  let registryConfiguration: RegistryConfiguration = {
+    systems: [],
+    canonicalEntities: [],
+    contracts: [],
+    transforms: [],
+  };
+  for (const modulePath of configData?.contractRegistryModules ?? []) {
+    const registryModule = await import(modulePath) as {
+      default: RegistryConfiguration;
+    };
+    registryConfiguration = mergeRegistryConfigurations(
+      registryConfiguration,
+      registryModule.default,
+    );
+  }
   let entityPersistence: EntityPersistenceContribution =
     emptyEntityPersistenceContribution;
   for (const modulePath of configData?.entityPersistenceModules ?? []) {
@@ -90,31 +105,18 @@ async function runProcessingWorker(
     ) as { default: HostContributionInput };
     contribution = validateHostContribution(
       contributionModule.default,
-      personEmployeeRegistryConfiguration,
+      registryConfiguration,
     );
-    contractRegistry = createContractRegistry({
-      canonicalEntities: [
-        ...personEmployeeRegistryConfiguration.canonicalEntities,
-        ...contribution.canonicalEntities,
-      ],
-      systems: [
-        ...personEmployeeRegistryConfiguration.systems,
-        ...contribution.systems,
-      ],
-      contracts: [
-        ...personEmployeeRegistryConfiguration.contracts,
-        ...contribution.contracts,
-      ],
-      transforms: [
-        ...personEmployeeRegistryConfiguration.transforms,
-        ...contribution.transforms,
-      ],
-    });
+    registryConfiguration = mergeRegistryConfigurations(
+      registryConfiguration,
+      contribution,
+    );
     entityPersistence = mergeEntityPersistenceContributions(
       entityPersistence,
       getEntityPersistenceContribution(contribution),
     );
   }
+  const contractRegistry = createContractRegistry(registryConfiguration);
   const db = initializeAppPersistence({
     connection: dbPath,
     driver: configData?.driver ?? 'sqlite',
@@ -154,6 +156,21 @@ async function runProcessingWorker(
 }
 
 export { runProcessingWorker };
+
+function mergeRegistryConfigurations(
+  base: RegistryConfiguration,
+  contribution: RegistryConfiguration,
+): RegistryConfiguration {
+  return {
+    systems: [...base.systems, ...contribution.systems],
+    canonicalEntities: [
+      ...base.canonicalEntities,
+      ...contribution.canonicalEntities,
+    ],
+    contracts: [...base.contracts, ...contribution.contracts],
+    transforms: [...base.transforms, ...contribution.transforms],
+  };
+}
 
 // When run as a Bree worker, execute once per interval and never crash the parent.
 if (parentPort) {

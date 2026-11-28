@@ -176,9 +176,11 @@ export class TriggerProcessor {
           return { ...action, operation };
         }
         const intent = operation.materializationIntent;
+        const sourceSystem =
+          this.entityPersistence.mappingSystemId(intent.sourceSystem);
         let internalId = this.db.resolveCanonicalIdentity(
           intent.entityId,
-          intent.sourceSystem,
+          sourceSystem,
           intent.sourceExternalId,
         );
         if (internalId === undefined) {
@@ -190,7 +192,7 @@ export class TriggerProcessor {
         this.db.replaceMapping(
           intent.entityId,
           internalId,
-          this.entityPersistence.mappingSystemId(intent.sourceSystem),
+          sourceSystem,
           intent.sourceExternalId,
         );
         const {

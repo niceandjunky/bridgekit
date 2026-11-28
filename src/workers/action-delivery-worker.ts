@@ -18,8 +18,16 @@ import {
   type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
 import {
+  getEntityPersistenceContribution,
+  type HostContribution,
   validateHostDriverContributions,
 } from '../engine/contracts/host-contribution.js';
+import {
+  createEntityPersistenceContribution,
+  emptyEntityPersistenceContribution,
+  mergeEntityPersistenceContributions,
+  type EntityPersistenceContribution,
+} from '../engine/contracts/entity-persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -28,6 +36,8 @@ export interface ActionDeliveryWorkerData {
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   systemConnections?: SystemConfigs;
   actionDeliveryDriverModules?: readonly string[];
+  entityPersistenceModules?: readonly string[];
+  hostContributionModules?: readonly string[];
   mockOutbound?: boolean;
   operationContracts: readonly SerializableActionOperationContract[];
 }
@@ -50,6 +60,8 @@ const actionDeliveryWorkerDataSchema = z.object({
     ]),
   ).optional(),
   actionDeliveryDriverModules: z.array(z.string().min(1)).optional(),
+  entityPersistenceModules: z.array(z.string().min(1)).optional(),
+  hostContributionModules: z.array(z.string().min(1)).optional(),
   mockOutbound: z.boolean().optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
 });
@@ -86,8 +98,28 @@ export async function runActionDeliveryWorker(
       systemConnections,
       configData?.mockOutbound ?? config.mockOutbound === 'true',
     );
+    let entityPersistence: EntityPersistenceContribution =
+      emptyEntityPersistenceContribution;
+    for (const modulePath of configData?.entityPersistenceModules ?? []) {
+      const contributionModule = await import(modulePath) as {
+        default: EntityPersistenceContribution;
+      };
+      entityPersistence = mergeEntityPersistenceContributions(
+        entityPersistence,
+        createEntityPersistenceContribution(contributionModule.default),
+      );
+    }
+    for (const modulePath of configData?.hostContributionModules ?? []) {
+      const contributionModule = await import(modulePath) as {
+        default: HostContribution;
+      };
+      entityPersistence = mergeEntityPersistenceContributions(
+        entityPersistence,
+        getEntityPersistenceContribution(contributionModule.default),
+      );
+    }
     const delivery = new ActionDelivery(db, {
-      appClient: new AppDatabaseClient(db),
+      appClient: new AppDatabaseClient(db, entityPersistence),
       mockOutbound: configData?.mockOutbound
         ?? config.mockOutbound === 'true',
       connectionTypes,
