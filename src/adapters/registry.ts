@@ -15,6 +15,8 @@ import type { AppClient } from '../webhooks/app-client.js';
 import type { PersonProjection } from '../db/database.js';
 import { HrEmployeeUpdatedToLearningAdapter } from './hr-employee-updated-to-learning.adapter.js';
 import { HrNewEmployeeJoinsToLearningAdapter } from './hr-new-employee-joins-to-learning.adapter.js';
+import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
+import type { ContractRegistry } from '../systems/contracts/types.js';
 
 export interface WebhookTrigger {
   transactionId: string;
@@ -91,22 +93,30 @@ export interface MatchedAdapter {
 }
 
 type AdapterRegistry = Record<string, Record<string, WebhookAdapter[]>>;
+const dynamicRegistry: AdapterRegistry = {};
+const defaultRegistries = new WeakMap<ContractRegistry, AdapterRegistry>();
 
-const registry: AdapterRegistry = {
-  // HR system adapters
-  hr: {
-    'new-employee-joins': [new HrNewEmployeeJoinsToLearningAdapter()],
-    'employee-updated': [new HrEmployeeUpdatedToLearningAdapter()],
-    'employee-role-changed': [],
-    'employee-left': [],
-    'employee-rehired': [],
-  },
-  // Recruitment system adapters (placeholder for future)
-  // recruitment: {
-  //   'candidate-applied': [],
-  //   'candidate-rejected': [],
-  // },
-};
+function getDefaultRegistry(contractRegistry: ContractRegistry): AdapterRegistry {
+  const existing = defaultRegistries.get(contractRegistry);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const registry: AdapterRegistry = {
+    hr: {
+      'new-employee-joins': [
+        new HrNewEmployeeJoinsToLearningAdapter(contractRegistry),
+      ],
+      'employee-updated': [
+        new HrEmployeeUpdatedToLearningAdapter(contractRegistry),
+      ],
+      'employee-role-changed': [],
+      'employee-left': [],
+      'employee-rehired': [],
+    },
+  };
+  defaultRegistries.set(contractRegistry, registry);
+  return registry;
+}
 
 /**
  * Find adapters for a given (system, event) combination.
@@ -117,8 +127,16 @@ const registry: AdapterRegistry = {
  * @param event The event type (e.g., 'new-employee-joins')
  * @returns Matched adapters with their stable action indexes
  */
-export function findAdapters(system: string, event: string): MatchedAdapter[] {
-  const adapters = registry[system]?.[event] ?? [];
+export function findAdapters(
+  system: string,
+  event: string,
+  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+): MatchedAdapter[] {
+  const defaultRegistry = getDefaultRegistry(contractRegistry);
+  const adapters = [
+    ...(defaultRegistry[system]?.[event] ?? []),
+    ...(dynamicRegistry[system]?.[event] ?? []),
+  ];
   return [...adapters]
     .sort((a, b) =>
       a.targetSystem.localeCompare(b.targetSystem) || a.name.localeCompare(b.name),
@@ -135,11 +153,11 @@ export function findAdapters(system: string, event: string): MatchedAdapter[] {
  * @param adapter The adapter instance
  */
 export function registerAdapter(system: string, event: string, adapter: WebhookAdapter): void {
-  if (!registry[system]) {
-    registry[system] = {};
+  if (!dynamicRegistry[system]) {
+    dynamicRegistry[system] = {};
   }
-  if (!registry[system][event]) {
-    registry[system][event] = [];
+  if (!dynamicRegistry[system][event]) {
+    dynamicRegistry[system][event] = [];
   }
-  registry[system][event].push(adapter);
+  dynamicRegistry[system][event].push(adapter);
 }

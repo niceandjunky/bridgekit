@@ -13,10 +13,11 @@ import {
 import type { SyncPolicy } from '../registry.js';
 import type { MatchingRules } from './entities/employee.matching-rules.js';
 import {
-  EmployeeMatchingRules,
+  deriveEmployeeMatchingRules,
   matchRecords,
   normaliseIdentityValue,
 } from './entities/employee.matching-rules.js';
+import type { ContractRegistry } from '../contracts/types.js';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
@@ -46,6 +47,7 @@ export interface ReconciliationProcessDependencies {
   targetSystemId: string;
   entityId: string;
   matchingRules?: MatchingRules;
+  contractRegistry?: ContractRegistry;
   syncPolicy?: ReconciliationSyncPolicy;
   recordSchema?: z.ZodType<Record<string, unknown>>;
 }
@@ -261,7 +263,8 @@ export async function reconcileEmployeeRecords(
 
   try {
     const matchingRules =
-      dependencies.matchingRules ?? EmployeeMatchingRules;
+      dependencies.matchingRules
+      ?? deriveEmployeeMatchingRules(dependencies.contractRegistry);
     const sourceLogs = selectLatestSyncLogs(database, dependencies, true);
     const targetLogs = selectLatestSyncLogs(database, dependencies, false);
     const source = sourceLogs.map((log) =>

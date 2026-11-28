@@ -9,6 +9,7 @@ import {
 } from './registry.js';
 import type {
   CanonicalEntityDefinition,
+  ContractRegistry,
   MappingTransformDefinition,
   RegistryConfiguration,
   SystemDefinition,
@@ -312,9 +313,14 @@ export const personEmployeeRegistryConfiguration: RegistryConfiguration = {
   transforms,
 };
 
-export const personEmployeeRegistry = createContractRegistry(
-  personEmployeeRegistryConfiguration,
-);
+let personEmployeeRegistry: ContractRegistry | undefined;
+
+export function getPersonEmployeeRegistry(): ContractRegistry {
+  personEmployeeRegistry ??= createContractRegistry(
+    personEmployeeRegistryConfiguration,
+  );
+  return personEmployeeRegistry;
+}
 
 function hrEmployeeField(name: string, required: boolean) {
   const field = hrEmployeeContract.fields.find((candidate) => candidate.name === name);
@@ -382,6 +388,7 @@ const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
 export function parseHrEmployeeInbound(
   payload: unknown,
   operation: 'create' | 'update',
+  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
 ): CanonicalEmployee {
   const { data } = hrEmployeeEventSchema.parse(payload);
   let firstName = data.firstName;
@@ -393,7 +400,7 @@ export function parseHrEmployeeInbound(
     data.displayName !== undefined &&
     displayName?.correspondence === 'transform'
   ) {
-    const transform = personEmployeeRegistry.getTransform(displayName.transform);
+    const transform = contractRegistry.getTransform(displayName.transform);
     if (transform.cardinality !== 'one-to-many') {
       throw new Error('HR display-name transform must be one-to-many');
     }
