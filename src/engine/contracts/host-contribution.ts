@@ -10,6 +10,7 @@ import {
 import type { RegistryConfiguration } from '../../systems/contracts/types.js';
 import {
   ActionOperationRegistry,
+  registerActionOperationContributions,
   serializableActionOperationContractSchema,
 } from './action-operation.js';
 import type {
@@ -172,13 +173,7 @@ export function validateHostContribution(
     mappingSystemIds: parsed.mappingSystemIds,
   });
   const operationRegistry = new ActionOperationRegistry();
-  for (const operation of parsed.operations) {
-    if (operation.legacyCompatibility === true) {
-      operationRegistry.registerCompatibility(operation);
-    } else {
-      operationRegistry.register(operation);
-    }
-  }
+  registerActionOperationContributions(operationRegistry, parsed.operations);
   const registry = {
     systems: [...(registered?.systems ?? []), ...parsed.systems],
     canonicalEntities: [

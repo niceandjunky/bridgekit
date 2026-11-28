@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
-import type { ReconciliationState } from '../../../db/database.js';
+import type {
+  ReconciliationState,
+} from '../../../engine/contracts/reconciliation-persistence.js';
 import {
   defineCanonicalEntity,
 } from '../../contracts/registry.js';

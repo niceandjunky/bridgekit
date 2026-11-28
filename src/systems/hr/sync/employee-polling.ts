@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'crypto';
 import type {
-  AppPersistence,
-} from '../../../db/database.js';
+  PollingPersistence,
+} from '../../../engine/contracts/polling-persistence.js';
 import {
   hrEmployeeRecordSchema,
   type HrEmployeeRecord,
@@ -24,15 +24,13 @@ export type PollingProcessRegistry = Map<
 
 export type PollingWorkerInterface = PollingProcess;
 
-export interface HrDatabase {
-  prepare(sql: string): {
-    all(...params: unknown[]): unknown[];
-  };
+export interface HrEmployeeSource {
+  listEmployees(): readonly Record<string, unknown>[];
 }
 
 export interface PollHrEmployeesOptions {
-  appDatabase: AppPersistence;
-  hrDatabase: HrDatabase;
+  appDatabase: PollingPersistence;
+  hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
 }
 
@@ -43,8 +41,8 @@ export interface PollHrEmployeesResult {
 }
 
 export interface HrEmployeePollingDependencies {
-  appDatabase: AppPersistence;
-  hrDatabase: HrDatabase;
+  appDatabase: PollingPersistence;
+  hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
 }
 
@@ -69,9 +67,7 @@ export async function pollHrEmployees(
       EMPLOYEE_ENTITY_ID,
     );
 
-    const rows = options.hrDatabase.prepare(
-      'SELECT * FROM employees',
-    ).all() as Array<Record<string, unknown>>;
+    const rows = options.hrEmployeeSource.listEmployees();
 
     const employees = rows.map((row) => EmployeeSchema.parse({
       id: row.id,

@@ -2,7 +2,14 @@
 import type {
   HostProcessContribution,
 } from '../../../engine/contracts/host-contribution.js';
-import { AppClientError } from '../../../webhooks/app-client.js';
+import {
+  AppClientError,
+} from '../../../engine/contracts/app-client.js';
+import type {
+  ProcessReaction,
+  ProcessReactionContext,
+  ProcessReactionTrigger,
+} from '../../../engine/contracts/process-reaction.js';
 import {
   parseHrEmployeeInbound,
   type CanonicalEmployee,
@@ -11,12 +18,6 @@ import {
   hrEmployeeUpdatedEvent,
 } from '../../hr/events/employee.js';
 import type { ContractRegistry } from '../../contracts/types.js';
-import type {
-  TransformedOperation,
-  WebhookAdapter,
-  WebhookAdapterContext,
-  WebhookTrigger,
-} from '../../../adapters/registry.js';
 import {
   toLearningEmployeeUpdatePayload,
 } from '../entities/employee.js';
@@ -28,7 +29,7 @@ interface PreparedEmployeeUpdate {
 }
 
 export class HrEmployeeUpdatedToLearningAdapter
-  implements WebhookAdapter<PreparedEmployeeUpdate> {
+  implements ProcessReaction<PreparedEmployeeUpdate> {
   public readonly name = 'hr-employee-updated-to-learning';
   public readonly targetSystem = 'learning';
 
@@ -37,8 +38,8 @@ export class HrEmployeeUpdatedToLearningAdapter
   ) {}
 
   public async prepare(
-    trigger: WebhookTrigger,
-    context: WebhookAdapterContext,
+    trigger: ProcessReactionTrigger,
+    context: ProcessReactionContext,
   ): Promise<PreparedEmployeeUpdate> {
     const update = parseHrEmployeeInbound(
       trigger.payload,
@@ -115,10 +116,10 @@ export class HrEmployeeUpdatedToLearningAdapter
   }
 
   public transform(
-    _trigger: WebhookTrigger,
+    _trigger: ProcessReactionTrigger,
     prepared: PreparedEmployeeUpdate,
-    _context: WebhookAdapterContext,
-  ): TransformedOperation {
+    _context: ProcessReactionContext,
+  ) {
     return {
       operation: 'updateEmployee',
       targetId: prepared.learningEmployeeId,

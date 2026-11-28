@@ -6,6 +6,9 @@ import {
   initializeDatabase as initializeDatabaseWithContribution,
 } from '../../../db/database.js';
 import {
+  SqliteHrEmployeeSource,
+} from '../../../drivers/sqlite/hr-employee-source.js';
+import {
   EmployeeSchema,
   pollHrEmployees,
   registerPollingProcess,
@@ -64,7 +67,9 @@ describe('polling processes', () => {
     };
     const process = createHrEmployeePollingProcess({
       appDatabase: appDb,
-      hrDatabase,
+      hrEmployeeSource: {
+        listEmployees: hrDatabase.prepare('SELECT * FROM employees').all,
+      },
     }, 5000);
 
     await process.run();
@@ -106,7 +111,7 @@ describe('polling processes', () => {
     const syncRunId = randomUUID();
     const result = await pollHrEmployees({
       appDatabase: appDb,
-      hrDatabase: hrDb,
+      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
       syncRunId,
     });
 
@@ -144,8 +149,16 @@ describe('polling processes', () => {
     `).run('emp-1', 'jane@example.com', 'Jane', 'Doe');
 
     const syncRunId = randomUUID();
-    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb, syncRunId });
-    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb, syncRunId });
+    await pollHrEmployees({
+      appDatabase: appDb,
+      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+      syncRunId,
+    });
+    await pollHrEmployees({
+      appDatabase: appDb,
+      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+      syncRunId,
+    });
 
     expect(appDb.prepare(
       'SELECT COUNT(*) AS count FROM sync_logs WHERE sync_run_id = ?',
@@ -181,7 +194,10 @@ describe('polling processes', () => {
       'Unmapped',
       'Employee',
     );
-    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb });
+    await pollHrEmployees({
+      appDatabase: appDb,
+      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+    });
     appDb.replaceMapping(
       'entity-employee',
       'canonical-1',
@@ -207,7 +223,10 @@ describe('polling processes', () => {
     );
 
     hrDb.prepare('DELETE FROM employees').run();
-    await pollHrEmployees({ appDatabase: appDb, hrDatabase: hrDb });
+    await pollHrEmployees({
+      appDatabase: appDb,
+      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+    });
 
     expect(appDb.prepare(`
       SELECT state, archived_at FROM mappings
@@ -231,12 +250,10 @@ describe('polling processes', () => {
   it('fails and records FAILED when the HR database is unavailable', async () => {
     await expect(pollHrEmployees({
       appDatabase: appDb,
-      hrDatabase: {
-        prepare: () => ({
-          all: () => {
-            throw new Error('HR unavailable');
-          },
-        }),
+      hrEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('HR unavailable');
+        },
       },
     })).rejects.toThrow('HR employee polling failed: HR unavailable');
 
@@ -254,10 +271,11 @@ describe('polling processes', () => {
 
     await expect(pollHrEmployees({
       appDatabase: closedDatabase,
-      hrDatabase: {
-        prepare: () => ({
-          all: () => [{ id: 'emp-1', email: 'jane@example.com' }],
-        }),
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 'emp-1',
+          email: 'jane@example.com',
+        }],
       },
     })).rejects.toThrow('HR employee polling failed');
   });

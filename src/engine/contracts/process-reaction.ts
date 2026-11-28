@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { AppClient } from '../../webhooks/app-client.js';
+import type {
+  ProcessReactionAppClient,
+} from './app-client.js';
 
 export interface BusinessEvent {
   readonly sourceSystem: string;
@@ -19,7 +21,7 @@ export interface ProcessReactionContext {
   readonly event: string;
   readonly actionIndex: number;
   readonly targetSystem: string;
-  readonly appClient: AppClient;
+  readonly appClient: ProcessReactionAppClient;
 }
 
 export interface ProcessReaction<Prepared = unknown> {
@@ -55,6 +57,7 @@ export class ProcessReactionRegistry {
         `Duplicate Process Reaction ${reaction.name} for ${event.sourceSystem}/${event.event}`,
       );
     }
+
     this.reactions.set(key, [...registered, reaction]);
     return this;
   }
@@ -69,6 +72,38 @@ export class ProcessReactionRegistry {
       reaction,
       actionIndex,
     }));
+  }
+}
+
+export interface ProcessReactionContribution {
+  readonly name: string;
+  readonly sourceSystem: string;
+  readonly event: string;
+  readonly targetSystem?: string;
+  readonly process: Pick<ProcessReaction, 'prepare' | 'transform'>;
+}
+
+export function registerProcessReactionContributions(
+  registry: ProcessReactionRegistry,
+  contributions: readonly ProcessReactionContribution[],
+): void {
+  for (const contribution of contributions) {
+    if (contribution.targetSystem === undefined) {
+      throw new Error(
+        `Process Reaction ${contribution.name} requires a target System`,
+      );
+    }
+    registry.register({
+      sourceSystem: contribution.sourceSystem,
+      event: contribution.event,
+    }, {
+      name: contribution.name,
+      targetSystem: contribution.targetSystem,
+      prepare: (trigger, context) =>
+        contribution.process.prepare(trigger, context),
+      transform: (trigger, prepared, context) =>
+        contribution.process.transform(trigger, prepared, context),
+    });
   }
 }
 

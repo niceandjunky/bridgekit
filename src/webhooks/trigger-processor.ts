@@ -33,6 +33,8 @@ export interface TriggerProcessorOptions {
   appClient: AppClient;
   /** @deprecated Trigger Processing never performs delivery. */
   deliver?: DeliveryFn;
+  /** @deprecated Configure the Action Delivery worker instead. */
+  learningClient?: unknown;
   tarLogger?: TARLogger;
   claimTimeoutMs?: number;
   batchSize?: number;
