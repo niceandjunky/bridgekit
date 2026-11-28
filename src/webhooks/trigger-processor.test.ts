@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { ActionOperationRegistry } from '../engine/contracts/action-operation.js';
 import {
   createPersonEmployeeActionOperationRegistry,
+  getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
 import {
   ProcessReactionRegistry,
@@ -80,7 +81,7 @@ describe('TriggerProcessor', () => {
   beforeEach(() => {
     db = initializeDatabase(
       ':memory:',
-      undefined,
+      getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
     );
     operationRegistry = createPersonEmployeeActionOperationRegistry();
@@ -414,6 +415,9 @@ describe('TriggerProcessor', () => {
       internalId: 'host-employee-42',
     }));
     const entityPersistence = createEntityPersistenceContribution({
+      mappingSystemIds: {
+        hr: 'system-hr',
+      },
       materializers: [{
         name: 'HostEmployeeMaterializer',
         entity: 'Employee',

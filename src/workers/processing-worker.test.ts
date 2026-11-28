@@ -8,6 +8,7 @@ import { runProcessingWorker } from './processing-worker.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import {
   createPersonEmployeeActionOperationRegistry,
+  getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
 import {
   personEmployeeEntityPersistence,
@@ -32,7 +33,7 @@ describe('runProcessingWorker', () => {
   it('processes a production HR trigger into a durable Action without delivery', async () => {
     const db = initializeDatabase(
       testDbPath,
-      undefined,
+      getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
     );
     db.prepare(`
@@ -67,7 +68,7 @@ describe('runProcessingWorker', () => {
 
     const resultDb = initializeDatabase(
       testDbPath,
-      undefined,
+      getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
     );
     const trigger = resultDb
@@ -98,7 +99,7 @@ describe('runProcessingWorker', () => {
   it('records a FAILED TAR state before rethrowing worker errors', async () => {
     initializeDatabase(
       testDbPath,
-      undefined,
+      getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
     ).close();
     vi.spyOn(TARLogger.prototype, 'listPendingTriggers')
@@ -114,7 +115,7 @@ describe('runProcessingWorker', () => {
 
     const resultDb = initializeDatabase(
       testDbPath,
-      undefined,
+      getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
     );
     const result = resultDb.prepare(`

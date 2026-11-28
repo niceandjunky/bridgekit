@@ -28,6 +28,7 @@ import {
 import { ActionDelivery } from './action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
+  getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
 import {
   personEmployeeEntityPersistence,
@@ -38,7 +39,7 @@ const TEST_SECRET = 'test-webhook-secret';
 function initializeDatabase(dbPath?: string): Database.Database {
   return initializeDatabaseWithContribution(
     dbPath,
-    undefined,
+    getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
   );
 }

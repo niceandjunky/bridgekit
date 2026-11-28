@@ -18,11 +18,14 @@ import {
 import {
   personEmployeeEntityPersistence,
 } from './entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../contracts/person-employee.registry.js';
 
 function initializeDatabase(dbPath?: string): Database.Database {
   return initializeDatabaseWithContribution(
     dbPath,
-    undefined,
+    getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
   );
 }

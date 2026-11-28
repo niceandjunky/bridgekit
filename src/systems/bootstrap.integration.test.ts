@@ -23,6 +23,9 @@ import {
 import {
   personEmployeeEntityPersistence,
 } from './app/entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from './contracts/person-employee.registry.js';
 
 const environment = {
   APP_CONNECTION_TYPE: 'sqlite',
@@ -40,7 +43,7 @@ const temporaryDirectories: string[] = [];
 function initializeDatabase(dbPath?: string): Database.Database {
   return initializeDatabaseWithContribution(
     dbPath,
-    undefined,
+    getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
   );
 }

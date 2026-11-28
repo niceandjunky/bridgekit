@@ -10,6 +10,7 @@ import {
 } from '../db/database.js';
 import {
   createPersonEmployeeActionOperationRegistry,
+  getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
 import { EmployeeMatchingRules } from '../systems/app/entities/employee.matching-rules.js';
 import {
@@ -41,7 +42,7 @@ const EMPLOYEE_ENTITY_ID = 'entity-employee';
 function initializeDatabase(dbPath?: string): Database.Database {
   return initializeDatabaseWithContribution(
     dbPath,
-    undefined,
+    getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
   );
 }
