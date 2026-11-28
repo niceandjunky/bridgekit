@@ -341,22 +341,22 @@ export async function bootstrap(
       operationRegistry.register(operation);
     }
     processReactionRegistry = createProcessReactionRegistry(contractRegistry);
-    for (const process of contribution?.processes ?? []) {
-      if (process.targetSystem === undefined) {
+    for (const processContribution of contribution?.processes ?? []) {
+      if (processContribution.targetSystem === undefined) {
         throw new Error(
-          `Process Reaction ${process.name} requires a target System`,
+          `Process Reaction ${processContribution.name} requires a target System`,
         );
       }
       processReactionRegistry.register({
-        sourceSystem: process.sourceSystem,
-        event: process.event,
+        sourceSystem: processContribution.sourceSystem,
+        event: processContribution.event,
       }, {
-        name: process.name,
-        targetSystem: process.targetSystem,
+        name: processContribution.name,
+        targetSystem: processContribution.targetSystem,
         prepare: (trigger, context) =>
-          process.process.prepare(trigger, context),
+          processContribution.process.prepare(trigger, context),
         transform: (trigger, prepared, context) =>
-          process.process.transform(trigger, prepared, context),
+          processContribution.process.transform(trigger, prepared, context),
       });
     }
   } catch (error) {

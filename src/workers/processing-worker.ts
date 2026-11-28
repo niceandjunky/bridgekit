@@ -17,7 +17,10 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
-import { initializeAppPersistence } from '../db/database.js';
+import {
+  initializeAppPersistence,
+  type AppPersistence,
+} from '../db/database.js';
 import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
 import {
   createProcessReactionRegistry,
@@ -27,6 +30,9 @@ import {
   serializableActionOperationContractSchema,
   type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
+import type {
+  ProcessReactionRegistry,
+} from '../engine/contracts/process-reaction.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -42,16 +48,25 @@ const processingWorkerDataSchema = z.object({
   operationContracts: z.array(serializableActionOperationContractSchema),
 });
 
+export interface ProcessingWorkerDependencies {
+  database?: AppPersistence;
+  processReactionRegistry?: ProcessReactionRegistry;
+}
+
 /**
  * Main worker function executed by Bree on each interval.
  */
-async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<number> {
+async function runProcessingWorker(
+  configData?: ProcessingWorkerData,
+  dependencies: ProcessingWorkerDependencies = {},
+): Promise<number> {
   const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
   const contractRegistry = getPersonEmployeeRegistry();
-  const db = initializeAppPersistence({
-    connection: dbPath,
-    driver: configData?.driver ?? 'sqlite',
-  }, contractRegistry);
+  const ownsDatabase = dependencies.database === undefined;
+  const db = dependencies.database ?? initializeAppPersistence({
+      connection: dbPath,
+      driver: configData?.driver ?? 'sqlite',
+    }, contractRegistry);
   try {
     if (configData?.operationContracts === undefined) {
       throw new Error('Operation contracts are required for processing workers');
@@ -59,7 +74,9 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       maxAttempts: config.triggerProcessingMaxAttempts,
-      processReactionRegistry: createProcessReactionRegistry(contractRegistry),
+      processReactionRegistry:
+        dependencies.processReactionRegistry
+        ?? createProcessReactionRegistry(contractRegistry),
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,
       ),
@@ -72,7 +89,9 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
     recordWorkerFailureBestEffort(db, 'processing', error);
     throw error;
   } finally {
-    db.close();
+    if (ownsDatabase) {
+      db.close();
+    }
   }
 }
 
