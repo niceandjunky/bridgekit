@@ -93,6 +93,7 @@ export interface BootstrapDependencies {
   ) => ContractRegistry;
   validateHostContribution: (
     contribution: HostContributionInput,
+    registered?: RegistryConfiguration,
   ) => HostContribution;
   validateRegistry: (
     registry?: Readonly<Record<string, SystemRegistryEntry>>,
@@ -279,6 +280,7 @@ export async function bootstrap(
     if (options.contribution !== undefined) {
       contribution = dependencies.validateHostContribution(
         options.contribution,
+        personEmployeeRegistryConfiguration,
       );
       registry = {
         ...registry,

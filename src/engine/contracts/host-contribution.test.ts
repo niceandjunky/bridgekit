@@ -131,10 +131,33 @@ describe('defineHostContribution', () => {
       contracts: [],
       transforms: [],
       processes: [process, process],
-    })).toThrow('Duplicate process name sync');
+    })).toThrow('Duplicate contribution name sync');
   });
 
-  it('rejects a process dependency that was not registered', () => {
+  it('rejects an entity repository without callable capabilities', () => {
+    expect(() => defineHostContribution({
+      systems: [{
+        name: 'host',
+        label: 'Host',
+        role: 'source',
+      }],
+      canonicalEntities: [{
+        name: 'Entity',
+        tableName: 'entities',
+        fields: [],
+        relationships: [],
+      }],
+      contracts: [],
+      transforms: [],
+      entityRepositories: [{
+        name: 'EntityRepository',
+        entity: 'Entity',
+        repository: {},
+      }],
+    })).toThrow('repository must provide at least one callable capability');
+  });
+
+  it('rejects duplicate names across contributed capability kinds', () => {
     expect(() => defineHostContribution({
       systems: [{
         name: 'host',
@@ -150,13 +173,18 @@ describe('defineHostContribution', () => {
         event: 'created',
         process: {
           prepare: () => undefined,
-          transform: () => ({ operation: 'sync' }),
+          transform: () => undefined,
         },
-        dependsOn: ['MissingRepository'],
       }],
-    })).toThrow(
-      'Process sync references unknown dependency MissingRepository',
-    );
+      drivers: [{
+        name: 'sync',
+        system: 'host',
+        connectionType: 'api',
+        driver: {
+          deliver: () => undefined,
+        },
+      }],
+    })).toThrow('Duplicate contribution name sync');
   });
 
   it('preserves valid migration declaration order', () => {
@@ -257,7 +285,9 @@ describe('defineHostContribution', () => {
         entityRepositories: [{
           name: 'MissingRepository',
           entity: 'Missing',
-          repository: {},
+          repository: {
+            load: () => undefined,
+          },
         }],
       },
       message: 'Entity repository MissingRepository references unknown entity Missing',

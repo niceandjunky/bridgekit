@@ -7,6 +7,7 @@ import {
   systemDefinitionSchema,
   systemEntityContractSchema,
 } from '../../systems/contracts/schemas.js';
+import type { RegistryConfiguration } from '../../systems/contracts/types.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 const functionSchema = <T extends (...args: never[]) => unknown>() =>
@@ -44,8 +45,8 @@ const hostDriverSchema = z.custom<HostDriver>(
 );
 
 const hostEntityRepositorySchema = z.custom<HostEntityRepository>(
-  (value) => typeof value === 'object' && value !== null,
-  'repository must be an object',
+  hasCallableCapability,
+  'repository must provide at least one callable capability',
 );
 
 const hostProcessContributionSchema = z
@@ -56,7 +57,6 @@ const hostProcessContributionSchema = z
     targetSystem: nameSchema.optional(),
     entity: nameSchema.optional(),
     process: hostProcessSchema,
-    dependsOn: z.array(nameSchema).default([]),
   })
   .strict();
 
@@ -66,7 +66,6 @@ const hostDriverContributionSchema = z
     system: nameSchema,
     connectionType: z.enum(['api', 'sqlite']),
     driver: hostDriverSchema,
-    dependsOn: z.array(nameSchema).default([]),
   })
   .strict();
 
@@ -75,7 +74,6 @@ const hostEntityRepositoryContributionSchema = z
     name: nameSchema,
     entity: nameSchema,
     repository: hostEntityRepositorySchema,
-    dependsOn: z.array(nameSchema).default([]),
   })
   .strict();
 
@@ -116,29 +114,32 @@ export function defineHostContribution(
 
 export function validateHostContribution(
   contribution: HostContributionInput,
+  registered?: RegistryConfiguration,
 ): HostContribution {
   const parsed = hostContributionSchema.parse(contribution);
-  validateUniqueNames(parsed.processes, 'process');
-  validateUniqueNames(parsed.drivers, 'driver');
-  validateUniqueNames(parsed.entityRepositories, 'entity repository');
+  validateCapabilityNames(parsed);
   validateMigrationDependencies(parsed.migrations);
-  validateContributionReferences(parsed);
-  validateCapabilityDependencies(parsed);
-  createContractRegistry({
-    systems: parsed.systems,
-    canonicalEntities: parsed.canonicalEntities,
-    contracts: parsed.contracts,
-    transforms: parsed.transforms,
-  });
+  const registry = {
+    systems: [...(registered?.systems ?? []), ...parsed.systems],
+    canonicalEntities: [
+      ...(registered?.canonicalEntities ?? []),
+      ...parsed.canonicalEntities,
+    ],
+    contracts: [...(registered?.contracts ?? []), ...parsed.contracts],
+    transforms: [...(registered?.transforms ?? []), ...parsed.transforms],
+  } satisfies RegistryConfiguration;
+  validateContributionReferences(parsed, registry);
+  createContractRegistry(registry);
   return parsed;
 }
 
 function validateContributionReferences(
   contribution: HostContribution,
+  registry: RegistryConfiguration,
 ): void {
-  const systems = new Set(contribution.systems.map((system) => system.name));
+  const systems = new Set(registry.systems.map((system) => system.name));
   const entities = new Set(
-    contribution.canonicalEntities.map((entity) => entity.name),
+    registry.canonicalEntities.map((entity) => entity.name),
   );
 
   for (const process of contribution.processes) {
@@ -177,35 +178,20 @@ function validateContributionReferences(
   }
 }
 
-function validateCapabilityDependencies(
-  contribution: HostContribution,
-): void {
-  const registered = new Set([
-    ...contribution.systems.map(({ name }) => name),
-    ...contribution.canonicalEntities.map(({ name }) => name),
-    ...contribution.contracts.map(({ name }) => name),
-    ...contribution.transforms.map(({ name }) => name),
-    ...contribution.processes.map(({ name }) => name),
-    ...contribution.drivers.map(({ name }) => name),
-    ...contribution.entityRepositories.map(({ name }) => name),
-    ...contribution.migrations.map(({ name }) => name),
-  ]);
+function validateCapabilityNames(contribution: HostContribution): void {
+  const names = new Set<string>();
   const capabilities = [
-    ['Process', contribution.processes],
-    ['Driver', contribution.drivers],
-    ['Entity repository', contribution.entityRepositories],
-  ] as const;
+    ...contribution.processes,
+    ...contribution.drivers,
+    ...contribution.entityRepositories,
+    ...contribution.migrations,
+  ];
 
-  for (const [kind, entries] of capabilities) {
-    for (const entry of entries) {
-      for (const dependency of entry.dependsOn) {
-        if (!registered.has(dependency)) {
-          throw new Error(
-            `${kind} ${entry.name} references unknown dependency ${dependency}`,
-          );
-        }
-      }
+  for (const capability of capabilities) {
+    if (names.has(capability.name)) {
+      throw new Error(`Duplicate contribution name ${capability.name}`);
     }
+    names.add(capability.name);
   }
 }
 
@@ -220,6 +206,26 @@ function validateUniqueNames(
     }
     names.add(contribution.name);
   }
+}
+
+function hasCallableCapability(value: unknown): value is object {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+
+  let current: object | null = value;
+  while (current !== null && current !== Object.prototype) {
+    const hasCallableProperty = Object.getOwnPropertyNames(current).some(
+      (name) =>
+        name !== 'constructor' &&
+        typeof Reflect.get(current!, name) === 'function',
+    );
+    if (hasCallableProperty) {
+      return true;
+    }
+    current = Object.getPrototypeOf(current);
+  }
+  return false;
 }
 
 function validateMigrationDependencies(
