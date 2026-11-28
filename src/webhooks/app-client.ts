@@ -7,6 +7,13 @@ import type {
   EmployeeProjection,
   PersonProjection,
 } from '../db/database.js';
+import {
+  EntityPersistenceRegistry,
+  type EntityPersistenceContribution,
+} from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 
 export type AppIdentifier = string | number;
 
@@ -109,6 +116,34 @@ export interface AppClient {
   ): Promise<void>;
 }
 
+interface PersonRepository {
+  create(
+    database: unknown,
+    projection: PersonProjection,
+  ): CanonicalPerson;
+  load(database: unknown, id: string): CanonicalPerson | null;
+  update(
+    database: unknown,
+    id: string,
+    projection: PersonProjection,
+  ): void;
+  softDelete(database: unknown, id: string): void;
+}
+
+interface EmployeeRepository {
+  create(
+    database: unknown,
+    projection: EmployeeProjection,
+  ): CanonicalEmployee;
+  load(database: unknown, id: string): CanonicalEmployee | null;
+  update(
+    database: unknown,
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): void;
+  softDelete(database: unknown, id: string): void;
+}
+
 function mappingKey(
   entityId: AppIdentifier,
   internalId: AppIdentifier,
@@ -122,13 +157,21 @@ function toMappingSystemId(systemId: string): string {
 }
 
 export class AppDatabaseClient implements AppClient {
-  public constructor(private readonly database: AppPersistence) {}
+  private readonly entityPersistence: EntityPersistenceRegistry;
+
+  public constructor(
+    private readonly database: AppPersistence,
+    contribution: EntityPersistenceContribution =
+      personEmployeeEntityPersistence,
+  ) {
+    this.entityPersistence = new EntityPersistenceRegistry(contribution);
+  }
 
   public async createPerson(
     projection: PersonProjection,
   ): Promise<CanonicalPerson> {
     try {
-      return this.database.createPerson(projection);
+      return this.personRepository.create(this.database, projection);
     } catch (error) {
       throw toAppClientError('createPerson', error);
     }
@@ -136,7 +179,7 @@ export class AppDatabaseClient implements AppClient {
 
   public async loadPerson(id: string): Promise<CanonicalPerson | null> {
     try {
-      return this.database.loadPerson(String(id));
+      return this.personRepository.load(this.database, String(id));
     } catch (error) {
       throw toAppClientError('loadPerson', error);
     }
@@ -147,7 +190,7 @@ export class AppDatabaseClient implements AppClient {
     projection: PersonProjection,
   ): Promise<void> {
     try {
-      this.database.updatePersonProjection(id, projection);
+      this.personRepository.update(this.database, id, projection);
     } catch (error) {
       throw toAppClientError('updatePersonProjection', error);
     }
@@ -157,7 +200,7 @@ export class AppDatabaseClient implements AppClient {
     projection: EmployeeProjection,
   ): Promise<CanonicalEmployee> {
     try {
-      return this.database.createEmployee(projection);
+      return this.employeeRepository.create(this.database, projection);
     } catch (error) {
       throw toAppClientError('createEmployee', error);
     }
@@ -165,7 +208,7 @@ export class AppDatabaseClient implements AppClient {
 
   public async loadEmployee(id: string): Promise<CanonicalEmployee | null> {
     try {
-      return this.database.loadEmployee(String(id));
+      return this.employeeRepository.load(this.database, String(id));
     } catch (error) {
       throw toAppClientError('loadEmployee', error);
     }
@@ -176,7 +219,7 @@ export class AppDatabaseClient implements AppClient {
     projection: Partial<EmployeeProjection>,
   ): Promise<void> {
     try {
-      this.database.updateEmployeeProjection(id, projection);
+      this.employeeRepository.update(this.database, id, projection);
     } catch (error) {
       throw toAppClientError('updateEmployeeProjection', error);
     }
@@ -184,7 +227,7 @@ export class AppDatabaseClient implements AppClient {
 
   public async softDeletePerson(id: string): Promise<void> {
     try {
-      this.database.softDeletePerson(id);
+      this.personRepository.softDelete(this.database, id);
     } catch (error) {
       throw toAppClientError('softDeletePerson', error);
     }
@@ -192,7 +235,7 @@ export class AppDatabaseClient implements AppClient {
 
   public async softDeleteEmployee(id: string): Promise<void> {
     try {
-      this.database.softDeleteEmployee(id);
+      this.employeeRepository.softDelete(this.database, id);
     } catch (error) {
       throw toAppClientError('softDeleteEmployee', error);
     }
@@ -278,6 +321,18 @@ export class AppDatabaseClient implements AppClient {
     } catch (error) {
       throw toAppClientError('archiveMappingByExternalId', error);
     }
+  }
+
+  private get personRepository(): PersonRepository {
+    return this.entityPersistence.getRepository<PersonRepository>(
+      'PersonRepository',
+    );
+  }
+
+  private get employeeRepository(): EmployeeRepository {
+    return this.entityPersistence.getRepository<EmployeeRepository>(
+      'EmployeeRepository',
+    );
   }
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
@@ -23,6 +23,9 @@ import {
 } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
 import { TriggerProcessor } from './trigger-processor.js';
+import {
+  createEntityPersistenceContribution,
+} from '../engine/contracts/entity-persistence.js';
 
 let sequence = 0;
 
@@ -337,6 +340,7 @@ describe('TriggerProcessor', () => {
         email: 'avery@example.test',
       },
     });
+
     const brokenLogger = new TARLogger();
     brokenLogger.logActionSet = () => {
       throw new Error('Action persistence unavailable');
@@ -386,6 +390,67 @@ describe('TriggerProcessor', () => {
     `).get(id)).toEqual({
       mapping_intent: expect.stringContaining('"internalId":'),
     });
+  });
+
+  it('uses a host-supplied materializer through the public persistence seam', async () => {
+    db.prepare(`
+      INSERT INTO systems (id, name, type)
+      VALUES ('system-hr', 'HR', 'postgres')
+    `).run();
+    db.prepare(`
+      INSERT INTO entities (id, name, zod_schema)
+      VALUES ('entity-employee', 'Employee', '{}')
+    `).run();
+    const materialize = vi.fn(() => ({
+      internalId: 'host-employee-42',
+    }));
+    const entityPersistence = createEntityPersistenceContribution({
+      materializers: [{
+        name: 'HostEmployeeMaterializer',
+        entity: 'Employee',
+        entityId: 'entity-employee',
+        materialize,
+      }],
+    });
+    const id = insertTrigger('hr', 'new-employee-joins', {
+      data: {
+        employeeId: 'employee-42',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+    });
+
+    await new TriggerProcessor(db, {
+      appClient: new AppDatabaseClient(db),
+      operationRegistry,
+      processReactionRegistry: createProcessReactionRegistry(),
+      entityPersistence,
+    }).processPending();
+
+    expect(materialize).toHaveBeenCalledOnce();
+    expect(materialize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entityId: 'entity-employee',
+        sourceExternalId: 'employee-42',
+      }),
+      expect.objectContaining({
+        database: db,
+      }),
+    );
+    expect(db.prepare(`
+      SELECT internal_id, external_id
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+        AND system_id = 'system-hr'
+    `).get()).toEqual({
+      internal_id: 'host-employee-42',
+      external_id: 'employee-42',
+    });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+      .toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?')
+      .get(id)).toEqual({ count: 1 });
   });
 
   it('retries the complete Trigger stage without duplicating Actions', async () => {

@@ -26,6 +26,9 @@ import {
 import type {
   HostProcessContribution,
 } from '../engine/contracts/host-contribution.js';
+import type {
+  EntityMaterializationIntent,
+} from '../engine/contracts/entity-persistence.js';
 
 export type WebhookTrigger = ProcessReactionTrigger;
 
@@ -42,7 +45,8 @@ export interface MappingIntent {
 
 export type DeferredMappingIntent = Omit<MappingIntent, 'internalId'>;
 
-export interface CanonicalEmployeeMaterializationIntent {
+export interface CanonicalEmployeeMaterializationIntent
+  extends EntityMaterializationIntent {
   entityId: 'entity-employee';
   sourceSystem: string;
   sourceExternalId: string;

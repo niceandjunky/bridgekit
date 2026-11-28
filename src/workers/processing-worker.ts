@@ -32,9 +32,19 @@ import {
   type SerializableActionOperationContract,
 } from '../engine/contracts/action-operation.js';
 import {
+  getEntityPersistenceContribution,
   validateHostContribution,
   type HostContributionInput,
 } from '../engine/contracts/host-contribution.js';
+import {
+  mergeEntityPersistenceContributions,
+} from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
+import {
+  createContractRegistry,
+} from '../systems/contracts/registry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -59,10 +69,44 @@ async function runProcessingWorker(
   configData?: ProcessingWorkerData,
 ): Promise<number> {
   const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
-  const contractRegistry = getPersonEmployeeRegistry();
+  let contribution: ReturnType<typeof validateHostContribution> | undefined;
+  let contractRegistry = getPersonEmployeeRegistry();
+  let entityPersistence = personEmployeeEntityPersistence;
+  if (configData?.processReactionModule !== undefined) {
+    const contributionModule = await import(
+      configData.processReactionModule
+    ) as { default: HostContributionInput };
+    contribution = validateHostContribution(
+      contributionModule.default,
+      personEmployeeRegistryConfiguration,
+    );
+    contractRegistry = createContractRegistry({
+      canonicalEntities: [
+        ...personEmployeeRegistryConfiguration.canonicalEntities,
+        ...contribution.canonicalEntities,
+      ],
+      systems: [
+        ...personEmployeeRegistryConfiguration.systems,
+        ...contribution.systems,
+      ],
+      contracts: [
+        ...personEmployeeRegistryConfiguration.contracts,
+        ...contribution.contracts,
+      ],
+      transforms: [
+        ...personEmployeeRegistryConfiguration.transforms,
+        ...contribution.transforms,
+      ],
+    });
+    entityPersistence = mergeEntityPersistenceContributions(
+      personEmployeeEntityPersistence,
+      getEntityPersistenceContribution(contribution),
+    );
+  }
   const db = initializeAppPersistence({
     connection: dbPath,
     driver: configData?.driver ?? 'sqlite',
+    entityPersistence,
   }, contractRegistry);
   try {
     if (configData?.operationContracts === undefined) {
@@ -70,26 +114,20 @@ async function runProcessingWorker(
     }
     const processReactionRegistry =
       createProcessReactionRegistry(contractRegistry);
-    if (configData.processReactionModule !== undefined) {
-      const contributionModule = await import(
-        configData.processReactionModule
-      ) as { default: HostContributionInput };
-      const contribution = validateHostContribution(
-        contributionModule.default,
-        personEmployeeRegistryConfiguration,
-      );
+    if (contribution !== undefined) {
       registerProcessReactionContributions(
         processReactionRegistry,
         contribution.processes,
       );
     }
     const processor = new TriggerProcessor(db, {
-      appClient: new AppDatabaseClient(db),
+      appClient: new AppDatabaseClient(db, entityPersistence),
       maxAttempts: config.triggerProcessingMaxAttempts,
       processReactionRegistry,
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,
       ),
+      entityPersistence,
     });
     const processed = await processor.processPending();
     console.log(`[processing-worker] Processed ${processed} trigger(s)`);

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: Apache-2.0
+export interface EntityPersistenceStatement {
+  all(...parameters: readonly unknown[]): unknown;
+  get(...parameters: readonly unknown[]): unknown;
+  run(...parameters: readonly unknown[]): unknown;
+}
+
+export interface EntityPersistenceDatabase {
+  exec(sql: string): unknown;
+  prepare(sql: string): EntityPersistenceStatement;
+  transaction<T>(operation: () => T): () => T;
+}
+
+export interface EntityMigration {
+  readonly name: string;
+  readonly dependsOn: readonly string[];
+  readonly adoptedEngineVersion?: number;
+  apply(database: EntityPersistenceDatabase): unknown;
+  validate?(database: EntityPersistenceDatabase, registry: unknown): void;
+}
+
+export interface EntityMigrationInput {
+  readonly name: string;
+  readonly dependsOn?: readonly string[];
+  readonly adoptedEngineVersion?: number;
+  apply(database: EntityPersistenceDatabase): unknown;
+  validate?(database: EntityPersistenceDatabase, registry: unknown): void;
+}
+
+export interface EntityRepositoryContribution {
+  readonly name: string;
+  readonly entity: string;
+  readonly repository: object;
+}
+
+export interface EntityMaterializationIntent {
+  readonly entityId: string;
+  readonly [key: string]: unknown;
+}
+
+export interface EntityMaterializationResult {
+  readonly internalId: string;
+}
+
+export interface EntityMaterializationContext {
+  readonly database: unknown;
+  readonly repositories: ReadonlyMap<string, object>;
+}
+
+export interface EntityMaterializer {
+  readonly name: string;
+  readonly entity: string;
+  readonly entityId: string;
+  materialize(
+    intent: EntityMaterializationIntent,
+    context: EntityMaterializationContext,
+  ): EntityMaterializationResult;
+}
+
+export type EntityMaterializerInput = EntityMaterializer;
+
+export interface EntityPersistenceContributionInput {
+  readonly migrations?: readonly EntityMigrationInput[];
+  readonly repositories?: readonly EntityRepositoryContribution[];
+  readonly materializers?: readonly EntityMaterializerInput[];
+}
+
+export interface EntityPersistenceContribution {
+  readonly migrations: readonly EntityMigration[];
+  readonly repositories: readonly EntityRepositoryContribution[];
+  readonly materializers: readonly EntityMaterializer[];
+}
+
+export function createEntityPersistenceContribution(
+  input: EntityPersistenceContributionInput,
+): EntityPersistenceContribution {
+  const contribution: EntityPersistenceContribution = {
+    migrations: (input.migrations ?? []).map((migration) => ({
+      ...migration,
+      dependsOn: [...(migration.dependsOn ?? [])],
+    })),
+    repositories: [...(input.repositories ?? [])],
+    materializers: [...(input.materializers ?? [])],
+  };
+  validateMigrationDependencies(contribution.migrations);
+  validateUniqueNames(contribution.repositories, 'entity repository');
+  validateUniqueNames(contribution.materializers, 'entity materializer');
+  const materializerEntities = new Set<string>();
+  for (const materializer of contribution.materializers) {
+    if (materializerEntities.has(materializer.entityId)) {
+      throw new Error(
+        `Duplicate entity materializer for ${materializer.entityId}`,
+      );
+    }
+    materializerEntities.add(materializer.entityId);
+  }
+  return contribution;
+}
+
+export function mergeEntityPersistenceContributions(
+  ...contributions: readonly EntityPersistenceContribution[]
+): EntityPersistenceContribution {
+  return createEntityPersistenceContribution({
+    migrations: contributions.flatMap(({ migrations }) => migrations),
+    repositories: contributions.flatMap(({ repositories }) => repositories),
+    materializers: contributions.flatMap(({ materializers }) => materializers),
+  });
+}
+
+export function runEntityPersistenceMigrations(
+  database: EntityPersistenceDatabase,
+  contribution: EntityPersistenceContribution,
+  registry?: unknown,
+): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS _entity_schema_version (
+      name TEXT PRIMARY KEY,
+      applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  for (const migration of contribution.migrations) {
+    const applied = database.prepare(`
+      SELECT name FROM _entity_schema_version WHERE name = ?
+    `).get(migration.name);
+    if (applied !== undefined) {
+      continue;
+    }
+    const adopted = migration.adoptedEngineVersion === undefined
+      ? undefined
+      : database.prepare(`
+          SELECT version FROM _schema_version WHERE version = ?
+        `).get(migration.adoptedEngineVersion);
+    database.transaction(() => {
+      if (adopted === undefined) {
+        migration.apply(database);
+      }
+      database.prepare(`
+        INSERT INTO _entity_schema_version (name) VALUES (?)
+      `).run(migration.name);
+    })();
+  }
+
+  for (const migration of contribution.migrations) {
+    migration.validate?.(database, registry);
+  }
+}
+
+export class EntityPersistenceRegistry {
+  private readonly repositories: ReadonlyMap<string, object>;
+  private readonly materializers: ReadonlyMap<string, EntityMaterializer>;
+
+  public constructor(contribution: EntityPersistenceContribution) {
+    this.repositories = new Map(
+      contribution.repositories.map(({ name, repository }) => [
+        name,
+        repository,
+      ]),
+    );
+    this.materializers = new Map(
+      contribution.materializers.map((materializer) => [
+        materializer.entityId,
+        materializer,
+      ]),
+    );
+  }
+
+  public materialize(
+    database: unknown,
+    intent: EntityMaterializationIntent,
+  ): EntityMaterializationResult {
+    const materializer = this.materializers.get(intent.entityId);
+    if (materializer === undefined) {
+      throw new Error(
+        `No entity materializer is registered for ${intent.entityId}`,
+      );
+    }
+    const result = materializer.materialize(intent, {
+      database,
+      repositories: this.repositories,
+    });
+    if (
+      typeof result.internalId !== 'string' ||
+      result.internalId.trim().length === 0
+    ) {
+      throw new Error(
+        `Entity materializer ${materializer.name} must return an internalId`,
+      );
+    }
+    return result;
+  }
+
+  public getRepository<T extends object>(name: string): T {
+    const repository = this.repositories.get(name);
+    if (repository === undefined) {
+      throw new Error(`No entity repository is registered as ${name}`);
+    }
+    return repository as T;
+  }
+}
+
+function validateMigrationDependencies(
+  migrations: readonly EntityMigration[],
+): void {
+  validateUniqueNames(migrations, 'migration');
+  const registered = new Set(migrations.map(({ name }) => name));
+  const declared = new Set<string>();
+  for (const migration of migrations) {
+    for (const dependency of migration.dependsOn) {
+      if (!registered.has(dependency)) {
+        throw new Error(
+          `Migration ${migration.name} references unknown dependency ${dependency}`,
+        );
+      }
+      if (!declared.has(dependency)) {
+        throw new Error(
+          `Migration ${migration.name} references dependency ${dependency} before it is declared`,
+        );
+      }
+    }
+    declared.add(migration.name);
+  }
+}
+
+function validateUniqueNames(
+  contributions: readonly { readonly name: string }[],
+  kind: string,
+): void {
+  const names = new Set<string>();
+  for (const contribution of contributions) {
+    if (names.has(contribution.name)) {
+      throw new Error(`Duplicate ${kind} name ${contribution.name}`);
+    }
+    names.add(contribution.name);
+  }
+}

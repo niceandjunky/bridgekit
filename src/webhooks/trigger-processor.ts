@@ -18,6 +18,13 @@ import type {
 import {
   type ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
+import {
+  EntityPersistenceRegistry,
+  type EntityPersistenceContribution,
+} from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 
 export {
   DeliveryError,
@@ -38,6 +45,7 @@ export interface TriggerProcessorOptions {
   now?: () => Date;
   processReactionRegistry: ProcessReactionRegistry;
   operationRegistry: ActionOperationRegistry;
+  entityPersistence?: EntityPersistenceContribution;
 }
 
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -58,6 +66,7 @@ export class TriggerProcessor {
   private readonly now: () => Date;
   private readonly maxAttempts: number;
   private readonly operationRegistry: ActionOperationRegistry;
+  private readonly entityPersistence: EntityPersistenceRegistry;
 
   public constructor(
     private readonly db: AppPersistence,
@@ -70,6 +79,9 @@ export class TriggerProcessor {
       ?? config.triggerProcessingMaxAttempts;
     this.now = options.now ?? (() => new Date());
     this.operationRegistry = options.operationRegistry;
+    this.entityPersistence = new EntityPersistenceRegistry(
+      options.entityPersistence ?? personEmployeeEntityPersistence,
+    );
   }
 
   /**
@@ -166,21 +178,16 @@ export class TriggerProcessor {
           return { ...action, operation };
         }
         const intent = operation.materializationIntent;
-        this.db.ensurePollingEntities();
         let internalId = this.db.resolveCanonicalIdentity(
           intent.entityId,
           intent.sourceSystem,
           intent.sourceExternalId,
         );
         if (internalId === undefined) {
-          const person = this.db.createPerson(intent.person);
-          const employee = this.db.createEmployee({
-            personId: person.id,
-            ...(intent.managerEmployeeId === undefined
-              ? {}
-              : { managerEmployeeId: intent.managerEmployeeId }),
-          });
-          internalId = employee.id;
+          internalId = this.entityPersistence.materialize(
+            this.db,
+            intent,
+          ).internalId;
         }
         this.db.replaceMapping(
           intent.entityId,
