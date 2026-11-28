@@ -208,7 +208,7 @@ function validateContributionReferences(
   const entities = new Set(
     registry.canonicalEntities.map((entity) => entity.name),
   );
-  if (registry.systems.some(({ name }) => name === 'app')) {
+  if (registry.systems.some(({ name }) => name.toLowerCase() === 'app')) {
     throw new Error(
       'APP is a platform-owned canonical projection, not a System',
     );
