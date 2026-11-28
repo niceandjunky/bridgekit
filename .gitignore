@@ -1,11 +1,27 @@
+# Dependencies
 node_modules/
+
+# Build & test outputs
+coverage/
 dist/
-.test-data/
-.data/
-*.log
-.DS_Store
+
+# Environment variables
 .env
 .env.local
+
+# Local data & databases
 *.db
-coverage/
+.data/
+.test-data/
+
+# Logs
+*.log
+
+# AI agents & tooling
 .agents/
+
+# Editor & IDE
+.vscode/
+
+# OS files
+.DS_Store
