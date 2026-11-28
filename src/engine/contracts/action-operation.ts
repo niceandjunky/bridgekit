@@ -2,7 +2,6 @@
 import { z } from 'zod';
 
 export type ActionOperation = string;
-const compatibilityOperations = new Set(['createEmployee', 'updateEmployee']);
 const namespacedOperationPattern =
   /^[A-Za-z][A-Za-z0-9_-]*(?:[.:/][A-Za-z0-9][A-Za-z0-9_-]*)+$/;
 
@@ -10,6 +9,7 @@ export const serializableActionOperationContractSchema = z.object({
   operation: z.string(),
   processOutputSchema: z.record(z.string(), z.unknown()),
   driverInputSchema: z.record(z.string(), z.unknown()),
+  legacyCompatibility: z.boolean().optional(),
 });
 
 export type SerializableActionOperationContract =
@@ -31,14 +31,23 @@ export class ActionOperationRegistry {
   }>();
 
   public register(contract: ActionOperationContract): this {
-    if (
-      !compatibilityOperations.has(contract.operation)
-      && !namespacedOperationPattern.test(contract.operation)
-    ) {
+    if (!namespacedOperationPattern.test(contract.operation)) {
       throw new ActionOperationContractError(
         `INVALID_OPERATION: ${contract.operation} must be namespaced`,
       );
     }
+    return this.add(contract);
+  }
+
+  /** Registers an explicitly supported legacy identifier during migration. */
+  public registerCompatibility(contract: ActionOperationContract): this {
+    return this.add(contract, true);
+  }
+
+  private add(
+    contract: ActionOperationContract,
+    legacyCompatibility = false,
+  ): this {
     if (this.contracts.has(contract.operation)) {
       throw new ActionOperationContractError(
         `DUPLICATE_OPERATION: ${contract.operation}`,
@@ -46,7 +55,10 @@ export class ActionOperationRegistry {
       );
     }
     this.contracts.set(contract.operation, {
-      definition: contract,
+      definition: {
+        ...contract,
+        ...(legacyCompatibility ? { legacyCompatibility: true } : {}),
+      },
       processOutputSchema: z.fromJSONSchema(
         contract.processOutputSchema,
       ),
@@ -76,7 +88,11 @@ export class ActionOperationRegistry {
   ): ActionOperationRegistry {
     const registry = new ActionOperationRegistry();
     for (const contract of contracts) {
-      registry.register(contract);
+      if (contract.legacyCompatibility === true) {
+        registry.registerCompatibility(contract);
+      } else {
+        registry.register(contract);
+      }
     }
     return registry;
   }
