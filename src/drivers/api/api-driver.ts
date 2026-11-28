@@ -129,6 +129,12 @@ export class ApiDriver {
       if (nextUrl === undefined) {
         return pages;
       }
+      const baseOrigin = new URL(this.baseUrl).origin;
+      if (new URL(nextUrl, url).origin !== baseOrigin) {
+        throw new Error(
+          `Pagination next link must stay on origin ${baseOrigin}`,
+        );
+      }
       url = nextUrl;
     }
     throw new Error(`Pagination exceeded the maximum of ${maxPages} pages`);

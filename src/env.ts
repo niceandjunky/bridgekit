@@ -153,7 +153,7 @@ export interface SqliteSystemConfig {
 export interface ApiSystemConfig {
   type: 'api';
   apiUrl: string;
-  apiToken: string;
+  apiToken?: string;
 }
 
 export type SystemConfig = SqliteSystemConfig | ApiSystemConfig;

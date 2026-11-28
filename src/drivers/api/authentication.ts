@@ -14,8 +14,6 @@ export function staticBearerAuthentication(token: string): ApiAuthentication {
   };
 }
 
-export const bearerAuthentication = staticBearerAuthentication;
-
 export interface OAuthTokenProvider {
   getAccessToken(): string | Promise<string>;
 }
@@ -31,4 +29,3 @@ export function oauthAuthentication(
   };
 }
 
-export const oauthTokenAuthentication = oauthAuthentication;
