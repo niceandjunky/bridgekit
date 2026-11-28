@@ -19,7 +19,6 @@ export interface SqliteFailure {
     | 'locked'
     | 'operation';
   code?: string;
-  retryable: boolean;
   ambiguous: boolean;
   detail: string;
 }
@@ -45,7 +44,6 @@ export class SqliteDriver {
       return {
         ok: false,
         kind: 'open',
-        retryable: true,
         ambiguous: false,
         detail,
       };
@@ -70,7 +68,6 @@ export function classifySqliteFailure(error: unknown): SqliteFailure {
     return {
       ok: false,
       kind: locked ? 'locked' : 'busy',
-      retryable: true,
       ambiguous: false,
       detail,
     };
@@ -79,7 +76,6 @@ export function classifySqliteFailure(error: unknown): SqliteFailure {
     ok: false,
     kind: 'operation',
     ...(code ? { code } : {}),
-    retryable: true,
     ambiguous: true,
     detail,
   };
