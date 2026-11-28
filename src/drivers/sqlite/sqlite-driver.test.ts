@@ -60,7 +60,6 @@ describe('SqliteDriver', () => {
     expect(outcome).toEqual({
       ok: false,
       kind: 'operation',
-      retryable: true,
       ambiguous: true,
       detail: 'operation rejected',
     });
@@ -76,7 +75,6 @@ describe('SqliteDriver', () => {
     expect(outcome).toEqual({
       ok: false,
       kind: 'open',
-      retryable: true,
       ambiguous: false,
       detail: expect.stringContaining('unable to open database file'),
     });
@@ -95,7 +93,6 @@ describe('SqliteDriver', () => {
       ok: false,
       kind: 'operation',
       code: 'SQLITE_ERROR',
-      retryable: true,
       ambiguous: true,
       detail: 'no such table: missing_records',
     });
@@ -115,7 +112,6 @@ describe('SqliteDriver', () => {
       ok: false,
       kind: 'operation',
       code: 'SQLITE_CONSTRAINT_UNIQUE',
-      retryable: true,
       ambiguous: true,
       detail: 'UNIQUE constraint failed: records.value',
     });
@@ -137,7 +133,6 @@ describe('SqliteDriver', () => {
     expect(outcome).toEqual({
       ok: false,
       kind: 'busy',
-      retryable: true,
       ambiguous: false,
       detail: expect.stringContaining('database is locked'),
     });
@@ -154,7 +149,6 @@ describe('SqliteDriver', () => {
     expect(outcome).toMatchObject({
       ok: false,
       kind,
-      retryable: true,
       ambiguous: false,
     });
   });

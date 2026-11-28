@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import {
   SqliteDriver,
+  type SqliteDriverOptions,
   type SqliteFailure,
 } from '../drivers/sqlite/sqlite-driver.js';
 import type {
@@ -39,10 +40,7 @@ const updateEmployeeSchema = createEmployeeSchema
     { message: 'Employee update must include at least one changed field' },
   );
 
-export interface LearningSqliteDriverOptions {
-  connectionString: string;
-  busyTimeoutMs?: number;
-}
+export type LearningSqliteDriverOptions = SqliteDriverOptions;
 
 export class LearningSqliteDriver implements ActionDeliveryDriver {
   private readonly sqlite: SqliteDriver;
