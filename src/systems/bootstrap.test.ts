@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseConnection } from '../db/database.js';
+import { personEmployeeRegistryConfiguration } from './contracts/person-employee.registry.js';
+import { createContractRegistry } from './contracts/registry.js';
 import type { ContractRegistry } from './contracts/types.js';
 import { bootstrap, getSystemConnection } from './bootstrap.js';
 
@@ -95,15 +97,21 @@ describe('bootstrap', () => {
 
     await expect(bootstrap({
       dependencies: {
-        createContractRegistry: () => {
-          throw new Error('contract hr-employee has invalid version');
-        },
+        createContractRegistry: () => createContractRegistry({
+          ...personEmployeeRegistryConfiguration,
+          canonicalEntities:
+            personEmployeeRegistryConfiguration.canonicalEntities.map(
+              (entity) => entity.name === 'Employee'
+                ? { ...entity, parentEntity: 'MissingParent' }
+                : entity,
+            ),
+        }),
         validateSystemConfigs,
         initializeDatabase,
         createWorkerScheduler,
       },
     })).rejects.toThrow(
-      'Bootstrap step 1 (registry validation) failed: contract hr-employee has invalid version',
+      'Bootstrap step 1 (registry validation) failed: Employee references unknown parent entity MissingParent',
     );
 
     expect(validateSystemConfigs).not.toHaveBeenCalled();
