@@ -17,9 +17,8 @@ export interface SqliteFailure {
     | 'open'
     | 'busy'
     | 'locked'
-    | 'schema'
-    | 'constraint'
-    | 'unknown';
+    | 'operation';
+  code?: string;
   retryable: boolean;
   ambiguous: boolean;
   message: string;
@@ -74,30 +73,10 @@ export function classifySqliteFailure(error: unknown): SqliteFailure {
       message: `SQLite database is ${locked ? 'locked' : 'busy'}: ${errorMessage(error)}`,
     };
   }
-  if (
-    code === 'SQLITE_CONSTRAINT'
-    || code?.startsWith('SQLITE_CONSTRAINT_')
-  ) {
-    return {
-      ok: false,
-      kind: 'constraint',
-      retryable: false,
-      ambiguous: false,
-      message: `SQLite rejected the operation: ${errorMessage(error)}`,
-    };
-  }
-  if (code === 'SQLITE_ERROR' && isMissingSchemaError(error)) {
-    return {
-      ok: false,
-      kind: 'schema',
-      retryable: false,
-      ambiguous: false,
-      message: `SQLite schema is invalid: ${errorMessage(error)}`,
-    };
-  }
   return {
     ok: false,
-    kind: 'unknown',
+    kind: 'operation',
+    ...(code ? { code } : {}),
     retryable: true,
     ambiguous: true,
     message: `SQLite operation failed ambiguously: ${errorMessage(error)}`,
@@ -106,11 +85,4 @@ export function classifySqliteFailure(error: unknown): SqliteFailure {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isMissingSchemaError(error: unknown): boolean {
-  const message = errorMessage(error).toLowerCase();
-  return message.includes('no such table')
-    || message.includes('no such column')
-    || message.includes('has no column named');
 }

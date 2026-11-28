@@ -28,13 +28,12 @@ export const compatibilityActionDeliveryDriverContributions = [
     system: 'learning',
     connectionType: 'sqlite',
     requiredRuntimeConfiguration: ['connectionString'],
-    factory: ({ connection, mockOutbound }) => {
+    factory: ({ connection }) => {
       if (connection.type !== 'sqlite') {
         throw new Error('Learning SQLite Driver requires a sqlite connection');
       }
       return new LearningSqliteDriver({
         connectionString: connection.connectionString,
-        mockOutbound,
       });
     },
   },

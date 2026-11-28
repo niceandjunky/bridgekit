@@ -184,34 +184,6 @@ describe('LearningSqliteDriver', () => {
     expect(fs.existsSync(missingPath)).toBe(false);
   });
 
-  it('short-circuits external writes in mock outbound mode', async () => {
-    const missingPath = path.join(directory, 'missing.db');
-    const driver = new LearningSqliteDriver({
-      connectionString: missingPath,
-      mockOutbound: true,
-    });
-
-    await expect(driver.deliver({
-      targetSystem: 'learning',
-      operation: 'createEmployee',
-      payload: {
-        employeeId: 'employee-1',
-        firstName: 'Avery',
-        lastName: 'Stone',
-        email: 'avery@example.test',
-      },
-      idempotencyKey: 'transaction-mock#0',
-    })).resolves.toEqual({
-      status: 'success',
-      externalId: 'mock-transaction-mock#0',
-      transportMetadata: {
-        transport: 'mock',
-        changes: 1,
-      },
-    });
-    expect(fs.existsSync(missingPath)).toBe(false);
-  });
-
   it('treats a missing employees schema as terminal', async () => {
     fixture.exec('DROP TABLE employees');
     const driver = new LearningSqliteDriver({ connectionString });

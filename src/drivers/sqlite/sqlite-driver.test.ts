@@ -56,7 +56,7 @@ describe('SqliteDriver', () => {
 
     expect(outcome).toEqual({
       ok: false,
-      kind: 'unknown',
+      kind: 'operation',
       retryable: true,
       ambiguous: true,
       message: 'SQLite operation failed ambiguously: operation rejected',
@@ -80,7 +80,7 @@ describe('SqliteDriver', () => {
     expect(fs.existsSync(missingPath)).toBe(false);
   });
 
-  it('classifies missing schema as a terminal outcome', () => {
+  it('exposes missing schema metadata for System-specific classification', () => {
     const driver = new SqliteDriver({ connectionString });
 
     const outcome = driver.execute((database) => {
@@ -90,14 +90,15 @@ describe('SqliteDriver', () => {
 
     expect(outcome).toEqual({
       ok: false,
-      kind: 'schema',
-      retryable: false,
-      ambiguous: false,
+      kind: 'operation',
+      code: 'SQLITE_ERROR',
+      retryable: true,
+      ambiguous: true,
       message: expect.stringContaining('no such table: missing_records'),
     });
   });
 
-  it('classifies constraint failures as terminal outcomes', () => {
+  it('exposes constraint metadata for System-specific classification', () => {
     fixture.prepare('INSERT INTO records (value) VALUES (?)').run('employee-1');
     fixture.exec('CREATE UNIQUE INDEX records_value ON records (value)');
     const driver = new SqliteDriver({ connectionString });
@@ -109,9 +110,10 @@ describe('SqliteDriver', () => {
 
     expect(outcome).toEqual({
       ok: false,
-      kind: 'constraint',
-      retryable: false,
-      ambiguous: false,
+      kind: 'operation',
+      code: 'SQLITE_CONSTRAINT_UNIQUE',
+      retryable: true,
+      ambiguous: true,
       message: expect.stringContaining('UNIQUE constraint failed'),
     });
   });
