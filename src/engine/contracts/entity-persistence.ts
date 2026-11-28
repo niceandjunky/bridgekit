@@ -74,12 +74,14 @@ export interface EntityPersistenceContributionInput {
   readonly migrations?: readonly EntityMigrationInput[];
   readonly repositories?: readonly EntityRepositoryContribution[];
   readonly materializers?: readonly EntityMaterializerInput[];
+  readonly mappingSystemIds?: Readonly<Record<string, string>>;
 }
 
 export interface EntityPersistenceContribution {
   readonly migrations: readonly EntityMigration[];
   readonly repositories: readonly EntityRepositoryContribution[];
   readonly materializers: readonly EntityMaterializer[];
+  readonly mappingSystemIds: Readonly<Record<string, string>>;
 }
 
 export const emptyEntityPersistenceContribution =
@@ -95,6 +97,7 @@ export function createEntityPersistenceContribution(
     })),
     repositories: [...(input.repositories ?? [])],
     materializers: [...(input.materializers ?? [])],
+    mappingSystemIds: { ...(input.mappingSystemIds ?? {}) },
   };
   validateMigrationDependencies(contribution.migrations);
   validateUniqueNames(contribution.repositories, 'entity repository');
@@ -116,18 +119,21 @@ export function mergeEntityPersistenceContributions(
 ): EntityPersistenceContribution {
   const repositories = new Map<string, EntityRepositoryContribution>();
   const materializers = new Map<string, EntityMaterializer>();
+  const mappingSystemIds: Record<string, string> = {};
   for (const contribution of contributions) {
     for (const repository of contribution.repositories) {
-      repositories.set(repository.name, repository);
+      repositories.set(repository.entity, repository);
     }
     for (const materializer of contribution.materializers) {
       materializers.set(materializer.entityId, materializer);
     }
+    Object.assign(mappingSystemIds, contribution.mappingSystemIds);
   }
   return createEntityPersistenceContribution({
     migrations: contributions.flatMap(({ migrations }) => migrations),
     repositories: [...repositories.values()],
     materializers: [...materializers.values()],
+    mappingSystemIds,
   });
 }
 
@@ -172,7 +178,9 @@ export function runEntityPersistenceMigrations(
 
 export class EntityPersistenceRegistry {
   private readonly repositories: ReadonlyMap<string, object>;
+  private readonly repositoriesByEntity: ReadonlyMap<string, object>;
   private readonly materializers: ReadonlyMap<string, EntityMaterializer>;
+  private readonly mappingSystemIds: Readonly<Record<string, string>>;
 
   public constructor(contribution: EntityPersistenceContribution) {
     this.repositories = new Map(
@@ -187,6 +195,13 @@ export class EntityPersistenceRegistry {
         materializer,
       ]),
     );
+    this.repositoriesByEntity = new Map(
+      contribution.repositories.map(({ entity, repository }) => [
+        entity,
+        repository,
+      ]),
+    );
+    this.mappingSystemIds = contribution.mappingSystemIds;
   }
 
   public materialize(
@@ -220,6 +235,20 @@ export class EntityPersistenceRegistry {
       throw new Error(`No entity repository is registered as ${name}`);
     }
     return repository as T;
+  }
+
+  public getRepositoryForEntity<T extends object>(entity: string): T {
+    const repository = this.repositoriesByEntity.get(entity);
+    if (repository === undefined) {
+      throw new Error(
+        `No entity repository is registered for ${entity}`,
+      );
+    }
+    return repository as T;
+  }
+
+  public mappingSystemId(system: string): string {
+    return this.mappingSystemIds[system] ?? system;
   }
 }
 

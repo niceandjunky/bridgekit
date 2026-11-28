@@ -36,6 +36,7 @@ describe('defineHostContribution', () => {
       entityRepositories: [],
       migrations: [],
       materializers: [],
+      mappingSystemIds: {},
     });
   });
 

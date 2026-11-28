@@ -25,7 +25,6 @@ import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_c
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
-import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
 import {
   emptyEntityPersistenceContribution,
   runEntityPersistenceMigrations,
@@ -351,7 +350,7 @@ export interface ReconciliationRunRecord {
  */
 export function initializeDatabase(
   dbPath?: string,
-  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+  contractRegistry?: ContractRegistry,
   entityPersistence: EntityPersistenceContribution =
     emptyEntityPersistenceContribution,
 ): DatabaseConnection {
@@ -383,7 +382,7 @@ export function initializeDatabase(
 
 export function initializeAppPersistence(
   options: AppPersistenceOptions,
-  contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
+  contractRegistry?: ContractRegistry,
 ): AppPersistence {
   if (options.driver !== 'sqlite') {
     throw new Error(
@@ -1307,7 +1306,7 @@ class SqliteAppPersistence implements AppPersistence {
  */
 function runMigrations(
   db: Database.Database,
-  contractRegistry: ContractRegistry,
+  contractRegistry: ContractRegistry | undefined,
   entityPersistence: EntityPersistenceContribution,
 ): void {
   // Create a schema version table if it doesn't exist

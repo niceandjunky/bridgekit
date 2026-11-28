@@ -83,6 +83,9 @@ export const personEmployeeEntityPersistence =
         repository: employeeRepository,
       },
     ],
+    mappingSystemIds: {
+      hr: 'system-hr',
+    },
     migrations: [
       {
         name: 'canonical-person-employee',

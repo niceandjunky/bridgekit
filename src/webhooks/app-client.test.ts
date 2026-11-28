@@ -16,6 +16,9 @@ import {
 import {
   personEmployeeEntityPersistence,
 } from '../systems/app/entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 
 class AppDatabaseClient extends BaseAppDatabaseClient {
   public constructor(
@@ -30,7 +33,7 @@ class AppDatabaseClient extends BaseAppDatabaseClient {
 function initializeDatabase(dbPath: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
-    undefined,
+    getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
   );
 }

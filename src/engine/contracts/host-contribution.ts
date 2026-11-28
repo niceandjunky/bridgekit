@@ -131,6 +131,7 @@ const hostContributionSchema = z
     entityRepositories: z.array(hostEntityRepositoryContributionSchema).default([]),
     migrations: z.array(hostMigrationContributionSchema).default([]),
     materializers: z.array(hostEntityMaterializerContributionSchema).default([]),
+    mappingSystemIds: z.record(nameSchema, nameSchema).default({}),
   })
   .strict();
 
@@ -160,6 +161,7 @@ export function validateHostContribution(
     migrations: parsed.migrations,
     repositories: parsed.entityRepositories,
     materializers: parsed.materializers,
+    mappingSystemIds: parsed.mappingSystemIds,
   });
   const operationRegistry = new ActionOperationRegistry();
   for (const operation of parsed.operations) {
@@ -194,6 +196,7 @@ export function getEntityPersistenceContribution(
     migrations: contribution.migrations,
     repositories: contribution.entityRepositories,
     materializers: contribution.materializers,
+    mappingSystemIds: contribution.mappingSystemIds,
   });
 }
 

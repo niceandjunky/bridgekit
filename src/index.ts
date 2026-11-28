@@ -8,7 +8,8 @@
 export {
   initializeAppPersistence,
   initializeDatabase,
-} from './db/database.js';
+  AppDatabaseClient,
+} from './systems/app/composition.js';
 export type {
   AppPersistence,
   AppPersistenceOptions,
@@ -88,7 +89,7 @@ export type { WebhookHandlerConfig, WebhookResult } from './webhooks/handler.js'
 export { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 export { HealthCheck } from './webhooks/health-check.js';
 export type { HealthStatus } from './webhooks/health-check.js';
-export { AppDatabaseClient, MockAppClient } from './webhooks/app-client.js';
+export { MockAppClient } from './webhooks/app-client.js';
 export {
   HttpLearningClient,
   InMemoryLearningClient,

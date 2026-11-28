@@ -190,9 +190,7 @@ export class TriggerProcessor {
         this.db.replaceMapping(
           intent.entityId,
           internalId,
-          intent.sourceSystem === 'hr'
-            ? 'system-hr'
-            : intent.sourceSystem,
+          this.entityPersistence.mappingSystemId(intent.sourceSystem),
           intent.sourceExternalId,
         );
         const {

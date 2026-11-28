@@ -115,13 +115,6 @@ export interface AppClient {
   ): Promise<void>;
 }
 
-type PersonRepository = EntityRepository<CanonicalPerson, PersonProjection>;
-type EmployeeRepository = EntityRepository<
-  CanonicalEmployee,
-  EmployeeProjection,
-  Partial<EmployeeProjection>
->;
-
 function mappingKey(
   entityId: AppIdentifier,
   internalId: AppIdentifier,
@@ -301,15 +294,29 @@ export class AppDatabaseClient implements AppClient {
     }
   }
 
-  private get personRepository(): PersonRepository {
-    return this.entityPersistence.getRepository<PersonRepository>(
-      'PersonRepository',
+  private get personRepository(): EntityRepository<
+    CanonicalPerson,
+    PersonProjection
+  > {
+    return this.entityPersistence.getRepositoryForEntity<EntityRepository<
+      CanonicalPerson,
+      PersonProjection
+    >>(
+      'Person',
     );
   }
 
-  private get employeeRepository(): EmployeeRepository {
-    return this.entityPersistence.getRepository<EmployeeRepository>(
-      'EmployeeRepository',
+  private get employeeRepository(): EntityRepository<
+    CanonicalEmployee,
+    EmployeeProjection,
+    Partial<EmployeeProjection>
+  > {
+    return this.entityPersistence.getRepositoryForEntity<EntityRepository<
+      CanonicalEmployee,
+      EmployeeProjection,
+      Partial<EmployeeProjection>
+    >>(
+      'Employee',
     );
   }
 }
