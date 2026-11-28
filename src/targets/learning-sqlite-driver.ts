@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import Database from 'better-sqlite3';
 import { z } from 'zod';
+import type Database from 'better-sqlite3';
+import {
+  SqliteDriver,
+  type SqliteFailure,
+} from '../drivers/sqlite/sqlite-driver.js';
 import type {
   ActionDeliveryDriver,
   DeliveryOutcome,
@@ -38,10 +42,17 @@ const updateEmployeeSchema = createEmployeeSchema
 export interface LearningSqliteDriverOptions {
   connectionString: string;
   busyTimeoutMs?: number;
+  mockOutbound?: boolean;
 }
 
 export class LearningSqliteDriver implements ActionDeliveryDriver {
-  public constructor(private readonly options: LearningSqliteDriverOptions) {}
+  private readonly sqlite: SqliteDriver;
+
+  public constructor(
+    private readonly options: LearningSqliteDriverOptions,
+  ) {
+    this.sqlite = new SqliteDriver(options);
+  }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
     const unsupported = unsupportedLearningOperation(request.operation);
@@ -77,35 +88,29 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       prepared = { operation: 'updateEmployee', payload: parsed.data };
     }
 
-    let database: Database.Database;
-    try {
-      database = new Database(this.options.connectionString, {
-        fileMustExist: true,
-        ...(this.options.busyTimeoutMs !== undefined
-          ? { timeout: this.options.busyTimeoutMs }
-          : {}),
-      });
-    } catch (error) {
+    if (this.options.mockOutbound) {
+      const externalId = prepared.operation === 'createEmployee'
+        ? `mock-${request.idempotencyKey}`
+        : request.targetId;
       return {
-        status: 'retryable_failure',
-        ambiguous: false,
-        message: `Could not open Learning SQLite database: ${errorMessage(error)}`,
+        status: 'success',
+        ...(externalId ? { externalId } : {}),
+        transportMetadata: {
+          transport: 'mock',
+          changes: 1,
+        },
       };
     }
 
-    try {
-      return prepared.operation === 'createEmployee'
+    const outcome = this.sqlite.execute((database) =>
+      prepared.operation === 'createEmployee'
         ? this.createEmployee(database, prepared.payload)
         : this.updateEmployee(
           database,
           request.targetId ?? '',
           prepared.payload,
-        );
-    } catch (error) {
-      return classifyDatabaseFailure(error);
-    } finally {
-      database.close();
-    }
+        ));
+    return outcome.ok ? outcome.value : learningSqliteFailure(outcome);
   }
 
   private createEmployee(
@@ -183,46 +188,27 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
   }
 }
 
-function classifyDatabaseFailure(error: unknown): DeliveryOutcome {
-  const code = error instanceof Database.SqliteError ? error.code : undefined;
-  if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED') {
+function learningSqliteFailure(failure: SqliteFailure): DeliveryOutcome {
+  const detail = failure.message.includes(': ')
+    ? failure.message.slice(failure.message.indexOf(': ') + 2)
+    : failure.message;
+  if (failure.retryable) {
     return {
       status: 'retryable_failure',
-      ambiguous: false,
-      message: `Learning SQLite database is busy: ${errorMessage(error)}`,
-    };
-  }
-  if (
-    code === 'SQLITE_CONSTRAINT'
-    || code?.startsWith('SQLITE_CONSTRAINT_')
-  ) {
-    return {
-      status: 'terminal_failure',
-      message: `Learning SQLite rejected the Action: ${errorMessage(error)}`,
-    };
-  }
-  if (code === 'SQLITE_ERROR' && isMissingSchemaError(error)) {
-    return {
-      status: 'terminal_failure',
-      message: `Learning SQLite schema is invalid: ${errorMessage(error)}`,
+      ambiguous: failure.ambiguous,
+      message: failure.kind === 'open'
+        ? `Could not open Learning SQLite database: ${detail}`
+        : failure.kind === 'busy' || failure.kind === 'locked'
+          ? `Learning SQLite database is ${failure.kind}: ${detail}`
+          : `Learning SQLite delivery failed ambiguously: ${detail}`,
     };
   }
   return {
-    status: 'retryable_failure',
-    ambiguous: true,
-    message: `Learning SQLite delivery failed ambiguously: ${errorMessage(error)}`,
+    status: 'terminal_failure',
+    message: failure.kind === 'schema'
+      ? `Learning SQLite schema is invalid: ${detail}`
+      : `Learning SQLite rejected the Action: ${detail}`,
   };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isMissingSchemaError(error: unknown): boolean {
-  const message = errorMessage(error).toLowerCase();
-  return message.includes('no such table')
-    || message.includes('no such column')
-    || message.includes('has no column named');
 }
 
 function invalidPayload(label: 'payload' | 'update', error: z.ZodError): DeliveryOutcome {
