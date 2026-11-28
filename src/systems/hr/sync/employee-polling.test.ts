@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
-} from '../../../db/database.js';
+} from '../../../engine/persistence/database.js';
 import {
   SqliteHrEmployeeSource,
 } from '../../../drivers/sqlite/hr-employee-source.js';

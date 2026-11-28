@@ -11,7 +11,7 @@
  *   findAdapters('unknown', 'unknown') -> []
  */
 
-import type { PersonProjection } from '../db/database.js';
+import type { PersonProjection } from '../engine/persistence/database.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import type { ActionOperation } from '../engine/contracts/action-operation.js';
 import {
