@@ -1,0 +1,206 @@
+# ADR-0009: Engine, Systems, and Drivers Ownership
+
+> **Audience:** Maintainers restructuring Bridgekit for host-owned integrations
+> and a future engine package split.
+
+**Status:** Accepted design, not fully implemented  
+**Date:** 2026-11-28  
+**Authors:** @niceandjunky, Copilot  
+**Related:** ADR-0001, ADR-0005, ADR-0006, ADR-0007, ADR-0008
+
+## Context
+
+Bridgekit currently places operational mechanics, HR-to-Learning business
+rules, canonical entity contracts, and vendor delivery implementation in
+adjacent source areas. Several engine paths also know concrete HR, Learning,
+Employee, or target-operation details. As a result, adding a System or vendor
+requires editing engine-owned registries and types rather than only contributing
+new modules.
+
+The project must remain one package for now while preparing for a future in
+which another project imports Bridgekit's engine and supplies its own Systems,
+business processes, APP entity definitions, and vendor Drivers.
+
+## Decision
+
+### Ownership model
+
+The source is organized conceptually around three ownership areas:
+
+- `engine`: HTTP durability, TAR persistence, Trigger Processing, Action
+  Delivery, durable retries, workers, cleanup, health, and reusable generic
+  transport capabilities;
+- `systems`: business semantics, Canonical Entity Definitions, System Entity
+  Contracts, source events, target Process Reactions, and System-owned
+  synchronization policy;
+- `drivers`: vendor-specific wire formats, endpoints, authentication
+  variations, pagination, response envelopes, and external transport behavior.
+
+Operational mechanics never belong under a System or vendor Driver.
+Vendor-specific logic never owns domain translation or matching rules.
+
+A System is a generic business domain. A vendor is a concrete implementation
+selected for that System by the composition root. APP is a special
+Bridgekit-owned canonical namespace rather than an external peer System.
+
+### Target layout
+
+The target direction is:
+
+```text
+src/
+  engine/
+  drivers/
+    api/
+    sqlite/
+    zellis/
+    cornerstone/
+  systems/
+    app/entities/
+    hr/entities/
+    hr/events/
+    hr/sync/
+    learning/entities/
+    learning/processes/
+    learning/sync/
+```
+
+Exact filenames may change. Directories must not be created merely to reserve
+unimplemented Planned capabilities.
+
+### Public contribution seam
+
+The host composition root explicitly registers:
+
+- System definitions and System Entity Contracts;
+- Canonical Entity Definitions and Mapping Transforms;
+- source Business Events and destination Process Reactions;
+- vendor Driver factories and System-to-vendor bindings;
+- operation identifiers and payload validation;
+- host-owned canonical repositories and ordered entity migrations.
+
+Contributions are declarative. Importing a module must not mutate a global
+registry. Engine workers, request paths, and registries receive host
+contributions through the public seam rather than importing known Systems or
+vendors.
+
+Engine database rows, Fastify internals, Bree jobs, worker classes, and concrete
+host materializers are private implementation details.
+
+### Durable Actions and Drivers
+
+A durable Action has an extensible, namespaced operation key and an opaque
+payload. The registered Process and destination Driver validate the concrete
+operation and payload. The engine persists and retries the operation without
+owning a closed host-specific operation union.
+
+The reusable API module is composed from authentication, pagination, response
+classification, rate-limit, and retry-hint strategies. Vendor Drivers configure
+or override these capabilities.
+
+Drivers do not silently retry writes. They return transport-neutral outcomes
+and retry hints; the engine records the attempt in TAR state before scheduling
+another attempt. This preserves auditability and avoids an unrecorded duplicate
+write inside one delivery attempt.
+
+### APP entity materialization
+
+The host owns explicit, reviewed migrations and repositories for APP entity
+tables. The engine owns generic TAR, mapping, retry, and operational schema.
+
+Startup runs:
+
+1. contribution and configuration validation;
+2. engine migrations;
+3. host entity migrations in declared dependency order;
+4. registry-to-schema validation;
+5. connection initialization and worker startup.
+
+Dynamic DDL, generic JSON-only entity storage, and automatic migration
+generation are not permitted by this decision.
+
+### Dependency enforcement
+
+Automated checks enforce that:
+
+- engine code imports public contribution contracts rather than concrete
+  Systems or vendor Drivers;
+- System business modules import public engine contracts rather than engine
+  implementation details;
+- vendor Drivers may compose reusable API or SQLite capabilities without
+  depending on System business modules.
+
+The current engine and host remain in one package. Publication as separate
+engine and host packages is deferred until these seams and their migrations are
+stable.
+
+## Alternatives considered
+
+### Keep the current shared directories and add configuration flags
+
+Rejected because registrations still require engine changes and the future
+package split would retain hidden dependencies on HR, Learning, Employee, and
+vendor implementations.
+
+### Put reusable transport helpers under each System
+
+Rejected because authentication, pagination, retry classification, and
+transport composition would be duplicated across domains.
+
+### Make the engine own every canonical entity table
+
+Rejected because the engine cannot know arbitrary host entities, while dynamic
+schema generation weakens migration review and relational guarantees.
+
+### Let Drivers perform their own retries
+
+Rejected because retries would evade durable TAR attempt recording and can
+duplicate externally committed writes.
+
+### Use a large vendor base class
+
+Rejected because one inheritance hierarchy is a poor fit for independent
+vendor variations in authentication, pagination, response shape, and rate
+limiting. Small composable capabilities provide localized overrides.
+
+## Consequences
+
+- The next structural refactor must remove concrete HR, Learning, vendor, and
+  Employee knowledge from engine-owned operation types, registries, and worker
+  setup.
+- A composition-level integration test becomes the primary proof that a
+  host-supplied System and Driver work without engine edits.
+- Existing Trigger, Action, Result, System Connection, Adapter, and identity
+  contracts must be preserved during reorganization.
+- Host-owned migrations and repositories become part of the public extension
+  interface, increasing explicit startup work while preserving schema review.
+- Polling, reconciliation, temporary sync tables, deletion policy, and matching
+  ambiguity remain Planned and require a separate design decision.
+- The reorganization alone does not publish a reusable engine package; it makes
+  that future split possible without weakening operational guarantees.
+
+## Verification
+
+The implementing slice must verify:
+
+- host-supplied contribution routing and driver delivery without concrete
+  engine imports;
+- custom operation and payload validation;
+- current HR-to-Learning webhook, processing, delivery, and E2E behavior;
+- explicit migration ordering and registry-to-schema validation;
+- engine/System/Driver dependency rules;
+- `MOCK_OUTBOUND=true` focused Vitest runs;
+- `npm run type-check`;
+- `npm run lint`.
+
+## Related decisions
+
+- [ADR-0001](./0001-trigger-action-result-event-model.md): TAR lifecycle.
+- [ADR-0005](./0005-pluggable-multi-system-architecture.md): Planned
+  multi-system polling and reconciliation.
+- [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md):
+  asynchronous processing and retry ownership.
+- [ADR-0007](./0007-system-connections-and-delivery-drivers.md): System
+  Connections and Action Delivery Drivers.
+- [ADR-0008](./0008-canonical-entity-contract-registry.md): canonical and
+  System contract ownership.
