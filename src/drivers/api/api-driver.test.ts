@@ -127,6 +127,23 @@ describe('ApiDriver', () => {
     );
   });
 
+  it('interprets standard RateLimit-Reset values as delay seconds', async () => {
+    const driver = new ApiDriver({
+      baseUrl: 'https://vendor.example.test',
+      mockOutbound: false,
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
+        'rate limited',
+        { status: 429, headers: { 'RateLimit-Reset': '120' } },
+      )),
+    });
+
+    await expect(driver.request({ path: '/employees' })).resolves.toEqual(
+      expect.objectContaining({
+        retryHint: { retryAfterMs: 120_000 },
+      }),
+    );
+  });
+
   it.each([
     {
       name: 'page-number',

@@ -101,6 +101,35 @@ describe('HttpLearningClient', () => {
     });
   });
 
+  it('classifies a rate limit response as retryable with its hint', async () => {
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      'rate limited',
+      { status: 429, headers: { 'Retry-After': '30' } },
+    ));
+    const driver = new LearningApiDriver({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: false,
+      fetch: fetchRequest,
+    });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'createEmployee',
+      payload: { employeeId: 'employee-42' },
+      idempotencyKey: 'transaction-1#0',
+    })).resolves.toEqual({
+      status: 'retryable_failure',
+      message: 'target responded with HTTP 429',
+      retryHint: { retryAfterMs: 30_000 },
+      transportMetadata: {
+        transport: 'http',
+        httpStatus: 429,
+        body: 'rate limited',
+      },
+    });
+  });
+
   it('uses injected OAuth authentication and returns a rate-limit hint once', async () => {
     const getAccessToken = vi.fn().mockResolvedValue('oauth-access-token');
     const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(

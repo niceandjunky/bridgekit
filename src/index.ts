@@ -95,7 +95,11 @@ export {
   InMemoryLearningClient,
   LearningApiDriver,
 } from './targets/learning-client.js';
-export { ApiDriver, extractApiRetryHint } from './drivers/api/api-driver.js';
+export {
+  ApiDriver,
+  extractApiRetryHint,
+  shouldMockApiOutbound,
+} from './drivers/api/api-driver.js';
 export {
   oauthAuthentication,
   staticBearerAuthentication,

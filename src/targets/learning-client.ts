@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../env.js';
 import {
   ApiDriver,
+  shouldMockApiOutbound,
   type ApiRequest,
   type ApiRetryHintPolicy,
   type ApiRetryHint,
@@ -59,13 +60,6 @@ const learningEmployeeResponseSchema = z.object({
   id: z.union([z.string(), z.number()]).transform(String),
 }).passthrough();
 
-function isLoopbackUrl(url: string): boolean {
-  const hostname = new URL(url).hostname;
-  return hostname === 'localhost'
-    || hostname === '127.0.0.1'
-    || hostname === '[::1]';
-}
-
 export class LearningApiDriver implements LearningClient {
   private readonly baseUrl: string;
   private readonly api: ApiDriver;
@@ -92,8 +86,10 @@ export class LearningApiDriver implements LearningClient {
   }
 
   private shouldMockOutbound(): boolean {
-    return (this.options.mockOutbound ?? config.mockOutbound === 'true')
-      && !isLoopbackUrl(this.baseUrl);
+    return shouldMockApiOutbound(
+      this.baseUrl,
+      this.options.mockOutbound ?? config.mockOutbound === 'true',
+    );
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {

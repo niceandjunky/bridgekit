@@ -141,16 +141,21 @@ export class ApiDriver {
   }
 
   private shouldMockOutbound(): boolean {
-    const mockOutbound = this.options.mockOutbound
-      ?? config.mockOutbound === 'true';
-    if (!mockOutbound) {
-      return false;
-    }
-    const hostname = new URL(this.baseUrl).hostname;
-    return hostname !== 'localhost'
-      && hostname !== '127.0.0.1'
-      && hostname !== '[::1]';
+    return shouldMockApiOutbound(this.baseUrl, this.options.mockOutbound);
   }
+}
+
+export function shouldMockApiOutbound(
+  baseUrl: string,
+  mockOutbound = config.mockOutbound === 'true',
+): boolean {
+  if (!mockOutbound) {
+    return false;
+  }
+  const hostname = new URL(baseUrl).hostname;
+  return hostname !== 'localhost'
+    && hostname !== '127.0.0.1'
+    && hostname !== '[::1]';
 }
 
 function resolveUrl(baseUrl: string, path: string): string {
@@ -189,15 +194,19 @@ export function extractApiRetryHint(
     }
   }
 
-  const reset = headers['x-ratelimit-reset'] ?? headers['ratelimit-reset'];
-  if (reset !== undefined) {
-    const resetSeconds = Number(reset);
-    if (Number.isFinite(resetSeconds) && resetSeconds >= 0) {
-      return {
-        retryAfterMs: resetSeconds < 10_000_000_000
-          ? Math.max(0, resetSeconds * 1000 - Date.now())
-          : Math.max(0, resetSeconds - Date.now()),
-      };
+  const resetDelay = headers['ratelimit-reset'];
+  if (resetDelay !== undefined) {
+    const seconds = Number(resetDelay);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return { retryAfterMs: seconds * 1000 };
+    }
+  }
+
+  const resetAt = headers['x-ratelimit-reset'];
+  if (resetAt !== undefined) {
+    const seconds = Number(resetAt);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return { retryAfterMs: Math.max(0, seconds * 1000 - Date.now()) };
     }
   }
   return undefined;
