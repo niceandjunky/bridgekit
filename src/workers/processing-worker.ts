@@ -37,11 +37,11 @@ import {
   type HostContributionInput,
 } from '../engine/contracts/host-contribution.js';
 import {
+  emptyEntityPersistenceContribution,
+  createEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
+  type EntityPersistenceContribution,
 } from '../engine/contracts/entity-persistence.js';
-import {
-  personEmployeeEntityPersistence,
-} from '../systems/app/entity-persistence.js';
 import {
   createContractRegistry,
 } from '../systems/contracts/registry.js';
@@ -53,6 +53,7 @@ export interface ProcessingWorkerData {
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   operationContracts: readonly SerializableActionOperationContract[];
   processReactionModule?: string;
+  entityPersistenceModules?: readonly string[];
 }
 
 const processingWorkerDataSchema = z.object({
@@ -60,6 +61,7 @@ const processingWorkerDataSchema = z.object({
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
   processReactionModule: z.string().min(1).optional(),
+  entityPersistenceModules: z.array(z.string().min(1)).optional(),
 });
 
 /**
@@ -71,7 +73,17 @@ async function runProcessingWorker(
   const dbPath = configData?.dbPath || path.join(__dirname, '../../.data/app.db');
   let contribution: ReturnType<typeof validateHostContribution> | undefined;
   let contractRegistry = getPersonEmployeeRegistry();
-  let entityPersistence = personEmployeeEntityPersistence;
+  let entityPersistence: EntityPersistenceContribution =
+    emptyEntityPersistenceContribution;
+  for (const modulePath of configData?.entityPersistenceModules ?? []) {
+    const contributionModule = await import(modulePath) as {
+      default: EntityPersistenceContribution;
+    };
+    entityPersistence = mergeEntityPersistenceContributions(
+      entityPersistence,
+      createEntityPersistenceContribution(contributionModule.default),
+    );
+  }
   if (configData?.processReactionModule !== undefined) {
     const contributionModule = await import(
       configData.processReactionModule
@@ -99,7 +111,7 @@ async function runProcessingWorker(
       ],
     });
     entityPersistence = mergeEntityPersistenceContributions(
-      personEmployeeEntityPersistence,
+      entityPersistence,
       getEntityPersistenceContribution(contribution),
     );
   }

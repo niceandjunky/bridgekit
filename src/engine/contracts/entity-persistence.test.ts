@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createEntityPersistenceContribution,
   EntityPersistenceRegistry,
+  mergeEntityPersistenceContributions,
   runEntityPersistenceMigrations,
   type EntityPersistenceDatabase,
 } from './entity-persistence.js';
@@ -120,5 +121,46 @@ describe('entity persistence contribution', () => {
       createDatabase(),
       { entityId: 'entity-employee', value: 42 },
     )).toEqual({ internalId: 'employee-42' });
+  });
+
+  it('lets host repositories and materializers replace compatibility entries', () => {
+    const compatibilityRepository = { load: () => undefined };
+    const hostRepository = { load: () => ({ id: 'host-entity' }) };
+    const compatibilityMaterializer = {
+      name: 'CompatibilityMaterializer',
+      entity: 'Employee',
+      entityId: 'entity-employee',
+      materialize: () => ({ internalId: 'compatibility' }),
+    };
+    const hostMaterializer = {
+      ...compatibilityMaterializer,
+      name: 'HostMaterializer',
+      materialize: () => ({ internalId: 'host' }),
+    };
+
+    const merged = mergeEntityPersistenceContributions(
+      createEntityPersistenceContribution({
+        repositories: [{
+          name: 'EmployeeRepository',
+          entity: 'Employee',
+          repository: compatibilityRepository,
+        }],
+        materializers: [compatibilityMaterializer],
+      }),
+      createEntityPersistenceContribution({
+        repositories: [{
+          name: 'EmployeeRepository',
+          entity: 'Employee',
+          repository: hostRepository,
+        }],
+        materializers: [hostMaterializer],
+      }),
+    );
+    const registry = new EntityPersistenceRegistry(merged);
+
+    expect(registry.getRepository('EmployeeRepository')).toBe(hostRepository);
+    expect(registry.materialize(createDatabase(), {
+      entityId: 'entity-employee',
+    })).toEqual({ internalId: 'host' });
   });
 });

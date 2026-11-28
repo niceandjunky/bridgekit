@@ -27,12 +27,10 @@ import { separateProcessingAndDelivery } from './migrations/013_separate_process
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
 import {
+  emptyEntityPersistenceContribution,
   runEntityPersistenceMigrations,
   type EntityPersistenceContribution,
 } from '../engine/contracts/entity-persistence.js';
-import {
-  personEmployeeEntityPersistence,
-} from '../systems/app/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 
 type WithoutDatabase<F> = F extends (
@@ -355,7 +353,7 @@ export function initializeDatabase(
   dbPath?: string,
   contractRegistry: ContractRegistry = getPersonEmployeeRegistry(),
   entityPersistence: EntityPersistenceContribution =
-    personEmployeeEntityPersistence,
+    emptyEntityPersistenceContribution,
 ): DatabaseConnection {
   const finalPath = dbPath || path.join(__dirname, '../../.data/app.db');
   

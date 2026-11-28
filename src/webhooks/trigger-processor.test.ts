@@ -26,6 +26,9 @@ import { TriggerProcessor } from './trigger-processor.js';
 import {
   createEntityPersistenceContribution,
 } from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 
 let sequence = 0;
 
@@ -75,7 +78,11 @@ describe('TriggerProcessor', () => {
   let operationRegistry: ActionOperationRegistry;
 
   beforeEach(() => {
-    db = initializeDatabase(':memory:');
+    db = initializeDatabase(
+      ':memory:',
+      undefined,
+      personEmployeeEntityPersistence,
+    );
     operationRegistry = createPersonEmployeeActionOperationRegistry();
   });
 
@@ -351,6 +358,7 @@ describe('TriggerProcessor', () => {
       operationRegistry,
       processReactionRegistry: createProcessReactionRegistry(),
       tarLogger: brokenLogger,
+      entityPersistence: personEmployeeEntityPersistence,
     }).processPending();
 
     expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
@@ -369,6 +377,7 @@ describe('TriggerProcessor', () => {
       appClient: new AppDatabaseClient(db),
       operationRegistry,
       processReactionRegistry: createProcessReactionRegistry(),
+      entityPersistence: personEmployeeEntityPersistence,
     }).processPending();
 
     expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())

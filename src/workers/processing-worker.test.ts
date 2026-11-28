@@ -9,11 +9,18 @@ import { TARLogger } from '../webhooks/tar-logger.js';
 import {
   createPersonEmployeeActionOperationRegistry,
 } from '../systems/contracts/person-employee.registry.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
   __dirname,
   '../../.test-data/processing-worker.db',
+);
+const entityPersistenceModule = path.join(
+  __dirname,
+  '../systems/app/entity-persistence.ts',
 );
 
 afterEach(() => {
@@ -23,7 +30,11 @@ afterEach(() => {
 
 describe('runProcessingWorker', () => {
   it('processes a production HR trigger into a durable Action without delivery', async () => {
-    const db = initializeDatabase(testDbPath);
+    const db = initializeDatabase(
+      testDbPath,
+      undefined,
+      personEmployeeEntityPersistence,
+    );
     db.prepare(`
       INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
     `).run();
@@ -51,9 +62,14 @@ describe('runProcessingWorker', () => {
       dbPath: testDbPath,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
+      entityPersistenceModules: [entityPersistenceModule],
     });
 
-    const resultDb = initializeDatabase(testDbPath);
+    const resultDb = initializeDatabase(
+      testDbPath,
+      undefined,
+      personEmployeeEntityPersistence,
+    );
     const trigger = resultDb
       .prepare('SELECT status FROM triggers WHERE id = ?')
       .get('transaction-1') as { status: string };
@@ -80,7 +96,11 @@ describe('runProcessingWorker', () => {
   });
 
   it('records a FAILED TAR state before rethrowing worker errors', async () => {
-    initializeDatabase(testDbPath).close();
+    initializeDatabase(
+      testDbPath,
+      undefined,
+      personEmployeeEntityPersistence,
+    ).close();
     vi.spyOn(TARLogger.prototype, 'listPendingTriggers')
       .mockImplementation(() => {
         throw new Error('worker dependency unavailable');
@@ -92,7 +112,11 @@ describe('runProcessingWorker', () => {
         createPersonEmployeeActionOperationRegistry().serialize(),
     })).rejects.toThrow('worker dependency unavailable');
 
-    const resultDb = initializeDatabase(testDbPath);
+    const resultDb = initializeDatabase(
+      testDbPath,
+      undefined,
+      personEmployeeEntityPersistence,
+    );
     const result = resultDb.prepare(`
       SELECT r.status, r.message
       FROM results r

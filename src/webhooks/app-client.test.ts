@@ -1,17 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import {
-  initializeDatabase,
+  initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../db/database.js';
 import {
   AppClientError,
-  AppDatabaseClient,
+  AppDatabaseClient as BaseAppDatabaseClient,
   MockAppClient,
 } from './app-client.js';
 import {
   createEntityPersistenceContribution,
+  type EntityPersistenceContribution,
 } from '../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
+
+class AppDatabaseClient extends BaseAppDatabaseClient {
+  public constructor(
+    database: DatabaseConnection,
+    contribution: EntityPersistenceContribution =
+      personEmployeeEntityPersistence,
+  ) {
+    super(database, contribution);
+  }
+}
+
+function initializeDatabase(dbPath: string): DatabaseConnection {
+  return initializeDatabaseWithContribution(
+    dbPath,
+    undefined,
+    personEmployeeEntityPersistence,
+  );
+}
 
 function seedAppRegistry(database: DatabaseConnection): void {
   database.prepare(`
