@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { MockAppClient } from '../../../webhooks/app-client.js';
+import { MockAppClient } from '../../../engine/webhooks/app-client.js';
 import {
   HrEmployeeUpdatedToLearningAdapter,
   hrEmployeeUpdatedToLearningProcess,

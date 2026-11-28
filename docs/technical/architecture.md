@@ -6,9 +6,9 @@
 
 ## Ownership areas
 
-Bridgekit is moving toward a reusable engine plus host-owned integrations. The
-target ownership model is an accepted design; the repository has not yet been
-physically reorganized around it.
+Bridgekit is organized as a reusable engine plus host-owned integrations. The
+physical package split remains deferred, but current modules follow the
+accepted ownership model.
 
 | Area | Owns | Must not own |
 | --- | --- | --- |
@@ -31,13 +31,17 @@ rules and external drivers.
 ```text
 src/
   engine/
+    contracts/
+    persistence/
+    webhooks/
+    workers/
   drivers/
     api/
     sqlite/
-    zellis/
     cornerstone/
   systems/
     app/entities/
+    app/migrations/
     hr/entities/
     hr/events/
     hr/sync/

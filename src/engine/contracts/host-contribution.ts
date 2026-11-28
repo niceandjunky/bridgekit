@@ -20,7 +20,7 @@ import type {
 import type {
   ActionDeliveryDriver,
   ActionDeliveryDriverFactory,
-} from '../../targets/action-delivery-driver.js';
+} from './action-delivery-driver.js';
 import {
   createEntityPersistenceContribution,
   type EntityMaterializer,

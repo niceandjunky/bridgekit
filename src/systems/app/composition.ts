@@ -5,14 +5,14 @@ import {
   type AppPersistence,
   type AppPersistenceOptions,
   type DatabaseConnection,
-} from '../../db/database.js';
+} from '../../engine/persistence/database.js';
 import {
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
 } from '../../engine/contracts/entity-persistence.js';
 import {
   AppDatabaseClient as EngineAppDatabaseClient,
-} from '../../webhooks/app-client.js';
+} from '../../engine/webhooks/app-client.js';
 import {
   getPersonEmployeeRegistry,
 } from '../contracts/person-employee.registry.js';

@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
-} from '../../../db/database.js';
+} from '../../../engine/persistence/database.js';
 import {
   createReconciliationProcess,
   registerReconciliationProcess,
