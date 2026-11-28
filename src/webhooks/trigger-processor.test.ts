@@ -41,7 +41,13 @@ function adapter(
     transform(_trigger, prepared) {
       return {
         operation: 'createEmployee',
-        payload: { prepared },
+        payload: {
+          employeeId: 'employee-1',
+          firstName: 'Avery',
+          lastName: 'Stone',
+          email: 'avery@example.test',
+          prepared,
+        },
         ...(mappingIntent
           ? {
               mappingIntent: {
@@ -105,14 +111,14 @@ describe('TriggerProcessor', () => {
       {
         action_index: 0,
         target_system: 'learning',
-        transformed_payload: '{"prepared":{"id":"source-1"}}',
+        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test","prepared":{"id":"source-1"}}',
         operation: 'createEmployee',
         status: 'PENDING',
       },
       {
         action_index: 1,
         target_system: 'payroll',
-        transformed_payload: '{"prepared":{"id":"source-1"}}',
+        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test","prepared":{"id":"source-1"}}',
         operation: 'createEmployee',
         status: 'PENDING',
       },
@@ -317,7 +323,15 @@ describe('TriggerProcessor', () => {
         return {};
       },
       transform() {
-        return { operation: 'createEmployee', payload: { ok: true } };
+        return {
+          operation: 'createEmployee',
+          payload: {
+            employeeId: 'employee-1',
+            firstName: 'Avery',
+            lastName: 'Stone',
+            email: 'avery@example.test',
+          },
+        };
       },
     });
     let prepared = false;

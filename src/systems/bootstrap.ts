@@ -23,6 +23,7 @@ import {
   type AppPersistence,
 } from '../db/database.js';
 import {
+  createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
   personEmployeeRegistryConfiguration,
 } from './contracts/person-employee.registry.js';
@@ -38,6 +39,9 @@ import {
   type HostContribution,
   type HostContributionInput,
 } from '../engine/contracts/host-contribution.js';
+import type {
+  ActionOperationRegistry,
+} from '../engine/contracts/action-operation.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -46,6 +50,7 @@ export interface BootstrapContext {
   workers: readonly BootstrapWorker[];
   scheduler: WorkerScheduler;
   contractRegistry: ContractRegistry;
+  operationRegistry: ActionOperationRegistry;
   contribution?: HostContribution;
 }
 
@@ -135,6 +140,7 @@ const workerExtension = path.extname(modulePath);
 
 function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
+  operationRegistry: ActionOperationRegistry,
 ): readonly BootstrapWorker[] {
   const appConfig = systemConfigs.app;
   if (!appConfig) {
@@ -172,6 +178,7 @@ function createDefaultWorkerJobs(
         workerData: {
           dbPath: appConnection,
           driver: appConfig.type,
+          operationContracts: operationRegistry.serialize(),
         },
       },
     },
@@ -191,6 +198,7 @@ function createDefaultWorkerJobs(
           ...learningApi,
           ...learningSqlite,
           mockOutbound: config.mockOutbound === 'true',
+          operationContracts: operationRegistry.serialize(),
         },
       },
     },
@@ -274,6 +282,7 @@ export async function bootstrap(
   };
 
   let contractRegistry: ContractRegistry;
+  let operationRegistry: ActionOperationRegistry;
   let contribution: HostContribution | undefined;
   let registry = options.registry ?? SYSTEM_REGISTRY;
   try {
@@ -319,6 +328,10 @@ export async function bootstrap(
     );
     dependencies.validateRegistry(registry);
     dependencies.validatePolicies(policies, registry);
+    operationRegistry = createPersonEmployeeActionOperationRegistry();
+    for (const operation of contribution?.operations ?? []) {
+      operationRegistry.register(operation);
+    }
   } catch (error) {
     throw bootstrapError(1, 'registry validation', error);
   }
@@ -393,7 +406,8 @@ export async function bootstrap(
     }
   }
 
-  const workers = options.workerJobs ?? createDefaultWorkerJobs(systemConfigs);
+  const workers = options.workerJobs
+    ?? createDefaultWorkerJobs(systemConfigs, operationRegistry);
   let scheduler: WorkerScheduler | undefined;
   try {
     scheduler = dependencies.createWorkerScheduler({
@@ -464,6 +478,7 @@ export async function bootstrap(
     workers,
     scheduler,
     contractRegistry,
+    operationRegistry,
     ...(contribution === undefined ? {} : { contribution }),
   };
 }

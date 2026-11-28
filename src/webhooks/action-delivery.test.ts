@@ -55,7 +55,12 @@ describe('ActionDelivery', () => {
       transactionId,
       0,
       options.targetSystem ?? 'learning',
-      options.payload ?? { employeeId: 'employee-1' },
+      options.payload ?? {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
       options.operation ?? 'createEmployee',
       options.targetId,
       options.mappingIntent,
@@ -590,13 +595,23 @@ describe('ActionDelivery', () => {
     logger.logActionSet(db, first, [{
       actionIndex: 0,
       targetSystem: 'bad',
-      transformedPayload: {},
+      transformedPayload: {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
       operation: 'createEmployee',
     }]);
     logger.logActionSet(db, second, [{
       actionIndex: 0,
       targetSystem: 'good',
-      transformedPayload: {},
+      transformedPayload: {
+        employeeId: 'employee-2',
+        firstName: 'Jordan',
+        lastName: 'Lee',
+        email: 'jordan@example.test',
+      },
       operation: 'createEmployee',
     }]);
     logger.updateTriggerStatus(db, first, 'processed');

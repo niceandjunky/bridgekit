@@ -6,6 +6,26 @@ import {
 } from './learning-client.js';
 
 describe('HttpLearningClient', () => {
+  it('rejects operations outside its Employee contract', async () => {
+    const fetch = vi.fn();
+    const driver = new LearningApiDriver({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      fetch,
+    });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'host.provisionMember',
+      payload: { memberId: 'member-42' },
+      idempotencyKey: 'transaction-1#0',
+    })).resolves.toEqual({
+      status: 'terminal_failure',
+      message: 'Unsupported Learning operation host.provisionMember',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('normalizes a successful create into an Action Delivery outcome', async () => {
     const driver = new LearningApiDriver({
       baseUrl: 'https://learning.example.test/api',

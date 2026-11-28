@@ -28,7 +28,12 @@ describe('runActionDeliveryWorker', () => {
       'transaction-1',
       0,
       'learning',
-      { employeeId: 'employee-1' },
+      {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
       'createEmployee',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
@@ -94,7 +99,12 @@ describe('runActionDeliveryWorker', () => {
       'transaction-1',
       0,
       'learning',
-      { employeeId: 'employee-1' },
+      {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
       'createEmployee',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');

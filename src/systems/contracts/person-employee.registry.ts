@@ -15,6 +15,7 @@ import type {
   SystemDefinition,
   SystemEntityContract,
 } from './types.js';
+import { ActionOperationRegistry } from '../../engine/contracts/action-operation.js';
 
 export interface CanonicalEmployee {
   externalId: string;
@@ -384,6 +385,42 @@ const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
     (changes) => Object.values(changes).some((value) => value !== undefined),
     { message: 'Employee update must include at least one changed field' },
   );
+
+export function createPersonEmployeeActionOperationRegistry(
+): ActionOperationRegistry {
+  const create = z.object({
+    operation: z.literal('createEmployee'),
+    payload: z.unknown(),
+  }).passthrough();
+  const update = z.object({
+    operation: z.literal('updateEmployee'),
+    targetId: z.string().min(1),
+    payload: z.unknown(),
+  }).passthrough();
+  const deliveryBase = z.object({
+    targetSystem: z.string().min(1),
+    idempotencyKey: z.string().min(1),
+  });
+
+  return new ActionOperationRegistry()
+    .register({
+      operation: 'createEmployee',
+      processOutputSchema: create,
+      driverInputSchema: deliveryBase.extend({
+        operation: z.literal('createEmployee'),
+        payload: z.unknown(),
+      }).passthrough(),
+    })
+    .register({
+      operation: 'updateEmployee',
+      processOutputSchema: update,
+      driverInputSchema: deliveryBase.extend({
+        operation: z.literal('updateEmployee'),
+        targetId: z.string().min(1),
+        payload: z.unknown(),
+      }).passthrough(),
+    });
+}
 
 export function parseHrEmployeeInbound(
   payload: unknown,

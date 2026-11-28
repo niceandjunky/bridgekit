@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { DatabaseConnection } from '../db/database.js';
 import { personEmployeeRegistryConfiguration } from './contracts/person-employee.registry.js';
 import { createContractRegistry } from './contracts/registry.js';
@@ -7,6 +8,59 @@ import type { ContractRegistry } from './contracts/types.js';
 import { bootstrap, getSystemConnection } from './bootstrap.js';
 
 describe('bootstrap', () => {
+  it('passes operation contracts to both durable worker jobs', async () => {
+    const database = {
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const createWorkerScheduler = vi.fn().mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    const context = await bootstrap({
+      contribution: {
+        operations: [{
+          operation: 'host.provisionMember',
+          processOutputSchema: z.object({
+            operation: z.literal('host.provisionMember'),
+            payload: z.object({ memberId: z.string().min(1) }),
+          }),
+          driverInputSchema: z.object({
+            operation: z.literal('host.provisionMember'),
+            payload: z.object({ memberId: z.string().min(1) }),
+          }),
+        }],
+      },
+      registry: { app: { enabled: true } },
+      policies: [],
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+      },
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        createWorkerScheduler,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    const workerOptions = createWorkerScheduler.mock.calls[0]?.[0] as {
+      jobs: readonly {
+        name: string;
+        worker?: { workerData: Record<string, unknown> };
+      }[];
+    };
+    for (const name of ['processing-worker', 'action-delivery-worker']) {
+      const job = workerOptions.jobs.find((candidate) => candidate.name === name);
+      expect(job?.worker?.workerData.operationContracts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ operation: 'host.provisionMember' }),
+        ]),
+      );
+    }
+    expect(context.operationRegistry).toBeDefined();
+  });
+
   it('composes a validated host contribution before APP database initialization', async () => {
     const database = {
       prepare: vi.fn().mockReturnValue({ get: vi.fn() }),

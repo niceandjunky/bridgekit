@@ -60,6 +60,9 @@ export class LearningApiDriver implements LearningClient {
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    if (!isLearningOperation(request.operation)) {
+      return unsupportedLearningOperation(request.operation);
+    }
     return deliverLearningOperation(this, request, () => {
       if (!this.shouldMockOutbound()) {
         return undefined;
@@ -193,6 +196,9 @@ export class InMemoryLearningClient implements LearningClient {
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    if (!isLearningOperation(request.operation)) {
+      return unsupportedLearningOperation(request.operation);
+    }
     return deliverLearningOperation(this, request);
   }
 
@@ -262,11 +268,25 @@ function normalizeLearningResponse(
       transportMetadata,
     };
   }
+
   return {
     status: response.httpStatus >= 500 && response.httpStatus <= 599
       ? 'retryable_failure'
       : 'terminal_failure',
     message: `target responded with HTTP ${response.httpStatus}`,
     transportMetadata,
+  };
+}
+
+function isLearningOperation(
+  operation: string,
+): operation is 'createEmployee' | 'updateEmployee' {
+  return operation === 'createEmployee' || operation === 'updateEmployee';
+}
+
+function unsupportedLearningOperation(operation: string): DeliveryOutcome {
+  return {
+    status: 'terminal_failure',
+    message: `Unsupported Learning operation ${operation}`,
   };
 }

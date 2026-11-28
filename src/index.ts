@@ -19,6 +19,10 @@ export {
   defineHostContribution,
   validateHostContribution,
 } from './engine/contracts/host-contribution.js';
+export {
+  ActionOperationContractError,
+  ActionOperationRegistry,
+} from './engine/contracts/action-operation.js';
 export type {
   BootstrapContext,
   BootstrapOptions,
@@ -36,6 +40,11 @@ export type {
   HostProcess,
   HostProcessContribution,
 } from './engine/contracts/host-contribution.js';
+export type {
+  ActionOperation,
+  ActionOperationContract,
+  SerializableActionOperationContract,
+} from './engine/contracts/action-operation.js';
 
 // New decomposed classes (Phase 1)
 export { PayloadValidator, ValidationError } from './webhooks/payload-validator.js';
