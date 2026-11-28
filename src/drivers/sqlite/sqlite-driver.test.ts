@@ -63,7 +63,6 @@ describe('SqliteDriver', () => {
       retryable: true,
       ambiguous: true,
       detail: 'operation rejected',
-      message: 'SQLite operation failed ambiguously: operation rejected',
     });
     expect(fixture.prepare('SELECT value FROM records').all()).toEqual([]);
   });
@@ -80,7 +79,6 @@ describe('SqliteDriver', () => {
       retryable: true,
       ambiguous: false,
       detail: expect.stringContaining('unable to open database file'),
-      message: expect.stringContaining('Could not open SQLite database'),
     });
     expect(fs.existsSync(missingPath)).toBe(false);
   });
@@ -100,7 +98,6 @@ describe('SqliteDriver', () => {
       retryable: true,
       ambiguous: true,
       detail: 'no such table: missing_records',
-      message: expect.stringContaining('no such table: missing_records'),
     });
   });
 
@@ -121,7 +118,6 @@ describe('SqliteDriver', () => {
       retryable: true,
       ambiguous: true,
       detail: 'UNIQUE constraint failed: records.value',
-      message: expect.stringContaining('UNIQUE constraint failed'),
     });
   });
 
@@ -144,7 +140,6 @@ describe('SqliteDriver', () => {
       retryable: true,
       ambiguous: false,
       detail: expect.stringContaining('database is locked'),
-      message: expect.stringContaining('database is busy'),
     });
   });
 

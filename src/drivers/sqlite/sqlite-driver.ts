@@ -22,7 +22,6 @@ export interface SqliteFailure {
   retryable: boolean;
   ambiguous: boolean;
   detail: string;
-  message: string;
 }
 
 export type SqliteOutcome<T> = SqliteSuccess<T> | SqliteFailure;
@@ -49,7 +48,6 @@ export class SqliteDriver {
         retryable: true,
         ambiguous: false,
         detail,
-        message: `Could not open SQLite database: ${detail}`,
       };
     }
 
@@ -75,7 +73,6 @@ export function classifySqliteFailure(error: unknown): SqliteFailure {
       retryable: true,
       ambiguous: false,
       detail,
-      message: `SQLite database is ${locked ? 'locked' : 'busy'}: ${detail}`,
     };
   }
   return {
@@ -85,7 +82,6 @@ export function classifySqliteFailure(error: unknown): SqliteFailure {
     retryable: true,
     ambiguous: true,
     detail,
-    message: `SQLite operation failed ambiguously: ${detail}`,
   };
 }
 
