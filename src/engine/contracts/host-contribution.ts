@@ -10,7 +10,7 @@ import {
 import type { RegistryConfiguration } from '../../systems/contracts/types.js';
 import {
   ActionOperationRegistry,
-  type ActionOperationContract,
+  serializableActionOperationContractSchema,
 } from './action-operation.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
@@ -41,18 +41,6 @@ const hostProcessSchema = z.custom<HostProcess>(
     hasMethod(value, 'prepare') &&
     hasMethod(value, 'transform'),
   'process must provide prepare and transform functions',
-);
-
-const actionOperationContractSchema = z.custom<ActionOperationContract>(
-  (value) =>
-    typeof value === 'object'
-    && value !== null
-    && typeof (value as ActionOperationContract).operation === 'string'
-    && typeof (value as ActionOperationContract).processOutputSchema?.safeParse
-      === 'function'
-    && typeof (value as ActionOperationContract).driverInputSchema?.safeParse
-      === 'function',
-  'operation must provide Zod Process and Driver validation schemas',
 );
 
 const hostDriverSchema = z.custom<HostDriver>(
@@ -107,7 +95,7 @@ const hostContributionSchema = z
     canonicalEntities: z.array(canonicalEntityDefinitionSchema).default([]),
     contracts: z.array(systemEntityContractSchema).default([]),
     transforms: z.array(mappingTransformDefinitionSchema).default([]),
-    operations: z.array(actionOperationContractSchema).default([]),
+    operations: z.array(serializableActionOperationContractSchema).default([]),
     processes: z.array(hostProcessContributionSchema).default([]),
     drivers: z.array(hostDriverContributionSchema).default([]),
     entityRepositories: z.array(hostEntityRepositoryContributionSchema).default([]),

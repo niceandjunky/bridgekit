@@ -21,14 +21,14 @@ describe('bootstrap', () => {
       contribution: {
         operations: [{
           operation: 'host.provisionMember',
-          processOutputSchema: z.object({
+          processOutputSchema: z.toJSONSchema(z.object({
             operation: z.literal('host.provisionMember'),
             payload: z.object({ memberId: z.string().min(1) }),
-          }),
-          driverInputSchema: z.object({
+          })),
+          driverInputSchema: z.toJSONSchema(z.object({
             operation: z.literal('host.provisionMember'),
             payload: z.object({ memberId: z.string().min(1) }),
-          }),
+          })),
         }],
       },
       registry: { app: { enabled: true } },

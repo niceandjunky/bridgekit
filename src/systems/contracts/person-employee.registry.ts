@@ -405,20 +405,20 @@ export function createPersonEmployeeActionOperationRegistry(
   return new ActionOperationRegistry()
     .register({
       operation: 'createEmployee',
-      processOutputSchema: create,
-      driverInputSchema: deliveryBase.extend({
+      processOutputSchema: z.toJSONSchema(create),
+      driverInputSchema: z.toJSONSchema(deliveryBase.extend({
         operation: z.literal('createEmployee'),
         payload: z.unknown(),
-      }).passthrough(),
+      }).passthrough()),
     })
     .register({
       operation: 'updateEmployee',
-      processOutputSchema: update,
-      driverInputSchema: deliveryBase.extend({
+      processOutputSchema: z.toJSONSchema(update),
+      driverInputSchema: z.toJSONSchema(deliveryBase.extend({
         operation: z.literal('updateEmployee'),
         targetId: z.string().min(1),
         payload: z.unknown(),
-      }).passthrough(),
+      }).passthrough()),
     });
 }
 

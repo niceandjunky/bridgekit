@@ -17,9 +17,6 @@ import type { ContractRegistry } from '../systems/contracts/types.js';
 import {
   type ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
-import {
-  createPersonEmployeeActionOperationRegistry,
-} from '../systems/contracts/person-employee.registry.js';
 
 export {
   DeliveryError,
@@ -39,7 +36,7 @@ export interface TriggerProcessorOptions {
   maxAttempts?: number;
   now?: () => Date;
   contractRegistry?: ContractRegistry;
-  operationRegistry?: ActionOperationRegistry;
+  operationRegistry: ActionOperationRegistry;
 }
 
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -71,8 +68,7 @@ export class TriggerProcessor {
     this.maxAttempts = options.maxAttempts
       ?? config.triggerProcessingMaxAttempts;
     this.now = options.now ?? (() => new Date());
-    this.operationRegistry = options.operationRegistry
-      ?? createPersonEmployeeActionOperationRegistry();
+    this.operationRegistry = options.operationRegistry;
   }
 
   /**

@@ -11,6 +11,9 @@ import { PayloadValidator } from '../webhooks/payload-validator.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { ActionDelivery } from '../webhooks/action-delivery.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 const SOURCE_SYSTEM = 'integration-local';
@@ -73,9 +76,11 @@ describe('local TAR integration', () => {
     );
     processor = new TriggerProcessor(database, {
       appClient: new MockAppClient(),
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
     });
     delivery = new ActionDelivery(database, {
       appClient: new MockAppClient(),
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
       deliver: async () => ({
         status: 'success',
         transportMetadata: {
