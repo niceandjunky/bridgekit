@@ -23,9 +23,6 @@ import { bootstrap } from '../systems/bootstrap.js';
 import {
   createProcessReactionRegistry,
 } from '../adapters/registry.js';
-import {
-  runProcessingWorker,
-} from '../workers/processing-worker.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'learning';
@@ -119,6 +116,7 @@ describe('pluggable architecture integration', () => {
   });
 
   it('persists Actions from a host Process Reaction contribution', async () => {
+    let processingRun: (() => Promise<number>) | undefined;
     const context = await bootstrap({
       contribution: {
         operations: [{
@@ -152,15 +150,20 @@ describe('pluggable architecture integration', () => {
           },
         }],
       },
-      workerJobs: [],
       environment: {
         APP_CONNECTION_TYPE: 'sqlite',
         APP_CONNECTION_STRING: ':memory:',
       },
       dependencies: {
-        createWorkerScheduler: vi.fn().mockReturnValue({
-          start: vi.fn(),
-          stop: vi.fn(),
+        createWorkerScheduler: vi.fn().mockImplementation(({ jobs }) => {
+          processingRun = jobs.find(
+            (job: { name: string; run?: () => Promise<number> }) =>
+              job.name === 'processing-worker',
+          )?.run;
+          return {
+            start: vi.fn(),
+            stop: vi.fn(),
+          };
         }),
         logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       },
@@ -174,14 +177,8 @@ describe('pluggable architecture integration', () => {
       }, 'hr.member-created'),
     );
 
-    expect(await runProcessingWorker({
-      dbPath: ':memory:',
-      driver: 'sqlite',
-      operationContracts: context.operationRegistry.serialize(),
-    }, {
-      database: context.database,
-      processReactionRegistry: context.processReactionRegistry,
-    })).toBe(1);
+    expect(processingRun).toBeTypeOf('function');
+    expect(await processingRun?.()).toBe(1);
     expect(context.database.prepare(`
       SELECT target_system, operation, transformed_payload, status
       FROM actions
