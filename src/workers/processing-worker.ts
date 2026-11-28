@@ -19,17 +19,26 @@ import { config } from '../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../db/database.js';
 import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
+import {
+  ActionOperationRegistry,
+  serializableActionOperationContractSchema,
+  type SerializableActionOperationContract,
+} from '../engine/contracts/action-operation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ProcessingWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  operationContracts?: readonly SerializableActionOperationContract[];
 }
 
 const processingWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
+  operationContracts: z.array(
+    serializableActionOperationContractSchema,
+  ).optional(),
 });
 
 /**
@@ -47,6 +56,13 @@ async function runProcessingWorker(configData?: ProcessingWorkerData): Promise<n
       appClient: new AppDatabaseClient(db),
       maxAttempts: config.triggerProcessingMaxAttempts,
       contractRegistry,
+      ...(configData?.operationContracts === undefined
+        ? {}
+        : {
+            operationRegistry: ActionOperationRegistry.deserialize(
+              configData.operationContracts,
+            ),
+          }),
     });
     const processed = await processor.processPending();
     console.log(`[processing-worker] Processed ${processed} trigger(s)`);

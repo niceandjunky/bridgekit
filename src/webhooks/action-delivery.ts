@@ -19,9 +19,11 @@ import {
   type PendingAction,
 } from './tar-logger.js';
 import {
-  getActionOperationRegistry,
   type ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 
 export type { DeliveryRequest } from '../targets/action-delivery-driver.js';
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryOutcome>;
@@ -73,6 +75,7 @@ export class ActionDelivery {
   private readonly batchSize: number;
   private readonly maxAttempts: number;
   private readonly now: () => Date;
+  private readonly operationRegistry: ActionOperationRegistry;
 
   public constructor(
     private readonly db: AppPersistence,
@@ -90,6 +93,8 @@ export class ActionDelivery {
     this.maxAttempts = options.maxAttempts
       ?? config.actionDeliveryMaxAttempts;
     this.now = options.now ?? (() => new Date());
+    this.operationRegistry = options.operationRegistry
+      ?? createPersonEmployeeActionOperationRegistry();
   }
 
   public async processPending(): Promise<number> {
@@ -179,9 +184,7 @@ export class ActionDelivery {
       idempotencyKey,
     };
     try {
-      (
-        this.options.operationRegistry ?? getActionOperationRegistry()
-      ).validateDriverInput(request);
+      this.operationRegistry.validateDriverInput(request);
     } catch (error) {
       this.recordTerminal(
         action,

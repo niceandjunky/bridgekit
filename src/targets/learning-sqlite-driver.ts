@@ -43,6 +43,15 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
   public constructor(private readonly options: LearningSqliteDriverOptions) {}
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
+    if (
+      request.operation !== 'createEmployee'
+      && request.operation !== 'updateEmployee'
+    ) {
+      return {
+        status: 'terminal_failure',
+        message: `Unsupported Learning operation ${request.operation}`,
+      };
+    }
     if (request.operation === 'updateEmployee' && !request.targetId) {
       return {
         status: 'terminal_failure',

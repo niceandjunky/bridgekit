@@ -15,9 +15,11 @@ import { config } from '../env.js';
 import type { DeliveryFn } from './action-delivery.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import {
-  getActionOperationRegistry,
   type ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../systems/contracts/person-employee.registry.js';
 
 export {
   DeliveryError,
@@ -57,6 +59,7 @@ export class TriggerProcessor {
   private readonly batchSize: number;
   private readonly now: () => Date;
   private readonly maxAttempts: number;
+  private readonly operationRegistry: ActionOperationRegistry;
 
   public constructor(
     private readonly db: AppPersistence,
@@ -68,6 +71,8 @@ export class TriggerProcessor {
     this.maxAttempts = options.maxAttempts
       ?? config.triggerProcessingMaxAttempts;
     this.now = options.now ?? (() => new Date());
+    this.operationRegistry = options.operationRegistry
+      ?? createPersonEmployeeActionOperationRegistry();
   }
 
   /**
@@ -269,9 +274,7 @@ export class TriggerProcessor {
       throw new TriggerProcessingError('TRANSFORMATION', error, false);
     }
     try {
-      (
-        this.options.operationRegistry ?? getActionOperationRegistry()
-      ).validateProcessOutput(operation);
+      this.operationRegistry.validateProcessOutput(operation);
     } catch (error) {
       throw new TriggerProcessingError('CONTRACT', error, false);
     }

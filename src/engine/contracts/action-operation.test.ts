@@ -7,6 +7,18 @@ import {
 } from './action-operation.js';
 
 describe('ActionOperationRegistry', () => {
+  it('rejects host operations without a namespace', () => {
+    const registry = new ActionOperationRegistry();
+
+    expect(() => registry.register({
+      operation: 'provisionMember',
+      processOutputSchema: z.object({}),
+      driverInputSchema: z.object({}),
+    })).toThrowError(
+      'INVALID_OPERATION: provisionMember must be namespaced',
+    );
+  });
+
   it('validates a registered namespaced operation at Process and Driver seams', () => {
     const registry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
@@ -48,5 +60,30 @@ describe('ActionOperationRegistry', () => {
       payload: {},
       idempotencyKey: 'transaction-1#0',
     })).toThrowError('UNREGISTERED_OPERATION: host.unknown');
+  });
+
+  it('round-trips contracts for isolated worker use', () => {
+    const registry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.object({
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+      }),
+      driverInputSchema: z.object({
+        targetSystem: z.string().min(1),
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        idempotencyKey: z.string().min(1),
+      }),
+    });
+
+    const restored = ActionOperationRegistry.deserialize(registry.serialize());
+
+    expect(() => restored.validateDriverInput({
+      targetSystem: 'learning',
+      operation: 'host.provisionMember',
+      payload: { memberId: 42 },
+      idempotencyKey: 'transaction-1#0',
+    })).toThrowError(ActionOperationContractError);
   });
 });
