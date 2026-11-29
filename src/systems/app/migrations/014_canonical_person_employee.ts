@@ -146,6 +146,32 @@ export function materialiseCanonicalPersonEmployee(
 
 }
 
+export function seedCanonicalPersonEmployeeRegistry(
+  db: EntityPersistenceDatabase,
+): void {
+  db.exec(`
+    INSERT INTO systems (id, name, type, enabled)
+    VALUES ('system-hr', 'HR', 'postgres', 1)
+    ON CONFLICT(id) DO NOTHING;
+
+    INSERT INTO systems (id, name, type, enabled)
+    VALUES ('system-learning', 'Learning', 'mysql', 1)
+    ON CONFLICT(id) DO NOTHING;
+
+    INSERT INTO entities (id, name, zod_schema)
+    VALUES ('entity-person', 'Person', '{}')
+    ON CONFLICT(id) DO NOTHING;
+
+    INSERT INTO entities (id, name, zod_schema)
+    VALUES (
+      'entity-employee',
+      'Employee',
+      '{"identifierFields":["employeeId","email"],"externalIdField":"id"}'
+    )
+    ON CONFLICT(id) DO NOTHING;
+  `);
+}
+
 export function validateCanonicalPersonEmployeeSchema(
   db: EntityPersistenceDatabase,
   registry: ContractRegistry,

@@ -863,16 +863,16 @@ describe('Database Migrations', () => {
         expect(tableNames.map((table) => table.name)).toContain(tableName);
       }
 
-      const systemId = 'sys-hr';
+      const systemId = 'system-hr';
       rerunDb
         .prepare(
-          'INSERT INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
+          'INSERT OR IGNORE INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
         )
         .run(systemId, 'HR', 'postgres', 1);
 
       rerunDb
         .prepare(
-          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)'
+          'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)'
         )
         .run('entity-employee', 'Employee', JSON.stringify({
           type: 'object',
@@ -946,9 +946,9 @@ describe('Database Migrations', () => {
 
       rerunDb
         .prepare(
-          'INSERT INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
+          'INSERT OR IGNORE INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
         )
-        .run('sys-learning', 'Learning', 'mysql', 1);
+        .run('system-learning', 'Learning', 'mysql', 1);
 
       rerunDb
         .prepare(
@@ -957,7 +957,7 @@ describe('Database Migrations', () => {
         .run(
           'reconcile-1',
           systemId,
-          'sys-learning',
+          'system-learning',
           'entity-employee',
           1,
           0,
@@ -1038,10 +1038,10 @@ describe('Database Migrations', () => {
     it('allows pending ambiguity but rejects a second mapped external identity', () => {
       const db = initializeDatabase(testDbPath);
       db.prepare(
-        'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+        'INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)',
       ).run('system-hr', 'HR', 'postgres');
       db.prepare(
-        'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+        'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
       ).run('entity-employee', 'Employee', '{}');
 
       const insert = db.prepare(`
@@ -1274,10 +1274,10 @@ describe('Database Migrations', () => {
       it('preserves archived timestamps when upgrading existing mappings', () => {
         const db = initializeDatabase(testDbPath);
         db.prepare(
-          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+          'INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)',
         ).run('system-hr', 'HR', 'postgres');
         db.prepare(
-          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+          'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
         ).run('entity-employee', 'Employee', '{}');
         db.prepare(`
           INSERT INTO mappings (
@@ -1313,10 +1313,10 @@ describe('Database Migrations', () => {
       it('preserves archived mapping history with one active mapping per direction', () => {
         const db = initializeDatabase(testDbPath);
         db.prepare(
-          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+          'INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)',
         ).run('system-hr', 'HR', 'postgres');
         db.prepare(
-          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+          'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
         ).run('entity-employee', 'Employee', '{}');
         const insert = db.prepare(`
           INSERT INTO mappings (

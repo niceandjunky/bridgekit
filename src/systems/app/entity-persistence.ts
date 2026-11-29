@@ -9,6 +9,7 @@ import {
 } from '../../engine/contracts/entity-persistence.js';
 import {
   materialiseCanonicalPersonEmployee,
+  seedCanonicalPersonEmployeeRegistry,
   validateCanonicalPersonEmployeeSchema,
 } from './migrations/014_canonical_person_employee.js';
 import {
@@ -311,6 +312,11 @@ export const personEmployeeEntityPersistence =
         name: 'canonical-employee-id',
         dependsOn: ['canonical-person-employee'],
         apply: addCanonicalEmployeeId,
+      },
+      {
+        name: 'canonical-person-employee-system-registry',
+        dependsOn: ['canonical-person-employee'],
+        apply: seedCanonicalPersonEmployeeRegistry,
       },
     ],
     materializers: [
