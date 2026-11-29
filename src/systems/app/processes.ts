@@ -49,6 +49,12 @@ export {
   type ReconciliationSyncPolicy,
   type ReconciliationWorkerInterface,
 } from './entities/employee-reconciliation.js';
+export {
+  createEmployeeBootstrapProcess,
+  runEmployeeBootstrap,
+  type EmployeeBootstrapProcess,
+  type RunEmployeeBootstrapOptions,
+} from './sync/employee-bootstrap.js';
 
 export async function pollHrEmployees(options: PollHrEmployeesOptions) {
   if ('hrEmployeeSource' in options) {

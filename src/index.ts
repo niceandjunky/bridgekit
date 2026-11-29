@@ -17,6 +17,14 @@ export type {
 } from './engine/persistence/database.js';
 export { bootstrap } from './systems/bootstrap.js';
 export {
+  createEmployeeBootstrapProcess,
+  runEmployeeBootstrap,
+} from './systems/app/processes.js';
+export type {
+  EmployeeBootstrapProcess,
+  RunEmployeeBootstrapOptions,
+} from './systems/app/processes.js';
+export {
   defineHostContribution,
   getEntityPersistenceContribution,
   validateHostDriverContributions,

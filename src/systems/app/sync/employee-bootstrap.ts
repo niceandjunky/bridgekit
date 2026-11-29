@@ -13,14 +13,18 @@ import type {
 import type { ContractRegistry } from '../../contracts/types.js';
 import {
   pollHrEmployees,
-  pollLearningEmployees,
   type HrEmployeeSource,
 } from '../../hr/sync/employee-polling.js';
+import {
+  pollEmployeeSnapshot,
+  type EmployeeSnapshotSource,
+} from './employee-snapshot.js';
 import {
   reconcileEmployeeRecords,
 } from '../entities/employee-reconciliation.js';
 import {
   deriveEmployeeMatchingRules,
+  getIdentityFields,
   getFullMatchAlternatives,
   matchRecords,
   normaliseIdentityValue,
@@ -40,11 +44,25 @@ const targetEmployeeSchema = z.object({
 export interface RunEmployeeBootstrapOptions {
   appDatabase: SyncBootstrapPersistence;
   hrEmployeeSource: HrEmployeeSource;
-  learningEmployeeSource: HrEmployeeSource;
+  learningEmployeeSource: EmployeeSnapshotSource;
   contractRegistry?: ContractRegistry;
   processName?: string;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
+}
+
+export interface EmployeeBootstrapProcess {
+  name: string;
+  run(): Promise<SyncBootstrapReport>;
+}
+
+export function createEmployeeBootstrapProcess(
+  options: RunEmployeeBootstrapOptions,
+): EmployeeBootstrapProcess {
+  return {
+    name: options.processName ?? PROCESS_NAME,
+    run: () => runEmployeeBootstrap(options),
+  };
 }
 
 export async function runEmployeeBootstrap(
@@ -71,7 +89,7 @@ export async function runEmployeeBootstrap(
       syncRunId,
       allowEmptySnapshot: options.allowEmptySnapshot,
     });
-    await pollLearningEmployees({
+    await pollLearningEmployeeSnapshot({
       appDatabase: database,
       learningEmployeeSource: options.learningEmployeeSource,
       syncRunId,
@@ -91,6 +109,79 @@ export async function runEmployeeBootstrap(
       throw new Error(
         'Sync Bootstrap requires complete HR and Learning snapshots',
       );
+    }
+
+    async function pollLearningEmployeeSnapshot(
+      options: Pick<RunEmployeeBootstrapOptions,
+        'appDatabase' | 'learningEmployeeSource' | 'allowEmptySnapshot'> & {
+          syncRunId: string;
+        },
+    ): Promise<void> {
+      const rules = deriveEmployeeMatchingRules();
+      await pollEmployeeSnapshot({
+        appDatabase: options.appDatabase,
+        source: options.learningEmployeeSource,
+        systemId: TARGET_SYSTEM_ID,
+        systemName: 'Learning',
+        connectionType: 'api',
+        entityId: ENTITY_ID,
+        syncRunId: options.syncRunId,
+        failureName: 'Learning employee polling failed',
+        emptySnapshotMessage: 'Learning Employee snapshot is empty',
+        allowEmptySnapshot: options.allowEmptySnapshot,
+        mapRecords(rows) {
+          const externalIds = new Set<string>();
+          return rows.map((row) => {
+            const externalIdValue = row.id;
+            if (
+              (typeof externalIdValue !== 'string' &&
+                typeof externalIdValue !== 'number') ||
+              String(externalIdValue).trim().length === 0
+            ) {
+              throw new Error('Learning Employee source record requires an ID');
+            }
+            const externalId = String(externalIdValue).trim();
+            if (externalIds.has(externalId)) {
+              throw new Error(
+                `Duplicate Learning Employee source record ID: ${externalId}`,
+              );
+            }
+            externalIds.add(externalId);
+            return {
+              id: randomUUID(),
+              externalId,
+              identifier: typeof row.email === 'string' ? row.email : null,
+              mappingExternalIdAliases: [externalId],
+              identityProjection: Object.fromEntries(
+                getIdentityFields(rules).map((field) => [
+                  field,
+                  normaliseIdentityValue(
+                    row[field],
+                    rules.normalisation?.[field],
+                  ),
+                ]),
+              ),
+              transferProjection: Object.fromEntries(
+                [
+                  'employeeId',
+                  'email',
+                  'firstName',
+                  'lastName',
+                  'department',
+                  'startDate',
+                  'managerId',
+                ]
+                  .filter((field) => row[field] !== undefined)
+                  .map((field) => [field, row[field]]),
+              ),
+              sourceRepresentation: row,
+              observationMetadata: {
+                observedAt: new Date().toISOString(),
+              },
+            };
+          });
+        },
+      });
     }
 
     const sourceLogs = database.listLatestSyncLogs(
@@ -167,38 +258,90 @@ function buildBootstrapRecords(
   const rules = deriveEmployeeMatchingRules(contractRegistry);
   const source = sourceLogs.map(parseLog);
   const target = targetLogs.map(parseLog);
-  const duplicateIds = findDuplicateRecordIds(
-    [...source, ...target],
-    rules,
-  );
+  const allRecords = [...source, ...target];
+  const duplicateIds = findDuplicateRecordIds(allRecords, rules);
+  const edges: CandidateEdge[] = [];
+  for (const sourceRecord of source) {
+    for (const targetRecord of target) {
+      const state = matchRecords(
+        sourceRecord.record,
+        targetRecord.record,
+        rules,
+      );
+      const sourceIdentity = database.findReconciliationIdentity(
+        ENTITY_ID,
+        sourceRecord.log,
+        'ACTIVE',
+      );
+      const targetIdentity = database.findReconciliationIdentity(
+        ENTITY_ID,
+        targetRecord.log,
+        'ACTIVE',
+      );
+      const pinnedConflict =
+        state === 'UNMAPPED' &&
+        sourceIdentity !== undefined &&
+        sourceIdentity === targetIdentity;
+      const mappingConflict = hasMappingConflict(
+        database,
+        sourceRecord.log,
+        targetRecord.log,
+        state,
+      );
+      if (state !== 'UNMAPPED' || pinnedConflict) {
+        edges.push({
+          source: sourceRecord,
+          target: targetRecord,
+          state: pinnedConflict || mappingConflict
+            ? 'PENDING_MANUAL_REVIEW'
+            : state,
+          conflict: pinnedConflict || mappingConflict,
+        });
+      }
+    }
+  }
+
   const records: SyncBootstrapRecordOutcome[] = [];
+  const classifiedIds = new Set<string>();
+  for (const component of buildCandidateComponents(edges)) {
+    const automatic = component.records.length === 2 &&
+      component.edges.length === 1 &&
+      component.edges[0]?.state === 'MAPPED' &&
+      component.records.every(({ log }) => !duplicateIds.has(log.id));
+    const reason = component.records.some(({ log }) =>
+      duplicateIds.has(log.id),
+    )
+      ? 'DUPLICATE_IDENTITY_EVIDENCE'
+      : component.records.length !== 2 || component.edges.length !== 1
+        ? 'AMBIGUOUS_MATCH'
+      : component.edges.some(({ conflict }) => conflict)
+        ? 'MAPPING_CONFLICT'
+        : component.edges.some(({ state }) =>
+            state === 'PENDING_MANUAL_REVIEW',
+          )
+          ? 'PARTIAL_MATCH'
+          : 'AMBIGUOUS_MATCH';
+
+    for (const record of component.records) {
+      classifiedIds.add(record.log.id);
+      const candidateIds = component.records
+        .filter((candidate) =>
+          candidate.log.system_id !== record.log.system_id,
+        )
+        .map(({ log }) => log.external_id)
+        .sort();
+      records.push({
+        systemId: record.log.system_id,
+        externalId: record.log.external_id,
+        outcome: automatic ? 'AUTO_MATCH' : 'PENDING_MANUAL_REVIEW',
+        reason: automatic ? 'UNIQUE_FULL_MATCH' : reason,
+        candidateIds,
+      });
+    }
+  }
 
   for (const sourceRecord of source) {
-    const candidates = target.map((candidate) => ({
-      candidate,
-      state: matchRecords(sourceRecord.record, candidate.record, rules),
-    })).filter(({ state }) => state !== 'UNMAPPED');
-    const candidateIds = candidates
-      .map(({ candidate }) => candidate.log.external_id)
-      .sort();
-    if (
-      duplicateIds.has(sourceRecord.log.id) ||
-      candidates.length > 1 ||
-      candidates.some(({ state }) => state === 'PENDING_MANUAL_REVIEW')
-    ) {
-      records.push(reviewRecord(
-        sourceRecord.log,
-        candidates.length > 1
-          ? 'AMBIGUOUS_MATCH'
-          : duplicateIds.has(sourceRecord.log.id)
-            ? 'DUPLICATE_IDENTITY_EVIDENCE'
-            : 'PARTIAL_MATCH',
-        candidateIds,
-      ));
-      continue;
-    }
-    const candidate = candidates[0]?.candidate;
-    if (candidate === undefined) {
+    if (!classifiedIds.has(sourceRecord.log.id)) {
       records.push(targetEmployeeSchema.safeParse(sourceRecord.record).success
         ? {
             systemId: SOURCE_SYSTEM_ID,
@@ -212,62 +355,11 @@ function buildBootstrapRecords(
             'TARGET_CONTRACT_INVALID',
             [],
           ));
-      continue;
     }
-    if (hasMappingConflict(
-      database,
-      sourceRecord.log,
-      candidate.log,
-      candidates,
-    )) {
-      records.push(reviewRecord(
-        sourceRecord.log,
-        'MAPPING_CONFLICT',
-        candidateIds,
-      ));
-      continue;
-    }
-    records.push({
-      systemId: SOURCE_SYSTEM_ID,
-      externalId: sourceRecord.log.external_id,
-      outcome: 'AUTO_MATCH',
-      reason: 'UNIQUE_FULL_MATCH',
-      candidateIds,
-    });
   }
 
   for (const targetRecord of target) {
-    const candidates = source.filter((candidate) =>
-      matchRecords(candidate.record, targetRecord.record, rules) !==
-        'UNMAPPED',
-    );
-    const candidateIds = candidates.map(
-      ({ log }) => log.external_id,
-    ).sort();
-    const review =
-      duplicateIds.has(targetRecord.log.id) ||
-      candidates.length > 1 ||
-      candidates.some((candidate) =>
-        matchRecords(
-          candidate.record,
-          targetRecord.record,
-          rules,
-        ) === 'PENDING_MANUAL_REVIEW',
-      );
-    if (review) {
-      records.push(reviewRecord(
-        targetRecord.log,
-        candidates.length > 1
-          ? 'AMBIGUOUS_MATCH'
-          : duplicateIds.has(targetRecord.log.id)
-            ? 'DUPLICATE_IDENTITY_EVIDENCE'
-            : 'PARTIAL_MATCH',
-        candidateIds,
-      ));
-      continue;
-    }
-    const sourceRecord = candidates[0];
-    if (sourceRecord === undefined) {
+    if (!classifiedIds.has(targetRecord.log.id)) {
       records.push({
         systemId: TARGET_SYSTEM_ID,
         externalId: targetRecord.log.external_id,
@@ -275,32 +367,67 @@ function buildBootstrapRecords(
         reason: 'TARGET_ONLY',
         candidateIds: [],
       });
-      continue;
     }
-    records.push({
-      systemId: TARGET_SYSTEM_ID,
-      externalId: targetRecord.log.external_id,
-      outcome: hasMappingConflict(
-        database,
-        sourceRecord.log,
-        targetRecord.log,
-        [{ state: 'MAPPED' }],
-      )
-        ? 'PENDING_MANUAL_REVIEW'
-        : 'AUTO_MATCH',
-      reason: hasMappingConflict(
-        database,
-        sourceRecord.log,
-        targetRecord.log,
-        [{ state: 'MAPPED' }],
-      )
-        ? 'MAPPING_CONFLICT'
-        : 'UNIQUE_FULL_MATCH',
-      candidateIds,
-    });
   }
 
   return records.sort(compareBootstrapRecords);
+}
+
+interface CandidateEdge {
+  source: ReturnType<typeof parseLog>;
+  target: ReturnType<typeof parseLog>;
+  state: ReconciliationState;
+  conflict: boolean;
+}
+
+function buildCandidateComponents(edges: readonly CandidateEdge[]): Array<{
+  records: Array<ReturnType<typeof parseLog>>;
+  edges: CandidateEdge[];
+}> {
+  const records = new Map<string, ReturnType<typeof parseLog>>();
+  const neighbours = new Map<string, Set<string>>();
+  for (const edge of edges) {
+    records.set(edge.source.log.id, edge.source);
+    records.set(edge.target.log.id, edge.target);
+    const sourceNeighbours = neighbours.get(edge.source.log.id) ?? new Set();
+    sourceNeighbours.add(edge.target.log.id);
+    neighbours.set(edge.source.log.id, sourceNeighbours);
+    const targetNeighbours = neighbours.get(edge.target.log.id) ?? new Set();
+    targetNeighbours.add(edge.source.log.id);
+    neighbours.set(edge.target.log.id, targetNeighbours);
+  }
+
+  const components: Array<{
+    records: Array<ReturnType<typeof parseLog>>;
+    edges: CandidateEdge[];
+  }> = [];
+  const visited = new Set<string>();
+  for (const start of records.keys()) {
+    if (visited.has(start)) continue;
+    const componentIds = new Set<string>();
+    const pending = [start];
+    while (pending.length > 0) {
+      const current = pending.pop()!;
+      if (componentIds.has(current)) continue;
+      componentIds.add(current);
+      visited.add(current);
+      for (const neighbour of neighbours.get(current) ?? []) {
+        if (!componentIds.has(neighbour)) pending.push(neighbour);
+      }
+    }
+    components.push({
+      records: [...componentIds]
+        .map((id) => records.get(id)!)
+        .sort((left, right) =>
+          left.log.external_id.localeCompare(right.log.external_id),
+        ),
+      edges: edges.filter((edge) =>
+        componentIds.has(edge.source.log.id) &&
+        componentIds.has(edge.target.log.id),
+      ),
+    });
+  }
+  return components;
 }
 
 function parseLog(log: PersistedSyncLog): {
@@ -349,7 +476,7 @@ function hasMappingConflict(
   database: SyncBootstrapPersistence,
   sourceLog: PersistedSyncLog,
   targetLog: PersistedSyncLog,
-  candidates: readonly { state: ReconciliationState }[],
+  state: ReconciliationState,
 ): boolean {
   const sourceIdentity = database.findReconciliationIdentity(
     ENTITY_ID,
@@ -361,7 +488,7 @@ function hasMappingConflict(
     targetLog,
     'ACTIVE',
   );
-  return candidates.some(({ state }) => state === 'PENDING_MANUAL_REVIEW') ||
+  return state === 'PENDING_MANUAL_REVIEW' ||
     (
       sourceIdentity !== undefined &&
       targetIdentity !== undefined &&

@@ -267,4 +267,109 @@ describe('employee Sync Bootstrap', () => {
       'SELECT COUNT(*) AS count FROM actions',
     ).get()).toEqual({ count: 0 });
   });
+
+  it('reviews a two-to-one candidate component as ambiguous', async () => {
+    const database = createDatabase();
+
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          { id: 1, employeeId: 'EMP-1' },
+          {
+            id: 2,
+            firstName: 'Grace',
+            lastName: 'Hopper',
+            email: 'shared@example.com',
+          },
+        ],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          employeeId: 'emp-1',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'shared@example.com',
+        }],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(report.records).toHaveLength(3);
+    expect(report.records.map(({ outcome, reason }) => ({
+      outcome,
+      reason,
+    }))).toEqual([
+      { outcome: 'PENDING_MANUAL_REVIEW', reason: 'AMBIGUOUS_MATCH' },
+      { outcome: 'PENDING_MANUAL_REVIEW', reason: 'AMBIGUOUS_MATCH' },
+      { outcome: 'PENDING_MANUAL_REVIEW', reason: 'AMBIGUOUS_MATCH' },
+    ]);
+  });
+
+  it('reports pinned mapping evidence that later conflicts', async () => {
+    const database = createDatabase();
+    const options = {
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          employeeId: 'EMP-1',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          employeeId: 'emp-1',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+    };
+    await runEmployeeBootstrap(options);
+
+    const report = await runEmployeeBootstrap({
+      ...options,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          employeeId: 'EMP-1-CHANGED',
+          firstName: 'New',
+          lastName: 'Source',
+          email: 'new-source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          employeeId: 'EMP-1-TARGET',
+          firstName: 'Other',
+          lastName: 'Target',
+          email: 'other-target@example.com',
+        }],
+      },
+    });
+
+    expect(report.records).toEqual([
+      {
+        systemId: 'system-hr',
+        externalId: '1',
+        outcome: 'PENDING_MANUAL_REVIEW',
+        reason: 'MAPPING_CONFLICT',
+        candidateIds: ['learning-1'],
+      },
+      {
+        systemId: 'system-learning',
+        externalId: 'learning-1',
+        outcome: 'PENDING_MANUAL_REVIEW',
+        reason: 'MAPPING_CONFLICT',
+        candidateIds: ['1'],
+      },
+    ]);
+  });
 });

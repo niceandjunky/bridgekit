@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
+import { ApiDriver } from '../api/api-driver.js';
+import { staticBearerAuthentication } from '../api/authentication.js';
+import type { PaginationPolicy } from '../api/pagination.js';
 
 const learningEmployeePageSchema = z.object({
   employees: z.array(z.record(z.string(), z.unknown())).optional(),
@@ -18,45 +21,54 @@ export interface HttpLearningEmployeeSourceOptions {
   token?: string;
   fetch?: typeof globalThis.fetch;
   employeesPath?: string;
+  mockOutbound?: boolean;
 }
 
 export class HttpLearningEmployeeSource implements LearningEmployeeSource {
-  private readonly baseUrl: string;
-  private readonly fetch: typeof globalThis.fetch;
   private readonly employeesPath: string;
+  private readonly api: ApiDriver;
 
   public constructor(
-    private readonly options: HttpLearningEmployeeSourceOptions,
+    options: HttpLearningEmployeeSourceOptions,
   ) {
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
-    this.fetch = options.fetch ?? globalThis.fetch;
     this.employeesPath = options.employeesPath ?? '/employees';
+    this.api = new ApiDriver({
+      baseUrl: options.baseUrl,
+      authentication: options.token
+        ? staticBearerAuthentication(options.token)
+        : undefined,
+      fetch: options.fetch,
+      mockOutbound: options.mockOutbound
+        ?? (options.fetch === undefined && process.env.MOCK_OUTBOUND === 'true'),
+    });
   }
 
   public async listEmployees(): Promise<readonly Record<string, unknown>[]> {
     const records: Record<string, unknown>[] = [];
-    const visitedPages = new Set<string>();
-    let page = '1';
-
-    while (true) {
-      if (visitedPages.has(page)) {
-        throw new Error('Learning Employee snapshot pagination loop');
+    let pages;
+    try {
+      pages = await this.api.paginate({
+        path: this.employeesPath,
+      }, pageTokenPagination());
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message.startsWith('Pagination policy repeated URL')
+      ) {
+        throw new Error('Learning Employee snapshot pagination loop', {
+          cause: error,
+        });
       }
-      visitedPages.add(page);
-
-      const response = await this.fetch(this.pageUrl(page), {
-        headers: this.options.token
-          ? { Authorization: `Bearer ${this.options.token}` }
-          : {},
-      });
-      if (!response.ok) {
+      throw error;
+    }
+    for (const response of pages) {
+      if (response.httpStatus < 200 || response.httpStatus >= 300) {
         throw new Error(
-          `Learning Employee snapshot request failed with HTTP ${response.status}`,
+          `Learning Employee snapshot request failed with HTTP ${response.httpStatus}`,
         );
       }
-
       const parsed = learningEmployeePageSchema.safeParse(
-        await response.json(),
+        response.body,
       );
       if (!parsed.success) {
         throw new Error('Learning Employee snapshot page is invalid');
@@ -66,27 +78,28 @@ export class HttpLearningEmployeeSource implements LearningEmployeeSource {
         throw new Error('Learning Employee snapshot page is missing records');
       }
       records.push(...pageRecords);
-
-      if (parsed.data.nextPage === undefined ||
-          parsed.data.nextPage === null) {
-        return records;
-      }
-      const nextPage = String(parsed.data.nextPage);
-      if (nextPage === page) {
-        throw new Error('Learning Employee snapshot pagination loop');
-      }
-      page = nextPage;
     }
+    return records;
   }
+}
 
-  private pageUrl(page: string): string {
-    const path = this.employeesPath.startsWith('/')
-      ? this.employeesPath
-      : `/${this.employeesPath}`;
-    const url = new URL(`${this.baseUrl}${path}`);
-    url.searchParams.set('page', page);
-    return url.toString();
-  }
+function pageTokenPagination(): PaginationPolicy {
+  return {
+    initialUrl(url) {
+      const next = new URL(url);
+      next.searchParams.set('page', '1');
+      return next.toString();
+    },
+    nextUrl({ url, body }) {
+      const parsed = learningEmployeePageSchema.parse(body);
+      if (parsed.nextPage === undefined || parsed.nextPage === null) {
+        return undefined;
+      }
+      const next = new URL(url);
+      next.searchParams.set('page', String(parsed.nextPage));
+      return next.toString();
+    },
+  };
 }
 
 export {
