@@ -13,6 +13,7 @@ import {
   runEmployeeBootstrap,
 } from '../../app/sync/employee-bootstrap.js';
 import {
+  createHrEmployeeSyncActions,
   processHrEmployeeSyncClaim,
   runHrEmployeeSync,
 } from './hr-employee-sync.js';
@@ -1192,7 +1193,35 @@ describe('HR Employee bootstrap activation', () => {
         employeeId: 'emp-209-changed',
         firstName: 'Returned',
         email: 'returned@example.com',
+        active: true,
       }),
     });
+  });
+
+  it('reactivates an unchanged Learning Employee on reappearance', () => {
+    const projection = {
+      employeeId: 'EMP-209',
+      firstName: 'Returning',
+      lastName: 'Employee',
+      email: 'returning@example.com',
+    };
+    const actions = createHrEmployeeSyncActions([{
+      sourceSystemRecordId: '209',
+      sourcePayload: { id: 209, ...projection },
+      desiredProjection: projection,
+      deliveredProjection: projection,
+      targetSystemRecordId: 'learning-209',
+      sourcePollingRunId: 'source-return',
+      targetPollingRunId: 'target-return',
+      targetNeedsActivation: true,
+    }], new Map([['209', 'employee-209']]));
+
+    expect(actions).toMatchObject([{
+      action: {
+        operation: 'learning.updateEmployee',
+        targetId: 'learning-209',
+        transformedPayload: { active: true },
+      },
+    }]);
   });
 });

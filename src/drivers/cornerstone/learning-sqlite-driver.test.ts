@@ -225,6 +225,26 @@ describe('LearningSqliteDriver', () => {
     ).get()).toEqual({ active: 0 });
   });
 
+  it('reactivates an employee through a focused update', async () => {
+    fixture.prepare(`
+      INSERT INTO employees (
+        employeeId, firstName, lastName, email, active
+      ) VALUES (?, ?, ?, ?, 0)
+    `).run('employee-1', 'Avery', 'Stone', 'avery@example.test');
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.updateEmployee',
+      targetId: '1',
+      payload: { active: true },
+      idempotencyKey: 'transaction-reactivate#0',
+    })).resolves.toMatchObject({ status: 'success' });
+    expect(fixture.prepare(
+      'SELECT active FROM employees WHERE id = 1',
+    ).get()).toEqual({ active: 1 });
+  });
+
   it('treats an already-missing deactivation target as an idempotent success', async () => {
     const driver = new LearningSqliteDriver({ connectionString });
 

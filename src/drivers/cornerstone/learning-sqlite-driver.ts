@@ -30,6 +30,7 @@ const updateEmployeeSchema = createEmployeeSchema
       z.string(),
       z.number(),
     ]).transform(String).nullable().optional(),
+    active: z.coerce.number().int().min(0).max(1).optional(),
   })
   .refine(
     (payload) => Object.values(payload).some((value) => value !== undefined),

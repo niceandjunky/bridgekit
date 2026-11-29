@@ -102,15 +102,6 @@ export interface ReconciliationMappingUpdate {
   state: ReconciliationState;
 }
 
-export interface EmployeeAbsenceFinalization {
-  entityId: string;
-  internalId: string;
-  sourceSystem: string;
-  sourceExternalId: string;
-  targetSystem: string;
-  targetExternalId: string;
-}
-
 export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
@@ -276,19 +267,6 @@ export interface AppPersistence {
     pollingRunId: string,
     presentExternalIds: readonly string[],
   ): void;
-  planEmployeeAbsences(
-    entityId: string,
-    sourceSystemId: string,
-    targetSystemId: string,
-    pollingRunId: string,
-    presentExternalIds: readonly string[],
-  ): Array<{
-    internalId: string;
-    sourceExternalId: string;
-    targetExternalId: string;
-  }>;
-  finalizeEmployeeAbsence(input: EmployeeAbsenceFinalization): void;
-  reactivateEmployeeIdentity(internalId: string): void;
   checkHealth(): void;
   close(): void;
 }
@@ -409,10 +387,6 @@ function addBootstrapPairingDecision(
 
 function parseSqlTimestamp(value: string): Date {
   return new Date(`${value.replace(' ', 'T')}Z`);
-}
-
-function mappingSystemId(system: string): string {
-  return system.startsWith('system-') ? system : `system-${system}`;
 }
 
 function buildBootstrapEvidence(
@@ -2477,216 +2451,6 @@ class SqliteAppPersistence implements AppPersistence {
       targetSystemId,
       ...presentExternalIds,
     );
-  }
-
-  public planEmployeeAbsences(
-    entityId: string,
-    sourceSystemId: string,
-    targetSystemId: string,
-    pollingRunId: string,
-    presentExternalIds: readonly string[],
-  ): Array<{
-    internalId: string;
-    sourceExternalId: string;
-    targetExternalId: string;
-  }> {
-    return this.database.transaction(() => {
-      this.markDesiredProjectionsAbsent(
-        entityId,
-        sourceSystemId,
-        targetSystemId,
-        pollingRunId,
-        presentExternalIds,
-      );
-      const rows = this.database.prepare(`
-        SELECT
-          desired.internal_id,
-          desired.source_external_id,
-          target.external_id AS target_external_id
-        FROM desired_projections AS desired
-        INNER JOIN mappings AS source
-          ON source.entity_id = desired.entity_id
-         AND source.internal_id = desired.internal_id
-         AND source.system_id = desired.source_system_id
-         AND source.external_id = desired.source_external_id
-         AND source.state = 'MAPPED'
-        LEFT JOIN mappings AS target
-          ON target.entity_id = desired.entity_id
-         AND target.internal_id = desired.internal_id
-         AND target.system_id = desired.target_system_id
-         AND target.state = 'MAPPED'
-        WHERE desired.entity_id = ?
-          AND desired.source_system_id = ?
-          AND desired.target_system_id = ?
-          AND desired.source_present = 0
-          AND desired.polling_run_id = ?
-      `).all(
-        entityId,
-        sourceSystemId,
-        targetSystemId,
-        pollingRunId,
-      ) as Array<{
-        internal_id: string;
-        source_external_id: string;
-        target_external_id: string | null;
-      }>;
-      return rows.flatMap((row) => {
-        if (row.target_external_id === null) {
-          this.finalizeEmployeeAbsence(
-            {
-              entityId,
-              internalId: row.internal_id,
-              sourceSystem: sourceSystemId,
-              sourceExternalId: row.source_external_id,
-              targetSystem: targetSystemId,
-              targetExternalId: '',
-            },
-          );
-          return [];
-        }
-        return [{
-          internalId: row.internal_id,
-          sourceExternalId: row.source_external_id,
-          targetExternalId: row.target_external_id,
-        }];
-      });
-    })();
-  }
-
-  public finalizeEmployeeAbsence(
-    input: EmployeeAbsenceFinalization,
-  ): void {
-    this.database.transaction(() => {
-      const sourceSystemId = mappingSystemId(input.sourceSystem);
-      const targetSystemId = mappingSystemId(input.targetSystem);
-      const desired = this.database.prepare(`
-        SELECT 1
-        FROM desired_projections
-        WHERE entity_id = ?
-          AND internal_id = ?
-          AND source_system_id = ?
-          AND source_external_id = ?
-          AND target_system_id = ?
-          AND source_present = 0
-      `).get(
-        input.entityId,
-        input.internalId,
-        sourceSystemId,
-        input.sourceExternalId,
-        targetSystemId,
-      );
-      if (desired === undefined) {
-        throw new Error(
-          `Employee ${input.internalId} is not in a delivered-absence state`,
-        );
-      }
-
-      const archive = this.database.prepare(`
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
-          updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ?
-          AND internal_id = ?
-          AND system_id = ?
-          AND external_id = ?
-          AND state = 'MAPPED'
-      `);
-      archive.run(
-        input.entityId,
-        input.internalId,
-        sourceSystemId,
-        input.sourceExternalId,
-      );
-      archive.run(
-        input.entityId,
-        input.internalId,
-        targetSystemId,
-        input.targetExternalId,
-      );
-      this.database.prepare(`
-        UPDATE desired_projections
-        SET
-          delivered_projection = NULL,
-          delivered_at = CURRENT_TIMESTAMP,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ?
-          AND internal_id = ?
-          AND source_system_id = ?
-          AND source_external_id = ?
-          AND target_system_id = ?
-          AND source_present = 0
-      `).run(
-        input.entityId,
-        input.internalId,
-        sourceSystemId,
-        input.sourceExternalId,
-        targetSystemId,
-      );
-
-      const remainingRole = this.database.prepare(`
-        SELECT 1
-        FROM mappings
-        WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED'
-        UNION ALL
-        SELECT 1
-        FROM employees
-        WHERE manager_employee_id = ? AND deleted_at IS NULL
-        LIMIT 1
-      `).get(
-        input.entityId,
-        input.internalId,
-        input.internalId,
-      );
-      if (remainingRole !== undefined) return;
-
-      const employee = this.database.prepare(`
-        SELECT person_id
-        FROM employees
-        WHERE id = ? AND deleted_at IS NULL
-      `).get(input.internalId) as { person_id: string } | undefined;
-      if (employee === undefined) return;
-      this.database.prepare(`
-        UPDATE employees
-        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND deleted_at IS NULL
-      `).run(input.internalId);
-      this.database.prepare(`
-        UPDATE people
-        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-          AND deleted_at IS NULL
-          AND NOT EXISTS (
-            SELECT 1
-            FROM employees
-            WHERE person_id = people.id AND deleted_at IS NULL
-          )
-      `).run(employee.person_id);
-    })();
-  }
-
-  public reactivateEmployeeIdentity(internalId: string): void {
-    this.database.transaction(() => {
-      const employee = this.database.prepare(`
-        SELECT person_id
-        FROM employees
-        WHERE id = ?
-      `).get(internalId) as { person_id: string } | undefined;
-      if (employee === undefined) {
-        throw new Error(`Employee identity ${internalId} does not exist`);
-      }
-      this.database.prepare(`
-        UPDATE people
-        SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(employee.person_id);
-      this.database.prepare(`
-        UPDATE employees
-        SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(internalId);
-    })();
   }
 
   public replaceReconciliationMapping(

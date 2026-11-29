@@ -62,6 +62,7 @@ export interface AppClient {
     projection: Readonly<Record<string, unknown>>,
   ): Promise<void>;
   persistDeliveryState?(
+    operation: string,
     intent: {
       entityId: AppIdentifier;
       internalId: AppIdentifier;
@@ -188,6 +189,7 @@ export class AppDatabaseClient implements AppClient {
   }
 
   public async persistDeliveryState(
+    operation: string,
     intent: {
       entityId: AppIdentifier;
       internalId: AppIdentifier;
@@ -199,6 +201,28 @@ export class AppDatabaseClient implements AppClient {
     projection: Readonly<Record<string, unknown>> | undefined,
   ): Promise<void> {
     try {
+      if (this.entityPersistence.persistDeliveryState(this.database, {
+        operation,
+        entityId: String(intent.entityId),
+        internalId: String(intent.internalId),
+        targetSystem: this.entityPersistence.mappingSystemId(
+          intent.targetSystem,
+        ),
+        externalId: String(externalId),
+        ...(intent.sourceSystem === undefined
+          ? {}
+          : {
+              sourceSystem: this.entityPersistence.mappingSystemId(
+                intent.sourceSystem,
+              ),
+            }),
+        ...(intent.sourceExternalId === undefined
+          ? {}
+          : { sourceExternalId: String(intent.sourceExternalId) }),
+        ...(projection === undefined ? {} : { projection }),
+      })) {
+        return;
+      }
       this.database.transaction(() => {
         this.database.replaceMapping(
           String(intent.entityId),

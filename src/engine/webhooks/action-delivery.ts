@@ -365,43 +365,9 @@ export class ActionDelivery {
     intent: MappingIntent,
     externalId: string,
   ): Promise<void> {
-    if (operation === 'learning.deactivateEmployee') {
-      if (
-        intent.sourceSystem === undefined ||
-        intent.sourceExternalId === undefined
-      ) {
-        throw new Error(
-          'APP_CLIENT: Deactivation requires source mapping identity',
-        );
-      }
-      try {
-        this.db.finalizeEmployeeAbsence({
-          entityId: intent.entityId,
-          internalId: intent.internalId,
-          sourceSystem: intent.sourceSystem,
-          sourceExternalId: intent.sourceExternalId,
-          targetSystem: intent.targetSystem,
-          targetExternalId: externalId,
-        });
-      } catch (error) {
-        const code = (error as { code?: unknown } | null)?.code;
-        if (
-          code === 'SQLITE_BUSY' ||
-          code === 'SQLITE_LOCKED' ||
-          code === 'SQLITE_BUSY_RECOVERY'
-        ) {
-          throw new AppClientError(
-            'finalizeEmployeeAbsence',
-            'DATABASE_UNAVAILABLE',
-            error,
-          );
-        }
-        throw error;
-      }
-      return;
-    }
     if (this.options.appClient.persistDeliveryState !== undefined) {
       await this.options.appClient.persistDeliveryState(
+        operation,
         intent,
         externalId,
         intent.deliveredProjection,
