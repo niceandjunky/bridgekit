@@ -879,17 +879,27 @@ class SqliteAppPersistence implements AppPersistence {
 
   public beginSyncBootstrap(input: BeginSyncBootstrapInput): void {
     this.database.transaction(() => {
+      const schedule = this.database.prepare(`
+        SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
+        FROM sync_schedules
+        WHERE process_name = ?
+      `).get(input.processName) as { enabled: number } | undefined;
+      const scheduleWasEnabled = schedule?.enabled ?? null;
       this.database.prepare(`
         INSERT INTO sync_bootstrap_runs (
           id, process_name, source_system_id, target_system_id,
-          entity_id, sync_run_id, status
-        ) VALUES (?, ?, ?, ?, ?, ?, 'BOOTSTRAPPING')
+          entity_id, sync_run_id, status, schedule_was_enabled
+        ) VALUES (?, ?, ?, ?, ?, ?, 'BOOTSTRAPPING', ?)
         ON CONFLICT(id) DO UPDATE SET
           process_name = excluded.process_name,
           source_system_id = excluded.source_system_id,
           target_system_id = excluded.target_system_id,
           entity_id = excluded.entity_id,
           sync_run_id = excluded.sync_run_id,
+          schedule_was_enabled = COALESCE(
+            sync_bootstrap_runs.schedule_was_enabled,
+            excluded.schedule_was_enabled
+          ),
           status = 'BOOTSTRAPPING',
           report = NULL,
           error_message = NULL,
@@ -901,6 +911,7 @@ class SqliteAppPersistence implements AppPersistence {
         input.targetSystemId,
         input.entityId,
         input.syncRunId,
+        scheduleWasEnabled,
       );
       this.database.prepare(`
         UPDATE sync_schedules
@@ -931,6 +942,24 @@ class SqliteAppPersistence implements AppPersistence {
         throw new Error(
           `Sync Bootstrap run ${report.bootstrapRunId} was not found`,
         );
+      }
+      if (report.status === 'SUCCESS') {
+        const bootstrap = this.database.prepare(`
+          SELECT process_name, schedule_was_enabled
+          FROM sync_bootstrap_runs
+          WHERE id = ?
+        `).get(report.bootstrapRunId) as
+          | { process_name: string; schedule_was_enabled: number | null }
+          | undefined;
+        if (bootstrap?.schedule_was_enabled === 1) {
+          this.database.prepare(`
+            UPDATE sync_schedules
+            SET enabled = 1,
+                bootstrap_was_enabled = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `).run(bootstrap.process_name);
+        }
       }
       this.database.prepare(`
         DELETE FROM sync_bootstrap_outcomes

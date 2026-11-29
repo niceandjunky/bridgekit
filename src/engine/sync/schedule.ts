@@ -76,7 +76,12 @@ export class SyncScheduleService {
     if (this.requiresBootstrap(definition.processName)) {
       this.database.prepare(`
         UPDATE sync_schedules
-        SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+        SET bootstrap_was_enabled = COALESCE(
+              bootstrap_was_enabled,
+              enabled
+            ),
+            enabled = 0,
+            updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
       `).run(definition.processName);
     }

@@ -726,6 +726,16 @@ describe('employee Sync Bootstrap', () => {
       hr: { type: 'sqlite', connectionString: hrPath },
       learning: { type: 'sqlite', connectionString: learningPath },
     } as const;
+    const schedules = new SyncScheduleService(database);
+    schedules.register({
+      processName: 'hr-employees-learning',
+      sourceSystem: 'hr',
+      recurrence: { type: 'hourly', minute: 0 },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T10:30:00.000Z'));
+    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
+      false,
+    );
     await processSyncBootstrap(database, connections);
 
     const first = database.prepare(`
@@ -760,14 +770,6 @@ describe('employee Sync Bootstrap', () => {
       sync_run_id: first.sync_run_id,
       status: 'SUCCESS',
     });
-    const schedules = new SyncScheduleService(database);
-    schedules.register({
-      processName: 'hr-employees-learning',
-      sourceSystem: 'hr',
-      recurrence: { type: 'hourly', minute: 0 },
-      timeZone: 'UTC',
-    }, new Date('2026-01-10T10:30:00.000Z'));
-
     expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
       true,
     );
