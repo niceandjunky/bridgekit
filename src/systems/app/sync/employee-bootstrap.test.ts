@@ -661,18 +661,43 @@ describe('employee Sync Bootstrap', () => {
     `);
     learningDatabase.close();
 
-    await processSyncBootstrap(database, {
+    const connections = {
       hr: { type: 'sqlite', connectionString: hrPath },
       learning: { type: 'sqlite', connectionString: learningPath },
-    });
+    } as const;
+    await processSyncBootstrap(database, connections);
 
-    expect(database.prepare(`
-      SELECT status, report
+    const first = database.prepare(`
+      SELECT id, sync_run_id, status, report
       FROM sync_bootstrap_runs
       WHERE process_name = 'hr-employees-learning'
-    `).get()).toMatchObject({
+    `).get() as {
+      id: string;
+      sync_run_id: string;
+      status: string;
+      report: string;
+    };
+    expect(first).toMatchObject({
       status: 'AWAITING_REVIEW',
       report: expect.stringContaining('"outcome":"AUTO_MATCH"'),
+    });
+
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING',
+          completed_at = NULL
+      WHERE id = ?
+    `).run(first.id);
+    await processSyncBootstrap(database, connections);
+
+    expect(database.prepare(`
+      SELECT id, sync_run_id, status
+      FROM sync_bootstrap_runs
+      WHERE process_name = 'hr-employees-learning'
+    `).get()).toEqual({
+      id: first.id,
+      sync_run_id: first.sync_run_id,
+      status: 'AWAITING_REVIEW',
     });
   });
 });

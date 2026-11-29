@@ -875,6 +875,16 @@ class SqliteAppPersistence implements AppPersistence {
           id, process_name, source_system_id, target_system_id,
           entity_id, sync_run_id, status
         ) VALUES (?, ?, ?, ?, ?, ?, 'BOOTSTRAPPING')
+        ON CONFLICT(id) DO UPDATE SET
+          process_name = excluded.process_name,
+          source_system_id = excluded.source_system_id,
+          target_system_id = excluded.target_system_id,
+          entity_id = excluded.entity_id,
+          sync_run_id = excluded.sync_run_id,
+          status = 'BOOTSTRAPPING',
+          report = NULL,
+          error_message = NULL,
+          completed_at = NULL
       `).run(
         input.bootstrapRunId,
         input.processName,
@@ -912,6 +922,14 @@ class SqliteAppPersistence implements AppPersistence {
           `Sync Bootstrap run ${report.bootstrapRunId} was not found`,
         );
       }
+      this.database.prepare(`
+        DELETE FROM sync_bootstrap_outcomes
+        WHERE bootstrap_run_id = ?
+      `).run(report.bootstrapRunId);
+      this.database.prepare(`
+        DELETE FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+      `).run(report.bootstrapRunId);
       const insertOutcome = this.database.prepare(`
         INSERT INTO sync_bootstrap_outcomes (
           bootstrap_run_id, system_id, external_id, outcome,

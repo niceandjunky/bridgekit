@@ -55,6 +55,7 @@ export interface RunEmployeeBootstrapOptions {
   learningEmployeeSource: EmployeeSnapshotSource;
   contractRegistry?: ContractRegistry;
   processName?: string;
+  bootstrapRunId?: string;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
 }
@@ -79,7 +80,7 @@ export async function runEmployeeBootstrap(
   const database = options.appDatabase;
   const processName = options.processName ?? PROCESS_NAME;
   const syncRunId = options.syncRunId ?? randomUUID();
-  const bootstrapRunId = randomUUID();
+  const bootstrapRunId = options.bootstrapRunId ?? randomUUID();
 
   database.beginSyncBootstrap({
     bootstrapRunId,
