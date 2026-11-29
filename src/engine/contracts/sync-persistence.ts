@@ -27,6 +27,44 @@ export interface SyncBootstrapCounts {
   pendingManualReview: number;
 }
 
+export type SyncBootstrapReviewDecision =
+  | 'APPROVE_MAPPING'
+  | 'REJECT_PAIRING'
+  | 'CLASSIFY_LEARNING_ONLY';
+
+export interface ApproveBootstrapMappingInput {
+  bootstrapRunId: string;
+  sourceSystemRecordId: string;
+  targetSystemRecordId: string;
+  reviewer: string;
+  reason: string;
+}
+
+export interface ClassifyBootstrapLearningOnlyInput {
+  bootstrapRunId: string;
+  targetSystemRecordId: string;
+  classification: 'UNMANAGED';
+  reviewer: string;
+  reason: string;
+}
+
+export interface ActivateBootstrapReviewInput {
+  bootstrapRunId: string;
+  expectedSourcePollingRunId: string;
+  expectedTargetPollingRunId: string;
+  maximumSnapshotAgeMs: number;
+  reviewer: string;
+  reason: string;
+  now?: Date;
+}
+
+export interface ActivatedBootstrapReview {
+  bootstrapRunId: string;
+  status: 'SUCCESS';
+  sourcePollingRunId: string;
+  targetPollingRunId: string;
+}
+
 export interface SyncBootstrapReport {
   bootstrapRunId: string;
   processName: string;
@@ -51,6 +89,11 @@ export interface PersistedSyncBootstrapRun {
     | 'FAILED';
 }
 
+export interface PersistedSyncBootstrapSnapshots {
+  sourcePollingRunId: string;
+  targetPollingRunId: string;
+}
+
 export interface BeginSyncBootstrapInput {
   bootstrapRunId: string;
   processName: string;
@@ -73,5 +116,24 @@ export interface SyncBootstrapPersistence
   getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;
+  getSyncBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined;
   isSyncBootstrapRequired(processName: string): boolean;
+  resolveSyncBootstrapPairing(
+    input: ApproveBootstrapMappingInput,
+    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
+  ): BootstrapMappingDecisionResult;
+  classifySyncBootstrapLearningOnly(
+    input: ClassifyBootstrapLearningOnlyInput,
+  ): void;
+  activateSyncBootstrapReview(
+    input: ActivateBootstrapReviewInput,
+  ): ActivatedBootstrapReview;
+}
+
+export interface BootstrapMappingDecisionResult {
+  resolvedCaseCount: number;
+  sourceSystemRecordId: string;
+  targetSystemRecordId: string;
 }

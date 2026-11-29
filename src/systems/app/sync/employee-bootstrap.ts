@@ -58,6 +58,7 @@ export interface RunEmployeeBootstrapOptions {
   bootstrapRunId?: string;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
+  refreshSnapshot?: 'source' | 'target';
 }
 
 export interface EmployeeBootstrapProcess {
@@ -81,6 +82,17 @@ export async function runEmployeeBootstrap(
   const processName = options.processName ?? PROCESS_NAME;
   const syncRunId = options.syncRunId ?? randomUUID();
   const bootstrapRunId = options.bootstrapRunId ?? randomUUID();
+  const retainedSnapshots = options.refreshSnapshot === undefined
+    ? undefined
+    : database.getSyncBootstrapSnapshots(bootstrapRunId);
+  if (
+    options.refreshSnapshot !== undefined &&
+    retainedSnapshots === undefined
+  ) {
+    throw new Error(
+      `Sync Bootstrap run ${bootstrapRunId} has no retained snapshot pair`,
+    );
+  }
 
   database.beginSyncBootstrap({
     bootstrapRunId,
@@ -92,20 +104,23 @@ export async function runEmployeeBootstrap(
   });
 
   try {
-    const sourceSnapshot = await pollHrEmployees({
-      appDatabase: database,
-      hrEmployeeSource: options.hrEmployeeSource,
-      syncRunId,
-      allowEmptySnapshot: options.allowEmptySnapshot,
-      preserveMappings: true,
-    });
-    const targetPollingRunId = await pollLearningEmployeeSnapshot({
-      appDatabase: database,
-      learningEmployeeSource: options.learningEmployeeSource,
-      syncRunId,
-      allowEmptySnapshot: options.allowEmptySnapshot,
-    });
-    const sourcePollingRunId = sourceSnapshot.pollingRunId;
+    const sourcePollingRunId = options.refreshSnapshot === 'target'
+      ? retainedSnapshots!.sourcePollingRunId
+      : (await pollHrEmployees({
+          appDatabase: database,
+          hrEmployeeSource: options.hrEmployeeSource,
+          syncRunId,
+          allowEmptySnapshot: options.allowEmptySnapshot,
+          preserveMappings: true,
+        })).pollingRunId;
+    const targetPollingRunId = options.refreshSnapshot === 'source'
+      ? retainedSnapshots!.targetPollingRunId
+      : await pollLearningEmployeeSnapshot({
+          appDatabase: database,
+          learningEmployeeSource: options.learningEmployeeSource,
+          syncRunId,
+          allowEmptySnapshot: options.allowEmptySnapshot,
+        });
 
     async function pollLearningEmployeeSnapshot(
       options: Pick<RunEmployeeBootstrapOptions,

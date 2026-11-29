@@ -27,10 +27,17 @@ import { separateProcessingAndDelivery } from './migrations/013_separate_process
 import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
 import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
+import { migrateSyncBootstrapReview } from './migrations/017_sync_bootstrap_review.js';
 import type {
+  ActivateBootstrapReviewInput,
+  ActivatedBootstrapReview,
+  ApproveBootstrapMappingInput,
   BeginSyncBootstrapInput,
+  BootstrapMappingDecisionResult,
+  ClassifyBootstrapLearningOnlyInput,
   SyncBootstrapReport,
   PersistedSyncBootstrapRun,
+  PersistedSyncBootstrapSnapshots,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import type {
@@ -198,7 +205,20 @@ export interface AppPersistence {
   getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;
+  getSyncBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined;
   isSyncBootstrapRequired(processName: string): boolean;
+  resolveSyncBootstrapPairing(
+    input: ApproveBootstrapMappingInput,
+    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
+  ): BootstrapMappingDecisionResult;
+  classifySyncBootstrapLearningOnly(
+    input: ClassifyBootstrapLearningOnlyInput,
+  ): void;
+  activateSyncBootstrapReview(
+    input: ActivateBootstrapReviewInput,
+  ): ActivatedBootstrapReview;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
     systemId: string,
@@ -223,6 +243,223 @@ export interface AppPersistence {
   ): void;
   checkHealth(): void;
   close(): void;
+}
+
+interface BootstrapEvidenceLog {
+  id: string;
+  system_id: string;
+  external_id: string;
+  identity_projection: string;
+  transfer_projection: string;
+  polling_run_id: string;
+}
+
+interface BootstrapPairingReviewCase {
+  id: string;
+  system_id: string;
+  external_id: string;
+  candidate_ids: string;
+  proposal: string;
+}
+
+interface ReviewableBootstrapRun {
+  source_system_id: string;
+  target_system_id: string;
+  source_polling_run_id: string;
+  target_polling_run_id: string;
+}
+
+interface BootstrapPairingDecision {
+  sourceSystemRecordId: string;
+  targetSystemRecordId: string;
+  decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING';
+  reviewer: string;
+  reason: string;
+  sourcePollingRunId: string;
+  targetPollingRunId: string;
+  reviewedAt: string;
+}
+
+function addBootstrapPairingDecision(
+  reviewCase: BootstrapPairingReviewCase,
+  decision: BootstrapPairingDecision,
+  run: ReviewableBootstrapRun,
+): {
+  proposal: Record<string, unknown>;
+  state: 'OPEN' | 'RESOLVED';
+  decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING';
+  approvalValid: boolean;
+} {
+  const proposal = JSON.parse(
+    reviewCase.proposal,
+  ) as Record<string, unknown>;
+  const prior = Array.isArray(proposal.pairingDecisions)
+    ? proposal.pairingDecisions as BootstrapPairingDecision[]
+    : [];
+  const otherApproval = prior.find((entry) =>
+    entry.decision === 'APPROVE_MAPPING' &&
+    (
+      entry.sourceSystemRecordId !== decision.sourceSystemRecordId ||
+      entry.targetSystemRecordId !== decision.targetSystemRecordId
+    ),
+  );
+  if (decision.decision === 'APPROVE_MAPPING' && otherApproval !== undefined) {
+    throw new Error(
+      'Bootstrap record already has a different approved generated-ID mapping',
+    );
+  }
+  const decisions = [
+    ...prior.filter((entry) =>
+      entry.sourceSystemRecordId !== decision.sourceSystemRecordId ||
+      entry.targetSystemRecordId !== decision.targetSystemRecordId
+    ),
+    decision,
+  ];
+  const candidateIds = JSON.parse(reviewCase.candidate_ids) as string[];
+  const decisionForCandidate = (candidateId: string) =>
+    decisions.find((entry) =>
+      reviewCase.system_id === run.source_system_id
+        ? entry.sourceSystemRecordId === reviewCase.external_id &&
+          entry.targetSystemRecordId === candidateId
+        : entry.targetSystemRecordId === reviewCase.external_id &&
+          entry.sourceSystemRecordId === candidateId
+    );
+  const allCandidatesResolved = candidateIds.length > 0 &&
+    candidateIds.every((candidateId) =>
+      decisionForCandidate(candidateId) !== undefined
+    );
+  const approved = decisions.filter(({ decision: pairDecision }) =>
+    pairDecision === 'APPROVE_MAPPING'
+  );
+  const state = allCandidatesResolved && approved.length <= 1
+    ? 'RESOLVED'
+    : 'OPEN';
+  const selectedApproval = approved[0];
+  if (selectedApproval === undefined) {
+    delete proposal.approvedSourceSystemRecordId;
+    delete proposal.approvedTargetSystemRecordId;
+    proposal.rejectedSourceSystemRecordId =
+      decision.sourceSystemRecordId;
+    proposal.rejectedTargetSystemRecordId =
+      decision.targetSystemRecordId;
+  } else {
+    proposal.approvedSourceSystemRecordId =
+      selectedApproval.sourceSystemRecordId;
+    proposal.approvedTargetSystemRecordId =
+      selectedApproval.targetSystemRecordId;
+  }
+  proposal.pairingDecisions = decisions;
+  return {
+    proposal,
+    state,
+    decision: state === 'RESOLVED' && approved.length === 0
+      ? 'REJECT_PAIRING'
+      : 'APPROVE_MAPPING',
+    approvalValid: state === 'RESOLVED',
+  };
+}
+
+function parseSqlTimestamp(value: string): Date {
+  return new Date(`${value.replace(' ', 'T')}Z`);
+}
+
+function buildBootstrapEvidence(
+  record: {
+    systemId: string;
+    externalId: string;
+    candidateIds: string[];
+  },
+  logsByRecord: ReadonlyMap<string, BootstrapEvidenceLog>,
+): Record<string, unknown> {
+  const ownLog = logsByRecord.get(
+    `${record.systemId}:${record.externalId}`,
+  );
+  if (ownLog === undefined) {
+    throw new Error(
+      `Bootstrap Sync Log ${record.systemId}:${record.externalId} was not found`,
+    );
+  }
+  const candidates = [...logsByRecord.values()]
+    .filter((candidate) =>
+      candidate.system_id !== record.systemId &&
+      record.candidateIds.includes(candidate.external_id),
+    )
+    .map((candidate) => ({
+      systemId: candidate.system_id,
+      systemRecordId: candidate.external_id,
+      syncLogId: candidate.id,
+      pollingRunId: candidate.polling_run_id,
+      normalized: JSON.parse(candidate.identity_projection),
+    }))
+    .sort((left, right) =>
+      left.systemRecordId.localeCompare(right.systemRecordId),
+    );
+  return {
+    systemId: ownLog.system_id,
+    systemRecordId: ownLog.external_id,
+    syncLogId: ownLog.id,
+    pollingRunId: ownLog.polling_run_id,
+    normalized: JSON.parse(ownLog.identity_projection),
+    candidates,
+  };
+}
+
+function buildBootstrapProposal(
+  record: SyncBootstrapReport['records'][number],
+  evidence: Record<string, unknown>,
+  sourceLog: BootstrapEvidenceLog | undefined,
+  sourceSystemId: string,
+  targetSystemId: string,
+): Record<string, unknown> {
+  if (record.outcome === 'UNMANAGED') {
+    return {
+      kind: 'CLASSIFY_TARGET',
+      classification: 'UNMANAGED',
+      systemRecordId: record.externalId,
+      stale: true,
+      staleLabel: 'LAST_OBSERVED_CANDIDATE_EVIDENCE',
+    };
+  }
+  if (record.outcome === 'PLANNED_CREATE') {
+    return {
+      kind: 'CREATE',
+      sourceSystemRecordId: record.externalId,
+      payload: sourceLog === undefined
+        ? {}
+        : JSON.parse(sourceLog.transfer_projection),
+    };
+  }
+  const candidates = evidence.candidates as Array<{
+    systemId: string;
+    systemRecordId: string;
+  }>;
+  const targetCandidates = candidates
+    .filter(({ systemId }) => systemId === targetSystemId)
+    .map(({ systemRecordId }) => systemRecordId);
+  const sourceCandidates = candidates
+    .filter(({ systemId }) => systemId === sourceSystemId)
+    .map(({ systemRecordId }) => systemRecordId);
+  const isSourceRecord = record.systemId === sourceSystemId;
+  const sourceSystemRecordId = isSourceRecord
+    ? record.externalId
+    : sourceCandidates[0];
+  const candidateSystemRecordIds = isSourceRecord
+    ? targetCandidates
+    : sourceCandidates;
+  return {
+    kind: record.outcome === 'AUTO_MATCH'
+      ? 'APPROVE_MAPPING'
+      : 'REVIEW_MAPPING',
+    sourceSystemRecordId,
+    targetSystemRecordId: isSourceRecord
+      ? targetCandidates[0]
+      : record.externalId,
+    candidateSystemRecordIds,
+    mappingKey: 'System Record ID',
+    payload: sourceLog === undefined
+      ? {}
+      : JSON.parse(sourceLog.transfer_projection),
+  };
 }
 
 export interface DatabaseConnection extends AppPersistence {
@@ -950,22 +1187,134 @@ class SqliteAppPersistence implements AppPersistence {
         WHERE bootstrap_run_id = ?
       `).run(report.bootstrapRunId);
       this.database.prepare(`
-        DELETE FROM sync_bootstrap_review_cases
+        UPDATE sync_bootstrap_review_cases
+        SET required_for_activation = 0,
+            snapshot_status = 'STALE',
+            updated_at = CURRENT_TIMESTAMP
         WHERE bootstrap_run_id = ?
       `).run(report.bootstrapRunId);
       const insertOutcome = this.database.prepare(`
         INSERT INTO sync_bootstrap_outcomes (
           bootstrap_run_id, system_id, external_id, outcome,
-          reason, candidate_ids
-        ) VALUES (?, ?, ?, ?, ?, ?)
+          reason, candidate_ids, evidence, proposal
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertReviewCase = this.database.prepare(`
         INSERT INTO sync_bootstrap_review_cases (
           id, bootstrap_run_id, system_id, external_id,
-          reason, candidate_ids
-        ) VALUES (?, ?, ?, ?, ?, ?)
+          reason, candidate_ids, evidence, proposal, outcome,
+          required_for_activation, snapshot_status, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CURRENT', CURRENT_TIMESTAMP)
+        ON CONFLICT(bootstrap_run_id, system_id, external_id) DO UPDATE SET
+          reason = excluded.reason,
+          candidate_ids = excluded.candidate_ids,
+          evidence = excluded.evidence,
+          proposal = json_set(
+            CASE sync_bootstrap_review_cases.decision
+              WHEN 'APPROVE_MAPPING' THEN json_set(
+                excluded.proposal,
+                '$.approvedSourceSystemRecordId',
+                json_extract(
+                  sync_bootstrap_review_cases.proposal,
+                  '$.approvedSourceSystemRecordId'
+                ),
+                '$.approvedTargetSystemRecordId',
+                json_extract(
+                  sync_bootstrap_review_cases.proposal,
+                  '$.approvedTargetSystemRecordId'
+                )
+              )
+              WHEN 'REJECT_PAIRING' THEN json_set(
+                excluded.proposal,
+                '$.rejectedSourceSystemRecordId',
+                json_extract(
+                  sync_bootstrap_review_cases.proposal,
+                  '$.rejectedSourceSystemRecordId'
+                ),
+                '$.rejectedTargetSystemRecordId',
+                json_extract(
+                  sync_bootstrap_review_cases.proposal,
+                  '$.rejectedTargetSystemRecordId'
+                )
+              )
+              WHEN 'CLASSIFY_LEARNING_ONLY' THEN json_set(
+                excluded.proposal,
+                '$.approvedClassification',
+                json_extract(
+                  sync_bootstrap_review_cases.proposal,
+                  '$.approvedClassification'
+                )
+              )
+              ELSE excluded.proposal
+            END,
+            '$.pairingDecisions',
+            json_extract(
+              sync_bootstrap_review_cases.proposal,
+              '$.pairingDecisions'
+            )
+          ),
+          outcome = excluded.outcome,
+          required_for_activation = 1,
+          snapshot_status = 'CURRENT',
+          approval_valid = CASE
+            WHEN sync_bootstrap_review_cases.approval_valid = 1
+              AND sync_bootstrap_review_cases.approved_target_polling_run_id = ?
+              AND (
+                excluded.outcome = 'UNMANAGED'
+                OR sync_bootstrap_review_cases
+                  .approved_source_polling_run_id = ?
+              )
+              AND sync_bootstrap_review_cases.evidence = excluded.evidence
+              AND json_remove(
+                sync_bootstrap_review_cases.proposal,
+                '$.approvedSourceSystemRecordId',
+                '$.approvedTargetSystemRecordId',
+                '$.rejectedSourceSystemRecordId',
+                '$.rejectedTargetSystemRecordId',
+                '$.approvedClassification',
+                '$.reviewer',
+                '$.reason',
+                '$.reviewedAt',
+                '$.pairingDecisions'
+              ) = excluded.proposal
+            THEN 1
+            ELSE 0
+          END,
+          updated_at = CURRENT_TIMESTAMP
       `);
+      const snapshotLogs = this.database.prepare(`
+        SELECT id, system_id, external_id, identity_projection,
+               transfer_projection, polling_run_id
+        FROM sync_logs
+        WHERE polling_run_id IN (?, ?)
+      `).all(
+        report.sourcePollingRunId,
+        report.targetPollingRunId,
+      ) as BootstrapEvidenceLog[];
+      const logsByRecord = new Map(
+        snapshotLogs.map((log) => [
+          `${log.system_id}:${log.external_id}`,
+          log,
+        ]),
+      );
       for (const record of report.records) {
+        const evidence = buildBootstrapEvidence(record, logsByRecord);
+        const proposal = buildBootstrapProposal(
+          record,
+          evidence,
+          snapshotLogs.find(
+            ({ system_id, external_id }) =>
+              system_id === report.sourceSystemId &&
+              (
+                external_id === record.externalId ||
+                record.candidateIds.includes(external_id)
+              ),
+          ),
+          report.sourceSystemId,
+          report.targetSystemId,
+        );
+        const evidenceJson = JSON.stringify(evidence);
+        const proposalJson = JSON.stringify(proposal);
         insertOutcome.run(
           report.bootstrapRunId,
           record.systemId,
@@ -973,8 +1322,13 @@ class SqliteAppPersistence implements AppPersistence {
           record.outcome,
           record.reason,
           JSON.stringify(record.candidateIds),
+          evidenceJson,
+          proposalJson,
         );
-        if (record.outcome === 'PENDING_MANUAL_REVIEW') {
+        if (
+          record.outcome === 'PENDING_MANUAL_REVIEW' ||
+          record.outcome === 'UNMANAGED'
+        ) {
           insertReviewCase.run(
             randomUUID(),
             report.bootstrapRunId,
@@ -982,9 +1336,26 @@ class SqliteAppPersistence implements AppPersistence {
             record.externalId,
             record.reason,
             JSON.stringify(record.candidateIds),
+            evidenceJson,
+            proposalJson,
+            record.outcome,
+            report.targetPollingRunId,
+            report.sourcePollingRunId,
           );
         }
       }
+      this.database.prepare(`
+        UPDATE sync_bootstrap_review_cases
+        SET state = CASE approval_valid
+          WHEN 1 THEN 'RESOLVED'
+          ELSE 'OPEN'
+        END,
+        updated_at = CURRENT_TIMESTAMP
+        WHERE bootstrap_run_id = ?
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+      `).run(report.bootstrapRunId);
+      this.advanceSyncBootstrapIfReady(report.bootstrapRunId);
     })();
   }
 
@@ -1022,6 +1393,29 @@ class SqliteAppPersistence implements AppPersistence {
         };
   }
 
+  public getSyncBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined {
+    const row = this.database.prepare(`
+      SELECT source_polling_run_id, target_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+        AND source_polling_run_id IS NOT NULL
+        AND target_polling_run_id IS NOT NULL
+    `).get(bootstrapRunId) as
+      | {
+          source_polling_run_id: string;
+          target_polling_run_id: string;
+        }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : {
+          sourcePollingRunId: row.source_polling_run_id,
+          targetPollingRunId: row.target_polling_run_id,
+        };
+  }
+
   public isSyncBootstrapRequired(processName: string): boolean {
     const active = this.database.prepare(`
       SELECT 1
@@ -1043,6 +1437,425 @@ class SqliteAppPersistence implements AppPersistence {
         AND status = 'SUCCESS'
       LIMIT 1
     `).get(processName) === undefined;
+  }
+
+  public resolveSyncBootstrapPairing(
+    input: ApproveBootstrapMappingInput,
+    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
+  ): BootstrapMappingDecisionResult {
+    const reviewer = input.reviewer.trim();
+    const reason = input.reason.trim();
+    if (reviewer.length === 0 || reason.length === 0) {
+      throw new Error('Bootstrap review requires a reviewer and reason');
+    }
+
+    return this.database.transaction(() => {
+      const run = this.getReviewableBootstrapRun(input.bootstrapRunId);
+      const cases = this.database.prepare(`
+        SELECT id, system_id, external_id, candidate_ids, proposal
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+      `).all(input.bootstrapRunId) as BootstrapPairingReviewCase[];
+      const selected = cases.filter((reviewCase) => {
+        const candidates = JSON.parse(reviewCase.candidate_ids) as string[];
+        return (
+          reviewCase.system_id === run.source_system_id &&
+          reviewCase.external_id === input.sourceSystemRecordId &&
+          candidates.includes(input.targetSystemRecordId)
+        ) || (
+          reviewCase.system_id === run.target_system_id &&
+          reviewCase.external_id === input.targetSystemRecordId &&
+          candidates.includes(input.sourceSystemRecordId)
+        );
+      });
+      if (selected.length !== 2) {
+        throw new Error(
+          `Bootstrap mapping ${input.sourceSystemRecordId} -> ` +
+            `${input.targetSystemRecordId} is not a current review pairing`,
+        );
+      }
+
+      for (const reviewCase of selected) {
+        const proposal = addBootstrapPairingDecision(
+          reviewCase,
+          {
+            sourceSystemRecordId: input.sourceSystemRecordId,
+            targetSystemRecordId: input.targetSystemRecordId,
+            decision,
+            reviewer,
+            reason,
+            sourcePollingRunId: run.source_polling_run_id,
+            targetPollingRunId: run.target_polling_run_id,
+            reviewedAt: new Date().toISOString(),
+          },
+          run,
+        );
+        this.database.prepare(`
+          UPDATE sync_bootstrap_review_cases
+          SET state = ?,
+              decision = ?,
+              decision_reason = ?,
+              reviewer = ?,
+              decided_at = CURRENT_TIMESTAMP,
+              approved_source_polling_run_id = ?,
+              approved_target_polling_run_id = ?,
+              approval_valid = ?,
+              proposal = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(
+          proposal.state,
+          proposal.decision,
+          reason,
+          reviewer,
+          run.source_polling_run_id,
+          run.target_polling_run_id,
+          proposal.approvalValid ? 1 : 0,
+          JSON.stringify(proposal.proposal),
+          reviewCase.id,
+        );
+      }
+      if (decision === 'APPROVE_MAPPING') {
+        this.database.prepare(`
+          UPDATE sync_bootstrap_outcomes
+          SET proposal = json_set(
+            proposal,
+            '$.approvedMapping',
+            json_object(
+              'sourceSystemRecordId', ?,
+              'targetSystemRecordId', ?,
+              'mappingKey', 'System Record ID'
+            )
+          )
+          WHERE bootstrap_run_id = ?
+            AND (
+              (system_id = ? AND external_id = ?)
+              OR (system_id = ? AND external_id = ?)
+            )
+        `).run(
+          input.sourceSystemRecordId,
+          input.targetSystemRecordId,
+          input.bootstrapRunId,
+          run.source_system_id,
+          input.sourceSystemRecordId,
+          run.target_system_id,
+          input.targetSystemRecordId,
+        );
+      } else {
+        this.database.prepare(`
+          UPDATE sync_bootstrap_outcomes
+          SET proposal = json_remove(proposal, '$.approvedMapping')
+          WHERE bootstrap_run_id = ?
+            AND json_extract(
+              proposal,
+              '$.approvedMapping.targetSystemRecordId'
+            ) = ?
+            AND (
+              (system_id = ? AND external_id = ?)
+              OR (system_id = ? AND external_id = ?)
+            )
+        `).run(
+          input.bootstrapRunId,
+          input.targetSystemRecordId,
+          run.source_system_id,
+          input.sourceSystemRecordId,
+          run.target_system_id,
+          input.targetSystemRecordId,
+        );
+      }
+      this.advanceSyncBootstrapIfReady(input.bootstrapRunId);
+      return {
+        resolvedCaseCount: selected.length,
+        sourceSystemRecordId: input.sourceSystemRecordId,
+        targetSystemRecordId: input.targetSystemRecordId,
+      };
+    })();
+  }
+
+  public classifySyncBootstrapLearningOnly(
+    input: ClassifyBootstrapLearningOnlyInput,
+  ): void {
+    const reviewer = input.reviewer.trim();
+    const reason = input.reason.trim();
+    if (reviewer.length === 0 || reason.length === 0) {
+      throw new Error('Bootstrap review requires a reviewer and reason');
+    }
+
+    this.database.transaction(() => {
+      const run = this.getReviewableBootstrapRun(input.bootstrapRunId);
+      const reviewCase = this.database.prepare(`
+        SELECT id, proposal
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+          AND system_id = ?
+          AND external_id = ?
+          AND outcome = 'UNMANAGED'
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+      `).get(
+        input.bootstrapRunId,
+        run.target_system_id,
+        input.targetSystemRecordId,
+      ) as { id: string; proposal: string } | undefined;
+      if (reviewCase === undefined) {
+        throw new Error(
+          `Learning-only record ${input.targetSystemRecordId} ` +
+            'is not a current bootstrap review case',
+        );
+      }
+      const proposal = JSON.parse(
+        reviewCase.proposal,
+      ) as Record<string, unknown>;
+      this.database.prepare(`
+        UPDATE sync_bootstrap_review_cases
+        SET state = 'RESOLVED',
+            decision = 'CLASSIFY_LEARNING_ONLY',
+            decision_reason = ?,
+            reviewer = ?,
+            decided_at = CURRENT_TIMESTAMP,
+            approved_source_polling_run_id = ?,
+            approved_target_polling_run_id = ?,
+            approval_valid = 1,
+            proposal = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(
+        reason,
+        reviewer,
+        run.source_polling_run_id,
+        run.target_polling_run_id,
+        JSON.stringify({
+          ...proposal,
+          approvedClassification: input.classification,
+          reviewer,
+          reason,
+          reviewedAt: new Date().toISOString(),
+        }),
+        reviewCase.id,
+      );
+      this.database.prepare(`
+        UPDATE sync_bootstrap_outcomes
+        SET proposal = json_set(
+          proposal,
+          '$.approvedClassification',
+          ?
+        )
+        WHERE bootstrap_run_id = ?
+          AND system_id = ?
+          AND external_id = ?
+      `).run(
+        input.classification,
+        input.bootstrapRunId,
+        run.target_system_id,
+        input.targetSystemRecordId,
+      );
+      this.advanceSyncBootstrapIfReady(input.bootstrapRunId);
+    })();
+  }
+
+  public activateSyncBootstrapReview(
+    input: ActivateBootstrapReviewInput,
+  ): ActivatedBootstrapReview {
+    const reviewer = input.reviewer.trim();
+    const reason = input.reason.trim();
+    const now = input.now ?? new Date();
+    if (
+      reviewer.length === 0 ||
+      reason.length === 0 ||
+      !Number.isFinite(input.maximumSnapshotAgeMs) ||
+      input.maximumSnapshotAgeMs < 0 ||
+      !Number.isFinite(now.getTime())
+    ) {
+      throw new Error(
+        'Bootstrap activation requires a reviewer, reason, valid time, ' +
+          'and non-negative maximum age',
+      );
+    }
+
+    return this.database.transaction(() => {
+      const run = this.database.prepare(`
+        SELECT process_name, source_polling_run_id, target_polling_run_id
+        FROM sync_bootstrap_runs
+        WHERE id = ?
+          AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
+      `).get(input.bootstrapRunId) as
+        | {
+            process_name: string;
+            source_polling_run_id: string | null;
+            target_polling_run_id: string | null;
+          }
+        | undefined;
+      if (
+        run === undefined ||
+        run.source_polling_run_id !== input.expectedSourcePollingRunId ||
+        run.target_polling_run_id !== input.expectedTargetPollingRunId
+      ) {
+        throw new Error('Bootstrap activation snapshot versions do not match');
+      }
+      if (this.syncBootstrapNeedsReview(
+        input.bootstrapRunId,
+        run.source_polling_run_id,
+        run.target_polling_run_id,
+      )) {
+        throw new Error(
+          'Bootstrap activation has unresolved bootstrap review cases',
+        );
+      }
+      const pollingRuns = this.database.prepare(`
+        SELECT id, completed_at
+        FROM polling_runs
+        WHERE id IN (?, ?)
+          AND status = 'SUCCESS'
+      `).all(
+        run.source_polling_run_id,
+        run.target_polling_run_id,
+      ) as Array<{ id: string; completed_at: string }>;
+      if (
+        pollingRuns.length !== 2 ||
+        pollingRuns.some(({ completed_at }) =>
+          now.getTime() - parseSqlTimestamp(completed_at).getTime() >
+            input.maximumSnapshotAgeMs
+        )
+      ) {
+        throw new Error(
+          'Bootstrap activation exceeds the snapshot maximum age',
+        );
+      }
+
+      const updated = this.database.prepare(`
+        UPDATE sync_bootstrap_runs
+        SET status = 'SUCCESS',
+            activated_by = ?,
+            activation_reason = ?,
+            activated_source_polling_run_id = source_polling_run_id,
+            activated_target_polling_run_id = target_polling_run_id,
+            maximum_snapshot_age_ms = ?,
+            activated_at = CURRENT_TIMESTAMP,
+            completed_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+          AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
+      `).run(
+        reviewer,
+        reason,
+        input.maximumSnapshotAgeMs,
+        input.bootstrapRunId,
+      );
+      if (updated.changes !== 1) {
+        throw new Error('Sync Bootstrap run is not awaiting activation');
+      }
+      this.database.prepare(`
+        UPDATE sync_schedules
+        SET enabled = 1, updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ?
+          AND EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE sync_bootstrap_runs.id = ?
+              AND sync_bootstrap_runs.schedule_was_enabled = 1
+          )
+      `).run(run.process_name, input.bootstrapRunId);
+
+      return {
+        bootstrapRunId: input.bootstrapRunId,
+        status: 'SUCCESS' as const,
+        sourcePollingRunId: run.source_polling_run_id,
+        targetPollingRunId: run.target_polling_run_id,
+      };
+    })();
+  }
+
+  private getReviewableBootstrapRun(
+    bootstrapRunId: string,
+  ): ReviewableBootstrapRun {
+    const run = this.database.prepare(`
+      SELECT source_system_id, target_system_id,
+             source_polling_run_id, target_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+        AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
+    `).get(bootstrapRunId) as
+      | {
+          source_system_id: string;
+          target_system_id: string;
+          source_polling_run_id: string | null;
+          target_polling_run_id: string | null;
+        }
+      | undefined;
+    if (
+      run === undefined ||
+      run.source_polling_run_id === null ||
+      run.target_polling_run_id === null
+    ) {
+      throw new Error(
+        `Sync Bootstrap run ${bootstrapRunId} is not reviewable`,
+      );
+    }
+    return {
+      ...run,
+      source_polling_run_id: run.source_polling_run_id,
+      target_polling_run_id: run.target_polling_run_id,
+    };
+  }
+
+  private syncBootstrapNeedsReview(
+    bootstrapRunId: string,
+    sourcePollingRunId: string,
+    targetPollingRunId: string,
+  ): boolean {
+    return this.database.prepare(`
+      SELECT id
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND required_for_activation = 1
+        AND snapshot_status = 'CURRENT'
+        AND (
+          state <> 'RESOLVED'
+          OR approval_valid <> 1
+          OR approved_target_polling_run_id <> ?
+          OR (
+            outcome <> 'UNMANAGED'
+            AND approved_source_polling_run_id <> ?
+          )
+        )
+      LIMIT 1
+    `).get(
+      bootstrapRunId,
+      targetPollingRunId,
+      sourcePollingRunId,
+    ) !== undefined;
+  }
+
+  private advanceSyncBootstrapIfReady(bootstrapRunId: string): void {
+    const run = this.database.prepare(`
+      SELECT source_polling_run_id, target_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(bootstrapRunId) as
+      | {
+          source_polling_run_id: string | null;
+          target_polling_run_id: string | null;
+        }
+      | undefined;
+    if (
+      run === undefined ||
+      run.source_polling_run_id === null ||
+      run.target_polling_run_id === null ||
+      this.syncBootstrapNeedsReview(
+        bootstrapRunId,
+        run.source_polling_run_id,
+        run.target_polling_run_id,
+      )
+    ) {
+      return;
+    }
+    this.database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'AWAITING_ACTIVATION'
+      WHERE id = ?
+        AND status = 'AWAITING_REVIEW'
+    `).run(bootstrapRunId);
   }
 
   public listLatestSyncLogs(
@@ -1512,6 +2325,11 @@ function runMigrations(
       version: 17,
       name: 'Persist Sync Bootstrap state and reports',
       fn: migrateSyncBootstrap,
+    },
+    {
+      version: 18,
+      name: 'Persist Sync Bootstrap review evidence and decisions',
+      fn: migrateSyncBootstrapReview,
     },
   ];
 

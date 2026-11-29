@@ -177,7 +177,7 @@ describe('employee Sync Bootstrap', () => {
     expect(database.prepare(`
       SELECT COUNT(*) AS count
       FROM sync_bootstrap_review_cases
-    `).get()).toEqual({ count: 1 });
+    `).get()).toEqual({ count: 2 });
   });
 
   it('requires both complete snapshots before reconciliation', async () => {
@@ -218,6 +218,103 @@ describe('employee Sync Bootstrap', () => {
     expect(database.prepare(
       'SELECT COUNT(*) AS count FROM actions',
     ).get()).toEqual({ count: 0 });
+  });
+
+  it('persists generated record evidence and proposals for operator review', async () => {
+    const database = createDatabase();
+
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 101,
+          employeeId: 'EMP-101',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'hr@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 'learning-generated-7',
+            employeeId: 'EMP-101',
+            firstName: 'Ada',
+            lastName: 'Lovelace',
+            email: 'target@example.com',
+          },
+          {
+            id: 'learning-generated-unmanaged',
+            firstName: 'Other',
+            lastName: 'Person',
+            email: 'other@example.com',
+          },
+        ],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    const reviews = database.prepare(`
+      SELECT system_id, external_id, reason, evidence, proposal,
+             required_for_activation
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+      ORDER BY system_id, external_id
+    `).all(report.bootstrapRunId) as Array<{
+      system_id: string;
+      external_id: string;
+      reason: string;
+      evidence: string;
+      proposal: string;
+      required_for_activation: number;
+    }>;
+
+    expect(reviews).toHaveLength(3);
+    const hrReview = reviews.find(
+      ({ system_id }) => system_id === 'system-hr',
+    );
+    expect(hrReview).toMatchObject({
+      external_id: '101',
+      reason: 'MAPPING_CONFLICT',
+      required_for_activation: 1,
+    });
+    expect(JSON.parse(hrReview!.evidence)).toMatchObject({
+      systemRecordId: '101',
+      normalized: {
+        employeeId: 'emp-101',
+        email: 'hr@example.com',
+        firstName: 'ada',
+        lastName: 'lovelace',
+      },
+      candidates: [{
+        systemRecordId: 'learning-generated-7',
+        systemId: 'system-learning',
+        normalized: {
+          employeeId: 'emp-101',
+          email: 'target@example.com',
+        },
+      }],
+    });
+    expect(JSON.parse(hrReview!.proposal)).toMatchObject({
+      kind: 'REVIEW_MAPPING',
+      sourceSystemRecordId: '101',
+      candidateSystemRecordIds: ['learning-generated-7'],
+      mappingKey: 'System Record ID',
+    });
+
+    const learningOnly = reviews.find(
+      ({ external_id }) => external_id === 'learning-generated-unmanaged',
+    );
+    expect(learningOnly).toMatchObject({
+      system_id: 'system-learning',
+      required_for_activation: 1,
+    });
+    expect(JSON.parse(learningOnly!.proposal)).toMatchObject({
+      kind: 'CLASSIFY_TARGET',
+      classification: 'UNMANAGED',
+      stale: true,
+      staleLabel: 'LAST_OBSERVED_CANDIDATE_EVIDENCE',
+    });
   });
 
   it('reviews duplicate and ambiguous candidates without Actions', async () => {
