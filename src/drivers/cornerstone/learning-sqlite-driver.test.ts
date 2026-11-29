@@ -113,6 +113,7 @@ describe('LearningSqliteDriver', () => {
       operation: 'learning.updateEmployee',
       targetId: '1',
       payload: {
+        employeeId: 'employee-2',
         firstName: 'Avery-Rose',
         department: 'Engineering',
         managerId: 'learning-manager-9',
@@ -129,7 +130,7 @@ describe('LearningSqliteDriver', () => {
     });
     expect(fixture.prepare('SELECT * FROM employees').get()).toEqual({
       id: 1,
-      employeeId: 'employee-1',
+      employeeId: 'employee-2',
       firstName: 'Avery-Rose',
       lastName: 'Stone',
       email: 'avery@example.test',

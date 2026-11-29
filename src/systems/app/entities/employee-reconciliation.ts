@@ -87,6 +87,7 @@ interface CandidateMatch {
 interface ReconciliationIdentityPlan {
   internalId?: string;
   record: Record<string, unknown>;
+  employeeId?: string;
 }
 
 interface ReconciliationMappingPlan {
@@ -265,6 +266,7 @@ export async function reconcileEmployeeRecords(
         const identity = createIdentityPlan(
           sourceGroup.source.record,
           internalId,
+          true,
         );
         const violatesMappedExclusivity =
           internalId !== undefined && (hasOtherMappedExternalRecord(
@@ -326,7 +328,11 @@ export async function reconcileEmployeeRecords(
         queueMapping(
           desiredMappings,
           parsed.log,
-          createIdentityPlan(parsed.record, internalId),
+          createIdentityPlan(
+            parsed.record,
+            internalId,
+            parsed.log.system_id === dependencies.sourceSystemId,
+          ),
           'UNMAPPED',
         );
         outcomes.set(parsed.log.id, 'UNMAPPED');
@@ -422,6 +428,17 @@ export async function reconcileEmployeeRecords(
       for (const mappings of desiredMappings.values()) {
         for (const mapping of mappings) {
           const internalId = resolveIdentityPlan(database, mapping.identity);
+          if (
+            mapping.log.system_id === dependencies.sourceSystemId &&
+            mapping.identity.employeeId !== undefined
+          ) {
+            entityPersistence.updateProjection(
+              database,
+              'Employee',
+              internalId,
+              { employeeId: mapping.identity.employeeId },
+            );
+          }
           const resolved = {
             log: mapping.log,
             internalId,
@@ -577,6 +594,7 @@ function queuePendingGroup(
             sharedPendingIdentities.has(pendingIdentity)
             ? undefined
             : activeIdentity,
+          parsed.log.system_id === dependencies.sourceSystemId,
         ),
         'PENDING_MANUAL_REVIEW',
       );
@@ -693,9 +711,11 @@ function upsertMapping(
 function materialiseEmployeeIdentity(
   database: ReconciliationPersistence,
   record: Record<string, unknown>,
+  employeeId?: string,
 ): string {
   return entityPersistence.materialize(database, {
     entityId: 'entity-employee',
+    employeeId,
     person: {
       firstName: stringValue(record.firstName),
       lastName: stringValue(record.lastName),
@@ -707,15 +727,26 @@ function materialiseEmployeeIdentity(
 function createIdentityPlan(
   record: Record<string, unknown>,
   internalId?: string,
+  authoritativeEmployeeId = false,
 ): ReconciliationIdentityPlan {
-  return { record, internalId };
+  return {
+    record,
+    internalId,
+    ...(authoritativeEmployeeId && stringValue(record.employeeId) !== undefined
+      ? { employeeId: stringValue(record.employeeId) }
+      : {}),
+  };
 }
 
 function resolveIdentityPlan(
   database: ReconciliationPersistence,
   identity: ReconciliationIdentityPlan,
 ): string {
-  identity.internalId ??= materialiseEmployeeIdentity(database, identity.record);
+  identity.internalId ??= materialiseEmployeeIdentity(
+    database,
+    identity.record,
+    identity.employeeId,
+  );
   return identity.internalId;
 }
 

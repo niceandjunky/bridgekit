@@ -51,7 +51,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
     const adapter = new HrNewEmployeeJoinsToLearningAdapter();
     const source = trigger({
       id: 42,
-      employeeId: ' EMP-42 ',
+      employeeId: 1234,
       managerId: undefined,
     });
     const adapterContext = context(appClient);
@@ -60,13 +60,13 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
     expect(adapter.transform(source, prepared, adapterContext)).toMatchObject({
       payload: {
-        employeeId: 'emp-42',
+        employeeId: '1234',
       },
       mappingIntent: {
         sourceExternalId: '42',
       },
       materializationIntent: {
-        employeeId: 'emp-42',
+        employeeId: '1234',
         sourceExternalId: '42',
       },
     });

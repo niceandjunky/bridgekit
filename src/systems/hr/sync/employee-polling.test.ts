@@ -84,11 +84,11 @@ describe('polling processes', () => {
   it('validates employee identifier fields', () => {
     expect(EmployeeSchema.parse({
       id: 1,
-      employeeId: ' EMP-1 ',
+      employeeId: 101,
       email: 'jane@example.com',
     })).toEqual({
       id: 1,
-      employeeId: 'emp-1',
+      employeeId: '101',
       email: 'jane@example.com',
     });
 

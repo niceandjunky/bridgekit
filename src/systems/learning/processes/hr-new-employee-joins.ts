@@ -89,6 +89,16 @@ export class HrNewEmployeeJoinsToLearningAdapter
       'hr',
       String(employee.systemRecordId),
     );
+    if (
+      canonicalEmployeeId !== null &&
+      employee.employeeId !== undefined
+    ) {
+      await context.appClient.updateCanonicalProjection(
+        'Employee',
+        canonicalEmployeeId,
+        { employeeId: employee.employeeId },
+      );
+    }
     return {
       employee,
       ...(canonicalEmployeeId === null

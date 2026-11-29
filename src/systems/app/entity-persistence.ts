@@ -11,6 +11,9 @@ import {
   materialiseCanonicalPersonEmployee,
   validateCanonicalPersonEmployeeSchema,
 } from './migrations/014_canonical_person_employee.js';
+import {
+  addCanonicalEmployeeId,
+} from './migrations/015_canonical_employee_id.js';
 import type {
   ContractRegistry,
 } from '../contracts/types.js';
@@ -302,6 +305,11 @@ export const personEmployeeEntityPersistence =
             registry as ContractRegistry,
           );
         },
+      },
+      {
+        name: 'canonical-employee-id',
+        dependsOn: ['canonical-person-employee'],
+        apply: addCanonicalEmployeeId,
       },
     ],
     materializers: [

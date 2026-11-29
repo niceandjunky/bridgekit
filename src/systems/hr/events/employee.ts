@@ -8,6 +8,7 @@ import {
 } from '../../app/entities/person.js';
 import {
   hrEmployeeContract,
+  hrEmployeeIdSchema,
 } from '../entities/employee.js';
 
 export interface CanonicalEmployee {
@@ -36,8 +37,7 @@ const systemRecordIdSchema = z.number().int().positive();
 const hrEmployeeEventSchema = z.object({
   data: z.object({
     id: systemRecordIdSchema,
-    employeeId: z.string().trim().min(1)
-      .transform((value) => value.toLowerCase()).optional(),
+    employeeId: hrEmployeeIdSchema.optional(),
     firstName: z.string().trim().min(1).optional(),
     lastName: z.string().trim().min(1).optional(),
     email: z.email().optional(),

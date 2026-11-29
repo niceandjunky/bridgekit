@@ -75,6 +75,13 @@ export class HrEmployeeUpdatedToLearningAdapter
         ),
       );
     }
+    if (update.employeeId !== undefined) {
+      await context.appClient.updateCanonicalProjection(
+        'Employee',
+        canonicalEmployeeId,
+        { employeeId: update.employeeId },
+      );
+    }
 
     if (update.managerSystemRecordId === undefined) {
       return {

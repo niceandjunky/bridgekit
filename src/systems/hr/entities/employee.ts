@@ -112,12 +112,18 @@ function hrEmployeeField(name: string, required: boolean) {
   return field;
 }
 
+export const hrEmployeeIdSchema = z.union([
+  z.string(),
+  z.number(),
+]).transform((value) => String(value).trim().toLowerCase())
+  .pipe(z.string().min(1));
+
 export const hrEmployeeRecordSchema = z.object({
   id: hrEmployeeField('systemRecordId', true).correspondence === 'ignored'
     ? z.number().int().positive()
     : z.never(),
   employeeId: hrEmployeeField('employeeId', false).correspondence === 'direct'
-    ? z.string().trim().min(1).transform((value) => value.toLowerCase()).optional()
+    ? hrEmployeeIdSchema.optional()
     : z.never(),
   email: hrEmployeeField('email', false).correspondence === 'direct'
     ? z.string().trim().email().optional()

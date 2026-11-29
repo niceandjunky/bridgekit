@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MockAppClient } from '../../../engine/webhooks/app-client.js';
 import {
   HrEmployeeUpdatedToLearningAdapter,
@@ -85,6 +85,10 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
         external_id: 'learning-manager-9',
       },
     ]);
+    const updateCanonicalProjection = vi.spyOn(
+      appClient,
+      'updateCanonicalProjection',
+    );
     const adapter = new HrEmployeeUpdatedToLearningAdapter();
     const source = trigger();
     const adapterContext = context(appClient);
@@ -102,6 +106,11 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
         managerId: 'learning-manager-9',
       },
     });
+    expect(updateCanonicalProjection).toHaveBeenCalledWith(
+      'Employee',
+      'canonical-employee-42',
+      { employeeId: 'emp-42' },
+    );
   });
 
   it('fails preparation when the employee mapping is missing', async () => {
