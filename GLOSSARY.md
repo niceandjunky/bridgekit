@@ -133,7 +133,10 @@ A durable association between an APP Entity Record and one external system recor
 
 ### System Record ID
 
-The generated identifier assigned to a record by an external System. System Record IDs address records in that System and are stored in `mappings.external_id`; they do not identify the canonical APP record.
+The generated identifier assigned to a record by an external System. Its value
+is a string or integer according to that System's System Entity Contract.
+System Record IDs address records in that System and are stored in
+`mappings.external_id`; they do not identify the canonical APP record.
 
 ### Employee `employeeId`
 
