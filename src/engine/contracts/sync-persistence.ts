@@ -188,15 +188,12 @@ export interface RecordSyncProcessInput {
   sourceSystem: string;
   eventType: string;
   sourceId: string;
-  actions: readonly SyncBootstrapActivationAction[];
   payload: unknown;
   createTrigger: boolean;
 }
 
 export interface CompleteSyncProcessInput {
-  syncRunId: string;
   transactionId: string;
-  status: 'COMPLETE' | 'PARTIAL';
 }
 
 export interface SyncProcessPersistence extends SyncBootstrapPersistence {

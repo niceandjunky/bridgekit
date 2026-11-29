@@ -1937,14 +1937,30 @@ class SqliteAppPersistence implements AppPersistence {
         input.sourceId,
         input.payload,
       );
+      return;
     }
-    this.tar.logActionSet(input.transactionId, input.actions);
-    this.tar.updateTriggerStatus(input.transactionId, 'processed');
+    const updated = this.database.prepare(`
+      UPDATE triggers
+      SET raw_payload = ?
+      WHERE id = ? AND status = 'pending'
+    `).run(JSON.stringify(input.payload), input.transactionId);
+    if (updated.changes !== 1) {
+      throw new Error(
+        `Sync Process Trigger ${input.transactionId} is not pending`,
+      );
+    }
   }
 
   public completeSyncProcess(
     input: CompleteSyncProcessInput,
   ): void {
+    const run = this.database.prepare(`
+      SELECT id
+      FROM sync_runs
+      WHERE trigger_id = ?
+        AND completed_at IS NULL
+    `).get(input.transactionId) as { id: string } | undefined;
+    if (run === undefined) return;
     const review = this.database.prepare(`
       SELECT EXISTS (
         SELECT 1
@@ -1952,15 +1968,14 @@ class SqliteAppPersistence implements AppPersistence {
         WHERE sync_run_id = ?
           AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
       ) AS pending
-    `).get(input.syncRunId) as { pending: number };
+    `).get(run.id) as { pending: number };
     const action = this.database.prepare(`
       SELECT COUNT(*) AS count
       FROM actions
       WHERE transaction_id = ?
         AND status != 'SUCCESS'
     `).get(input.transactionId) as { count: number };
-    const status = input.status === 'PARTIAL' ||
-      review.pending !== 0 ||
+    const status = review.pending !== 0 ||
       action.count !== 0
       ? 'PARTIAL'
       : 'COMPLETE';
@@ -1973,10 +1988,10 @@ class SqliteAppPersistence implements AppPersistence {
           lease_expires_at = NULL,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND lease_owner IS NOT NULL
-    `).run(status, input.syncRunId);
+    `).run(status, run.id);
     if (completed.changes !== 1) {
       throw new Error(
-        `Sync Run ${input.syncRunId} is no longer actively leased`,
+        `Sync Run ${run.id} is no longer actively leased`,
       );
     }
     const released = this.database.prepare(`
@@ -1986,10 +2001,10 @@ class SqliteAppPersistence implements AppPersistence {
           lease_expires_at = NULL,
           updated_at = CURRENT_TIMESTAMP
       WHERE active_run_id = ?
-    `).run(input.syncRunId);
+    `).run(run.id);
     if (released.changes !== 1) {
       throw new Error(
-        `Schedule did not release active Sync Run ${input.syncRunId}`,
+        `Schedule did not release active Sync Run ${run.id}`,
       );
     }
   }

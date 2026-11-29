@@ -39,6 +39,25 @@ import {
   ActionDelivery,
   type DeliveryRequest,
 } from '../../../engine/webhooks/action-delivery.js';
+import {
+  TriggerProcessor,
+} from '../../../engine/webhooks/trigger-processor.js';
+
+async function processPendingTriggers(
+  database: DatabaseConnection,
+): Promise<number> {
+  return new TriggerProcessor(database, {
+    appClient: new AppDatabaseClient(
+      database,
+      personEmployeeEntityPersistence,
+    ),
+    processReactionRegistry: createBridgekitProcessReactionRegistry(
+      getPersonEmployeeRegistry(),
+    ),
+    operationRegistry: createPersonEmployeeActionOperationRegistry(),
+    entityPersistence: personEmployeeEntityPersistence,
+  }).processPending();
+}
 
 describe('HR Employee bootstrap activation', () => {
   const databases: DatabaseConnection[] = [];
@@ -280,6 +299,12 @@ describe('HR Employee bootstrap activation', () => {
 
     expect(reactions.map(({ reaction }) => reaction.name)).toEqual([
       'hr-employee-sync-to-learning',
+    ]);
+    expect(createBridgekitProcessReactionRegistry().find({
+      sourceSystem: 'hr',
+      event: 'sync-schedule',
+    }).map(({ reaction }) => reaction.name)).toEqual([
+      'scheduled-hr-employee-sync-to-learning',
     ]);
   });
 
@@ -582,9 +607,17 @@ describe('HR Employee bootstrap activation', () => {
       syncRunId: 'normal-sync-201',
     });
 
+    expect(database.prepare(`
+      SELECT event_type, status
+      FROM triggers
+      WHERE id = ?
+    `).get(result.transactionId)).toEqual({
+      event_type: 'sync-schedule',
+      status: 'pending',
+    });
+    expect(await processPendingTriggers(database)).toBe(1);
     expect(result).toMatchObject({
       status: 'COMPLETE',
-      actionCount: 1,
       reviewCount: 0,
     });
     expect(database.prepare(`
@@ -655,9 +688,9 @@ describe('HR Employee bootstrap activation', () => {
       syncRunId: 'normal-sync-202',
     });
 
+    expect(await processPendingTriggers(database)).toBe(1);
     expect(result).toMatchObject({
       status: 'COMPLETE',
-      actionCount: 0,
       reviewCount: 0,
     });
     expect(database.prepare(`
@@ -742,9 +775,9 @@ describe('HR Employee bootstrap activation', () => {
       syncRunId: 'normal-sync-mixed',
     });
 
+    expect(await processPendingTriggers(database)).toBe(1);
     expect(result).toMatchObject({
       status: 'PARTIAL',
-      actionCount: 1,
       reviewCount: 2,
     });
     expect(database.prepare(`
@@ -849,6 +882,16 @@ describe('HR Employee bootstrap activation', () => {
       }, claim, new AbortController().signal);
 
       expect(database.prepare(`
+        SELECT phase, completed_at, trigger_id
+        FROM sync_runs
+        WHERE id = ?
+      `).get(claim.id)).toEqual({
+        phase: 'PENDING_POLL',
+        completed_at: null,
+        trigger_id: claim.triggerId,
+      });
+      expect(await processPendingTriggers(database)).toBe(1);
+      expect(database.prepare(`
         SELECT phase, completed_at
         FROM sync_runs
         WHERE id = ?
@@ -931,9 +974,9 @@ describe('HR Employee bootstrap activation', () => {
       syncRunId: 'normal-sync-missing-target',
     });
 
+    expect(await processPendingTriggers(database)).toBe(1);
     expect(result).toMatchObject({
       status: 'PARTIAL',
-      actionCount: 0,
       reviewCount: 1,
     });
     expect(database.prepare(`

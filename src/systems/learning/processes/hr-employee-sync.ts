@@ -89,7 +89,6 @@ export interface HrEmployeeSyncResult {
   syncRunId: string;
   pollingRunId: string;
   transactionId: string;
-  actionCount: number;
   reviewCount: number;
   status: 'COMPLETE' | 'PARTIAL';
 }
@@ -110,7 +109,7 @@ export async function processSyncClaim(
     );
   }
   signal.throwIfAborted();
-  const result = await runHrEmployeeSync({
+  await runHrEmployeeSync({
     appDatabase: database,
     hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(
       connection.connectionString,
@@ -119,11 +118,6 @@ export async function processSyncClaim(
     triggerId: claim.triggerId,
   });
   signal.throwIfAborted();
-  database.completeSyncProcess({
-    syncRunId: claim.id,
-    transactionId: claim.triggerId,
-    status: result.status,
-  });
 }
 
 export const processHrEmployeeSyncClaim = processSyncClaim;
@@ -154,7 +148,6 @@ export async function runHrEmployeeSync(
   const entityPersistence = new EntityPersistenceRegistry(
     personEmployeeEntityPersistence,
   );
-  let actions: SyncBootstrapActivationAction[] = [];
   const actionSourceLogs = new Map<string, (typeof sourceLogs)[number]>();
   let reviewCount = 0;
   const duplicateSourceLogIds = findDuplicateSyncLogIds(
@@ -389,8 +382,6 @@ export async function runHrEmployeeSync(
         targetPollingRunId: targetLog?.polling_run_id ?? '',
       });
     }
-    actions = createHrEmployeeSyncActions(records, internalIds)
-      .map(({ action }) => action);
     for (const record of records) {
       const internalId = internalIds.get(record.sourceSystemRecordId);
       if (internalId === undefined) continue;
@@ -410,8 +401,12 @@ export async function runHrEmployeeSync(
       sourceSystem: 'hr',
       eventType: 'sync-schedule',
       sourceId: syncRunId,
-      actions,
-      payload: { processName: 'hr-employees-learning', syncRunId },
+      payload: {
+        processName: 'hr-employees-learning',
+        syncRunId,
+        records,
+        internalIds: Object.fromEntries(internalIds),
+      },
       createTrigger: options.triggerId === undefined,
     });
   })();
@@ -420,7 +415,6 @@ export async function runHrEmployeeSync(
     syncRunId,
     pollingRunId: polling.pollingRunId,
     transactionId,
-    actionCount: actions.length,
     reviewCount,
     status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
   };
@@ -517,7 +511,7 @@ const activationRecordSchema = z.object({
   targetSystemRecordId: z.string().min(1).optional(),
   deliveredProjection: z.record(z.string(), z.unknown()).optional(),
   sourcePollingRunId: z.string().min(1),
-  targetPollingRunId: z.string().min(1),
+  targetPollingRunId: z.string(),
 });
 const activationPayloadSchema = z.object({
   records: z.array(activationRecordSchema),
@@ -544,16 +538,43 @@ class HrEmployeeSyncToLearningAdapter
     return createHrEmployeeSyncActions(
       prepared.records,
       new Map(Object.entries(prepared.internalIds)),
-    ).map(({ action: { actionIndex: _actionIndex, ...action } }) => action);
+    ).map(({
+      action: {
+        actionIndex: _actionIndex,
+        transformedPayload,
+        ...action
+      },
+    }) => ({
+      ...action,
+      payload: transformedPayload,
+    }));
   }
 }
 
 export function createHrEmployeeSyncToLearningProcess():
   HostProcessContribution {
+  return createHrEmployeeSyncProcess(
+    'hr-employee-sync-to-learning',
+    'employee-bootstrap-activated',
+  );
+}
+
+export function createScheduledHrEmployeeSyncToLearningProcess():
+  HostProcessContribution {
+  return createHrEmployeeSyncProcess(
+    'scheduled-hr-employee-sync-to-learning',
+    'sync-schedule',
+  );
+}
+
+function createHrEmployeeSyncProcess(
+  name: string,
+  event: string,
+): HostProcessContribution {
   return {
-    name: 'hr-employee-sync-to-learning',
+    name,
     sourceSystem: 'hr',
-    event: 'employee-bootstrap-activated',
+    event,
     targetSystem: 'learning',
     entity: 'Employee',
     process: new HrEmployeeSyncToLearningAdapter(),
