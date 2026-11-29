@@ -58,6 +58,7 @@ export interface RunEmployeeBootstrapOptions {
   bootstrapRunId?: string;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
+  refreshSnapshot?: 'source' | 'target';
 }
 
 export interface EmployeeBootstrapProcess {
@@ -92,20 +93,23 @@ export async function runEmployeeBootstrap(
   });
 
   try {
-    const sourceSnapshot = await pollHrEmployees({
-      appDatabase: database,
-      hrEmployeeSource: options.hrEmployeeSource,
-      syncRunId,
-      allowEmptySnapshot: options.allowEmptySnapshot,
-      preserveMappings: true,
-    });
-    const targetPollingRunId = await pollLearningEmployeeSnapshot({
-      appDatabase: database,
-      learningEmployeeSource: options.learningEmployeeSource,
-      syncRunId,
-      allowEmptySnapshot: options.allowEmptySnapshot,
-    });
-    const sourcePollingRunId = sourceSnapshot.pollingRunId;
+    const sourcePollingRunId = options.refreshSnapshot === 'target'
+      ? getRetainedPollingRun(database, SOURCE_SYSTEM_ID)
+      : (await pollHrEmployees({
+          appDatabase: database,
+          hrEmployeeSource: options.hrEmployeeSource,
+          syncRunId,
+          allowEmptySnapshot: options.allowEmptySnapshot,
+          preserveMappings: true,
+        })).pollingRunId;
+    const targetPollingRunId = options.refreshSnapshot === 'source'
+      ? getRetainedPollingRun(database, TARGET_SYSTEM_ID)
+      : await pollLearningEmployeeSnapshot({
+          appDatabase: database,
+          learningEmployeeSource: options.learningEmployeeSource,
+          syncRunId,
+          allowEmptySnapshot: options.allowEmptySnapshot,
+        });
 
     async function pollLearningEmployeeSnapshot(
       options: Pick<RunEmployeeBootstrapOptions,
@@ -229,6 +233,22 @@ export async function runEmployeeBootstrap(
       cause: error,
     });
   }
+}
+
+function getRetainedPollingRun(
+  database: SyncBootstrapPersistence,
+  systemId: string,
+): string {
+  const pollingRunId = database.getLatestCompletePollingRunId(
+    systemId,
+    ENTITY_ID,
+  );
+  if (pollingRunId === undefined) {
+    throw new Error(
+      `No complete retained ${systemId} snapshot is available for refresh`,
+    );
+  }
+  return pollingRunId;
 }
 
 function buildBootstrapRecords(

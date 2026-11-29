@@ -27,6 +27,44 @@ export interface SyncBootstrapCounts {
   pendingManualReview: number;
 }
 
+export type SyncBootstrapReviewDecision =
+  | 'APPROVE_MAPPING'
+  | 'REJECT_PAIRING'
+  | 'CLASSIFY_LEARNING_ONLY';
+
+export interface ApproveBootstrapMappingInput {
+  bootstrapRunId: string;
+  sourceSystemRecordId: string;
+  targetSystemRecordId: string;
+  reviewer: string;
+  reason: string;
+}
+
+export interface ClassifyBootstrapLearningOnlyInput {
+  bootstrapRunId: string;
+  targetSystemRecordId: string;
+  classification: 'UNMANAGED';
+  reviewer: string;
+  reason: string;
+}
+
+export interface ActivateBootstrapReviewInput {
+  bootstrapRunId: string;
+  expectedSourcePollingRunId: string;
+  expectedTargetPollingRunId: string;
+  maximumSnapshotAgeMs: number;
+  reviewer: string;
+  reason: string;
+  now?: Date;
+}
+
+export interface ActivatedBootstrapReview {
+  bootstrapRunId: string;
+  status: 'SUCCESS';
+  sourcePollingRunId: string;
+  targetPollingRunId: string;
+}
+
 export interface SyncBootstrapReport {
   bootstrapRunId: string;
   processName: string;

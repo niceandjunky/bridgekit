@@ -27,6 +27,7 @@ import { separateProcessingAndDelivery } from './migrations/013_separate_process
 import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
 import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
+import { migrateSyncBootstrapReview } from './migrations/017_sync_bootstrap_review.js';
 import type {
   BeginSyncBootstrapInput,
   SyncBootstrapReport,
@@ -223,6 +224,114 @@ export interface AppPersistence {
   ): void;
   checkHealth(): void;
   close(): void;
+}
+
+interface BootstrapEvidenceLog {
+  id: string;
+  system_id: string;
+  external_id: string;
+  identity_projection: string;
+  transfer_projection: string;
+  polling_run_id: string;
+}
+
+function buildBootstrapEvidence(
+  record: {
+    systemId: string;
+    externalId: string;
+    candidateIds: string[];
+  },
+  logsByRecord: ReadonlyMap<string, BootstrapEvidenceLog>,
+): Record<string, unknown> {
+  const ownLog = logsByRecord.get(
+    `${record.systemId}:${record.externalId}`,
+  );
+  if (ownLog === undefined) {
+    throw new Error(
+      `Bootstrap Sync Log ${record.systemId}:${record.externalId} was not found`,
+    );
+  }
+  const candidates = [...logsByRecord.values()]
+    .filter((candidate) =>
+      candidate.system_id !== record.systemId &&
+      record.candidateIds.includes(candidate.external_id),
+    )
+    .map((candidate) => ({
+      systemId: candidate.system_id,
+      systemRecordId: candidate.external_id,
+      syncLogId: candidate.id,
+      pollingRunId: candidate.polling_run_id,
+      normalized: JSON.parse(candidate.identity_projection),
+    }))
+    .sort((left, right) =>
+      left.systemRecordId.localeCompare(right.systemRecordId),
+    );
+  return {
+    systemId: ownLog.system_id,
+    systemRecordId: ownLog.external_id,
+    syncLogId: ownLog.id,
+    pollingRunId: ownLog.polling_run_id,
+    normalized: JSON.parse(ownLog.identity_projection),
+    candidates,
+  };
+}
+
+function buildBootstrapProposal(
+  record: SyncBootstrapReport['records'][number],
+  evidence: Record<string, unknown>,
+  sourceLog: BootstrapEvidenceLog | undefined,
+  sourceSystemId: string,
+  targetSystemId: string,
+): Record<string, unknown> {
+  if (record.outcome === 'UNMANAGED') {
+    return {
+      kind: 'CLASSIFY_TARGET',
+      classification: 'UNMANAGED',
+      systemRecordId: record.externalId,
+      stale: true,
+      staleLabel: 'LAST_OBSERVED_CANDIDATE_EVIDENCE',
+    };
+  }
+  if (record.outcome === 'PLANNED_CREATE') {
+    return {
+      kind: 'CREATE',
+      sourceSystemRecordId: record.externalId,
+      payload: sourceLog === undefined
+        ? {}
+        : JSON.parse(sourceLog.transfer_projection),
+    };
+  }
+  const candidates = evidence.candidates as Array<{
+    systemId: string;
+    systemRecordId: string;
+  }>;
+  const targetCandidates = candidates
+    .filter(({ systemId }) => systemId === targetSystemId)
+    .map(({ systemRecordId }) => systemRecordId);
+  const sourceCandidates = candidates
+    .filter(({ systemId }) => systemId === sourceSystemId)
+    .map(({ systemRecordId }) => systemRecordId);
+  const isSourceRecord = record.systemId === sourceSystemId;
+  const sourceSystemRecordId = isSourceRecord
+    ? record.externalId
+    : sourceCandidates[0];
+  const candidateSystemRecordIds = isSourceRecord
+    ? targetCandidates
+    : sourceCandidates;
+  return {
+    kind: record.outcome === 'AUTO_MATCH'
+      ? 'APPROVE_MAPPING'
+      : 'REVIEW_MAPPING',
+    sourceSystemRecordId,
+    targetSystemRecordId: isSourceRecord
+      ? targetCandidates[0]
+      : record.externalId,
+    candidateSystemRecordIds,
+    mappingKey: 'System Record ID',
+    payload: sourceLog === undefined
+      ? {}
+      : JSON.parse(sourceLog.transfer_projection),
+  };
 }
 
 export interface DatabaseConnection extends AppPersistence {
@@ -950,22 +1059,123 @@ class SqliteAppPersistence implements AppPersistence {
         WHERE bootstrap_run_id = ?
       `).run(report.bootstrapRunId);
       this.database.prepare(`
-        DELETE FROM sync_bootstrap_review_cases
+        UPDATE sync_bootstrap_review_cases
+        SET required_for_activation = 0,
+            snapshot_status = 'STALE',
+            updated_at = CURRENT_TIMESTAMP
         WHERE bootstrap_run_id = ?
       `).run(report.bootstrapRunId);
       const insertOutcome = this.database.prepare(`
         INSERT INTO sync_bootstrap_outcomes (
           bootstrap_run_id, system_id, external_id, outcome,
-          reason, candidate_ids
-        ) VALUES (?, ?, ?, ?, ?, ?)
+          reason, candidate_ids, evidence, proposal
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertReviewCase = this.database.prepare(`
         INSERT INTO sync_bootstrap_review_cases (
           id, bootstrap_run_id, system_id, external_id,
-          reason, candidate_ids
-        ) VALUES (?, ?, ?, ?, ?, ?)
+          reason, candidate_ids, evidence, proposal, outcome,
+          required_for_activation, snapshot_status, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CURRENT', CURRENT_TIMESTAMP)
+        ON CONFLICT(bootstrap_run_id, system_id, external_id) DO UPDATE SET
+          reason = excluded.reason,
+          candidate_ids = excluded.candidate_ids,
+          evidence = excluded.evidence,
+          proposal = CASE sync_bootstrap_review_cases.decision
+            WHEN 'APPROVE_MAPPING' THEN json_set(
+              excluded.proposal,
+              '$.approvedSourceSystemRecordId',
+              json_extract(
+                sync_bootstrap_review_cases.proposal,
+                '$.approvedSourceSystemRecordId'
+              ),
+              '$.approvedTargetSystemRecordId',
+              json_extract(
+                sync_bootstrap_review_cases.proposal,
+                '$.approvedTargetSystemRecordId'
+              )
+            )
+            WHEN 'REJECT_PAIRING' THEN json_set(
+              excluded.proposal,
+              '$.rejectedSourceSystemRecordId',
+              json_extract(
+                sync_bootstrap_review_cases.proposal,
+                '$.rejectedSourceSystemRecordId'
+              ),
+              '$.rejectedTargetSystemRecordId',
+              json_extract(
+                sync_bootstrap_review_cases.proposal,
+                '$.rejectedTargetSystemRecordId'
+              )
+            )
+            WHEN 'CLASSIFY_LEARNING_ONLY' THEN json_set(
+              excluded.proposal,
+              '$.approvedClassification',
+              json_extract(
+                sync_bootstrap_review_cases.proposal,
+                '$.approvedClassification'
+              )
+            )
+            ELSE excluded.proposal
+          END,
+          outcome = excluded.outcome,
+          required_for_activation = 1,
+          snapshot_status = 'CURRENT',
+          approval_valid = CASE
+            WHEN sync_bootstrap_review_cases.approval_valid = 1
+              AND sync_bootstrap_review_cases.approved_target_polling_run_id = ?
+              AND (
+                excluded.outcome = 'UNMANAGED'
+                OR sync_bootstrap_review_cases
+                  .approved_source_polling_run_id = ?
+              )
+              AND sync_bootstrap_review_cases.evidence = excluded.evidence
+              AND json_remove(
+                sync_bootstrap_review_cases.proposal,
+                '$.approvedSourceSystemRecordId',
+                '$.approvedTargetSystemRecordId',
+                '$.rejectedSourceSystemRecordId',
+                '$.rejectedTargetSystemRecordId',
+                '$.approvedClassification'
+              ) = excluded.proposal
+            THEN 1
+            ELSE 0
+          END,
+          updated_at = CURRENT_TIMESTAMP
       `);
+      const snapshotLogs = this.database.prepare(`
+        SELECT id, system_id, external_id, identity_projection,
+               transfer_projection, polling_run_id
+        FROM sync_logs
+        WHERE polling_run_id IN (?, ?)
+      `).all(
+        report.sourcePollingRunId,
+        report.targetPollingRunId,
+      ) as BootstrapEvidenceLog[];
+      const logsByRecord = new Map(
+        snapshotLogs.map((log) => [
+          `${log.system_id}:${log.external_id}`,
+          log,
+        ]),
+      );
       for (const record of report.records) {
+        const evidence = buildBootstrapEvidence(record, logsByRecord);
+        const proposal = buildBootstrapProposal(
+          record,
+          evidence,
+          snapshotLogs.find(
+            ({ system_id, external_id }) =>
+              system_id === report.sourceSystemId &&
+              (
+                external_id === record.externalId ||
+                record.candidateIds.includes(external_id)
+              ),
+          ),
+          report.sourceSystemId,
+          report.targetSystemId,
+        );
+        const evidenceJson = JSON.stringify(evidence);
+        const proposalJson = JSON.stringify(proposal);
         insertOutcome.run(
           report.bootstrapRunId,
           record.systemId,
@@ -973,8 +1183,13 @@ class SqliteAppPersistence implements AppPersistence {
           record.outcome,
           record.reason,
           JSON.stringify(record.candidateIds),
+          evidenceJson,
+          proposalJson,
         );
-        if (record.outcome === 'PENDING_MANUAL_REVIEW') {
+        if (
+          record.outcome === 'PENDING_MANUAL_REVIEW' ||
+          record.outcome === 'UNMANAGED'
+        ) {
           insertReviewCase.run(
             randomUUID(),
             report.bootstrapRunId,
@@ -982,9 +1197,39 @@ class SqliteAppPersistence implements AppPersistence {
             record.externalId,
             record.reason,
             JSON.stringify(record.candidateIds),
+            evidenceJson,
+            proposalJson,
+            record.outcome,
+            report.targetPollingRunId,
+            report.sourcePollingRunId,
           );
         }
       }
+      this.database.prepare(`
+        UPDATE sync_bootstrap_review_cases
+        SET state = CASE approval_valid
+          WHEN 1 THEN 'RESOLVED'
+          ELSE 'OPEN'
+        END,
+        updated_at = CURRENT_TIMESTAMP
+        WHERE bootstrap_run_id = ?
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+      `).run(report.bootstrapRunId);
+      this.database.prepare(`
+        UPDATE sync_bootstrap_runs
+        SET status = 'AWAITING_ACTIVATION'
+        WHERE id = ?
+          AND status = 'AWAITING_REVIEW'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_review_cases
+            WHERE bootstrap_run_id = sync_bootstrap_runs.id
+              AND required_for_activation = 1
+              AND snapshot_status = 'CURRENT'
+              AND approval_valid <> 1
+          )
+      `).run(report.bootstrapRunId);
     })();
   }
 
@@ -1512,6 +1757,11 @@ function runMigrations(
       version: 17,
       name: 'Persist Sync Bootstrap state and reports',
       fn: migrateSyncBootstrap,
+    },
+    {
+      version: 18,
+      name: 'Persist Sync Bootstrap review evidence and decisions',
+      fn: migrateSyncBootstrapReview,
     },
   ];
 
