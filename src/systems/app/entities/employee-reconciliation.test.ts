@@ -6,6 +6,7 @@ import {
 } from '../../../engine/persistence/database.js';
 import {
   createReconciliationProcess,
+  reconcileEmployeeRecords,
   registerReconciliationProcess,
 } from './employee-reconciliation.js';
 import {
@@ -670,6 +671,68 @@ describe('employee reconciliation process', () => {
     `).get()).toEqual({ count: 3 });
   });
 
+  it.each([
+    [
+      'employeeId',
+      { employeeId: 'duplicate-1', firstName: 'One', email: 'one@test.com' },
+      { employeeId: 'DUPLICATE-1', firstName: 'Two', email: 'two@test.com' },
+    ],
+    [
+      'email',
+      { employeeId: 'unique-1', email: 'shared@test.com', firstName: 'One' },
+      { employeeId: 'unique-2', email: ' SHARED@test.com ', firstName: 'Two' },
+    ],
+    [
+      'name pair',
+      {
+        employeeId: 'name-1',
+        firstName: ' Ada ',
+        lastName: 'LOVELACE',
+        email: 'one@test.com',
+      },
+      {
+        employeeId: 'name-2',
+        firstName: 'ada',
+        lastName: 'lovelace',
+        email: 'two@test.com',
+      },
+    ],
+  ])('reviews duplicate %s evidence within a snapshot', async (
+    _field,
+    first,
+    second,
+  ) => {
+    insertSyncLog(appDb, {
+      id: 'hr-duplicate-a',
+      systemId: 'system-hr',
+      externalId: 'hr-duplicate-a',
+      payload: { id: 'hr-duplicate-a', ...first },
+    });
+    insertSyncLog(appDb, {
+      id: 'hr-duplicate-b',
+      systemId: 'system-hr',
+      externalId: 'hr-duplicate-b',
+      payload: { id: 'hr-duplicate-b', ...second },
+    });
+
+    await createEmployeeReconciliationProcess(appDb).run();
+
+    expect(appDb.prepare(`
+      SELECT state, reconciliation_state, COUNT(*) AS count
+      FROM mappings
+      INNER JOIN sync_logs
+        ON mappings.system_id = sync_logs.system_id
+       AND mappings.external_id = sync_logs.external_id
+      WHERE mappings.state = 'PENDING_MANUAL_REVIEW'
+        AND sync_logs.reconciliation_state = 'PENDING_MANUAL_REVIEW'
+      GROUP BY state, reconciliation_state
+    `).all()).toEqual([{
+      state: 'PENDING_MANUAL_REVIEW',
+      reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      count: 2,
+    }]);
+  });
+
   it('records unmatched snapshots as unmapped', async () => {
     insertSyncLog(appDb, {
       id: 'hr-unmatched',
@@ -810,7 +873,7 @@ describe('employee reconciliation process', () => {
       payload: {
         id: 'learning-pending-rerun-1',
         firstName: 'Jane',
-        lastName: 'Doe',
+        lastName: 'Roe',
         email: 'pending@example.com',
       },
     });
@@ -1057,7 +1120,7 @@ describe('employee reconciliation process', () => {
     ]);
   });
 
-  it('never demotes or reassigns an existing mapped association', async () => {
+  it('reviews conflicts without demoting an existing mapped association', async () => {
     insertSyncLog(appDb, {
       id: 'hr-mapped-preserved',
       systemId: 'system-hr',
@@ -1115,8 +1178,8 @@ describe('employee reconciliation process', () => {
     expect(appDb.prepare(`
       SELECT COUNT(*) AS count
       FROM sync_logs
-      WHERE reconciliation_state = 'MAPPED'
-        AND reconciled_at IS NOT NULL
+      WHERE reconciliation_state = 'PENDING_MANUAL_REVIEW'
+        AND reconciled_at IS NULL
     `).get()).toEqual({ count: 2 });
   });
 
@@ -1192,5 +1255,146 @@ describe('employee reconciliation process', () => {
     `).get()).toEqual({
       reconciliation_state: 'PENDING_MANUAL_REVIEW',
     });
+  });
+
+  it('retains a pinned mapping when a duplicate row enters the snapshot', async () => {
+    const existingEmployee = {
+      id: 'learning-existing-duplicate',
+      employeeId: 'EMP-100',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+    };
+    insertSyncLog(appDb, {
+      id: 'hr-pinned-duplicate',
+      systemId: 'system-hr',
+      externalId: 'hr-pinned-duplicate',
+      payload: {
+        id: 'hr-pinned-duplicate',
+        employeeId: 'emp-100',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+        email: 'ada@example.com',
+      },
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-existing-duplicate',
+      systemId: 'system-learning',
+      externalId: 'learning-existing-duplicate',
+      payload: existingEmployee,
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-new-duplicate',
+      systemId: 'system-learning',
+      externalId: 'learning-new-duplicate',
+      payload: {
+        ...existingEmployee,
+        id: 'learning-new-duplicate',
+      },
+    });
+    appDb.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES (?, 'entity-employee', ?, 'canonical-pinned', ?, 'MAPPED')
+    `).run(
+      'mapping-pinned-learning',
+      'system-learning',
+      'learning-existing-duplicate',
+    );
+
+    await createEmployeeReconciliationProcess(appDb).run();
+
+    expect(appDb.prepare(`
+      SELECT external_id, internal_id, state
+      FROM mappings
+      WHERE system_id = 'system-learning'
+      ORDER BY external_id
+    `).all()).toEqual([
+      {
+        external_id: 'learning-existing-duplicate',
+        internal_id: 'canonical-pinned',
+        state: 'MAPPED',
+      },
+      {
+        external_id: 'learning-new-duplicate',
+        internal_id: expect.not.stringMatching('canonical-pinned'),
+        state: 'PENDING_MANUAL_REVIEW',
+      },
+    ]);
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM actions',
+    ).get()).toEqual({ count: 0 });
+  });
+
+  it('keeps a pinned mapping and reviews conflicting candidate evidence', async () => {
+    insertSyncLog(appDb, {
+      id: 'hr-pinned-conflict',
+      systemId: 'system-hr',
+      externalId: 'hr-pinned-conflict',
+      payload: {
+        id: 'hr-pinned-conflict',
+        employeeId: 'EMP-200',
+        email: 'source@example.com',
+        firstName: 'Grace',
+        lastName: 'Hopper',
+      },
+    });
+    insertSyncLog(appDb, {
+      id: 'learning-pinned-conflict',
+      systemId: 'system-learning',
+      externalId: 'learning-pinned-conflict',
+      payload: {
+        id: 'learning-pinned-conflict',
+        employeeId: 'emp-200',
+        email: 'target@example.com',
+        firstName: 'Grace',
+        lastName: 'Hopper',
+      },
+    });
+    appDb.prepare(`
+      INSERT INTO people (id, first_name, last_name, email)
+      VALUES ('canonical-conflict-person', 'Grace', 'Hopper', 'source@example.com')
+    `).run();
+    appDb.prepare(`
+      INSERT INTO employees (id, person_id, employee_id)
+      VALUES ('canonical-conflict', 'canonical-conflict-person', 'emp-200')
+    `).run();
+    appDb.prepare(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES (?, 'entity-employee', 'system-hr', 'canonical-conflict', ?, 'MAPPED')
+    `).run('mapping-pinned-conflict', 'hr-pinned-conflict');
+
+    await reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+
+    expect(appDb.prepare(`
+      SELECT system_id, internal_id, state
+      FROM mappings
+      ORDER BY system_id
+    `).all()).toEqual([
+      {
+        system_id: 'system-hr',
+        internal_id: 'canonical-conflict',
+        state: 'MAPPED',
+      },
+      {
+        system_id: 'system-learning',
+        internal_id: expect.any(String),
+        state: 'PENDING_MANUAL_REVIEW',
+      },
+    ]);
+    expect(appDb.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_logs
+      WHERE reconciliation_state = 'PENDING_MANUAL_REVIEW'
+    `).get()).toEqual({ count: 2 });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM actions',
+    ).get()).toEqual({ count: 0 });
   });
 });

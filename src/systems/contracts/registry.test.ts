@@ -488,6 +488,15 @@ describe('contract registry', () => {
     ['unsupported scalar', { type: 'uuid' }],
     ['missing matching normalisation', { type: 'string', matchingRole: 'full' }],
     ['unknown matching normalisation', { type: 'string', normalisation: 'email-only' }],
+    [
+      'matching group on a partial field',
+      {
+        type: 'string',
+        matchingRole: 'partial',
+        matchingGroup: 'identity',
+        normalisation: 'trim-lowercase',
+      },
+    ],
   ])('rejects canonical field configuration with %s', (_label, invalidField) => {
     expect(() =>
       defineCanonicalEntity({

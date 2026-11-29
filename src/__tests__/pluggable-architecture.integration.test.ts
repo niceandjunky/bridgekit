@@ -378,7 +378,7 @@ describe('pluggable architecture integration', () => {
     });
   });
 
-  it('normalises identity fields and rejects missing full evidence', async () => {
+  it('normalises identity alternatives when another field is missing', async () => {
     hrDatabase = seedHrDatabase([
       {
         id: 6,
@@ -428,11 +428,11 @@ describe('pluggable architecture integration', () => {
       },
       {
         external_id: '7',
-        reconciliation_state: 'UNMAPPED',
+        reconciliation_state: 'MAPPED',
       },
       {
         external_id: 'missing-full-learning',
-        reconciliation_state: 'UNMAPPED',
+        reconciliation_state: 'MAPPED',
       },
       {
         external_id: 'normalised-learning',
@@ -515,9 +515,65 @@ describe('pluggable architecture integration', () => {
       GROUP BY state
       ORDER BY state
     `).all()).toEqual([
-      { state: 'ARCHIVED', count: 3 },
-      { state: 'UNMAPPED', count: 3 },
+      { state: 'ARCHIVED', count: 1 },
+      { state: 'PENDING_MANUAL_REVIEW', count: 2 },
+      { state: 'UNMAPPED', count: 1 },
     ]);
+  });
+
+  it('keeps duplicate evidence in review during bootstrap and retained reconciliation', async () => {
+    hrDatabase = seedHrDatabase([
+      {
+        id: 10,
+        email: 'duplicate@example.test',
+        firstName: 'Avery',
+        lastName: 'One',
+      },
+      {
+        id: 11,
+        email: 'duplicate@example.test',
+        firstName: 'Avery',
+        lastName: 'Two',
+      },
+    ]);
+    await pollHrEmployees({
+      appDatabase: database,
+      hrDatabase,
+      syncRunId: 'hr-poll-duplicate-bootstrap',
+    });
+    seedLearningSnapshot(database, 'duplicate-learning', {
+      id: 'duplicate-learning',
+      email: 'duplicate@example.test',
+      firstName: 'Avery',
+      lastName: 'Target',
+    });
+    const dependencies = {
+      appDatabase: database,
+      sourceSystemId: HR_SYSTEM_ID,
+      targetSystemId: LEARNING_SYSTEM_ID,
+      entityId: EMPLOYEE_ENTITY_ID,
+    };
+
+    await reconcileEmployeeRecords(dependencies);
+    await reconcileEmployeeRecords(dependencies);
+
+    expect(database.prepare(`
+      SELECT reconciliation_state, COUNT(*) AS count
+      FROM sync_logs
+      GROUP BY reconciliation_state
+    `).all()).toEqual([
+      { reconciliation_state: 'PENDING_MANUAL_REVIEW', count: 3 },
+    ]);
+    expect(database.prepare(`
+      SELECT state, COUNT(*) AS count
+      FROM mappings
+      GROUP BY state
+    `).all()).toEqual([
+      { state: 'PENDING_MANUAL_REVIEW', count: 3 },
+    ]);
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM actions',
+    ).get()).toEqual({ count: 0 });
   });
 
   it('uses reconciled identities through delivery, retry, and mutation', async () => {

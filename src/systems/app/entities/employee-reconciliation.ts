@@ -193,6 +193,10 @@ export async function reconcileEmployeeRecords(
         }
       }
     })();
+    const duplicateLogIds = new Set([
+      ...findDuplicateLogIds(source, matchingRules),
+      ...findDuplicateLogIds(target, matchingRules),
+    ]);
     const candidateGroups = source.map((sourceRecord) => ({
       source: sourceRecord,
       candidates: target
@@ -235,7 +239,8 @@ export async function reconcileEmployeeRecords(
       const group = component.groups[0];
       const candidate = group?.candidates[0];
       if (
-        hasAuthoritativeConflict(
+        component.records.some(({ log }) => duplicateLogIds.has(log.id)) ||
+        hasIdentityConflict(
           component.records,
           matchingRules,
         )
@@ -356,6 +361,17 @@ export async function reconcileEmployeeRecords(
         sharedPendingIdentities,
       );
     }
+
+    queuePendingGroup(
+      database,
+      dependencies,
+      allRecords.filter(({ log }) =>
+        duplicateLogIds.has(log.id) && !outcomes.has(log.id),
+      ),
+      outcomes,
+      desiredMappings,
+      sharedPendingIdentities,
+    );
 
     for (const parsed of allRecords) {
       if (!outcomes.has(parsed.log.id)) {
@@ -604,7 +620,7 @@ function reviewMappedAuthorityConflicts(
     recordsByIdentity.set(identity, group);
   }
   for (const group of recordsByIdentity.values()) {
-    if (group.length > 1 && hasAuthoritativeConflict(group, rules)) {
+    if (group.length > 1 && hasIdentityConflict(group, rules)) {
       queuePendingGroup(
         database,
         dependencies,
@@ -676,22 +692,23 @@ function findSharedPendingIdentities(
   );
 }
 
-function hasAuthoritativeConflict(
+function hasIdentityConflict(
   records: readonly ParsedSyncLog[],
   rules: MatchingRules,
 ): boolean {
+  const fullMatchAlternatives =
+    rules.fullMatch.length > 0 && Array.isArray(rules.fullMatch[0])
+      ? rules.fullMatch as string[][]
+      : rules.fullMatch.length > 0
+        ? [rules.fullMatch as string[]]
+        : [];
   const fields = new Set([
-    ...rules.fullMatch,
+    ...fullMatchAlternatives.flat(),
     ...rules.partialMatch,
   ]);
   for (const field of fields) {
-    const authoritativeSystems = rules.authoritativeSystems?.[field] ?? [];
     const values = records.flatMap((parsed) => {
       if (
-        authoritativeSystems.length === 0 ||
-        !authoritativeSystems.some((system) =>
-          matchesSystemId(system, parsed.log.system_id),
-        ) ||
         !Object.prototype.hasOwnProperty.call(parsed.record, field)
       ) {
         return [];
@@ -709,9 +726,45 @@ function hasAuthoritativeConflict(
   return false;
 }
 
-function matchesSystemId(systemName: string, systemId: string): boolean {
-  return systemId === systemName ||
-    systemId === `system-${systemName}`;
+function findDuplicateLogIds(
+  records: readonly ParsedSyncLog[],
+  rules: MatchingRules,
+): ReadonlySet<string> {
+  const fullMatchAlternatives =
+    rules.fullMatch.length > 0 && Array.isArray(rules.fullMatch[0])
+      ? rules.fullMatch as string[][]
+      : rules.fullMatch.length > 0
+        ? [rules.fullMatch as string[]]
+        : [];
+  const duplicateIds = new Set<string>();
+
+  for (const alternative of fullMatchAlternatives) {
+    const recordsByEvidence = new Map<string, ParsedSyncLog[]>();
+    for (const parsed of records) {
+      const values = alternative.map((field) =>
+        normaliseIdentityValue(
+          parsed.record[field],
+          rules.normalisation?.[field],
+        ),
+      );
+      if (values.some((value) => value === undefined)) {
+        continue;
+      }
+      const evidence = JSON.stringify(values);
+      const matches = recordsByEvidence.get(evidence) ?? [];
+      matches.push(parsed);
+      recordsByEvidence.set(evidence, matches);
+    }
+    for (const matches of recordsByEvidence.values()) {
+      if (matches.length > 1) {
+        for (const match of matches) {
+          duplicateIds.add(match.log.id);
+        }
+      }
+    }
+  }
+
+  return duplicateIds;
 }
 
 function queueMapping(

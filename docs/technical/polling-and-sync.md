@@ -156,14 +156,19 @@ bootstrap-only for the first release; normal runs do not poll Learning.
 | --- | --- |
 | Unique full match, no active conflict | Create or confirm HR and Learning mappings automatically |
 | Partial or one-to-many/many-to-one candidate match | Create a manual-review case; no Action |
+| Duplicate identity evidence within either complete snapshot | Create a manual-review case; no Action for the candidate component |
 | Existing active mappings conflict | Create a manual-review case; no automatic replacement |
 | HR record with no Learning candidate | Create a planned `CREATE` |
 | Learning record with no HR candidate | Default to `UNMANAGED`; `DEACTIVATE` requires explicit exclusive-ownership policy |
 | Record violates target-required contract data | Create a review case for that candidate |
 
 HR external ID identifies a source record. Cross-system matching uses the declared
-Person identity fields: full agreement requires normalized first name, last name,
-and email; email-only agreement is partial evidence.
+Employee Identity Fields as alternatives: normalized `employeeId`, normalized
+email, or the normalized first-name/last-name pair may establish a full match.
+Any populated common Identity Field that disagrees creates a conflict. Empty
+values do not match or conflict. Duplicate `employeeId`, email, or name-pair
+evidence inside either snapshot is ambiguous. These safeguards apply identically
+to first-run bootstrap and reconciliation of retained candidate evidence.
 
 ### Dry-run and approval
 

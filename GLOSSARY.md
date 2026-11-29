@@ -268,7 +268,12 @@ The domain state of an identity candidate:
 
 ### Matching Rules
 
-The domain policy describing which identity fields establish a full match, a partial match, or no match.
+The domain policy describing which identity fields establish a full match, a
+partial match, or no match. A full-match rule may declare alternative groups:
+all fields in one group must match, while any matching group is sufficient.
+Populated common Identity Fields that disagree conflict with a match, and empty
+values supply neither positive evidence nor a conflict. Duplicate evidence
+within a complete snapshot is ambiguous and requires manual review.
 
 ### Sync Policy
 
