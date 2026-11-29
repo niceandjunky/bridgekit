@@ -15,6 +15,9 @@ import {
 import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
+import {
+  pollEmployeeSnapshot,
+} from '../../app/sync/employee-snapshot.js';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
@@ -43,10 +46,12 @@ export interface PollHrEmployeesOptions {
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
 }
 
 export interface PollHrEmployeesResult {
   syncRunId: string;
+  pollingRunId: string;
   recordCount: number;
   status: 'SUCCESS';
 }
@@ -56,6 +61,7 @@ export interface HrEmployeePollingDependencies {
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
 }
 
 const HR_SYSTEM_ID = 'system-hr';
@@ -97,39 +103,19 @@ export async function pollHrEmployees(
   options: PollHrEmployeesOptions,
 ): Promise<PollHrEmployeesResult> {
   const syncRunId = options.syncRunId ?? randomUUID();
-  const pollingRunId = randomUUID();
-
-  try {
-    if (!options.appDatabase.open) {
-      throw new Error('APP database is unavailable');
-    }
-
-    options.appDatabase.ensurePollingEntities(
-      {
-        id: HR_SYSTEM_ID,
-        name: 'HR',
-        connectionType: 'postgres',
-      },
-      {
-        id: EMPLOYEE_ENTITY_ID,
-        name: 'Employee',
-        schema: {
-          identifierFields: ['employeeId', 'email'],
-          externalIdField: 'id',
-        },
-      },
-    );
-    options.appDatabase.beginPollingRun(
-      pollingRunId,
-      HR_SYSTEM_ID,
-      EMPLOYEE_ENTITY_ID,
-    );
-
-    const rows = await options.hrEmployeeSource.listEmployees();
-    if (rows.length === 0 && options.allowEmptySnapshot !== true) {
-      throw new Error('HR Employee snapshot is empty');
-    }
-
+  const snapshot = await pollEmployeeSnapshot({
+    appDatabase: options.appDatabase,
+    source: options.hrEmployeeSource,
+    systemId: HR_SYSTEM_ID,
+    systemName: 'HR',
+    connectionType: 'postgres',
+    entityId: EMPLOYEE_ENTITY_ID,
+    syncRunId,
+    failureName: 'HR employee polling failed',
+    emptySnapshotMessage: 'HR Employee snapshot is empty',
+    allowEmptySnapshot: options.allowEmptySnapshot,
+    preserveMappings: options.preserveMappings,
+    mapRecords(rows) {
     const employees = rows.map((row) => EmployeeSchema.parse({
       id: row.id,
       employeeId: row.employeeId ?? row.employee_id,
@@ -150,13 +136,7 @@ export async function pollHrEmployees(
       }
       sourceIds.add(employee.id);
     }
-
-    options.appDatabase.completePollingRun(
-      pollingRunId,
-      HR_SYSTEM_ID,
-      EMPLOYEE_ENTITY_ID,
-      syncRunId,
-      employees.map((employee) => ({
+      return employees.map((employee) => ({
         id: randomUUID(),
         externalId: String(employee.id),
         identifier: employee.email ?? null,
@@ -175,34 +155,15 @@ export async function pollHrEmployees(
         observationMetadata: {
           observedAt: new Date().toISOString(),
         },
-      })),
-    );
-
-    return {
-      syncRunId,
-      recordCount: employees.length,
-      status: 'SUCCESS',
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const cause = error instanceof Error ? error : new Error(message);
-    const pollingError = new Error(`HR employee polling failed: ${message}`, {
-      cause,
-    });
-
-    if (options.appDatabase.open) {
-      try {
-        options.appDatabase.failPollingRun(
-          pollingRunId,
-          pollingError.message,
-        );
-      } catch {
-        // Preserve the original polling failure if APP logging also fails.
-      }
-    }
-
-    throw pollingError;
-  }
+      }));
+    },
+  });
+  return {
+    syncRunId,
+    pollingRunId: snapshot.pollingRunId,
+    recordCount: snapshot.recordCount,
+    status: 'SUCCESS',
+  };
 }
 
 export const hrEmployeePollingProcess: Omit<PollingProcess, 'intervalMs'> = {

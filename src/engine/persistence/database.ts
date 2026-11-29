@@ -26,6 +26,12 @@ import { removeShippingMetadata } from './migrations/012_remove_shipping_metadat
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
+import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
+import type {
+  BeginSyncBootstrapInput,
+  SyncBootstrapReport,
+  PersistedSyncBootstrapRun,
+} from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import type {
   ReconciliationDesiredProjection,
@@ -132,7 +138,8 @@ export interface AppPersistence {
     entityId: string,
     syncRunId: string,
     records: readonly PollingRecord[],
-  ): void;
+    options?: { preserveMappings?: boolean },
+  ): string;
   failPollingRun(pollingRunId: string, message: string): void;
   beginReconciliationRun(
     runId: string,
@@ -185,11 +192,28 @@ export interface AppPersistence {
       policySatisfied: boolean;
     },
   ): void;
+  beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
+  completeSyncBootstrap(report: SyncBootstrapReport): void;
+  failSyncBootstrap(bootstrapRunId: string, message: string): void;
+  getLatestSyncBootstrapRun(
+    processName: string,
+  ): PersistedSyncBootstrapRun | undefined;
+  isSyncBootstrapRequired(processName: string): boolean;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
     systemId: string,
     entityId: string,
   ): string | undefined;
+  listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[];
+  getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined;
   markDesiredProjectionsAbsent(
     entityId: string,
     sourceSystemId: string,
@@ -531,7 +555,7 @@ class SqliteAppPersistence implements AppPersistence {
     targetSystem: string,
     externalId: string,
   ): void {
-    this.database.transaction(() => {
+    return this.database.transaction(() => {
       const activeMappings = this.database.prepare(`
         SELECT id, internal_id, external_id
         FROM mappings
@@ -726,7 +750,8 @@ class SqliteAppPersistence implements AppPersistence {
     entityId: string,
     syncRunId: string,
     records: readonly PollingRecord[],
-  ): void {
+    options?: { preserveMappings?: boolean },
+  ): string {
     const externalIds = records.map(({ externalId }) => externalId);
     if (new Set(externalIds).size !== externalIds.length) {
       const duplicate = externalIds.find(
@@ -742,27 +767,28 @@ class SqliteAppPersistence implements AppPersistence {
       'publish its snapshot',
     );
 
-    this.database.transaction(() => {
+    return this.database.transaction(() => {
       this.database.prepare(`
         DELETE FROM sync_logs
         WHERE polling_run_id = ?
       `).run(pollingRunId);
       const completedSnapshot = this.database.prepare(`
-        SELECT 1
-        FROM sync_logs AS log
-        JOIN polling_runs AS poll ON poll.id = log.polling_run_id
-        WHERE log.system_id = ?
-          AND log.entity_id = ?
-          AND log.sync_run_id = ?
-          AND poll.status = 'SUCCESS'
+        SELECT id
+        FROM polling_runs
+        WHERE system_id = ?
+          AND entity_id = ?
+          AND sync_run_id = ?
+          AND status = 'SUCCESS'
         LIMIT 1
-      `).get(systemId, entityId, syncRunId);
+      `).get(systemId, entityId, syncRunId) as
+        | { id: string }
+        | undefined;
       if (completedSnapshot !== undefined) {
         this.database.prepare(`
           DELETE FROM polling_runs
           WHERE id = ?
         `).run(pollingRunId);
-        return;
+        return completedSnapshot.id;
       }
       const insert = this.database.prepare(`
         INSERT INTO sync_logs (
@@ -808,20 +834,23 @@ class SqliteAppPersistence implements AppPersistence {
           archived_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `);
-      for (const mapping of activeMappings) {
-        if (
-          !publishedExternalIds.has(mapping.external_id) &&
-          !mappingExternalIdAliases.has(mapping.external_id)
-        ) {
-          archiveMapping.run(mapping.id);
+      if (options?.preserveMappings !== true) {
+        for (const mapping of activeMappings) {
+          if (
+            !publishedExternalIds.has(mapping.external_id) &&
+            !mappingExternalIdAliases.has(mapping.external_id)
+          ) {
+            archiveMapping.run(mapping.id);
+          }
         }
       }
       this.database.prepare(`
         UPDATE polling_runs
         SET record_count = ?, status = 'SUCCESS',
-            completed_at = CURRENT_TIMESTAMP
+            sync_run_id = ?, completed_at = CURRENT_TIMESTAMP
         WHERE id = ?
-      `).run(records.length, pollingRunId);
+      `).run(records.length, syncRunId, pollingRunId);
+      return pollingRunId;
     })();
   }
 
@@ -848,6 +877,174 @@ class SqliteAppPersistence implements AppPersistence {
     `).run(runId, sourceSystemId, targetSystemId, entityId);
   }
 
+  public beginSyncBootstrap(input: BeginSyncBootstrapInput): void {
+    this.database.transaction(() => {
+      const schedule = this.database.prepare(`
+        SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
+        FROM sync_schedules
+        WHERE process_name = ?
+      `).get(input.processName) as { enabled: number } | undefined;
+      const scheduleWasEnabled = schedule?.enabled ?? null;
+      this.database.prepare(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id,
+          entity_id, sync_run_id, status, schedule_was_enabled
+        ) VALUES (?, ?, ?, ?, ?, ?, 'BOOTSTRAPPING', ?)
+        ON CONFLICT(id) DO UPDATE SET
+          process_name = excluded.process_name,
+          source_system_id = excluded.source_system_id,
+          target_system_id = excluded.target_system_id,
+          entity_id = excluded.entity_id,
+          sync_run_id = excluded.sync_run_id,
+          schedule_was_enabled = COALESCE(
+            sync_bootstrap_runs.schedule_was_enabled,
+            excluded.schedule_was_enabled
+          ),
+          status = 'BOOTSTRAPPING',
+          report = NULL,
+          error_message = NULL,
+          completed_at = NULL
+      `).run(
+        input.bootstrapRunId,
+        input.processName,
+        input.sourceSystemId,
+        input.targetSystemId,
+        input.entityId,
+        input.syncRunId,
+        scheduleWasEnabled,
+      );
+      this.database.prepare(`
+        UPDATE sync_schedules
+        SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ?
+      `).run(input.processName);
+    })();
+  }
+
+  public completeSyncBootstrap(report: SyncBootstrapReport): void {
+    this.database.transaction(() => {
+      const updated = this.database.prepare(`
+        UPDATE sync_bootstrap_runs
+        SET source_polling_run_id = ?,
+            target_polling_run_id = ?,
+            status = ?,
+            report = ?,
+            completed_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(
+        report.sourcePollingRunId,
+        report.targetPollingRunId,
+        report.status === 'SUCCESS'
+          ? 'AWAITING_ACTIVATION'
+          : 'AWAITING_REVIEW',
+        JSON.stringify(report),
+        report.bootstrapRunId,
+      );
+      if (updated.changes !== 1) {
+        throw new Error(
+          `Sync Bootstrap run ${report.bootstrapRunId} was not found`,
+        );
+      }
+      this.database.prepare(`
+        DELETE FROM sync_bootstrap_outcomes
+        WHERE bootstrap_run_id = ?
+      `).run(report.bootstrapRunId);
+      this.database.prepare(`
+        DELETE FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+      `).run(report.bootstrapRunId);
+      const insertOutcome = this.database.prepare(`
+        INSERT INTO sync_bootstrap_outcomes (
+          bootstrap_run_id, system_id, external_id, outcome,
+          reason, candidate_ids
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      const insertReviewCase = this.database.prepare(`
+        INSERT INTO sync_bootstrap_review_cases (
+          id, bootstrap_run_id, system_id, external_id,
+          reason, candidate_ids
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      for (const record of report.records) {
+        insertOutcome.run(
+          report.bootstrapRunId,
+          record.systemId,
+          record.externalId,
+          record.outcome,
+          record.reason,
+          JSON.stringify(record.candidateIds),
+        );
+        if (record.outcome === 'PENDING_MANUAL_REVIEW') {
+          insertReviewCase.run(
+            randomUUID(),
+            report.bootstrapRunId,
+            record.systemId,
+            record.externalId,
+            record.reason,
+            JSON.stringify(record.candidateIds),
+          );
+        }
+      }
+    })();
+  }
+
+  public failSyncBootstrap(
+    bootstrapRunId: string,
+    message: string,
+  ): void {
+    this.database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'FAILED',
+          error_message = ?,
+          completed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(message, bootstrapRunId);
+  }
+
+  public getLatestSyncBootstrapRun(
+    processName: string,
+  ): PersistedSyncBootstrapRun | undefined {
+    const row = this.database.prepare(`
+      SELECT id, sync_run_id, status
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+      ORDER BY started_at DESC, rowid DESC
+      LIMIT 1
+    `).get(processName) as
+      | { id: string; sync_run_id: string; status: PersistedSyncBootstrapRun['status'] }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : {
+          id: row.id,
+          syncRunId: row.sync_run_id,
+          status: row.status,
+        };
+  }
+
+  public isSyncBootstrapRequired(processName: string): boolean {
+    const active = this.database.prepare(`
+      SELECT 1
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+        AND status IN ('BOOTSTRAPPING', 'AWAITING_REVIEW')
+        OR (
+          process_name = ?
+          AND status = 'AWAITING_ACTIVATION'
+        )
+      LIMIT 1
+    `).get(processName, processName);
+    if (active !== undefined) return true;
+    if (processName !== 'hr-employees-learning') return false;
+    return this.database.prepare(`
+      SELECT 1
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+        AND status = 'SUCCESS'
+      LIMIT 1
+    `).get(processName) === undefined;
+  }
+
   public listLatestSyncLogs(
     systemId: string,
     entityId: string,
@@ -871,6 +1068,27 @@ class SqliteAppPersistence implements AppPersistence {
     `).all(systemId, entityId) as PersistedSyncLog[];
   }
 
+  public listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[] {
+    return this.database.prepare(`
+      SELECT
+        id, system_id, external_id, identifier, payload,
+        transfer_projection, polling_run_id
+      FROM sync_logs
+      WHERE polling_run_id = ?
+        AND system_id = ?
+        AND entity_id = ?
+      ORDER BY external_id
+    `).all(
+      pollingRunId,
+      systemId,
+      entityId,
+    ) as PersistedSyncLog[];
+  }
+
   public getLatestCompletePollingRunId(
     systemId: string,
     entityId: string,
@@ -883,6 +1101,30 @@ class SqliteAppPersistence implements AppPersistence {
       LIMIT 1
     `).get(systemId, entityId) as { id: string } | undefined;
     return pollingRun?.id;
+  }
+
+  public getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined {
+    const completed = this.database.prepare(`
+      SELECT id, record_count
+      FROM polling_runs
+      WHERE system_id = ?
+        AND entity_id = ?
+        AND sync_run_id = ?
+        AND status = 'SUCCESS'
+      LIMIT 1
+    `).get(systemId, entityId, syncRunId) as
+      | { id: string; record_count: number }
+      | undefined;
+    return completed === undefined
+      ? undefined
+      : {
+          pollingRunId: completed.id,
+          recordCount: completed.record_count,
+        };
   }
 
   public findReconciliationIdentity(
@@ -1265,6 +1507,11 @@ function runMigrations(
       version: 16,
       name: 'Persist Sync Schedules and Runs',
       fn: migrateSyncSchedules,
+    },
+    {
+      version: 17,
+      name: 'Persist Sync Bootstrap state and reports',
+      fn: migrateSyncBootstrap,
     },
   ];
 

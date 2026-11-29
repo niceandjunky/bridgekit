@@ -21,6 +21,38 @@ function createService(): SyncScheduleService {
 }
 
 describe('SyncScheduleService', () => {
+  it('blocks manual runs while Sync Bootstrap is active', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    service.register({
+      processName: 'bootstrap-gate',
+      sourceSystem: 'hr',
+      recurrence: { type: 'daily', localTime: '01:00' },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+    const insert = database.prepare(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id,
+        entity_id, sync_run_id, status
+      ) VALUES (?, 'bootstrap-gate', 'system-hr', 'system-learning',
+        'entity-employee', ?, ?)
+    `);
+
+    for (const status of ['BOOTSTRAPPING', 'AWAITING_REVIEW'] as const) {
+      database.prepare(
+        'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',
+      ).run('bootstrap-gate');
+      insert.run(`bootstrap-${status}`, `sync-${status}`, status);
+
+      expect(service.runNow(
+        'bootstrap-gate',
+        'operator',
+        new Date('2026-01-10T00:30:00.000Z'),
+      )).toBeUndefined();
+    }
+  });
+
   it('registers missing schedule state with a future wall-clock occurrence', () => {
     const service = createService();
 
@@ -36,7 +68,7 @@ describe('SyncScheduleService', () => {
 
     expect(schedule).toMatchObject({
       processName: 'hr-employees-learning',
-      enabled: true,
+      enabled: false,
       nextDueAt: '2026-01-10T01:00:00.000Z',
     });
   });

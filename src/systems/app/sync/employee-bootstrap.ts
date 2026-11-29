@@ -1,0 +1,554 @@
+// SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from 'crypto';
+import { z } from 'zod';
+import type {
+  SyncBootstrapPersistence,
+  SyncBootstrapRecordOutcome,
+  SyncBootstrapReport,
+} from '../../../engine/contracts/sync-persistence.js';
+import type {
+  PersistedSyncLog,
+  ReconciliationState,
+} from '../../../engine/contracts/reconciliation-persistence.js';
+import type { ContractRegistry } from '../../contracts/types.js';
+import {
+  pollHrEmployees,
+  type HrEmployeeSource,
+} from '../../hr/sync/employee-polling.js';
+import {
+  pollEmployeeSnapshot,
+  type EmployeeSnapshotSource,
+} from './employee-snapshot.js';
+import {
+  deriveEmployeeMatchingRules,
+  getIdentityFields,
+  getFullMatchAlternatives,
+  matchRecords,
+  normaliseIdentityValue,
+} from '../entities/employee.js';
+
+const PROCESS_NAME = 'hr-employees-learning';
+const SOURCE_SYSTEM_ID = 'system-hr';
+const TARGET_SYSTEM_ID = 'system-learning';
+const ENTITY_ID = 'entity-employee';
+
+const targetEmployeeSchema = z.object({
+  firstName: z.string().trim().min(1),
+  lastName: z.string().trim().min(1),
+  email: z.email(),
+});
+
+const learningEmployeeSnapshotSchema = z.object({
+  id: z.union([z.string().trim().min(1), z.number().int()]),
+  employeeId: z.union([z.string(), z.number()]).transform(String).optional(),
+  email: z.email().optional(),
+  firstName: z.string().optional(),
+  lastName: z.string().optional(),
+  department: z.string().optional(),
+  startDate: z.string().optional(),
+  managerId: z.union([z.string(), z.number()]).optional(),
+}).passthrough();
+
+export interface RunEmployeeBootstrapOptions {
+  appDatabase: SyncBootstrapPersistence;
+  hrEmployeeSource: HrEmployeeSource;
+  learningEmployeeSource: EmployeeSnapshotSource;
+  contractRegistry?: ContractRegistry;
+  processName?: string;
+  bootstrapRunId?: string;
+  syncRunId?: string;
+  allowEmptySnapshot?: boolean;
+}
+
+export interface EmployeeBootstrapProcess {
+  name: string;
+  run(): Promise<SyncBootstrapReport>;
+}
+
+export function createEmployeeBootstrapProcess(
+  options: RunEmployeeBootstrapOptions,
+): EmployeeBootstrapProcess {
+  return {
+    name: options.processName ?? PROCESS_NAME,
+    run: () => runEmployeeBootstrap(options),
+  };
+}
+
+export async function runEmployeeBootstrap(
+  options: RunEmployeeBootstrapOptions,
+): Promise<SyncBootstrapReport> {
+  const database = options.appDatabase;
+  const processName = options.processName ?? PROCESS_NAME;
+  const syncRunId = options.syncRunId ?? randomUUID();
+  const bootstrapRunId = options.bootstrapRunId ?? randomUUID();
+
+  database.beginSyncBootstrap({
+    bootstrapRunId,
+    processName,
+    sourceSystemId: SOURCE_SYSTEM_ID,
+    targetSystemId: TARGET_SYSTEM_ID,
+    entityId: ENTITY_ID,
+    syncRunId,
+  });
+
+  try {
+    const sourceSnapshot = await pollHrEmployees({
+      appDatabase: database,
+      hrEmployeeSource: options.hrEmployeeSource,
+      syncRunId,
+      allowEmptySnapshot: options.allowEmptySnapshot,
+      preserveMappings: true,
+    });
+    const targetPollingRunId = await pollLearningEmployeeSnapshot({
+      appDatabase: database,
+      learningEmployeeSource: options.learningEmployeeSource,
+      syncRunId,
+      allowEmptySnapshot: options.allowEmptySnapshot,
+    });
+    const sourcePollingRunId = sourceSnapshot.pollingRunId;
+
+    async function pollLearningEmployeeSnapshot(
+      options: Pick<RunEmployeeBootstrapOptions,
+        'appDatabase' | 'learningEmployeeSource' | 'allowEmptySnapshot'> & {
+          syncRunId: string;
+        },
+    ): Promise<string> {
+      const rules = deriveEmployeeMatchingRules();
+      const snapshot = await pollEmployeeSnapshot({
+        appDatabase: options.appDatabase,
+        source: options.learningEmployeeSource,
+        systemId: TARGET_SYSTEM_ID,
+        systemName: 'Learning',
+        connectionType: 'api',
+        entityId: ENTITY_ID,
+        syncRunId: options.syncRunId,
+        failureName: 'Learning employee polling failed',
+        emptySnapshotMessage: 'Learning Employee snapshot is empty',
+        allowEmptySnapshot: options.allowEmptySnapshot,
+        preserveMappings: true,
+        mapRecords(rows) {
+          const externalIds = new Set<string>();
+          return rows.map((row) => {
+            const employee = learningEmployeeSnapshotSchema.parse(row);
+            const externalId = String(employee.id).trim();
+            if (externalIds.has(externalId)) {
+              throw new Error(
+                `Duplicate Learning Employee source record ID: ${externalId}`,
+              );
+            }
+            externalIds.add(externalId);
+            return {
+              id: randomUUID(),
+              externalId,
+              identifier: employee.email ?? null,
+              mappingExternalIdAliases: [externalId],
+              identityProjection: Object.fromEntries(
+                getIdentityFields(rules).map((field) => [
+                  field,
+                  normaliseIdentityValue(
+                    employee[field],
+                    rules.normalisation?.[field],
+                  ),
+                ]),
+              ),
+              transferProjection: Object.fromEntries(
+                [
+                  'employeeId',
+                  'email',
+                  'firstName',
+                  'lastName',
+                  'department',
+                  'startDate',
+                  'managerId',
+                ]
+                  .filter((field) => employee[field] !== undefined)
+                  .map((field) => [field, employee[field]]),
+              ),
+              sourceRepresentation: employee,
+              observationMetadata: {
+                observedAt: new Date().toISOString(),
+              },
+            };
+          });
+        },
+      });
+      return snapshot.pollingRunId;
+    }
+
+    const sourceLogs = database.listSyncLogsForPollingRun(
+      sourcePollingRunId,
+      SOURCE_SYSTEM_ID,
+      ENTITY_ID,
+    );
+    const targetLogs = database.listSyncLogsForPollingRun(
+      targetPollingRunId,
+      TARGET_SYSTEM_ID,
+      ENTITY_ID,
+    );
+    const records = buildBootstrapRecords(
+      database,
+      sourceLogs,
+      targetLogs,
+      options.contractRegistry,
+    );
+    const counts = {
+      total: records.length,
+      autoMatches: records.filter(
+        ({ outcome }) => outcome === 'AUTO_MATCH',
+      ).length,
+      plannedCreates: records.filter(
+        ({ outcome }) => outcome === 'PLANNED_CREATE',
+      ).length,
+      unmanaged: records.filter(
+        ({ outcome }) => outcome === 'UNMANAGED',
+      ).length,
+      pendingManualReview: records.filter(
+        ({ outcome }) => outcome === 'PENDING_MANUAL_REVIEW',
+      ).length,
+    };
+    const report: SyncBootstrapReport = {
+      bootstrapRunId,
+      processName,
+      sourceSystemId: SOURCE_SYSTEM_ID,
+      targetSystemId: TARGET_SYSTEM_ID,
+      syncRunId,
+      sourcePollingRunId,
+      targetPollingRunId,
+      status: counts.pendingManualReview > 0 ? 'PARTIAL' : 'SUCCESS',
+      records,
+      counts,
+    };
+    database.completeSyncBootstrap(report);
+    return report;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (database.open) {
+      database.failSyncBootstrap(bootstrapRunId, message);
+    }
+    throw new Error(`Employee Sync Bootstrap failed: ${message}`, {
+      cause: error,
+    });
+  }
+}
+
+function buildBootstrapRecords(
+  database: SyncBootstrapPersistence,
+  sourceLogs: readonly PersistedSyncLog[],
+  targetLogs: readonly PersistedSyncLog[],
+  contractRegistry?: ContractRegistry,
+): SyncBootstrapRecordOutcome[] {
+  const rules = deriveEmployeeMatchingRules(contractRegistry);
+  const source = sourceLogs.map(parseLog);
+  const target = targetLogs.map(parseLog);
+  const allRecords = [...source, ...target];
+  const duplicateIds = findDuplicateRecordIds(allRecords, rules);
+  const edges: CandidateEdge[] = [];
+  for (const sourceRecord of source) {
+    for (const targetRecord of target) {
+      const state = matchRecords(
+        sourceRecord.record,
+        targetRecord.record,
+        rules,
+      );
+      const sourceIdentity = database.findReconciliationIdentity(
+        ENTITY_ID,
+        sourceRecord.log,
+        'ACTIVE',
+      );
+      const targetIdentity = database.findReconciliationIdentity(
+        ENTITY_ID,
+        targetRecord.log,
+        'ACTIVE',
+      );
+      const pinnedConflict =
+        state === 'UNMAPPED' &&
+        sourceIdentity !== undefined &&
+        sourceIdentity === targetIdentity;
+      const partialEvidence =
+        state === 'UNMAPPED' &&
+        hasPartialIdentityEvidence(
+          sourceRecord.record,
+          targetRecord.record,
+          rules,
+        );
+      const mappingConflict = hasMappingConflict(
+        database,
+        sourceRecord.log,
+        targetRecord.log,
+        state,
+      );
+      if (state !== 'UNMAPPED' || pinnedConflict || partialEvidence) {
+        edges.push({
+          source: sourceRecord,
+          target: targetRecord,
+          state: pinnedConflict || mappingConflict || partialEvidence
+            ? 'PENDING_MANUAL_REVIEW'
+            : state,
+          conflict: pinnedConflict || mappingConflict,
+        });
+      }
+    }
+  }
+
+  const records: SyncBootstrapRecordOutcome[] = [];
+  const classifiedIds = new Set<string>();
+  for (const component of buildCandidateComponents(edges)) {
+    const automatic = component.records.length === 2 &&
+      component.edges.length === 1 &&
+      component.edges[0]?.state === 'MAPPED' &&
+      component.records.every(({ log }) => !duplicateIds.has(log.id));
+    const reason = component.records.some(({ log }) =>
+      duplicateIds.has(log.id),
+    )
+      ? 'DUPLICATE_IDENTITY_EVIDENCE'
+      : component.records.length !== 2 || component.edges.length !== 1
+        ? 'AMBIGUOUS_MATCH'
+      : component.edges.some(({ conflict }) => conflict)
+        ? 'MAPPING_CONFLICT'
+        : component.edges.some(({ state }) =>
+            state === 'PENDING_MANUAL_REVIEW',
+          )
+          ? 'PARTIAL_MATCH'
+          : 'AMBIGUOUS_MATCH';
+
+    for (const record of component.records) {
+      classifiedIds.add(record.log.id);
+      const candidateIds = component.records
+        .filter((candidate) =>
+          candidate.log.system_id !== record.log.system_id,
+        )
+        .map(({ log }) => log.external_id)
+        .sort();
+      records.push({
+        systemId: record.log.system_id,
+        externalId: record.log.external_id,
+        outcome: automatic ? 'AUTO_MATCH' : 'PENDING_MANUAL_REVIEW',
+        reason: automatic ? 'UNIQUE_FULL_MATCH' : reason,
+        candidateIds,
+      });
+    }
+  }
+
+  for (const sourceRecord of source) {
+    if (!classifiedIds.has(sourceRecord.log.id)) {
+      records.push(duplicateIds.has(sourceRecord.log.id)
+        ? reviewRecord(
+            sourceRecord.log,
+            'DUPLICATE_IDENTITY_EVIDENCE',
+            [],
+          )
+        : targetEmployeeSchema.safeParse(sourceRecord.record).success
+        ? {
+            systemId: SOURCE_SYSTEM_ID,
+            externalId: sourceRecord.log.external_id,
+            outcome: 'PLANNED_CREATE',
+            reason: 'SOURCE_ONLY',
+            candidateIds: [],
+          }
+        : reviewRecord(
+            sourceRecord.log,
+            'TARGET_CONTRACT_INVALID',
+            [],
+          ));
+    }
+  }
+
+  for (const targetRecord of target) {
+    if (!classifiedIds.has(targetRecord.log.id)) {
+      records.push(duplicateIds.has(targetRecord.log.id)
+        ? reviewRecord(
+            targetRecord.log,
+            'DUPLICATE_IDENTITY_EVIDENCE',
+            [],
+          )
+        : {
+            systemId: TARGET_SYSTEM_ID,
+            externalId: targetRecord.log.external_id,
+            outcome: 'UNMANAGED',
+            reason: 'TARGET_ONLY',
+            candidateIds: [],
+          });
+    }
+  }
+
+  return records.sort(compareBootstrapRecords);
+}
+
+interface CandidateEdge {
+  source: ReturnType<typeof parseLog>;
+  target: ReturnType<typeof parseLog>;
+  state: ReconciliationState;
+  conflict: boolean;
+}
+
+function buildCandidateComponents(edges: readonly CandidateEdge[]): Array<{
+  records: Array<ReturnType<typeof parseLog>>;
+  edges: CandidateEdge[];
+}> {
+  const records = new Map<string, ReturnType<typeof parseLog>>();
+  const neighbours = new Map<string, Set<string>>();
+  for (const edge of edges) {
+    records.set(edge.source.log.id, edge.source);
+    records.set(edge.target.log.id, edge.target);
+    const sourceNeighbours = neighbours.get(edge.source.log.id) ?? new Set();
+    sourceNeighbours.add(edge.target.log.id);
+    neighbours.set(edge.source.log.id, sourceNeighbours);
+    const targetNeighbours = neighbours.get(edge.target.log.id) ?? new Set();
+    targetNeighbours.add(edge.source.log.id);
+    neighbours.set(edge.target.log.id, targetNeighbours);
+  }
+
+  const components: Array<{
+    records: Array<ReturnType<typeof parseLog>>;
+    edges: CandidateEdge[];
+  }> = [];
+  const visited = new Set<string>();
+  for (const start of records.keys()) {
+    if (visited.has(start)) continue;
+    const componentIds = new Set<string>();
+    const pending = [start];
+    while (pending.length > 0) {
+      const current = pending.pop()!;
+      if (componentIds.has(current)) continue;
+      componentIds.add(current);
+      visited.add(current);
+      for (const neighbour of neighbours.get(current) ?? []) {
+        if (!componentIds.has(neighbour)) pending.push(neighbour);
+      }
+    }
+    components.push({
+      records: [...componentIds]
+        .map((id) => records.get(id)!)
+        .sort((left, right) =>
+          left.log.external_id.localeCompare(right.log.external_id),
+        ),
+      edges: edges.filter((edge) =>
+        componentIds.has(edge.source.log.id) &&
+        componentIds.has(edge.target.log.id),
+      ),
+    });
+  }
+  return components;
+}
+
+function parseLog(log: PersistedSyncLog): {
+  log: PersistedSyncLog;
+  record: Record<string, unknown>;
+} {
+  return {
+    log,
+    record: z.record(z.string(), z.unknown()).parse(JSON.parse(log.payload)),
+  };
+}
+
+function findDuplicateRecordIds(
+  records: readonly {
+    log: PersistedSyncLog;
+    record: Record<string, unknown>;
+  }[],
+  rules: ReturnType<typeof deriveEmployeeMatchingRules>,
+): Set<string> {
+  const duplicates = new Set<string>();
+  for (const alternative of getFullMatchAlternatives(rules)) {
+    const buckets = new Map<string, string[]>();
+    for (const parsed of records) {
+      const values = alternative.map((field) =>
+        normaliseIdentityValue(
+          parsed.record[field],
+          rules.normalisation?.[field],
+        ),
+      );
+      if (values.some((value) => value === undefined)) continue;
+      const key = `${parsed.log.system_id}:${JSON.stringify(values)}`;
+      const ids = buckets.get(key) ?? [];
+      ids.push(parsed.log.id);
+      buckets.set(key, ids);
+    }
+    for (const ids of buckets.values()) {
+      if (ids.length > 1) {
+        for (const id of ids) duplicates.add(id);
+      }
+    }
+  }
+  return duplicates;
+}
+
+function hasPartialIdentityEvidence(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+  rules: ReturnType<typeof deriveEmployeeMatchingRules>,
+): boolean {
+  return getIdentityFields(rules).some((field) => {
+    const leftValue = normaliseIdentityValue(
+      left[field],
+      rules.normalisation?.[field],
+    );
+    const rightValue = normaliseIdentityValue(
+      right[field],
+      rules.normalisation?.[field],
+    );
+    return leftValue !== undefined && leftValue === rightValue;
+  });
+}
+
+function hasMappingConflict(
+  database: SyncBootstrapPersistence,
+  sourceLog: PersistedSyncLog,
+  targetLog: PersistedSyncLog,
+  state: ReconciliationState,
+): boolean {
+  const sourceIdentity = database.findReconciliationIdentity(
+    ENTITY_ID,
+    sourceLog,
+    'ACTIVE',
+  );
+  const targetIdentity = database.findReconciliationIdentity(
+    ENTITY_ID,
+    targetLog,
+    'ACTIVE',
+  );
+  return state === 'PENDING_MANUAL_REVIEW' ||
+    (
+      sourceIdentity !== undefined &&
+      targetIdentity !== undefined &&
+      sourceIdentity !== targetIdentity
+    ) ||
+    (
+      sourceIdentity !== undefined &&
+      database.hasOtherMappedExternalRecord(
+        ENTITY_ID,
+        targetLog,
+        sourceIdentity,
+      )
+    ) ||
+    (
+      targetIdentity !== undefined &&
+      database.hasOtherMappedExternalRecord(
+        ENTITY_ID,
+        sourceLog,
+        targetIdentity,
+      )
+    );
+}
+
+function reviewRecord(
+  log: PersistedSyncLog,
+  reason: string,
+  candidateIds: string[],
+): SyncBootstrapRecordOutcome {
+  return {
+    systemId: log.system_id,
+    externalId: log.external_id,
+    outcome: 'PENDING_MANUAL_REVIEW',
+    reason,
+    candidateIds,
+  };
+}
+
+function compareBootstrapRecords(
+  left: SyncBootstrapRecordOutcome,
+  right: SyncBootstrapRecordOutcome,
+): number {
+  return left.systemId.localeCompare(right.systemId) ||
+    left.externalId.localeCompare(right.externalId);
+}

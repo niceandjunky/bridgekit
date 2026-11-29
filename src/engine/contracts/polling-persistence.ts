@@ -39,6 +39,12 @@ export interface PollingPersistence {
     entityId: string,
     syncRunId: string,
     records: readonly PollingRecord[],
-  ): void;
+    options?: { preserveMappings?: boolean },
+  ): string;
   failPollingRun(pollingRunId: string, message: string): void;
+  getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined;
 }

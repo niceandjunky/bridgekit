@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
+import type { SystemConnections } from '../contracts/action-delivery-driver.js';
 import {
   syncScheduleDefinitionSchema,
   type SyncRunClaim,
@@ -23,6 +24,7 @@ export interface SyncScheduleWorkerOptions {
     claim: SyncRunClaim,
     signal: AbortSignal,
   ) => Promise<void>;
+  processBootstrap?: () => Promise<void>;
   logger?: ScheduleWorkerLogger;
 }
 
@@ -31,6 +33,8 @@ export interface SyncScheduleWorkerData {
   schedules: readonly SyncScheduleDefinition[];
   owner?: string;
   leaseDurationMs?: number;
+  systemConnections?: SystemConnections;
+  bootstrapProcessModule?: string;
 }
 
 const syncScheduleWorkerDataSchema = z.object({
@@ -38,6 +42,18 @@ const syncScheduleWorkerDataSchema = z.object({
   schedules: z.array(syncScheduleDefinitionSchema),
   owner: z.string().min(1).optional(),
   leaseDurationMs: z.number().int().positive().optional(),
+  systemConnections: z.record(z.string(), z.union([
+    z.object({
+      type: z.literal('sqlite'),
+      connectionString: z.string().min(1),
+    }),
+    z.object({
+      type: z.literal('api'),
+      apiUrl: z.string().min(1),
+      apiToken: z.string().min(1),
+    }),
+  ])).optional(),
+  bootstrapProcessModule: z.string().min(1).optional(),
 });
 
 export class SyncScheduleWorker {
@@ -49,6 +65,7 @@ export class SyncScheduleWorker {
     signal: AbortSignal,
   ) => Promise<void>;
   private readonly logger: ScheduleWorkerLogger;
+  private readonly processBootstrap?: () => Promise<void>;
 
   public constructor(
     private readonly schedules: SyncScheduleService,
@@ -60,11 +77,13 @@ export class SyncScheduleWorker {
     this.clock = options.clock ?? (() => fixedNow ?? new Date());
     this.leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
     this.processClaim = options.processClaim ?? (async () => {});
+    this.processBootstrap = options.processBootstrap;
     this.logger = options.logger ?? console;
   }
 
   public async run(): Promise<number> {
     let claimed = 0;
+    await this.processBootstrap?.();
     for (const definition of this.definitions) {
       let run: SyncRunClaim | undefined;
       try {
@@ -144,6 +163,15 @@ export async function runSyncScheduleWorker(
         '../../../.data/app.db',
       );
     database = initializeDatabase(dbPath);
+    const processBootstrap =
+      data?.systemConnections === undefined ||
+      data.bootstrapProcessModule === undefined
+        ? undefined
+        : await loadBootstrapProcessor(
+            data.bootstrapProcessModule,
+            database,
+            data.systemConnections,
+          );
     return await new SyncScheduleWorker(
       new SyncScheduleService(database),
       data?.schedules ?? [],
@@ -152,6 +180,7 @@ export async function runSyncScheduleWorker(
         ...(data?.leaseDurationMs === undefined
           ? {}
           : { leaseDurationMs: data.leaseDurationMs }),
+        ...(processBootstrap === undefined ? {} : { processBootstrap }),
       },
     ).run();
   } catch (error) {
@@ -160,6 +189,25 @@ export async function runSyncScheduleWorker(
   } finally {
     database?.close();
   }
+}
+
+async function loadBootstrapProcessor(
+  moduleReference: string,
+  database: ReturnType<typeof initializeDatabase>,
+  connections: SystemConnections,
+): Promise<() => Promise<void>> {
+  const imported: Record<string, unknown> = await import(moduleReference);
+  if (typeof imported.processSyncBootstrap !== 'function') {
+    throw new Error(
+      `Bootstrap process module ${moduleReference} ` +
+        'does not export processSyncBootstrap',
+    );
+  }
+  const processor = imported.processSyncBootstrap as (
+    database: ReturnType<typeof initializeDatabase>,
+    connections: SystemConnections,
+  ) => Promise<void>;
+  return () => processor(database, connections);
 }
 
 if (parentPort) {

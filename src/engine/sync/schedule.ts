@@ -73,6 +73,18 @@ export class SyncScheduleService {
       definition.enabled ? 1 : 0,
       nextDueAt.toISOString(),
     );
+    if (this.requiresBootstrap(definition.processName)) {
+      this.database.prepare(`
+        UPDATE sync_schedules
+        SET bootstrap_was_enabled = COALESCE(
+              bootstrap_was_enabled,
+              enabled
+            ),
+            enabled = 0,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ?
+      `).run(definition.processName);
+    }
 
     const schedule = this.loadSchedule(definition.processName);
     if (schedule === undefined) {
@@ -101,7 +113,11 @@ export class SyncScheduleService {
 
     return this.database.transaction(() => {
       const schedule = this.loadSchedule(processName);
-      if (schedule === undefined || !schedule.enabled) {
+      if (
+        schedule === undefined ||
+        !schedule.enabled ||
+        this.requiresBootstrap(processName)
+      ) {
         return undefined;
       }
       if (schedule.activeRunId !== undefined) {
@@ -189,6 +205,9 @@ export class SyncScheduleService {
 
     return this.database.transaction(() => {
       const schedule = this.loadScheduleOrThrow(processName);
+      if (this.requiresBootstrap(processName)) {
+        return undefined;
+      }
       if (schedule.activeRunId !== undefined) {
         return this.resumeActiveRun(
           schedule.activeRunId,
@@ -289,6 +308,11 @@ export class SyncScheduleService {
     } catch (error) {
       throw new Error(`Invalid IANA time zone "${timeZone}"`, { cause: error });
     }
+
+  }
+
+  private requiresBootstrap(processName: string): boolean {
+    return this.database.isSyncBootstrapRequired(processName);
   }
 
   private loadSchedule(processName: string): SyncScheduleRegistration | undefined {
@@ -314,12 +338,26 @@ export class SyncScheduleService {
     enabled: boolean,
   ): SyncScheduleRegistration {
     this.loadScheduleOrThrow(processName);
+    const bootstrapRequired = this.requiresBootstrap(processName);
     this.database.prepare(`
       UPDATE sync_schedules
-      SET enabled = ?,
+      SET bootstrap_was_enabled = CASE
+            WHEN ? THEN ?
+            ELSE NULL
+          END,
+          enabled = CASE
+            WHEN ? THEN 0
+            ELSE ?
+          END,
           updated_at = CURRENT_TIMESTAMP
       WHERE process_name = ?
-    `).run(enabled ? 1 : 0, processName);
+    `).run(
+      bootstrapRequired ? 1 : 0,
+      enabled ? 1 : 0,
+      bootstrapRequired ? 1 : 0,
+      enabled ? 1 : 0,
+      processName,
+    );
     return this.loadScheduleOrThrow(processName);
   }
 
