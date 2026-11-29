@@ -43,7 +43,12 @@ export interface SyncBootstrapReport {
 export interface PersistedSyncBootstrapRun {
   id: string;
   syncRunId: string;
-  status: 'BOOTSTRAPPING' | 'AWAITING_REVIEW' | 'SUCCESS' | 'FAILED';
+  status:
+    | 'BOOTSTRAPPING'
+    | 'AWAITING_REVIEW'
+    | 'AWAITING_ACTIVATION'
+    | 'SUCCESS'
+    | 'FAILED';
 }
 
 export interface BeginSyncBootstrapInput {

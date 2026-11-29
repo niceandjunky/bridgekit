@@ -14,6 +14,7 @@ export async function processSyncBootstrap(
     'hr-employees-learning',
   );
   if (previous?.status === 'AWAITING_REVIEW' ||
+      previous?.status === 'AWAITING_ACTIVATION' ||
       previous?.status === 'SUCCESS') {
     return;
   }

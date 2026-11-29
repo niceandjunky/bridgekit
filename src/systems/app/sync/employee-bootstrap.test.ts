@@ -858,7 +858,7 @@ describe('employee Sync Bootstrap', () => {
       report: string;
     };
     expect(first).toMatchObject({
-      status: 'SUCCESS',
+      status: 'AWAITING_ACTIVATION',
       report: expect.stringContaining('"outcome":"AUTO_MATCH"'),
     });
 
@@ -877,14 +877,14 @@ describe('employee Sync Bootstrap', () => {
     `).get()).toEqual({
       id: first.id,
       sync_run_id: first.sync_run_id,
-      status: 'SUCCESS',
+      status: 'AWAITING_ACTIVATION',
     });
     expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
-      true,
+      false,
     );
     expect(schedules.claimDue('hr-employees-learning', {
       owner: 'worker',
       now: new Date('2026-01-10T12:00:00.000Z'),
-    })).toBeDefined();
+    })).toBeUndefined();
   });
 });

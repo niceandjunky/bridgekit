@@ -61,6 +61,7 @@ export function migrateSyncBootstrap(db: Database.Database): void {
           status IN (
             'BOOTSTRAPPING',
             'AWAITING_REVIEW',
+            'AWAITING_ACTIVATION',
             'SUCCESS',
             'FAILED'
           )

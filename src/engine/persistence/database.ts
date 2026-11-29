@@ -934,7 +934,9 @@ class SqliteAppPersistence implements AppPersistence {
       `).run(
         report.sourcePollingRunId,
         report.targetPollingRunId,
-        report.status === 'SUCCESS' ? 'SUCCESS' : 'AWAITING_REVIEW',
+        report.status === 'SUCCESS'
+          ? 'AWAITING_ACTIVATION'
+          : 'AWAITING_REVIEW',
         JSON.stringify(report),
         report.bootstrapRunId,
       );
@@ -942,35 +944,6 @@ class SqliteAppPersistence implements AppPersistence {
         throw new Error(
           `Sync Bootstrap run ${report.bootstrapRunId} was not found`,
         );
-      }
-      if (report.status === 'SUCCESS') {
-        const bootstrap = this.database.prepare(`
-          SELECT
-            bootstrap.process_name,
-            COALESCE(
-              schedule.bootstrap_was_enabled,
-              bootstrap.schedule_was_enabled
-            ) AS schedule_was_enabled
-          FROM sync_bootstrap_runs AS bootstrap
-          LEFT JOIN sync_schedules AS schedule
-            ON schedule.process_name = bootstrap.process_name
-          WHERE bootstrap.id = ?
-        `).get(report.bootstrapRunId) as
-          | { process_name: string; schedule_was_enabled: number | null }
-          | undefined;
-        if (bootstrap?.schedule_was_enabled !== null &&
-            bootstrap?.schedule_was_enabled !== undefined) {
-          this.database.prepare(`
-            UPDATE sync_schedules
-            SET enabled = ?,
-                bootstrap_was_enabled = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ?
-          `).run(
-            bootstrap.schedule_was_enabled,
-            bootstrap.process_name,
-          );
-        }
       }
       this.database.prepare(`
         DELETE FROM sync_bootstrap_outcomes
@@ -1055,8 +1028,12 @@ class SqliteAppPersistence implements AppPersistence {
       FROM sync_bootstrap_runs
       WHERE process_name = ?
         AND status IN ('BOOTSTRAPPING', 'AWAITING_REVIEW')
+        OR (
+          process_name = ?
+          AND status = 'AWAITING_ACTIVATION'
+        )
       LIMIT 1
-    `).get(processName);
+    `).get(processName, processName);
     if (active !== undefined) return true;
     if (processName !== 'hr-employees-learning') return false;
     return this.database.prepare(`
