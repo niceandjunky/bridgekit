@@ -14,6 +14,9 @@ import {
   bootstrap,
   type BootstrapContext,
 } from './systems/bootstrap.js';
+import type {
+  SyncScheduleDefinition,
+} from './engine/contracts/sync-schedule.js';
 
 export interface MainOptions {
   bootstrapApplication?: () => Promise<BootstrapContext>;
@@ -21,6 +24,7 @@ export interface MainOptions {
   host?: string;
   port?: number;
   registerSignalHandlers?: boolean;
+  syncSchedules?: readonly SyncScheduleDefinition[];
 }
 
 export interface ServerRuntime {
@@ -36,7 +40,8 @@ export async function main(
   options: MainOptions = {},
 ): Promise<ServerRuntime> {
   const bootstrapContext = await (
-    options.bootstrapApplication ?? bootstrap
+    options.bootstrapApplication
+      ?? (() => bootstrap({ syncSchedules: options.syncSchedules }))
   )();
   const { database: db, scheduler } = bootstrapContext;
   const fastify = (options.createServer ?? (() => Fastify()))();

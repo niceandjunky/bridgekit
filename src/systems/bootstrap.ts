@@ -58,6 +58,12 @@ import {
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
 } from '../engine/contracts/entity-persistence.js';
+import type {
+  SyncScheduleDefinition,
+} from '../engine/contracts/sync-schedule.js';
+import {
+  SyncScheduleService,
+} from '../engine/sync/schedule.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -70,6 +76,8 @@ export interface BootstrapContext {
   processReactionRegistry: ProcessReactionRegistry;
   driverRegistry: ActionDeliveryDriverRegistry;
   entityPersistence: EntityPersistenceContribution;
+  syncSchedules: readonly SyncScheduleDefinition[];
+  syncScheduleService: SyncScheduleService;
   contribution?: HostContribution;
 }
 
@@ -153,6 +161,7 @@ export interface BootstrapOptions {
   policies?: readonly SyncPolicy[];
   environment?: Readonly<Record<string, string | undefined>>;
   workerJobs?: readonly BootstrapWorker[];
+  syncSchedules?: readonly SyncScheduleDefinition[];
   dependencies?: Partial<BootstrapDependencies>;
 }
 
@@ -170,6 +179,7 @@ function createDefaultWorkerJobs(
   mockOutbound: boolean,
   processReactionModule?: string,
   actionDeliveryDriverModule?: string,
+  syncSchedules: readonly SyncScheduleDefinition[] = [],
 ): readonly BootstrapWorker[] {
   const appConfig = systemConfigs.app;
   if (!appConfig) {
@@ -246,6 +256,23 @@ function createDefaultWorkerJobs(
       },
     },
   ];
+  if (syncSchedules.length > 0) {
+    jobs.push({
+      name: 'sync-schedule-worker',
+      path: path.join(
+        workerRoot,
+        `sync-schedule-worker${workerExtension}`,
+      ),
+      interval: config.processingIntervalSeconds * 1000,
+      worker: {
+        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
+        workerData: {
+          dbPath: appConnection,
+          schedules: syncSchedules,
+        },
+      },
+    });
+  }
 
   return jobs;
 }
@@ -303,6 +330,7 @@ export function getSystemConnection(
 export async function bootstrap(
   options: BootstrapOptions = {},
 ): Promise<BootstrapContext> {
+  const syncSchedules = options.syncSchedules ?? [];
   const policies = options.policies ?? bridgekitSyncPolicies;
   const dependencies = {
     ...defaultDependencies,
@@ -494,7 +522,17 @@ export async function bootstrap(
       contribution?.drivers.length
         ? options.actionDeliveryDriverModule
         : undefined,
+      syncSchedules,
     );
+  const syncScheduleService = new SyncScheduleService(database);
+  for (const definition of syncSchedules) {
+    try {
+      syncScheduleService.register(definition);
+    } catch (error) {
+      database.close();
+      throw bootstrapError(4, 'schedule registration', error);
+    }
+  }
   let scheduler: WorkerScheduler | undefined;
   try {
     scheduler = dependencies.createWorkerScheduler({
@@ -569,6 +607,8 @@ export async function bootstrap(
     processReactionRegistry,
     driverRegistry,
     entityPersistence,
+    syncSchedules,
+    syncScheduleService,
     ...(contribution === undefined ? {} : { contribution }),
   };
 }

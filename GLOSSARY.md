@@ -214,11 +214,17 @@ The identity-ledger boundary used by Adapters and mapping persistence. Its Curre
 
 ### Sync Schedule
 
-**Status: Planned.** The registered recurrence and persisted scheduling state for a Sync Process Definition. One schedule occurrence produces at most one Sync Run.
+The registered wall-clock recurrence and persisted scheduling state for a Sync
+Process Definition. Current runtime support durably registers and leases schedule
+occurrences. Polling and reconciliation of the resulting Sync Run remain Planned.
+One schedule occurrence produces at most one Sync Run.
 
 ### Sync Run
 
-**Status: Planned.** One immutable occurrence of a Sync Process Definition, identified by its schedule and scheduled instant. It records the end-to-end outcome of polling, reconciliation, and any Actions produced.
+One immutable occurrence of a Sync Process Definition, identified by its
+schedule and scheduled instant. Current scheduling support persists the initial
+`PENDING_POLL` run and its scheduled Trigger. The end-to-end polling,
+reconciliation, and Action aggregate phases remain Planned.
 
 ### Poll Run
 

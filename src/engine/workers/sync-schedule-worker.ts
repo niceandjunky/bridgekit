@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { randomUUID } from 'crypto';
+import { parentPort, workerData } from 'worker_threads';
+import { z } from 'zod';
+import {
+  syncScheduleDefinitionSchema,
+  type SyncRunClaim,
+  type SyncScheduleDefinition,
+} from '../contracts/sync-schedule.js';
+import { initializeDatabase } from '../persistence/database.js';
+import { SyncScheduleService } from '../sync/schedule.js';
+
+type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
+
+export interface SyncScheduleWorkerOptions {
+  owner?: string;
+  now?: Date;
+  clock?: () => Date;
+  leaseDurationMs?: number;
+  processClaim?: (
+    claim: SyncRunClaim,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  logger?: ScheduleWorkerLogger;
+}
+
+export interface SyncScheduleWorkerData {
+  dbPath: string;
+  schedules: readonly SyncScheduleDefinition[];
+  owner?: string;
+  leaseDurationMs?: number;
+}
+
+const syncScheduleWorkerDataSchema = z.object({
+  dbPath: z.string().min(1),
+  schedules: z.array(syncScheduleDefinitionSchema),
+  owner: z.string().min(1).optional(),
+  leaseDurationMs: z.number().int().positive().optional(),
+});
+
+export class SyncScheduleWorker {
+  private readonly owner: string;
+  private readonly clock: () => Date;
+  private readonly leaseDurationMs: number;
+  private readonly processClaim: (
+    claim: SyncRunClaim,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  private readonly logger: ScheduleWorkerLogger;
+
+  public constructor(
+    private readonly schedules: SyncScheduleService,
+    private readonly definitions: readonly SyncScheduleDefinition[],
+    options: SyncScheduleWorkerOptions = {},
+  ) {
+    this.owner = options.owner ?? randomUUID();
+    const fixedNow = options.now;
+    this.clock = options.clock ?? (() => fixedNow ?? new Date());
+    this.leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
+    this.processClaim = options.processClaim ?? (async () => {});
+    this.logger = options.logger ?? console;
+  }
+
+  public async run(): Promise<number> {
+    let claimed = 0;
+    for (const definition of this.definitions) {
+      let run: SyncRunClaim | undefined;
+      try {
+        const now = this.clock();
+        this.schedules.register(definition, now);
+        run = this.schedules.claimDue(definition.processName, {
+          owner: this.owner,
+          now,
+          leaseDurationMs: this.leaseDurationMs,
+        });
+        if (run === undefined) {
+          continue;
+        }
+        const claimedRun = run;
+        const controller = new AbortController();
+        const heartbeat = setInterval(() => {
+          try {
+            this.schedules.renewLease(
+              claimedRun.id,
+              this.owner,
+              this.clock(),
+              this.leaseDurationMs,
+            );
+          } catch (error) {
+            controller.abort(error);
+            this.logger.error(
+              `[sync-schedule-worker] FAILED to renew Sync Run ${claimedRun.id}`,
+              error,
+            );
+          }
+        }, Math.max(1, Math.floor(this.leaseDurationMs / 3)));
+        heartbeat.unref();
+        try {
+          await this.processClaim(claimedRun, controller.signal);
+          if (controller.signal.aborted) {
+            throw controller.signal.reason;
+          }
+        } finally {
+          clearInterval(heartbeat);
+        }
+        claimed += 1;
+      } catch (error) {
+        if (run !== undefined) {
+          try {
+            this.schedules.releaseForRetry(run.id, this.owner, error);
+          } catch (retryError) {
+            this.logger.error(
+              `[sync-schedule-worker] FAILED to release Sync Run ${run.id}`,
+              retryError,
+            );
+          }
+        }
+        this.logger.error(
+          `[sync-schedule-worker] FAILED for ${definition.processName}`,
+          error,
+        );
+      }
+    }
+    this.logger.info(
+      `[sync-schedule-worker] Claimed ${claimed} schedule occurrence(s)`,
+    );
+    return claimed;
+  }
+}
+
+export async function runSyncScheduleWorker(
+  input?: SyncScheduleWorkerData,
+): Promise<number> {
+  let database: ReturnType<typeof initializeDatabase> | undefined;
+  try {
+    const data = input === undefined
+      ? undefined
+      : syncScheduleWorkerDataSchema.parse(input);
+    const dbPath = data?.dbPath
+      ?? path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../../.data/app.db',
+      );
+    database = initializeDatabase(dbPath);
+    return await new SyncScheduleWorker(
+      new SyncScheduleService(database),
+      data?.schedules ?? [],
+      {
+        ...(data?.owner === undefined ? {} : { owner: data.owner }),
+        ...(data?.leaseDurationMs === undefined
+          ? {}
+          : { leaseDurationMs: data.leaseDurationMs }),
+      },
+    ).run();
+  } catch (error) {
+    console.error('[sync-schedule-worker] FAILED to run:', error);
+    return 0;
+  } finally {
+    database?.close();
+  }
+}
+
+if (parentPort) {
+  Promise.resolve()
+    .then(() => runSyncScheduleWorker(
+      syncScheduleWorkerDataSchema.parse(workerData),
+    ))
+    .catch((error) => {
+      console.error('[sync-schedule-worker] FAILED:', error);
+    });
+}
