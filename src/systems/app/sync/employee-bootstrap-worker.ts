@@ -45,5 +45,6 @@ export async function processSyncBootstrap(
           bootstrapRunId: previous.id,
           syncRunId: previous.syncRunId,
         }),
+    allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
   });
 }

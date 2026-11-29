@@ -78,4 +78,13 @@ describe('HttpLearningEmployeeSource', () => {
       'Learning Employee snapshot page is invalid',
     );
   });
+
+  it('returns a complete empty page in mock outbound mode', async () => {
+    const source = new HttpLearningEmployeeSource({
+      baseUrl: 'https://learning.example.test',
+      mockOutbound: true,
+    });
+
+    await expect(source.listEmployees()).resolves.toEqual([]);
+  });
 });

@@ -43,14 +43,27 @@ export class HttpLearningEmployeeSource implements LearningEmployeeSource {
     options: HttpLearningEmployeeSourceOptions,
   ) {
     this.employeesPath = options.employeesPath ?? '/employees';
+    const mockOutbound = options.mockOutbound
+      ?? (options.fetch === undefined && process.env.MOCK_OUTBOUND === 'true');
     this.api = new ApiDriver({
       baseUrl: options.baseUrl,
       authentication: options.token
         ? staticBearerAuthentication(options.token)
         : undefined,
       fetch: options.fetch,
-      mockOutbound: options.mockOutbound
-        ?? (options.fetch === undefined && process.env.MOCK_OUTBOUND === 'true'),
+      mockOutbound,
+      ...(mockOutbound
+        ? {
+            mockResponse: () => ({
+              httpStatus: 200,
+              headers: {},
+              body: {
+                employees: [],
+                nextPage: null,
+              },
+            }),
+          }
+        : {}),
     });
   }
 

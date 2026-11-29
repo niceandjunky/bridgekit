@@ -174,6 +174,10 @@ describe('employee Sync Bootstrap', () => {
       status: 'AWAITING_REVIEW',
       report: JSON.stringify(report),
     });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_bootstrap_review_cases
+    `).get()).toEqual({ count: 1 });
   });
 
   it('requires both complete snapshots before reconciliation', async () => {
@@ -601,12 +605,19 @@ describe('employee Sync Bootstrap', () => {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
       hrEmployeeSource: {
-        listEmployees: () => [{
-          id: 1,
-          firstName: 'Ada',
-          lastName: 'Lovelace',
-          email: 'ada@example.com',
-        }],
+        listEmployees: () => [
+          {
+            id: 1,
+            firstName: 'Ada',
+            lastName: 'Lovelace',
+            email: 'ada@example.com',
+          },
+          {
+            id: 2,
+            firstName: 'Needs',
+            lastName: 'Review',
+          },
+        ],
       },
       learningEmployeeSource: {
         listEmployees: () => [{
@@ -728,7 +739,7 @@ describe('employee Sync Bootstrap', () => {
       report: string;
     };
     expect(first).toMatchObject({
-      status: 'AWAITING_REVIEW',
+      status: 'SUCCESS',
       report: expect.stringContaining('"outcome":"AUTO_MATCH"'),
     });
 
@@ -747,7 +758,22 @@ describe('employee Sync Bootstrap', () => {
     `).get()).toEqual({
       id: first.id,
       sync_run_id: first.sync_run_id,
-      status: 'AWAITING_REVIEW',
+      status: 'SUCCESS',
     });
+    const schedules = new SyncScheduleService(database);
+    schedules.register({
+      processName: 'hr-employees-learning',
+      sourceSystem: 'hr',
+      recurrence: { type: 'hourly', minute: 0 },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T10:30:00.000Z'));
+
+    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
+      true,
+    );
+    expect(schedules.claimDue('hr-employees-learning', {
+      owner: 'worker',
+      now: new Date('2026-01-10T12:00:00.000Z'),
+    })).toBeDefined();
   });
 });

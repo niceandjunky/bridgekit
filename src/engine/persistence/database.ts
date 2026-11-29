@@ -916,13 +916,14 @@ class SqliteAppPersistence implements AppPersistence {
         UPDATE sync_bootstrap_runs
         SET source_polling_run_id = ?,
             target_polling_run_id = ?,
-            status = 'AWAITING_REVIEW',
+            status = ?,
             report = ?,
             completed_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(
         report.sourcePollingRunId,
         report.targetPollingRunId,
+        report.status === 'SUCCESS' ? 'SUCCESS' : 'AWAITING_REVIEW',
         JSON.stringify(report),
         report.bootstrapRunId,
       );
