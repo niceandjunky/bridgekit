@@ -156,98 +156,21 @@ export class SyncScheduleService {
         schedule.timeZone,
         now,
       );
-      const sourceId = `schedule:${processName}:${occurrenceAt.toISOString()}`;
-      let trigger = this.database.prepare(`
-        SELECT id
-        FROM triggers
-        WHERE source_system = ? AND source_id = ?
-      `).get<{ id: string }>(schedule.sourceSystem, sourceId);
-      if (trigger === undefined) {
-        trigger = { id: randomUUID() };
-        this.database.prepare(`
-          INSERT INTO triggers (
-            id,
-            source_system,
-            event_type,
-            source_id,
-            raw_payload,
-            status,
-            idempotency_key
-          ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-        `).run(
-          trigger.id,
-          schedule.sourceSystem,
-          schedule.eventType,
-          sourceId,
-          JSON.stringify({
-            processName,
-            scheduledOccurrenceAt: occurrenceAt.toISOString(),
-          }),
-          `${trigger.id}#trigger`,
-        );
-      }
-
-      const existingRun = this.database.prepare(`
-        SELECT id
-        FROM sync_runs
-        WHERE process_name = ? AND scheduled_occurrence_at = ?
-      `).get<{ id: string }>(processName, occurrenceAt.toISOString());
-      const runId = existingRun?.id ?? randomUUID();
-      if (existingRun === undefined) {
-        this.database.prepare(`
-          INSERT INTO sync_runs (
-            id,
-            process_name,
-            scheduled_occurrence_at,
-            trigger_id,
-            phase,
-            attempts,
-            lease_owner,
-            lease_expires_at
-          ) VALUES (?, ?, ?, ?, 'PENDING_POLL', 1, ?, ?)
-        `).run(
-          runId,
-          processName,
-          occurrenceAt.toISOString(),
-          trigger.id,
-          options.owner,
-          leaseExpiresAt,
-        );
-      } else {
-        this.database.prepare(`
-          UPDATE sync_runs
-          SET phase = 'PENDING_POLL',
-              attempts = attempts + 1,
-              lease_owner = ?,
-              lease_expires_at = ?,
-              error_message = NULL,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `).run(options.owner, leaseExpiresAt, runId);
-      }
       const nextDueAt = nextOccurrence(
         schedule.recurrence,
         schedule.timeZone,
         occurrenceAt,
       ).toISOString();
-      this.database.prepare(`
-        UPDATE sync_schedules
-        SET next_due_at = ?,
-            last_occurrence_at = ?,
-            active_run_id = ?,
-            lease_owner = ?,
-            lease_expires_at = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `).run(
-        nextDueAt,
-        occurrenceAt.toISOString(),
-        runId,
-        options.owner,
-        leaseExpiresAt,
-        processName,
+      return this.persistOccurrence(
+        schedule,
+        {
+          occurrenceAt: occurrenceAt.toISOString(),
+          sourceKind: 'schedule',
+          owner: options.owner,
+          leaseExpiresAt,
+          nextDueAt,
+        },
       );
-      return this.toClaim(this.loadRunOrThrow(runId));
     })();
   }
 
@@ -328,82 +251,15 @@ export class SyncScheduleService {
       }
 
       const occurrenceAt = now.toISOString();
-      const sourceId = `manual:${processName}:${occurrenceAt}`;
-      const triggerId = randomUUID();
-      this.database.prepare(`
-        INSERT INTO triggers (
-          id,
-          source_system,
-          event_type,
-          source_id,
-          raw_payload,
-          status,
-          idempotency_key
-        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-        ON CONFLICT(source_system, source_id) DO NOTHING
-      `).run(
-        triggerId,
-        schedule.sourceSystem,
-        schedule.eventType,
-        sourceId,
-        JSON.stringify({
-          processName,
-          scheduledOccurrenceAt: occurrenceAt,
-          manual: true,
-        }),
-        `${triggerId}#trigger`,
-      );
-      const trigger = this.database.prepare(`
-        SELECT id
-        FROM triggers
-        WHERE source_system = ? AND source_id = ?
-      `).get<{ id: string }>(schedule.sourceSystem, sourceId);
-      if (trigger === undefined) {
-        throw new Error(`Failed to persist manual Trigger for ${processName}`);
-      }
-      const existingRun = this.database.prepare(`
-        SELECT id
-        FROM sync_runs
-        WHERE process_name = ? AND scheduled_occurrence_at = ?
-      `).get<{ id: string }>(processName, occurrenceAt);
-      const runId = existingRun?.id ?? randomUUID();
-      if (existingRun === undefined) {
-        this.database.prepare(`
-          INSERT INTO sync_runs (
-            id,
-            process_name,
-            scheduled_occurrence_at,
-            trigger_id,
-            phase,
-            attempts,
-            lease_owner,
-            lease_expires_at
-          ) VALUES (?, ?, ?, ?, 'PENDING_POLL', 1, ?, ?)
-        `).run(
-          runId,
-          processName,
+      return this.persistOccurrence(
+        schedule,
+        {
           occurrenceAt,
-          trigger.id,
+          sourceKind: 'manual',
           owner,
           leaseExpiresAt,
-        );
-      }
-      this.database.prepare(`
-        UPDATE sync_schedules
-        SET last_occurrence_at = ?,
-            active_run_id = ?,
-            lease_owner = ?,
-            lease_expires_at = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `).run(
-        occurrenceAt,
-        runId,
-        owner,
-        leaseExpiresAt,
-        processName,
+        },
       );
-      return this.toClaim(this.loadRunOrThrow(runId));
     })();
   }
 
@@ -501,6 +357,119 @@ export class SyncScheduleService {
       FROM sync_runs
       WHERE id = ?
     `).get<RunRow>(runId);
+  }
+
+  private persistOccurrence(
+    schedule: SyncScheduleRegistration,
+    occurrence: {
+      occurrenceAt: string;
+      sourceKind: 'schedule' | 'manual';
+      owner: string;
+      leaseExpiresAt: string;
+      nextDueAt?: string;
+    },
+  ): SyncRunClaim {
+    const sourceId =
+      `${occurrence.sourceKind}:${schedule.processName}:`
+      + occurrence.occurrenceAt;
+    const triggerId = randomUUID();
+    this.database.prepare(`
+      INSERT INTO triggers (
+        id,
+        source_system,
+        event_type,
+        source_id,
+        raw_payload,
+        status,
+        idempotency_key
+      ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+      ON CONFLICT(source_system, source_id) DO NOTHING
+    `).run(
+      triggerId,
+      schedule.sourceSystem,
+      schedule.eventType,
+      sourceId,
+      JSON.stringify({
+        processName: schedule.processName,
+        scheduledOccurrenceAt: occurrence.occurrenceAt,
+        ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
+      }),
+      `${triggerId}#trigger`,
+    );
+    const trigger = this.database.prepare(`
+      SELECT id
+      FROM triggers
+      WHERE source_system = ? AND source_id = ?
+    `).get<{ id: string }>(schedule.sourceSystem, sourceId);
+    if (trigger === undefined) {
+      throw new Error(
+        `Failed to persist ${occurrence.sourceKind} Trigger `
+          + `for ${schedule.processName}`,
+      );
+    }
+    const existingRun = this.database.prepare(`
+      SELECT id
+      FROM sync_runs
+      WHERE process_name = ? AND scheduled_occurrence_at = ?
+    `).get<{ id: string }>(
+      schedule.processName,
+      occurrence.occurrenceAt,
+    );
+    const runId = existingRun?.id ?? randomUUID();
+    if (existingRun === undefined) {
+      this.database.prepare(`
+        INSERT INTO sync_runs (
+          id,
+          process_name,
+          scheduled_occurrence_at,
+          trigger_id,
+          phase,
+          attempts,
+          lease_owner,
+          lease_expires_at
+        ) VALUES (?, ?, ?, ?, 'PENDING_POLL', 1, ?, ?)
+      `).run(
+        runId,
+        schedule.processName,
+        occurrence.occurrenceAt,
+        trigger.id,
+        occurrence.owner,
+        occurrence.leaseExpiresAt,
+      );
+    } else {
+      this.database.prepare(`
+        UPDATE sync_runs
+        SET phase = 'PENDING_POLL',
+            attempts = attempts + 1,
+            lease_owner = ?,
+            lease_expires_at = ?,
+            error_message = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(
+        occurrence.owner,
+        occurrence.leaseExpiresAt,
+        runId,
+      );
+    }
+    this.database.prepare(`
+      UPDATE sync_schedules
+      SET next_due_at = COALESCE(?, next_due_at),
+          last_occurrence_at = ?,
+          active_run_id = ?,
+          lease_owner = ?,
+          lease_expires_at = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE process_name = ?
+    `).run(
+      occurrence.nextDueAt ?? null,
+      occurrence.occurrenceAt,
+      runId,
+      occurrence.owner,
+      occurrence.leaseExpiresAt,
+      schedule.processName,
+    );
+    return this.toClaim(this.loadRunOrThrow(runId));
   }
 
   private toClaim(row: RunRow): SyncRunClaim {
@@ -645,7 +614,7 @@ function resolveWallClockOccurrence(
     hour,
     minute,
   );
-  const offsets = collectOffsets(timeZone, targetAsUtc);
+  const offsets = sampleUtcOffsetsNearTarget(timeZone, targetAsUtc);
   const exact = offsets
     .map((offset) => new Date(targetAsUtc - offset))
     .filter((candidate) => {
@@ -685,7 +654,10 @@ function resolveWallClockOccurrence(
   );
 }
 
-function collectOffsets(timeZone: string, instant: number): readonly number[] {
+function sampleUtcOffsetsNearTarget(
+  timeZone: string,
+  instant: number,
+): readonly number[] {
   const offsets = new Set<number>();
   for (const shift of [-36, -12, 0, 12, 36]) {
     const sample = instant + shift * 60 * 60_000;
