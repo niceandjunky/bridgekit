@@ -291,7 +291,8 @@ describe('ActionDelivery', () => {
         email TEXT NOT NULL UNIQUE,
         department TEXT,
         startDate TEXT,
-        managerId TEXT
+        managerId TEXT,
+        active INTEGER NOT NULL DEFAULT 1
       )
     `);
     learningDb.close();
@@ -551,6 +552,52 @@ describe('ActionDelivery', () => {
       http_status: null,
       response_payload: JSON.stringify({
         id: `mock-${transactionId}#0`,
+        mock: true,
+      }),
+    });
+  });
+
+  it('persists simulated deactivation success after the Action is durable', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      operation: 'learning.deactivateEmployee',
+      targetId: 'learning-42',
+      payload: {},
+    });
+    const driverRegistry = new ActionDeliveryDriverRegistry().register(
+      'learning',
+      'api',
+      new LearningApiDriver({
+        baseUrl: 'https://learning.example.test/api',
+        token: 'secret',
+        mockOutbound: true,
+      }),
+    );
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      connectionTypes: { learning: 'api' },
+      driverRegistry,
+      mockOutbound: true,
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, operation
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'SUCCESS',
+      operation: 'learning.deactivateEmployee',
+    });
+    expect(db.prepare(`
+      SELECT http_status, response_payload
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      http_status: null,
+      response_payload: JSON.stringify({
+        id: 'learning-42',
         mock: true,
       }),
     });

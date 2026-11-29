@@ -30,6 +30,8 @@ const updateEmployeeSchema = createEmployeeSchema
     { message: 'Employee update must include at least one changed field' },
   );
 
+const deactivateEmployeeSchema = z.object({}).passthrough();
+
 export type LearningSqliteDriverOptions = SqliteDriverOptions;
 
 export class LearningSqliteDriver implements ActionDeliveryDriver {
@@ -44,10 +46,15 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     if (unsupported !== undefined) {
       return unsupported;
     }
-    if (request.operation === 'learning.updateEmployee' && !request.targetId) {
+    if (
+      request.operation !== 'learning.createEmployee'
+      && !request.targetId
+    ) {
       return {
         status: 'terminal_failure',
-        message: 'Learning employee update requires a resolved target identifier',
+        message: request.operation === 'learning.updateEmployee'
+          ? 'Learning employee update requires a resolved target identifier'
+          : 'Learning employee deactivation requires a resolved target identifier',
       };
     }
     let prepared:
@@ -58,6 +65,10 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       | {
         operation: 'learning.updateEmployee';
         payload: z.infer<typeof updateEmployeeSchema>;
+      }
+      | {
+        operation: 'learning.deactivateEmployee';
+        payload: z.infer<typeof deactivateEmployeeSchema>;
       };
     if (request.operation === 'learning.createEmployee') {
       const parsed = createEmployeeSchema.safeParse(request.payload);
@@ -65,26 +76,40 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
         return invalidPayload('payload', parsed.error);
       }
       prepared = { operation: 'learning.createEmployee', payload: parsed.data };
-    } else {
+    } else if (request.operation === 'learning.updateEmployee') {
       const parsed = updateEmployeeSchema.safeParse(request.payload);
       if (!parsed.success) {
         return invalidPayload('update', parsed.error);
       }
       prepared = { operation: 'learning.updateEmployee', payload: parsed.data };
+    } else {
+      const parsed = deactivateEmployeeSchema.safeParse(request.payload);
+      if (!parsed.success) {
+        return invalidPayload('deactivation', parsed.error);
+      }
+      prepared = {
+        operation: 'learning.deactivateEmployee',
+        payload: parsed.data,
+      };
     }
 
     const outcome = this.sqlite.execute((database) => {
-      const schemaFailure = validateEmployeeSchema(database);
+      const schemaFailure = validateEmployeeSchema(
+        database,
+        prepared.operation === 'learning.deactivateEmployee',
+      );
       if (schemaFailure !== undefined) {
         return schemaFailure;
       }
       return prepared.operation === 'learning.createEmployee'
         ? this.createEmployee(database, prepared.payload)
-        : this.updateEmployee(
-          database,
-          request.targetId ?? '',
-          prepared.payload,
-        );
+        : prepared.operation === 'learning.updateEmployee'
+          ? this.updateEmployee(
+            database,
+            request.targetId ?? '',
+            prepared.payload,
+          )
+          : this.deactivateEmployee(database, request.targetId ?? '');
     });
     return outcome.ok ? outcome.value : learningSqliteFailure(outcome);
   }
@@ -163,6 +188,24 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       },
     };
   }
+
+  private deactivateEmployee(
+    database: Database.Database,
+    targetId: string,
+  ): DeliveryOutcome {
+    const result = database.prepare(`
+      UPDATE employees
+      SET active = 0
+      WHERE id = @targetId
+    `).run({ targetId });
+    return {
+      status: 'success',
+      transportMetadata: {
+        transport: 'sqlite',
+        changes: result.changes,
+      },
+    };
+  }
 }
 
 function learningSqliteFailure(failure: SqliteFailure): DeliveryOutcome {
@@ -188,6 +231,7 @@ function learningSqliteFailure(failure: SqliteFailure): DeliveryOutcome {
 
 function validateEmployeeSchema(
   database: Database.Database,
+  requiresActive: boolean,
 ): DeliveryOutcome | undefined {
   const columns = database.prepare(`
     SELECT name
@@ -211,6 +255,9 @@ function validateEmployeeSchema(
     'startDate',
     'managerId',
   ];
+  if (requiresActive) {
+    requiredColumns.push('active');
+  }
   const missingColumn = requiredColumns.find(
     (column) => !presentColumns.has(column),
   );
@@ -223,7 +270,10 @@ function validateEmployeeSchema(
   return undefined;
 }
 
-function invalidPayload(label: 'payload' | 'update', error: z.ZodError): DeliveryOutcome {
+function invalidPayload(
+  label: 'payload' | 'update' | 'deactivation',
+  error: z.ZodError,
+): DeliveryOutcome {
   return {
     status: 'terminal_failure',
     message: `Invalid Learning employee ${label}: ${z.prettifyError(error)}`,

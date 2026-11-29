@@ -24,7 +24,8 @@ describe('LearningSqliteDriver', () => {
         email TEXT NOT NULL UNIQUE,
         department TEXT,
         startDate TEXT,
-        managerId TEXT
+        managerId TEXT,
+        active INTEGER NOT NULL DEFAULT 1
       )
     `);
   });
@@ -83,6 +84,7 @@ describe('LearningSqliteDriver', () => {
       department: 'Engineering',
       startDate: '2026-11-01',
       managerId: 'learning-manager-9',
+      active: 1,
     });
   });
 
@@ -158,6 +160,56 @@ describe('LearningSqliteDriver', () => {
       department: 'Engineering',
       startDate: '2026-10-01',
       managerId: 'learning-manager-9',
+      active: 1,
+    });
+  });
+
+  it('deactivates an employee by its resolved Learning target identifier', async () => {
+    fixture.prepare(`
+      INSERT INTO employees (
+        employeeId,
+        firstName,
+        lastName,
+        email
+      ) VALUES (?, ?, ?, ?)
+    `).run('employee-1', 'Avery', 'Stone', 'avery@example.test');
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    const outcome = await driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.deactivateEmployee',
+      targetId: '1',
+      payload: {},
+      idempotencyKey: 'transaction-deactivate#0',
+    });
+
+    expect(outcome).toEqual({
+      status: 'success',
+      transportMetadata: {
+        transport: 'sqlite',
+        changes: 1,
+      },
+    });
+    expect(fixture.prepare(
+      'SELECT active FROM employees WHERE id = 1',
+    ).get()).toEqual({ active: 0 });
+  });
+
+  it('treats an already-missing deactivation target as an idempotent success', async () => {
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.deactivateEmployee',
+      targetId: 'missing',
+      payload: {},
+      idempotencyKey: 'transaction-deactivate-missing#0',
+    })).resolves.toEqual({
+      status: 'success',
+      transportMetadata: {
+        transport: 'sqlite',
+        changes: 0,
+      },
     });
   });
 
@@ -253,6 +305,66 @@ describe('LearningSqliteDriver', () => {
     })).resolves.toEqual({
       status: 'terminal_failure',
       message: expect.stringContaining('no column named department'),
+    });
+  });
+
+  it('requires the active column used for Learning deactivation', async () => {
+    fixture.exec(`
+      DROP TABLE employees;
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        employeeId TEXT,
+        firstName TEXT NOT NULL,
+        lastName TEXT NOT NULL,
+        email TEXT NOT NULL,
+        department TEXT,
+        startDate TEXT,
+        managerId TEXT
+      )
+    `);
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.deactivateEmployee',
+      targetId: '1',
+      payload: {},
+      idempotencyKey: 'transaction-active-column#0',
+    })).resolves.toEqual({
+      status: 'terminal_failure',
+      message: expect.stringContaining('no column named active'),
+    });
+  });
+
+  it('keeps create delivery compatible with a schema that predates active state', async () => {
+    fixture.exec(`
+      DROP TABLE employees;
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        employeeId TEXT,
+        firstName TEXT NOT NULL,
+        lastName TEXT NOT NULL,
+        email TEXT NOT NULL,
+        department TEXT,
+        startDate TEXT,
+        managerId TEXT
+      )
+    `);
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.createEmployee',
+      payload: {
+        employeeId: 'employee-legacy',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+      idempotencyKey: 'transaction-legacy#0',
+    })).resolves.toMatchObject({
+      status: 'success',
+      externalId: '1',
     });
   });
 

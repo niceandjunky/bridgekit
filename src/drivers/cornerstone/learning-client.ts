@@ -35,6 +35,10 @@ export interface LearningClient extends ActionDeliveryDriver {
     payload: unknown,
     idempotencyKey: string,
   ): Promise<LearningDeliveryResponse>;
+  deactivateEmployee(
+    employeeId: string,
+    idempotencyKey: string,
+  ): Promise<LearningDeliveryResponse>;
 }
 
 export interface HttpLearningClientOptions {
@@ -46,6 +50,7 @@ export interface HttpLearningClientOptions {
   fetch?: typeof globalThis.fetch;
   createEmployeePath?: string;
   updateEmployeePath?: (employeeId: string) => string;
+  deactivateEmployeePath?: (employeeId: string) => string;
   extractExternalId?: (body: unknown) => string | undefined;
   decodeResponse?: (
     responseText: string,
@@ -175,6 +180,34 @@ export class LearningApiDriver implements LearningClient {
       ...(response.retryHint ? { retryHint: response.retryHint } : {}),
     };
   }
+
+  public async deactivateEmployee(
+    employeeId: string,
+    idempotencyKey: string,
+  ): Promise<LearningDeliveryResponse> {
+    if (this.shouldMockOutbound()) {
+      return {
+        httpStatus: 200,
+        body: { id: employeeId, active: false, mock: true },
+      };
+    }
+
+    const response = await this.api.request({
+      path: this.options.deactivateEmployeePath?.(employeeId)
+        ?? `/employees/${encodeURIComponent(employeeId)}`,
+      method: 'PATCH',
+      headers: {
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: { active: false },
+    });
+
+    return {
+      httpStatus: response.httpStatus,
+      body: response.body,
+      ...(response.retryHint ? { retryHint: response.retryHint } : {}),
+    };
+  }
 }
 
 export { LearningApiDriver as HttpLearningClient };
@@ -231,20 +264,44 @@ export class InMemoryLearningClient implements LearningClient {
       body: { id: employeeId },
     };
   }
+
+  public async deactivateEmployee(
+    employeeId: string,
+    idempotencyKey: string,
+  ): Promise<LearningDeliveryResponse> {
+    const request = {
+      employeeId,
+      payload: { active: false },
+      idempotencyKey,
+    };
+    this.requests.push(request);
+    return {
+      httpStatus: 200,
+      body: { id: employeeId, active: false },
+    };
+  }
 }
 
 async function deliverLearningOperation(
-  client: Pick<LearningClient, 'createEmployee' | 'updateEmployee'>,
+  client: Pick<
+    LearningClient,
+    'createEmployee' | 'updateEmployee' | 'deactivateEmployee'
+  >,
   request: DeliveryRequest,
   mockOutcome?: () => DeliveryOutcome | undefined,
 ): Promise<DeliveryOutcome> {
   if (
-    request.operation === 'learning.updateEmployee'
+    (
+      request.operation === 'learning.updateEmployee'
+      || request.operation === 'learning.deactivateEmployee'
+    )
     && !request.targetId
   ) {
     return {
       status: 'terminal_failure',
-      message: 'Learning employee update requires a resolved target identifier',
+      message: request.operation === 'learning.updateEmployee'
+        ? 'Learning employee update requires a resolved target identifier'
+        : 'Learning employee deactivation requires a resolved target identifier',
     };
   }
   const mocked = mockOutcome?.();
@@ -254,12 +311,17 @@ async function deliverLearningOperation(
   try {
     const response = request.operation === 'learning.createEmployee'
       ? await client.createEmployee(request.payload, request.idempotencyKey)
-      : await client.updateEmployee(
+      : request.operation === 'learning.updateEmployee'
+        ? await client.updateEmployee(
           request.targetId ?? '',
           request.payload,
           request.idempotencyKey,
+        )
+        : await client.deactivateEmployee(
+          request.targetId ?? '',
+          request.idempotencyKey,
         );
-    return normalizeLearningResponse(response);
+    return normalizeLearningResponse(response, request.operation);
   } catch (error) {
     return {
       status: 'retryable_failure',
@@ -271,13 +333,17 @@ async function deliverLearningOperation(
 
 function normalizeLearningResponse(
   response: LearningDeliveryResponse,
+  operation: string,
 ): DeliveryOutcome {
   const transportMetadata = {
     transport: 'http',
     httpStatus: response.httpStatus,
     body: response.body,
   };
-  const classification = classifyHttpStatus(response.httpStatus);
+  const classification = operation === 'learning.deactivateEmployee'
+    && response.httpStatus === 404
+    ? 'success'
+    : classifyHttpStatus(response.httpStatus);
   if (classification === 'success') {
     return {
       status: 'success',

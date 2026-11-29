@@ -75,6 +75,14 @@ export const learningEmployeeContract = defineSystemEntityContract({
       required: false,
       correspondence: 'direct',
     },
+    {
+      name: 'active',
+      localPath: 'active',
+      direction: 'outbound',
+      required: false,
+      correspondence: 'ignored',
+      ignoreReason: 'Managed by the deactivation operation, not field transfer',
+    },
   ],
   relationships: [
     {
@@ -104,6 +112,8 @@ const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
     { message: 'Employee update must include at least one changed field' },
   );
 
+const learningEmployeeDeactivateSchema = z.object({}).passthrough();
+
 const create = z.object({
   operation: z.literal('learning.createEmployee'),
   payload: learningEmployeeCreateSchema,
@@ -114,6 +124,12 @@ const update = z.object({
   operation: z.literal('learning.updateEmployee'),
   targetId: z.string().min(1),
   payload: learningEmployeeUpdateSchema,
+}).passthrough();
+
+const deactivate = z.object({
+  operation: z.literal('learning.deactivateEmployee'),
+  targetId: z.string().min(1),
+  payload: learningEmployeeDeactivateSchema,
 }).passthrough();
 
 const deliveryBase = z.object({
@@ -141,6 +157,15 @@ export const learningEmployeeActionOperations = [
         payload: learningEmployeeUpdateSchema,
       }).passthrough()),
     ),
+  },
+  {
+    operation: 'learning.deactivateEmployee',
+    processOutputSchema: z.toJSONSchema(deactivate),
+    driverInputSchema: z.toJSONSchema(deliveryBase.extend({
+      operation: z.literal('learning.deactivateEmployee'),
+      targetId: z.string().min(1),
+      payload: learningEmployeeDeactivateSchema,
+    }).passthrough()),
   },
 ] satisfies NonNullable<HostContributionInput['operations']>;
 

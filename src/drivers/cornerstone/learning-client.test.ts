@@ -293,6 +293,144 @@ describe('HttpLearningClient', () => {
     });
   });
 
+  it('deactivates an employee at the resolved Learning ID with the stable idempotency key', async () => {
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ active: false }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const client = new HttpLearningClient({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: false,
+      fetch: fetchRequest,
+    });
+
+    const result = await client.deactivateEmployee(
+      'learning-42',
+      'transaction-1#0',
+    );
+
+    expect(fetchRequest).toHaveBeenCalledOnce();
+    expect(fetchRequest).toHaveBeenCalledWith(
+      'https://learning.example.test/api/employees/learning-42',
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: {
+          'Authorization': 'Bearer secret',
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'transaction-1#0',
+        },
+        body: JSON.stringify({ active: false }),
+      }),
+    );
+    expect(result).toEqual({
+      httpStatus: 200,
+      body: { active: false },
+    });
+  });
+
+  it('uses separate vendor endpoint overrides for update and deactivation', async () => {
+    const fetchRequest = vi.fn<typeof fetch>()
+      .mockImplementation(async () => new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }));
+    const client = new HttpLearningClient({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: false,
+      fetch: fetchRequest,
+      updateEmployeePath: (employeeId) => `/people/${employeeId}/profile`,
+      deactivateEmployeePath: (employeeId) => `/people/${employeeId}/deactivate`,
+    });
+
+    await client.updateEmployee(
+      'learning-42',
+      { firstName: 'Avery' },
+      'transaction-update#0',
+    );
+    await client.deactivateEmployee(
+      'learning-42',
+      'transaction-deactivate#0',
+    );
+
+    expect(fetchRequest).toHaveBeenNthCalledWith(
+      1,
+      'https://learning.example.test/api/people/learning-42/profile',
+      expect.objectContaining({ method: 'PATCH' }),
+    );
+    expect(fetchRequest).toHaveBeenNthCalledWith(
+      2,
+      'https://learning.example.test/api/people/learning-42/deactivate',
+      expect.objectContaining({ method: 'PATCH' }),
+    );
+  });
+
+  it('treats an already-missing deactivation target as an idempotent success', async () => {
+    const client = new HttpLearningClient({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: false,
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
+        'employee not found',
+        { status: 404 },
+      )),
+    });
+
+    await expect(client.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.deactivateEmployee',
+      targetId: 'learning-42',
+      payload: {},
+      idempotencyKey: 'transaction-1#0',
+    })).resolves.toEqual({
+      status: 'success',
+      transportMetadata: {
+        transport: 'http',
+        httpStatus: 404,
+        body: 'employee not found',
+      },
+    });
+  });
+
+  it.each([
+    {
+      httpStatus: 422,
+      status: 'terminal_failure',
+    },
+    {
+      httpStatus: 503,
+      status: 'retryable_failure',
+    },
+  ] as const)(
+    'classifies deactivation HTTP $httpStatus as $status',
+    async ({ httpStatus, status }) => {
+      const client = new HttpLearningClient({
+        baseUrl: 'https://learning.example.test/api',
+        token: 'secret',
+        mockOutbound: false,
+        fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
+          'employee delivery failed',
+          { status: httpStatus },
+        )),
+      });
+
+      await expect(client.deliver({
+        targetSystem: 'learning',
+        operation: 'learning.deactivateEmployee',
+        targetId: 'learning-42',
+        payload: {},
+        idempotencyKey: 'transaction-1#0',
+      })).resolves.toMatchObject({
+        status,
+        transportMetadata: {
+          transport: 'http',
+          httpStatus,
+        },
+      });
+    },
+  );
+
   it('preserves a known non-JSON HTTP response for status classification', async () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',
