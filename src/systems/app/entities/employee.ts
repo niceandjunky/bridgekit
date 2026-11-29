@@ -192,6 +192,17 @@ export function deriveEmployeeMatchingRules(
 
 export const EmployeeMatchingRules = deriveEmployeeMatchingRules();
 
+export function getFullMatchAlternatives(
+  rules: Pick<MatchingRules, 'fullMatch'>,
+): string[][] {
+  if (rules.fullMatch.length === 0) {
+    return [];
+  }
+  return Array.isArray(rules.fullMatch[0])
+    ? rules.fullMatch as string[][]
+    : [rules.fullMatch as string[]];
+}
+
 type MatchablePrimitive = string | number | boolean | bigint;
 
 function isMatchablePrimitive(value: unknown): value is MatchablePrimitive {
@@ -256,11 +267,7 @@ export function matchRecords(
   recordB: Record<string, unknown>,
   rules: MatchingRules,
 ): ReconciliationState {
-  const alternatives = rules.fullMatch.length === 0
-    ? []
-    : Array.isArray(rules.fullMatch[0])
-      ? rules.fullMatch as string[][]
-      : [rules.fullMatch as string[]];
+  const alternatives = getFullMatchAlternatives(rules);
   const identityFields = new Set([
     ...alternatives.flat(),
     ...rules.partialMatch,

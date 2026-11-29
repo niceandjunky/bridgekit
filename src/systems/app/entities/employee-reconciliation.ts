@@ -26,6 +26,7 @@ import type {
 } from './employee.js';
 import {
   deriveEmployeeMatchingRules,
+  getFullMatchAlternatives,
   matchRecords,
   normaliseIdentityValue,
 } from './employee.js';
@@ -157,8 +158,15 @@ export async function reconcileEmployeeRecords(
         dependencies.recordSchema ?? TargetEmployeeSchema,
       ),
     );
+    const duplicateLogIds = new Set([
+      ...findDuplicateLogIds(source, matchingRules),
+      ...findDuplicateLogIds(target, matchingRules),
+    ]);
     database.transaction(() => {
       for (const parsed of source) {
+        if (duplicateLogIds.has(parsed.log.id)) {
+          continue;
+        }
         const employeeId = stringValue(parsed.record.employeeId);
         const legacyEmployeeId =
           stringValue(parsed.record.legacyEmployeeId) ?? employeeId;
@@ -193,10 +201,6 @@ export async function reconcileEmployeeRecords(
         }
       }
     })();
-    const duplicateLogIds = new Set([
-      ...findDuplicateLogIds(source, matchingRules),
-      ...findDuplicateLogIds(target, matchingRules),
-    ]);
     const candidateGroups = source.map((sourceRecord) => ({
       source: sourceRecord,
       candidates: target
@@ -594,9 +598,23 @@ function parseEmployeeSyncLog(
   log: PersistedSyncLog,
   recordSchema: z.ZodType<Record<string, unknown>> = EmployeeSchema,
 ): ParsedSyncLog {
+  const payload: unknown = JSON.parse(log.payload);
+  if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = { ...(payload as Record<string, unknown>) };
+    for (const field of ['employeeId', 'email', 'firstName', 'lastName']) {
+      if (typeof record[field] === 'string' && record[field].trim().length === 0) {
+        delete record[field];
+      }
+    }
+    return {
+      log,
+      record: recordSchema.parse(record),
+    };
+  }
+
   return {
     log,
-    record: recordSchema.parse(JSON.parse(log.payload)),
+    record: recordSchema.parse(payload),
   };
 }
 
@@ -696,14 +714,8 @@ function hasIdentityConflict(
   records: readonly ParsedSyncLog[],
   rules: MatchingRules,
 ): boolean {
-  const fullMatchAlternatives =
-    rules.fullMatch.length > 0 && Array.isArray(rules.fullMatch[0])
-      ? rules.fullMatch as string[][]
-      : rules.fullMatch.length > 0
-        ? [rules.fullMatch as string[]]
-        : [];
   const fields = new Set([
-    ...fullMatchAlternatives.flat(),
+    ...getFullMatchAlternatives(rules).flat(),
     ...rules.partialMatch,
   ]);
   for (const field of fields) {
@@ -730,15 +742,9 @@ function findDuplicateLogIds(
   records: readonly ParsedSyncLog[],
   rules: MatchingRules,
 ): ReadonlySet<string> {
-  const fullMatchAlternatives =
-    rules.fullMatch.length > 0 && Array.isArray(rules.fullMatch[0])
-      ? rules.fullMatch as string[][]
-      : rules.fullMatch.length > 0
-        ? [rules.fullMatch as string[]]
-        : [];
   const duplicateIds = new Set<string>();
 
-  for (const alternative of fullMatchAlternatives) {
+  for (const alternative of getFullMatchAlternatives(rules)) {
     const recordsByEvidence = new Map<string, ParsedSyncLog[]>();
     for (const parsed of records) {
       const values = alternative.map((field) =>
