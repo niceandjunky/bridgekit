@@ -14,7 +14,7 @@ import type {
 import { unsupportedLearningOperation } from './learning-operation.js';
 
 const createEmployeeSchema = z.object({
-  employeeId: z.string().min(1),
+  employeeId: z.string().min(1).optional(),
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   email: z.email(),
@@ -93,6 +93,12 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     database: Database.Database,
     payload: z.infer<typeof createEmployeeSchema>,
   ): DeliveryOutcome {
+    if (payload.employeeId === undefined) {
+      return {
+        status: 'terminal_failure',
+        message: 'Learning SQLite requires employeeId for creation',
+      };
+    }
     const result = database.prepare(`
       INSERT INTO employees (
         employeeId,

@@ -166,15 +166,15 @@ export class TriggerProcessor {
       const persistedActions = actions.map(({ operation, ...action }) => {
         const {
           projectionIntent,
-          mappingRekeyIntent,
+          mappingRekeyIntents,
           ...persistableOperation
         } = operation;
-        if (mappingRekeyIntent !== undefined) {
+        for (const intent of mappingRekeyIntents ?? []) {
           this.db.replaceMapping(
-            String(mappingRekeyIntent.entityId),
-            String(mappingRekeyIntent.internalId),
-            this.entityPersistence.mappingSystemId(mappingRekeyIntent.system),
-            String(mappingRekeyIntent.externalId),
+            String(intent.entityId),
+            String(intent.internalId),
+            this.entityPersistence.mappingSystemId(intent.system),
+            String(intent.externalId),
           );
         }
         if (projectionIntent !== undefined) {

@@ -15,7 +15,27 @@ export async function resolveHrEmployeeIdentity(
   appClient: ProcessReactionAppClient,
   employee: CanonicalEmployee,
 ): Promise<ResolvedHrEmployeeIdentity | null> {
-  const generatedId = String(employee.systemRecordId);
+  return resolveHrIdentity(
+    appClient,
+    employee.systemRecordId,
+    employee.legacyEmployeeId ?? employee.employeeId,
+  );
+}
+
+export async function resolveHrManagerIdentity(
+  appClient: ProcessReactionAppClient,
+  systemRecordId: number,
+  legacyEmployeeId?: string,
+): Promise<ResolvedHrEmployeeIdentity | null> {
+  return resolveHrIdentity(appClient, systemRecordId, legacyEmployeeId);
+}
+
+async function resolveHrIdentity(
+  appClient: ProcessReactionAppClient,
+  systemRecordId: number,
+  legacyEmployeeId?: string,
+): Promise<ResolvedHrEmployeeIdentity | null> {
+  const generatedId = String(systemRecordId);
   const canonicalId = await appClient.resolveCanonicalIdentity(
     'entity-employee',
     'hr',
@@ -27,18 +47,25 @@ export async function resolveHrEmployeeIdentity(
       needsMappingRekey: false,
     };
   }
-  if (employee.employeeId === undefined) {
+  if (legacyEmployeeId === undefined) {
     return null;
   }
-  const legacyCanonicalId = await appClient.resolveCanonicalIdentity(
-    'entity-employee',
-    'hr',
-    employee.employeeId,
-  );
-  return legacyCanonicalId === null
-    ? null
-    : {
+  const legacyKeys = [...new Set([
+    legacyEmployeeId,
+    legacyEmployeeId.trim().toLowerCase(),
+  ])];
+  for (const legacyKey of legacyKeys) {
+    const legacyCanonicalId = await appClient.resolveCanonicalIdentity(
+      'entity-employee',
+      'hr',
+      legacyKey,
+    );
+    if (legacyCanonicalId !== null) {
+      return {
         canonicalId: String(legacyCanonicalId),
         needsMappingRekey: true,
       };
+    }
+  }
+  return null;
 }

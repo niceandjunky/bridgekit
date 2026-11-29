@@ -88,7 +88,7 @@ export const learningEmployeeContract = defineSystemEntityContract({
 });
 
 const learningEmployeeCreateSchema = z.object({
-  employeeId: z.string().min(1),
+  employeeId: z.string().min(1).optional(),
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   email: z.email(),

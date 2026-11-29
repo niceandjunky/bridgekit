@@ -706,6 +706,20 @@ class SqliteAppPersistence implements AppPersistence {
         );
       }
       const externalIds = new Set(records.map((record) => record.externalId));
+      const legacyExternalIds = new Set(records.flatMap((record) => {
+        const payload = record.payload;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          !('employeeId' in payload) ||
+          (typeof payload.employeeId !== 'string' &&
+            typeof payload.employeeId !== 'number')
+        ) {
+          return [];
+        }
+        return [String(payload.employeeId), String(payload.employeeId)
+          .trim().toLowerCase()];
+      }));
       const activeMappings = this.database.prepare(`
         SELECT id, external_id
         FROM mappings
@@ -722,7 +736,10 @@ class SqliteAppPersistence implements AppPersistence {
         WHERE id = ?
       `);
       for (const mapping of activeMappings) {
-        if (!externalIds.has(mapping.external_id)) {
+        if (
+          !externalIds.has(mapping.external_id) &&
+          !legacyExternalIds.has(mapping.external_id)
+        ) {
           archiveMapping.run(mapping.id);
         }
       }

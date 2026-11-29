@@ -35,6 +35,14 @@ export const hrEmployeeContract = defineSystemEntityContract({
       correspondence: 'direct',
     },
     {
+      name: 'legacyManagerEmployeeId',
+      localPath: 'data.managerEmployeeId',
+      direction: 'inbound',
+      required: false,
+      correspondence: 'ignored',
+      ignoreReason: 'Compatibility lookup for legacy System Mappings only',
+    },
+    {
       name: 'firstName',
       localPath: 'data.firstName',
       canonicalPath: 'Person.firstName',
@@ -112,11 +120,18 @@ function hrEmployeeField(name: string, required: boolean) {
   return field;
 }
 
-export const hrEmployeeIdSchema = z.union([
+export const hrEmployeeIdInputSchema = z.union([
   z.string(),
   z.number(),
-]).transform((value) => String(value).trim().toLowerCase())
+]);
+
+export const hrEmployeeIdSchema = hrEmployeeIdInputSchema
+  .transform(normaliseHrEmployeeId)
   .pipe(z.string().min(1));
+
+export function normaliseHrEmployeeId(value: string | number): string {
+  return String(value).trim().toLowerCase();
+}
 
 export const hrEmployeeRecordSchema = z.object({
   id: hrEmployeeField('systemRecordId', true).correspondence === 'ignored'

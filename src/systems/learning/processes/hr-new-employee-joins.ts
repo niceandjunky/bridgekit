@@ -23,6 +23,7 @@ import {
 } from '../entities/employee.js';
 import {
   resolveHrEmployeeIdentity,
+  resolveHrManagerIdentity,
 } from './hr-employee-identity.js';
 
 interface PreparedEmployee {
@@ -31,6 +32,7 @@ interface PreparedEmployee {
   needsHrMappingRekey?: boolean;
   managerCanonicalId?: string;
   managerLearningId?: string;
+  needsManagerHrMappingRekey?: boolean;
 }
 
 export class HrNewEmployeeJoinsToLearningAdapter
@@ -53,14 +55,14 @@ export class HrNewEmployeeJoinsToLearningAdapter
     );
     let managerCanonicalId: string | undefined;
     let managerLearningId: string | undefined;
+    let needsManagerHrMappingRekey = false;
     if (employee.managerSystemRecordId !== undefined) {
-      const resolvedManagerCanonicalId = await context.appClient
-        .resolveCanonicalIdentity(
-          'entity-employee',
-          'hr',
-          String(employee.managerSystemRecordId),
-        );
-      if (resolvedManagerCanonicalId === null) {
+      const resolvedManagerIdentity = await resolveHrManagerIdentity(
+        context.appClient,
+        employee.managerSystemRecordId,
+        employee.legacyManagerEmployeeId,
+      );
+      if (resolvedManagerIdentity === null) {
         throw new AppClientError(
           'resolveMapping',
           'MAPPING_NOT_FOUND',
@@ -71,7 +73,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
       }
       const resolvedManagerLearningId = await context.appClient.resolveMapping(
         'entity-employee',
-        resolvedManagerCanonicalId,
+        resolvedManagerIdentity.canonicalId,
         this.targetSystem,
       );
       if (resolvedManagerLearningId === null) {
@@ -83,7 +85,9 @@ export class HrNewEmployeeJoinsToLearningAdapter
           ),
         );
       }
-      managerCanonicalId = String(resolvedManagerCanonicalId);
+      managerCanonicalId = resolvedManagerIdentity.canonicalId;
+      needsManagerHrMappingRekey =
+        resolvedManagerIdentity.needsMappingRekey;
       managerLearningId = String(resolvedManagerLearningId);
     }
 
@@ -101,6 +105,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
             needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
           }),
       ...(managerCanonicalId === undefined ? {} : { managerCanonicalId }),
+      needsManagerHrMappingRekey,
       managerLearningId,
     };
   }
@@ -133,6 +138,27 @@ export class HrNewEmployeeJoinsToLearningAdapter
       sourceSystem: 'hr',
       sourceExternalId: String(prepared.employee.systemRecordId),
     };
+    const mappingRekeyIntents = [
+      ...(prepared.needsHrMappingRekey === true &&
+        prepared.canonicalEmployeeId !== undefined
+        ? [{
+            entityId: 'entity-employee',
+            internalId: prepared.canonicalEmployeeId,
+            system: 'hr',
+            externalId: String(prepared.employee.systemRecordId),
+          }]
+        : []),
+      ...(prepared.needsManagerHrMappingRekey === true &&
+        prepared.managerCanonicalId !== undefined &&
+        prepared.employee.managerSystemRecordId !== undefined
+        ? [{
+            entityId: 'entity-employee',
+            internalId: prepared.managerCanonicalId,
+            system: 'hr',
+            externalId: String(prepared.employee.managerSystemRecordId),
+          }]
+        : []),
+    ];
     if (prepared.canonicalEmployeeId !== undefined) {
       return {
         ...operation,
@@ -140,21 +166,12 @@ export class HrNewEmployeeJoinsToLearningAdapter
           ...mappingIntent,
           internalId: prepared.canonicalEmployeeId,
         },
-        ...(prepared.needsHrMappingRekey === true &&
-          prepared.canonicalEmployeeId !== undefined
-          ? {
-              mappingRekeyIntent: {
-                entityId: 'entity-employee',
-                internalId: prepared.canonicalEmployeeId,
-                system: 'hr',
-                externalId: String(prepared.employee.systemRecordId),
-              },
-            }
-          : {}),
+        ...(mappingRekeyIntents.length > 0 ? { mappingRekeyIntents } : {}),
       };
     }
     return {
       ...operation,
+      ...(mappingRekeyIntents.length > 0 ? { mappingRekeyIntents } : {}),
       mappingIntent,
       materializationIntent: {
         entityId: 'entity-employee',

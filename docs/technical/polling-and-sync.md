@@ -285,6 +285,10 @@ The HR and Learning generated IDs address only their respective records. Employe
 `employeeId` remains a normalized Identity Field in the desired projection and is
 never used as a System Mapping key.
 
+During upgrades, a completed source snapshot retains an active legacy business-key
+mapping long enough for reconciliation to resolve and atomically rekey it to the
+generated HR `id`. Unmatched legacy keys remain subject to normal archival policy.
+
 If an update target is missing, create a manual-review case; do not create a
 replacement automatically. If a deactivate target is already missing, treat the
 desired absence as satisfied and archive the mapping idempotently.

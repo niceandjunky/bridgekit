@@ -8,18 +8,21 @@ import {
 } from '../../app/entities/person.js';
 import {
   hrEmployeeContract,
-  hrEmployeeIdSchema,
+  hrEmployeeIdInputSchema,
+  normaliseHrEmployeeId,
 } from '../entities/employee.js';
 
 export interface CanonicalEmployee {
   systemRecordId: number;
   employeeId?: string;
+  legacyEmployeeId?: string;
   firstName?: string;
   lastName?: string;
   email?: string;
   department?: string;
   startDate?: string;
   managerSystemRecordId?: number;
+  legacyManagerEmployeeId?: string;
 }
 
 export const hrNewEmployeeJoinsEvent = {
@@ -37,7 +40,7 @@ const systemRecordIdSchema = z.number().int().positive();
 const hrEmployeeEventSchema = z.object({
   data: z.object({
     id: systemRecordIdSchema,
-    employeeId: hrEmployeeIdSchema.optional(),
+    employeeId: hrEmployeeIdInputSchema.optional(),
     firstName: z.string().trim().min(1).optional(),
     lastName: z.string().trim().min(1).optional(),
     email: z.email().optional(),
@@ -45,6 +48,7 @@ const hrEmployeeEventSchema = z.object({
     department: z.string().trim().min(1).optional(),
     startDate: z.string().trim().min(1).optional(),
     managerId: systemRecordIdSchema.optional(),
+    managerEmployeeId: hrEmployeeIdInputSchema.optional(),
   }),
 });
 
@@ -79,13 +83,21 @@ export function parseHrEmployeeInbound(
 
   const canonical = {
     systemRecordId: data.id,
-    employeeId: data.employeeId,
+    employeeId: data.employeeId === undefined
+      ? undefined
+      : normaliseHrEmployeeId(data.employeeId),
+    legacyEmployeeId: data.employeeId === undefined
+      ? undefined
+      : String(data.employeeId),
     firstName,
     lastName,
     email: data.email,
     department: data.department,
     startDate: data.startDate,
     managerSystemRecordId: data.managerId,
+    legacyManagerEmployeeId: data.managerEmployeeId === undefined
+      ? undefined
+      : String(data.managerEmployeeId),
   };
   if (operation === 'update') {
     const {

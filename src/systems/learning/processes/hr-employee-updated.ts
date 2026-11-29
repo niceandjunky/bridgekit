@@ -23,13 +23,16 @@ import {
 } from '../entities/employee.js';
 import {
   resolveHrEmployeeIdentity,
+  resolveHrManagerIdentity,
 } from './hr-employee-identity.js';
 
 interface PreparedEmployeeUpdate {
   update: CanonicalEmployee;
   canonicalEmployeeId: string;
   needsHrMappingRekey: boolean;
+  needsManagerHrMappingRekey: boolean;
   learningEmployeeId: string;
+  managerCanonicalId?: string;
   managerLearningId?: string;
 }
 
@@ -83,16 +86,17 @@ export class HrEmployeeUpdatedToLearningAdapter
         update,
         canonicalEmployeeId: resolvedIdentity.canonicalId,
         needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
+        needsManagerHrMappingRekey: false,
         learningEmployeeId: String(learningEmployeeId),
       };
     }
 
-    const managerCanonicalId = await context.appClient.resolveCanonicalIdentity(
-      'entity-employee',
-      'hr',
-      String(update.managerSystemRecordId),
+    const resolvedManagerIdentity = await resolveHrManagerIdentity(
+      context.appClient,
+      update.managerSystemRecordId,
+      update.legacyManagerEmployeeId,
     );
-    if (managerCanonicalId === null) {
+    if (resolvedManagerIdentity === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
@@ -103,7 +107,7 @@ export class HrEmployeeUpdatedToLearningAdapter
     }
     const managerLearningId = await context.appClient.resolveMapping(
       'entity-employee',
-      managerCanonicalId,
+      resolvedManagerIdentity.canonicalId,
       this.targetSystem,
     );
     if (managerLearningId === null) {
@@ -120,7 +124,9 @@ export class HrEmployeeUpdatedToLearningAdapter
       update,
       canonicalEmployeeId: resolvedIdentity.canonicalId,
       needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
+      needsManagerHrMappingRekey: resolvedManagerIdentity.needsMappingRekey,
       learningEmployeeId: String(learningEmployeeId),
+      managerCanonicalId: resolvedManagerIdentity.canonicalId,
       managerLearningId: String(managerLearningId),
     };
   }
@@ -133,14 +139,27 @@ export class HrEmployeeUpdatedToLearningAdapter
     return {
       operation: 'learning.updateEmployee',
       targetId: prepared.learningEmployeeId,
-      ...(prepared.needsHrMappingRekey ? {
-        mappingRekeyIntent: {
-          entityId: 'entity-employee',
-          internalId: prepared.canonicalEmployeeId,
-          system: 'hr',
-          externalId: String(prepared.update.systemRecordId),
-        },
-      } : {}),
+      ...((prepared.needsHrMappingRekey ||
+        prepared.needsManagerHrMappingRekey) ? {
+          mappingRekeyIntents: [
+            ...(prepared.needsHrMappingRekey ? [{
+              entityId: 'entity-employee',
+              internalId: prepared.canonicalEmployeeId,
+              system: 'hr',
+              externalId: String(prepared.update.systemRecordId),
+            }] : []),
+            ...(prepared.needsManagerHrMappingRekey &&
+              prepared.managerCanonicalId !== undefined &&
+              prepared.update.managerSystemRecordId !== undefined
+              ? [{
+                  entityId: 'entity-employee',
+                  internalId: prepared.managerCanonicalId,
+                  system: 'hr',
+                  externalId: String(prepared.update.managerSystemRecordId),
+                }]
+              : []),
+          ],
+        } : {}),
       ...(prepared.update.employeeId === undefined ? {} : {
         projectionIntent: {
           entity: 'Employee',

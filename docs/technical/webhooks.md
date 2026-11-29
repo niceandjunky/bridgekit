@@ -65,7 +65,7 @@ For the registered `employee-updated` flow, `data` requires:
 - `employeeId`: an optional business Employee Identity Field, normalized for storage and Learning transfer;
 - at least one changed field among `firstName`, `lastName`, `email`, `department`, `startDate`, or `managerId`.
 
-`employeeId` is not used to address HR or Learning records. `firstName`, `lastName`, `department`, and `startDate` must be non-empty strings. `email` must be a valid email address. `managerId` is the HR manager's positive-integer System Record ID. The employee mapping and any supplied manager mapping must already exist for successful preparation. New-employee delivery uses the HR System Record ID as the source mapping key and the Learning delivery result as the Learning mapping key.
+`employeeId` is not used to address HR or Learning records. `firstName`, `lastName`, `department`, and `startDate` must be non-empty strings. `email` must be a valid email address. `managerId` is the HR manager's positive-integer System Record ID. The employee mapping and any supplied manager mapping must already exist for successful preparation. During upgrades, `managerEmployeeId` may supply only the legacy mapping correlation needed to rekey a manager onto `managerId`; it is not a transfer or mapping key after rekeying. New-employee delivery uses the HR System Record ID as the source mapping key and the Learning delivery result as the Learning mapping key.
 
 ## HMAC behavior
 

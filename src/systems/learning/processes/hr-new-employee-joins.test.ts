@@ -47,25 +47,47 @@ function context(appClient: MockAppClient): ProcessReactionContext {
 
 describe('HrNewEmployeeJoinsToLearningAdapter', () => {
   it('rekeys a legacy HR business-ID mapping to the generated record ID', async () => {
-    const appClient = new MockAppClient([{
-      entity_id: 'entity-employee',
-      internal_id: 'canonical-employee-42',
-      target_system: 'hr',
-      external_id: 'emp-42',
-    }]);
+    const appClient = new MockAppClient([
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-employee-42',
+        target_system: 'hr',
+        external_id: 'emp-42',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-manager-7',
+        target_system: 'hr',
+        external_id: 'manager-emp-7',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-manager-7',
+        target_system: 'learning',
+        external_id: 'learning-manager-9',
+      },
+    ]);
     const adapter = new HrNewEmployeeJoinsToLearningAdapter();
-    const source = trigger({ managerId: undefined });
+    const source = trigger({ managerEmployeeId: 'manager-emp-7' });
     const adapterContext = context(appClient);
 
     const prepared = await adapter.prepare(source, adapterContext);
 
     expect(adapter.transform(source, prepared, adapterContext)).toMatchObject({
-      mappingRekeyIntent: {
-        entityId: 'entity-employee',
-        internalId: 'canonical-employee-42',
-        system: 'hr',
-        externalId: '42',
-      },
+      mappingRekeyIntents: [
+        {
+          entityId: 'entity-employee',
+          internalId: 'canonical-employee-42',
+          system: 'hr',
+          externalId: '42',
+        },
+        {
+          entityId: 'entity-employee',
+          internalId: 'canonical-manager-7',
+          system: 'hr',
+          externalId: '7',
+        },
+      ],
     });
   });
 
