@@ -18,6 +18,9 @@ import {
 import type {
   ContractRegistry,
 } from '../contracts/types.js';
+import type {
+  EmployeeDesiredProjection,
+} from './entities/employee.js';
 
 export interface PersonProjection {
   readonly firstName?: string | null;
@@ -73,6 +76,42 @@ interface EmployeeRow {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+function materialiseDesiredProjections(
+  database: EntityPersistenceDatabase,
+): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS desired_projections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_id TEXT NOT NULL,
+      internal_id TEXT NOT NULL,
+      source_system_id TEXT NOT NULL,
+      source_external_id TEXT NOT NULL,
+      target_system_id TEXT NOT NULL,
+      projection JSON NOT NULL,
+      source_present INTEGER NOT NULL,
+      polling_run_id TEXT NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      CHECK (source_present IN (0, 1)),
+      UNIQUE (
+        entity_id, source_system_id, target_system_id, internal_id
+      ),
+      UNIQUE (
+        entity_id, source_system_id, target_system_id, source_external_id
+      ),
+      FOREIGN KEY (source_system_id) REFERENCES systems(id),
+      FOREIGN KEY (target_system_id) REFERENCES systems(id),
+      FOREIGN KEY (entity_id) REFERENCES entities(id),
+      FOREIGN KEY (polling_run_id) REFERENCES polling_runs(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_desired_projections_source_snapshot
+      ON desired_projections(
+        source_system_id, entity_id, target_system_id, polling_run_id
+      );
+  `);
 }
 
 const personRepository: PersonRepository = {
@@ -318,6 +357,14 @@ export const personEmployeeEntityPersistence =
         dependsOn: ['canonical-person-employee'],
         apply: seedCanonicalPersonEmployeeRegistry,
       },
+      {
+        name: 'canonical-employee-desired-projections',
+        dependsOn: [
+          'canonical-person-employee',
+          'canonical-employee-id',
+        ],
+        apply: materialiseDesiredProjections,
+      },
     ],
     materializers: [
       {
@@ -396,6 +443,31 @@ function isPersonProjection(value: unknown): value is PersonProjection {
     projection[field] === null ||
     typeof projection[field] === 'string',
   );
+}
+
+export function updateCanonicalEmployeeProjection(
+  database: EntityPersistenceDatabase,
+  internalId: string,
+  projection: EmployeeDesiredProjection,
+): void {
+  const employee = employeeRepository.load(database, internalId);
+  if (employee === null) {
+    throw new Error(`Active Employee ${internalId} was not found`);
+  }
+  personRepository.update(database, employee.personId, {
+    ...(projection.firstName === undefined
+      ? {}
+      : { firstName: projection.firstName }),
+    ...(projection.lastName === undefined
+      ? {}
+      : { lastName: projection.lastName }),
+    ...(projection.email === undefined ? {} : { email: projection.email }),
+  });
+  employeeRepository.update(database, internalId, {
+    ...(projection.employeeId === undefined
+      ? {}
+      : { employeeId: projection.employeeId }),
+  });
 }
 
 function sqliteDatabase(database: unknown): EntityPersistenceDatabase {

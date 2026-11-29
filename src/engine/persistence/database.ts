@@ -70,6 +70,7 @@ export interface PersistedSyncLog {
   external_id: string;
   identifier: string | null;
   payload: string;
+  polling_run_id: string;
 }
 
 export interface ReconciliationMappingUpdate {
@@ -139,11 +140,21 @@ export interface AppPersistence {
   findReconciliationIdentity(
     entityId: string,
     log: PersistedSyncLog,
-    state: ReconciliationState | 'ACTIVE',
+    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
   ): string | undefined;
   upsertReconciliationMapping(
     entityId: string,
     mapping: ReconciliationMappingUpdate,
+  ): void;
+  upsertDesiredProjection(
+    entityId: string,
+    desired: {
+      log: PersistedSyncLog;
+      internalId: string;
+      targetSystemId: string;
+      projection: Readonly<Record<string, unknown>>;
+      sourcePresent: boolean;
+    },
   ): void;
   replaceReconciliationMapping(
     entityId: string,
@@ -177,6 +188,17 @@ export interface AppPersistence {
     },
   ): void;
   failReconciliationRun(runId: string, message: string): void;
+  getLatestCompletePollingRunId(
+    systemId: string,
+    entityId: string,
+  ): string | undefined;
+  markDesiredProjectionsAbsent(
+    entityId: string,
+    sourceSystemId: string,
+    targetSystemId: string,
+    pollingRunId: string,
+    presentExternalIds: readonly string[],
+  ): void;
   checkHealth(): void;
   close(): void;
 }
@@ -840,7 +862,8 @@ class SqliteAppPersistence implements AppPersistence {
         ORDER BY completed_at DESC, started_at DESC, rowid DESC
         LIMIT 1
       )
-      SELECT id, system_id, external_id, identifier, payload
+      SELECT
+        id, system_id, external_id, identifier, payload, polling_run_id
       FROM sync_logs
       WHERE polling_run_id = (
         SELECT id FROM latest_poll
@@ -849,10 +872,24 @@ class SqliteAppPersistence implements AppPersistence {
     `).all(systemId, entityId) as PersistedSyncLog[];
   }
 
+  public getLatestCompletePollingRunId(
+    systemId: string,
+    entityId: string,
+  ): string | undefined {
+    const pollingRun = this.database.prepare(`
+      SELECT id
+      FROM polling_runs
+      WHERE system_id = ? AND entity_id = ? AND status = 'SUCCESS'
+      ORDER BY completed_at DESC, started_at DESC, rowid DESC
+      LIMIT 1
+    `).get(systemId, entityId) as { id: string } | undefined;
+    return pollingRun?.id;
+  }
+
   public findReconciliationIdentity(
     entityId: string,
     log: PersistedSyncLog,
-    state: ReconciliationState | 'ACTIVE',
+    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
   ): string | undefined {
     const stateFilter = state === 'ACTIVE'
       ? "state != 'ARCHIVED'"
@@ -910,7 +947,8 @@ class SqliteAppPersistence implements AppPersistence {
         AND external_id = ?
         AND internal_id = ?
         AND (
-          (? = 'MAPPED' AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED'))
+          (? = 'MAPPED'
+            AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED', 'ARCHIVED'))
           OR (? = 'PENDING_MANUAL_REVIEW'
             AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED'))
           OR (? = 'UNMAPPED' AND state = 'UNMAPPED')
@@ -935,7 +973,8 @@ class SqliteAppPersistence implements AppPersistence {
       }
       this.database.prepare(`
         UPDATE mappings
-        SET state = ?, identifier = ?, updated_at = CURRENT_TIMESTAMP
+        SET state = ?, identifier = ?, archived_at = NULL,
+            updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(state, log.identifier, reusable.id);
       return;
@@ -952,6 +991,72 @@ class SqliteAppPersistence implements AppPersistence {
       log.external_id,
       log.identifier,
       state,
+    );
+  }
+
+  public upsertDesiredProjection(
+    entityId: string,
+    desired: {
+      log: PersistedSyncLog;
+      internalId: string;
+      targetSystemId: string;
+      projection: Readonly<Record<string, unknown>>;
+      sourcePresent: boolean;
+    },
+  ): void {
+    const { log } = desired;
+    this.database.prepare(`
+      INSERT INTO desired_projections (
+        entity_id, internal_id, source_system_id, source_external_id,
+        target_system_id, projection, source_present, polling_run_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(
+        entity_id, source_system_id, target_system_id, internal_id
+      ) DO UPDATE SET
+        source_external_id = excluded.source_external_id,
+        projection = excluded.projection,
+        source_present = excluded.source_present,
+        polling_run_id = excluded.polling_run_id,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(
+      entityId,
+      desired.internalId,
+      log.system_id,
+      log.external_id,
+      desired.targetSystemId,
+      JSON.stringify(desired.projection),
+      desired.sourcePresent ? 1 : 0,
+      log.polling_run_id,
+    );
+  }
+
+  public markDesiredProjectionsAbsent(
+    entityId: string,
+    sourceSystemId: string,
+    targetSystemId: string,
+    pollingRunId: string,
+    presentExternalIds: readonly string[],
+  ): void {
+    const placeholders = presentExternalIds.map(() => '?').join(', ');
+    const presenceFilter = placeholders.length === 0
+      ? ''
+      : `AND source_external_id NOT IN (${placeholders})`;
+    this.database.prepare(`
+      UPDATE desired_projections
+      SET
+        source_present = 0,
+        polling_run_id = ?,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE entity_id = ?
+        AND source_system_id = ?
+        AND target_system_id = ?
+        ${presenceFilter}
+    `).run(
+      pollingRunId,
+      entityId,
+      sourceSystemId,
+      targetSystemId,
+      ...presentExternalIds,
     );
   }
 

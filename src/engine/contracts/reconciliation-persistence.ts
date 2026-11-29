@@ -10,12 +10,21 @@ export interface PersistedSyncLog {
   external_id: string;
   identifier: string | null;
   payload: string;
+  polling_run_id: string;
 }
 
 export interface ReconciliationMappingUpdate {
   log: PersistedSyncLog;
   internalId: string;
   state: ReconciliationState;
+}
+
+export interface ReconciliationDesiredProjection {
+  log: PersistedSyncLog;
+  internalId: string;
+  targetSystemId: string;
+  projection: Readonly<Record<string, unknown>>;
+  sourcePresent: boolean;
 }
 
 export interface ReconciliationPersistence {
@@ -30,11 +39,15 @@ export interface ReconciliationPersistence {
   findReconciliationIdentity(
     entityId: string,
     log: PersistedSyncLog,
-    state: ReconciliationState | 'ACTIVE',
+    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
   ): string | undefined;
   upsertReconciliationMapping(
     entityId: string,
     mapping: ReconciliationMappingUpdate,
+  ): void;
+  upsertDesiredProjection(
+    entityId: string,
+    desired: ReconciliationDesiredProjection,
   ): void;
   replaceReconciliationMapping(
     entityId: string,
@@ -71,4 +84,15 @@ export interface ReconciliationPersistence {
     },
   ): void;
   failReconciliationRun(runId: string, message: string): void;
+  getLatestCompletePollingRunId(
+    systemId: string,
+    entityId: string,
+  ): string | undefined;
+  markDesiredProjectionsAbsent(
+    entityId: string,
+    sourceSystemId: string,
+    targetSystemId: string,
+    pollingRunId: string,
+    presentExternalIds: readonly string[],
+  ): void;
 }
