@@ -25,6 +25,12 @@ const createEmployeeSchema = z.object({
 
 const updateEmployeeSchema = createEmployeeSchema
   .partial()
+  .extend({
+    managerId: z.union([
+      z.string(),
+      z.number(),
+    ]).transform(String).nullable().optional(),
+  })
   .refine(
     (payload) => Object.values(payload).some((value) => value !== undefined),
     { message: 'Employee update must include at least one changed field' },
@@ -160,7 +166,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     payload: z.infer<typeof updateEmployeeSchema>,
   ): DeliveryOutcome {
     const assignments = Object.entries(payload)
-      .filter((entry): entry is [string, string] => entry[1] !== undefined)
+      .filter((entry) => entry[1] !== undefined)
       .map(([column]) => `${column} = @${column}`);
     const result = database.prepare(`
       UPDATE employees

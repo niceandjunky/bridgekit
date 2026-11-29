@@ -140,9 +140,11 @@ export function createHrEmployeeSyncActions(
             entityId: 'entity-employee',
             internalId: managerInternalId,
           }];
+    const deliveredManagerId =
+      cleanProjection(record.deliveredProjection ?? {}).managerId;
     const managerChanged = managerId !== undefined
-      ? cleanProjection(record.deliveredProjection ?? {}).managerId !== managerId
-      : relationshipIntents !== undefined;
+      ? deliveredManagerId !== managerId
+      : deliveredManagerId !== undefined || relationshipIntents !== undefined;
     if (
       record.targetSystemRecordId !== undefined &&
       projectionsEqual(
@@ -172,7 +174,7 @@ export function createHrEmployeeSyncActions(
             desiredProjection,
             record.deliveredProjection,
           ),
-        }, managerChanged ? managerId : undefined);
+        }, managerChanged ? (managerId ?? null) : undefined);
     actions.push({
       sourceSystemRecordId: record.sourceSystemRecordId,
       action: {

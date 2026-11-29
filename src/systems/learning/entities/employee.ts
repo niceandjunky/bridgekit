@@ -107,6 +107,9 @@ const learningEmployeeCreateSchema = z.object({
 
 const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
   .partial()
+  .extend({
+    managerId: z.string().min(1).nullable().optional(),
+  })
   .refine(
     (changes) => Object.values(changes).some((value) => value !== undefined),
     { message: 'Employee update must include at least one changed field' },
@@ -195,7 +198,7 @@ export function toLearningEmployeeCreatePayload(
 
 export function toLearningEmployeeUpdatePayload(
   employee: CanonicalEmployee,
-  managerId?: string,
+  managerId?: string | null,
 ) {
   return learningEmployeeUpdateSchema.parse({
     employeeId: employee.employeeId,

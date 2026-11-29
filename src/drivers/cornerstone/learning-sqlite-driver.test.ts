@@ -164,6 +164,36 @@ describe('LearningSqliteDriver', () => {
     });
   });
 
+  it('clears a manager relationship with an explicit null', async () => {
+    fixture.prepare(`
+      INSERT INTO employees (
+        employeeId,
+        firstName,
+        lastName,
+        email,
+        managerId
+      ) VALUES (?, ?, ?, ?, ?)
+    `).run(
+      'employee-1',
+      'Avery',
+      'Stone',
+      'avery@example.test',
+      'learning-manager-8',
+    );
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.updateEmployee',
+      targetId: '1',
+      payload: { managerId: null },
+      idempotencyKey: 'transaction-clear-manager#0',
+    })).resolves.toMatchObject({ status: 'success' });
+    expect(fixture.prepare(
+      'SELECT managerId FROM employees WHERE id = 1',
+    ).get()).toEqual({ managerId: null });
+  });
+
   it('deactivates an employee by its resolved Learning target identifier', async () => {
     fixture.prepare(`
       INSERT INTO employees (

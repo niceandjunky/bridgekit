@@ -205,6 +205,58 @@ describe('HR Employee bootstrap activation', () => {
     ]);
   });
 
+  it('clears an existing manager when the approved projection removes it', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 10,
+          employeeId: 'EMP-10',
+          firstName: 'Casey',
+          lastName: 'Morgan',
+          email: 'casey@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-10',
+          employeeId: 'EMP-10',
+          firstName: 'Casey',
+          lastName: 'Morgan',
+          email: 'casey@example.com',
+          managerId: 'learning-manager',
+        }],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved manager removal.',
+    });
+
+    expect(database.prepare(`
+      SELECT operation, target_id, transformed_payload
+      FROM actions
+    `).get()).toEqual({
+      operation: 'learning.updateEmployee',
+      target_id: 'learning-10',
+      transformed_payload: JSON.stringify({
+        managerId: null,
+      }),
+    });
+  });
+
   it('registers bootstrap activation as a Learning Process Reaction', () => {
     const reactions = createBridgekitProcessReactionRegistry().find({
       sourceSystem: 'hr',
