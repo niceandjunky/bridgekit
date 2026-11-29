@@ -64,7 +64,8 @@ export async function pollEmployeeSnapshot(
       throw new Error(options.emptySnapshotMessage);
     }
     const records = options.mapRecords(rows);
-    options.appDatabase.completePollingRun(
+    const publishedPollingRunId =
+      options.appDatabase.completePollingRun(
       pollingRunId,
       options.systemId,
       options.entityId,
@@ -73,7 +74,7 @@ export async function pollEmployeeSnapshot(
       { preserveMappings: options.preserveMappings },
     );
     return {
-      pollingRunId,
+      pollingRunId: publishedPollingRunId,
       recordCount: records.length,
     };
   } catch (error) {

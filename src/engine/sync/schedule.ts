@@ -73,6 +73,13 @@ export class SyncScheduleService {
       definition.enabled ? 1 : 0,
       nextDueAt.toISOString(),
     );
+    if (this.hasActiveBootstrap(definition.processName)) {
+      this.database.prepare(`
+        UPDATE sync_schedules
+        SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ?
+      `).run(definition.processName);
+    }
 
     const schedule = this.loadSchedule(definition.processName);
     if (schedule === undefined) {
@@ -101,7 +108,11 @@ export class SyncScheduleService {
 
     return this.database.transaction(() => {
       const schedule = this.loadSchedule(processName);
-      if (schedule === undefined || !schedule.enabled) {
+      if (
+        schedule === undefined ||
+        !schedule.enabled ||
+        this.hasActiveBootstrap(processName)
+      ) {
         return undefined;
       }
       if (schedule.activeRunId !== undefined) {
@@ -289,6 +300,17 @@ export class SyncScheduleService {
     } catch (error) {
       throw new Error(`Invalid IANA time zone "${timeZone}"`, { cause: error });
     }
+
+  }
+
+  private hasActiveBootstrap(processName: string): boolean {
+    return this.database.prepare(`
+      SELECT 1
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+        AND status IN ('BOOTSTRAPPING', 'AWAITING_REVIEW')
+      LIMIT 1
+    `).get(processName) !== undefined;
   }
 
   private loadSchedule(processName: string): SyncScheduleRegistration | undefined {

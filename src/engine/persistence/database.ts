@@ -138,7 +138,7 @@ export interface AppPersistence {
     syncRunId: string,
     records: readonly PollingRecord[],
     options?: { preserveMappings?: boolean },
-  ): void;
+  ): string;
   failPollingRun(pollingRunId: string, message: string): void;
   beginReconciliationRun(
     runId: string,
@@ -545,7 +545,7 @@ class SqliteAppPersistence implements AppPersistence {
     targetSystem: string,
     externalId: string,
   ): void {
-    this.database.transaction(() => {
+    return this.database.transaction(() => {
       const activeMappings = this.database.prepare(`
         SELECT id, internal_id, external_id
         FROM mappings
@@ -741,7 +741,7 @@ class SqliteAppPersistence implements AppPersistence {
     syncRunId: string,
     records: readonly PollingRecord[],
     options?: { preserveMappings?: boolean },
-  ): void {
+  ): string {
     const externalIds = records.map(({ externalId }) => externalId);
     if (new Set(externalIds).size !== externalIds.length) {
       const duplicate = externalIds.find(
@@ -757,13 +757,13 @@ class SqliteAppPersistence implements AppPersistence {
       'publish its snapshot',
     );
 
-    this.database.transaction(() => {
+    return this.database.transaction(() => {
       this.database.prepare(`
         DELETE FROM sync_logs
         WHERE polling_run_id = ?
       `).run(pollingRunId);
       const completedSnapshot = this.database.prepare(`
-        SELECT 1
+        SELECT log.polling_run_id
         FROM sync_logs AS log
         JOIN polling_runs AS poll ON poll.id = log.polling_run_id
         WHERE log.system_id = ?
@@ -771,13 +771,15 @@ class SqliteAppPersistence implements AppPersistence {
           AND log.sync_run_id = ?
           AND poll.status = 'SUCCESS'
         LIMIT 1
-      `).get(systemId, entityId, syncRunId);
+      `).get(systemId, entityId, syncRunId) as
+        | { polling_run_id: string }
+        | undefined;
       if (completedSnapshot !== undefined) {
         this.database.prepare(`
           DELETE FROM polling_runs
           WHERE id = ?
         `).run(pollingRunId);
-        return;
+        return completedSnapshot.polling_run_id;
       }
       const insert = this.database.prepare(`
         INSERT INTO sync_logs (
@@ -839,6 +841,7 @@ class SqliteAppPersistence implements AppPersistence {
             completed_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(records.length, pollingRunId);
+      return pollingRunId;
     })();
   }
 

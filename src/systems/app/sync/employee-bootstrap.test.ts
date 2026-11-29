@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DatabaseConnection } from '../../../engine/persistence/database.js';
 import { initializeDatabase } from '../../../engine/persistence/database.js';
@@ -8,13 +12,18 @@ import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
 import { runEmployeeBootstrap } from './employee-bootstrap.js';
+import { processSyncBootstrap } from './employee-bootstrap-worker.js';
 
 describe('employee Sync Bootstrap', () => {
   const databases: DatabaseConnection[] = [];
+  const directories: string[] = [];
 
   afterEach(() => {
     for (const database of databases.splice(0)) {
       if (database.open) database.close();
+    }
+    for (const directory of directories.splice(0)) {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -501,5 +510,169 @@ describe('employee Sync Bootstrap', () => {
         state: 'MAPPED',
       },
     ]);
+  });
+
+  it('reuses exact snapshots when a bootstrap occurrence is retried', async () => {
+    const database = createDatabase();
+    const options = {
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      syncRunId: 'retryable-bootstrap-sync',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+    };
+
+    const first = await runEmployeeBootstrap(options);
+    const retried = await runEmployeeBootstrap(options);
+
+    expect(retried.records).toEqual(first.records);
+    expect(retried.counts).toEqual(first.counts);
+    expect(retried.sourcePollingRunId).toBe(first.sourcePollingRunId);
+    expect(retried.targetPollingRunId).toBe(first.targetPollingRunId);
+  });
+
+  it('blocks a schedule registered after bootstrap has started', async () => {
+    const database = createDatabase();
+    await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+    });
+    const schedules = new SyncScheduleService(database);
+    schedules.register({
+      processName: 'hr-employees-learning',
+      sourceSystem: 'hr',
+      recurrence: { type: 'hourly', minute: 0 },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T10:30:00.000Z'));
+
+    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
+      false,
+    );
+    expect(schedules.claimDue('hr-employees-learning', {
+      owner: 'worker',
+      now: new Date('2026-01-10T12:00:00.000Z'),
+    })).toBeUndefined();
+  });
+
+  it('reviews partial name evidence without auto-mapping', async () => {
+    const database = createDatabase();
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          firstName: 'Ada',
+          lastName: 'Byron',
+        }],
+      },
+    });
+
+    expect(report.records.map(({ outcome, reason }) => ({
+      outcome,
+      reason,
+    }))).toEqual([
+      {
+        outcome: 'PENDING_MANUAL_REVIEW',
+        reason: 'PARTIAL_MATCH',
+      },
+      {
+        outcome: 'PENDING_MANUAL_REVIEW',
+        reason: 'PARTIAL_MATCH',
+      },
+    ]);
+  });
+
+  it('runs from production system connections in the schedule worker', async () => {
+    const database = createDatabase();
+    const directory = mkdtempSync(
+      path.join(tmpdir(), 'bridgekit-employee-bootstrap-'),
+    );
+    directories.push(directory);
+    const hrPath = path.join(directory, 'hr.db');
+    const learningPath = path.join(directory, 'learning.db');
+    const hrDatabase = new Database(hrPath);
+    hrDatabase.exec(`
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY,
+        employeeId TEXT,
+        firstName TEXT,
+        lastName TEXT,
+        email TEXT
+      );
+      INSERT INTO employees (
+        id, employeeId, firstName, lastName, email
+      ) VALUES (
+        1, 'EMP-1', 'Ada', 'Lovelace', 'ada@example.com'
+      );
+    `);
+    hrDatabase.close();
+    const learningDatabase = new Database(learningPath);
+    learningDatabase.exec(`
+      CREATE TABLE employees (
+        id TEXT PRIMARY KEY,
+        employeeId TEXT,
+        firstName TEXT,
+        lastName TEXT,
+        email TEXT
+      );
+      INSERT INTO employees (
+        id, employeeId, firstName, lastName, email
+      ) VALUES (
+        'learning-1', 'emp-1', 'Ada', 'Lovelace', 'ada@example.com'
+      );
+    `);
+    learningDatabase.close();
+
+    await processSyncBootstrap(database, {
+      hr: { type: 'sqlite', connectionString: hrPath },
+      learning: { type: 'sqlite', connectionString: learningPath },
+    });
+
+    expect(database.prepare(`
+      SELECT status, report
+      FROM sync_bootstrap_runs
+      WHERE process_name = 'hr-employees-learning'
+    `).get()).toMatchObject({
+      status: 'AWAITING_REVIEW',
+      report: expect.stringContaining('"outcome":"AUTO_MATCH"'),
+    });
   });
 });

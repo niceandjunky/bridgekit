@@ -269,6 +269,11 @@ function createDefaultWorkerJobs(
         workerData: {
           dbPath: appConnection,
           schedules: syncSchedules,
+          systemConnections,
+          bootstrapProcessModule: path.join(
+            path.dirname(modulePath),
+            `app/sync/employee-bootstrap-worker${workerExtension}`,
+          ),
         },
       },
     });

@@ -38,6 +38,17 @@ const targetEmployeeSchema = z.object({
   email: z.email(),
 });
 
+const learningEmployeeSnapshotSchema = z.object({
+  id: z.union([z.string().trim().min(1), z.number().int()]),
+  employeeId: z.union([z.string(), z.number()]).optional(),
+  email: z.email().optional(),
+  firstName: z.string().optional(),
+  lastName: z.string().optional(),
+  department: z.string().optional(),
+  startDate: z.string().optional(),
+  managerId: z.union([z.string(), z.number()]).optional(),
+}).passthrough();
+
 export interface RunEmployeeBootstrapOptions {
   appDatabase: SyncBootstrapPersistence;
   hrEmployeeSource: HrEmployeeSource;
@@ -117,15 +128,8 @@ export async function runEmployeeBootstrap(
         mapRecords(rows) {
           const externalIds = new Set<string>();
           return rows.map((row) => {
-            const externalIdValue = row.id;
-            if (
-              (typeof externalIdValue !== 'string' &&
-                typeof externalIdValue !== 'number') ||
-              String(externalIdValue).trim().length === 0
-            ) {
-              throw new Error('Learning Employee source record requires an ID');
-            }
-            const externalId = String(externalIdValue).trim();
+            const employee = learningEmployeeSnapshotSchema.parse(row);
+            const externalId = String(employee.id).trim();
             if (externalIds.has(externalId)) {
               throw new Error(
                 `Duplicate Learning Employee source record ID: ${externalId}`,
@@ -135,13 +139,13 @@ export async function runEmployeeBootstrap(
             return {
               id: randomUUID(),
               externalId,
-              identifier: typeof row.email === 'string' ? row.email : null,
+              identifier: employee.email ?? null,
               mappingExternalIdAliases: [externalId],
               identityProjection: Object.fromEntries(
                 getIdentityFields(rules).map((field) => [
                   field,
                   normaliseIdentityValue(
-                    row[field],
+                    employee[field],
                     rules.normalisation?.[field],
                   ),
                 ]),
@@ -156,10 +160,10 @@ export async function runEmployeeBootstrap(
                   'startDate',
                   'managerId',
                 ]
-                  .filter((field) => row[field] !== undefined)
-                  .map((field) => [field, row[field]]),
+                  .filter((field) => employee[field] !== undefined)
+                  .map((field) => [field, employee[field]]),
               ),
-              sourceRepresentation: row,
+              sourceRepresentation: employee,
               observationMetadata: {
                 observedAt: new Date().toISOString(),
               },
@@ -259,17 +263,24 @@ function buildBootstrapRecords(
         state === 'UNMAPPED' &&
         sourceIdentity !== undefined &&
         sourceIdentity === targetIdentity;
+      const partialEvidence =
+        state === 'UNMAPPED' &&
+        hasPartialIdentityEvidence(
+          sourceRecord.record,
+          targetRecord.record,
+          rules,
+        );
       const mappingConflict = hasMappingConflict(
         database,
         sourceRecord.log,
         targetRecord.log,
         state,
       );
-      if (state !== 'UNMAPPED' || pinnedConflict) {
+      if (state !== 'UNMAPPED' || pinnedConflict || partialEvidence) {
         edges.push({
           source: sourceRecord,
           target: targetRecord,
-          state: pinnedConflict || mappingConflict
+          state: pinnedConflict || mappingConflict || partialEvidence
             ? 'PENDING_MANUAL_REVIEW'
             : state,
           conflict: pinnedConflict || mappingConflict,
@@ -459,6 +470,24 @@ function findDuplicateRecordIds(
     }
   }
   return duplicates;
+}
+
+function hasPartialIdentityEvidence(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+  rules: ReturnType<typeof deriveEmployeeMatchingRules>,
+): boolean {
+  return getIdentityFields(rules).some((field) => {
+    const leftValue = normaliseIdentityValue(
+      left[field],
+      rules.normalisation?.[field],
+    );
+    const rightValue = normaliseIdentityValue(
+      right[field],
+      rules.normalisation?.[field],
+    );
+    return leftValue !== undefined && leftValue === rightValue;
+  });
 }
 
 function hasMappingConflict(
