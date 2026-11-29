@@ -24,7 +24,13 @@ import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
+import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
+import type {
+  PollingEntityRegistration,
+  PollingRecord,
+  PollingSystemRegistration,
+} from '../contracts/polling-persistence.js';
 import {
   emptyEntityPersistenceContribution,
   runEntityPersistenceMigrations,
@@ -69,25 +75,6 @@ export interface ReconciliationMappingUpdate {
   log: PersistedSyncLog;
   internalId: string;
   state: ReconciliationState;
-}
-
-export interface PollingRecord {
-  id: string;
-  externalId: string;
-  identifier: string | null;
-  payload: unknown;
-}
-
-export interface PollingSystemRegistration {
-  id: string;
-  name: string;
-  connectionType: string;
-}
-
-export interface PollingEntityRegistration {
-  id: string;
-  name: string;
-  schema: unknown;
 }
 
 export interface AppPersistence {
@@ -667,6 +654,31 @@ class SqliteAppPersistence implements AppPersistence {
     `).run(entity.id, entity.name, JSON.stringify(entity.schema));
   }
 
+  private requirePollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+    expectedStatus: PollingRunStatus,
+    operation: string,
+  ): void {
+    const pollingRun = this.database.prepare(`
+      SELECT system_id, entity_id, status
+      FROM polling_runs
+      WHERE id = ?
+    `).get(pollingRunId) as Pick<
+      PollingRunRecord,
+      'system_id' | 'entity_id' | 'status'
+    > | undefined;
+    if (
+      pollingRun === undefined ||
+      pollingRun.system_id !== systemId ||
+      pollingRun.entity_id !== entityId ||
+      pollingRun.status !== expectedStatus
+    ) {
+      throw new Error(`Poll Run ${pollingRunId} cannot ${operation}`);
+    }
+  }
+
   public beginPollingRun(
     pollingRunId: string,
     systemId: string,
@@ -676,7 +688,15 @@ class SqliteAppPersistence implements AppPersistence {
       INSERT INTO polling_runs (
         id, system_id, entity_id, record_count, status
       ) VALUES (?, ?, ?, 0, 'RUNNING')
+      ON CONFLICT(id) DO NOTHING
     `).run(pollingRunId, systemId, entityId);
+    this.requirePollingRun(
+      pollingRunId,
+      systemId,
+      entityId,
+      'RUNNING',
+      'be resumed',
+    );
   }
 
   public completePollingRun(
@@ -686,11 +706,49 @@ class SqliteAppPersistence implements AppPersistence {
     syncRunId: string,
     records: readonly PollingRecord[],
   ): void {
+    const externalIds = records.map(({ externalId }) => externalId);
+    if (new Set(externalIds).size !== externalIds.length) {
+      const duplicate = externalIds.find(
+        (externalId, index) => externalIds.indexOf(externalId) !== index,
+      );
+      throw new Error(`Duplicate source external ID: ${duplicate}`);
+    }
+    this.requirePollingRun(
+      pollingRunId,
+      systemId,
+      entityId,
+      'RUNNING',
+      'publish its snapshot',
+    );
+
     this.database.transaction(() => {
+      this.database.prepare(`
+        DELETE FROM sync_logs
+        WHERE polling_run_id = ?
+      `).run(pollingRunId);
+      const completedSnapshot = this.database.prepare(`
+        SELECT 1
+        FROM sync_logs AS log
+        JOIN polling_runs AS poll ON poll.id = log.polling_run_id
+        WHERE log.system_id = ?
+          AND log.entity_id = ?
+          AND log.sync_run_id = ?
+          AND poll.status = 'SUCCESS'
+        LIMIT 1
+      `).get(systemId, entityId, syncRunId);
+      if (completedSnapshot !== undefined) {
+        this.database.prepare(`
+          DELETE FROM polling_runs
+          WHERE id = ?
+        `).run(pollingRunId);
+        return;
+      }
       const insert = this.database.prepare(`
         INSERT INTO sync_logs (
-          id, system_id, entity_id, external_id, identifier, payload, sync_run_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          id, system_id, entity_id, external_id, identifier, payload,
+          identity_projection, transfer_projection, source_representation,
+          observation_metadata, sync_run_id, polling_run_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(system_id, entity_id, external_id, sync_run_id)
         DO NOTHING
       `);
@@ -701,32 +759,19 @@ class SqliteAppPersistence implements AppPersistence {
           entityId,
           record.externalId,
           record.identifier,
-          JSON.stringify(record.payload),
+          JSON.stringify(record.sourceRepresentation),
+          JSON.stringify(record.identityProjection),
+          JSON.stringify(record.transferProjection),
+          JSON.stringify(record.sourceRepresentation),
+          JSON.stringify(record.observationMetadata),
           syncRunId,
+          pollingRunId,
         );
       }
-      const externalIds = new Set(records.map((record) => record.externalId));
-      const legacyExternalIds = new Set(records.flatMap((record) => {
-        const payload = record.payload;
-        if (
-          typeof payload !== 'object' ||
-          payload === null ||
-          !('employeeId' in payload) &&
-          !('legacyEmployeeId' in payload)
-        ) {
-          return [];
-        }
-        const values = [
-          'legacyEmployeeId' in payload ? payload.legacyEmployeeId : undefined,
-          'employeeId' in payload ? payload.employeeId : undefined,
-        ].filter((value): value is string | number =>
-          typeof value === 'string' || typeof value === 'number',
-        ).map(String);
-        return values.flatMap((value) => [
-          value,
-          value.trim().toLowerCase(),
-        ]);
-      }));
+      const publishedExternalIds = new Set(externalIds);
+      const mappingExternalIdAliases = new Set(
+        records.flatMap((record) => record.mappingExternalIdAliases),
+      );
       const activeMappings = this.database.prepare(`
         SELECT id, external_id
         FROM mappings
@@ -744,8 +789,8 @@ class SqliteAppPersistence implements AppPersistence {
       `);
       for (const mapping of activeMappings) {
         if (
-          !externalIds.has(mapping.external_id) &&
-          !legacyExternalIds.has(mapping.external_id)
+          !publishedExternalIds.has(mapping.external_id) &&
+          !mappingExternalIdAliases.has(mapping.external_id)
         ) {
           archiveMapping.run(mapping.id);
         }
@@ -787,18 +832,19 @@ class SqliteAppPersistence implements AppPersistence {
     entityId: string,
   ): PersistedSyncLog[] {
     return this.database.prepare(`
-      WITH ranked AS (
-        SELECT id, system_id, external_id, identifier, payload,
-          ROW_NUMBER() OVER (
-            PARTITION BY system_id, entity_id, external_id
-            ORDER BY created_at DESC, rowid DESC
-          ) AS rank
-        FROM sync_logs
-        WHERE system_id = ? AND entity_id = ?
+      WITH latest_poll AS (
+        SELECT id
+        FROM polling_runs
+        WHERE system_id = ? AND entity_id = ? AND status = 'SUCCESS'
+        ORDER BY completed_at DESC, started_at DESC, rowid DESC
+        LIMIT 1
       )
       SELECT id, system_id, external_id, identifier, payload
-      FROM ranked
-      WHERE rank = 1
+      FROM sync_logs
+      WHERE polling_run_id = (
+        SELECT id FROM latest_poll
+      )
+      ORDER BY external_id
     `).all(systemId, entityId) as PersistedSyncLog[];
   }
 
@@ -1110,6 +1156,11 @@ function runMigrations(
       version: 13,
       name: 'Separate Trigger Processing and Action Delivery state',
       fn: separateProcessingAndDelivery,
+    },
+    {
+      version: 15,
+      name: 'Require published polling snapshots',
+      fn: migratePollAndSync,
     },
   ];
 

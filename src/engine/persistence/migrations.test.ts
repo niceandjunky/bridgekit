@@ -19,6 +19,7 @@ import {
 } from './database.js';
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
+import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import Database from 'better-sqlite3';
 import {
   getPersonEmployeeRegistry,
@@ -989,7 +990,18 @@ describe('Database Migrations', () => {
 
       rerunDb
         .prepare(
-          'INSERT INTO sync_logs (id, system_id, entity_id, external_id, identifier, payload, sync_run_id, reconciliation_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+          'INSERT INTO polling_runs (id, system_id, entity_id, record_count, status) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run('poll-1', systemId, 'entity-employee', 1, 'SUCCESS');
+
+      rerunDb
+        .prepare(
+          `INSERT INTO sync_logs (
+            id, system_id, entity_id, external_id, identifier, payload,
+            identity_projection, transfer_projection, source_representation,
+            observation_metadata, sync_run_id, polling_run_id,
+            reconciliation_state
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           'sync-1',
@@ -998,29 +1010,37 @@ describe('Database Migrations', () => {
           'hr-5',
           'jane@example.com',
           JSON.stringify({ email: 'jane@example.com' }),
+          JSON.stringify({ email: 'jane@example.com' }),
+          JSON.stringify({ email: 'jane@example.com' }),
+          JSON.stringify({ email: 'jane@example.com' }),
+          JSON.stringify({ migrated: false }),
           'run-1',
+          'poll-1',
           'UNMAPPED'
         );
 
       expect(() => {
         rerunDb
           .prepare(
-            'INSERT INTO sync_logs (id, system_id, entity_id, external_id, sync_run_id) VALUES (?, ?, ?, ?, ?)'
+            `INSERT INTO sync_logs (
+              id, system_id, entity_id, external_id,
+              identity_projection, transfer_projection, source_representation,
+              observation_metadata, sync_run_id, polling_run_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             'sync-duplicate',
             systemId,
             'entity-employee',
             'hr-5',
-            'run-1'
+            '{}',
+            '{}',
+            '{}',
+            '{}',
+            'run-1',
+            'poll-1',
           );
       }).toThrow();
-
-      rerunDb
-        .prepare(
-          'INSERT INTO polling_runs (id, system_id, entity_id, record_count, status) VALUES (?, ?, ?, ?, ?)'
-        )
-        .run('poll-1', systemId, 'entity-employee', 1, 'SUCCESS');
 
       rerunDb
         .prepare(
@@ -1069,6 +1089,7 @@ describe('Database Migrations', () => {
         'idx_mappings_system',
         'idx_mappings_lookup',
         'idx_sync_logs_run',
+        'idx_sync_logs_polling_run',
         'idx_sync_logs_lookup',
         'idx_polling_runs_system',
         'idx_reconciliation_runs_entity',
@@ -1091,7 +1112,19 @@ describe('Database Migrations', () => {
         .prepare('PRAGMA foreign_key_list(sync_logs)')
         .all() as Array<{ table: string }>;
       expect(syncLogForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
-        expect.arrayContaining(['entities', 'systems'])
+        expect.arrayContaining(['entities', 'polling_runs', 'systems'])
+      );
+      const syncLogColumns = verifyDb
+        .prepare('PRAGMA table_info(sync_logs)')
+        .all() as Array<{ name: string }>;
+      expect(syncLogColumns.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'polling_run_id',
+          'identity_projection',
+          'transfer_projection',
+          'source_representation',
+          'observation_metadata',
+        ]),
       );
 
       const pollingRunForeignKeys = verifyDb
@@ -1588,6 +1621,72 @@ describe('Database Migrations', () => {
 
       migrated.close();
     });
+  });
+
+  it('does not publish legacy Sync Logs without complete Poll Run evidence', () => {
+    const db = new Database(':memory:');
+    db.pragma('foreign_keys = ON');
+    db.exec(`
+      CREATE TABLE systems (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        type TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE entities (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        zod_schema JSON NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE polling_runs (
+        id TEXT PRIMARY KEY,
+        system_id TEXT NOT NULL,
+        entity_id TEXT,
+        started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        completed_at TIMESTAMP,
+        record_count INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT,
+        status TEXT NOT NULL DEFAULT 'RUNNING',
+        FOREIGN KEY (system_id) REFERENCES systems(id),
+        FOREIGN KEY (entity_id) REFERENCES entities(id)
+      );
+      CREATE TABLE sync_logs (
+        id TEXT PRIMARY KEY,
+        system_id TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        identifier TEXT,
+        payload JSON,
+        sync_run_id TEXT NOT NULL,
+        reconciliation_state TEXT NOT NULL DEFAULT 'UNMAPPED',
+        reconciled_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO systems (id, name, type) VALUES ('system-hr', 'HR', 'postgres');
+      INSERT INTO entities (id, name, zod_schema)
+      VALUES ('entity-employee', 'Employee', '{}');
+      INSERT INTO sync_logs (
+        id, system_id, entity_id, external_id, payload, sync_run_id
+      ) VALUES (
+        'legacy-log', 'system-hr', 'entity-employee', '1', '{}', 'legacy-run'
+      );
+    `);
+
+    migratePollAndSync(db);
+
+    const migration = db.prepare(`
+      SELECT p.status, p.error_message
+      FROM sync_logs AS l
+      JOIN polling_runs AS p ON p.id = l.polling_run_id
+      WHERE l.id = 'legacy-log'
+    `).get();
+    expect(migration).toEqual({
+      status: 'PARTIAL',
+      error_message: 'Legacy Sync Logs were not verified as a complete snapshot',
+    });
+    db.close();
   });
 
   describe('migration 13: independent processing and delivery retries', () => {
