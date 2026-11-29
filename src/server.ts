@@ -17,6 +17,9 @@ import {
 import type {
   SyncScheduleDefinition,
 } from './engine/contracts/sync-schedule.js';
+import {
+  bridgekitSyncSchedules,
+} from './systems/registry.js';
 
 export interface MainOptions {
   bootstrapApplication?: () => Promise<BootstrapContext>;
@@ -33,17 +36,6 @@ export interface ServerRuntime {
   close(): Promise<void>;
 }
 
-const defaultSyncSchedules: readonly SyncScheduleDefinition[] = [{
-  processName: 'hr-employees-learning',
-  sourceSystem: 'hr',
-  eventType: 'sync-schedule',
-  recurrence: {
-    type: 'daily',
-    localTime: '01:00',
-  },
-  timeZone: 'UTC',
-}];
-
 /**
  * Main server initialization function
  */
@@ -53,7 +45,7 @@ export async function main(
   const bootstrapContext = await (
     options.bootstrapApplication
       ?? (() => bootstrap({
-        syncSchedules: options.syncSchedules ?? defaultSyncSchedules,
+        syncSchedules: options.syncSchedules ?? bridgekitSyncSchedules,
       }))
   )();
   const { database: db, scheduler } = bootstrapContext;

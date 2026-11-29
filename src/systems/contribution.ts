@@ -47,6 +47,8 @@ import {
 } from './app/entity-persistence.js';
 import type { SyncPolicy } from './registry.js';
 
+export { bridgekitSyncSchedules } from './registry.js';
+
 export const bridgekitSystemContribution: HostContribution =
   defineHostContribution({
     systems: [

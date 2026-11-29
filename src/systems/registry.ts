@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+import type {
+  SyncScheduleDefinition,
+} from '../engine/contracts/sync-schedule.js';
+
 export interface SystemRegistryEntry {
   enabled: boolean;
   description?: string;
@@ -11,6 +15,17 @@ export interface SyncPolicy {
   fullCoverage: boolean;
   exclusive: boolean;
 }
+
+export const bridgekitSyncSchedules: readonly SyncScheduleDefinition[] = [{
+  processName: 'hr-employees-learning',
+  sourceSystem: 'hr',
+  eventType: 'sync-schedule',
+  recurrence: {
+    type: 'daily',
+    localTime: '01:00',
+  },
+  timeZone: 'UTC',
+}];
 
 export function validateRegistry(
   registry: Readonly<Record<string, SystemRegistryEntry>>,

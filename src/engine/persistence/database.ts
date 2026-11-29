@@ -41,6 +41,8 @@ import type {
   SyncBootstrapPersistence,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
+  CompleteHrEmployeeSyncInput,
+  RecordHrEmployeeSyncInput,
   RecordSyncBootstrapActivationInput,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
@@ -234,6 +236,12 @@ export interface AppPersistence {
   ): ReturnType<SyncBootstrapPersistence['getSyncBootstrapActivationPlan']>;
   recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
+  ): void;
+  recordHrEmployeeSync(
+    input: RecordHrEmployeeSyncInput,
+  ): void;
+  completeHrEmployeeSync(
+    input: CompleteHrEmployeeSyncInput,
   ): void;
   updateSyncBootstrapDeliveryStatus(transactionId: string): void;
   failReconciliationRun(runId: string, message: string): void;
@@ -1915,6 +1923,55 @@ class SqliteAppPersistence implements AppPersistence {
       WHERE id = ?
     `).run(input.actions.length === 0 ? 'SUCCESS' : 'PENDING', input.transactionId);
     this.tar.updateTriggerStatus(input.transactionId, 'processed');
+  }
+
+  public recordHrEmployeeSync(
+    input: RecordHrEmployeeSyncInput,
+  ): void {
+    if (input.createTrigger) {
+      this.tar.logTrigger(
+        input.transactionId,
+        'hr',
+        'sync-schedule',
+        input.sourceId,
+        input.payload,
+      );
+    }
+    this.tar.logActionSet(input.transactionId, input.actions);
+    this.tar.updateTriggerStatus(input.transactionId, 'processed');
+  }
+
+  public completeHrEmployeeSync(
+    input: CompleteHrEmployeeSyncInput,
+  ): void {
+    const completed = this.database.prepare(`
+      UPDATE sync_runs
+      SET phase = ?,
+          error_message = NULL,
+          completed_at = CURRENT_TIMESTAMP,
+          lease_owner = NULL,
+          lease_expires_at = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND lease_owner IS NOT NULL
+    `).run(input.status, input.syncRunId);
+    if (completed.changes !== 1) {
+      throw new Error(
+        `Sync Run ${input.syncRunId} is no longer actively leased`,
+      );
+    }
+    const released = this.database.prepare(`
+      UPDATE sync_schedules
+      SET active_run_id = NULL,
+          lease_owner = NULL,
+          lease_expires_at = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE active_run_id = ?
+    `).run(input.syncRunId);
+    if (released.changes !== 1) {
+      throw new Error(
+        `Schedule did not release active Sync Run ${input.syncRunId}`,
+      );
+    }
   }
 
   public updateSyncBootstrapDeliveryStatus(transactionId: string): void {

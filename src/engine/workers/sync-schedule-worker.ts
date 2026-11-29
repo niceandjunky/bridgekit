@@ -35,6 +35,7 @@ export interface SyncScheduleWorkerData {
   leaseDurationMs?: number;
   systemConnections?: SystemConnections;
   bootstrapProcessModule?: string;
+  syncProcessModule?: string;
 }
 
 const syncScheduleWorkerDataSchema = z.object({
@@ -54,6 +55,7 @@ const syncScheduleWorkerDataSchema = z.object({
     }),
   ])).optional(),
   bootstrapProcessModule: z.string().min(1).optional(),
+  syncProcessModule: z.string().min(1).optional(),
 });
 
 export class SyncScheduleWorker {
@@ -172,6 +174,15 @@ export async function runSyncScheduleWorker(
             database,
             data.systemConnections,
           );
+    const processClaim =
+      data?.systemConnections === undefined ||
+      data.syncProcessModule === undefined
+        ? undefined
+        : await loadClaimProcessor(
+            data.syncProcessModule,
+            database,
+            data.systemConnections,
+          );
     return await new SyncScheduleWorker(
       new SyncScheduleService(database),
       data?.schedules ?? [],
@@ -180,6 +191,7 @@ export async function runSyncScheduleWorker(
         ...(data?.leaseDurationMs === undefined
           ? {}
           : { leaseDurationMs: data.leaseDurationMs }),
+        ...(processClaim === undefined ? {} : { processClaim }),
         ...(processBootstrap === undefined ? {} : { processBootstrap }),
       },
     ).run();
@@ -189,6 +201,28 @@ export async function runSyncScheduleWorker(
   } finally {
     database?.close();
   }
+}
+
+async function loadClaimProcessor(
+  moduleReference: string,
+  database: ReturnType<typeof initializeDatabase>,
+  connections: SystemConnections,
+): Promise<SyncScheduleWorkerOptions['processClaim']> {
+  const imported: Record<string, unknown> = await import(moduleReference);
+  if (typeof imported.processHrEmployeeSyncClaim !== 'function') {
+    throw new Error(
+      `Sync process module ${moduleReference} ` +
+        'does not export processHrEmployeeSyncClaim',
+    );
+  }
+  const processor = imported.processHrEmployeeSyncClaim as (
+    database: ReturnType<typeof initializeDatabase>,
+    connections: SystemConnections,
+    claim: SyncRunClaim,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  return (claim, signal) =>
+    processor(database, connections, claim, signal);
 }
 
 async function loadBootstrapProcessor(

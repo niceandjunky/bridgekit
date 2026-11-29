@@ -9,15 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import type { DatabaseConnection } from '../engine/persistence/database.js';
 import {
-  pollHrEmployees,
-  reconcileEmployeeRecords,
-} from '../systems/app/processes.js';
+  activateEmployeeBootstrap,
+  runEmployeeBootstrap,
+} from '../systems/app/sync/employee-bootstrap.js';
 import type { ServerRuntime } from '../server.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import hostContribution from './fixtures/host-process-contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';
-const LEARNING_SYSTEM_ID = 'learning';
+const LEARNING_SYSTEM_ID = 'system-learning';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
 
 interface BoundaryRequest {
@@ -168,49 +168,27 @@ async function configureIdentityMappings(
 ): Promise<void> {
   const hrResponse = await fetch(`${hrBaseUrl}/employees`);
   const hrEmployees = await hrResponse.json() as Array<Record<string, unknown>>;
-  const hrDatabase = {
-    prepare: () => ({
-      all: () => hrEmployees,
-    }),
-  };
-
-  await pollHrEmployees({
-    appDatabase: database,
-    hrDatabase,
-    syncRunId: `hr-${String(employee.id)}`,
-  });
-
   const learningResponse = await fetch(`${learningBaseUrl}/employees`);
   const learningEmployees = await learningResponse.json() as Array<
     Record<string, unknown>
   >;
-  database.prepare(`
-    INSERT INTO systems (id, name, type, enabled)
-    VALUES (?, 'Learning', 'mysql', 1)
-    ON CONFLICT(id) DO NOTHING
-  `).run(LEARNING_SYSTEM_ID);
-  for (const learningEmployee of learningEmployees) {
-    database.prepare(`
-      INSERT INTO sync_logs (
-        id, system_id, entity_id, external_id, identifier, payload, sync_run_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      randomUUID(),
-      LEARNING_SYSTEM_ID,
-      EMPLOYEE_ENTITY_ID,
-      learningEmployee.id,
-      learningEmployee.email,
-      JSON.stringify(learningEmployee),
-      'learning-snapshot',
-    );
-  }
-
-  await reconcileEmployeeRecords({
+  const report = await runEmployeeBootstrap({
     appDatabase: database,
-    sourceSystemId: HR_SYSTEM_ID,
-    targetSystemId: LEARNING_SYSTEM_ID,
-    entityId: EMPLOYEE_ENTITY_ID,
+    hrEmployeeSource: {
+      listEmployees: () => hrEmployees,
+    },
+    learningEmployeeSource: {
+      listEmployees: () => learningEmployees,
+    },
     contractRegistry,
+  });
+  activateEmployeeBootstrap(database, {
+    bootstrapRunId: report.bootstrapRunId,
+    expectedSourcePollingRunId: report.sourcePollingRunId,
+    expectedTargetPollingRunId: report.targetPollingRunId,
+    maximumSnapshotAgeMs: 60_000,
+    reviewer: 'e2e-operator',
+    reason: `Activate ${String(employee.id)} for runtime testing.`,
   });
 }
 
@@ -729,6 +707,24 @@ describe('pluggable architecture runtime e2e', () => {
     )).toEqual(
       expect.arrayContaining(['processing-worker', 'cleanup-worker']),
     );
+    expect(startedRuntime.bootstrapContext.syncSchedules).toEqual([{
+      processName: 'hr-employees-learning',
+      sourceSystem: 'hr',
+      eventType: 'sync-schedule',
+      recurrence: {
+        type: 'daily',
+        localTime: '01:00',
+      },
+      timeZone: 'UTC',
+    }]);
+    const syncWorker = startedRuntime.bootstrapContext.workers.find(
+      ({ name }) => name === 'sync-schedule-worker',
+    );
+    expect(syncWorker?.worker?.workerData).toMatchObject({
+      syncProcessModule: expect.stringMatching(
+        /learning\/processes\/hr-employee-sync\.(?:js|ts)$/,
+      ),
+    });
     await configureIdentityMappings(
       startedRuntime.bootstrapContext.database,
       hr.baseUrl,

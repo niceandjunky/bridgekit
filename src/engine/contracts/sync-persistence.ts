@@ -183,6 +183,24 @@ export interface SyncBootstrapPersistence
   ): void;
 }
 
+export interface RecordHrEmployeeSyncInput {
+  transactionId: string;
+  sourceId: string;
+  actions: readonly SyncBootstrapActivationAction[];
+  payload: unknown;
+  createTrigger: boolean;
+}
+
+export interface CompleteHrEmployeeSyncInput {
+  syncRunId: string;
+  status: 'COMPLETE' | 'PARTIAL';
+}
+
+export interface HrEmployeeSyncPersistence extends SyncBootstrapPersistence {
+  recordHrEmployeeSync(input: RecordHrEmployeeSyncInput): void;
+  completeHrEmployeeSync(input: CompleteHrEmployeeSyncInput): void;
+}
+
 export interface BootstrapMappingDecisionResult {
   resolvedCaseCount: number;
   sourceSystemRecordId: string;

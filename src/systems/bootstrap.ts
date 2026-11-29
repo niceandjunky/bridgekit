@@ -274,6 +274,10 @@ function createDefaultWorkerJobs(
             path.dirname(modulePath),
             `bootstrap-process${workerExtension}`,
           ),
+          syncProcessModule: path.join(
+            path.dirname(modulePath),
+            `learning/processes/hr-employee-sync${workerExtension}`,
+          ),
         },
       },
     });
