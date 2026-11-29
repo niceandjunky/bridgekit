@@ -32,6 +32,7 @@ import {
 import {
   personEmployeeEntityPersistence,
 } from '../../systems/app/entity-persistence.js';
+import { TARLogger } from '../webhooks/tar-logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(__dirname, '../../../.test-data/test-app.db');
@@ -798,6 +799,83 @@ describe('Database Migrations', () => {
   });
 
   describe('migration #8: pluggable architecture tables', () => {
+    it('requeues completed mapping writes failed before the canonical registry exists', () => {
+      const db = initializeDatabase(testDbPath);
+      const transactionId = 'transaction-mapping-recovery';
+      const logger = new TARLogger();
+      logger.logTrigger(
+        db,
+        transactionId,
+        'hr',
+        'new-employee-joins',
+        'employee-42',
+        {},
+      );
+      logger.logAction(
+        db,
+        transactionId,
+        0,
+        'learning',
+        { employeeId: 'employee-42' },
+        'learning.createEmployee',
+        undefined,
+        {
+          entityId: 'entity-employee',
+          internalId: 'employee-1',
+          targetSystem: 'learning',
+        },
+      );
+      logger.updateTriggerStatus(db, transactionId, 'processed');
+      const action = db.prepare(`
+        SELECT id FROM actions WHERE transaction_id = ?
+      `).get(transactionId) as { id: string };
+      logger.recordDeliveryAttempt(db, {
+        actionId: action.id,
+        transactionId,
+        actionIndex: 0,
+        attemptNumber: 1,
+        phase: 'MAPPING_PERSISTENCE',
+        status: 'FAILED',
+        httpStatus: 201,
+        responsePayload: { id: 'learning-1' },
+        message:
+          'MAPPING_PERSISTENCE: AppClient replaceMapping failed (CONSTRAINT_VIOLATION): FOREIGN KEY constraint failed',
+        nextActionStatus: 'FAILED',
+        deliveryCompleted: {
+          at: '2026-11-29 18:00:00',
+          httpStatus: 201,
+          responsePayload: { id: 'learning-1' },
+          externalId: 'learning-1',
+        },
+      });
+      db.prepare(`
+        DELETE FROM _entity_schema_version
+        WHERE name = 'canonical-person-employee-system-registry'
+      `).run();
+      db.close();
+
+      const migrated = initializeDatabase(testDbPath);
+
+      expect(migrated.prepare(`
+        SELECT status, delivery_phase, delivery_external_id
+        FROM actions
+        WHERE transaction_id = ?
+      `).get(transactionId)).toEqual({
+        status: 'PENDING',
+        delivery_phase: 'MAPPING_PERSISTENCE',
+        delivery_external_id: 'learning-1',
+      });
+      expect(migrated.prepare(`
+        SELECT status, message
+        FROM results
+        WHERE transaction_id = ?
+      `).get(transactionId)).toEqual({
+        status: 'RETRY_PENDING',
+        message: 'MAPPING_PERSISTENCE: retry pending after APP registry repair',
+      });
+      migrated.close();
+    });
+
     it('runs host entity migrations after engine migrations and validates last', () => {
       const calls: string[] = [];
       const hostPersistence = createEntityPersistenceContribution({
