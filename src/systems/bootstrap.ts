@@ -272,7 +272,7 @@ function createDefaultWorkerJobs(
           systemConnections,
           bootstrapProcessModule: path.join(
             path.dirname(modulePath),
-            `app/sync/employee-bootstrap-worker${workerExtension}`,
+            `bootstrap-process${workerExtension}`,
           ),
         },
       },

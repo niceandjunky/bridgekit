@@ -12,7 +12,7 @@ import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
 import { runEmployeeBootstrap } from './employee-bootstrap.js';
-import { processSyncBootstrap } from './employee-bootstrap-worker.js';
+import { processSyncBootstrap } from '../../bootstrap-process.js';
 
 describe('employee Sync Bootstrap', () => {
   const databases: DatabaseConnection[] = [];
