@@ -557,6 +557,44 @@ describe('employee Sync Bootstrap', () => {
     expect(retried.targetPollingRunId).toBe(first.targetPollingRunId);
   });
 
+  it('reuses completed empty snapshots without repolling sources', async () => {
+    const database = createDatabase();
+    const options = {
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      allowEmptySnapshot: true,
+      syncRunId: 'empty-bootstrap-sync',
+      hrEmployeeSource: {
+        listEmployees: () => [],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [],
+      },
+    };
+
+    const first = await runEmployeeBootstrap(options);
+    const retried = await runEmployeeBootstrap({
+      ...options,
+      hrEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('HR source is unavailable during empty retry');
+        },
+      },
+      learningEmployeeSource: {
+        listEmployees: () => {
+          throw new Error(
+            'Learning source is unavailable during empty retry',
+          );
+        },
+      },
+    });
+
+    expect(first.records).toEqual([]);
+    expect(retried.records).toEqual([]);
+    expect(retried.sourcePollingRunId).toBe(first.sourcePollingRunId);
+    expect(retried.targetPollingRunId).toBe(first.targetPollingRunId);
+  });
+
   it('blocks a schedule registered after bootstrap has started', async () => {
     const database = createDatabase();
     await runEmployeeBootstrap({

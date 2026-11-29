@@ -3,7 +3,16 @@ import type Database from 'better-sqlite3';
 
 export function migrateSyncBootstrap(db: Database.Database): void {
   db.transaction(() => {
+    const pollingColumns = db.pragma(
+      'table_info(polling_runs)',
+    ) as Array<{ name: string }>;
+    if (!pollingColumns.some(({ name }) => name === 'sync_run_id')) {
+      db.exec('ALTER TABLE polling_runs ADD COLUMN sync_run_id TEXT');
+    }
     db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_polling_runs_snapshot_identity
+        ON polling_runs(system_id, entity_id, sync_run_id, status);
+
       CREATE TABLE IF NOT EXISTS sync_bootstrap_runs (
         id TEXT PRIMARY KEY,
         process_name TEXT NOT NULL,

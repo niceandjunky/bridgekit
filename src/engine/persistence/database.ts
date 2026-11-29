@@ -773,23 +773,22 @@ class SqliteAppPersistence implements AppPersistence {
         WHERE polling_run_id = ?
       `).run(pollingRunId);
       const completedSnapshot = this.database.prepare(`
-        SELECT log.polling_run_id
-        FROM sync_logs AS log
-        JOIN polling_runs AS poll ON poll.id = log.polling_run_id
-        WHERE log.system_id = ?
-          AND log.entity_id = ?
-          AND log.sync_run_id = ?
-          AND poll.status = 'SUCCESS'
+        SELECT id
+        FROM polling_runs
+        WHERE system_id = ?
+          AND entity_id = ?
+          AND sync_run_id = ?
+          AND status = 'SUCCESS'
         LIMIT 1
       `).get(systemId, entityId, syncRunId) as
-        | { polling_run_id: string }
+        | { id: string }
         | undefined;
       if (completedSnapshot !== undefined) {
         this.database.prepare(`
           DELETE FROM polling_runs
           WHERE id = ?
         `).run(pollingRunId);
-        return completedSnapshot.polling_run_id;
+        return completedSnapshot.id;
       }
       const insert = this.database.prepare(`
         INSERT INTO sync_logs (
@@ -848,9 +847,9 @@ class SqliteAppPersistence implements AppPersistence {
       this.database.prepare(`
         UPDATE polling_runs
         SET record_count = ?, status = 'SUCCESS',
-            completed_at = CURRENT_TIMESTAMP
+            sync_run_id = ?, completed_at = CURRENT_TIMESTAMP
         WHERE id = ?
-      `).run(records.length, pollingRunId);
+      `).run(records.length, syncRunId, pollingRunId);
       return pollingRunId;
     })();
   }
@@ -1092,17 +1091,13 @@ class SqliteAppPersistence implements AppPersistence {
     syncRunId: string,
   ): { pollingRunId: string; recordCount: number } | undefined {
     const completed = this.database.prepare(`
-      SELECT poll.id, poll.record_count
-      FROM polling_runs AS poll
-      WHERE poll.id = (
-        SELECT log.polling_run_id
-        FROM sync_logs AS log
-        WHERE log.system_id = ?
-          AND log.entity_id = ?
-          AND log.sync_run_id = ?
-        LIMIT 1
-      )
-        AND poll.status = 'SUCCESS'
+      SELECT id, record_count
+      FROM polling_runs
+      WHERE system_id = ?
+        AND entity_id = ?
+        AND sync_run_id = ?
+        AND status = 'SUCCESS'
+      LIMIT 1
     `).get(systemId, entityId, syncRunId) as
       | { id: string; record_count: number }
       | undefined;
