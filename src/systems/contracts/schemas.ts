@@ -22,6 +22,7 @@ export const canonicalFieldSchema = z
     persistence: z.enum(['persistent', 'transient']),
     columnName: physicalNameSchema.optional(),
     matchingRole: z.enum(['full', 'partial', 'none']).default('none'),
+    matchingGroup: nameSchema.optional(),
     partialMatch: z.boolean().default(false),
     normalisation: z.enum(normalisationPolicies).optional(),
     authoritativeSystems: z.array(nameSchema).readonly().default([]),
@@ -43,6 +44,13 @@ export const canonicalFieldSchema = z
         code: 'custom',
         path: ['normalisation'],
         message: 'matching fields require a normalisation policy',
+      });
+    }
+    if (field.matchingGroup !== undefined && field.matchingRole !== 'full') {
+      context.addIssue({
+        code: 'custom',
+        path: ['matchingGroup'],
+        message: 'only full-match fields can declare a matching group',
       });
     }
   });

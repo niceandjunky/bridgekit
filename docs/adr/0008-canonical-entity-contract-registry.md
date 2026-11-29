@@ -78,9 +78,20 @@ Each Identity Field declares:
 - a deterministic normalisation policy;
 - the Systems authoritative for supplying it.
 
-A full match requires every configured full-match field to be present and equal after normalisation. A partial match requires at least one configured partial field to be present and equal. Missing values do not equal one another.
+A full-match declaration may contain multiple named groups. Every field in one
+group must be present and equal after normalisation, while any complete group
+may establish the match. Employee identity therefore accepts `employeeId`,
+email, or the first-name/last-name pair as independent alternatives. A partial
+match continues to require at least one configured partial field. Employee does
+not declare a separate partial rule.
 
-Ambiguous candidates, conflicting equally authoritative values, or an external record already mapped to a different canonical identity require manual review. Bridgekit must not guess, merge automatically, or apply poll-order-dependent last-write-wins behavior.
+Populated common Identity Fields that disagree conflict even when another field
+matches. Missing or empty values supply neither matching evidence nor conflict
+evidence. Duplicate values for any full-match alternative inside either
+complete snapshot, ambiguous candidates, or an external record already mapped to
+a different canonical identity require manual review. Active mappings retain
+precedence during duplicate and conflict review. Bridgekit must not guess, merge
+automatically, or apply poll-order-dependent last-write-wins behavior.
 
 An external deletion archives that System Mapping. It does not by itself soft-delete the APP Entity Record while the entity has other active required mappings or roles.
 

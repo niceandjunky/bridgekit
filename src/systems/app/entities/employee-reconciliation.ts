@@ -26,6 +26,9 @@ import type {
 } from './employee.js';
 import {
   deriveEmployeeMatchingRules,
+  EmployeeMatchingRules,
+  getIdentityFields,
+  getFullMatchAlternatives,
   matchRecords,
   normaliseIdentityValue,
 } from './employee.js';
@@ -149,16 +152,24 @@ export async function reconcileEmployeeRecords(
     const sourceLogs = selectLatestSyncLogs(database, dependencies, true);
     const targetLogs = selectLatestSyncLogs(database, dependencies, false);
     const source = sourceLogs.map((log) =>
-      parseEmployeeSyncLog(log, dependencies.recordSchema),
+      parseEmployeeSyncLog(log, dependencies.recordSchema, matchingRules),
     );
     const target = targetLogs.map((log) =>
       parseEmployeeSyncLog(
         log,
         dependencies.recordSchema ?? TargetEmployeeSchema,
+        matchingRules,
       ),
     );
+    const duplicateLogIds = new Set([
+      ...findDuplicateLogIds(source, matchingRules),
+      ...findDuplicateLogIds(target, matchingRules),
+    ]);
     database.transaction(() => {
       for (const parsed of source) {
+        if (duplicateLogIds.has(parsed.log.id)) {
+          continue;
+        }
         const employeeId = stringValue(parsed.record.employeeId);
         const legacyEmployeeId =
           stringValue(parsed.record.legacyEmployeeId) ?? employeeId;
@@ -235,7 +246,8 @@ export async function reconcileEmployeeRecords(
       const group = component.groups[0];
       const candidate = group?.candidates[0];
       if (
-        hasAuthoritativeConflict(
+        component.records.some(({ log }) => duplicateLogIds.has(log.id)) ||
+        hasIdentityConflict(
           component.records,
           matchingRules,
         )
@@ -356,6 +368,17 @@ export async function reconcileEmployeeRecords(
         sharedPendingIdentities,
       );
     }
+
+    queuePendingGroup(
+      database,
+      dependencies,
+      allRecords.filter(({ log }) =>
+        duplicateLogIds.has(log.id) && !outcomes.has(log.id),
+      ),
+      outcomes,
+      desiredMappings,
+      sharedPendingIdentities,
+    );
 
     for (const parsed of allRecords) {
       if (!outcomes.has(parsed.log.id)) {
@@ -577,10 +600,25 @@ function selectLatestSyncLogs(
 function parseEmployeeSyncLog(
   log: PersistedSyncLog,
   recordSchema: z.ZodType<Record<string, unknown>> = EmployeeSchema,
+  matchingRules: MatchingRules = EmployeeMatchingRules,
 ): ParsedSyncLog {
+  const payload: unknown = JSON.parse(log.payload);
+  if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = { ...(payload as Record<string, unknown>) };
+    for (const field of getIdentityFields(matchingRules)) {
+      if (typeof record[field] === 'string' && record[field].trim().length === 0) {
+        delete record[field];
+      }
+    }
+    return {
+      log,
+      record: recordSchema.parse(record),
+    };
+  }
+
   return {
     log,
-    record: recordSchema.parse(JSON.parse(log.payload)),
+    record: recordSchema.parse(payload),
   };
 }
 
@@ -604,7 +642,7 @@ function reviewMappedAuthorityConflicts(
     recordsByIdentity.set(identity, group);
   }
   for (const group of recordsByIdentity.values()) {
-    if (group.length > 1 && hasAuthoritativeConflict(group, rules)) {
+    if (group.length > 1 && hasIdentityConflict(group, rules)) {
       queuePendingGroup(
         database,
         dependencies,
@@ -676,22 +714,13 @@ function findSharedPendingIdentities(
   );
 }
 
-function hasAuthoritativeConflict(
+function hasIdentityConflict(
   records: readonly ParsedSyncLog[],
   rules: MatchingRules,
 ): boolean {
-  const fields = new Set([
-    ...rules.fullMatch,
-    ...rules.partialMatch,
-  ]);
-  for (const field of fields) {
-    const authoritativeSystems = rules.authoritativeSystems?.[field] ?? [];
+  for (const field of getIdentityFields(rules)) {
     const values = records.flatMap((parsed) => {
       if (
-        authoritativeSystems.length === 0 ||
-        !authoritativeSystems.some((system) =>
-          matchesSystemId(system, parsed.log.system_id),
-        ) ||
         !Object.prototype.hasOwnProperty.call(parsed.record, field)
       ) {
         return [];
@@ -709,9 +738,39 @@ function hasAuthoritativeConflict(
   return false;
 }
 
-function matchesSystemId(systemName: string, systemId: string): boolean {
-  return systemId === systemName ||
-    systemId === `system-${systemName}`;
+function findDuplicateLogIds(
+  records: readonly ParsedSyncLog[],
+  rules: MatchingRules,
+): ReadonlySet<string> {
+  const duplicateIds = new Set<string>();
+
+  for (const alternative of getFullMatchAlternatives(rules)) {
+    const recordsByEvidence = new Map<string, ParsedSyncLog[]>();
+    for (const parsed of records) {
+      const values = alternative.map((field) =>
+        normaliseIdentityValue(
+          parsed.record[field],
+          rules.normalisation?.[field],
+        ),
+      );
+      if (values.some((value) => value === undefined)) {
+        continue;
+      }
+      const evidence = JSON.stringify(values);
+      const matches = recordsByEvidence.get(evidence) ?? [];
+      matches.push(parsed);
+      recordsByEvidence.set(evidence, matches);
+    }
+    for (const matches of recordsByEvidence.values()) {
+      if (matches.length > 1) {
+        for (const match of matches) {
+          duplicateIds.add(match.log.id);
+        }
+      }
+    }
+  }
+
+  return duplicateIds;
 }
 
 function queueMapping(

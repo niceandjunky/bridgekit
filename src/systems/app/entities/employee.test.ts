@@ -12,8 +12,12 @@ import {
 describe('employee matching rules', () => {
   it('configures the employee identity fields', () => {
     expect(EmployeeMatchingRules).toEqual({
-      fullMatch: ['firstName', 'lastName', 'email'],
-      partialMatch: ['email', 'employeeId'],
+      fullMatch: [
+        ['firstName', 'lastName'],
+        ['email'],
+        ['employeeId'],
+      ],
+      partialMatch: [],
       normalisation: {
         employeeId: 'trim-lowercase',
         firstName: 'trim-lowercase',
@@ -27,6 +31,46 @@ describe('employee matching rules', () => {
         email: ['hr'],
       },
     });
+  });
+
+  it.each([
+    ['employeeId', { employeeId: ' EMP-42 ' }, { employeeId: 'emp-42' }],
+    ['email', { email: ' ADA@Example.com ' }, { email: 'ada@example.com' }],
+    [
+      'name pair',
+      { firstName: ' Ada ', lastName: 'LOVELACE' },
+      { firstName: 'ada', lastName: 'lovelace' },
+    ],
+  ])('maps a unique %s match', (_alternative, recordA, recordB) => {
+    expect(matchRecords(recordA, recordB, EmployeeMatchingRules)).toBe(
+      'MAPPED',
+    );
+  });
+
+  it('requests review when another populated identity field conflicts', () => {
+    expect(matchRecords(
+      {
+        employeeId: 'emp-42',
+        email: 'ada@example.com',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+      },
+      {
+        employeeId: 'emp-42',
+        email: 'other@example.com',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+      },
+      EmployeeMatchingRules,
+    )).toBe('PENDING_MANUAL_REVIEW');
+  });
+
+  it('ignores empty identity fields when another alternative matches', () => {
+    expect(matchRecords(
+      { employeeId: 'emp-42', email: '   ' },
+      { employeeId: 'EMP-42', email: 'ada@example.com' },
+      EmployeeMatchingRules,
+    )).toBe('MAPPED');
   });
 
   it('maps records when every full-match field is strictly equal', () => {
@@ -84,7 +128,7 @@ describe('employee matching rules', () => {
     ).toBe('UNMAPPED');
   });
 
-  it('requires every full-match field and only one partial-match field', () => {
+  it('preserves full-match conjunction and partial conflict handling', () => {
     const rules = {
       fullMatch: ['employeeId', 'email'],
       partialMatch: ['phone', 'employeeNumber'],
@@ -96,7 +140,7 @@ describe('employee matching rules', () => {
         { employeeId: 1, email: 'one@example.com', phone: '456' },
         rules,
       ),
-    ).toBe('MAPPED');
+    ).toBe('PENDING_MANUAL_REVIEW');
 
     expect(
       matchRecords(
@@ -131,19 +175,37 @@ describe('employee matching rules', () => {
       matchingRole: 'full',
       authoritativeSystems: ['hr'],
     }])).toEqual({
-      fullMatch: ['employeeNumber'],
+      fullMatch: [['employeeNumber']],
       partialMatch: [],
       normalisation: { employeeNumber: 'none' },
       authoritativeSystems: { employeeNumber: ['hr'] },
     });
   });
 
-  it('does not treat normalised empty values as identity evidence', () => {
+  it('does not infer a full match for partial-only definitions', () => {
+    const rules = deriveMatchingRules([{
+      name: 'email',
+      type: 'string',
+      persistence: 'persistent',
+      matchingRole: 'partial',
+      normalisation: 'trim-lowercase',
+      authoritativeSystems: ['hr'],
+    }]);
+
+    expect(matchRecords({}, {}, rules)).toBe('UNMAPPED');
+    expect(matchRecords(
+      { email: 'shared@example.com' },
+      { email: ' SHARED@example.com ' },
+      rules,
+    )).toBe('PENDING_MANUAL_REVIEW');
+  });
+
+  it('does not let normalised empty values invalidate a name match', () => {
     expect(matchRecords(
       { email: '   ', firstName: 'Ada', lastName: 'Lovelace' },
       { email: '   ', firstName: 'Ada', lastName: 'Lovelace' },
       EmployeeMatchingRules,
-    )).toBe('UNMAPPED');
+    )).toBe('MAPPED');
   });
 
   it.each([
@@ -224,6 +286,16 @@ describe('employee matching rules', () => {
     ).toEqual({
       fullMatch: ['email'],
       partialMatch: [],
+    });
+  });
+
+  it('loads partial-only rules for future entity definitions', () => {
+    expect(loadMatchingRules({
+      fullMatch: [],
+      partialMatch: ['email'],
+    })).toEqual({
+      fullMatch: [],
+      partialMatch: ['email'],
     });
   });
 

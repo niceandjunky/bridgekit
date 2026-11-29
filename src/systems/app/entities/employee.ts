@@ -16,8 +16,10 @@ import {
   type NormalisationPolicy,
 } from '../../contracts/types.js';
 
+export type MatchingAlternative = string[];
+
 export interface MatchingRules {
-  fullMatch: string[];
+  fullMatch: MatchingAlternative | MatchingAlternative[];
   partialMatch: string[];
   normalisation?: Partial<Record<string, NormalisationPolicy>>;
   authoritativeSystems?: Partial<Record<string, string[]>>;
@@ -37,7 +39,8 @@ export const employeeEntityDefinition = defineCanonicalEntity({
       type: 'string',
       persistence: 'persistent',
       columnName: 'employee_id',
-      matchingRole: 'partial',
+      matchingRole: 'full',
+      matchingGroup: 'employeeId',
       normalisation: 'trim-lowercase',
       authoritativeSystems: ['hr'],
     },
@@ -74,7 +77,10 @@ export const employeeEntityDefinition = defineCanonicalEntity({
 
 const matchingRulesSchema = z
   .object({
-    fullMatch: z.array(z.string().min(1)).min(1),
+    fullMatch: z.union([
+      z.array(z.string().min(1)),
+      z.array(z.array(z.string().min(1)).min(1)).min(1),
+    ]),
     partialMatch: z.array(z.string().min(1)),
     normalisation: z.record(
       z.string().min(1),
@@ -86,8 +92,18 @@ const matchingRulesSchema = z
     ).optional(),
   })
   .superRefine((rules, context) => {
-    for (const fieldList of ['fullMatch', 'partialMatch'] as const) {
-      const fields = rules[fieldList];
+    if (rules.fullMatch.length === 0 && rules.partialMatch.length === 0) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Matching rules require a full or partial field',
+        path: ['fullMatch'],
+      });
+    }
+    const fullMatchAlternatives =
+      rules.fullMatch.length > 0 && Array.isArray(rules.fullMatch[0])
+        ? rules.fullMatch as string[][]
+        : [rules.fullMatch as string[]];
+    for (const [alternativeIndex, fields] of fullMatchAlternatives.entries()) {
       const seen = new Set<string>();
 
       for (const [index, field] of fields.entries()) {
@@ -95,7 +111,24 @@ const matchingRulesSchema = z
           context.addIssue({
             code: 'custom',
             message: `Duplicate field "${field}"`,
-            path: [fieldList, index],
+            path: ['fullMatch', alternativeIndex, index],
+          });
+        }
+
+        seen.add(field);
+      }
+    }
+
+    {
+      const fields = rules.partialMatch;
+      const seen = new Set<string>();
+
+      for (const [index, field] of fields.entries()) {
+        if (seen.has(field)) {
+          context.addIssue({
+            code: 'custom',
+            message: `Duplicate field "${field}"`,
+            path: ['partialMatch', index],
           });
         }
 
@@ -117,10 +150,19 @@ export function deriveMatchingRules(
       field.partialMatch === true,
   );
 
+  const fullMatchFields = matchingFields.filter(
+    (field) => field.matchingRole === 'full',
+  );
+  const fullMatchGroups = new Map<string, string[]>();
+  for (const field of fullMatchFields) {
+    const group = field.matchingGroup ?? 'all';
+    const members = fullMatchGroups.get(group) ?? [];
+    members.push(field.name);
+    fullMatchGroups.set(group, members);
+  }
+
   return {
-    fullMatch: matchingFields
-      .filter((field) => field.matchingRole === 'full')
-      .map((field) => field.name),
+    fullMatch: [...fullMatchGroups.values()],
     partialMatch: matchingFields
       .filter((field) =>
         field.matchingRole === 'partial' || field.partialMatch === true,
@@ -158,6 +200,24 @@ export function deriveEmployeeMatchingRules(
 }
 
 export const EmployeeMatchingRules = deriveEmployeeMatchingRules();
+
+export function getFullMatchAlternatives(
+  rules: Pick<MatchingRules, 'fullMatch'>,
+): MatchingAlternative[] {
+  if (rules.fullMatch.length === 0) {
+    return [];
+  }
+  return Array.isArray(rules.fullMatch[0])
+    ? rules.fullMatch as string[][]
+    : [rules.fullMatch as string[]];
+}
+
+export function getIdentityFields(rules: MatchingRules): string[] {
+  return [...new Set([
+    ...getFullMatchAlternatives(rules).flat(),
+    ...rules.partialMatch,
+  ])];
+}
 
 type MatchablePrimitive = string | number | boolean | bigint;
 
@@ -223,12 +283,28 @@ export function matchRecords(
   recordB: Record<string, unknown>,
   rules: MatchingRules,
 ): ReconciliationState {
-  const isFullMatch = rules.fullMatch.every((field) =>
-    fieldsMatch(recordA, recordB, field, rules.normalisation?.[field]),
+  const alternatives = getFullMatchAlternatives(rules);
+  const hasConflict = getIdentityFields(rules).some((field) => {
+    const valueA = normaliseIdentityValue(
+      recordA[field],
+      rules.normalisation?.[field],
+    );
+    const valueB = normaliseIdentityValue(
+      recordB[field],
+      rules.normalisation?.[field],
+    );
+    return valueA !== undefined &&
+      valueB !== undefined &&
+      valueA !== valueB;
+  });
+  const isFullMatch = alternatives.some((alternative) =>
+    alternative.every((field) =>
+      fieldsMatch(recordA, recordB, field, rules.normalisation?.[field]),
+    ),
   );
 
   if (isFullMatch) {
-    return 'MAPPED';
+    return hasConflict ? 'PENDING_MANUAL_REVIEW' : 'MAPPED';
   }
 
   const isPartialMatch = rules.partialMatch.some((field) =>
