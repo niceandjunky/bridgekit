@@ -27,6 +27,7 @@ import type {
 import {
   deriveEmployeeMatchingRules,
   EmployeeMatchingRules,
+  getIdentityFields,
   getFullMatchAlternatives,
   matchRecords,
   normaliseIdentityValue,
@@ -604,11 +605,7 @@ function parseEmployeeSyncLog(
   const payload: unknown = JSON.parse(log.payload);
   if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
     const record = { ...(payload as Record<string, unknown>) };
-    const identityFields = new Set([
-      ...getFullMatchAlternatives(matchingRules).flat(),
-      ...matchingRules.partialMatch,
-    ]);
-    for (const field of identityFields) {
+    for (const field of getIdentityFields(matchingRules)) {
       if (typeof record[field] === 'string' && record[field].trim().length === 0) {
         delete record[field];
       }
@@ -721,11 +718,7 @@ function hasIdentityConflict(
   records: readonly ParsedSyncLog[],
   rules: MatchingRules,
 ): boolean {
-  const fields = new Set([
-    ...getFullMatchAlternatives(rules).flat(),
-    ...rules.partialMatch,
-  ]);
-  for (const field of fields) {
+  for (const field of getIdentityFields(rules)) {
     const values = records.flatMap((parsed) => {
       if (
         !Object.prototype.hasOwnProperty.call(parsed.record, field)

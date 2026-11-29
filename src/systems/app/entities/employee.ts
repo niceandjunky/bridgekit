@@ -212,6 +212,13 @@ export function getFullMatchAlternatives(
     : [rules.fullMatch as string[]];
 }
 
+export function getIdentityFields(rules: MatchingRules): string[] {
+  return [...new Set([
+    ...getFullMatchAlternatives(rules).flat(),
+    ...rules.partialMatch,
+  ])];
+}
+
 type MatchablePrimitive = string | number | boolean | bigint;
 
 function isMatchablePrimitive(value: unknown): value is MatchablePrimitive {
@@ -277,11 +284,7 @@ export function matchRecords(
   rules: MatchingRules,
 ): ReconciliationState {
   const alternatives = getFullMatchAlternatives(rules);
-  const identityFields = new Set([
-    ...alternatives.flat(),
-    ...rules.partialMatch,
-  ]);
-  const hasConflict = [...identityFields].some((field) => {
+  const hasConflict = getIdentityFields(rules).some((field) => {
     const valueA = normaliseIdentityValue(
       recordA[field],
       rules.normalisation?.[field],
