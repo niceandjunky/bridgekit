@@ -93,12 +93,6 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     database: Database.Database,
     payload: z.infer<typeof createEmployeeSchema>,
   ): DeliveryOutcome {
-    if (payload.employeeId === undefined) {
-      return {
-        status: 'terminal_failure',
-        message: 'Learning SQLite requires employeeId for creation',
-      };
-    }
     const result = database.prepare(`
       INSERT INTO employees (
         employeeId,
@@ -119,7 +113,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       )
     `).run({
       ...payload,
-      employeeId: payload.employeeId,
+      employeeId: payload.employeeId ?? null,
       department: payload.department ?? null,
       startDate: payload.startDate ?? null,
       managerId: payload.managerId ?? null,

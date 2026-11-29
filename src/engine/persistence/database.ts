@@ -711,14 +711,21 @@ class SqliteAppPersistence implements AppPersistence {
         if (
           typeof payload !== 'object' ||
           payload === null ||
-          !('employeeId' in payload) ||
-          (typeof payload.employeeId !== 'string' &&
-            typeof payload.employeeId !== 'number')
+          !('employeeId' in payload) &&
+          !('legacyEmployeeId' in payload)
         ) {
           return [];
         }
-        return [String(payload.employeeId), String(payload.employeeId)
-          .trim().toLowerCase()];
+        const values = [
+          'legacyEmployeeId' in payload ? payload.legacyEmployeeId : undefined,
+          'employeeId' in payload ? payload.employeeId : undefined,
+        ].filter((value): value is string | number =>
+          typeof value === 'string' || typeof value === 'number',
+        ).map(String);
+        return values.flatMap((value) => [
+          value,
+          value.trim().toLowerCase(),
+        ]);
       }));
       const activeMappings = this.database.prepare(`
         SELECT id, external_id

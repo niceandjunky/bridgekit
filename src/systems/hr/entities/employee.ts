@@ -140,6 +140,7 @@ export const hrEmployeeRecordSchema = z.object({
   employeeId: hrEmployeeField('employeeId', false).correspondence === 'direct'
     ? hrEmployeeIdSchema.optional()
     : z.never(),
+  legacyEmployeeId: hrEmployeeIdInputSchema.transform(String).optional(),
   email: hrEmployeeField('email', false).correspondence === 'direct'
     ? z.string().trim().email().optional()
     : z.never(),

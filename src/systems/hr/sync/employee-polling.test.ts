@@ -141,6 +141,7 @@ describe('polling processes', () => {
       payload: {
         id: 1,
         employeeId: 'emp-1',
+        legacyEmployeeId: ' EMP-1 ',
         email: 'jane@example.com',
         firstName: 'Jane',
         lastName: 'Doe',

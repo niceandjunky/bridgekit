@@ -160,17 +160,24 @@ export async function reconcileEmployeeRecords(
     database.transaction(() => {
       for (const parsed of source) {
         const employeeId = stringValue(parsed.record.employeeId);
+        const legacyEmployeeId =
+          stringValue(parsed.record.legacyEmployeeId) ?? employeeId;
         if (
           employeeId === undefined ||
           findActiveIdentity(database, dependencies, parsed.log) !== undefined
         ) {
           continue;
         }
-        const legacyIdentity = findActiveIdentity(
-          database,
-          dependencies,
-          { ...parsed.log, external_id: employeeId },
-        );
+        const legacyIdentity = [...new Set([
+          legacyEmployeeId,
+          employeeId,
+        ])].filter((value): value is string => value !== undefined)
+          .map((externalId) => findActiveIdentity(
+            database,
+            dependencies,
+            { ...parsed.log, external_id: externalId },
+          ))
+          .find((identity) => identity !== undefined);
         if (legacyIdentity !== undefined) {
           database.replaceReconciliationMapping(
             dependencies.entityId,

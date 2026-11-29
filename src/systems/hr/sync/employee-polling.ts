@@ -86,6 +86,7 @@ export async function pollHrEmployees(
     const employees = rows.map((row) => EmployeeSchema.parse({
       id: row.id,
       employeeId: row.employeeId ?? row.employee_id,
+      legacyEmployeeId: row.employeeId ?? row.employee_id,
       email: row.email,
       firstName: row.firstName ?? row.first_name,
       lastName: row.lastName ?? row.last_name,
