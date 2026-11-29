@@ -157,6 +157,24 @@ export function activateEmployeeBootstrap(
       });
       internalIds.set(record.sourceSystemRecordId, internalId);
     }
+    for (const record of plan.records) {
+      const managerSourceId = record.desiredProjection.managerId;
+      if (managerSourceId === undefined) continue;
+      const internalId = internalIds.get(record.sourceSystemRecordId);
+      const managerInternalId = internalIds.get(String(managerSourceId));
+      if (internalId === undefined || managerInternalId === undefined) {
+        throw new Error(
+          `No canonical manager identity resolved for HR record ` +
+            record.sourceSystemRecordId,
+        );
+      }
+      entityPersistence.updateProjection(
+        database,
+        'Employee',
+        internalId,
+        { managerEmployeeId: managerInternalId },
+      );
+    }
     database.recordSyncBootstrapActivation({
       transactionId: input.bootstrapRunId,
       actions: createHrEmployeeSyncActions(plan.records, internalIds)

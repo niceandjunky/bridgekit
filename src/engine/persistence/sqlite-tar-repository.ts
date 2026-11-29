@@ -39,6 +39,7 @@ export interface ActionDefinition {
   operation: ActionOperation;
   targetId?: string;
   mappingIntent?: MappingIntent;
+  dependencyActionIndexes?: readonly number[];
 }
 
 export interface PendingAction {
@@ -52,6 +53,7 @@ export interface PendingAction {
   operation: ActionOperation;
   target_id: string | null;
   mapping_intent: string | null;
+  dependency_action_indexes: string | null;
   delivery_attempts: number;
   delivery_phase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
   delivery_completed_at: string | null;
@@ -138,6 +140,7 @@ export class SqliteTarRepository {
           action.operation,
           action.targetId,
           action.mappingIntent,
+          action.dependencyActionIndexes,
         );
       }
     })();
@@ -206,14 +209,16 @@ export class SqliteTarRepository {
     operation?: ActionOperation,
     targetId?: string,
     mappingIntent?: MappingIntent,
+    dependencyActionIndexes?: readonly number[],
   ): string {
     try {
       const idempotencyKey = `${transactionId}#${actionIndex}#action`;
       db.prepare(`
         INSERT INTO actions (
           id, transaction_id, action_index, target_system, transformed_payload,
-          status, idempotency_key, operation, target_id, mapping_intent
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          status, idempotency_key, operation, target_id, mapping_intent,
+          dependency_action_indexes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(transaction_id, action_index) DO UPDATE SET
           target_system = excluded.target_system,
           transformed_payload = excluded.transformed_payload,
@@ -221,7 +226,8 @@ export class SqliteTarRepository {
           idempotency_key = excluded.idempotency_key,
           operation = excluded.operation,
           target_id = excluded.target_id,
-          mapping_intent = excluded.mapping_intent
+          mapping_intent = excluded.mapping_intent,
+          dependency_action_indexes = excluded.dependency_action_indexes
       `).run(
         randomUUID(),
         transactionId,
@@ -235,6 +241,7 @@ export class SqliteTarRepository {
         operation ?? null,
         targetId ?? null,
         mappingIntent ? JSON.stringify(mappingIntent) : null,
+        dependencyActionIndexes ? JSON.stringify(dependencyActionIndexes) : null,
       );
       const row = db
         .prepare('SELECT id FROM actions WHERE idempotency_key = ?')
@@ -258,7 +265,8 @@ export class SqliteTarRepository {
             id, transaction_id, action_index, target_system, transformed_payload,
             status, idempotency_key, operation, target_id, mapping_intent,
             delivery_attempts, delivery_phase, delivery_completed_at,
-            delivery_http_status, delivery_external_id, delivery_response_payload
+            delivery_http_status, delivery_external_id, delivery_response_payload,
+            dependency_action_indexes
           FROM actions
           WHERE (status = 'PENDING')
             OR (
@@ -295,6 +303,16 @@ export class SqliteTarRepository {
                 AND COALESCE(delivery_started_at, updated_at, created_at) < ?
               )
             )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM json_each(
+                COALESCE(actions.dependency_action_indexes, '[]')
+              ) AS dependency
+              INNER JOIN actions AS prerequisite
+                ON prerequisite.transaction_id = actions.transaction_id
+               AND prerequisite.action_index = dependency.value
+              WHERE prerequisite.status <> 'SUCCESS'
+            )
         `).run(actionId, staleBefore);
         return result.changes === 1;
       } catch (error) {
@@ -313,7 +331,8 @@ export class SqliteTarRepository {
           id, transaction_id, action_index, target_system, transformed_payload,
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
-          delivery_http_status, delivery_external_id, delivery_response_payload
+          delivery_http_status, delivery_external_id, delivery_response_payload,
+          dependency_action_indexes
         FROM actions
         WHERE id = ?
       `).get(actionId) as PendingAction | undefined;

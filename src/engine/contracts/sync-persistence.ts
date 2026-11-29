@@ -90,6 +90,7 @@ export interface SyncBootstrapActivationAction {
   operation: string;
   targetId?: string;
   mappingIntent?: MappingIntent;
+  dependencyActionIndexes?: readonly number[];
 }
 
 export interface RecordSyncBootstrapActivationInput {

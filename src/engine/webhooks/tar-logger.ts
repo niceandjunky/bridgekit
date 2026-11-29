@@ -69,6 +69,7 @@ export class TARLogger {
     operation?: ActionDefinition['operation'],
     targetId?: string,
     mappingIntent?: ActionDefinition['mappingIntent'],
+    dependencyActionIndexes?: ActionDefinition['dependencyActionIndexes'],
   ): string {
     return db.tar.logAction(
       transactionId,
@@ -78,6 +79,7 @@ export class TARLogger {
       operation,
       targetId,
       mappingIntent,
+      dependencyActionIndexes,
     );
   }
 

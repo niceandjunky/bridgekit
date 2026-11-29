@@ -29,6 +29,7 @@ import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
 import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
 import { migrateSyncBootstrapReview } from './migrations/017_sync_bootstrap_review.js';
 import { migrateSyncBootstrapDelivery } from './migrations/019_sync_bootstrap_delivery.js';
+import { addActionDependencies } from './migrations/020_action_dependencies.js';
 import type {
   ActivateBootstrapReviewInput,
   ActivatedBootstrapReview,
@@ -2549,6 +2550,11 @@ function runMigrations(
       version: 19,
       name: 'Persist Sync Bootstrap delivery state',
       fn: migrateSyncBootstrapDelivery,
+    },
+    {
+      version: 20,
+      name: 'Persist Action delivery dependencies',
+      fn: addActionDependencies,
     },
   ];
 

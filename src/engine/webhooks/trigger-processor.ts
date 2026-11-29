@@ -242,6 +242,12 @@ export class TriggerProcessor {
           ...(operation.mappingIntent
             ? { mappingIntent: operation.mappingIntent }
             : {}),
+          ...(operation.dependencyActionIndexes
+            ? {
+                dependencyActionIndexes:
+                  operation.dependencyActionIndexes,
+              }
+            : {}),
         })),
       );
       this.tarLogger.updateTriggerStatus(

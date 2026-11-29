@@ -91,6 +91,9 @@ export function createHrEmployeeSyncActions(
   records: readonly SyncBootstrapActivationRecord[],
   internalIds: ReadonlyMap<string, string>,
 ): HrEmployeeSyncAction[] {
+  const recordsBySourceId = new Map(
+    records.map((record) => [record.sourceSystemRecordId, record]),
+  );
   const targetIdsBySource = new Map(
     records.flatMap((record) =>
       record.targetSystemRecordId === undefined
@@ -98,7 +101,9 @@ export function createHrEmployeeSyncActions(
         : [[record.sourceSystemRecordId, record.targetSystemRecordId]]
     ),
   );
-  return records.flatMap((record) => {
+  const actions: HrEmployeeSyncAction[] = [];
+  const actionIndexesBySource = new Map<string, number>();
+  for (const record of orderManagerRecords(records, recordsBySourceId)) {
     const internalId = internalIds.get(record.sourceSystemRecordId);
     if (internalId === undefined) {
       throw new Error(
@@ -114,8 +119,30 @@ export function createHrEmployeeSyncActions(
     const managerId = typeof desiredProjection.managerId === 'string'
       ? desiredProjection.managerId
       : undefined;
-    const managerChanged = managerId !== undefined &&
-      cleanProjection(record.deliveredProjection ?? {}).managerId !== managerId;
+    const managerSourceRecordId =
+      record.desiredProjection.managerId === undefined
+        ? undefined
+        : String(record.desiredProjection.managerId);
+    const managerRecord = managerSourceRecordId === undefined
+      ? undefined
+      : recordsBySourceId.get(managerSourceRecordId);
+    const managerActionIndex = managerSourceRecordId === undefined
+      ? undefined
+      : actionIndexesBySource.get(managerSourceRecordId);
+    const managerInternalId = managerRecord === undefined
+      ? undefined
+      : internalIds.get(managerRecord.sourceSystemRecordId);
+    const relationshipIntents =
+      managerActionIndex === undefined || managerInternalId === undefined
+        ? undefined
+        : [{
+            field: 'managerId',
+            entityId: 'entity-employee',
+            internalId: managerInternalId,
+          }];
+    const managerChanged = managerId !== undefined
+      ? cleanProjection(record.deliveredProjection ?? {}).managerId !== managerId
+      : relationshipIntents !== undefined;
     if (
       record.targetSystemRecordId !== undefined &&
       projectionsEqual(
@@ -123,7 +150,7 @@ export function createHrEmployeeSyncActions(
         record.deliveredProjection,
       )
     ) {
-      return [];
+      continue;
     }
     const payload = record.targetSystemRecordId === undefined
       ? toLearningEmployeeCreatePayload({
@@ -146,10 +173,10 @@ export function createHrEmployeeSyncActions(
             record.deliveredProjection,
           ),
         }, managerChanged ? managerId : undefined);
-    return [{
+    actions.push({
       sourceSystemRecordId: record.sourceSystemRecordId,
       action: {
-        actionIndex: 0,
+        actionIndex: actions.length,
         targetSystem: 'learning',
         transformedPayload: payload,
         operation: record.targetSystemRecordId === undefined
@@ -168,16 +195,44 @@ export function createHrEmployeeSyncActions(
           sourceSystem: 'hr',
           sourceExternalId: record.sourceSystemRecordId,
           deliveredProjection: desiredProjection,
+          ...(relationshipIntents === undefined
+            ? {}
+            : { relationshipIntents }),
         },
+        ...(managerActionIndex === undefined
+          ? {}
+          : { dependencyActionIndexes: [managerActionIndex] }),
       } satisfies SyncBootstrapActivationAction,
-    }];
-  }).map(({ action, ...entry }, actionIndex) => ({
-    ...entry,
-    action: {
-      ...action,
-      actionIndex,
-    },
-  }));
+    });
+    actionIndexesBySource.set(record.sourceSystemRecordId, actions.length - 1);
+  }
+  return actions;
+}
+
+function orderManagerRecords(
+  records: readonly SyncBootstrapActivationRecord[],
+  recordsBySourceId: ReadonlyMap<string, SyncBootstrapActivationRecord>,
+): SyncBootstrapActivationRecord[] {
+  const ordered: SyncBootstrapActivationRecord[] = [];
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (record: SyncBootstrapActivationRecord): void => {
+    if (visited.has(record.sourceSystemRecordId)) return;
+    if (visiting.has(record.sourceSystemRecordId)) {
+      throw new Error('Employee manager relationships must be acyclic');
+    }
+    visiting.add(record.sourceSystemRecordId);
+    const managerId = record.desiredProjection.managerId;
+    if (managerId !== undefined) {
+      const manager = recordsBySourceId.get(String(managerId));
+      if (manager !== undefined) visit(manager);
+    }
+    visiting.delete(record.sourceSystemRecordId);
+    visited.add(record.sourceSystemRecordId);
+    ordered.push(record);
+  };
+  for (const record of records) visit(record);
+  return ordered;
 }
 
 function projectForDelivery(

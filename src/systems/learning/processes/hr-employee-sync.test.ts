@@ -14,6 +14,16 @@ import {
 import {
   approveBootstrapMapping,
 } from '../../app/sync/bootstrap-review.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../../contracts/person-employee.registry.js';
+import {
+  AppDatabaseClient,
+} from '../../../engine/webhooks/app-client.js';
+import {
+  ActionDelivery,
+  type DeliveryRequest,
+} from '../../../engine/webhooks/action-delivery.js';
 
 describe('HR Employee bootstrap activation', () => {
   const databases: DatabaseConnection[] = [];
@@ -330,5 +340,127 @@ describe('HR Employee bootstrap activation', () => {
     expect(database.prepare(`
       SELECT employee_id FROM employees
     `).get()).toEqual({ employee_id: 'emp-91-new' });
+  });
+
+  it('orders report creation after its new manager and resolves managerId on delivery', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 102,
+            employeeId: 'EMP-102',
+            firstName: 'Report',
+            lastName: 'Employee',
+            email: 'report@example.com',
+            managerId: 101,
+          },
+          {
+            id: 101,
+            employeeId: 'EMP-101',
+            firstName: 'Manager',
+            lastName: 'Employee',
+            email: 'manager@example.com',
+          },
+        ],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [],
+      },
+      allowEmptySnapshot: true,
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved manager and report creates.',
+    });
+
+    expect(database.prepare(`
+      SELECT action_index, transformed_payload, dependency_action_indexes
+      FROM actions
+      ORDER BY action_index
+    `).all()).toEqual([
+      {
+        action_index: 0,
+        transformed_payload: JSON.stringify({
+          employeeId: 'emp-101',
+          firstName: 'Manager',
+          lastName: 'Employee',
+          email: 'manager@example.com',
+        }),
+        dependency_action_indexes: null,
+      },
+      {
+        action_index: 1,
+        transformed_payload: JSON.stringify({
+          employeeId: 'emp-102',
+          firstName: 'Report',
+          lastName: 'Employee',
+          email: 'report@example.com',
+        }),
+        dependency_action_indexes: '[0]',
+      },
+    ]);
+
+    const requests: DeliveryRequest[] = [];
+    await new ActionDelivery(database, {
+      appClient: new AppDatabaseClient(
+        database,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      deliver: async (request) => {
+        requests.push(request);
+        return {
+          status: 'success',
+          externalId: request.payload &&
+            typeof request.payload === 'object' &&
+            'employeeId' in request.payload &&
+            request.payload.employeeId === 'emp-101'
+            ? 'learning-manager'
+            : 'learning-report',
+        };
+      },
+    }).processPending();
+
+    expect(requests.map(({ payload }) => payload)).toEqual([
+      {
+        employeeId: 'emp-101',
+        firstName: 'Manager',
+        lastName: 'Employee',
+        email: 'manager@example.com',
+      },
+      {
+        employeeId: 'emp-102',
+        firstName: 'Report',
+        lastName: 'Employee',
+        email: 'report@example.com',
+        managerId: 'learning-manager',
+      },
+    ]);
+    expect(database.prepare(`
+      SELECT desired.source_external_id, desired.delivered_projection
+      FROM desired_projections AS desired
+      WHERE desired.source_external_id = '102'
+    `).get()).toEqual({
+      source_external_id: '102',
+      delivered_projection: JSON.stringify({
+        employeeId: 'emp-102',
+        email: 'report@example.com',
+        firstName: 'Report',
+        lastName: 'Employee',
+        managerId: 'learning-manager',
+      }),
+    });
   });
 });
