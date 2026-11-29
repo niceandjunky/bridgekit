@@ -24,6 +24,7 @@ import {
 
 interface PreparedEmployeeUpdate {
   update: CanonicalEmployee;
+  canonicalEmployeeId: string;
   learningEmployeeId: string;
   managerLearningId?: string;
 }
@@ -75,17 +76,10 @@ export class HrEmployeeUpdatedToLearningAdapter
         ),
       );
     }
-    if (update.employeeId !== undefined) {
-      await context.appClient.updateCanonicalProjection(
-        'Employee',
-        canonicalEmployeeId,
-        { employeeId: update.employeeId },
-      );
-    }
-
     if (update.managerSystemRecordId === undefined) {
       return {
         update,
+        canonicalEmployeeId: String(canonicalEmployeeId),
         learningEmployeeId: String(learningEmployeeId),
       };
     }
@@ -121,6 +115,7 @@ export class HrEmployeeUpdatedToLearningAdapter
 
     return {
       update,
+      canonicalEmployeeId: String(canonicalEmployeeId),
       learningEmployeeId: String(learningEmployeeId),
       managerLearningId: String(managerLearningId),
     };
@@ -134,6 +129,13 @@ export class HrEmployeeUpdatedToLearningAdapter
     return {
       operation: 'learning.updateEmployee',
       targetId: prepared.learningEmployeeId,
+      ...(prepared.update.employeeId === undefined ? {} : {
+        projectionIntent: {
+          entity: 'Employee',
+          internalId: prepared.canonicalEmployeeId,
+          projection: { employeeId: prepared.update.employeeId },
+        },
+      }),
       payload: toLearningEmployeeUpdatePayload(
         prepared.update,
         prepared.managerLearningId,

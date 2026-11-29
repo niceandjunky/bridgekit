@@ -89,16 +89,6 @@ export class HrNewEmployeeJoinsToLearningAdapter
       'hr',
       String(employee.systemRecordId),
     );
-    if (
-      canonicalEmployeeId !== null &&
-      employee.employeeId !== undefined
-    ) {
-      await context.appClient.updateCanonicalProjection(
-        'Employee',
-        canonicalEmployeeId,
-        { employeeId: employee.employeeId },
-      );
-    }
     return {
       employee,
       ...(canonicalEmployeeId === null
@@ -116,6 +106,16 @@ export class HrNewEmployeeJoinsToLearningAdapter
   ) {
     const operation = {
       operation: 'learning.createEmployee',
+      ...(prepared.canonicalEmployeeId === undefined ||
+        prepared.employee.employeeId === undefined
+        ? {}
+        : {
+            projectionIntent: {
+              entity: 'Employee',
+              internalId: prepared.canonicalEmployeeId,
+              projection: { employeeId: prepared.employee.employeeId },
+            },
+          }),
       payload: toLearningEmployeeCreatePayload(
         prepared.employee,
         prepared.managerLearningId,

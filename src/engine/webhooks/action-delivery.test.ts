@@ -584,7 +584,6 @@ describe('ActionDelivery', () => {
       async resolveCanonicalIdentity() {
         return null;
       },
-      async updateCanonicalProjection() {},
       async archiveMapping() {},
       async archiveMappingByExternalId() {},
     };

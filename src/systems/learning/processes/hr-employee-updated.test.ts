@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { MockAppClient } from '../../../engine/webhooks/app-client.js';
 import {
   HrEmployeeUpdatedToLearningAdapter,
@@ -85,10 +85,6 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
         external_id: 'learning-manager-9',
       },
     ]);
-    const updateCanonicalProjection = vi.spyOn(
-      appClient,
-      'updateCanonicalProjection',
-    );
     const adapter = new HrEmployeeUpdatedToLearningAdapter();
     const source = trigger();
     const adapterContext = context(appClient);
@@ -99,6 +95,11 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     expect(operation).toEqual({
       operation: 'learning.updateEmployee',
       targetId: 'learning-employee-42',
+      projectionIntent: {
+        entity: 'Employee',
+        internalId: 'canonical-employee-42',
+        projection: { employeeId: 'emp-42' },
+      },
       payload: {
         employeeId: 'emp-42',
         firstName: 'Avery',
@@ -106,11 +107,6 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
         managerId: 'learning-manager-9',
       },
     });
-    expect(updateCanonicalProjection).toHaveBeenCalledWith(
-      'Employee',
-      'canonical-employee-42',
-      { employeeId: 'emp-42' },
-    );
   });
 
   it('fails preparation when the employee mapping is missing', async () => {
@@ -197,6 +193,11 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
       operation: 'learning.updateEmployee',
       targetId: 'learning-employee-42',
+      projectionIntent: {
+        entity: 'Employee',
+        internalId: 'canonical-employee-42',
+        projection: { employeeId: 'emp-42' },
+      },
       payload: {
         employeeId: 'emp-42',
         firstName: 'Avery',

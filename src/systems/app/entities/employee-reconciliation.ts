@@ -425,6 +425,20 @@ export async function reconcileEmployeeRecords(
         internalId: string;
         state: ReconciliationState;
       }>>();
+      for (const parsed of source) {
+        const employeeId = stringValue(parsed.record.employeeId);
+        const internalId = employeeId === undefined
+          ? undefined
+          : findActiveIdentity(database, dependencies, parsed.log);
+        if (internalId !== undefined && employeeId !== undefined) {
+          entityPersistence.updateProjection(
+            database,
+            'Employee',
+            internalId,
+            { employeeId },
+          );
+        }
+      }
       for (const mappings of desiredMappings.values()) {
         for (const mapping of mappings) {
           const internalId = resolveIdentityPlan(database, mapping.identity);

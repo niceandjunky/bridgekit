@@ -35,9 +35,4 @@ export interface ProcessReactionAppClient {
     internalId: AppIdentifier,
     targetSystem: string,
   ): Promise<AppIdentifier | null>;
-  updateCanonicalProjection(
-    entity: string,
-    internalId: AppIdentifier,
-    projection: Readonly<Record<string, unknown>>,
-  ): Promise<void>;
 }

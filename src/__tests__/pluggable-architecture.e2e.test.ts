@@ -398,6 +398,16 @@ describe('pluggable architecture runtime e2e', () => {
     expect(learningRequests[0]?.headers['idempotency-key']).toBe(
       `${ingestionBody.transactionId}#0`,
     );
+    await waitFor(() =>
+      runtime?.bootstrapContext.database.prepare(`
+        SELECT internal_id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND external_id = 'learning-employee-42'
+          AND state = 'MAPPED'
+      `).get(EMPLOYEE_ENTITY_ID, LEARNING_SYSTEM_ID),
+    );
 
     const updateResponse = await fetch(
       `${runtimeUrl(runtime)}/webhooks/hr/employee-updated`,

@@ -49,12 +49,6 @@ export interface AppClient {
     target_system: string,
   ): Promise<AppIdentifier | null>;
 
-  updateCanonicalProjection(
-    entity: string,
-    internalId: AppIdentifier,
-    projection: Readonly<Record<string, unknown>>,
-  ): Promise<void>;
-
   replaceMapping(
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,
@@ -142,23 +136,6 @@ export class AppDatabaseClient implements AppClient {
     }
   }
 
-  public async updateCanonicalProjection(
-    entity: string,
-    internalId: AppIdentifier,
-    projection: Readonly<Record<string, unknown>>,
-  ): Promise<void> {
-    try {
-      this.entityPersistence.updateProjection(
-        this.database,
-        entity,
-        String(internalId),
-        projection,
-      );
-    } catch (error) {
-      throw toAppClientError('updateCanonicalProjection', error);
-    }
-  }
-
   public async archiveMapping(
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,
@@ -196,8 +173,6 @@ export class AppDatabaseClient implements AppClient {
 export class MockAppClient implements AppClient {
   private readonly mappings = new Map<string, AppIdentifier>();
   private readonly archivedMappings = new Map<string, AppIdentifier[]>();
-  private readonly canonicalProjections =
-    new Map<string, Record<string, unknown>>();
 
   public constructor(fixtures: readonly AppMappingFixture[] = []) {
     for (const fixture of fixtures) {
@@ -264,17 +239,6 @@ export class MockAppClient implements AppClient {
     });
   }
 
-  public async updateCanonicalProjection(
-    entity: string,
-    internalId: AppIdentifier,
-    projection: Readonly<Record<string, unknown>>,
-  ): Promise<void> {
-    const key = JSON.stringify([entity, String(internalId)]);
-    this.canonicalProjections.set(key, {
-      ...this.canonicalProjections.get(key),
-      ...projection,
-    });
-  }
 
   public async archiveMapping(
     entity_id: AppIdentifier,

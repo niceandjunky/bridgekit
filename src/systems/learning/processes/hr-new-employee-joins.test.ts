@@ -113,6 +113,11 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
     expect(operation).toEqual({
       operation: 'learning.createEmployee',
+      projectionIntent: {
+        entity: 'Employee',
+        internalId: 'canonical-employee-42',
+        projection: { employeeId: 'emp-42' },
+      },
       payload: {
         employeeId: 'emp-42',
         firstName: 'Avery',
@@ -165,6 +170,11 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
       operation: 'learning.createEmployee',
+      projectionIntent: {
+        entity: 'Employee',
+        internalId: 'canonical-employee-42',
+        projection: { employeeId: 'emp-42' },
+      },
       payload: {
         employeeId: 'emp-42',
         firstName: 'Avery',
