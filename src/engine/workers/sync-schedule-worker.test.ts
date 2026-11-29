@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { initializeDatabase } from '../persistence/database.js';
+import type { DatabaseConnection } from '../persistence/database.js';
+import { SyncScheduleService } from '../sync/schedule.js';
+import { SyncScheduleWorker } from './sync-schedule-worker.js';
+
+const databases: DatabaseConnection[] = [];
+
+afterEach(() => {
+  for (const database of databases.splice(0)) {
+    if (database.open) {
+      database.close();
+    }
+  }
+});
+
+function createContext(): {
+  database: DatabaseConnection;
+  service: SyncScheduleService;
+} {
+  const database = initializeDatabase(':memory:');
+  databases.push(database);
+  return {
+    database,
+    service: new SyncScheduleService(database),
+  };
+}
+
+const definition = {
+  processName: 'worker-schedule',
+  sourceSystem: 'hr',
+  recurrence: {
+    type: 'hourly' as const,
+    minute: 0,
+  },
+  timeZone: 'UTC',
+};
+
+describe('SyncScheduleWorker', () => {
+  it('isolates a worker failure and retries the same durable occurrence', async () => {
+    const { service } = createContext();
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    const processClaim = vi.fn()
+      .mockRejectedValueOnce(new Error('poll transport unavailable'))
+      .mockResolvedValueOnce(undefined);
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    };
+    const firstWorker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim,
+      logger,
+    });
+    const failedClaim = await firstWorker.run();
+    const secondWorker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-b',
+      now: new Date('2026-01-10T11:02:00.000Z'),
+      processClaim,
+      logger,
+    });
+    const retriedClaim = await secondWorker.run();
+
+    expect(failedClaim).toBe(0);
+    expect(retriedClaim).toBe(1);
+    expect(processClaim).toHaveBeenCalledTimes(2);
+    expect(processClaim.mock.calls[1]?.[0]).toMatchObject({
+      id: processClaim.mock.calls[0]?.[0].id,
+      scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      triggerId: processClaim.mock.calls[0]?.[0].triggerId,
+      attempts: 2,
+    });
+    expect(logger.error).toHaveBeenCalledOnce();
+  });
+});

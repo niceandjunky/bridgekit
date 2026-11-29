@@ -25,6 +25,7 @@ import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_c
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
+import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import type {
   PollingEntityRegistration,
@@ -1161,6 +1162,11 @@ function runMigrations(
       version: 15,
       name: 'Require published polling snapshots',
       fn: migratePollAndSync,
+    },
+    {
+      version: 16,
+      name: 'Persist Sync Schedules and Runs',
+      fn: migrateSyncSchedules,
     },
   ];
 
