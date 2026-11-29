@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { PollingPersistence } from './polling-persistence.js';
-import type { ReconciliationPersistence } from './reconciliation-persistence.js';
+import type {
+  PersistedSyncLog,
+  ReconciliationPersistence,
+} from './reconciliation-persistence.js';
 
 export type SyncBootstrapOutcome =
   | 'AUTO_MATCH'
@@ -48,6 +51,11 @@ export interface BeginSyncBootstrapInput {
 
 export interface SyncBootstrapPersistence
   extends PollingPersistence, ReconciliationPersistence {
+  listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[];
   beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
   completeSyncBootstrap(report: SyncBootstrapReport): void;
   failSyncBootstrap(bootstrapRunId: string, message: string): void;

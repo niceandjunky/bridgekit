@@ -22,12 +22,18 @@ export interface PollEmployeeSnapshotOptions {
   failureName: string;
   emptySnapshotMessage: string;
   allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
   mapRecords(rows: readonly Record<string, unknown>[]): PollingRecord[];
+}
+
+export interface EmployeeSnapshotResult {
+  pollingRunId: string;
+  recordCount: number;
 }
 
 export async function pollEmployeeSnapshot(
   options: PollEmployeeSnapshotOptions,
-): Promise<number> {
+): Promise<EmployeeSnapshotResult> {
   const pollingRunId = randomUUID();
   try {
     if (!options.appDatabase.open) {
@@ -64,8 +70,12 @@ export async function pollEmployeeSnapshot(
       options.entityId,
       options.syncRunId,
       records,
+      { preserveMappings: options.preserveMappings },
     );
-    return records.length;
+    return {
+      pollingRunId,
+      recordCount: records.length,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (options.appDatabase.open) {

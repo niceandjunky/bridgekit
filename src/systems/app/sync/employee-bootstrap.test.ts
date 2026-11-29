@@ -141,6 +141,17 @@ describe('employee Sync Bootstrap', () => {
     expect(database.prepare(
       'SELECT COUNT(*) AS count FROM employees',
     ).get()).toEqual({ count: 0 });
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM mappings',
+    ).get()).toEqual({ count: 0 });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_logs
+      WHERE polling_run_id IN (?, ?)
+    `).get(
+      report.sourcePollingRunId,
+      report.targetPollingRunId,
+    )).toEqual({ count: 5 });
     expect(schedules.claimDue('hr-employees-learning', {
       owner: 'normal-worker',
       now: new Date('2026-01-10T02:00:00.000Z'),
@@ -341,6 +352,27 @@ describe('employee Sync Bootstrap', () => {
       },
     };
     await runEmployeeBootstrap(options);
+    database.exec(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES
+        (
+          'mapping-bootstrap-hr',
+          'entity-employee',
+          'system-hr',
+          'bootstrap-canonical',
+          '1',
+          'MAPPED'
+        ),
+        (
+          'mapping-bootstrap-learning',
+          'entity-employee',
+          'system-learning',
+          'bootstrap-canonical',
+          'learning-1',
+          'MAPPED'
+        )
+    `);
 
     const report = await runEmployeeBootstrap({
       ...options,
@@ -378,6 +410,95 @@ describe('employee Sync Bootstrap', () => {
         outcome: 'PENDING_MANUAL_REVIEW',
         reason: 'MAPPING_CONFLICT',
         candidateIds: ['1'],
+      },
+    ]);
+    expect(database.prepare(`
+      SELECT id, external_id, internal_id, state
+      FROM mappings
+      ORDER BY id
+    `).all()).toEqual([
+      {
+        id: 'mapping-bootstrap-hr',
+        external_id: '1',
+        internal_id: 'bootstrap-canonical',
+        state: 'MAPPED',
+      },
+      {
+        id: 'mapping-bootstrap-learning',
+        external_id: 'learning-1',
+        internal_id: 'bootstrap-canonical',
+        state: 'MAPPED',
+      },
+    ]);
+  });
+
+  it('does not replace a pinned target mapping with a new HR row', async () => {
+    const database = createDatabase();
+    database.exec(`
+      INSERT INTO mappings (
+        id, entity_id, system_id, internal_id, external_id, state
+      ) VALUES
+        (
+          'mapping-old-hr',
+          'entity-employee',
+          'system-hr',
+          'canonical-old',
+          '1',
+          'MAPPED'
+        ),
+        (
+          'mapping-pinned-learning',
+          'entity-employee',
+          'system-learning',
+          'canonical-old',
+          'learning-1',
+          'MAPPED'
+        );
+    `);
+
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 2,
+          employeeId: 'EMP-2',
+          firstName: 'New',
+          lastName: 'Employee',
+          email: 'new@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          employeeId: 'emp-2',
+          firstName: 'New',
+          lastName: 'Employee',
+          email: 'new@example.com',
+        }],
+      },
+    });
+
+    expect(report.records.every(
+      ({ outcome, reason }) =>
+        outcome === 'PENDING_MANUAL_REVIEW' &&
+        reason === 'MAPPING_CONFLICT',
+    )).toBe(true);
+    expect(database.prepare(`
+      SELECT id, external_id, state
+      FROM mappings
+      WHERE internal_id = 'canonical-old'
+      ORDER BY id
+    `).all()).toEqual([
+      {
+        id: 'mapping-old-hr',
+        external_id: '1',
+        state: 'MAPPED',
+      },
+      {
+        id: 'mapping-pinned-learning',
+        external_id: 'learning-1',
+        state: 'MAPPED',
       },
     ]);
   });

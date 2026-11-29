@@ -46,10 +46,12 @@ export interface PollHrEmployeesOptions {
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
 }
 
 export interface PollHrEmployeesResult {
   syncRunId: string;
+  pollingRunId: string;
   recordCount: number;
   status: 'SUCCESS';
 }
@@ -59,6 +61,7 @@ export interface HrEmployeePollingDependencies {
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
 }
 
 const HR_SYSTEM_ID = 'system-hr';
@@ -100,7 +103,7 @@ export async function pollHrEmployees(
   options: PollHrEmployeesOptions,
 ): Promise<PollHrEmployeesResult> {
   const syncRunId = options.syncRunId ?? randomUUID();
-  const recordCount = await pollEmployeeSnapshot({
+  const snapshot = await pollEmployeeSnapshot({
     appDatabase: options.appDatabase,
     source: options.hrEmployeeSource,
     systemId: HR_SYSTEM_ID,
@@ -111,6 +114,7 @@ export async function pollHrEmployees(
     failureName: 'HR employee polling failed',
     emptySnapshotMessage: 'HR Employee snapshot is empty',
     allowEmptySnapshot: options.allowEmptySnapshot,
+    preserveMappings: options.preserveMappings,
     mapRecords(rows) {
     const employees = rows.map((row) => EmployeeSchema.parse({
       id: row.id,
@@ -156,7 +160,8 @@ export async function pollHrEmployees(
   });
   return {
     syncRunId,
-    recordCount,
+    pollingRunId: snapshot.pollingRunId,
+    recordCount: snapshot.recordCount,
     status: 'SUCCESS',
   };
 }

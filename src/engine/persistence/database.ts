@@ -137,6 +137,7 @@ export interface AppPersistence {
     entityId: string,
     syncRunId: string,
     records: readonly PollingRecord[],
+    options?: { preserveMappings?: boolean },
   ): void;
   failPollingRun(pollingRunId: string, message: string): void;
   beginReconciliationRun(
@@ -198,6 +199,11 @@ export interface AppPersistence {
     systemId: string,
     entityId: string,
   ): string | undefined;
+  listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[];
   markDesiredProjectionsAbsent(
     entityId: string,
     sourceSystemId: string,
@@ -734,6 +740,7 @@ class SqliteAppPersistence implements AppPersistence {
     entityId: string,
     syncRunId: string,
     records: readonly PollingRecord[],
+    options?: { preserveMappings?: boolean },
   ): void {
     const externalIds = records.map(({ externalId }) => externalId);
     if (new Set(externalIds).size !== externalIds.length) {
@@ -816,12 +823,14 @@ class SqliteAppPersistence implements AppPersistence {
           archived_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `);
-      for (const mapping of activeMappings) {
-        if (
-          !publishedExternalIds.has(mapping.external_id) &&
-          !mappingExternalIdAliases.has(mapping.external_id)
-        ) {
-          archiveMapping.run(mapping.id);
+      if (options?.preserveMappings !== true) {
+        for (const mapping of activeMappings) {
+          if (
+            !publishedExternalIds.has(mapping.external_id) &&
+            !mappingExternalIdAliases.has(mapping.external_id)
+          ) {
+            archiveMapping.run(mapping.id);
+          }
         }
       }
       this.database.prepare(`
@@ -969,6 +978,27 @@ class SqliteAppPersistence implements AppPersistence {
       )
       ORDER BY external_id
     `).all(systemId, entityId) as PersistedSyncLog[];
+  }
+
+  public listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[] {
+    return this.database.prepare(`
+      SELECT
+        id, system_id, external_id, identifier, payload,
+        transfer_projection, polling_run_id
+      FROM sync_logs
+      WHERE polling_run_id = ?
+        AND system_id = ?
+        AND entity_id = ?
+      ORDER BY external_id
+    `).all(
+      pollingRunId,
+      systemId,
+      entityId,
+    ) as PersistedSyncLog[];
   }
 
   public getLatestCompletePollingRunId(

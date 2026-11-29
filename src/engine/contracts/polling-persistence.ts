@@ -39,6 +39,7 @@ export interface PollingPersistence {
     entityId: string,
     syncRunId: string,
     records: readonly PollingRecord[],
+    options?: { preserveMappings?: boolean },
   ): void;
   failPollingRun(pollingRunId: string, message: string): void;
 }

@@ -80,42 +80,29 @@ export async function runEmployeeBootstrap(
   });
 
   try {
-    await pollHrEmployees({
+    const sourceSnapshot = await pollHrEmployees({
       appDatabase: database,
       hrEmployeeSource: options.hrEmployeeSource,
       syncRunId,
       allowEmptySnapshot: options.allowEmptySnapshot,
+      preserveMappings: true,
     });
-    await pollLearningEmployeeSnapshot({
+    const targetPollingRunId = await pollLearningEmployeeSnapshot({
       appDatabase: database,
       learningEmployeeSource: options.learningEmployeeSource,
       syncRunId,
       allowEmptySnapshot: options.allowEmptySnapshot,
     });
-
-    const sourcePollingRunId = database.getLatestCompletePollingRunId(
-      SOURCE_SYSTEM_ID,
-      ENTITY_ID,
-    );
-    const targetPollingRunId = database.getLatestCompletePollingRunId(
-      TARGET_SYSTEM_ID,
-      ENTITY_ID,
-    );
-    if (sourcePollingRunId === undefined ||
-        targetPollingRunId === undefined) {
-      throw new Error(
-        'Sync Bootstrap requires complete HR and Learning snapshots',
-      );
-    }
+    const sourcePollingRunId = sourceSnapshot.pollingRunId;
 
     async function pollLearningEmployeeSnapshot(
       options: Pick<RunEmployeeBootstrapOptions,
         'appDatabase' | 'learningEmployeeSource' | 'allowEmptySnapshot'> & {
           syncRunId: string;
         },
-    ): Promise<void> {
+    ): Promise<string> {
       const rules = deriveEmployeeMatchingRules();
-      await pollEmployeeSnapshot({
+      const snapshot = await pollEmployeeSnapshot({
         appDatabase: options.appDatabase,
         source: options.learningEmployeeSource,
         systemId: TARGET_SYSTEM_ID,
@@ -126,6 +113,7 @@ export async function runEmployeeBootstrap(
         failureName: 'Learning employee polling failed',
         emptySnapshotMessage: 'Learning Employee snapshot is empty',
         allowEmptySnapshot: options.allowEmptySnapshot,
+        preserveMappings: true,
         mapRecords(rows) {
           const externalIds = new Set<string>();
           return rows.map((row) => {
@@ -179,13 +167,16 @@ export async function runEmployeeBootstrap(
           });
         },
       });
+      return snapshot.pollingRunId;
     }
 
-    const sourceLogs = database.listLatestSyncLogs(
+    const sourceLogs = database.listSyncLogsForPollingRun(
+      sourcePollingRunId,
       SOURCE_SYSTEM_ID,
       ENTITY_ID,
     );
-    const targetLogs = database.listLatestSyncLogs(
+    const targetLogs = database.listSyncLogsForPollingRun(
+      targetPollingRunId,
       TARGET_SYSTEM_ID,
       ENTITY_ID,
     );
@@ -222,15 +213,7 @@ export async function runEmployeeBootstrap(
       records,
       counts,
     };
-    database.transaction(() => {
-      persistBootstrapMappings(
-        database,
-        sourceLogs,
-        targetLogs,
-        report,
-      );
-      database.completeSyncBootstrap(report);
-    })();
+    database.completeSyncBootstrap(report);
     return report;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -379,74 +362,6 @@ function buildBootstrapRecords(
   return records.sort(compareBootstrapRecords);
 }
 
-function persistBootstrapMappings(
-  database: SyncBootstrapPersistence,
-  sourceLogs: readonly PersistedSyncLog[],
-  targetLogs: readonly PersistedSyncLog[],
-  report: SyncBootstrapReport,
-): void {
-  const logs = new Map(
-    [...sourceLogs, ...targetLogs].map((log) => [
-      `${log.system_id}:${log.external_id}`,
-      log,
-    ]),
-  );
-  for (const record of report.records.filter(
-    ({ systemId, outcome }) =>
-      systemId === SOURCE_SYSTEM_ID && outcome === 'AUTO_MATCH',
-  )) {
-    const sourceLog = logs.get(`${SOURCE_SYSTEM_ID}:${record.externalId}`);
-    const targetLog = logs.get(
-      `${TARGET_SYSTEM_ID}:${record.candidateIds[0]}`,
-    );
-    if (sourceLog === undefined || targetLog === undefined) {
-      throw new Error(
-        `Automatic match ${record.externalId} has no complete candidate`,
-      );
-    }
-    const sourceIdentity = database.findReconciliationIdentity(
-      ENTITY_ID,
-      sourceLog,
-      'ACTIVE',
-    );
-    const targetIdentity = database.findReconciliationIdentity(
-      ENTITY_ID,
-      targetLog,
-      'ACTIVE',
-    );
-    if (
-      sourceIdentity !== undefined &&
-      targetIdentity !== undefined &&
-      sourceIdentity !== targetIdentity
-    ) {
-      throw new Error(
-        `Automatic match ${record.externalId} has conflicting mappings`,
-      );
-    }
-    const internalId = sourceIdentity ?? targetIdentity ?? randomUUID();
-    for (const log of [sourceLog, targetLog]) {
-      database.upsertReconciliationMapping(ENTITY_ID, {
-        log,
-        internalId,
-        state: 'MAPPED',
-      });
-    }
-  }
-
-  for (const record of report.records) {
-    const log = logs.get(`${record.systemId}:${record.externalId}`);
-    if (log === undefined) continue;
-    database.markSyncLogsState(
-      [log],
-      record.outcome === 'AUTO_MATCH'
-        ? 'MAPPED'
-        : record.outcome === 'PENDING_MANUAL_REVIEW'
-          ? 'PENDING_MANUAL_REVIEW'
-          : 'UNMAPPED',
-    );
-  }
-}
-
 interface CandidateEdge {
   source: ReturnType<typeof parseLog>;
   target: ReturnType<typeof parseLog>;
@@ -574,6 +489,14 @@ function hasMappingConflict(
         ENTITY_ID,
         targetLog,
         sourceIdentity,
+      )
+    ) ||
+    (
+      targetIdentity !== undefined &&
+      database.hasOtherMappedExternalRecord(
+        ENTITY_ID,
+        sourceLog,
+        targetIdentity,
       )
     );
 }
