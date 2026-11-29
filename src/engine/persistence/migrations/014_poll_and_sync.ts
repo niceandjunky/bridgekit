@@ -81,7 +81,7 @@ export function migratePollAndSync(db: Database.Database): void {
       db.exec(`
         INSERT OR IGNORE INTO polling_runs (
         id, system_id, entity_id, started_at, completed_at,
-        record_count, status
+        record_count, error_message, status
         )
         SELECT
           'legacy-' || hex(sync_run_id || ':' || system_id || ':' || entity_id),
@@ -90,7 +90,8 @@ export function migratePollAndSync(db: Database.Database): void {
           MIN(created_at),
           MAX(created_at),
           COUNT(*),
-          'SUCCESS'
+          'Legacy Sync Logs were not verified as a complete snapshot',
+          'PARTIAL'
         FROM sync_logs_before_poll_publication
         GROUP BY sync_run_id, system_id, entity_id;
 

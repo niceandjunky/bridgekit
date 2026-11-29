@@ -654,6 +654,31 @@ class SqliteAppPersistence implements AppPersistence {
     `).run(entity.id, entity.name, JSON.stringify(entity.schema));
   }
 
+  private requirePollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+    expectedStatus: PollingRunStatus,
+    operation: string,
+  ): void {
+    const pollingRun = this.database.prepare(`
+      SELECT system_id, entity_id, status
+      FROM polling_runs
+      WHERE id = ?
+    `).get(pollingRunId) as Pick<
+      PollingRunRecord,
+      'system_id' | 'entity_id' | 'status'
+    > | undefined;
+    if (
+      pollingRun === undefined ||
+      pollingRun.system_id !== systemId ||
+      pollingRun.entity_id !== entityId ||
+      pollingRun.status !== expectedStatus
+    ) {
+      throw new Error(`Poll Run ${pollingRunId} cannot ${operation}`);
+    }
+  }
+
   public beginPollingRun(
     pollingRunId: string,
     systemId: string,
@@ -665,23 +690,13 @@ class SqliteAppPersistence implements AppPersistence {
       ) VALUES (?, ?, ?, 0, 'RUNNING')
       ON CONFLICT(id) DO NOTHING
     `).run(pollingRunId, systemId, entityId);
-    const pollingRun = this.database.prepare(`
-      SELECT system_id, entity_id, status
-      FROM polling_runs
-      WHERE id = ?
-    `).get(pollingRunId) as {
-      system_id: string;
-      entity_id: string;
-      status: string;
-    } | undefined;
-    if (
-      pollingRun === undefined ||
-      pollingRun.system_id !== systemId ||
-      pollingRun.entity_id !== entityId ||
-      pollingRun.status !== 'RUNNING'
-    ) {
-      throw new Error(`Poll Run ${pollingRunId} cannot be resumed`);
-    }
+    this.requirePollingRun(
+      pollingRunId,
+      systemId,
+      entityId,
+      'RUNNING',
+      'be resumed',
+    );
   }
 
   public completePollingRun(
@@ -698,29 +713,36 @@ class SqliteAppPersistence implements AppPersistence {
       );
       throw new Error(`Duplicate source external ID: ${duplicate}`);
     }
-    const pollingRun = this.database.prepare(`
-      SELECT system_id, entity_id, status
-      FROM polling_runs
-      WHERE id = ?
-    `).get(pollingRunId) as {
-      system_id: string;
-      entity_id: string;
-      status: string;
-    } | undefined;
-    if (
-      pollingRun === undefined ||
-      pollingRun.system_id !== systemId ||
-      pollingRun.entity_id !== entityId ||
-      pollingRun.status !== 'RUNNING'
-    ) {
-      throw new Error(`Poll Run ${pollingRunId} is not active for its snapshot`);
-    }
+    this.requirePollingRun(
+      pollingRunId,
+      systemId,
+      entityId,
+      'RUNNING',
+      'publish its snapshot',
+    );
 
     this.database.transaction(() => {
       this.database.prepare(`
         DELETE FROM sync_logs
         WHERE polling_run_id = ?
       `).run(pollingRunId);
+      const completedSnapshot = this.database.prepare(`
+        SELECT 1
+        FROM sync_logs AS log
+        JOIN polling_runs AS poll ON poll.id = log.polling_run_id
+        WHERE log.system_id = ?
+          AND log.entity_id = ?
+          AND log.sync_run_id = ?
+          AND poll.status = 'SUCCESS'
+        LIMIT 1
+      `).get(systemId, entityId, syncRunId);
+      if (completedSnapshot !== undefined) {
+        this.database.prepare(`
+          DELETE FROM polling_runs
+          WHERE id = ?
+        `).run(pollingRunId);
+        return;
+      }
       const insert = this.database.prepare(`
         INSERT INTO sync_logs (
           id, system_id, entity_id, external_id, identifier, payload,
@@ -728,14 +750,7 @@ class SqliteAppPersistence implements AppPersistence {
           observation_metadata, sync_run_id, polling_run_id
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(system_id, entity_id, external_id, sync_run_id)
-        DO UPDATE SET
-          identifier = excluded.identifier,
-          payload = excluded.payload,
-          identity_projection = excluded.identity_projection,
-          transfer_projection = excluded.transfer_projection,
-          source_representation = excluded.source_representation,
-          observation_metadata = excluded.observation_metadata,
-          polling_run_id = excluded.polling_run_id
+        DO NOTHING
       `);
       for (const record of records) {
         insert.run(

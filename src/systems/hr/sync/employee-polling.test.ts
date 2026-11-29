@@ -226,6 +226,8 @@ describe('polling processes', () => {
       identity_projection: {
         employeeId: 'emp-7',
         email: 'employee@example.com',
+        firstName: 'test',
+        lastName: 'employee',
       },
       transfer_projection: {
         employeeId: 'emp-7',
@@ -290,6 +292,11 @@ describe('polling processes', () => {
       'system-hr',
       'entity-employee',
     ).map(({ external_id }) => external_id)).toEqual(['1']);
+    expect(appDb.prepare(`
+      SELECT COUNT(*) AS count
+      FROM polling_runs
+      WHERE status = 'SUCCESS'
+    `).get()).toEqual({ count: 1 });
 
     hrDb.close();
   });

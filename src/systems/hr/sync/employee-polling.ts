@@ -7,6 +7,14 @@ import {
   hrEmployeeRecordSchema,
   type HrEmployeeRecord,
 } from '../entities/employee.js';
+import {
+  deriveEmployeeMatchingRules,
+  getIdentityFields,
+  normaliseIdentityValue,
+} from '../../app/entities/employee.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../../contracts/person-employee.registry.js';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
@@ -52,6 +60,29 @@ export interface HrEmployeePollingDependencies {
 
 const HR_SYSTEM_ID = 'system-hr';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
+const HR_EMPLOYEE_MATCHING_RULES = deriveEmployeeMatchingRules(
+  getPersonEmployeeRegistry(),
+);
+
+function projectHrEmployeeIdentity(
+  employee: HrEmployeeRecord,
+): Record<string, unknown> {
+  const sourceValues: Record<string, unknown> = {
+    employeeId: employee.employeeId,
+    email: employee.email,
+    firstName: employee.firstName,
+    lastName: employee.lastName,
+  };
+  return Object.fromEntries(
+    getIdentityFields(HR_EMPLOYEE_MATCHING_RULES).map((field) => [
+      field,
+      normaliseIdentityValue(
+        sourceValues[field],
+        HR_EMPLOYEE_MATCHING_RULES.normalisation?.[field],
+      ),
+    ]),
+  );
+}
 
 export async function pollHrEmployees(
   options: PollHrEmployeesOptions,
@@ -120,10 +151,7 @@ export async function pollHrEmployees(
         id: randomUUID(),
         externalId: String(employee.id),
         identifier: employee.email ?? null,
-        identityProjection: {
-          employeeId: employee.employeeId,
-          email: employee.email,
-        },
+        identityProjection: projectHrEmployeeIdentity(employee),
         transferProjection: {
           employeeId: employee.employeeId,
           email: employee.email,
