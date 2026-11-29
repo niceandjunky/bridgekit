@@ -31,10 +31,10 @@ function initializeDatabase(dbPath: string): DatabaseConnection {
 
 function seedAppRegistry(database: DatabaseConnection): void {
   database.prepare(`
-    INSERT INTO systems (id, name, type) VALUES (?, ?, ?)
+    INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)
   `).run('system-learning', 'Learning', 'mysql');
   database.prepare(`
-    INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
+    INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
   `).run('entity-employee', 'Employee', '{}');
 }
 
@@ -155,6 +155,29 @@ describe('AppDatabaseClient errors', () => {
 });
 
 describe('AppDatabaseClient', () => {
+  it('persists mappings with the canonical registry on a fresh database', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      const client = new AppDatabaseClient(database);
+
+      await client.replaceMapping(
+        'entity-employee',
+        'employee-1',
+        'learning',
+        '12',
+      );
+
+      await expect(client.resolveMapping(
+        'entity-employee',
+        'employee-1',
+        'learning',
+      )).resolves.toBe('12');
+    } finally {
+      database.close();
+    }
+  });
+
   it('maps Learning operations to the canonical Learning System identifier', async () => {
     const database = initializeDatabase(':memory:');
 
@@ -585,7 +608,7 @@ describe('AppDatabaseClient', () => {
     try {
       seedAppRegistry(database);
       database.prepare(`
-        INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
+        INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
       `).run('entity-person', 'Person', '{}');
       const client = new AppDatabaseClient(database);
       const person = await client.createPerson({});

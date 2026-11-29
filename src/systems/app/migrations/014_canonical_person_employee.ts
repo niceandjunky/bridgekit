@@ -146,6 +146,75 @@ export function materialiseCanonicalPersonEmployee(
 
 }
 
+export function seedCanonicalPersonEmployeeRegistry(
+  db: EntityPersistenceDatabase,
+): void {
+  db.exec(`
+    INSERT INTO systems (id, name, type, enabled)
+    VALUES ('system-hr', 'HR', 'postgres', 1)
+    ON CONFLICT(id) DO NOTHING;
+
+    INSERT INTO systems (id, name, type, enabled)
+    VALUES ('system-learning', 'Learning', 'mysql', 1)
+    ON CONFLICT(id) DO NOTHING;
+
+    INSERT INTO entities (id, name, zod_schema)
+    VALUES ('entity-person', 'Person', '{}')
+    ON CONFLICT(id) DO NOTHING;
+
+    INSERT INTO entities (id, name, zod_schema)
+    VALUES (
+      'entity-employee',
+      'Employee',
+      '{"identifierFields":["employeeId","email"],"externalIdField":"id"}'
+    )
+    ON CONFLICT(id) DO NOTHING;
+  `);
+
+  db.exec(`
+    UPDATE results
+    SET
+      status = 'RETRY_PENDING',
+      message = 'MAPPING_PERSISTENCE: retry pending after APP registry repair'
+    WHERE EXISTS (
+      SELECT 1
+      FROM actions
+      WHERE actions.transaction_id = results.transaction_id
+        AND actions.action_index = results.action_index
+        AND actions.status = 'FAILED'
+        AND actions.delivery_phase = 'MAPPING_PERSISTENCE'
+        AND actions.delivery_completed_at IS NOT NULL
+        AND actions.delivery_external_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM action_delivery_attempts
+          WHERE action_delivery_attempts.action_id = actions.id
+            AND action_delivery_attempts.phase = 'MAPPING_PERSISTENCE'
+            AND action_delivery_attempts.status = 'FAILED'
+            AND action_delivery_attempts.message LIKE '%FOREIGN KEY constraint failed%'
+        )
+    );
+
+    UPDATE actions
+    SET
+      status = 'PENDING',
+      delivery_error = NULL,
+      updated_at = CURRENT_TIMESTAMP
+    WHERE status = 'FAILED'
+      AND delivery_phase = 'MAPPING_PERSISTENCE'
+      AND delivery_completed_at IS NOT NULL
+      AND delivery_external_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM action_delivery_attempts
+        WHERE action_delivery_attempts.action_id = actions.id
+          AND action_delivery_attempts.phase = 'MAPPING_PERSISTENCE'
+          AND action_delivery_attempts.status = 'FAILED'
+          AND action_delivery_attempts.message LIKE '%FOREIGN KEY constraint failed%'
+      );
+  `);
+}
+
 export function validateCanonicalPersonEmployeeSchema(
   db: EntityPersistenceDatabase,
   registry: ContractRegistry,
