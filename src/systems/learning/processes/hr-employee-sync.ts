@@ -18,7 +18,7 @@ import {
   toLearningEmployeeUpdatePayload,
 } from '../entities/employee.js';
 import type {
-  HrEmployeeSyncPersistence,
+  SyncProcessPersistence,
 } from '../../../engine/contracts/sync-persistence.js';
 import type {
   PersistedSyncLog,
@@ -78,7 +78,7 @@ export interface HrEmployeeSyncAction {
 }
 
 export interface RunHrEmployeeSyncOptions {
-  appDatabase: HrEmployeeSyncPersistence;
+  appDatabase: SyncProcessPersistence;
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   triggerId?: string;
@@ -94,8 +94,8 @@ export interface HrEmployeeSyncResult {
   status: 'COMPLETE' | 'PARTIAL';
 }
 
-export async function processHrEmployeeSyncClaim(
-  database: HrEmployeeSyncPersistence,
+export async function processSyncClaim(
+  database: SyncProcessPersistence,
   connections: SystemConnections,
   claim: SyncRunClaim,
   signal: AbortSignal,
@@ -120,11 +120,13 @@ export async function processHrEmployeeSyncClaim(
     allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
   });
   signal.throwIfAborted();
-  database.completeHrEmployeeSync({
+  database.completeSyncProcess({
     syncRunId: claim.id,
     status: result.status,
   });
 }
+
+export const processHrEmployeeSyncClaim = processSyncClaim;
 
 export async function runHrEmployeeSync(
   options: RunHrEmployeeSyncOptions,
@@ -213,6 +215,7 @@ export async function runHrEmployeeSync(
             competingMatches.map(({ log }) => log),
             'PENDING_MANUAL_REVIEW',
           );
+          continue;
         }
         if (
           targetLog === undefined &&
@@ -234,7 +237,22 @@ export async function runHrEmployeeSync(
             );
           }
         }
-        if (targetLog === undefined && matches.length > 0) {
+        if (targetLog === undefined) {
+          if (matches.length === 0) {
+            reviewCount += 1;
+            materializeReviewIdentity(
+              database,
+              entityPersistence,
+              sourceLog,
+              sourcePayload,
+              [],
+            );
+            database.markSyncLogsState(
+              [sourceLog],
+              'PENDING_MANUAL_REVIEW',
+            );
+            continue;
+          }
           reviewCount += 1;
           materializeReviewIdentity(
             database,
@@ -387,8 +405,10 @@ export async function runHrEmployeeSync(
         sourcePresent: true,
       });
     }
-    database.recordHrEmployeeSync({
+    database.recordSyncProcess({
       transactionId,
+      sourceSystem: 'hr',
+      eventType: 'sync-schedule',
       sourceId: syncRunId,
       actions,
       payload: { processName: 'hr-employees-learning', syncRunId },
@@ -440,7 +460,7 @@ function findDuplicateSyncLogIds(
 }
 
 function materializeReviewIdentity(
-  database: HrEmployeeSyncPersistence,
+  database: SyncProcessPersistence,
   persistence: EntityPersistenceRegistry,
   sourceLog: PersistedSyncLog,
   sourcePayload: Record<string, unknown>,

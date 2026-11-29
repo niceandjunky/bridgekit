@@ -70,8 +70,12 @@ Bootstrap schedules:
 - `sync-schedule-worker` every `PROCESSING_INTERVAL_SECONDS` when schedule
   declarations are supplied at startup.
 
-There is no **Current** polling, reconciliation, Core shipping, or delivery-replay
-worker. The accepted Planned runtime model is the
+Core shipping and delivery replay have no Current worker. The concrete
+`hr-employees-learning` process is Current: after bootstrap activation it polls
+HR daily at `01:00` in the explicitly configured `UTC` IANA zone, reconciles
+against retained Learning candidates, and persists TAR Actions plus review
+outcomes without routine Learning polling. Other polling and reconciliation
+capabilities remain Planned under the accepted
 [Poll & Sync specification](./polling-and-sync.md).
 
 ### Sync Schedule claiming
@@ -82,7 +86,9 @@ slots and creates at most one scheduled Trigger and Sync Run per process and
 occurrence. Claims use renewable owner leases: failures release the occurrence
 for retry, and expired leases resume the same durable run. Enable, disable, and
 run-now operations never create a second active occurrence. Schedule claims are
-Current; polling and reconciliation of a `PENDING_POLL` run remain Planned.
+Current. The concrete HR Employee process consumes its claim with an HR-only
+snapshot; duplicate-safe reconciliation completes a run as `COMPLETE` or
+`PARTIAL` according to planned Actions and manual-review outcomes.
 
 ### Trigger Processing
 

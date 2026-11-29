@@ -183,22 +183,24 @@ export interface SyncBootstrapPersistence
   ): void;
 }
 
-export interface RecordHrEmployeeSyncInput {
+export interface RecordSyncProcessInput {
   transactionId: string;
+  sourceSystem: string;
+  eventType: string;
   sourceId: string;
   actions: readonly SyncBootstrapActivationAction[];
   payload: unknown;
   createTrigger: boolean;
 }
 
-export interface CompleteHrEmployeeSyncInput {
+export interface CompleteSyncProcessInput {
   syncRunId: string;
   status: 'COMPLETE' | 'PARTIAL';
 }
 
-export interface HrEmployeeSyncPersistence extends SyncBootstrapPersistence {
-  recordHrEmployeeSync(input: RecordHrEmployeeSyncInput): void;
-  completeHrEmployeeSync(input: CompleteHrEmployeeSyncInput): void;
+export interface SyncProcessPersistence extends SyncBootstrapPersistence {
+  recordSyncProcess(input: RecordSyncProcessInput): void;
+  completeSyncProcess(input: CompleteSyncProcessInput): void;
 }
 
 export interface BootstrapMappingDecisionResult {

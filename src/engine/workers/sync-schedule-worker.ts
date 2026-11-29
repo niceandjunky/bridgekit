@@ -209,13 +209,13 @@ async function loadClaimProcessor(
   connections: SystemConnections,
 ): Promise<SyncScheduleWorkerOptions['processClaim']> {
   const imported: Record<string, unknown> = await import(moduleReference);
-  if (typeof imported.processHrEmployeeSyncClaim !== 'function') {
+  if (typeof imported.processSyncClaim !== 'function') {
     throw new Error(
       `Sync process module ${moduleReference} ` +
-        'does not export processHrEmployeeSyncClaim',
+        'does not export processSyncClaim',
     );
   }
-  const processor = imported.processHrEmployeeSyncClaim as (
+  const processor = imported.processSyncClaim as (
     database: ReturnType<typeof initializeDatabase>,
     connections: SystemConnections,
     claim: SyncRunClaim,

@@ -41,8 +41,8 @@ import type {
   SyncBootstrapPersistence,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
-  CompleteHrEmployeeSyncInput,
-  RecordHrEmployeeSyncInput,
+  CompleteSyncProcessInput,
+  RecordSyncProcessInput,
   RecordSyncBootstrapActivationInput,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
@@ -237,11 +237,11 @@ export interface AppPersistence {
   recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
   ): void;
-  recordHrEmployeeSync(
-    input: RecordHrEmployeeSyncInput,
+  recordSyncProcess(
+    input: RecordSyncProcessInput,
   ): void;
-  completeHrEmployeeSync(
-    input: CompleteHrEmployeeSyncInput,
+  completeSyncProcess(
+    input: CompleteSyncProcessInput,
   ): void;
   updateSyncBootstrapDeliveryStatus(transactionId: string): void;
   failReconciliationRun(runId: string, message: string): void;
@@ -1925,14 +1925,14 @@ class SqliteAppPersistence implements AppPersistence {
     this.tar.updateTriggerStatus(input.transactionId, 'processed');
   }
 
-  public recordHrEmployeeSync(
-    input: RecordHrEmployeeSyncInput,
+  public recordSyncProcess(
+    input: RecordSyncProcessInput,
   ): void {
     if (input.createTrigger) {
       this.tar.logTrigger(
         input.transactionId,
-        'hr',
-        'sync-schedule',
+        input.sourceSystem,
+        input.eventType,
         input.sourceId,
         input.payload,
       );
@@ -1941,8 +1941,8 @@ class SqliteAppPersistence implements AppPersistence {
     this.tar.updateTriggerStatus(input.transactionId, 'processed');
   }
 
-  public completeHrEmployeeSync(
-    input: CompleteHrEmployeeSyncInput,
+  public completeSyncProcess(
+    input: CompleteSyncProcessInput,
   ): void {
     const completed = this.database.prepare(`
       UPDATE sync_runs

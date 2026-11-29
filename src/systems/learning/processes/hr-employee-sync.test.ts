@@ -868,4 +868,72 @@ describe('HR Employee bootstrap activation', () => {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  it('reviews a mapped HR identity instead of recreating without a target', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 207,
+          employeeId: 'EMP-207',
+          firstName: 'Mapped',
+          lastName: 'MissingTarget',
+          email: 'mapped@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [],
+      },
+      allowEmptySnapshot: true,
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved initial create plan.',
+    });
+    database.prepare(`
+      DELETE FROM actions
+    `).run();
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 207,
+          employeeId: 'EMP-207',
+          firstName: 'Mapped',
+          lastName: 'MissingTarget',
+          email: 'mapped@example.com',
+        }],
+      },
+      syncRunId: 'normal-sync-missing-target',
+    });
+
+    expect(result).toMatchObject({
+      status: 'PARTIAL',
+      actionCount: 0,
+      reviewCount: 1,
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count FROM actions
+    `).get()).toEqual({ count: 0 });
+    expect(database.prepare(`
+      SELECT reconciliation_state
+      FROM sync_logs
+      WHERE system_id = 'system-hr'
+        AND external_id = '207'
+        AND sync_run_id = 'normal-sync-missing-target'
+    `).get()).toEqual({
+      reconciliation_state: 'PENDING_MANUAL_REVIEW',
+    });
+  });
 });

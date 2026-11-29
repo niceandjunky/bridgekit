@@ -198,7 +198,7 @@ The identity-ledger boundary used by Adapters and mapping persistence. Its Curre
 
 ### Polling Driver
 
-**Status: Planned.** A system-specific reader that fetches an external-system snapshot for polling. A Polling Driver is separate from an Action Delivery Driver and has no Current worker.
+**Status: Planned generically; Current for HR Employee sync.** A system-specific reader that fetches an external-system snapshot for polling. A Polling Driver is separate from an Action Delivery Driver. Bridgekit currently uses the HR SQLite snapshot source for the concrete `hr-employees-learning` process.
 
 ### Poll Mapper
 
@@ -228,11 +228,11 @@ reconciliation, and Action aggregate phases remain Planned.
 
 ### Poll Run
 
-**Status: Planned.** One durable attempt to acquire a complete external-system snapshot for a Sync Run. A Poll Run is complete only after every expected record and page has been validated.
+**Status: Current for HR Employee sync; Planned generically.** One durable attempt to acquire a complete external-system snapshot for a Sync Run. A Poll Run is complete only after every expected record and page has been validated.
 
 ### Reconciliation Run
 
-**Status: Planned.** One comparison of complete snapshots or current identity evidence that classifies records, proposes mappings, and creates the desired Action plan for a Sync Run.
+**Status: Current for HR Employee sync; Planned generically.** One comparison of complete snapshots or current identity evidence that classifies records, proposes mappings, and creates the desired Action plan for a Sync Run.
 
 ### Sync Bootstrap
 
