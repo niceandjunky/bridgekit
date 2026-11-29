@@ -375,14 +375,14 @@ export class ActionDelivery {
         );
       }
       try {
-        this.db.finalizeEmployeeAbsence(
-          intent.entityId,
-          intent.internalId,
-          intent.sourceSystem,
-          intent.sourceExternalId,
-          intent.targetSystem,
-          externalId,
-        );
+        this.db.finalizeEmployeeAbsence({
+          entityId: intent.entityId,
+          internalId: intent.internalId,
+          sourceSystem: intent.sourceSystem,
+          sourceExternalId: intent.sourceExternalId,
+          targetSystem: intent.targetSystem,
+          targetExternalId: externalId,
+        });
       } catch (error) {
         const code = (error as { code?: unknown } | null)?.code;
         if (

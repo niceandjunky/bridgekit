@@ -78,6 +78,14 @@ outcomes without routine Learning polling. Other polling and reconciliation
 capabilities remain Planned under the accepted
 [Poll & Sync specification](./polling-and-sync.md).
 
+A normal sync treats only a complete HR snapshot as authoritative for Employee
+absence. Employees missing from that snapshot with an active Learning mapping
+produce `learning.deactivateEmployee` Actions. Source and target mappings stay
+active through pending, retryable, ambiguous, or failed delivery; successful or
+already-satisfied deactivation then archives both mappings and finalizes APP
+soft deletion when no active role remains. Reappearance is keyed by the
+HR-generated record ID and reactivates the prior canonical Employee identity.
+
 ### Sync Schedule claiming
 
 Schedule registration creates a missing durable schedule state with its next
@@ -121,6 +129,9 @@ The delivery worker claims durable Actions independently and owns each attempt a
 - Drivers return transport-neutral success, retryable failure, or terminal failure outcomes; HTTP details remain optional transport metadata.
 - Unconfigured System Connections and unsupported driver capabilities produce explicit terminal Results.
 - Successful target responses complete the Action.
+- Successful or already-satisfied Learning deactivation records delivered
+  absence, archives the Employee's HR and Learning mappings, and soft-deletes
+  the Employee only when remaining mapping and manager-role checks allow it.
 - Successful Learning creation captures the target-generated external ID, and
   successful create or update persists its Delivered Projection only after the
   destination succeeds. A failed or pending delivery retains the prior Delivered

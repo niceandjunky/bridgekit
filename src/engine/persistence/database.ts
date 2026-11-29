@@ -102,6 +102,15 @@ export interface ReconciliationMappingUpdate {
   state: ReconciliationState;
 }
 
+export interface EmployeeAbsenceFinalization {
+  entityId: string;
+  internalId: string;
+  sourceSystem: string;
+  sourceExternalId: string;
+  targetSystem: string;
+  targetExternalId: string;
+}
+
 export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
@@ -278,14 +287,7 @@ export interface AppPersistence {
     sourceExternalId: string;
     targetExternalId: string;
   }>;
-  finalizeEmployeeAbsence(
-    entityId: string,
-    internalId: string,
-    sourceSystem: string,
-    sourceExternalId: string,
-    targetSystem: string,
-    targetExternalId: string,
-  ): void;
+  finalizeEmployeeAbsence(input: EmployeeAbsenceFinalization): void;
   reactivateEmployeeIdentity(internalId: string): void;
   checkHealth(): void;
   close(): void;
@@ -2531,12 +2533,14 @@ class SqliteAppPersistence implements AppPersistence {
       return rows.flatMap((row) => {
         if (row.target_external_id === null) {
           this.finalizeEmployeeAbsence(
-            entityId,
-            row.internal_id,
-            sourceSystemId,
-            row.source_external_id,
-            targetSystemId,
-            '',
+            {
+              entityId,
+              internalId: row.internal_id,
+              sourceSystem: sourceSystemId,
+              sourceExternalId: row.source_external_id,
+              targetSystem: targetSystemId,
+              targetExternalId: '',
+            },
           );
           return [];
         }
@@ -2550,16 +2554,11 @@ class SqliteAppPersistence implements AppPersistence {
   }
 
   public finalizeEmployeeAbsence(
-    entityId: string,
-    internalId: string,
-    sourceSystem: string,
-    sourceExternalId: string,
-    targetSystem: string,
-    targetExternalId: string,
+    input: EmployeeAbsenceFinalization,
   ): void {
     this.database.transaction(() => {
-      const sourceSystemId = mappingSystemId(sourceSystem);
-      const targetSystemId = mappingSystemId(targetSystem);
+      const sourceSystemId = mappingSystemId(input.sourceSystem);
+      const targetSystemId = mappingSystemId(input.targetSystem);
       const desired = this.database.prepare(`
         SELECT 1
         FROM desired_projections
@@ -2570,15 +2569,15 @@ class SqliteAppPersistence implements AppPersistence {
           AND target_system_id = ?
           AND source_present = 0
       `).get(
-        entityId,
-        internalId,
+        input.entityId,
+        input.internalId,
         sourceSystemId,
-        sourceExternalId,
+        input.sourceExternalId,
         targetSystemId,
       );
       if (desired === undefined) {
         throw new Error(
-          `Employee ${internalId} is not in a delivered-absence state`,
+          `Employee ${input.internalId} is not in a delivered-absence state`,
         );
       }
 
@@ -2595,16 +2594,16 @@ class SqliteAppPersistence implements AppPersistence {
           AND state = 'MAPPED'
       `);
       archive.run(
-        entityId,
-        internalId,
+        input.entityId,
+        input.internalId,
         sourceSystemId,
-        sourceExternalId,
+        input.sourceExternalId,
       );
       archive.run(
-        entityId,
-        internalId,
+        input.entityId,
+        input.internalId,
         targetSystemId,
-        targetExternalId,
+        input.targetExternalId,
       );
       this.database.prepare(`
         UPDATE desired_projections
@@ -2619,10 +2618,10 @@ class SqliteAppPersistence implements AppPersistence {
           AND target_system_id = ?
           AND source_present = 0
       `).run(
-        entityId,
-        internalId,
+        input.entityId,
+        input.internalId,
         sourceSystemId,
-        sourceExternalId,
+        input.sourceExternalId,
         targetSystemId,
       );
 
@@ -2635,20 +2634,24 @@ class SqliteAppPersistence implements AppPersistence {
         FROM employees
         WHERE manager_employee_id = ? AND deleted_at IS NULL
         LIMIT 1
-      `).get(entityId, internalId, internalId);
+      `).get(
+        input.entityId,
+        input.internalId,
+        input.internalId,
+      );
       if (remainingRole !== undefined) return;
 
       const employee = this.database.prepare(`
         SELECT person_id
         FROM employees
         WHERE id = ? AND deleted_at IS NULL
-      `).get(internalId) as { person_id: string } | undefined;
+      `).get(input.internalId) as { person_id: string } | undefined;
       if (employee === undefined) return;
       this.database.prepare(`
         UPDATE employees
         SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
         WHERE id = ? AND deleted_at IS NULL
-      `).run(internalId);
+      `).run(input.internalId);
       this.database.prepare(`
         UPDATE people
         SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP

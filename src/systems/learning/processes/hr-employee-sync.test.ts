@@ -1140,12 +1140,21 @@ describe('HR Employee bootstrap activation', () => {
     });
     expect(absence.status).toBe('COMPLETE');
 
-    await runHrEmployeeSync({
+    const result = await runHrEmployeeSync({
       appDatabase: database,
       hrEmployeeSource: {
-        listEmployees: () => [hrEmployee],
+        listEmployees: () => [{
+          ...hrEmployee,
+          employeeId: 'EMP-209-CHANGED',
+          firstName: 'Returned',
+          email: 'returned@example.com',
+        }],
       },
       syncRunId: 'normal-sync-returning-present',
+    });
+    expect(result).toMatchObject({
+      status: 'COMPLETE',
+      reviewCount: 0,
     });
 
     expect(database.prepare(`
@@ -1165,6 +1174,25 @@ describe('HR Employee bootstrap activation', () => {
     `).get()).toEqual({
       count: 1,
       deleted_at: null,
+    });
+    expect(database.prepare(`
+      SELECT employee_id FROM employees WHERE id = ?
+    `).get(original.internal_id)).toEqual({
+      employee_id: 'emp-209-changed',
+    });
+    await processPendingTriggers(database);
+    expect(database.prepare(`
+      SELECT operation, target_id, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({
+      operation: 'learning.updateEmployee',
+      target_id: 'learning-209',
+      transformed_payload: JSON.stringify({
+        employeeId: 'emp-209-changed',
+        firstName: 'Returned',
+        email: 'returned@example.com',
+      }),
     });
   });
 });

@@ -248,7 +248,10 @@ reconciliation, and Action aggregate phases remain Planned.
 
 ### Deactivation
 
-**Status: Planned.** A destination-system operation that makes an external entity inactive while preserving the target's record for audit or recovery.
+**Status: Current for Learning Employees.** A destination-system operation
+that makes an external entity inactive while preserving the target's record
+for audit or recovery. For authoritative HR absence, source and target
+mappings remain active until deactivation succeeds or is already satisfied.
 
 ### Mapping Archival
 

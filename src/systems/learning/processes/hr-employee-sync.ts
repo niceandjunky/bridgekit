@@ -228,6 +228,27 @@ export async function runHrEmployeeSync(
             'MAPPED',
           ) === internalId,
         );
+        if (targetLog === undefined) {
+          const archivedTarget = targetLogs.find((candidate) =>
+            database.findReconciliationIdentity(
+              'entity-employee',
+              candidate,
+              'ARCHIVED',
+            ) === internalId,
+          );
+          if (archivedTarget !== undefined) {
+            database.replaceReconciliationMapping(
+              'entity-employee',
+              archivedTarget,
+              internalId,
+            );
+            targetLog = archivedTarget;
+            database.markSyncLogsState(
+              [sourceLog, archivedTarget],
+              'MAPPED',
+            );
+          }
+        }
         const targetLogId = targetLog?.id;
         const competingMatches = targetLogId === undefined
           ? []
