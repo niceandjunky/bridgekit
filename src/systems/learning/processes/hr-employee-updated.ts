@@ -21,10 +21,14 @@ import type { ContractRegistry } from '../../contracts/types.js';
 import {
   toLearningEmployeeUpdatePayload,
 } from '../entities/employee.js';
+import {
+  resolveHrEmployeeIdentity,
+} from './hr-employee-identity.js';
 
 interface PreparedEmployeeUpdate {
   update: CanonicalEmployee;
   canonicalEmployeeId: string;
+  needsHrMappingRekey: boolean;
   learningEmployeeId: string;
   managerLearningId?: string;
 }
@@ -47,13 +51,11 @@ export class HrEmployeeUpdatedToLearningAdapter
       'update',
       this.contractRegistry,
     );
-    const canonicalEmployeeId = await context.appClient
-      .resolveCanonicalIdentity(
-        'entity-employee',
-        'hr',
-        String(update.systemRecordId),
-      );
-    if (canonicalEmployeeId === null) {
+    const resolvedIdentity = await resolveHrEmployeeIdentity(
+      context.appClient,
+      update,
+    );
+    if (resolvedIdentity === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
@@ -64,7 +66,7 @@ export class HrEmployeeUpdatedToLearningAdapter
     }
     const learningEmployeeId = await context.appClient.resolveMapping(
       'entity-employee',
-      canonicalEmployeeId,
+      resolvedIdentity.canonicalId,
       this.targetSystem,
     );
     if (learningEmployeeId === null) {
@@ -79,7 +81,8 @@ export class HrEmployeeUpdatedToLearningAdapter
     if (update.managerSystemRecordId === undefined) {
       return {
         update,
-        canonicalEmployeeId: String(canonicalEmployeeId),
+        canonicalEmployeeId: resolvedIdentity.canonicalId,
+        needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
         learningEmployeeId: String(learningEmployeeId),
       };
     }
@@ -115,7 +118,8 @@ export class HrEmployeeUpdatedToLearningAdapter
 
     return {
       update,
-      canonicalEmployeeId: String(canonicalEmployeeId),
+      canonicalEmployeeId: resolvedIdentity.canonicalId,
+      needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
       learningEmployeeId: String(learningEmployeeId),
       managerLearningId: String(managerLearningId),
     };
@@ -129,6 +133,14 @@ export class HrEmployeeUpdatedToLearningAdapter
     return {
       operation: 'learning.updateEmployee',
       targetId: prepared.learningEmployeeId,
+      ...(prepared.needsHrMappingRekey ? {
+        mappingRekeyIntent: {
+          entityId: 'entity-employee',
+          internalId: prepared.canonicalEmployeeId,
+          system: 'hr',
+          externalId: String(prepared.update.systemRecordId),
+        },
+      } : {}),
       ...(prepared.update.employeeId === undefined ? {} : {
         projectionIntent: {
           entity: 'Employee',

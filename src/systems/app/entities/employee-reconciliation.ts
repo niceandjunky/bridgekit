@@ -157,6 +157,35 @@ export async function reconcileEmployeeRecords(
         dependencies.recordSchema ?? TargetEmployeeSchema,
       ),
     );
+    database.transaction(() => {
+      for (const parsed of source) {
+        const employeeId = stringValue(parsed.record.employeeId);
+        if (
+          employeeId === undefined ||
+          findActiveIdentity(database, dependencies, parsed.log) !== undefined
+        ) {
+          continue;
+        }
+        const legacyIdentity = findActiveIdentity(
+          database,
+          dependencies,
+          { ...parsed.log, external_id: employeeId },
+        );
+        if (legacyIdentity !== undefined) {
+          database.replaceReconciliationMapping(
+            dependencies.entityId,
+            parsed.log,
+            legacyIdentity,
+          );
+          entityPersistence.updateProjection(
+            database,
+            'Employee',
+            legacyIdentity,
+            { employeeId },
+          );
+        }
+      }
+    })();
     const candidateGroups = source.map((sourceRecord) => ({
       source: sourceRecord,
       candidates: target

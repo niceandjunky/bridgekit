@@ -48,6 +48,12 @@ interface ProcessReactionOutputBase {
     readonly internalId: AppIdentifier;
     readonly projection: Readonly<Record<string, unknown>>;
   };
+  readonly mappingRekeyIntent?: {
+    readonly entityId: AppIdentifier;
+    readonly internalId: AppIdentifier;
+    readonly system: string;
+    readonly externalId: AppIdentifier;
+  };
 }
 
 export type ProcessReactionOutput = ProcessReactionOutputBase & (

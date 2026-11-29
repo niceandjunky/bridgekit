@@ -157,6 +157,11 @@ export interface AppPersistence {
     entityId: string,
     mapping: ReconciliationMappingUpdate,
   ): void;
+  replaceReconciliationMapping(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): void;
   archiveSupersededReconciliationMappings(
     entityId: string,
     logs: readonly PersistedSyncLog[],
@@ -876,6 +881,19 @@ class SqliteAppPersistence implements AppPersistence {
       log.external_id,
       log.identifier,
       state,
+    );
+  }
+
+  public replaceReconciliationMapping(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): void {
+    this.replaceMapping(
+      entityId,
+      internalId,
+      log.system_id,
+      log.external_id,
     );
   }
 

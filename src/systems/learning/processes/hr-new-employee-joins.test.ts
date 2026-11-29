@@ -46,6 +46,29 @@ function context(appClient: MockAppClient): ProcessReactionContext {
 }
 
 describe('HrNewEmployeeJoinsToLearningAdapter', () => {
+  it('rekeys a legacy HR business-ID mapping to the generated record ID', async () => {
+    const appClient = new MockAppClient([{
+      entity_id: 'entity-employee',
+      internal_id: 'canonical-employee-42',
+      target_system: 'hr',
+      external_id: 'emp-42',
+    }]);
+    const adapter = new HrNewEmployeeJoinsToLearningAdapter();
+    const source = trigger({ managerId: undefined });
+    const adapterContext = context(appClient);
+
+    const prepared = await adapter.prepare(source, adapterContext);
+
+    expect(adapter.transform(source, prepared, adapterContext)).toMatchObject({
+      mappingRekeyIntent: {
+        entityId: 'entity-employee',
+        internalId: 'canonical-employee-42',
+        system: 'hr',
+        externalId: '42',
+      },
+    });
+  });
+
   it('keeps the HR system record ID separate from the business employeeId', async () => {
     const appClient = new MockAppClient();
     const adapter = new HrNewEmployeeJoinsToLearningAdapter();

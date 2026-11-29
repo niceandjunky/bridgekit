@@ -21,10 +21,14 @@ import type { ContractRegistry } from '../../contracts/types.js';
 import {
   toLearningEmployeeCreatePayload,
 } from '../entities/employee.js';
+import {
+  resolveHrEmployeeIdentity,
+} from './hr-employee-identity.js';
 
 interface PreparedEmployee {
   employee: CanonicalEmployee;
   canonicalEmployeeId?: string;
+  needsHrMappingRekey?: boolean;
   managerCanonicalId?: string;
   managerLearningId?: string;
 }
@@ -84,16 +88,18 @@ export class HrNewEmployeeJoinsToLearningAdapter
     }
 
     toLearningEmployeeCreatePayload(employee, managerLearningId);
-    const canonicalEmployeeId = await context.appClient.resolveCanonicalIdentity(
-      'entity-employee',
-      'hr',
-      String(employee.systemRecordId),
+    const resolvedIdentity = await resolveHrEmployeeIdentity(
+      context.appClient,
+      employee,
     );
     return {
       employee,
-      ...(canonicalEmployeeId === null
+      ...(resolvedIdentity === null
         ? {}
-        : { canonicalEmployeeId: String(canonicalEmployeeId) }),
+        : {
+            canonicalEmployeeId: resolvedIdentity.canonicalId,
+            needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
+          }),
       ...(managerCanonicalId === undefined ? {} : { managerCanonicalId }),
       managerLearningId,
     };
@@ -134,6 +140,17 @@ export class HrNewEmployeeJoinsToLearningAdapter
           ...mappingIntent,
           internalId: prepared.canonicalEmployeeId,
         },
+        ...(prepared.needsHrMappingRekey === true &&
+          prepared.canonicalEmployeeId !== undefined
+          ? {
+              mappingRekeyIntent: {
+                entityId: 'entity-employee',
+                internalId: prepared.canonicalEmployeeId,
+                system: 'hr',
+                externalId: String(prepared.employee.systemRecordId),
+              },
+            }
+          : {}),
       };
     }
     return {

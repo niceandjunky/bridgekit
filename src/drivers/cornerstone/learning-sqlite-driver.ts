@@ -14,7 +14,7 @@ import type {
 import { unsupportedLearningOperation } from './learning-operation.js';
 
 const createEmployeeSchema = z.object({
-  employeeId: z.string().min(1).optional(),
+  employeeId: z.string().min(1),
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   email: z.email(),
@@ -113,7 +113,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       )
     `).run({
       ...payload,
-      employeeId: payload.employeeId ?? null,
+      employeeId: payload.employeeId,
       department: payload.department ?? null,
       startDate: payload.startDate ?? null,
       managerId: payload.managerId ?? null,
