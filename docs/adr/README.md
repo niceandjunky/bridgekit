@@ -12,11 +12,11 @@
 - [ADR-0004](./0004-webhook-handler-decomposition.md): webhook handler decomposition.
 - [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): asynchronous Trigger Processing and independent Action Delivery retries.
 - [ADR-0007](./0007-system-connections-and-delivery-drivers.md): System Connections, Action Delivery Drivers, and the Direct-SQL boundary.
+- [ADR-0008](./0008-canonical-entity-contract-registry.md): canonical entity definitions, APP identity projections, system contracts, and mapping boundaries.
 
 ## Planned design
 
 - [ADR-0005](./0005-pluggable-multi-system-architecture.md): target multi-system mapping, polling, and reconciliation design. Its Planned sections are not Current runtime claims.
-- [ADR-0008](./0008-canonical-entity-contract-registry.md): canonical entity definitions, APP identity projections, system contracts, and mapping boundaries. Its implementation is not yet Current.
 - [ADR-0009](./0009-engine-systems-and-drivers-ownership.md): target module ownership and public extension seam. Its repository-wide reorganization is not yet Current.
 - [ADR-0010](./0010-poll-and-sync-process.md): scheduled Poll & Sync orchestration, bootstrap duplicate prevention, reconciliation, and action-generation boundaries. This is accepted Planned design, not Current runtime.
 
