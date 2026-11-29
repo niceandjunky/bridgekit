@@ -73,7 +73,7 @@ export class SyncScheduleService {
       definition.enabled ? 1 : 0,
       nextDueAt.toISOString(),
     );
-    if (this.hasActiveBootstrap(definition.processName)) {
+    if (this.requiresBootstrap(definition.processName)) {
       this.database.prepare(`
         UPDATE sync_schedules
         SET enabled = 0, updated_at = CURRENT_TIMESTAMP
@@ -111,7 +111,7 @@ export class SyncScheduleService {
       if (
         schedule === undefined ||
         !schedule.enabled ||
-        this.hasActiveBootstrap(processName)
+        this.requiresBootstrap(processName)
       ) {
         return undefined;
       }
@@ -200,7 +200,7 @@ export class SyncScheduleService {
 
     return this.database.transaction(() => {
       const schedule = this.loadScheduleOrThrow(processName);
-      if (this.hasActiveBootstrap(processName)) {
+      if (this.requiresBootstrap(processName)) {
         return undefined;
       }
       if (schedule.activeRunId !== undefined) {
@@ -306,14 +306,8 @@ export class SyncScheduleService {
 
   }
 
-  private hasActiveBootstrap(processName: string): boolean {
-    return this.database.prepare(`
-      SELECT 1
-      FROM sync_bootstrap_runs
-      WHERE process_name = ?
-        AND status IN ('BOOTSTRAPPING', 'AWAITING_REVIEW')
-      LIMIT 1
-    `).get(processName) !== undefined;
+  private requiresBootstrap(processName: string): boolean {
+    return this.database.isSyncBootstrapRequired(processName);
   }
 
   private loadSchedule(processName: string): SyncScheduleRegistration | undefined {

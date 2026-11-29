@@ -40,6 +40,12 @@ export interface SyncBootstrapReport {
   counts: SyncBootstrapCounts;
 }
 
+export interface PersistedSyncBootstrapRun {
+  id: string;
+  syncRunId: string;
+  status: 'BOOTSTRAPPING' | 'AWAITING_REVIEW' | 'SUCCESS' | 'FAILED';
+}
+
 export interface BeginSyncBootstrapInput {
   bootstrapRunId: string;
   processName: string;
@@ -59,4 +65,8 @@ export interface SyncBootstrapPersistence
   beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
   completeSyncBootstrap(report: SyncBootstrapReport): void;
   failSyncBootstrap(bootstrapRunId: string, message: string): void;
+  getLatestSyncBootstrapRun(
+    processName: string,
+  ): PersistedSyncBootstrapRun | undefined;
+  isSyncBootstrapRequired(processName: string): boolean;
 }

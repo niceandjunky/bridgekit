@@ -33,6 +33,17 @@ export interface ServerRuntime {
   close(): Promise<void>;
 }
 
+const defaultSyncSchedules: readonly SyncScheduleDefinition[] = [{
+  processName: 'hr-employees-learning',
+  sourceSystem: 'hr',
+  eventType: 'sync-schedule',
+  recurrence: {
+    type: 'daily',
+    localTime: '01:00',
+  },
+  timeZone: 'UTC',
+}];
+
 /**
  * Main server initialization function
  */
@@ -41,7 +52,9 @@ export async function main(
 ): Promise<ServerRuntime> {
   const bootstrapContext = await (
     options.bootstrapApplication
-      ?? (() => bootstrap({ syncSchedules: options.syncSchedules }))
+      ?? (() => bootstrap({
+        syncSchedules: options.syncSchedules ?? defaultSyncSchedules,
+      }))
   )();
   const { database: db, scheduler } = bootstrapContext;
   const fastify = (options.createServer ?? (() => Fastify()))();

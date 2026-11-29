@@ -537,7 +537,19 @@ describe('employee Sync Bootstrap', () => {
     };
 
     const first = await runEmployeeBootstrap(options);
-    const retried = await runEmployeeBootstrap(options);
+    const retried = await runEmployeeBootstrap({
+      ...options,
+      hrEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('HR source is unavailable during retry');
+        },
+      },
+      learningEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('Learning source is unavailable during retry');
+        },
+      },
+    });
 
     expect(retried.records).toEqual(first.records);
     expect(retried.counts).toEqual(first.counts);

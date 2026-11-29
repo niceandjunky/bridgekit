@@ -39,6 +39,14 @@ export async function pollEmployeeSnapshot(
     if (!options.appDatabase.open) {
       throw new Error('APP database is unavailable');
     }
+    const completed = options.appDatabase.getCompletedPollingRun(
+      options.systemId,
+      options.entityId,
+      options.syncRunId,
+    );
+    if (completed !== undefined) {
+      return completed;
+    }
     options.appDatabase.ensurePollingEntities(
       {
         id: options.systemId,

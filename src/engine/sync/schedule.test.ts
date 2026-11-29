@@ -68,7 +68,7 @@ describe('SyncScheduleService', () => {
 
     expect(schedule).toMatchObject({
       processName: 'hr-employees-learning',
-      enabled: true,
+      enabled: false,
       nextDueAt: '2026-01-10T01:00:00.000Z',
     });
   });

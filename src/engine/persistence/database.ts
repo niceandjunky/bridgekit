@@ -30,6 +30,7 @@ import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
 import type {
   BeginSyncBootstrapInput,
   SyncBootstrapReport,
+  PersistedSyncBootstrapRun,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import type {
@@ -194,6 +195,10 @@ export interface AppPersistence {
   beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
   completeSyncBootstrap(report: SyncBootstrapReport): void;
   failSyncBootstrap(bootstrapRunId: string, message: string): void;
+  getLatestSyncBootstrapRun(
+    processName: string,
+  ): PersistedSyncBootstrapRun | undefined;
+  isSyncBootstrapRequired(processName: string): boolean;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
     systemId: string,
@@ -204,6 +209,11 @@ export interface AppPersistence {
     systemId: string,
     entityId: string,
   ): PersistedSyncLog[];
+  getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined;
   markDesiredProjectionsAbsent(
     entityId: string,
     sourceSystemId: string,
@@ -978,6 +988,46 @@ class SqliteAppPersistence implements AppPersistence {
     `).run(message, bootstrapRunId);
   }
 
+  public getLatestSyncBootstrapRun(
+    processName: string,
+  ): PersistedSyncBootstrapRun | undefined {
+    const row = this.database.prepare(`
+      SELECT id, sync_run_id, status
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+      ORDER BY started_at DESC, rowid DESC
+      LIMIT 1
+    `).get(processName) as
+      | { id: string; sync_run_id: string; status: PersistedSyncBootstrapRun['status'] }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : {
+          id: row.id,
+          syncRunId: row.sync_run_id,
+          status: row.status,
+        };
+  }
+
+  public isSyncBootstrapRequired(processName: string): boolean {
+    const active = this.database.prepare(`
+      SELECT 1
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+        AND status IN ('BOOTSTRAPPING', 'AWAITING_REVIEW')
+      LIMIT 1
+    `).get(processName);
+    if (active !== undefined) return true;
+    if (processName !== 'hr-employees-learning') return false;
+    return this.database.prepare(`
+      SELECT 1
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+        AND status = 'SUCCESS'
+      LIMIT 1
+    `).get(processName) === undefined;
+  }
+
   public listLatestSyncLogs(
     systemId: string,
     entityId: string,
@@ -1034,6 +1084,34 @@ class SqliteAppPersistence implements AppPersistence {
       LIMIT 1
     `).get(systemId, entityId) as { id: string } | undefined;
     return pollingRun?.id;
+  }
+
+  public getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined {
+    const completed = this.database.prepare(`
+      SELECT poll.id, poll.record_count
+      FROM polling_runs AS poll
+      WHERE poll.id = (
+        SELECT log.polling_run_id
+        FROM sync_logs AS log
+        WHERE log.system_id = ?
+          AND log.entity_id = ?
+          AND log.sync_run_id = ?
+        LIMIT 1
+      )
+        AND poll.status = 'SUCCESS'
+    `).get(systemId, entityId, syncRunId) as
+      | { id: string; record_count: number }
+      | undefined;
+    return completed === undefined
+      ? undefined
+      : {
+          pollingRunId: completed.id,
+          recordCount: completed.record_count,
+        };
   }
 
   public findReconciliationIdentity(
