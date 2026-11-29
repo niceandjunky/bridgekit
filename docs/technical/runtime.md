@@ -68,7 +68,9 @@ Bootstrap schedules:
 - `action-delivery-worker` every `PROCESSING_INTERVAL_SECONDS`;
 - `cleanup-worker` every `CLEANUP_INTERVAL_SECONDS`.
 
-There is no **Current** polling, reconciliation, Core shipping, or delivery-replay worker.
+There is no **Current** polling, reconciliation, Core shipping, or delivery-replay
+worker. The accepted Planned runtime model is the
+[Poll & Sync specification](./polling-and-sync.md).
 
 ### Trigger Processing
 

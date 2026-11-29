@@ -26,6 +26,7 @@ SELECT '  SELECT status, COUNT(*) FROM triggers GROUP BY status;' as '';
 SELECT '  SELECT * FROM triggers WHERE id = ''transaction-id-here'';' as '';
 SELECT '  SELECT * FROM dedup_cache ORDER BY seen_at DESC LIMIT 10;' as '';
 SELECT '  .schema triggers' as '';
+SELECT '  Operator guide: docs/technical/database-queries.md' as '';
 SELECT '  .quit' as '';
 EOF
 

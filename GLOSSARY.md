@@ -8,7 +8,10 @@
 
 ### Trigger
 
-An immutable record of one event received from a source system. Its raw source payload enters Trigger Processing, which may produce zero or more Actions.
+An immutable input occurrence from which zero or more Actions may be produced. A
+Trigger may originate from an external source event or a registered schedule and
+retains the source, occurrence identity, and validated input needed to reconstruct
+its lineage.
 
 ### Action
 
@@ -38,7 +41,7 @@ A transport-specific implementation that executes one destination Action for a S
 
 The audit model for one integration:
 
-1. **Trigger** records the immutable source event.
+1. **Trigger** records the immutable input occurrence.
 2. **Action** records each durable destination operation.
 3. **Result** records each Action's current delivery outcome and retry state.
 
@@ -192,15 +195,59 @@ The identity-ledger boundary used by Adapters and mapping persistence. Its Curre
 
 ### Sync Log
 
-**Status: Planned.** A durable snapshot record of an external system record fetched for comparison and reconciliation.
+**Status: Planned.** One external-system record observed within a Poll Run snapshot. Sync Logs are eligible for reconciliation only after their Poll Run is explicitly complete.
+
+### Sync Process Definition
+
+**Status: Planned.** The reusable declaration of one synchronization between a source System, target System, and Canonical Entity Definition. It owns field, authority, matching, schedule, safety, and lifecycle policy rather than representing a particular execution.
+
+### Sync Schedule
+
+**Status: Planned.** The registered recurrence and persisted scheduling state for a Sync Process Definition. One schedule occurrence produces at most one Sync Run.
+
+### Sync Run
+
+**Status: Planned.** One immutable occurrence of a Sync Process Definition, identified by its schedule and scheduled instant. It records the end-to-end outcome of polling, reconciliation, and any Actions produced.
+
+### Poll Run
+
+**Status: Planned.** One durable attempt to acquire a complete external-system snapshot for a Sync Run. A Poll Run is complete only after every expected record and page has been validated.
+
+### Reconciliation Run
+
+**Status: Planned.** One comparison of complete snapshots or current identity evidence that classifies records, proposes mappings, and creates the desired Action plan for a Sync Run.
+
+### Sync Bootstrap
+
+**Status: Planned.** The gated first-use reconciliation in which source and target snapshots are compared before normal synchronization is enabled. Bootstrap produces mappings and a dry-run plan but no delivered Actions until explicitly approved.
+
+### Desired Projection
+
+**Status: Planned.** The current source-authoritative values a target System should represent for one canonical identity.
+
+### Delivered Projection
+
+**Status: Planned.** The last projection known to have been delivered successfully to a target System.
+
+### Deactivation
+
+**Status: Planned.** A destination-system operation that makes an external entity inactive while preserving the target's record for audit or recovery.
+
+### Mapping Archival
+
+**Status: Planned.** The transition that retains a superseded or absent System Mapping as historical evidence but removes it from active identity resolution.
 
 ### Polling Worker
 
-**Status: Planned.** A worker that fetches external-system records and appends Sync Log entries.
+**Status: Planned.** The polling responsibility within the Sync Worker. It fetches external-system records and publishes a complete Poll Run with its Sync Logs.
 
 ### Reconciliation Worker
 
-**Status: Planned.** A worker that compares external snapshots, proposes identity matches, and maintains canonical mappings.
+**Status: Planned.** The reconciliation responsibility within the Sync Worker. It compares external snapshots, classifies identity evidence, and proposes canonical mappings and destination Actions.
+
+### Sync Worker
+
+**Status: Planned.** A worker that advances one leased Sync Run through polling, reconciliation, and durable Action-set creation. It does not perform Action Delivery.
 
 ### Reconciliation State
 
