@@ -26,6 +26,7 @@ import type {
 } from './employee.js';
 import {
   deriveEmployeeMatchingRules,
+  EmployeeMatchingRules,
   getFullMatchAlternatives,
   matchRecords,
   normaliseIdentityValue,
@@ -150,12 +151,13 @@ export async function reconcileEmployeeRecords(
     const sourceLogs = selectLatestSyncLogs(database, dependencies, true);
     const targetLogs = selectLatestSyncLogs(database, dependencies, false);
     const source = sourceLogs.map((log) =>
-      parseEmployeeSyncLog(log, dependencies.recordSchema),
+      parseEmployeeSyncLog(log, dependencies.recordSchema, matchingRules),
     );
     const target = targetLogs.map((log) =>
       parseEmployeeSyncLog(
         log,
         dependencies.recordSchema ?? TargetEmployeeSchema,
+        matchingRules,
       ),
     );
     const duplicateLogIds = new Set([
@@ -597,11 +599,16 @@ function selectLatestSyncLogs(
 function parseEmployeeSyncLog(
   log: PersistedSyncLog,
   recordSchema: z.ZodType<Record<string, unknown>> = EmployeeSchema,
+  matchingRules: MatchingRules = EmployeeMatchingRules,
 ): ParsedSyncLog {
   const payload: unknown = JSON.parse(log.payload);
   if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
     const record = { ...(payload as Record<string, unknown>) };
-    for (const field of ['employeeId', 'email', 'firstName', 'lastName']) {
+    const identityFields = new Set([
+      ...getFullMatchAlternatives(matchingRules).flat(),
+      ...matchingRules.partialMatch,
+    ]);
+    for (const field of identityFields) {
       if (typeof record[field] === 'string' && record[field].trim().length === 0) {
         delete record[field];
       }

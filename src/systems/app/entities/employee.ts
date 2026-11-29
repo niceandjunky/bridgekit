@@ -16,8 +16,10 @@ import {
   type NormalisationPolicy,
 } from '../../contracts/types.js';
 
+export type MatchingAlternative = string[];
+
 export interface MatchingRules {
-  fullMatch: string[] | string[][];
+  fullMatch: MatchingAlternative | MatchingAlternative[];
   partialMatch: string[];
   normalisation?: Partial<Record<string, NormalisationPolicy>>;
   authoritativeSystems?: Partial<Record<string, string[]>>;
@@ -76,7 +78,7 @@ export const employeeEntityDefinition = defineCanonicalEntity({
 const matchingRulesSchema = z
   .object({
     fullMatch: z.union([
-      z.array(z.string().min(1)).min(1),
+      z.array(z.string().min(1)),
       z.array(z.array(z.string().min(1)).min(1)).min(1),
     ]),
     partialMatch: z.array(z.string().min(1)),
@@ -90,6 +92,13 @@ const matchingRulesSchema = z
     ).optional(),
   })
   .superRefine((rules, context) => {
+    if (rules.fullMatch.length === 0 && rules.partialMatch.length === 0) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Matching rules require a full or partial field',
+        path: ['fullMatch'],
+      });
+    }
     const fullMatchAlternatives =
       rules.fullMatch.length > 0 && Array.isArray(rules.fullMatch[0])
         ? rules.fullMatch as string[][]
@@ -194,7 +203,7 @@ export const EmployeeMatchingRules = deriveEmployeeMatchingRules();
 
 export function getFullMatchAlternatives(
   rules: Pick<MatchingRules, 'fullMatch'>,
-): string[][] {
+): MatchingAlternative[] {
   if (rules.fullMatch.length === 0) {
     return [];
   }

@@ -289,6 +289,16 @@ describe('employee matching rules', () => {
     });
   });
 
+  it('loads partial-only rules for future entity definitions', () => {
+    expect(loadMatchingRules({
+      fullMatch: [],
+      partialMatch: ['email'],
+    })).toEqual({
+      fullMatch: [],
+      partialMatch: ['email'],
+    });
+  });
+
   it('allows the same field in full and partial match lists', () => {
     expect(
       loadMatchingRules({
