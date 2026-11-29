@@ -243,6 +243,7 @@ export interface AppPersistence {
   completeSyncProcess(
     input: CompleteSyncProcessInput,
   ): void;
+  updateSyncProcessDeliveryStatus(transactionId: string): void;
   updateSyncBootstrapDeliveryStatus(transactionId: string): void;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
@@ -1944,6 +1945,25 @@ class SqliteAppPersistence implements AppPersistence {
   public completeSyncProcess(
     input: CompleteSyncProcessInput,
   ): void {
+    const review = this.database.prepare(`
+      SELECT EXISTS (
+        SELECT 1
+        FROM sync_logs
+        WHERE sync_run_id = ?
+          AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
+      ) AS pending
+    `).get(input.syncRunId) as { pending: number };
+    const action = this.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+        AND status != 'SUCCESS'
+    `).get(input.transactionId) as { count: number };
+    const status = input.status === 'PARTIAL' ||
+      review.pending !== 0 ||
+      action.count !== 0
+      ? 'PARTIAL'
+      : 'COMPLETE';
     const completed = this.database.prepare(`
       UPDATE sync_runs
       SET phase = ?,
@@ -1953,7 +1973,7 @@ class SqliteAppPersistence implements AppPersistence {
           lease_expires_at = NULL,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND lease_owner IS NOT NULL
-    `).run(input.status, input.syncRunId);
+    `).run(status, input.syncRunId);
     if (completed.changes !== 1) {
       throw new Error(
         `Sync Run ${input.syncRunId} is no longer actively leased`,
@@ -1972,6 +1992,44 @@ class SqliteAppPersistence implements AppPersistence {
         `Schedule did not release active Sync Run ${input.syncRunId}`,
       );
     }
+  }
+
+  public updateSyncProcessDeliveryStatus(transactionId: string): void {
+    const row = this.database.prepare(`
+      SELECT sync_runs.id, sync_runs.phase
+      FROM sync_runs
+      WHERE sync_runs.trigger_id = ?
+    `).get(transactionId) as
+      | { id: string; phase: 'COMPLETE' | 'PARTIAL' }
+      | undefined;
+    if (row === undefined) return;
+    const aggregate = this.database.prepare(`
+      SELECT
+        EXISTS (
+          SELECT 1
+          FROM sync_logs
+          WHERE sync_run_id = ?
+            AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
+        ) AS has_review,
+        EXISTS (
+          SELECT 1
+          FROM actions
+          WHERE transaction_id = ?
+            AND status != 'SUCCESS'
+        ) AS has_incomplete_action
+    `).get(row.id, transactionId) as {
+      has_review: number;
+      has_incomplete_action: number;
+    };
+    const phase = aggregate.has_review !== 0 ||
+      aggregate.has_incomplete_action !== 0
+      ? 'PARTIAL'
+      : 'COMPLETE';
+    this.database.prepare(`
+      UPDATE sync_runs
+      SET phase = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(phase, row.id);
   }
 
   public updateSyncBootstrapDeliveryStatus(transactionId: string): void {

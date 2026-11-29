@@ -853,7 +853,7 @@ describe('HR Employee bootstrap activation', () => {
         FROM sync_runs
         WHERE id = ?
       `).get(claim.id)).toMatchObject({
-        phase: 'COMPLETE',
+        phase: 'PARTIAL',
         completed_at: expect.any(String),
       });
       expect(database.prepare(`
@@ -863,6 +863,19 @@ describe('HR Employee bootstrap activation', () => {
       `).get(claim.triggerId)).toEqual({
         operation: 'learning.updateEmployee',
         target_id: 'learning-206',
+      });
+      database.prepare(`
+        UPDATE actions
+        SET status = 'SUCCESS'
+        WHERE transaction_id = ?
+      `).run(claim.triggerId);
+      database.updateSyncProcessDeliveryStatus(claim.triggerId);
+      expect(database.prepare(`
+        SELECT phase
+        FROM sync_runs
+        WHERE id = ?
+      `).get(claim.id)).toEqual({
+        phase: 'COMPLETE',
       });
     } finally {
       rmSync(tempDirectory, { recursive: true, force: true });

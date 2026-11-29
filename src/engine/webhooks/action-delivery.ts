@@ -521,6 +521,7 @@ export class ActionDelivery {
   private failExhausted(action: PendingAction): void {
     this.tarLogger.markActionDeliveryExhausted(this.db, action);
     this.db.updateSyncBootstrapDeliveryStatus(action.transaction_id);
+    this.db.updateSyncProcessDeliveryStatus(action.transaction_id);
   }
 
   private recordStaleAttempt(action: PendingAction): void {
@@ -545,6 +546,7 @@ export class ActionDelivery {
   private recordDeliveryAttempt(record: DeliveryAttemptRecord): void {
     this.tarLogger.recordDeliveryAttempt(this.db, record);
     this.db.updateSyncBootstrapDeliveryStatus(record.transactionId);
+    this.db.updateSyncProcessDeliveryStatus(record.transactionId);
   }
 }
 

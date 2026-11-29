@@ -195,6 +195,7 @@ export interface RecordSyncProcessInput {
 
 export interface CompleteSyncProcessInput {
   syncRunId: string;
+  transactionId: string;
   status: 'COMPLETE' | 'PARTIAL';
 }
 

@@ -117,11 +117,11 @@ export async function processSyncClaim(
     ),
     syncRunId: claim.id,
     triggerId: claim.triggerId,
-    allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
   });
   signal.throwIfAborted();
   database.completeSyncProcess({
     syncRunId: claim.id,
+    transactionId: claim.triggerId,
     status: result.status,
   });
 }
