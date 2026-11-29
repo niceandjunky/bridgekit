@@ -7,6 +7,7 @@ export function unsupportedLearningOperation(
   if (
     operation === 'learning.createEmployee'
     || operation === 'learning.updateEmployee'
+    || operation === 'learning.deactivateEmployee'
   ) {
     return undefined;
   }
