@@ -132,6 +132,15 @@ describe('employee Sync Bootstrap', () => {
     expect(database.prepare(
       'SELECT COUNT(*) AS count FROM actions',
     ).get()).toEqual({ count: 0 });
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM desired_projections',
+    ).get()).toEqual({ count: 0 });
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM people',
+    ).get()).toEqual({ count: 0 });
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM employees',
+    ).get()).toEqual({ count: 0 });
     expect(schedules.claimDue('hr-employees-learning', {
       owner: 'normal-worker',
       now: new Date('2026-01-10T02:00:00.000Z'),

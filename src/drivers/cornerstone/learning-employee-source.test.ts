@@ -60,4 +60,22 @@ describe('HttpLearningEmployeeSource', () => {
       'Learning Employee snapshot pagination loop',
     );
   });
+
+  it('rejects a contract-invalid Employee row', async () => {
+    const source = new HttpLearningEmployeeSource({
+      baseUrl: 'https://learning.example.test',
+      token: 'secret',
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
+        JSON.stringify({
+          employees: [{ id: 42, email: 'not-an-email' }],
+          nextPage: null,
+        }),
+        { status: 200 },
+      )),
+    });
+
+    await expect(source.listEmployees()).rejects.toThrow(
+      'Learning Employee snapshot page is invalid',
+    );
+  });
 });

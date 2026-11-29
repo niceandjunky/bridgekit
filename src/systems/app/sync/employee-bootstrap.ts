@@ -20,9 +20,6 @@ import {
   type EmployeeSnapshotSource,
 } from './employee-snapshot.js';
 import {
-  reconcileEmployeeRecords,
-} from '../entities/employee-reconciliation.js';
-import {
   deriveEmployeeMatchingRules,
   getIdentityFields,
   getFullMatchAlternatives,
@@ -192,17 +189,6 @@ export async function runEmployeeBootstrap(
       TARGET_SYSTEM_ID,
       ENTITY_ID,
     );
-    await reconcileEmployeeRecords({
-      appDatabase: database,
-      sourceSystemId: SOURCE_SYSTEM_ID,
-      targetSystemId: TARGET_SYSTEM_ID,
-      entityId: ENTITY_ID,
-      contractRegistry: options.contractRegistry,
-      syncPolicy: {
-        exclusive: true,
-        fullCoverage: false,
-      },
-    });
     const records = buildBootstrapRecords(
       database,
       sourceLogs,
@@ -236,7 +222,15 @@ export async function runEmployeeBootstrap(
       records,
       counts,
     };
-    database.completeSyncBootstrap(report);
+    database.transaction(() => {
+      persistBootstrapMappings(
+        database,
+        sourceLogs,
+        targetLogs,
+        report,
+      );
+      database.completeSyncBootstrap(report);
+    })();
     return report;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -342,7 +336,13 @@ function buildBootstrapRecords(
 
   for (const sourceRecord of source) {
     if (!classifiedIds.has(sourceRecord.log.id)) {
-      records.push(targetEmployeeSchema.safeParse(sourceRecord.record).success
+      records.push(duplicateIds.has(sourceRecord.log.id)
+        ? reviewRecord(
+            sourceRecord.log,
+            'DUPLICATE_IDENTITY_EVIDENCE',
+            [],
+          )
+        : targetEmployeeSchema.safeParse(sourceRecord.record).success
         ? {
             systemId: SOURCE_SYSTEM_ID,
             externalId: sourceRecord.log.external_id,
@@ -360,17 +360,91 @@ function buildBootstrapRecords(
 
   for (const targetRecord of target) {
     if (!classifiedIds.has(targetRecord.log.id)) {
-      records.push({
-        systemId: TARGET_SYSTEM_ID,
-        externalId: targetRecord.log.external_id,
-        outcome: 'UNMANAGED',
-        reason: 'TARGET_ONLY',
-        candidateIds: [],
-      });
+      records.push(duplicateIds.has(targetRecord.log.id)
+        ? reviewRecord(
+            targetRecord.log,
+            'DUPLICATE_IDENTITY_EVIDENCE',
+            [],
+          )
+        : {
+            systemId: TARGET_SYSTEM_ID,
+            externalId: targetRecord.log.external_id,
+            outcome: 'UNMANAGED',
+            reason: 'TARGET_ONLY',
+            candidateIds: [],
+          });
     }
   }
 
   return records.sort(compareBootstrapRecords);
+}
+
+function persistBootstrapMappings(
+  database: SyncBootstrapPersistence,
+  sourceLogs: readonly PersistedSyncLog[],
+  targetLogs: readonly PersistedSyncLog[],
+  report: SyncBootstrapReport,
+): void {
+  const logs = new Map(
+    [...sourceLogs, ...targetLogs].map((log) => [
+      `${log.system_id}:${log.external_id}`,
+      log,
+    ]),
+  );
+  for (const record of report.records.filter(
+    ({ systemId, outcome }) =>
+      systemId === SOURCE_SYSTEM_ID && outcome === 'AUTO_MATCH',
+  )) {
+    const sourceLog = logs.get(`${SOURCE_SYSTEM_ID}:${record.externalId}`);
+    const targetLog = logs.get(
+      `${TARGET_SYSTEM_ID}:${record.candidateIds[0]}`,
+    );
+    if (sourceLog === undefined || targetLog === undefined) {
+      throw new Error(
+        `Automatic match ${record.externalId} has no complete candidate`,
+      );
+    }
+    const sourceIdentity = database.findReconciliationIdentity(
+      ENTITY_ID,
+      sourceLog,
+      'ACTIVE',
+    );
+    const targetIdentity = database.findReconciliationIdentity(
+      ENTITY_ID,
+      targetLog,
+      'ACTIVE',
+    );
+    if (
+      sourceIdentity !== undefined &&
+      targetIdentity !== undefined &&
+      sourceIdentity !== targetIdentity
+    ) {
+      throw new Error(
+        `Automatic match ${record.externalId} has conflicting mappings`,
+      );
+    }
+    const internalId = sourceIdentity ?? targetIdentity ?? randomUUID();
+    for (const log of [sourceLog, targetLog]) {
+      database.upsertReconciliationMapping(ENTITY_ID, {
+        log,
+        internalId,
+        state: 'MAPPED',
+      });
+    }
+  }
+
+  for (const record of report.records) {
+    const log = logs.get(`${record.systemId}:${record.externalId}`);
+    if (log === undefined) continue;
+    database.markSyncLogsState(
+      [log],
+      record.outcome === 'AUTO_MATCH'
+        ? 'MAPPED'
+        : record.outcome === 'PENDING_MANUAL_REVIEW'
+          ? 'PENDING_MANUAL_REVIEW'
+          : 'UNMAPPED',
+    );
+  }
 }
 
 interface CandidateEdge {

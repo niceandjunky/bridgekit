@@ -4,9 +4,20 @@ import { ApiDriver } from '../api/api-driver.js';
 import { staticBearerAuthentication } from '../api/authentication.js';
 import type { PaginationPolicy } from '../api/pagination.js';
 
+const learningEmployeeRecordSchema = z.object({
+  id: z.union([z.string().trim().min(1), z.number().int()]),
+  employeeId: z.union([z.string(), z.number()]).optional(),
+  email: z.string().email().optional(),
+  firstName: z.string().optional(),
+  lastName: z.string().optional(),
+  department: z.string().optional(),
+  startDate: z.string().optional(),
+  managerId: z.union([z.string(), z.number()]).optional(),
+}).passthrough();
+
 const learningEmployeePageSchema = z.object({
-  employees: z.array(z.record(z.string(), z.unknown())).optional(),
-  data: z.array(z.record(z.string(), z.unknown())).optional(),
+  employees: z.array(learningEmployeeRecordSchema).optional(),
+  data: z.array(learningEmployeeRecordSchema).optional(),
   nextPage: z.union([z.string(), z.number()]).nullable().optional(),
 });
 
@@ -56,6 +67,11 @@ export class HttpLearningEmployeeSource implements LearningEmployeeSource {
         error.message.startsWith('Pagination policy repeated URL')
       ) {
         throw new Error('Learning Employee snapshot pagination loop', {
+          cause: error,
+        });
+      }
+      if (error instanceof z.ZodError) {
+        throw new Error('Learning Employee snapshot page is invalid', {
           cause: error,
         });
       }
