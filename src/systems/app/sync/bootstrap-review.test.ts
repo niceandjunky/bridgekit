@@ -280,6 +280,30 @@ describe('bootstrap review', () => {
       reviewer: 'ownership-operator',
       reason: 'Target-only record remains unmanaged.',
     });
+    const unrelated = await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: 'unrelated-bootstrap',
+      syncRunId: 'unrelated-sync',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 90,
+          employeeId: 'EMP-90',
+          firstName: 'Unrelated',
+          lastName: 'Source',
+          email: 'unrelated-source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'unrelated-learning',
+          employeeId: 'EMP-90',
+          firstName: 'Unrelated',
+          lastName: 'Source',
+          email: 'unrelated-target@example.com',
+        }],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
 
     const refreshed = await runEmployeeBootstrap({
       appDatabase: database,
@@ -304,6 +328,7 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
+    expect(unrelated.targetPollingRunId).not.toBe(initial.targetPollingRunId);
     expect(refreshed.targetPollingRunId).toBe(initial.targetPollingRunId);
     expect(refreshed.sourcePollingRunId).not.toBe(initial.sourcePollingRunId);
     const reviewCase = database.prepare(`

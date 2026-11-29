@@ -161,12 +161,26 @@ WITH selected AS (
     )
 )
 UPDATE sync_bootstrap_review_cases
-SET state = 'RESOLVED',
+SET state = CASE
+      WHEN json_array_length(candidate_ids) =
+        COALESCE(json_array_length(
+          json_extract(proposal, '$.pairingDecisions')
+        ), 0) + 1
+      THEN 'RESOLVED'
+      ELSE 'OPEN'
+    END,
     decision = 'APPROVE_MAPPING',
     reviewer = 'operator-name-here',
     decision_reason = 'verified reason here',
     decided_at = CURRENT_TIMESTAMP,
-    approval_valid = 1,
+    approval_valid = CASE
+      WHEN json_array_length(candidate_ids) =
+        COALESCE(json_array_length(
+          json_extract(proposal, '$.pairingDecisions')
+        ), 0) + 1
+      THEN 1
+      ELSE 0
+    END,
     approved_source_polling_run_id = (
       SELECT source_polling_run_id
       FROM sync_bootstrap_runs
@@ -181,20 +195,55 @@ SET state = 'RESOLVED',
       proposal,
       '$.approvedSourceSystemRecordId', 'hr-record-id-here',
       '$.approvedTargetSystemRecordId', 'learning-record-id-here',
-      '$.mappingKey', 'System Record ID'
+      '$.mappingKey', 'System Record ID',
+      '$.pairingDecisions',
+      json_insert(
+        COALESCE(json_extract(proposal, '$.pairingDecisions'), json('[]')),
+        '$[#]',
+        json_object(
+          'sourceSystemRecordId', 'hr-record-id-here',
+          'targetSystemRecordId', 'learning-record-id-here',
+          'decision', 'APPROVE_MAPPING',
+          'reviewer', 'operator-name-here',
+          'reason', 'verified reason here'
+        )
+      )
     ),
     updated_at = CURRENT_TIMESTAMP
 WHERE id IN selected
   AND (SELECT COUNT(*) FROM selected) = 2
   AND required_for_activation = 1
-  AND snapshot_status = 'CURRENT';
-SELECT COUNT(*) AS resolved_cases
-FROM sync_bootstrap_review_cases
+  AND snapshot_status = 'CURRENT'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM json_each(COALESCE(
+      json_extract(proposal, '$.pairingDecisions'),
+      json('[]')
+    ))
+    WHERE json_extract(value, '$.sourceSystemRecordId') =
+        'hr-record-id-here'
+      AND json_extract(value, '$.targetSystemRecordId') =
+        'learning-record-id-here'
+  );
+SELECT changes() AS recorded_case_count;
+UPDATE sync_bootstrap_outcomes
+SET proposal = json_set(
+  proposal,
+  '$.approvedMapping',
+  json_object(
+    'sourceSystemRecordId', 'hr-record-id-here',
+    'targetSystemRecordId', 'learning-record-id-here',
+    'mappingKey', 'System Record ID'
+  )
+)
 WHERE bootstrap_run_id = 'bootstrap-run-id-here'
-  AND decision = 'APPROVE_MAPPING'
-  AND reviewer = 'operator-name-here'
-  AND approval_valid = 1;
--- COMMIT only when resolved_cases is 2; otherwise ROLLBACK.
+  AND (
+    (system_id = 'system-hr' AND external_id = 'hr-record-id-here')
+    OR
+    (system_id = 'system-learning'
+     AND external_id = 'learning-record-id-here')
+  );
+-- COMMIT only when recorded_case_count is 2; otherwise ROLLBACK.
 ```
 
 Reject an exact pairing with the same two-row selection guard. Preserve the
@@ -222,12 +271,36 @@ WITH selected AS (
     )
 )
 UPDATE sync_bootstrap_review_cases
-SET state = 'RESOLVED',
-    decision = 'REJECT_PAIRING',
+SET state = CASE
+      WHEN json_array_length(candidate_ids) =
+        COALESCE(json_array_length(
+          json_extract(proposal, '$.pairingDecisions')
+        ), 0) + 1
+      THEN 'RESOLVED'
+      ELSE 'OPEN'
+    END,
+    decision = CASE
+      WHEN EXISTS (
+        SELECT 1
+        FROM json_each(COALESCE(
+          json_extract(proposal, '$.pairingDecisions'),
+          json('[]')
+        ))
+        WHERE json_extract(value, '$.decision') = 'APPROVE_MAPPING'
+      ) THEN 'APPROVE_MAPPING'
+      ELSE 'REJECT_PAIRING'
+    END,
     reviewer = 'operator-name-here',
     decision_reason = 'rejected pairing reason here',
     decided_at = CURRENT_TIMESTAMP,
-    approval_valid = 1,
+    approval_valid = CASE
+      WHEN json_array_length(candidate_ids) =
+        COALESCE(json_array_length(
+          json_extract(proposal, '$.pairingDecisions')
+        ), 0) + 1
+      THEN 1
+      ELSE 0
+    END,
     approved_source_polling_run_id = (
       SELECT source_polling_run_id
       FROM sync_bootstrap_runs
@@ -257,8 +330,32 @@ SET state = 'RESOLVED',
 WHERE id IN selected
   AND (SELECT COUNT(*) FROM selected) = 2
   AND required_for_activation = 1
-  AND snapshot_status = 'CURRENT';
+  AND snapshot_status = 'CURRENT'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM json_each(COALESCE(
+      json_extract(proposal, '$.pairingDecisions'),
+      json('[]')
+    ))
+    WHERE json_extract(value, '$.sourceSystemRecordId') =
+        'hr-record-id-here'
+      AND json_extract(value, '$.targetSystemRecordId') =
+        'learning-record-id-here'
+  );
 SELECT changes() AS rejected_case_count;
+UPDATE sync_bootstrap_outcomes
+SET proposal = json_remove(proposal, '$.approvedMapping')
+WHERE bootstrap_run_id = 'bootstrap-run-id-here'
+  AND json_extract(
+    proposal,
+    '$.approvedMapping.targetSystemRecordId'
+  ) = 'learning-record-id-here'
+  AND (
+    (system_id = 'system-hr' AND external_id = 'hr-record-id-here')
+    OR
+    (system_id = 'system-learning'
+     AND external_id = 'learning-record-id-here')
+  );
 -- COMMIT only when rejected_case_count is 2; otherwise ROLLBACK.
 ```
 
@@ -299,6 +396,16 @@ WHERE bootstrap_run_id = 'bootstrap-run-id-here'
   AND required_for_activation = 1
   AND snapshot_status = 'CURRENT';
 SELECT changes() AS resolved_cases;
+UPDATE sync_bootstrap_outcomes
+SET proposal = json_set(
+  proposal,
+  '$.approvedClassification',
+  'UNMANAGED'
+)
+WHERE bootstrap_run_id = 'bootstrap-run-id-here'
+  AND system_id = 'system-learning'
+  AND external_id = 'learning-record-id-here'
+  AND outcome = 'UNMANAGED';
 -- COMMIT only when resolved_cases is 1; otherwise ROLLBACK.
 ```
 
@@ -372,10 +479,13 @@ WHERE id = 'bootstrap-run-id-here'
       AND (
         state <> 'RESOLVED'
         OR approval_valid <> 1
-        OR approved_source_polling_run_id <>
-          sync_bootstrap_runs.source_polling_run_id
         OR approved_target_polling_run_id <>
           sync_bootstrap_runs.target_polling_run_id
+        OR (
+          outcome <> 'UNMANAGED'
+          AND approved_source_polling_run_id <>
+            sync_bootstrap_runs.source_polling_run_id
+        )
       )
   )
   AND NOT EXISTS (
@@ -390,6 +500,20 @@ WHERE id = 'bootstrap-run-id-here'
         OR completed_at IS NULL
         OR julianday('now') - julianday(completed_at) > 1.0
       )
+  );
+UPDATE sync_schedules
+SET enabled = 1, updated_at = CURRENT_TIMESTAMP
+WHERE process_name = (
+    SELECT process_name
+    FROM sync_bootstrap_runs
+    WHERE id = 'bootstrap-run-id-here'
+  )
+  AND EXISTS (
+    SELECT 1
+    FROM sync_bootstrap_runs
+    WHERE id = 'bootstrap-run-id-here'
+      AND status = 'SUCCESS'
+      AND schedule_was_enabled = 1
   );
 SELECT status, activated_source_polling_run_id,
        activated_target_polling_run_id, activated_by, activated_at

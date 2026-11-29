@@ -82,6 +82,17 @@ export async function runEmployeeBootstrap(
   const processName = options.processName ?? PROCESS_NAME;
   const syncRunId = options.syncRunId ?? randomUUID();
   const bootstrapRunId = options.bootstrapRunId ?? randomUUID();
+  const retainedSnapshots = options.refreshSnapshot === undefined
+    ? undefined
+    : database.getSyncBootstrapSnapshots(bootstrapRunId);
+  if (
+    options.refreshSnapshot !== undefined &&
+    retainedSnapshots === undefined
+  ) {
+    throw new Error(
+      `Sync Bootstrap run ${bootstrapRunId} has no retained snapshot pair`,
+    );
+  }
 
   database.beginSyncBootstrap({
     bootstrapRunId,
@@ -94,7 +105,7 @@ export async function runEmployeeBootstrap(
 
   try {
     const sourcePollingRunId = options.refreshSnapshot === 'target'
-      ? getRetainedPollingRun(database, SOURCE_SYSTEM_ID)
+      ? retainedSnapshots!.sourcePollingRunId
       : (await pollHrEmployees({
           appDatabase: database,
           hrEmployeeSource: options.hrEmployeeSource,
@@ -103,7 +114,7 @@ export async function runEmployeeBootstrap(
           preserveMappings: true,
         })).pollingRunId;
     const targetPollingRunId = options.refreshSnapshot === 'source'
-      ? getRetainedPollingRun(database, TARGET_SYSTEM_ID)
+      ? retainedSnapshots!.targetPollingRunId
       : await pollLearningEmployeeSnapshot({
           appDatabase: database,
           learningEmployeeSource: options.learningEmployeeSource,
@@ -233,22 +244,6 @@ export async function runEmployeeBootstrap(
       cause: error,
     });
   }
-}
-
-function getRetainedPollingRun(
-  database: SyncBootstrapPersistence,
-  systemId: string,
-): string {
-  const pollingRunId = database.getLatestCompletePollingRunId(
-    systemId,
-    ENTITY_ID,
-  );
-  if (pollingRunId === undefined) {
-    throw new Error(
-      `No complete retained ${systemId} snapshot is available for refresh`,
-    );
-  }
-  return pollingRunId;
 }
 
 function buildBootstrapRecords(

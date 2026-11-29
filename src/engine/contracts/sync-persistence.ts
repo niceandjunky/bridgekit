@@ -89,6 +89,11 @@ export interface PersistedSyncBootstrapRun {
     | 'FAILED';
 }
 
+export interface PersistedSyncBootstrapSnapshots {
+  sourcePollingRunId: string;
+  targetPollingRunId: string;
+}
+
 export interface BeginSyncBootstrapInput {
   bootstrapRunId: string;
   processName: string;
@@ -111,6 +116,9 @@ export interface SyncBootstrapPersistence
   getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;
+  getSyncBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined;
   isSyncBootstrapRequired(processName: string): boolean;
   resolveSyncBootstrapPairing(
     input: ApproveBootstrapMappingInput,

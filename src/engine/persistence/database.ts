@@ -37,6 +37,7 @@ import type {
   ClassifyBootstrapLearningOnlyInput,
   SyncBootstrapReport,
   PersistedSyncBootstrapRun,
+  PersistedSyncBootstrapSnapshots,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import type {
@@ -204,6 +205,9 @@ export interface AppPersistence {
   getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;
+  getSyncBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined;
   isSyncBootstrapRequired(processName: string): boolean;
   resolveSyncBootstrapPairing(
     input: ApproveBootstrapMappingInput,
@@ -1386,6 +1390,29 @@ class SqliteAppPersistence implements AppPersistence {
           id: row.id,
           syncRunId: row.sync_run_id,
           status: row.status,
+        };
+  }
+
+  public getSyncBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined {
+    const row = this.database.prepare(`
+      SELECT source_polling_run_id, target_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+        AND source_polling_run_id IS NOT NULL
+        AND target_polling_run_id IS NOT NULL
+    `).get(bootstrapRunId) as
+      | {
+          source_polling_run_id: string;
+          target_polling_run_id: string;
+        }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : {
+          sourcePollingRunId: row.source_polling_run_id,
+          targetPollingRunId: row.target_polling_run_id,
         };
   }
 
