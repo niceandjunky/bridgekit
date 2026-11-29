@@ -762,6 +762,34 @@ describe('employee Sync Bootstrap', () => {
     ]);
   });
 
+  it('normalizes numeric Learning employee IDs to the HR identity shape', async () => {
+    const database = createDatabase();
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          employeeId: 123,
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          employeeId: 123,
+        }],
+      },
+    });
+
+    expect(report.records.map(({ outcome, reason }) => ({
+      outcome,
+      reason,
+    }))).toEqual([
+      { outcome: 'AUTO_MATCH', reason: 'UNIQUE_FULL_MATCH' },
+      { outcome: 'AUTO_MATCH', reason: 'UNIQUE_FULL_MATCH' },
+    ]);
+  });
+
   it('runs from production system connections in the schedule worker', async () => {
     const database = createDatabase();
     const directory = mkdtempSync(

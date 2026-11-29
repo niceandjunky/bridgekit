@@ -40,7 +40,7 @@ const targetEmployeeSchema = z.object({
 
 const learningEmployeeSnapshotSchema = z.object({
   id: z.union([z.string().trim().min(1), z.number().int()]),
-  employeeId: z.union([z.string(), z.number()]).optional(),
+  employeeId: z.union([z.string(), z.number()]).transform(String).optional(),
   email: z.email().optional(),
   firstName: z.string().optional(),
   lastName: z.string().optional(),

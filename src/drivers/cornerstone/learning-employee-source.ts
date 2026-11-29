@@ -6,7 +6,7 @@ import type { PaginationPolicy } from '../api/pagination.js';
 
 const learningEmployeeRecordSchema = z.object({
   id: z.union([z.string().trim().min(1), z.number().int()]),
-  employeeId: z.union([z.string(), z.number()]).optional(),
+  employeeId: z.union([z.string(), z.number()]).transform(String).optional(),
   email: z.string().email().optional(),
   firstName: z.string().optional(),
   lastName: z.string().optional(),
