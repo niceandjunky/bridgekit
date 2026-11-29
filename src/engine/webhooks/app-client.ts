@@ -61,6 +61,17 @@ export interface AppClient {
     target_system: string,
     projection: Readonly<Record<string, unknown>>,
   ): Promise<void>;
+  persistDeliveryState?(
+    intent: {
+      entityId: AppIdentifier;
+      internalId: AppIdentifier;
+      targetSystem: string;
+      sourceSystem?: string;
+      sourceExternalId?: string;
+    },
+    externalId: AppIdentifier,
+    projection: Readonly<Record<string, unknown>> | undefined,
+  ): Promise<void>;
   archiveMapping(
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,
@@ -173,6 +184,50 @@ export class AppDatabaseClient implements AppClient {
       );
     } catch (error) {
       throw toAppClientError('replaceMapping', error);
+    }
+  }
+
+  public async persistDeliveryState(
+    intent: {
+      entityId: AppIdentifier;
+      internalId: AppIdentifier;
+      targetSystem: string;
+      sourceSystem?: string;
+      sourceExternalId?: string;
+    },
+    externalId: AppIdentifier,
+    projection: Readonly<Record<string, unknown>> | undefined,
+  ): Promise<void> {
+    try {
+      this.database.transaction(() => {
+        this.database.replaceMapping(
+          String(intent.entityId),
+          String(intent.internalId),
+          this.entityPersistence.mappingSystemId(intent.targetSystem),
+          String(externalId),
+        );
+        if (
+          intent.sourceSystem !== undefined &&
+          intent.sourceExternalId !== undefined
+        ) {
+          this.database.replaceMapping(
+            String(intent.entityId),
+            String(intent.internalId),
+            this.entityPersistence.mappingSystemId(intent.sourceSystem),
+            String(intent.sourceExternalId),
+          );
+        }
+        if (projection !== undefined) {
+          this.database.updateDeliveredProjection(
+            String(intent.entityId),
+            String(intent.internalId),
+            this.entityPersistence.mappingSystemId(intent.targetSystem),
+            projection,
+          );
+        }
+      })();
+    } catch (error) {
+      throw toAppClientError('persistDeliveryState', error);
     }
   }
 

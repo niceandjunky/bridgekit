@@ -14,6 +14,7 @@ import { config } from '../../env.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import {
   TARLogger,
+  type DeliveryAttemptRecord,
   type PendingAction,
 } from './tar-logger.js';
 import {
@@ -230,7 +231,7 @@ export class ActionDelivery {
       return;
     }
     if (!mappingIntent) {
-      this.tarLogger.recordDeliveryAttempt(this.db, {
+      this.recordDeliveryAttempt({
         ...attemptIdentity(action),
         status: 'SUCCESS',
         httpStatus: transport.httpStatus,
@@ -279,7 +280,7 @@ export class ActionDelivery {
       return;
     }
 
-    this.tarLogger.recordDeliveryAttempt(this.db, {
+    this.recordDeliveryAttempt({
       ...attemptIdentity(action),
       status: 'SUCCESS',
       httpStatus: transport.httpStatus,
@@ -318,7 +319,7 @@ export class ActionDelivery {
 
     try {
       await this.persistIntent(intent, action.delivery_external_id);
-      this.tarLogger.recordDeliveryAttempt(this.db, {
+      this.recordDeliveryAttempt({
         ...attemptIdentity(action),
         phase: 'MAPPING_PERSISTENCE',
         status: 'SUCCESS',
@@ -344,6 +345,14 @@ export class ActionDelivery {
     intent: MappingIntent,
     externalId: string,
   ): Promise<void> {
+    if (this.options.appClient.persistDeliveryState !== undefined) {
+      await this.options.appClient.persistDeliveryState(
+        intent,
+        externalId,
+        intent.deliveredProjection,
+      );
+      return;
+    }
     await this.options.appClient.replaceMapping(
       intent.entityId,
       intent.internalId,
@@ -394,7 +403,7 @@ export class ActionDelivery {
   ): void {
     const exhausted = retryable
       && action.delivery_attempts >= this.maxAttempts;
-    this.tarLogger.recordDeliveryAttempt(this.db, {
+    this.recordDeliveryAttempt({
       ...attemptIdentity(action),
       phase,
       status: retryable && !exhausted ? 'RETRY_PENDING' : 'FAILED',
@@ -446,6 +455,7 @@ export class ActionDelivery {
 
   private failExhausted(action: PendingAction): void {
     this.tarLogger.markActionDeliveryExhausted(this.db, action);
+    this.db.updateSyncBootstrapDeliveryStatus(action.transaction_id);
   }
 
   private recordStaleAttempt(action: PendingAction): void {
@@ -454,7 +464,7 @@ export class ActionDelivery {
     const message = ambiguous
       ? 'AMBIGUOUS: Action Delivery was interrupted after claiming the Action'
       : 'MAPPING_PERSISTENCE: retry was interrupted before completion';
-    this.tarLogger.recordDeliveryAttempt(this.db, {
+    this.recordDeliveryAttempt({
       ...attemptIdentity(action),
       status: exhausted ? 'FAILED' : 'RETRY_PENDING',
       ambiguous,
@@ -465,6 +475,11 @@ export class ActionDelivery {
         : message,
       nextActionStatus: exhausted ? 'FAILED' : 'PENDING',
     });
+  }
+
+  private recordDeliveryAttempt(record: DeliveryAttemptRecord): void {
+    this.tarLogger.recordDeliveryAttempt(this.db, record);
+    this.db.updateSyncBootstrapDeliveryStatus(record.transactionId);
   }
 }
 

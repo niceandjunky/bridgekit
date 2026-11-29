@@ -708,6 +708,10 @@ describe('ActionDelivery', () => {
       reviewer: 'release-operator',
       reason: 'Approved bootstrap create.',
     });
+    expect(db.prepare(`
+      SELECT delivery_status FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({ delivery_status: 'PENDING' });
 
     await new ActionDelivery(db, {
       appClient: new AppDatabaseClient(
@@ -741,6 +745,14 @@ describe('ActionDelivery', () => {
         firstName: 'Ada',
         lastName: 'Lovelace',
       }),
+    });
+    expect(db.prepare(`
+      SELECT delivery_status, delivery_error
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      delivery_status: 'SUCCESS',
+      delivery_error: null,
     });
   });
 
@@ -816,6 +828,14 @@ describe('ActionDelivery', () => {
     expect(db.prepare(`
       SELECT status FROM actions
     `).get()).toEqual({ status: 'FAILED' });
+    expect(db.prepare(`
+      SELECT delivery_status, delivery_error
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      delivery_status: 'FAILED',
+      delivery_error: 'DELIVERY: Learning rejected the update.',
+    });
   });
 
   it('keeps Actions independent when one terminally fails', async () => {

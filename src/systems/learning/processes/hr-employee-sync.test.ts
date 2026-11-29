@@ -181,10 +181,6 @@ describe('HR Employee bootstrap activation', () => {
       operation: 'learning.updateEmployee',
       target_id: 'learning-2',
       transformed_payload: JSON.stringify({
-        employeeId: 'emp-2',
-        firstName: 'Grace',
-        lastName: 'Hopper',
-        email: 'grace@example.com',
         department: 'Engineering',
       }),
     }]);
@@ -317,9 +313,6 @@ describe('HR Employee bootstrap activation', () => {
       target_id: 'learning-generated-91',
       transformed_payload: JSON.stringify({
         employeeId: 'emp-91-new',
-        firstName: 'Identity',
-        lastName: 'Stable',
-        email: 'identity@example.com',
       }),
     });
     expect(database.prepare(`

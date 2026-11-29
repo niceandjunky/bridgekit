@@ -28,6 +28,7 @@ import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
 import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
 import { migrateSyncBootstrapReview } from './migrations/017_sync_bootstrap_review.js';
+import { migrateSyncBootstrapDelivery } from './migrations/019_sync_bootstrap_delivery.js';
 import type {
   ActivateBootstrapReviewInput,
   ActivatedBootstrapReview,
@@ -233,6 +234,7 @@ export interface AppPersistence {
   recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
   ): void;
+  updateSyncBootstrapDeliveryStatus(transactionId: string): void;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
     systemId: string,
@@ -1905,7 +1907,41 @@ class SqliteAppPersistence implements AppPersistence {
         ...action,
       })),
     );
+    this.database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET delivery_status = ?,
+          delivery_error = NULL
+      WHERE id = ?
+    `).run(input.actions.length === 0 ? 'SUCCESS' : 'PENDING', input.transactionId);
     this.tar.updateTriggerStatus(input.transactionId, 'processed');
+  }
+
+  public updateSyncBootstrapDeliveryStatus(transactionId: string): void {
+    const result = this.database.prepare(`
+      SELECT
+        CASE
+          WHEN COUNT(*) FILTER (WHERE status = 'FAILED') > 0 THEN 'FAILED'
+          WHEN COUNT(*) FILTER (
+            WHERE status IN ('PENDING', 'PROCESSING')
+          ) > 0 THEN 'PENDING'
+          ELSE 'SUCCESS'
+        END AS status,
+        COALESCE(
+          MAX(CASE WHEN status = 'FAILED' THEN delivery_error END),
+          NULL
+        ) AS delivery_error
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId) as
+      | { status: 'PENDING' | 'SUCCESS' | 'FAILED'; delivery_error: string | null }
+      | undefined;
+    if (result === undefined) return;
+    this.database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET delivery_status = ?,
+          delivery_error = ?
+      WHERE id = ?
+    `).run(result.status, result.delivery_error, transactionId);
   }
 
   private getReviewableBootstrapRun(
@@ -2508,6 +2544,11 @@ function runMigrations(
       version: 18,
       name: 'Persist Sync Bootstrap review evidence and decisions',
       fn: migrateSyncBootstrapReview,
+    },
+    {
+      version: 19,
+      name: 'Persist Sync Bootstrap delivery state',
+      fn: migrateSyncBootstrapDelivery,
     },
   ];
 

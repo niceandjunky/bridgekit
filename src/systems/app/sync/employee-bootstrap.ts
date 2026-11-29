@@ -40,6 +40,7 @@ import {
 } from '../entity-persistence.js';
 import {
   createHrEmployeeSyncActions,
+  parseHrEmployeeSyncSource,
 } from '../../learning/processes/hr-employee-sync.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
@@ -98,14 +99,7 @@ export function activateEmployeeBootstrap(
     );
     const internalIds = new Map<string, string>();
     for (const record of plan.records) {
-      const source = z.object({
-        id: z.number().int().positive(),
-        employeeId: z.string().trim().min(1).optional(),
-        firstName: z.string().optional(),
-        lastName: z.string().optional(),
-        email: z.email().optional(),
-        managerId: z.number().int().positive().optional(),
-      }).passthrough().parse(record.sourcePayload);
+      const source = parseHrEmployeeSyncSource(record.sourcePayload);
       let internalId = database.resolveCanonicalIdentity(
         plan.entityId,
         plan.sourceSystemId,

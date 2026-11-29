@@ -14,6 +14,7 @@ import type {
 } from '../../../engine/contracts/process-reaction.js';
 import {
   toLearningEmployeeCreatePayload,
+  toLearningEmployeeUpdatePayload,
 } from '../entities/employee.js';
 
 const materializationSchema = z.object({
@@ -24,6 +25,12 @@ const materializationSchema = z.object({
   email: z.email().optional(),
   managerId: z.number().int().positive().optional(),
 }).passthrough();
+
+export function parseHrEmployeeSyncSource(
+  source: unknown,
+): z.infer<typeof materializationSchema> {
+  return materializationSchema.parse(source);
+}
 
 export interface HrEmployeeSyncAction {
   action: SyncBootstrapActivationAction;
@@ -99,7 +106,7 @@ export function createHrEmployeeSyncActions(
           record.sourceSystemRecordId,
       );
     }
-    const employee = materializationSchema.parse(record.sourcePayload);
+    const employee = parseHrEmployeeSyncSource(record.sourcePayload);
     const desiredProjection = projectForDelivery(
       record.desiredProjection,
       targetIdsBySource,
@@ -107,19 +114,8 @@ export function createHrEmployeeSyncActions(
     const managerId = typeof desiredProjection.managerId === 'string'
       ? desiredProjection.managerId
       : undefined;
-    const payload = toLearningEmployeeCreatePayload({
-      systemRecordId: employee.id,
-      employeeId: employee.employeeId,
-      firstName: employee.firstName,
-      lastName: employee.lastName,
-      email: employee.email,
-      department: typeof record.desiredProjection.department === 'string'
-        ? record.desiredProjection.department
-        : undefined,
-      startDate: typeof record.desiredProjection.startDate === 'string'
-        ? record.desiredProjection.startDate
-        : undefined,
-    }, managerId);
+    const managerChanged = managerId !== undefined &&
+      cleanProjection(record.deliveredProjection ?? {}).managerId !== managerId;
     if (
       record.targetSystemRecordId !== undefined &&
       projectionsEqual(
@@ -129,6 +125,27 @@ export function createHrEmployeeSyncActions(
     ) {
       return [];
     }
+    const payload = record.targetSystemRecordId === undefined
+      ? toLearningEmployeeCreatePayload({
+          systemRecordId: employee.id,
+          employeeId: employee.employeeId,
+          firstName: employee.firstName,
+          lastName: employee.lastName,
+          email: employee.email,
+          department: typeof record.desiredProjection.department === 'string'
+            ? record.desiredProjection.department
+            : undefined,
+          startDate: typeof record.desiredProjection.startDate === 'string'
+            ? record.desiredProjection.startDate
+            : undefined,
+        }, managerId)
+      : toLearningEmployeeUpdatePayload({
+          systemRecordId: employee.id,
+          ...employeeUpdateProjection(
+            desiredProjection,
+            record.deliveredProjection,
+          ),
+        }, managerChanged ? managerId : undefined);
     return [{
       sourceSystemRecordId: record.sourceSystemRecordId,
       action: {
@@ -178,6 +195,22 @@ function projectForDelivery(
   };
 }
 
+function employeeUpdateProjection(
+  desired: Record<string, unknown>,
+  delivered: Record<string, unknown> | undefined,
+): Record<string, string> {
+  const previous = cleanProjection(delivered ?? {});
+  return Object.fromEntries(
+    Object.entries(desired)
+      .filter(([field, value]) =>
+        field !== 'managerId' &&
+        typeof value === 'string' &&
+        previous[field] !== cleanValue(field, value),
+      )
+      .map(([field, value]) => [field, value as string]),
+  );
+}
+
 function projectionsEqual(
   desired: Record<string, unknown>,
   delivered: Record<string, unknown> | undefined,
@@ -196,9 +229,13 @@ function cleanProjection(
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([key, value]) => [
         key,
-        key === 'employeeId' && typeof value === 'string'
-          ? value.trim().toLowerCase()
-          : value,
+        cleanValue(key, value),
       ]),
   );
+}
+
+function cleanValue(field: string, value: unknown): unknown {
+  return field === 'employeeId' && typeof value === 'string'
+    ? value.trim().toLowerCase()
+    : value;
 }
