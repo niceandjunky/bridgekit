@@ -8,6 +8,7 @@ import type {
 } from '../../../engine/contracts/reconciliation-persistence.js';
 import {
   EntityPersistenceRegistry,
+  type EntityPersistenceDatabase,
 } from '../../../engine/contracts/entity-persistence.js';
 import type {
   ContractRegistry,
@@ -20,6 +21,7 @@ import type {
 } from '../../registry.js';
 import {
   personEmployeeEntityPersistence,
+  updateCanonicalEmployeeProjection,
 } from '../entity-persistence.js';
 import type {
   MatchingRules,
@@ -31,9 +33,14 @@ import {
   getFullMatchAlternatives,
   matchRecords,
   normaliseIdentityValue,
+  type EmployeeDesiredProjection,
 } from './employee.js';
 
 const EmployeeSchema = hrEmployeeRecordSchema;
+const DesiredEmployeeProjectionSchema = EmployeeSchema.omit({
+  id: true,
+  legacyEmployeeId: true,
+});
 const TargetEmployeeSchema = hrEmployeeRecordSchema.extend({
   id: z.union([
     z.number().int().positive(),
@@ -80,6 +87,7 @@ export interface ReconciliationResult {
 interface ParsedSyncLog {
   log: PersistedSyncLog;
   record: Record<string, unknown>;
+  desiredProjection: EmployeeDesiredProjection;
 }
 
 interface CandidateMatch {
@@ -149,6 +157,14 @@ export async function reconcileEmployeeRecords(
     const matchingRules =
       dependencies.matchingRules
       ?? deriveEmployeeMatchingRules(dependencies.contractRegistry);
+    const sourcePollingRunId =
+      database.getLatestCompletePollingRunId(
+        dependencies.sourceSystemId,
+        dependencies.entityId,
+      );
+    if (sourcePollingRunId === undefined) {
+      throw new Error('Reconciliation requires a complete source snapshot');
+    }
     const sourceLogs = selectLatestSyncLogs(database, dependencies, true);
     const targetLogs = selectLatestSyncLogs(database, dependencies, false);
     const source = sourceLogs.map((log) =>
@@ -165,45 +181,6 @@ export async function reconcileEmployeeRecords(
       ...findDuplicateLogIds(source, matchingRules),
       ...findDuplicateLogIds(target, matchingRules),
     ]);
-    database.transaction(() => {
-      for (const parsed of source) {
-        if (duplicateLogIds.has(parsed.log.id)) {
-          continue;
-        }
-        const employeeId = stringValue(parsed.record.employeeId);
-        const legacyEmployeeId =
-          stringValue(parsed.record.legacyEmployeeId) ?? employeeId;
-        if (
-          employeeId === undefined ||
-          findActiveIdentity(database, dependencies, parsed.log) !== undefined
-        ) {
-          continue;
-        }
-        const legacyIdentity = [...new Set([
-          legacyEmployeeId,
-          employeeId,
-        ])].filter((value): value is string => value !== undefined)
-          .map((externalId) => findActiveIdentity(
-            database,
-            dependencies,
-            { ...parsed.log, external_id: externalId },
-          ))
-          .find((identity) => identity !== undefined);
-        if (legacyIdentity !== undefined) {
-          database.replaceReconciliationMapping(
-            dependencies.entityId,
-            parsed.log,
-            legacyIdentity,
-          );
-          entityPersistence.updateProjection(
-            database,
-            'Employee',
-            legacyIdentity,
-            { employeeId },
-          );
-        }
-      }
-    })();
     const candidateGroups = source.map((sourceRecord) => ({
       source: sourceRecord,
       candidates: target
@@ -382,8 +359,26 @@ export async function reconcileEmployeeRecords(
 
     for (const parsed of allRecords) {
       if (!outcomes.has(parsed.log.id)) {
+        const sourceIdentity =
+          parsed.log.system_id === dependencies.sourceSystemId
+            ? findLegacyEmployeeIdentity(
+                database,
+                dependencies,
+                parsed.log,
+                parsed.record,
+              )
+            : undefined;
         const internalId =
-          findUnmappedIdentity(database, dependencies, parsed.log);
+          findUnmappedIdentity(database, dependencies, parsed.log) ??
+          (
+            parsed.log.system_id === dependencies.sourceSystemId
+              ? database.findReconciliationIdentity(
+                  dependencies.entityId,
+                  parsed.log,
+                  'ARCHIVED',
+                ) ?? sourceIdentity
+              : undefined
+          );
         queueMapping(
           desiredMappings,
           parsed.log,
@@ -392,9 +387,16 @@ export async function reconcileEmployeeRecords(
             internalId,
             parsed.log.system_id === dependencies.sourceSystemId,
           ),
-          'UNMAPPED',
+          parsed.log.system_id === dependencies.sourceSystemId
+            ? 'MAPPED'
+            : 'UNMAPPED',
         );
-        outcomes.set(parsed.log.id, 'UNMAPPED');
+        outcomes.set(
+          parsed.log.id,
+          parsed.log.system_id === dependencies.sourceSystemId
+            ? 'MAPPED'
+            : 'UNMAPPED',
+        );
       }
     }
 
@@ -520,6 +522,21 @@ export async function reconcileEmployeeRecords(
           const logMappings = resolvedMappings.get(mapping.log.id) ?? [];
           logMappings.push(resolved);
           resolvedMappings.set(mapping.log.id, logMappings);
+          if (
+            mapping.log.system_id === dependencies.sourceSystemId &&
+            mapping.state === 'MAPPED' &&
+            findActiveIdentity(
+              database,
+              dependencies,
+              mapping.log,
+            ) === undefined
+          ) {
+            database.replaceReconciliationMapping(
+              dependencies.entityId,
+              mapping.log,
+              internalId,
+            );
+          }
           upsertMapping(
             database,
             dependencies,
@@ -529,6 +546,38 @@ export async function reconcileEmployeeRecords(
           );
         }
       }
+
+      for (const parsed of source) {
+        const internalId = findActiveIdentity(
+          database,
+          dependencies,
+          parsed.log,
+        );
+        if (internalId === undefined) {
+          throw new Error(
+            `No canonical identity resolved for HR record ${parsed.log.external_id}`,
+          );
+        }
+        updateCanonicalEmployeeProjection(
+          database as unknown as EntityPersistenceDatabase,
+          internalId,
+          parsed.desiredProjection,
+        );
+        database.upsertDesiredProjection(dependencies.entityId, {
+          log: parsed.log,
+          internalId,
+          targetSystemId: dependencies.targetSystemId,
+          projection: parsed.desiredProjection,
+          sourcePresent: true,
+        });
+      }
+      database.markDesiredProjectionsAbsent(
+        dependencies.entityId,
+        dependencies.sourceSystemId,
+        dependencies.targetSystemId,
+        sourcePollingRunId,
+        source.map(({ log }) => log.external_id),
+      );
 
       archiveSupersededReconciliationMappings(
         database,
@@ -603,23 +652,41 @@ function parseEmployeeSyncLog(
   matchingRules: MatchingRules = EmployeeMatchingRules,
 ): ParsedSyncLog {
   const payload: unknown = JSON.parse(log.payload);
+  const transferProjection: unknown = JSON.parse(log.transfer_projection);
+  const desiredProjection = DesiredEmployeeProjectionSchema.parse(
+    removeBlankIdentityValues(transferProjection, matchingRules),
+  );
   if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
-    const record = { ...(payload as Record<string, unknown>) };
-    for (const field of getIdentityFields(matchingRules)) {
-      if (typeof record[field] === 'string' && record[field].trim().length === 0) {
-        delete record[field];
-      }
-    }
     return {
       log,
-      record: recordSchema.parse(record),
+      record: recordSchema.parse(
+        removeBlankIdentityValues(payload, matchingRules),
+      ),
+      desiredProjection,
     };
   }
 
   return {
     log,
     record: recordSchema.parse(payload),
+    desiredProjection,
   };
+}
+
+function removeBlankIdentityValues(
+  value: unknown,
+  matchingRules: MatchingRules,
+): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  const record = { ...(value as Record<string, unknown>) };
+  for (const field of getIdentityFields(matchingRules)) {
+    if (typeof record[field] === 'string' && record[field].trim().length === 0) {
+      delete record[field];
+    }
+  }
+  return record;
 }
 
 function reviewMappedAuthorityConflicts(
@@ -845,6 +912,25 @@ function createIdentityPlan(
       ? { employeeId: stringValue(record.employeeId) }
       : {}),
   };
+}
+
+function findLegacyEmployeeIdentity(
+  database: ReconciliationPersistence,
+  dependencies: ReconciliationProcessDependencies,
+  log: PersistedSyncLog,
+  record: Record<string, unknown>,
+): string | undefined {
+  const aliases = [...new Set([
+    stringValue(record.legacyEmployeeId),
+    stringValue(record.employeeId),
+  ])].filter((alias): alias is string => alias !== undefined);
+  return aliases
+    .map((externalId) => findActiveIdentity(
+      database,
+      dependencies,
+      { ...log, external_id: externalId },
+    ))
+    .find((identity) => identity !== undefined);
 }
 
 function resolveIdentityPlan(

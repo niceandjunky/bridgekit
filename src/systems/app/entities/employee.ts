@@ -18,6 +18,17 @@ import {
 
 export type MatchingAlternative = string[];
 
+export interface EmployeeDesiredProjection {
+  readonly [key: string]: unknown;
+  readonly employeeId?: string;
+  readonly firstName?: string;
+  readonly lastName?: string;
+  readonly email?: string;
+  readonly department?: string;
+  readonly startDate?: string;
+  readonly managerId?: number;
+}
+
 export interface MatchingRules {
   fullMatch: MatchingAlternative | MatchingAlternative[];
   partialMatch: string[];

@@ -28,18 +28,79 @@ function insertReconciliationFixture(
   database: DatabaseConnection,
 ): void {
   database.prepare(
-    'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+    'INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)',
   ).run('system-hr', 'HR', 'postgres');
   database.prepare(
-    'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+    'INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)',
   ).run('system-learning', 'Learning', 'mysql');
   database.prepare(
-    'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+    'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
   ).run(
     'entity-employee',
     'Employee',
     JSON.stringify({ type: 'object' }),
   );
+  database.prepare(`
+    INSERT INTO polling_runs (
+      id, system_id, entity_id, completed_at, status
+    ) VALUES (?, ?, 'entity-employee', CURRENT_TIMESTAMP, 'SUCCESS')
+  `).run('fixture-hr-snapshot', 'system-hr');
+  database.prepare(`
+    INSERT INTO polling_runs (
+      id, system_id, entity_id, completed_at, status
+    ) VALUES (?, ?, 'entity-employee', CURRENT_TIMESTAMP, 'SUCCESS')
+  `).run('fixture-learning-snapshot', 'system-learning');
+}
+
+function publishHrSnapshot(
+  database: DatabaseConnection,
+  snapshotId: string,
+  records: ReadonlyArray<{
+    externalId: string;
+    payload: Record<string, unknown>;
+  }>,
+): void {
+  database.beginPollingRun(snapshotId, 'system-hr', 'entity-employee');
+  database.completePollingRun(
+    snapshotId,
+    'system-hr',
+    'entity-employee',
+    `sync-${snapshotId}`,
+    records.map((record, index) => ({
+      id: `${snapshotId}-${index}`,
+      externalId: record.externalId,
+      identifier:
+        typeof record.payload.email === 'string'
+          ? record.payload.email
+          : null,
+      mappingExternalIdAliases: [],
+      identityProjection: {
+        employeeId: record.payload.employeeId,
+        email: record.payload.email,
+        firstName: record.payload.firstName,
+        lastName: record.payload.lastName,
+      },
+      transferProjection: record.payload,
+      sourceRepresentation: record.payload,
+      observationMetadata: {},
+    })),
+  );
+}
+
+function insertCanonicalEmployee(
+  database: DatabaseConnection,
+  internalId: string,
+  employeeId = 'fixture-employee',
+): void {
+  const personId = `${internalId}-person`;
+  database.prepare(`
+    INSERT INTO people (id, first_name, last_name, email)
+    VALUES (?, 'Fixture', 'Employee', 'fixture@example.com')
+  `).run(personId);
+  database.prepare(`
+    INSERT INTO employees (id, person_id, employee_id)
+    VALUES (?, ?, ?)
+  `).run(internalId, personId, employeeId);
 }
 
 function insertSyncLog(
@@ -61,11 +122,22 @@ function insertSyncLog(
     typeof options.payload.id === 'string'
       ? { ...options.payload, id: 1 }
       : options.payload;
+  const pollingRunId = options.systemId === 'system-hr'
+    ? 'fixture-hr-snapshot'
+    : 'fixture-learning-snapshot';
+  database.prepare(`
+    DELETE FROM sync_logs
+    WHERE polling_run_id = ? AND external_id = ?
+  `).run(pollingRunId, options.externalId);
   database.prepare(`
     INSERT INTO sync_logs (
       id, system_id, entity_id, external_id, identifier,
-      payload, sync_run_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+      payload, identity_projection, transfer_projection,
+      source_representation, observation_metadata, sync_run_id,
+      polling_run_id, created_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP)
+    )
   `).run(
     options.id,
     options.systemId,
@@ -77,7 +149,12 @@ function insertSyncLog(
       ? String(payload.email)
       : null,
     JSON.stringify(payload),
+    JSON.stringify(payload),
+    JSON.stringify(payload),
+    JSON.stringify(payload),
+    '{}',
     options.syncRunId ?? `run-${options.id}`,
+    pollingRunId,
     options.createdAt ?? null,
   );
 }
@@ -103,6 +180,295 @@ describe('employee reconciliation process', () => {
 
   afterEach(() => {
     appDb.close();
+  });
+
+  it('materializes a complete HR snapshot into durable desired state', async () => {
+    publishHrSnapshot(appDb, 'snapshot-create', [{
+      externalId: 'hr-record-1',
+      payload: {
+        id: 1,
+        employeeId: 'EMP-1',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+        email: 'ada@example.com',
+        department: 'Research',
+        startDate: '1843-01-01',
+      },
+    }]);
+
+    await reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+
+    expect(appDb.prepare(`
+      SELECT mappings.external_id, mappings.state, employees.employee_id,
+             people.first_name, people.last_name, people.email,
+             desired.projection, desired.source_present
+      FROM mappings
+      INNER JOIN employees ON employees.id = mappings.internal_id
+      INNER JOIN people ON people.id = employees.person_id
+      INNER JOIN desired_projections AS desired
+        ON desired.internal_id = mappings.internal_id
+       AND desired.target_system_id = 'system-learning'
+      WHERE mappings.system_id = 'system-hr'
+    `).get()).toEqual({
+      external_id: 'hr-record-1',
+      state: 'MAPPED',
+      employee_id: 'emp-1',
+      first_name: 'Ada',
+      last_name: 'Lovelace',
+      email: 'ada@example.com',
+      projection: JSON.stringify({
+        employeeId: 'emp-1',
+        email: 'ada@example.com',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+        department: 'Research',
+        startDate: '1843-01-01',
+        managerId: undefined,
+      }),
+      source_present: 1,
+    });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM actions',
+    ).get()).toEqual({ count: 0 });
+  });
+
+  it('updates desired state for the same HR external ID', async () => {
+    publishHrSnapshot(appDb, 'snapshot-initial', [{
+      externalId: 'hr-stable-id',
+      payload: {
+        id: 1,
+        employeeId: 'EMP-OLD',
+        firstName: 'Ada',
+        lastName: 'Byron',
+        email: 'ada.old@example.com',
+      },
+    }]);
+    await reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+    const original = appDb.prepare(`
+      SELECT internal_id FROM mappings WHERE external_id = 'hr-stable-id'
+    `).get() as { internal_id: string };
+
+    publishHrSnapshot(appDb, 'snapshot-update', [{
+      externalId: 'hr-stable-id',
+      payload: {
+        id: 1,
+        employeeId: 'EMP-NEW',
+        firstName: 'Augusta Ada',
+        lastName: 'Lovelace',
+        email: 'ada.new@example.com',
+      },
+    }]);
+    await reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+
+    expect(appDb.prepare(`
+      SELECT employees.id, employees.employee_id, people.first_name,
+             people.last_name, people.email, desired.projection
+      FROM employees
+      INNER JOIN people ON people.id = employees.person_id
+      INNER JOIN desired_projections AS desired
+        ON desired.internal_id = employees.id
+    `).get()).toEqual({
+      id: original.internal_id,
+      employee_id: 'emp-new',
+      first_name: 'Augusta Ada',
+      last_name: 'Lovelace',
+      email: 'ada.new@example.com',
+      projection: JSON.stringify({
+        employeeId: 'emp-new',
+        email: 'ada.new@example.com',
+        firstName: 'Augusta Ada',
+        lastName: 'Lovelace',
+      }),
+    });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM desired_projections',
+    ).get()).toEqual({ count: 1 });
+  });
+
+  it('records absence and reactivates the prior identity on reappearance', async () => {
+    publishHrSnapshot(appDb, 'snapshot-present', [{
+      externalId: 'hr-returning-id',
+      payload: {
+        id: 7,
+        employeeId: 'EMP-7',
+        email: 'returning@example.com',
+        firstName: 'Returning',
+        lastName: 'Employee',
+      },
+    }]);
+    await reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+    const original = appDb.prepare(`
+      SELECT internal_id FROM mappings
+      WHERE system_id = 'system-hr' AND external_id = 'hr-returning-id'
+    `).get() as { internal_id: string };
+
+    publishHrSnapshot(appDb, 'snapshot-absent', []);
+    await reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+
+    expect(appDb.prepare(`
+      SELECT source_present, projection, polling_run_id
+      FROM desired_projections
+      WHERE internal_id = ?
+    `).get(original.internal_id)).toEqual({
+      source_present: 0,
+      projection: JSON.stringify({
+        employeeId: 'emp-7',
+        email: 'returning@example.com',
+        firstName: 'Returning',
+        lastName: 'Employee',
+      }),
+      polling_run_id: 'snapshot-absent',
+    });
+    expect(appDb.prepare(`
+      SELECT deleted_at FROM employees WHERE id = ?
+    `).get(original.internal_id)).toEqual({ deleted_at: null });
+
+    publishHrSnapshot(appDb, 'snapshot-reappeared', [{
+      externalId: 'hr-returning-id',
+      payload: {
+        id: 7,
+        employeeId: 'EMP-7',
+        email: 'returning@example.com',
+        firstName: 'Returning',
+        lastName: 'Employee',
+      },
+    }]);
+    await reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+
+    expect(appDb.prepare(`
+      SELECT internal_id, state
+      FROM mappings
+      WHERE system_id = 'system-hr' AND external_id = 'hr-returning-id'
+      ORDER BY CASE state WHEN 'MAPPED' THEN 0 ELSE 1 END
+      LIMIT 1
+    `).get()).toEqual({
+      internal_id: original.internal_id,
+      state: 'MAPPED',
+    });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM employees',
+    ).get()).toEqual({ count: 1 });
+  });
+
+  it('rejects incomplete snapshots without materializing source state', async () => {
+    appDb.prepare(`
+      DELETE FROM polling_runs WHERE id = 'fixture-hr-snapshot'
+    `).run();
+    appDb.beginPollingRun(
+      'snapshot-incomplete',
+      'system-hr',
+      'entity-employee',
+    );
+
+    await expect(reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    })).rejects.toThrow(
+      'Reconciliation requires a complete source snapshot',
+    );
+
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM employees',
+    ).get()).toEqual({ count: 0 });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM desired_projections',
+    ).get()).toEqual({ count: 0 });
+    expect(appDb.prepare(`
+      SELECT status, status_message
+      FROM reconciliation_runs
+    `).get()).toEqual({
+      status: 'PARTIAL',
+      status_message:
+        'Reconciliation failed: ' +
+        'Reconciliation requires a complete source snapshot',
+    });
+  });
+
+  it('rolls back source materialization and retries the snapshot atomically', async () => {
+    publishHrSnapshot(appDb, 'snapshot-retry', [{
+      externalId: 'hr-retry-id',
+      payload: {
+        id: 9,
+        employeeId: 'EMP-9',
+        firstName: 'Retry',
+        lastName: 'Employee',
+        email: 'retry@example.com',
+      },
+    }]);
+    appDb.exec(`
+      CREATE TRIGGER fail_desired_projection_insert
+      BEFORE INSERT ON desired_projections
+      BEGIN
+        SELECT RAISE(ABORT, 'desired projection write failed');
+      END
+    `);
+
+    await expect(reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    })).rejects.toThrow('desired projection write failed');
+
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM employees',
+    ).get()).toEqual({ count: 0 });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM mappings',
+    ).get()).toEqual({ count: 0 });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM desired_projections',
+    ).get()).toEqual({ count: 0 });
+
+    appDb.exec('DROP TRIGGER fail_desired_projection_insert');
+    await reconcileEmployeeRecords({
+      appDatabase: appDb,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM employees',
+    ).get()).toEqual({ count: 1 });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM mappings',
+    ).get()).toEqual({ count: 1 });
+    expect(appDb.prepare(
+      'SELECT COUNT(*) AS count FROM desired_projections',
+    ).get()).toEqual({ count: 1 });
   });
 
   it('rejects a non-positive reconciliation interval', () => {
@@ -278,6 +644,7 @@ describe('employee reconciliation process', () => {
       'canonical-existing',
       'hr-existing-1',
     );
+    insertCanonicalEmployee(appDb, 'canonical-existing', 'existing');
 
     await createEmployeeReconciliationProcess(appDb).run();
 
@@ -393,6 +760,7 @@ describe('employee reconciliation process', () => {
       'canonical-learning',
       'learning-conflict-1',
     );
+    insertCanonicalEmployee(appDb, 'canonical-hr', 'hr-conflict');
 
     await createEmployeeReconciliationProcess(appDb).run();
 
@@ -455,6 +823,7 @@ describe('employee reconciliation process', () => {
       'system-learning',
       'learning-mapped-authority',
     );
+    insertCanonicalEmployee(appDb, 'canonical-authority', 'authority');
 
     await createReconciliationProcess({
       appDatabase: appDb,
@@ -571,6 +940,11 @@ describe('employee reconciliation process', () => {
       'system-hr',
       'hr-legacy-pending',
       'PENDING_MANUAL_REVIEW',
+    );
+    insertCanonicalEmployee(
+      appDb,
+      'legacy-shared-identity',
+      'legacy-shared',
     );
     insertMapping.run(
       'mapping-legacy-learning',
@@ -803,7 +1177,7 @@ describe('employee reconciliation process', () => {
     expect(appDb.prepare(`
       SELECT state FROM mappings ORDER BY system_id
     `).all()).toEqual([
-      { state: 'UNMAPPED' },
+      { state: 'MAPPED' },
       { state: 'UNMAPPED' },
     ]);
     expect(appDb.prepare(`
@@ -811,8 +1185,8 @@ describe('employee reconciliation process', () => {
       FROM sync_logs ORDER BY system_id
     `).all()).toEqual([
       {
-        reconciliation_state: 'UNMAPPED',
-        reconciled_at: null,
+        reconciliation_state: 'MAPPED',
+        reconciled_at: expect.any(String),
       },
       {
         reconciliation_state: 'UNMAPPED',
@@ -1199,6 +1573,7 @@ describe('employee reconciliation process', () => {
       'system-learning',
       'learning-preserved-1',
     );
+    insertCanonicalEmployee(appDb, 'canonical-preserved', 'preserved');
 
     await createEmployeeReconciliationProcess(appDb).run();
 
@@ -1273,6 +1648,7 @@ describe('employee reconciliation process', () => {
       'system-learning',
       'learning-existing-1',
     );
+    insertCanonicalEmployee(appDb, 'canonical-exclusive', 'exclusive');
 
     await createEmployeeReconciliationProcess(appDb).run();
 
