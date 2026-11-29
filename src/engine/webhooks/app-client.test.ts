@@ -32,7 +32,7 @@ function initializeDatabase(dbPath: string): DatabaseConnection {
 function seedAppRegistry(database: DatabaseConnection): void {
   database.prepare(`
     INSERT INTO systems (id, name, type) VALUES (?, ?, ?)
-  `).run('learning', 'Learning', 'mysql');
+  `).run('system-learning', 'Learning', 'mysql');
   database.prepare(`
     INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)
   `).run('entity-employee', 'Employee', '{}');
@@ -155,6 +155,35 @@ describe('AppDatabaseClient errors', () => {
 });
 
 describe('AppDatabaseClient', () => {
+  it('maps Learning operations to the canonical Learning System identifier', async () => {
+    const database = initializeDatabase(':memory:');
+
+    try {
+      seedAppRegistry(database);
+      const client = new AppDatabaseClient(database);
+
+      await client.replaceMapping(
+        'entity-employee',
+        'employee-1',
+        'learning',
+        '12',
+      );
+
+      await expect(client.resolveMapping(
+        'entity-employee',
+        'employee-1',
+        'learning',
+      )).resolves.toBe('12');
+      await expect(client.resolveCanonicalIdentity(
+        'entity-employee',
+        'learning',
+        '12',
+      )).resolves.toBe('employee-1');
+    } finally {
+      database.close();
+    }
+  });
+
   it('uses contributed mapping System identifiers for every mapping path', async () => {
     const database = initializeDatabase(':memory:');
 
@@ -332,7 +361,7 @@ describe('AppDatabaseClient', () => {
       `).run(
         'mapping-1',
         'entity-employee',
-        'learning',
+        'system-learning',
         'employee-123',
         'LEARN-42',
         'PENDING_MANUAL_REVIEW',
@@ -363,7 +392,7 @@ describe('AppDatabaseClient', () => {
       `).run(
         'mapping-1',
         'entity-employee',
-        'learning',
+        'system-learning',
         'employee-123',
         'LEARN-42',
         'MAPPED',

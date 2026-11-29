@@ -293,6 +293,7 @@ export const personEmployeeEntityPersistence =
     ],
     mappingSystemIds: {
       hr: 'system-hr',
+      learning: 'system-learning',
     },
     migrations: [
       {
