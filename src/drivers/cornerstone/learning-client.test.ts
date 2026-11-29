@@ -329,6 +329,43 @@ describe('HttpLearningClient', () => {
     });
   });
 
+  it('uses separate vendor endpoint overrides for update and deactivation', async () => {
+    const fetchRequest = vi.fn<typeof fetch>()
+      .mockImplementation(async () => new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }));
+    const client = new HttpLearningClient({
+      baseUrl: 'https://learning.example.test/api',
+      token: 'secret',
+      mockOutbound: false,
+      fetch: fetchRequest,
+      updateEmployeePath: (employeeId) => `/people/${employeeId}/profile`,
+      deactivateEmployeePath: (employeeId) => `/people/${employeeId}/deactivate`,
+    });
+
+    await client.updateEmployee(
+      'learning-42',
+      { firstName: 'Avery' },
+      'transaction-update#0',
+    );
+    await client.deactivateEmployee(
+      'learning-42',
+      'transaction-deactivate#0',
+    );
+
+    expect(fetchRequest).toHaveBeenNthCalledWith(
+      1,
+      'https://learning.example.test/api/people/learning-42/profile',
+      expect.objectContaining({ method: 'PATCH' }),
+    );
+    expect(fetchRequest).toHaveBeenNthCalledWith(
+      2,
+      'https://learning.example.test/api/people/learning-42/deactivate',
+      expect.objectContaining({ method: 'PATCH' }),
+    );
+  });
+
   it('treats an already-missing deactivation target as an idempotent success', async () => {
     const client = new HttpLearningClient({
       baseUrl: 'https://learning.example.test/api',

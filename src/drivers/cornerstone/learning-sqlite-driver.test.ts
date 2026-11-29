@@ -336,6 +336,38 @@ describe('LearningSqliteDriver', () => {
     });
   });
 
+  it('keeps create delivery compatible with a schema that predates active state', async () => {
+    fixture.exec(`
+      DROP TABLE employees;
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        employeeId TEXT,
+        firstName TEXT NOT NULL,
+        lastName TEXT NOT NULL,
+        email TEXT NOT NULL,
+        department TEXT,
+        startDate TEXT,
+        managerId TEXT
+      )
+    `);
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.createEmployee',
+      payload: {
+        employeeId: 'employee-legacy',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+      idempotencyKey: 'transaction-legacy#0',
+    })).resolves.toMatchObject({
+      status: 'success',
+      externalId: '1',
+    });
+  });
+
   it('treats constraint violations as terminal', async () => {
     fixture.prepare(`
       INSERT INTO employees (

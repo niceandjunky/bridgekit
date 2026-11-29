@@ -75,6 +75,14 @@ export const learningEmployeeContract = defineSystemEntityContract({
       required: false,
       correspondence: 'direct',
     },
+    {
+      name: 'active',
+      localPath: 'active',
+      direction: 'outbound',
+      required: false,
+      correspondence: 'ignored',
+      ignoreReason: 'Managed by the deactivation operation, not field transfer',
+    },
   ],
   relationships: [
     {

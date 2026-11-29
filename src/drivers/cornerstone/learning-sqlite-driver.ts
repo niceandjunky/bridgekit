@@ -94,7 +94,10 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     }
 
     const outcome = this.sqlite.execute((database) => {
-      const schemaFailure = validateEmployeeSchema(database);
+      const schemaFailure = validateEmployeeSchema(
+        database,
+        prepared.operation === 'learning.deactivateEmployee',
+      );
       if (schemaFailure !== undefined) {
         return schemaFailure;
       }
@@ -228,6 +231,7 @@ function learningSqliteFailure(failure: SqliteFailure): DeliveryOutcome {
 
 function validateEmployeeSchema(
   database: Database.Database,
+  requiresActive: boolean,
 ): DeliveryOutcome | undefined {
   const columns = database.prepare(`
     SELECT name
@@ -250,8 +254,10 @@ function validateEmployeeSchema(
     'department',
     'startDate',
     'managerId',
-    'active',
   ];
+  if (requiresActive) {
+    requiredColumns.push('active');
+  }
   const missingColumn = requiredColumns.find(
     (column) => !presentColumns.has(column),
   );

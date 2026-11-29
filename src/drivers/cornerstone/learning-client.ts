@@ -165,7 +165,7 @@ export class LearningApiDriver implements LearningClient {
     }
 
     const response = await this.api.request({
-      path: this.options.deactivateEmployeePath?.(employeeId)
+      path: this.options.updateEmployeePath?.(employeeId)
         ?? `/employees/${encodeURIComponent(employeeId)}`,
       method: 'PATCH',
       headers: {
@@ -193,7 +193,7 @@ export class LearningApiDriver implements LearningClient {
     }
 
     const response = await this.api.request({
-      path: this.options.updateEmployeePath?.(employeeId)
+      path: this.options.deactivateEmployeePath?.(employeeId)
         ?? `/employees/${encodeURIComponent(employeeId)}`,
       method: 'PATCH',
       headers: {
