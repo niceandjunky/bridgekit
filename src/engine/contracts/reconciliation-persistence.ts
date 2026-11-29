@@ -10,6 +10,7 @@ export interface PersistedSyncLog {
   external_id: string;
   identifier: string | null;
   payload: string;
+  transfer_projection: string;
   polling_run_id: string;
 }
 

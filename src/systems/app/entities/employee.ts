@@ -328,31 +328,3 @@ export function matchRecords(
 
   return 'UNMAPPED';
 }
-
-export function projectEmployeeDesiredState(
-  record: Record<string, unknown>,
-): EmployeeDesiredProjection {
-  const employeeId = normaliseIdentityValue(
-    record.employeeId,
-    'trim-lowercase',
-  );
-  return {
-    ...(typeof employeeId === 'string' ? { employeeId } : {}),
-    ...(typeof record.firstName === 'string'
-      ? { firstName: record.firstName }
-      : {}),
-    ...(typeof record.lastName === 'string'
-      ? { lastName: record.lastName }
-      : {}),
-    ...(typeof record.email === 'string' ? { email: record.email } : {}),
-    ...(typeof record.department === 'string'
-      ? { department: record.department }
-      : {}),
-    ...(typeof record.startDate === 'string'
-      ? { startDate: record.startDate }
-      : {}),
-    ...(typeof record.managerId === 'number'
-      ? { managerId: record.managerId }
-      : {}),
-  };
-}

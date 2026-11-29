@@ -223,9 +223,9 @@ describe('employee reconciliation process', () => {
       email: 'ada@example.com',
       projection: JSON.stringify({
         employeeId: 'emp-1',
+        email: 'ada@example.com',
         firstName: 'Ada',
         lastName: 'Lovelace',
-        email: 'ada@example.com',
         department: 'Research',
         startDate: '1843-01-01',
         managerId: undefined,
@@ -290,9 +290,9 @@ describe('employee reconciliation process', () => {
       email: 'ada.new@example.com',
       projection: JSON.stringify({
         employeeId: 'emp-new',
+        email: 'ada.new@example.com',
         firstName: 'Augusta Ada',
         lastName: 'Lovelace',
-        email: 'ada.new@example.com',
       }),
     });
     expect(appDb.prepare(
@@ -338,9 +338,9 @@ describe('employee reconciliation process', () => {
       source_present: 0,
       projection: JSON.stringify({
         employeeId: 'emp-7',
+        email: 'returning@example.com',
         firstName: 'Returning',
         lastName: 'Employee',
-        email: 'returning@example.com',
       }),
       polling_run_id: 'snapshot-absent',
     });

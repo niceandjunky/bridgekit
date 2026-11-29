@@ -28,6 +28,9 @@ import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import type {
+  ReconciliationDesiredProjection,
+} from '../contracts/reconciliation-persistence.js';
+import type {
   PollingEntityRegistration,
   PollingRecord,
   PollingSystemRegistration,
@@ -70,6 +73,7 @@ export interface PersistedSyncLog {
   external_id: string;
   identifier: string | null;
   payload: string;
+  transfer_projection: string;
   polling_run_id: string;
 }
 
@@ -148,13 +152,7 @@ export interface AppPersistence {
   ): void;
   upsertDesiredProjection(
     entityId: string,
-    desired: {
-      log: PersistedSyncLog;
-      internalId: string;
-      targetSystemId: string;
-      projection: Readonly<Record<string, unknown>>;
-      sourcePresent: boolean;
-    },
+    desired: ReconciliationDesiredProjection,
   ): void;
   replaceReconciliationMapping(
     entityId: string,
@@ -863,7 +861,8 @@ class SqliteAppPersistence implements AppPersistence {
         LIMIT 1
       )
       SELECT
-        id, system_id, external_id, identifier, payload, polling_run_id
+        id, system_id, external_id, identifier, payload,
+        transfer_projection, polling_run_id
       FROM sync_logs
       WHERE polling_run_id = (
         SELECT id FROM latest_poll
@@ -996,13 +995,7 @@ class SqliteAppPersistence implements AppPersistence {
 
   public upsertDesiredProjection(
     entityId: string,
-    desired: {
-      log: PersistedSyncLog;
-      internalId: string;
-      targetSystemId: string;
-      projection: Readonly<Record<string, unknown>>;
-      sourcePresent: boolean;
-    },
+    desired: ReconciliationDesiredProjection,
   ): void {
     const { log } = desired;
     this.database.prepare(`

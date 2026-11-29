@@ -33,10 +33,14 @@ import {
   getFullMatchAlternatives,
   matchRecords,
   normaliseIdentityValue,
-  projectEmployeeDesiredState,
+  type EmployeeDesiredProjection,
 } from './employee.js';
 
 const EmployeeSchema = hrEmployeeRecordSchema;
+const DesiredEmployeeProjectionSchema = EmployeeSchema.omit({
+  id: true,
+  legacyEmployeeId: true,
+});
 const TargetEmployeeSchema = hrEmployeeRecordSchema.extend({
   id: z.union([
     z.number().int().positive(),
@@ -83,6 +87,7 @@ export interface ReconciliationResult {
 interface ParsedSyncLog {
   log: PersistedSyncLog;
   record: Record<string, unknown>;
+  desiredProjection: EmployeeDesiredProjection;
 }
 
 interface CandidateMatch {
@@ -553,17 +558,16 @@ export async function reconcileEmployeeRecords(
             `No canonical identity resolved for HR record ${parsed.log.external_id}`,
           );
         }
-        const projection = projectEmployeeDesiredState(parsed.record);
         updateCanonicalEmployeeProjection(
           database as unknown as EntityPersistenceDatabase,
           internalId,
-          projection,
+          parsed.desiredProjection,
         );
         database.upsertDesiredProjection(dependencies.entityId, {
           log: parsed.log,
           internalId,
           targetSystemId: dependencies.targetSystemId,
-          projection,
+          projection: parsed.desiredProjection,
           sourcePresent: true,
         });
       }
@@ -648,23 +652,41 @@ function parseEmployeeSyncLog(
   matchingRules: MatchingRules = EmployeeMatchingRules,
 ): ParsedSyncLog {
   const payload: unknown = JSON.parse(log.payload);
+  const transferProjection: unknown = JSON.parse(log.transfer_projection);
+  const desiredProjection = DesiredEmployeeProjectionSchema.parse(
+    removeBlankIdentityValues(transferProjection, matchingRules),
+  );
   if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
-    const record = { ...(payload as Record<string, unknown>) };
-    for (const field of getIdentityFields(matchingRules)) {
-      if (typeof record[field] === 'string' && record[field].trim().length === 0) {
-        delete record[field];
-      }
-    }
     return {
       log,
-      record: recordSchema.parse(record),
+      record: recordSchema.parse(
+        removeBlankIdentityValues(payload, matchingRules),
+      ),
+      desiredProjection,
     };
   }
 
   return {
     log,
     record: recordSchema.parse(payload),
+    desiredProjection,
   };
+}
+
+function removeBlankIdentityValues(
+  value: unknown,
+  matchingRules: MatchingRules,
+): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  const record = { ...(value as Record<string, unknown>) };
+  for (const field of getIdentityFields(matchingRules)) {
+    if (typeof record[field] === 'string' && record[field].trim().length === 0) {
+      delete record[field];
+    }
+  }
+  return record;
 }
 
 function reviewMappedAuthorityConflicts(
