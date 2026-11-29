@@ -28,6 +28,8 @@ import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
 import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
 import { migrateSyncBootstrapReview } from './migrations/017_sync_bootstrap_review.js';
+import { migrateSyncBootstrapDelivery } from './migrations/019_sync_bootstrap_delivery.js';
+import { addActionDependencies } from './migrations/020_action_dependencies.js';
 import type {
   ActivateBootstrapReviewInput,
   ActivatedBootstrapReview,
@@ -36,8 +38,10 @@ import type {
   BootstrapMappingDecisionResult,
   ClassifyBootstrapLearningOnlyInput,
   SyncBootstrapReport,
+  SyncBootstrapPersistence,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
+  RecordSyncBootstrapActivationInput,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import type {
@@ -116,6 +120,12 @@ export interface AppPersistence {
     internalId: string,
     targetSystem: string,
     externalId: string,
+  ): void;
+  updateDeliveredProjection(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    projection: Readonly<Record<string, unknown>>,
   ): void;
   archiveMapping(
     entityId: string,
@@ -219,6 +229,13 @@ export interface AppPersistence {
   activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
   ): ActivatedBootstrapReview;
+  getSyncBootstrapActivationPlan(
+    bootstrapRunId: string,
+  ): ReturnType<SyncBootstrapPersistence['getSyncBootstrapActivationPlan']>;
+  recordSyncBootstrapActivation(
+    input: RecordSyncBootstrapActivationInput,
+  ): void;
+  updateSyncBootstrapDeliveryStatus(transactionId: string): void;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
     systemId: string,
@@ -1766,6 +1783,168 @@ class SqliteAppPersistence implements AppPersistence {
     })();
   }
 
+  public getSyncBootstrapActivationPlan(
+    bootstrapRunId: string,
+  ): ReturnType<SyncBootstrapPersistence['getSyncBootstrapActivationPlan']> {
+    const run = this.database.prepare(`
+      SELECT source_system_id, target_system_id, entity_id,
+             source_polling_run_id, target_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+        AND status = 'SUCCESS'
+    `).get(bootstrapRunId) as
+      | {
+          source_system_id: string;
+          target_system_id: string;
+          entity_id: string;
+          source_polling_run_id: string;
+          target_polling_run_id: string;
+        }
+      | undefined;
+    if (run === undefined) {
+      throw new Error(
+        `Sync Bootstrap run ${bootstrapRunId} is not activated`,
+      );
+    }
+    const logs = this.listSyncLogsForPollingRun(
+      run.source_polling_run_id,
+      run.source_system_id,
+      run.entity_id,
+    );
+    const sourceOutcomes = this.database.prepare(`
+      SELECT external_id, outcome, proposal
+      FROM sync_bootstrap_outcomes
+      WHERE bootstrap_run_id = ?
+        AND system_id = ?
+    `).all(bootstrapRunId, run.source_system_id) as Array<{
+      external_id: string;
+      outcome: SyncBootstrapReport['records'][number]['outcome'];
+      proposal: string;
+    }>;
+    const targetLogs = this.listSyncLogsForPollingRun(
+      run.target_polling_run_id,
+      run.target_system_id,
+      run.entity_id,
+    );
+    const targetLogsByExternalId = new Map(
+      targetLogs.map((log) => [log.external_id, log]),
+    );
+    return {
+      sourceSystemId: run.source_system_id,
+      targetSystemId: run.target_system_id,
+      entityId: run.entity_id,
+      records: sourceOutcomes.flatMap((outcome) => {
+        const sourceLog = logs.find(
+          ({ external_id }) => external_id === outcome.external_id,
+        );
+        if (sourceLog === undefined) return [];
+        const proposal = JSON.parse(outcome.proposal) as Record<
+          string,
+          unknown
+        >;
+        const approvedMapping =
+          proposal.approvedMapping as Record<string, unknown> | undefined;
+        const targetSystemRecordId =
+          typeof proposal.targetSystemRecordId === 'string'
+            ? proposal.targetSystemRecordId
+            : typeof approvedMapping?.targetSystemRecordId === 'string'
+              ? approvedMapping.targetSystemRecordId
+              : undefined;
+        if (
+          outcome.outcome !== 'PLANNED_CREATE' &&
+          outcome.outcome !== 'AUTO_MATCH' &&
+          targetSystemRecordId === undefined
+        ) {
+          return [];
+        }
+        const targetLog = targetSystemRecordId === undefined
+          ? undefined
+          : targetLogsByExternalId.get(targetSystemRecordId);
+        if (
+          targetSystemRecordId !== undefined &&
+          targetLog === undefined
+        ) {
+          throw new Error(
+            `Approved Learning record ${targetSystemRecordId} was not found`,
+          );
+        }
+        return [{
+          sourceSystemRecordId: sourceLog.external_id,
+          sourcePayload: JSON.parse(sourceLog.payload) as Record<
+            string,
+            unknown
+          >,
+          desiredProjection: JSON.parse(
+            sourceLog.transfer_projection,
+          ) as Record<string, unknown>,
+          ...(targetLog === undefined
+            ? {}
+            : {
+                targetSystemRecordId: targetLog.external_id,
+                deliveredProjection: JSON.parse(
+                  targetLog.transfer_projection,
+                ) as Record<string, unknown>,
+              }),
+          sourcePollingRunId: run.source_polling_run_id,
+          targetPollingRunId: run.target_polling_run_id,
+        }];
+      }),
+    };
+  }
+
+  public recordSyncBootstrapActivation(
+    input: RecordSyncBootstrapActivationInput,
+  ): void {
+    this.tar.logTrigger(
+      input.transactionId,
+      'hr',
+      'employee-bootstrap-activated',
+      input.transactionId,
+      input.payload,
+    );
+    this.tar.logActionSet(
+      input.transactionId,
+      input.actions.map((action) => ({
+        ...action,
+      })),
+    );
+    this.database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET delivery_status = ?,
+          delivery_error = NULL
+      WHERE id = ?
+    `).run(input.actions.length === 0 ? 'SUCCESS' : 'PENDING', input.transactionId);
+    this.tar.updateTriggerStatus(input.transactionId, 'processed');
+  }
+
+  public updateSyncBootstrapDeliveryStatus(transactionId: string): void {
+    const result = this.database.prepare(`
+      SELECT
+        CASE
+          WHEN COUNT(*) FILTER (WHERE status = 'FAILED') > 0 THEN 'FAILED'
+          WHEN COUNT(*) FILTER (
+            WHERE status IN ('PENDING', 'PROCESSING')
+          ) > 0 THEN 'PENDING'
+          ELSE 'SUCCESS'
+        END AS status,
+        COALESCE(
+          MAX(CASE WHEN status = 'FAILED' THEN delivery_error END),
+          NULL
+        ) AS delivery_error
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId) as
+      | { status: 'PENDING' | 'SUCCESS' | 'FAILED'; delivery_error: string | null }
+      | undefined;
+    if (result === undefined) return;
+    this.database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET delivery_status = ?,
+          delivery_error = ?
+      WHERE id = ?
+    `).run(result.status, result.delivery_error, transactionId);
+  }
+
   private getReviewableBootstrapRun(
     bootstrapRunId: string,
   ): ReviewableBootstrapRun {
@@ -2056,13 +2235,22 @@ class SqliteAppPersistence implements AppPersistence {
     this.database.prepare(`
       INSERT INTO desired_projections (
         entity_id, internal_id, source_system_id, source_external_id,
-        target_system_id, projection, source_present, polling_run_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        target_system_id, projection, source_present, polling_run_id,
+        delivered_projection, delivered_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(
         entity_id, source_system_id, target_system_id, internal_id
       ) DO UPDATE SET
         source_external_id = excluded.source_external_id,
         projection = excluded.projection,
+        delivered_projection = COALESCE(
+          excluded.delivered_projection,
+          desired_projections.delivered_projection
+        ),
+        delivered_at = COALESCE(
+          excluded.delivered_at,
+          desired_projections.delivered_at
+        ),
         source_present = excluded.source_present,
         polling_run_id = excluded.polling_run_id,
         updated_at = CURRENT_TIMESTAMP
@@ -2075,7 +2263,34 @@ class SqliteAppPersistence implements AppPersistence {
       JSON.stringify(desired.projection),
       desired.sourcePresent ? 1 : 0,
       log.polling_run_id,
+      desired.deliveredProjection === undefined
+        ? null
+        : JSON.stringify(desired.deliveredProjection),
+      desired.deliveredProjection === undefined ? null : new Date().toISOString(),
     );
+  }
+
+  public updateDeliveredProjection(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    projection: Readonly<Record<string, unknown>>,
+  ): void {
+    const updated = this.database.prepare(`
+      UPDATE desired_projections
+      SET delivered_projection = ?,
+          delivered_at = CURRENT_TIMESTAMP,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE entity_id = ?
+        AND internal_id = ?
+        AND target_system_id = ?
+    `).run(JSON.stringify(projection), entityId, internalId, targetSystem);
+    if (updated.changes !== 1) {
+      throw new Error(
+        `No desired projection exists for ${entityId}:${internalId} ` +
+          `and ${targetSystem}`,
+      );
+    }
   }
 
   public markDesiredProjectionsAbsent(
@@ -2330,6 +2545,16 @@ function runMigrations(
       version: 18,
       name: 'Persist Sync Bootstrap review evidence and decisions',
       fn: migrateSyncBootstrapReview,
+    },
+    {
+      version: 19,
+      name: 'Persist Sync Bootstrap delivery state',
+      fn: migrateSyncBootstrapDelivery,
+    },
+    {
+      version: 20,
+      name: 'Persist Action delivery dependencies',
+      fn: addActionDependencies,
     },
   ];
 

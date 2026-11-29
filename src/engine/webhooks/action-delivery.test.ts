@@ -23,6 +23,7 @@ import {
   createPersonEmployeeActionOperationRegistry,
 } from '../../systems/contracts/person-employee.registry.js';
 import {
+  AppDatabaseClient,
   AppClientError,
   MockAppClient,
   type AppClient,
@@ -33,6 +34,16 @@ import {
   type DeliveryRequest,
 } from './action-delivery.js';
 import { TARLogger } from './tar-logger.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../../systems/contracts/person-employee.registry.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../../systems/app/entity-persistence.js';
+import {
+  activateEmployeeBootstrap,
+  runEmployeeBootstrap,
+} from '../../systems/app/sync/employee-bootstrap.js';
 
 describe('ActionDelivery', () => {
   let db: DatabaseConnection;
@@ -663,6 +674,168 @@ describe('ActionDelivery', () => {
     expect(mappingAttempts).toBe(2);
     expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
       .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('persists the Learning ID and Delivered Projection after creation', async () => {
+    db.close();
+    db = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    const report = await runEmployeeBootstrap({
+      appDatabase: db,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 42,
+          employeeId: 'EMP-42',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [],
+      },
+      allowEmptySnapshot: true,
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+    activateEmployeeBootstrap(db, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved bootstrap create.',
+    });
+    expect(db.prepare(`
+      SELECT delivery_status FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({ delivery_status: 'PENDING' });
+
+    await new ActionDelivery(db, {
+      appClient: new AppDatabaseClient(
+        db,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry,
+      deliver: async () => ({
+        status: 'success',
+        externalId: 'learning-generated-42',
+        transportMetadata: {
+          httpStatus: 201,
+          body: { id: 'learning-generated-42' },
+        },
+      }),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT mappings.external_id, delivered.delivered_projection AS projection
+      FROM mappings
+      INNER JOIN desired_projections AS delivered
+        ON delivered.internal_id = mappings.internal_id
+       AND delivered.target_system_id = mappings.system_id
+      WHERE mappings.system_id = 'system-learning'
+        AND mappings.state = 'MAPPED'
+    `).get()).toEqual({
+      external_id: 'learning-generated-42',
+      projection: JSON.stringify({
+        employeeId: 'emp-42',
+        email: 'ada@example.com',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+      }),
+    });
+    expect(db.prepare(`
+      SELECT delivery_status, delivery_error
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      delivery_status: 'SUCCESS',
+      delivery_error: null,
+    });
+  });
+
+  it('keeps the prior Delivered Projection when an update fails', async () => {
+    db.close();
+    db = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    const report = await runEmployeeBootstrap({
+      appDatabase: db,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 43,
+          employeeId: 'EMP-43',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'grace@example.com',
+          department: 'Engineering',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-43',
+          employeeId: 'EMP-43',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'grace@example.com',
+          department: 'Operations',
+        }],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+    activateEmployeeBootstrap(db, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved bootstrap update.',
+    });
+
+    await new ActionDelivery(db, {
+      appClient: new AppDatabaseClient(
+        db,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry,
+      deliver: async () => ({
+        status: 'terminal_failure',
+        message: 'Learning rejected the update.',
+        transportMetadata: {
+          httpStatus: 422,
+          body: { error: 'invalid employee' },
+        },
+      }),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT delivered_projection, delivered_at
+      FROM desired_projections
+    `).get()).toEqual({
+      delivered_projection: JSON.stringify({
+        employeeId: 'EMP-43',
+        email: 'grace@example.com',
+        firstName: 'Grace',
+        lastName: 'Hopper',
+        department: 'Operations',
+      }),
+      delivered_at: expect.any(String),
+    });
+    expect(db.prepare(`
+      SELECT status FROM actions
+    `).get()).toEqual({ status: 'FAILED' });
+    expect(db.prepare(`
+      SELECT delivery_status, delivery_error
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      delivery_status: 'FAILED',
+      delivery_error: 'DELIVERY: Learning rejected the update.',
+    });
   });
 
   it('keeps Actions independent when one terminally fails', async () => {

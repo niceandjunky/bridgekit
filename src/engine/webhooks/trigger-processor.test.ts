@@ -173,6 +173,65 @@ describe('TriggerProcessor', () => {
       .toEqual([]);
   });
 
+  it('persists a Process Reaction batch as one complete Action set', async () => {
+    const system = uniqueSystem();
+    registerAdapter(system, 'created', {
+      name: 'learning-batch',
+      targetSystem: 'learning',
+      async prepare(trigger) {
+        return trigger.payload;
+      },
+      transform() {
+        return [
+          {
+            operation: 'learning.createEmployee',
+            payload: {
+              employeeId: 'employee-1',
+              firstName: 'Avery',
+              lastName: 'Stone',
+              email: 'avery@example.test',
+            },
+          },
+          {
+            operation: 'learning.updateEmployee',
+            targetId: 'learning-2',
+            payload: {
+              email: 'jordan.updated@example.test',
+            },
+          },
+        ];
+      },
+    });
+    const id = insertTrigger(system, 'created');
+
+    expect(await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(
+        undefined,
+        createProcessReactionRegistry(),
+      ),
+    }).processPending()).toBe(1);
+
+    expect(db.prepare(`
+      SELECT action_index, operation, target_id
+      FROM actions
+      WHERE transaction_id = ?
+      ORDER BY action_index
+    `).all(id)).toEqual([
+      {
+        action_index: 0,
+        operation: 'learning.createEmployee',
+        target_id: null,
+      },
+      {
+        action_index: 1,
+        operation: 'learning.updateEmployee',
+        target_id: 'learning-2',
+      },
+    ]);
+  });
+
   it('uses only the injected Process Reaction registry', async () => {
     const system = uniqueSystem();
     const processReactionRegistry = new ProcessReactionRegistry();
@@ -430,11 +489,11 @@ describe('TriggerProcessor', () => {
 
   it('uses a host-supplied materializer through the public persistence seam', async () => {
     db.prepare(`
-      INSERT INTO systems (id, name, type)
+      INSERT OR IGNORE INTO systems (id, name, type)
       VALUES ('system-hr', 'HR', 'postgres')
     `).run();
     db.prepare(`
-      INSERT INTO entities (id, name, zod_schema)
+      INSERT OR IGNORE INTO entities (id, name, zod_schema)
       VALUES ('entity-employee', 'Employee', '{}')
     `).run();
     const materialize = vi.fn(() => ({

@@ -34,6 +34,9 @@ import {
   createHrEmployeeUpdatedToLearningProcess,
 } from './learning/processes/hr-employee-updated.js';
 import {
+  createHrEmployeeSyncToLearningProcess,
+} from './learning/processes/hr-employee-sync.js';
+import {
   createHrNewEmployeeJoinsToLearningProcess,
 } from './learning/processes/hr-new-employee-joins.js';
 import {
@@ -119,6 +122,7 @@ function createBridgekitProcessContributions(
   contractRegistry?: ContractRegistry,
 ): HostContribution['processes'] {
   return [
+    createHrEmployeeSyncToLearningProcess(),
     createHrNewEmployeeJoinsToLearningProcess(contractRegistry),
     createHrEmployeeUpdatedToLearningProcess(contractRegistry),
   ];

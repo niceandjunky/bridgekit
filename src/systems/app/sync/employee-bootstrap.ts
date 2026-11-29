@@ -26,6 +26,22 @@ import {
   matchRecords,
   normaliseIdentityValue,
 } from '../entities/employee.js';
+import type {
+  ActivateBootstrapReviewInput,
+  ActivatedBootstrapReview,
+} from '../../../engine/contracts/sync-persistence.js';
+import {
+  EntityPersistenceRegistry,
+  type EntityPersistenceDatabase,
+} from '../../../engine/contracts/entity-persistence.js';
+import {
+  personEmployeeEntityPersistence,
+  updateCanonicalEmployeeProjection,
+} from '../entity-persistence.js';
+import {
+  createHrEmployeeSyncActions,
+  parseHrEmployeeSyncSource,
+} from '../../learning/processes/hr-employee-sync.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
 const SOURCE_SYSTEM_ID = 'system-hr';
@@ -64,6 +80,118 @@ export interface RunEmployeeBootstrapOptions {
 export interface EmployeeBootstrapProcess {
   name: string;
   run(): Promise<SyncBootstrapReport>;
+}
+
+export function activateEmployeeBootstrap(
+  database: SyncBootstrapPersistence &
+    EntityPersistenceDatabase,
+  input: ActivateBootstrapReviewInput,
+): ActivatedBootstrapReview {
+  const entityPersistence = new EntityPersistenceRegistry(
+    personEmployeeEntityPersistence,
+  );
+  let activation: ActivatedBootstrapReview | undefined;
+
+  database.transaction(() => {
+    activation = database.activateSyncBootstrapReview(input);
+    const plan = database.getSyncBootstrapActivationPlan(
+      input.bootstrapRunId,
+    );
+    const internalIds = new Map<string, string>();
+    for (const record of plan.records) {
+      const source = parseHrEmployeeSyncSource(record.sourcePayload);
+      let internalId = database.resolveCanonicalIdentity(
+        plan.entityId,
+        plan.sourceSystemId,
+        record.sourceSystemRecordId,
+      );
+      if (internalId === undefined) {
+        internalId = entityPersistence.materialize(database, {
+          entityId: plan.entityId,
+          sourceSystem: 'hr',
+          sourceExternalId: record.sourceSystemRecordId,
+          employeeId: source.employeeId,
+          person: {
+            firstName: source.firstName,
+            lastName: source.lastName,
+            email: source.email,
+          },
+        }).internalId;
+      }
+      updateCanonicalEmployeeProjection(
+        database,
+        internalId,
+        record.desiredProjection,
+      );
+      database.replaceMapping(
+        plan.entityId,
+        internalId,
+        plan.sourceSystemId,
+        record.sourceSystemRecordId,
+      );
+      if (record.targetSystemRecordId !== undefined) {
+        database.replaceMapping(
+          plan.entityId,
+          internalId,
+          plan.targetSystemId,
+          record.targetSystemRecordId,
+        );
+      }
+      database.upsertDesiredProjection(plan.entityId, {
+        log: {
+          id: `${input.bootstrapRunId}:${record.sourceSystemRecordId}`,
+          system_id: plan.sourceSystemId,
+          external_id: record.sourceSystemRecordId,
+          identifier: source.email ?? null,
+          payload: JSON.stringify(record.sourcePayload),
+          transfer_projection: JSON.stringify(record.desiredProjection),
+          polling_run_id: record.sourcePollingRunId,
+        },
+        internalId,
+        targetSystemId: plan.targetSystemId,
+        projection: record.desiredProjection,
+        ...(record.deliveredProjection === undefined
+          ? {}
+          : { deliveredProjection: record.deliveredProjection }),
+        sourcePresent: true,
+      });
+      internalIds.set(record.sourceSystemRecordId, internalId);
+    }
+    for (const record of plan.records) {
+      const managerSourceId = record.desiredProjection.managerId;
+      if (managerSourceId === undefined) continue;
+      const internalId = internalIds.get(record.sourceSystemRecordId);
+      const managerInternalId = internalIds.get(String(managerSourceId));
+      if (internalId === undefined || managerInternalId === undefined) {
+        throw new Error(
+          `No canonical manager identity resolved for HR record ` +
+            record.sourceSystemRecordId,
+        );
+      }
+      entityPersistence.updateProjection(
+        database,
+        'Employee',
+        internalId,
+        { managerEmployeeId: managerInternalId },
+      );
+    }
+    database.recordSyncBootstrapActivation({
+      transactionId: input.bootstrapRunId,
+      actions: createHrEmployeeSyncActions(plan.records, internalIds)
+        .map(({ action }) => action),
+      payload: {
+        bootstrapRunId: input.bootstrapRunId,
+        sourcePollingRunId: activation.sourcePollingRunId,
+        targetPollingRunId: activation.targetPollingRunId,
+        records: plan.records,
+        internalIds: Object.fromEntries(internalIds),
+      },
+    });
+  })();
+  if (activation === undefined) {
+    throw new Error('Employee Sync Bootstrap activation did not complete');
+  }
+  return activation;
 }
 
 export function createEmployeeBootstrapProcess(

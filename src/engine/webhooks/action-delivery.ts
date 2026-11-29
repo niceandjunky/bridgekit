@@ -14,6 +14,7 @@ import { config } from '../../env.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import {
   TARLogger,
+  type DeliveryAttemptRecord,
   type PendingAction,
 } from './tar-logger.js';
 import {
@@ -53,6 +54,12 @@ const mappingIntentSchema = z.object({
   externalId: z.string().min(1).optional(),
   sourceSystem: z.string().min(1).optional(),
   sourceExternalId: z.string().min(1).optional(),
+  deliveredProjection: z.record(z.string(), z.unknown()).optional(),
+  relationshipIntents: z.array(z.object({
+    field: z.string().min(1),
+    entityId: z.string().min(1),
+    internalId: z.string().min(1),
+  })).optional(),
 }).refine(
   (intent) =>
     (intent.sourceSystem === undefined) === (intent.sourceExternalId === undefined),
@@ -158,6 +165,26 @@ export class ActionDelivery {
 
     const idempotencyKey =
       `${action.transaction_id}#${action.action_index}`;
+    let mappingIntent: MappingIntent | undefined;
+    try {
+      mappingIntent = parseMappingIntent(action.mapping_intent);
+      if (mappingIntent !== undefined) {
+        const resolved = await this.resolveRelationshipIntents(mappingIntent);
+        mappingIntent = resolved.intent;
+        payload = resolved.apply(payload);
+      }
+    } catch (error) {
+      this.recordOutcome(
+        action,
+        error instanceof AppClientError &&
+          error.reason === 'DATABASE_UNAVAILABLE',
+        `CONTRACT: ${errorMessage(error)}`,
+        null,
+        null,
+        'DELIVERY',
+      );
+      return;
+    }
     const request: DeliveryRequest = {
       targetSystem: action.target_system,
       operation: action.operation,
@@ -215,21 +242,8 @@ export class ActionDelivery {
       responsePayload: transport.responsePayload,
       ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
     };
-    let mappingIntent: MappingIntent | undefined;
-    try {
-      mappingIntent = parseMappingIntent(action.mapping_intent);
-    } catch (error) {
-      this.recordTerminal(
-        action,
-        `CONTRACT: durable mapping intent is invalid: ${errorMessage(error)}`,
-        transport.httpStatus,
-        transport.responsePayload,
-        completed,
-      );
-      return;
-    }
     if (!mappingIntent) {
-      this.tarLogger.recordDeliveryAttempt(this.db, {
+      this.recordDeliveryAttempt({
         ...attemptIdentity(action),
         status: 'SUCCESS',
         httpStatus: transport.httpStatus,
@@ -278,7 +292,7 @@ export class ActionDelivery {
       return;
     }
 
-    this.tarLogger.recordDeliveryAttempt(this.db, {
+    this.recordDeliveryAttempt({
       ...attemptIdentity(action),
       status: 'SUCCESS',
       httpStatus: transport.httpStatus,
@@ -296,6 +310,9 @@ export class ActionDelivery {
     let intent: MappingIntent | undefined;
     try {
       intent = parseMappingIntent(action.mapping_intent);
+      if (intent !== undefined) {
+        intent = (await this.resolveRelationshipIntents(intent)).intent;
+      }
     } catch (error) {
       this.recordTerminal(
         action,
@@ -317,7 +334,7 @@ export class ActionDelivery {
 
     try {
       await this.persistIntent(intent, action.delivery_external_id);
-      this.tarLogger.recordDeliveryAttempt(this.db, {
+      this.recordDeliveryAttempt({
         ...attemptIdentity(action),
         phase: 'MAPPING_PERSISTENCE',
         status: 'SUCCESS',
@@ -343,6 +360,15 @@ export class ActionDelivery {
     intent: MappingIntent,
     externalId: string,
   ): Promise<void> {
+    if (this.options.appClient.persistDeliveryState !== undefined) {
+      await this.options.appClient.persistDeliveryState(
+        intent,
+        externalId,
+        intent.deliveredProjection,
+      );
+      return;
+    }
+
     await this.options.appClient.replaceMapping(
       intent.entityId,
       intent.internalId,
@@ -357,6 +383,68 @@ export class ActionDelivery {
         intent.sourceExternalId,
       );
     }
+    if (intent.deliveredProjection !== undefined) {
+      if (this.options.appClient.persistDeliveredProjection === undefined) {
+        throw new Error(
+          'APP_CLIENT: Delivered Projection persistence is unavailable',
+        );
+      }
+      await this.options.appClient.persistDeliveredProjection(
+        intent.entityId,
+        intent.internalId,
+        intent.targetSystem,
+        intent.deliveredProjection,
+      );
+    }
+  }
+
+  private async resolveRelationshipIntents(intent: MappingIntent): Promise<{
+    intent: MappingIntent;
+    apply(payload: unknown): unknown;
+  }> {
+    const values: Record<string, string> = {};
+    for (const relationship of intent.relationshipIntents ?? []) {
+      const externalId = await this.options.appClient.resolveMapping(
+        relationship.entityId,
+        relationship.internalId,
+        intent.targetSystem,
+      );
+      if (externalId === null) {
+        throw new AppClientError(
+          'resolveMapping',
+          'MAPPING_NOT_FOUND',
+          new Error(
+            `No ${intent.targetSystem} mapping exists for ` +
+              `${relationship.entityId}:${relationship.internalId}`,
+          ),
+        );
+      }
+      values[relationship.field] = String(externalId);
+    }
+    return {
+      intent: intent.deliveredProjection === undefined
+        ? intent
+        : {
+            ...intent,
+            deliveredProjection: {
+              ...intent.deliveredProjection,
+              ...values,
+            },
+          },
+      apply(payload) {
+        if (Object.keys(values).length === 0) return payload;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload)
+        ) {
+          throw new Error(
+            'Relationship resolution requires an object Action payload',
+          );
+        }
+        return { ...payload, ...values };
+      },
+    };
   }
 
   private recordOutcome(
@@ -380,7 +468,7 @@ export class ActionDelivery {
   ): void {
     const exhausted = retryable
       && action.delivery_attempts >= this.maxAttempts;
-    this.tarLogger.recordDeliveryAttempt(this.db, {
+    this.recordDeliveryAttempt({
       ...attemptIdentity(action),
       phase,
       status: retryable && !exhausted ? 'RETRY_PENDING' : 'FAILED',
@@ -432,6 +520,7 @@ export class ActionDelivery {
 
   private failExhausted(action: PendingAction): void {
     this.tarLogger.markActionDeliveryExhausted(this.db, action);
+    this.db.updateSyncBootstrapDeliveryStatus(action.transaction_id);
   }
 
   private recordStaleAttempt(action: PendingAction): void {
@@ -440,7 +529,7 @@ export class ActionDelivery {
     const message = ambiguous
       ? 'AMBIGUOUS: Action Delivery was interrupted after claiming the Action'
       : 'MAPPING_PERSISTENCE: retry was interrupted before completion';
-    this.tarLogger.recordDeliveryAttempt(this.db, {
+    this.recordDeliveryAttempt({
       ...attemptIdentity(action),
       status: exhausted ? 'FAILED' : 'RETRY_PENDING',
       ambiguous,
@@ -451,6 +540,11 @@ export class ActionDelivery {
         : message,
       nextActionStatus: exhausted ? 'FAILED' : 'PENDING',
     });
+  }
+
+  private recordDeliveryAttempt(record: DeliveryAttemptRecord): void {
+    this.tarLogger.recordDeliveryAttempt(this.db, record);
+    this.db.updateSyncBootstrapDeliveryStatus(record.transactionId);
   }
 }
 

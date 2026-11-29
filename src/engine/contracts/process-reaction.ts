@@ -35,6 +35,12 @@ export interface MappingIntent {
   externalId?: string;
   sourceSystem?: string;
   sourceExternalId?: string;
+  deliveredProjection?: Readonly<Record<string, unknown>>;
+  relationshipIntents?: readonly {
+    readonly field: string;
+    readonly entityId: string;
+    readonly internalId: string;
+  }[];
 }
 
 export type DeferredMappingIntent = Omit<MappingIntent, 'internalId'>;
@@ -43,6 +49,7 @@ interface ProcessReactionOutputBase {
   readonly operation: string;
   readonly payload: unknown;
   readonly targetId?: string;
+  readonly dependencyActionIndexes?: readonly number[];
   readonly projectionIntent?: {
     readonly entity: string;
     readonly internalId: AppIdentifier;
