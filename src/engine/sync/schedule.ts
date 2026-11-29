@@ -200,6 +200,9 @@ export class SyncScheduleService {
 
     return this.database.transaction(() => {
       const schedule = this.loadScheduleOrThrow(processName);
+      if (this.hasActiveBootstrap(processName)) {
+        return undefined;
+      }
       if (schedule.activeRunId !== undefined) {
         return this.resumeActiveRun(
           schedule.activeRunId,
