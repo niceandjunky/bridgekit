@@ -197,9 +197,76 @@ WHERE bootstrap_run_id = 'bootstrap-run-id-here'
 -- COMMIT only when resolved_cases is 2; otherwise ROLLBACK.
 ```
 
-To reject the same pairing, run the guarded transaction with
-`decision = 'REJECT_PAIRING'` and record the rejection reason. To classify a
-Learning-only row, update only its exact `UNMANAGED` case:
+Reject an exact pairing with the same two-row selection guard. Preserve the
+pairing decision in `proposal`; do not turn a rejection into an approved mapping:
+
+```sql
+BEGIN IMMEDIATE;
+WITH selected AS (
+  SELECT id
+  FROM sync_bootstrap_review_cases
+  WHERE bootstrap_run_id = 'bootstrap-run-id-here'
+    AND (
+      (system_id = 'system-hr' AND external_id = 'hr-record-id-here'
+       AND EXISTS (
+         SELECT 1 FROM json_each(candidate_ids)
+         WHERE value = 'learning-record-id-here'
+       ))
+      OR
+      (system_id = 'system-learning'
+       AND external_id = 'learning-record-id-here'
+       AND EXISTS (
+         SELECT 1 FROM json_each(candidate_ids)
+         WHERE value = 'hr-record-id-here'
+       ))
+    )
+)
+UPDATE sync_bootstrap_review_cases
+SET state = 'RESOLVED',
+    decision = 'REJECT_PAIRING',
+    reviewer = 'operator-name-here',
+    decision_reason = 'rejected pairing reason here',
+    decided_at = CURRENT_TIMESTAMP,
+    approval_valid = 1,
+    approved_source_polling_run_id = (
+      SELECT source_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = 'bootstrap-run-id-here'
+    ),
+    approved_target_polling_run_id = (
+      SELECT target_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = 'bootstrap-run-id-here'
+    ),
+    proposal = json_set(
+      proposal,
+      '$.pairingDecisions',
+      json_insert(
+        COALESCE(json_extract(proposal, '$.pairingDecisions'), json('[]')),
+        '$[#]',
+        json_object(
+          'sourceSystemRecordId', 'hr-record-id-here',
+          'targetSystemRecordId', 'learning-record-id-here',
+          'decision', 'REJECT_PAIRING',
+          'reviewer', 'operator-name-here',
+          'reason', 'rejected pairing reason here'
+        )
+      )
+    ),
+    updated_at = CURRENT_TIMESTAMP
+WHERE id IN selected
+  AND (SELECT COUNT(*) FROM selected) = 2
+  AND required_for_activation = 1
+  AND snapshot_status = 'CURRENT';
+SELECT changes() AS rejected_case_count;
+-- COMMIT only when rejected_case_count is 2; otherwise ROLLBACK.
+```
+
+For a multi-candidate record, reject every unselected pairing and approve exactly
+one pairing. Do not bypass the aggregate case readiness check by manually setting
+the bootstrap run state.
+
+To classify a Learning-only row, update only its exact `UNMANAGED` case:
 
 ```sql
 BEGIN IMMEDIATE;
@@ -240,6 +307,32 @@ Refreshing either side is a new bootstrap snapshot operation, not a hand edit to
 or Learning with the retained HR snapshot, recalculates outcomes and transfer
 proposals. It leaves prior identity decisions queryable but marks their exact
 snapshot approval invalid until the pairing is reviewed again.
+
+Invoke the existing bootstrap operation with configured sources and one of the
+explicit refresh selections:
+
+```ts
+await runEmployeeBootstrap({
+  appDatabase,
+  hrEmployeeSource,
+  learningEmployeeSource,
+  bootstrapRunId: 'bootstrap-run-id-here',
+  syncRunId: 'fresh-refresh-sync-run-id-here',
+  refreshSnapshot: 'source',
+  contractRegistry,
+});
+```
+
+Use `refreshSnapshot: 'target'` for the inverse operation. Never edit poll status,
+snapshot IDs, or Sync Log rows to simulate a refresh. After the operation, query
+the current `source_polling_run_id` and `target_polling_run_id`, and verify the
+unchanged side retained its prior ID:
+
+```sql
+SELECT source_polling_run_id, target_polling_run_id, status
+FROM sync_bootstrap_runs
+WHERE id = 'bootstrap-run-id-here';
+```
 
 Before final activation, use a transaction and verify every guard. The final
 `SELECT` must show `SUCCESS` only for the exact poll versions entered by the

@@ -112,4 +112,20 @@ export interface SyncBootstrapPersistence
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;
   isSyncBootstrapRequired(processName: string): boolean;
+  resolveSyncBootstrapPairing(
+    input: ApproveBootstrapMappingInput,
+    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
+  ): BootstrapMappingDecisionResult;
+  classifySyncBootstrapLearningOnly(
+    input: ClassifyBootstrapLearningOnlyInput,
+  ): void;
+  activateSyncBootstrapReview(
+    input: ActivateBootstrapReviewInput,
+  ): ActivatedBootstrapReview;
+}
+
+export interface BootstrapMappingDecisionResult {
+  resolvedCaseCount: number;
+  sourceSystemRecordId: string;
+  targetSystemRecordId: string;
 }

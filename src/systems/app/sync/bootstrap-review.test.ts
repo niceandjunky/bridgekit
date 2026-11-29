@@ -483,6 +483,101 @@ describe('bootstrap review', () => {
     });
   });
 
+  it('retains all pairing decisions for one multi-candidate HR record', async () => {
+    const database = createDatabase();
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 13,
+          employeeId: 'EMP-13',
+          firstName: 'Multi',
+          lastName: 'Candidate',
+          email: 'source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 'learning-generated-13-a',
+            employeeId: 'EMP-13',
+            firstName: 'Multi',
+            lastName: 'Candidate',
+            email: 'target-a@example.com',
+          },
+          {
+            id: 'learning-generated-13-b',
+            employeeId: 'EMP-13',
+            firstName: 'Multi',
+            lastName: 'Candidate',
+            email: 'target-b@example.com',
+          },
+        ],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    approveBootstrapMapping(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-a',
+      reviewer: 'mapping-operator',
+      reason: 'A is the generated target record.',
+    });
+    rejectBootstrapPairing(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-b',
+      reviewer: 'mapping-operator',
+      reason: 'B is a different person.',
+    });
+
+    const sourceCase = database.prepare(`
+      SELECT state, decision, approval_valid, proposal
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND system_id = 'system-hr'
+        AND external_id = '13'
+    `).get(report.bootstrapRunId) as {
+      state: string;
+      decision: string;
+      approval_valid: number;
+      proposal: string;
+    };
+    expect(sourceCase).toMatchObject({
+      state: 'RESOLVED',
+      decision: 'APPROVE_MAPPING',
+      approval_valid: 1,
+    });
+    expect(JSON.parse(sourceCase.proposal)).toMatchObject({
+      approvedSourceSystemRecordId: '13',
+      approvedTargetSystemRecordId: 'learning-generated-13-a',
+      pairingDecisions: [
+        {
+          sourceSystemRecordId: '13',
+          targetSystemRecordId: 'learning-generated-13-a',
+          decision: 'APPROVE_MAPPING',
+        },
+        {
+          sourceSystemRecordId: '13',
+          targetSystemRecordId: 'learning-generated-13-b',
+          decision: 'REJECT_PAIRING',
+        },
+      ],
+    });
+    expect(database.prepare(`
+      SELECT proposal
+      FROM sync_bootstrap_outcomes
+      WHERE bootstrap_run_id = ?
+        AND system_id = 'system-hr'
+        AND external_id = '13'
+    `).get(report.bootstrapRunId)).toEqual({
+      proposal: expect.stringContaining(
+        '"targetSystemRecordId":"learning-generated-13-a"',
+      ),
+    });
+  });
+
   it('blocks final activation until reviews, exact snapshots, and freshness are valid', async () => {
     const database = createDatabase();
     const report = await runEmployeeBootstrap({
