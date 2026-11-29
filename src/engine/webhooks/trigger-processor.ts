@@ -255,6 +255,9 @@ export class TriggerProcessor {
         trigger.transactionId,
         'processed',
       );
+      this.db.completeSyncProcess({
+        transactionId: trigger.transactionId,
+      });
     })();
   }
 

@@ -183,6 +183,24 @@ export interface SyncBootstrapPersistence
   ): void;
 }
 
+export interface RecordSyncProcessInput {
+  transactionId: string;
+  sourceSystem: string;
+  eventType: string;
+  sourceId: string;
+  payload: unknown;
+  createTrigger: boolean;
+}
+
+export interface CompleteSyncProcessInput {
+  transactionId: string;
+}
+
+export interface SyncProcessPersistence extends SyncBootstrapPersistence {
+  recordSyncProcess(input: RecordSyncProcessInput): void;
+  completeSyncProcess(input: CompleteSyncProcessInput): void;
+}
+
 export interface BootstrapMappingDecisionResult {
   resolvedCaseCount: number;
   sourceSystemRecordId: string;

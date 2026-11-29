@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import Database from 'better-sqlite3';
 import type { DatabaseConnection } from '../../../engine/persistence/database.js';
 import { initializeDatabase } from '../../../engine/persistence/database.js';
 import { getPersonEmployeeRegistry } from '../../contracts/person-employee.registry.js';
@@ -9,10 +13,21 @@ import {
   runEmployeeBootstrap,
 } from '../../app/sync/employee-bootstrap.js';
 import {
+  processHrEmployeeSyncClaim,
+  runHrEmployeeSync,
+} from './hr-employee-sync.js';
+import {
+  SyncScheduleService,
+} from '../../../engine/sync/schedule.js';
+import {
+  bridgekitSyncSchedules,
+} from '../../registry.js';
+import {
   createBridgekitProcessReactionRegistry,
 } from '../../contribution.js';
 import {
   approveBootstrapMapping,
+  classifyBootstrapLearningOnly,
 } from '../../app/sync/bootstrap-review.js';
 import {
   createPersonEmployeeActionOperationRegistry,
@@ -24,6 +39,25 @@ import {
   ActionDelivery,
   type DeliveryRequest,
 } from '../../../engine/webhooks/action-delivery.js';
+import {
+  TriggerProcessor,
+} from '../../../engine/webhooks/trigger-processor.js';
+
+async function processPendingTriggers(
+  database: DatabaseConnection,
+): Promise<number> {
+  return new TriggerProcessor(database, {
+    appClient: new AppDatabaseClient(
+      database,
+      personEmployeeEntityPersistence,
+    ),
+    processReactionRegistry: createBridgekitProcessReactionRegistry(
+      getPersonEmployeeRegistry(),
+    ),
+    operationRegistry: createPersonEmployeeActionOperationRegistry(),
+    entityPersistence: personEmployeeEntityPersistence,
+  }).processPending();
+}
 
 describe('HR Employee bootstrap activation', () => {
   const databases: DatabaseConnection[] = [];
@@ -265,6 +299,12 @@ describe('HR Employee bootstrap activation', () => {
 
     expect(reactions.map(({ reaction }) => reaction.name)).toEqual([
       'hr-employee-sync-to-learning',
+    ]);
+    expect(createBridgekitProcessReactionRegistry().find({
+      sourceSystem: 'hr',
+      event: 'sync-schedule',
+    }).map(({ reaction }) => reaction.name)).toEqual([
+      'scheduled-hr-employee-sync-to-learning',
     ]);
   });
 
@@ -513,6 +553,443 @@ describe('HR Employee bootstrap activation', () => {
         lastName: 'Employee',
         managerId: 'learning-manager',
       }),
+    });
+  });
+
+  it('runs a normal HR-only sync as one update for a changed mapped employee', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 201,
+          employeeId: 'EMP-201',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada.before@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-201',
+          employeeId: 'EMP-201',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada.before@example.com',
+        }],
+      },
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved retained Learning mapping.',
+    });
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 201,
+          employeeId: 'EMP-201',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada.after@example.com',
+        }],
+      },
+      syncRunId: 'normal-sync-201',
+    });
+
+    expect(database.prepare(`
+      SELECT event_type, status
+      FROM triggers
+      WHERE id = ?
+    `).get(result.transactionId)).toEqual({
+      event_type: 'sync-schedule',
+      status: 'pending',
+    });
+    expect(await processPendingTriggers(database)).toBe(1);
+    expect(result).toMatchObject({
+      status: 'COMPLETE',
+      reviewCount: 0,
+    });
+    expect(database.prepare(`
+      SELECT operation, target_id, transformed_payload
+      FROM actions
+      ORDER BY action_index
+      DESC
+      LIMIT 1
+    `).get()).toEqual({
+      operation: 'learning.updateEmployee',
+      target_id: 'learning-201',
+      transformed_payload: JSON.stringify({
+        email: 'ada.after@example.com',
+      }),
+    });
+  });
+
+  it('reuses a retained Learning candidate before creating an Employee', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'retained-learning-202',
+          employeeId: 'EMP-202',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'grace@example.com',
+        }],
+      },
+      allowEmptySnapshot: true,
+    });
+    classifyBootstrapLearningOnly(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      targetSystemRecordId: 'retained-learning-202',
+      classification: 'UNMANAGED',
+      reviewer: 'release-operator',
+      reason: 'Retained Learning-only employee inventory.',
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved retained Learning-only inventory.',
+    });
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 202,
+          employeeId: 'EMP-202',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'grace@example.com',
+        }],
+      },
+      syncRunId: 'normal-sync-202',
+    });
+
+    expect(await processPendingTriggers(database)).toBe(1);
+    expect(result).toMatchObject({
+      status: 'COMPLETE',
+      reviewCount: 0,
+    });
+    expect(database.prepare(`
+      SELECT system_id, external_id
+      FROM mappings
+      WHERE state = 'MAPPED'
+      ORDER BY system_id
+    `).all()).toEqual([
+      { system_id: 'system-hr', external_id: '202' },
+      {
+        system_id: 'system-learning',
+        external_id: 'retained-learning-202',
+      },
+    ]);
+  });
+
+  it('creates valid new employees while isolating invalid and partial candidates', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'retained-learning-205',
+          employeeId: 'EMP-205',
+          firstName: 'Partial',
+          lastName: 'Candidate',
+          email: 'retained@example.com',
+        }],
+      },
+      allowEmptySnapshot: true,
+    });
+    classifyBootstrapLearningOnly(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      targetSystemRecordId: 'retained-learning-205',
+      classification: 'UNMANAGED',
+      reviewer: 'release-operator',
+      reason: 'Retained inventory candidate.',
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved retained inventory.',
+    });
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 203,
+            employeeId: 'EMP-203',
+            firstName: 'Valid',
+            lastName: 'Create',
+            email: 'valid@example.com',
+          },
+          {
+            id: 204,
+            employeeId: 'EMP-204',
+            lastName: 'MissingName',
+            email: 'missing@example.com',
+          },
+          {
+            id: 205,
+            employeeId: 'EMP-205',
+            firstName: 'Partial',
+            lastName: 'Candidate',
+            email: 'changed@example.com',
+          },
+        ],
+      },
+      syncRunId: 'normal-sync-mixed',
+    });
+
+    expect(await processPendingTriggers(database)).toBe(1);
+    expect(result).toMatchObject({
+      status: 'PARTIAL',
+      reviewCount: 2,
+    });
+    expect(database.prepare(`
+      SELECT operation, target_id, transformed_payload
+      FROM actions
+      ORDER BY action_index
+    `).all()).toEqual([{
+      operation: 'learning.createEmployee',
+      target_id: null,
+      transformed_payload: JSON.stringify({
+        employeeId: 'emp-203',
+        firstName: 'Valid',
+        lastName: 'Create',
+        email: 'valid@example.com',
+      }),
+    }]);
+    expect(database.prepare(`
+      SELECT external_id
+      FROM mappings
+      WHERE system_id = 'system-hr'
+        AND state = 'PENDING_MANUAL_REVIEW'
+      ORDER BY external_id
+    `).all()).toEqual([
+      { external_id: '204' },
+      { external_id: '205' },
+    ]);
+  });
+
+  it('completes an HR-only scheduled claim without polling Learning', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const tempDirectory = mkdtempSync(path.join(tmpdir(), 'bridgekit-sync-'));
+    const hrPath = path.join(tempDirectory, 'hr.db');
+    const schedules = new SyncScheduleService(database);
+    const [schedule] = bridgekitSyncSchedules;
+    if (schedule === undefined) throw new Error('Missing Bridgekit schedule');
+    schedules.register(schedule, new Date('2026-01-10T00:00:00.000Z'));
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 206,
+          employeeId: 'EMP-206',
+          firstName: 'Scheduled',
+          lastName: 'Employee',
+          email: 'before@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-206',
+          employeeId: 'EMP-206',
+          firstName: 'Scheduled',
+          lastName: 'Employee',
+          email: 'before@example.com',
+        }],
+      },
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved scheduled normal run.',
+    });
+    const hrDatabase = new Database(hrPath);
+    hrDatabase.exec(`
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY,
+        employee_id TEXT,
+        first_name TEXT,
+        last_name TEXT,
+        email TEXT
+      );
+      INSERT INTO employees (
+        id, employee_id, first_name, last_name, email
+      ) VALUES (
+        206, 'EMP-206', 'Scheduled', 'Employee', 'after@example.com'
+      );
+    `);
+    hrDatabase.close();
+
+    try {
+      const claim = schedules.runNow(
+        'hr-employees-learning',
+        'schedule-worker-test',
+        new Date('2026-01-10T01:00:00.000Z'),
+      );
+      if (claim === undefined) {
+        throw new Error('Expected an activated schedule claim');
+      }
+      await processHrEmployeeSyncClaim(database, {
+        hr: {
+          type: 'sqlite',
+          connectionString: hrPath,
+        },
+      }, claim, new AbortController().signal);
+
+      expect(database.prepare(`
+        SELECT phase, completed_at, trigger_id
+        FROM sync_runs
+        WHERE id = ?
+      `).get(claim.id)).toEqual({
+        phase: 'PENDING_POLL',
+        completed_at: null,
+        trigger_id: claim.triggerId,
+      });
+      expect(await processPendingTriggers(database)).toBe(1);
+      expect(database.prepare(`
+        SELECT phase, completed_at
+        FROM sync_runs
+        WHERE id = ?
+      `).get(claim.id)).toMatchObject({
+        phase: 'PARTIAL',
+        completed_at: expect.any(String),
+      });
+      expect(database.prepare(`
+        SELECT operation, target_id
+        FROM actions
+        WHERE transaction_id = ?
+      `).get(claim.triggerId)).toEqual({
+        operation: 'learning.updateEmployee',
+        target_id: 'learning-206',
+      });
+      database.prepare(`
+        UPDATE actions
+        SET status = 'SUCCESS'
+        WHERE transaction_id = ?
+      `).run(claim.triggerId);
+      database.updateSyncProcessDeliveryStatus(claim.triggerId);
+      expect(database.prepare(`
+        SELECT phase
+        FROM sync_runs
+        WHERE id = ?
+      `).get(claim.id)).toEqual({
+        phase: 'COMPLETE',
+      });
+    } finally {
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('reviews a mapped HR identity instead of recreating without a target', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 207,
+          employeeId: 'EMP-207',
+          firstName: 'Mapped',
+          lastName: 'MissingTarget',
+          email: 'mapped@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [],
+      },
+      allowEmptySnapshot: true,
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved initial create plan.',
+    });
+    database.prepare(`
+      DELETE FROM actions
+    `).run();
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 207,
+          employeeId: 'EMP-207',
+          firstName: 'Mapped',
+          lastName: 'MissingTarget',
+          email: 'mapped@example.com',
+        }],
+      },
+      syncRunId: 'normal-sync-missing-target',
+    });
+
+    expect(await processPendingTriggers(database)).toBe(1);
+    expect(result).toMatchObject({
+      status: 'PARTIAL',
+      reviewCount: 1,
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count FROM actions
+    `).get()).toEqual({ count: 0 });
+    expect(database.prepare(`
+      SELECT reconciliation_state
+      FROM sync_logs
+      WHERE system_id = 'system-hr'
+        AND external_id = '207'
+        AND sync_run_id = 'normal-sync-missing-target'
+    `).get()).toEqual({
+      reconciliation_state: 'PENDING_MANUAL_REVIEW',
     });
   });
 });

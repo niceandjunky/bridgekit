@@ -120,10 +120,10 @@ HTTP ingestion -> APP Database
 - One source Business Event may select multiple destination Process Reactions,
   each producing zero or more Actions through the existing TAR lifecycle.
 - Webhook and scheduled polling inputs converge on the same validated System
-  representation before canonical mapping. Polling remains Planned until its
-  detailed design and acceptance coverage are implemented. The accepted target
-  model is the [Poll & Sync specification](./polling-and-sync.md), including
-  two-sided bootstrap before the first real delivery.
+  representation before canonical mapping. The concrete HR Employee schedule is
+  Current; generic Polling remains Planned. The accepted target model is the
+  [Poll & Sync specification](./polling-and-sync.md), including two-sided
+  bootstrap before the first real delivery.
 
 The production import graph is checked by
 `npm run architecture:check`. The check rejects direct and transitive

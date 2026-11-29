@@ -41,6 +41,8 @@ import type {
   SyncBootstrapPersistence,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
+  CompleteSyncProcessInput,
+  RecordSyncProcessInput,
   RecordSyncBootstrapActivationInput,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
@@ -235,6 +237,13 @@ export interface AppPersistence {
   recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
   ): void;
+  recordSyncProcess(
+    input: RecordSyncProcessInput,
+  ): void;
+  completeSyncProcess(
+    input: CompleteSyncProcessInput,
+  ): void;
+  updateSyncProcessDeliveryStatus(transactionId: string): void;
   updateSyncBootstrapDeliveryStatus(transactionId: string): void;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
@@ -1915,6 +1924,127 @@ class SqliteAppPersistence implements AppPersistence {
       WHERE id = ?
     `).run(input.actions.length === 0 ? 'SUCCESS' : 'PENDING', input.transactionId);
     this.tar.updateTriggerStatus(input.transactionId, 'processed');
+  }
+
+  public recordSyncProcess(
+    input: RecordSyncProcessInput,
+  ): void {
+    if (input.createTrigger) {
+      this.tar.logTrigger(
+        input.transactionId,
+        input.sourceSystem,
+        input.eventType,
+        input.sourceId,
+        input.payload,
+      );
+      return;
+    }
+    const updated = this.database.prepare(`
+      UPDATE triggers
+      SET raw_payload = ?
+      WHERE id = ? AND status = 'pending'
+    `).run(JSON.stringify(input.payload), input.transactionId);
+    if (updated.changes !== 1) {
+      throw new Error(
+        `Sync Process Trigger ${input.transactionId} is not pending`,
+      );
+    }
+  }
+
+  public completeSyncProcess(
+    input: CompleteSyncProcessInput,
+  ): void {
+    const run = this.database.prepare(`
+      SELECT id
+      FROM sync_runs
+      WHERE trigger_id = ?
+        AND completed_at IS NULL
+    `).get(input.transactionId) as { id: string } | undefined;
+    if (run === undefined) return;
+    const review = this.database.prepare(`
+      SELECT EXISTS (
+        SELECT 1
+        FROM sync_logs
+        WHERE sync_run_id = ?
+          AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
+      ) AS pending
+    `).get(run.id) as { pending: number };
+    const action = this.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+        AND status != 'SUCCESS'
+    `).get(input.transactionId) as { count: number };
+    const status = review.pending !== 0 ||
+      action.count !== 0
+      ? 'PARTIAL'
+      : 'COMPLETE';
+    const completed = this.database.prepare(`
+      UPDATE sync_runs
+      SET phase = ?,
+          error_message = NULL,
+          completed_at = CURRENT_TIMESTAMP,
+          lease_owner = NULL,
+          lease_expires_at = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND lease_owner IS NOT NULL
+    `).run(status, run.id);
+    if (completed.changes !== 1) {
+      throw new Error(
+        `Sync Run ${run.id} is no longer actively leased`,
+      );
+    }
+    const released = this.database.prepare(`
+      UPDATE sync_schedules
+      SET active_run_id = NULL,
+          lease_owner = NULL,
+          lease_expires_at = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE active_run_id = ?
+    `).run(run.id);
+    if (released.changes !== 1) {
+      throw new Error(
+        `Schedule did not release active Sync Run ${run.id}`,
+      );
+    }
+  }
+
+  public updateSyncProcessDeliveryStatus(transactionId: string): void {
+    const row = this.database.prepare(`
+      SELECT sync_runs.id, sync_runs.phase
+      FROM sync_runs
+      WHERE sync_runs.trigger_id = ?
+    `).get(transactionId) as
+      | { id: string; phase: 'COMPLETE' | 'PARTIAL' }
+      | undefined;
+    if (row === undefined) return;
+    const aggregate = this.database.prepare(`
+      SELECT
+        EXISTS (
+          SELECT 1
+          FROM sync_logs
+          WHERE sync_run_id = ?
+            AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
+        ) AS has_review,
+        EXISTS (
+          SELECT 1
+          FROM actions
+          WHERE transaction_id = ?
+            AND status != 'SUCCESS'
+        ) AS has_incomplete_action
+    `).get(row.id, transactionId) as {
+      has_review: number;
+      has_incomplete_action: number;
+    };
+    const phase = aggregate.has_review !== 0 ||
+      aggregate.has_incomplete_action !== 0
+      ? 'PARTIAL'
+      : 'COMPLETE';
+    this.database.prepare(`
+      UPDATE sync_runs
+      SET phase = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(phase, row.id);
   }
 
   public updateSyncBootstrapDeliveryStatus(transactionId: string): void {

@@ -35,6 +35,7 @@ import {
 } from './learning/processes/hr-employee-updated.js';
 import {
   createHrEmployeeSyncToLearningProcess,
+  createScheduledHrEmployeeSyncToLearningProcess,
 } from './learning/processes/hr-employee-sync.js';
 import {
   createHrNewEmployeeJoinsToLearningProcess,
@@ -46,6 +47,8 @@ import {
   personEmployeeEntityPersistence,
 } from './app/entity-persistence.js';
 import type { SyncPolicy } from './registry.js';
+
+export { bridgekitSyncSchedules } from './registry.js';
 
 export const bridgekitSystemContribution: HostContribution =
   defineHostContribution({
@@ -123,6 +126,7 @@ function createBridgekitProcessContributions(
 ): HostContribution['processes'] {
   return [
     createHrEmployeeSyncToLearningProcess(),
+    createScheduledHrEmployeeSyncToLearningProcess(),
     createHrNewEmployeeJoinsToLearningProcess(contractRegistry),
     createHrEmployeeUpdatedToLearningProcess(contractRegistry),
   ];
