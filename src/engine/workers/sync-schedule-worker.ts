@@ -19,7 +19,10 @@ export interface SyncScheduleWorkerOptions {
   now?: Date;
   clock?: () => Date;
   leaseDurationMs?: number;
-  processClaim?: (claim: SyncRunClaim) => Promise<void>;
+  processClaim?: (
+    claim: SyncRunClaim,
+    signal: AbortSignal,
+  ) => Promise<void>;
   logger?: ScheduleWorkerLogger;
 }
 
@@ -41,7 +44,10 @@ export class SyncScheduleWorker {
   private readonly owner: string;
   private readonly clock: () => Date;
   private readonly leaseDurationMs: number;
-  private readonly processClaim: (claim: SyncRunClaim) => Promise<void>;
+  private readonly processClaim: (
+    claim: SyncRunClaim,
+    signal: AbortSignal,
+  ) => Promise<void>;
   private readonly logger: ScheduleWorkerLogger;
 
   public constructor(
@@ -73,6 +79,7 @@ export class SyncScheduleWorker {
           continue;
         }
         const claimedRun = run;
+        const controller = new AbortController();
         const heartbeat = setInterval(() => {
           try {
             this.schedules.renewLease(
@@ -82,6 +89,7 @@ export class SyncScheduleWorker {
               this.leaseDurationMs,
             );
           } catch (error) {
+            controller.abort(error);
             this.logger.error(
               `[sync-schedule-worker] FAILED to renew Sync Run ${claimedRun.id}`,
               error,
@@ -90,7 +98,10 @@ export class SyncScheduleWorker {
         }, Math.max(1, Math.floor(this.leaseDurationMs / 3)));
         heartbeat.unref();
         try {
-          await this.processClaim(claimedRun);
+          await this.processClaim(claimedRun, controller.signal);
+          if (controller.signal.aborted) {
+            throw controller.signal.reason;
+          }
         } finally {
           clearInterval(heartbeat);
         }
@@ -98,7 +109,7 @@ export class SyncScheduleWorker {
       } catch (error) {
         if (run !== undefined) {
           try {
-            this.schedules.releaseForRetry(run.id, error);
+            this.schedules.releaseForRetry(run.id, this.owner, error);
           } catch (retryError) {
             this.logger.error(
               `[sync-schedule-worker] FAILED to release Sync Run ${run.id}`,

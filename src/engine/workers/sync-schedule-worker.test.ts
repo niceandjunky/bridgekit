@@ -105,4 +105,34 @@ describe('SyncScheduleWorker', () => {
 
     expect(competingClaim).toBeUndefined();
   });
+
+  it('aborts processing when it loses the durable lease', async () => {
+    vi.useFakeTimers();
+    const { service } = createContext();
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    vi.setSystemTime(new Date('2026-01-10T11:01:00.000Z'));
+    vi.spyOn(service, 'renewLease').mockImplementation(() => {
+      throw new Error('lease lost');
+    });
+    let processAborted = false;
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      clock: () => new Date(),
+      leaseDurationMs: 1_000,
+      processClaim: async (_claim, signal) =>
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => {
+            processAborted = true;
+            resolve();
+          }, { once: true });
+        }),
+    });
+
+    const result = worker.run();
+    await vi.advanceTimersByTimeAsync(400);
+    await result;
+    vi.useRealTimers();
+
+    expect(processAborted).toBe(true);
+  });
 });

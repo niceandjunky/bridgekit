@@ -105,47 +105,13 @@ export class SyncScheduleService {
         return undefined;
       }
       if (schedule.activeRunId !== undefined) {
-        const activeRun = this.loadRun(schedule.activeRunId);
-        if (activeRun === undefined) {
-          throw new Error(
-            `Schedule ${processName} references missing run ${schedule.activeRunId}`,
-          );
-        }
-        if (
-          activeRun.lease_expires_at !== null
-          && activeRun.lease_expires_at > now.toISOString()
-        ) {
-          return activeRun.lease_owner === options.owner
-            ? this.toClaim(activeRun)
-            : undefined;
-        }
-        const changed = this.database.prepare(`
-          UPDATE sync_runs
-          SET lease_owner = ?,
-              lease_expires_at = ?,
-              attempts = attempts + 1,
-              error_message = NULL,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-            AND completed_at IS NULL
-            AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
-        `).run(
+        return this.resumeActiveRun(
+          schedule.activeRunId,
           options.owner,
+          now,
           leaseExpiresAt,
-          activeRun.id,
-          now.toISOString(),
+          processName,
         );
-        if (changed.changes !== 1) {
-          return undefined;
-        }
-        this.database.prepare(`
-          UPDATE sync_schedules
-          SET lease_owner = ?,
-              lease_expires_at = ?,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `).run(options.owner, leaseExpiresAt, processName);
-        return this.toClaim(this.loadRunOrThrow(activeRun.id));
       }
 
       if (schedule.nextDueAt > now.toISOString()) {
@@ -224,32 +190,13 @@ export class SyncScheduleService {
     return this.database.transaction(() => {
       const schedule = this.loadScheduleOrThrow(processName);
       if (schedule.activeRunId !== undefined) {
-        const activeRun = this.loadRunOrThrow(schedule.activeRunId);
-        if (
-          activeRun.lease_expires_at !== null
-          && activeRun.lease_expires_at > now.toISOString()
-        ) {
-          return activeRun.lease_owner === owner
-            ? this.toClaim(activeRun)
-            : undefined;
-        }
-        this.database.prepare(`
-          UPDATE sync_runs
-          SET lease_owner = ?,
-              lease_expires_at = ?,
-              attempts = attempts + 1,
-              error_message = NULL,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE id = ? AND completed_at IS NULL
-        `).run(owner, leaseExpiresAt, activeRun.id);
-        this.database.prepare(`
-          UPDATE sync_schedules
-          SET lease_owner = ?,
-              lease_expires_at = ?,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `).run(owner, leaseExpiresAt, processName);
-        return this.toClaim(this.loadRunOrThrow(activeRun.id));
+        return this.resumeActiveRun(
+          schedule.activeRunId,
+          owner,
+          now,
+          leaseExpiresAt,
+          processName,
+        );
       }
 
       const occurrenceAt = now.toISOString();
@@ -307,7 +254,11 @@ export class SyncScheduleService {
     return this.toClaim(this.loadRunOrThrow(runId));
   }
 
-  public releaseForRetry(runId: string, error: unknown): void {
+  public releaseForRetry(
+    runId: string,
+    owner: string,
+    error: unknown,
+  ): void {
     const message = error instanceof Error ? error.message : String(error);
     const changed = this.database.prepare(`
       UPDATE sync_runs
@@ -316,18 +267,20 @@ export class SyncScheduleService {
           lease_owner = NULL,
           lease_expires_at = NULL,
           updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND completed_at IS NULL
-    `).run(message, runId);
+      WHERE id = ?
+        AND completed_at IS NULL
+        AND lease_owner = ?
+    `).run(message, runId, owner);
     if (changed.changes !== 1) {
-      throw new Error(`Cannot retry completed or missing Sync Run ${runId}`);
+      return;
     }
     this.database.prepare(`
       UPDATE sync_schedules
       SET lease_owner = NULL,
           lease_expires_at = NULL,
           updated_at = CURRENT_TIMESTAMP
-      WHERE active_run_id = ?
-    `).run(runId);
+      WHERE active_run_id = ? AND lease_owner = ?
+    `).run(runId, owner);
   }
 
   private assertTimeZone(timeZone: string): void {
@@ -401,6 +354,56 @@ export class SyncScheduleService {
       FROM sync_runs
       WHERE id = ?
     `).get<RunRow>(runId);
+  }
+
+  private resumeActiveRun(
+    runId: string,
+    owner: string,
+    now: Date,
+    leaseExpiresAt: string,
+    processName: string,
+  ): SyncRunClaim | undefined {
+    const activeRun = this.loadRun(runId);
+    if (activeRun === undefined) {
+      throw new Error(
+        `Schedule ${processName} references missing run ${runId}`,
+      );
+    }
+    if (
+      activeRun.lease_expires_at !== null
+      && activeRun.lease_expires_at > now.toISOString()
+    ) {
+      return activeRun.lease_owner === owner
+        ? this.toClaim(activeRun)
+        : undefined;
+    }
+    const changed = this.database.prepare(`
+      UPDATE sync_runs
+      SET lease_owner = ?,
+          lease_expires_at = ?,
+          attempts = attempts + 1,
+          error_message = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND completed_at IS NULL
+        AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+    `).run(
+      owner,
+      leaseExpiresAt,
+      runId,
+      now.toISOString(),
+    );
+    if (changed.changes !== 1) {
+      return undefined;
+    }
+    this.database.prepare(`
+      UPDATE sync_schedules
+      SET lease_owner = ?,
+          lease_expires_at = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE process_name = ?
+    `).run(owner, leaseExpiresAt, processName);
+    return this.toClaim(this.loadRunOrThrow(runId));
   }
 
   private persistOccurrence(
