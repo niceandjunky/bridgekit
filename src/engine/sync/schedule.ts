@@ -210,7 +210,7 @@ export class SyncScheduleService {
     owner: string,
     now = new Date(),
     leaseDurationMs = 5 * 60_000,
-  ): SyncRunClaim {
+  ): SyncRunClaim | undefined {
     if (owner.trim().length === 0) {
       throw new Error('Schedule lease owner is required');
     }
@@ -229,7 +229,9 @@ export class SyncScheduleService {
           activeRun.lease_expires_at !== null
           && activeRun.lease_expires_at > now.toISOString()
         ) {
-          return this.toClaim(activeRun);
+          return activeRun.lease_owner === owner
+            ? this.toClaim(activeRun)
+            : undefined;
         }
         this.database.prepare(`
           UPDATE sync_runs
@@ -261,6 +263,48 @@ export class SyncScheduleService {
         },
       );
     })();
+  }
+
+  public renewLease(
+    runId: string,
+    owner: string,
+    now = new Date(),
+    leaseDurationMs = 5 * 60_000,
+  ): SyncRunClaim {
+    if (owner.trim().length === 0) {
+      throw new Error('Schedule lease owner is required');
+    }
+    if (!Number.isFinite(leaseDurationMs) || leaseDurationMs <= 0) {
+      throw new Error('Schedule lease duration must be positive');
+    }
+    const changed = this.database.prepare(`
+      UPDATE sync_runs
+      SET lease_expires_at = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND completed_at IS NULL
+        AND lease_owner = ?
+        AND lease_expires_at > ?
+    `).run(
+      new Date(now.getTime() + leaseDurationMs).toISOString(),
+      runId,
+      owner,
+      now.toISOString(),
+    );
+    if (changed.changes !== 1) {
+      throw new Error(`Cannot renew Sync Run ${runId} for owner ${owner}`);
+    }
+    this.database.prepare(`
+      UPDATE sync_schedules
+      SET lease_expires_at = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE active_run_id = ? AND lease_owner = ?
+    `).run(
+      new Date(now.getTime() + leaseDurationMs).toISOString(),
+      runId,
+      owner,
+    );
+    return this.toClaim(this.loadRunOrThrow(runId));
   }
 
   public releaseForRetry(runId: string, error: unknown): void {

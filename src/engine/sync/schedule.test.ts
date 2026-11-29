@@ -199,6 +199,9 @@ describe('SyncScheduleService', () => {
       'operator',
       new Date('2026-01-10T02:00:00.000Z'),
     );
+    if (manual === undefined || repeatedManual === undefined) {
+      throw new Error('Expected the operator to retain its manual claim');
+    }
 
     expect(whileDisabled).toBeUndefined();
     expect(repeatedManual.id).toBe(manual.id);
@@ -212,5 +215,29 @@ describe('SyncScheduleService', () => {
       enabled: true,
       activeRunId: manual.id,
     });
+  });
+
+  it('does not transfer a fresh run-now claim to another owner', () => {
+    const service = createService();
+    service.register({
+      processName: 'manual-owner',
+      sourceSystem: 'hr',
+      recurrence: {
+        type: 'daily',
+        localTime: '01:00',
+      },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+    service.runNow(
+      'manual-owner',
+      'worker-a',
+      new Date('2026-01-10T00:30:00.000Z'),
+    );
+
+    expect(service.runNow(
+      'manual-owner',
+      'worker-b',
+      new Date('2026-01-10T00:31:00.000Z'),
+    )).toBeUndefined();
   });
 });

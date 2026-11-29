@@ -74,4 +74,35 @@ describe('SyncScheduleWorker', () => {
     });
     expect(logger.error).toHaveBeenCalledOnce();
   });
+
+  it('renews a claim while the worker callback is still running', async () => {
+    vi.useFakeTimers();
+    const { service } = createContext();
+    const startedAt = new Date('2026-01-10T11:01:00.000Z');
+    vi.setSystemTime(startedAt);
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    let finish!: () => void;
+    const running = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      clock: () => new Date(),
+      leaseDurationMs: 1_000,
+      processClaim: async () => running,
+    });
+
+    const result = worker.run();
+    await vi.advanceTimersByTimeAsync(1_200);
+    const competingClaim = service.claimDue(definition.processName, {
+      owner: 'worker-b',
+      now: new Date(),
+      leaseDurationMs: 1_000,
+    });
+    finish();
+    await result;
+    vi.useRealTimers();
+
+    expect(competingClaim).toBeUndefined();
+  });
 });

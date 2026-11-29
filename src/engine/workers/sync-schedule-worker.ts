@@ -17,6 +17,7 @@ type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 export interface SyncScheduleWorkerOptions {
   owner?: string;
   now?: Date;
+  clock?: () => Date;
   leaseDurationMs?: number;
   processClaim?: (claim: SyncRunClaim) => Promise<void>;
   logger?: ScheduleWorkerLogger;
@@ -38,7 +39,7 @@ const syncScheduleWorkerDataSchema = z.object({
 
 export class SyncScheduleWorker {
   private readonly owner: string;
-  private readonly now: Date;
+  private readonly clock: () => Date;
   private readonly leaseDurationMs: number;
   private readonly processClaim: (claim: SyncRunClaim) => Promise<void>;
   private readonly logger: ScheduleWorkerLogger;
@@ -49,7 +50,8 @@ export class SyncScheduleWorker {
     options: SyncScheduleWorkerOptions = {},
   ) {
     this.owner = options.owner ?? randomUUID();
-    this.now = options.now ?? new Date();
+    const fixedNow = options.now;
+    this.clock = options.clock ?? (() => fixedNow ?? new Date());
     this.leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
     this.processClaim = options.processClaim ?? (async () => {});
     this.logger = options.logger ?? console;
@@ -60,16 +62,38 @@ export class SyncScheduleWorker {
     for (const definition of this.definitions) {
       let run: SyncRunClaim | undefined;
       try {
-        this.schedules.register(definition, this.now);
+        const now = this.clock();
+        this.schedules.register(definition, now);
         run = this.schedules.claimDue(definition.processName, {
           owner: this.owner,
-          now: this.now,
+          now,
           leaseDurationMs: this.leaseDurationMs,
         });
         if (run === undefined) {
           continue;
         }
-        await this.processClaim(run);
+        const claimedRun = run;
+        const heartbeat = setInterval(() => {
+          try {
+            this.schedules.renewLease(
+              claimedRun.id,
+              this.owner,
+              this.clock(),
+              this.leaseDurationMs,
+            );
+          } catch (error) {
+            this.logger.error(
+              `[sync-schedule-worker] FAILED to renew Sync Run ${claimedRun.id}`,
+              error,
+            );
+          }
+        }, Math.max(1, Math.floor(this.leaseDurationMs / 3)));
+        heartbeat.unref();
+        try {
+          await this.processClaim(claimedRun);
+        } finally {
+          clearInterval(heartbeat);
+        }
         claimed += 1;
       } catch (error) {
         if (run !== undefined) {
