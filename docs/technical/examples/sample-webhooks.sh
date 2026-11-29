@@ -74,19 +74,33 @@ generate_payload() {
     local last_name=${last_names[$RANDOM % ${#last_names[@]}]}
     local email="$(echo "$first_name.$last_name" | tr '[:upper:]' '[:lower:]')@example.com"
     local emp_id="EMP-$(printf '%05d' $((RANDOM % 100000)))"
+    local system_record_id=$((RANDOM % 100000 + 1))
 
-    local new_id=$(uuidgen | tr '[:upper:]' '[:lower:]')
     local current_time=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
     local current_date=$(date -u +"%Y-%m-%d")
 
-    sed -e "s/\"id\": \"[^\"]*\"/\"id\": \"$new_id\"/" \
-        -e "s/\"time\": \"[^\"]*\"/\"time\": \"$current_time\"/" \
-        -e "s/\"startDate\": \"[^\"]*\"/\"startDate\": \"$current_date\"/" \
-        -e "s/\"employeeId\": \"[^\"]*\"/\"employeeId\": \"$emp_id\"/" \
-        -e "s/\"firstName\": \"[^\"]*\"/\"firstName\": \"$first_name\"/" \
-        -e "s/\"lastName\": \"[^\"]*\"/\"lastName\": \"$last_name\"/" \
-        -e "s/\"email\": \"[^\"]*\"/\"email\": \"$email\"/" \
-        "$PAYLOAD_FILE" | python3 -c 'import sys, json; print(json.dumps(json.load(sys.stdin), separators=(",", ":")))'
+    python3 - "$PAYLOAD_FILE" "$system_record_id" \
+        "$current_time" "$current_date" "$emp_id" "$first_name" "$last_name" "$email" <<'PY'
+import json
+import sys
+import uuid
+
+payload_file, system_record_id, event_time, start_date, employee_id, first_name, last_name, email = sys.argv[1:]
+
+with open(payload_file) as payload:
+    data = json.load(payload)
+
+data["id"] = str(uuid.uuid4())
+data["time"] = event_time
+data["data"]["id"] = int(system_record_id)
+data["data"]["employeeId"] = employee_id
+data["data"]["firstName"] = first_name
+data["data"]["lastName"] = last_name
+data["data"]["email"] = email
+data["data"]["startDate"] = start_date
+
+print(json.dumps(data, separators=(",", ":")))
+PY
 }
 
 # Version 1: Send webhook without HMAC signature
