@@ -24,7 +24,13 @@ import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action
 import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
 import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
+import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
+import type {
+  PollingEntityRegistration,
+  PollingRecord,
+  PollingSystemRegistration,
+} from '../contracts/polling-persistence.js';
 import {
   emptyEntityPersistenceContribution,
   runEntityPersistenceMigrations,
@@ -69,25 +75,6 @@ export interface ReconciliationMappingUpdate {
   log: PersistedSyncLog;
   internalId: string;
   state: ReconciliationState;
-}
-
-export interface PollingRecord {
-  id: string;
-  externalId: string;
-  identifier: string | null;
-  payload: unknown;
-}
-
-export interface PollingSystemRegistration {
-  id: string;
-  name: string;
-  connectionType: string;
-}
-
-export interface PollingEntityRegistration {
-  id: string;
-  name: string;
-  schema: unknown;
 }
 
 export interface AppPersistence {
@@ -676,7 +663,25 @@ class SqliteAppPersistence implements AppPersistence {
       INSERT INTO polling_runs (
         id, system_id, entity_id, record_count, status
       ) VALUES (?, ?, ?, 0, 'RUNNING')
+      ON CONFLICT(id) DO NOTHING
     `).run(pollingRunId, systemId, entityId);
+    const pollingRun = this.database.prepare(`
+      SELECT system_id, entity_id, status
+      FROM polling_runs
+      WHERE id = ?
+    `).get(pollingRunId) as {
+      system_id: string;
+      entity_id: string;
+      status: string;
+    } | undefined;
+    if (
+      pollingRun === undefined ||
+      pollingRun.system_id !== systemId ||
+      pollingRun.entity_id !== entityId ||
+      pollingRun.status !== 'RUNNING'
+    ) {
+      throw new Error(`Poll Run ${pollingRunId} cannot be resumed`);
+    }
   }
 
   public completePollingRun(
@@ -686,13 +691,51 @@ class SqliteAppPersistence implements AppPersistence {
     syncRunId: string,
     records: readonly PollingRecord[],
   ): void {
+    const externalIds = records.map(({ externalId }) => externalId);
+    if (new Set(externalIds).size !== externalIds.length) {
+      const duplicate = externalIds.find(
+        (externalId, index) => externalIds.indexOf(externalId) !== index,
+      );
+      throw new Error(`Duplicate source external ID: ${duplicate}`);
+    }
+    const pollingRun = this.database.prepare(`
+      SELECT system_id, entity_id, status
+      FROM polling_runs
+      WHERE id = ?
+    `).get(pollingRunId) as {
+      system_id: string;
+      entity_id: string;
+      status: string;
+    } | undefined;
+    if (
+      pollingRun === undefined ||
+      pollingRun.system_id !== systemId ||
+      pollingRun.entity_id !== entityId ||
+      pollingRun.status !== 'RUNNING'
+    ) {
+      throw new Error(`Poll Run ${pollingRunId} is not active for its snapshot`);
+    }
+
     this.database.transaction(() => {
+      this.database.prepare(`
+        DELETE FROM sync_logs
+        WHERE polling_run_id = ?
+      `).run(pollingRunId);
       const insert = this.database.prepare(`
         INSERT INTO sync_logs (
-          id, system_id, entity_id, external_id, identifier, payload, sync_run_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          id, system_id, entity_id, external_id, identifier, payload,
+          identity_projection, transfer_projection, source_representation,
+          observation_metadata, sync_run_id, polling_run_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(system_id, entity_id, external_id, sync_run_id)
-        DO NOTHING
+        DO UPDATE SET
+          identifier = excluded.identifier,
+          payload = excluded.payload,
+          identity_projection = excluded.identity_projection,
+          transfer_projection = excluded.transfer_projection,
+          source_representation = excluded.source_representation,
+          observation_metadata = excluded.observation_metadata,
+          polling_run_id = excluded.polling_run_id
       `);
       for (const record of records) {
         insert.run(
@@ -701,13 +744,18 @@ class SqliteAppPersistence implements AppPersistence {
           entityId,
           record.externalId,
           record.identifier,
-          JSON.stringify(record.payload),
+          JSON.stringify(record.sourceRepresentation),
+          JSON.stringify(record.identityProjection),
+          JSON.stringify(record.transferProjection),
+          JSON.stringify(record.sourceRepresentation),
+          JSON.stringify(record.observationMetadata),
           syncRunId,
+          pollingRunId,
         );
       }
-      const externalIds = new Set(records.map((record) => record.externalId));
+      const publishedExternalIds = new Set(externalIds);
       const legacyExternalIds = new Set(records.flatMap((record) => {
-        const payload = record.payload;
+        const payload = record.sourceRepresentation;
         if (
           typeof payload !== 'object' ||
           payload === null ||
@@ -744,7 +792,7 @@ class SqliteAppPersistence implements AppPersistence {
       `);
       for (const mapping of activeMappings) {
         if (
-          !externalIds.has(mapping.external_id) &&
+          !publishedExternalIds.has(mapping.external_id) &&
           !legacyExternalIds.has(mapping.external_id)
         ) {
           archiveMapping.run(mapping.id);
@@ -787,18 +835,19 @@ class SqliteAppPersistence implements AppPersistence {
     entityId: string,
   ): PersistedSyncLog[] {
     return this.database.prepare(`
-      WITH ranked AS (
-        SELECT id, system_id, external_id, identifier, payload,
-          ROW_NUMBER() OVER (
-            PARTITION BY system_id, entity_id, external_id
-            ORDER BY created_at DESC, rowid DESC
-          ) AS rank
-        FROM sync_logs
-        WHERE system_id = ? AND entity_id = ?
+      WITH latest_poll AS (
+        SELECT id
+        FROM polling_runs
+        WHERE system_id = ? AND entity_id = ? AND status = 'SUCCESS'
+        ORDER BY completed_at DESC, started_at DESC, rowid DESC
+        LIMIT 1
       )
       SELECT id, system_id, external_id, identifier, payload
-      FROM ranked
-      WHERE rank = 1
+      FROM sync_logs
+      WHERE polling_run_id = (
+        SELECT id FROM latest_poll
+      )
+      ORDER BY external_id
     `).all(systemId, entityId) as PersistedSyncLog[];
   }
 
@@ -1110,6 +1159,11 @@ function runMigrations(
       version: 13,
       name: 'Separate Trigger Processing and Action Delivery state',
       fn: separateProcessingAndDelivery,
+    },
+    {
+      version: 15,
+      name: 'Require published polling snapshots',
+      fn: migratePollAndSync,
     },
   ];
 

@@ -989,7 +989,18 @@ describe('Database Migrations', () => {
 
       rerunDb
         .prepare(
-          'INSERT INTO sync_logs (id, system_id, entity_id, external_id, identifier, payload, sync_run_id, reconciliation_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+          'INSERT INTO polling_runs (id, system_id, entity_id, record_count, status) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run('poll-1', systemId, 'entity-employee', 1, 'SUCCESS');
+
+      rerunDb
+        .prepare(
+          `INSERT INTO sync_logs (
+            id, system_id, entity_id, external_id, identifier, payload,
+            identity_projection, transfer_projection, source_representation,
+            observation_metadata, sync_run_id, polling_run_id,
+            reconciliation_state
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           'sync-1',
@@ -998,29 +1009,37 @@ describe('Database Migrations', () => {
           'hr-5',
           'jane@example.com',
           JSON.stringify({ email: 'jane@example.com' }),
+          JSON.stringify({ email: 'jane@example.com' }),
+          JSON.stringify({ email: 'jane@example.com' }),
+          JSON.stringify({ email: 'jane@example.com' }),
+          JSON.stringify({ migrated: false }),
           'run-1',
+          'poll-1',
           'UNMAPPED'
         );
 
       expect(() => {
         rerunDb
           .prepare(
-            'INSERT INTO sync_logs (id, system_id, entity_id, external_id, sync_run_id) VALUES (?, ?, ?, ?, ?)'
+            `INSERT INTO sync_logs (
+              id, system_id, entity_id, external_id,
+              identity_projection, transfer_projection, source_representation,
+              observation_metadata, sync_run_id, polling_run_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             'sync-duplicate',
             systemId,
             'entity-employee',
             'hr-5',
-            'run-1'
+            '{}',
+            '{}',
+            '{}',
+            '{}',
+            'run-1',
+            'poll-1',
           );
       }).toThrow();
-
-      rerunDb
-        .prepare(
-          'INSERT INTO polling_runs (id, system_id, entity_id, record_count, status) VALUES (?, ?, ?, ?, ?)'
-        )
-        .run('poll-1', systemId, 'entity-employee', 1, 'SUCCESS');
 
       rerunDb
         .prepare(
@@ -1069,6 +1088,7 @@ describe('Database Migrations', () => {
         'idx_mappings_system',
         'idx_mappings_lookup',
         'idx_sync_logs_run',
+        'idx_sync_logs_polling_run',
         'idx_sync_logs_lookup',
         'idx_polling_runs_system',
         'idx_reconciliation_runs_entity',
@@ -1091,7 +1111,19 @@ describe('Database Migrations', () => {
         .prepare('PRAGMA foreign_key_list(sync_logs)')
         .all() as Array<{ table: string }>;
       expect(syncLogForeignKeys.map((foreignKey) => foreignKey.table)).toEqual(
-        expect.arrayContaining(['entities', 'systems'])
+        expect.arrayContaining(['entities', 'polling_runs', 'systems'])
+      );
+      const syncLogColumns = verifyDb
+        .prepare('PRAGMA table_info(sync_logs)')
+        .all() as Array<{ name: string }>;
+      expect(syncLogColumns.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'polling_run_id',
+          'identity_projection',
+          'transfer_projection',
+          'source_representation',
+          'observation_metadata',
+        ]),
       );
 
       const pollingRunForeignKeys = verifyDb

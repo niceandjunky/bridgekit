@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+import type Database from 'better-sqlite3';
+
+export function migratePollAndSync(db: Database.Database): void {
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS systems (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        type TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        CHECK (enabled IN (0, 1))
+      );
+
+      CREATE TABLE IF NOT EXISTS entities (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        zod_schema JSON NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS polling_runs (
+        id TEXT PRIMARY KEY,
+        system_id TEXT NOT NULL,
+        entity_id TEXT,
+        started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        completed_at TIMESTAMP,
+        record_count INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT,
+        status TEXT NOT NULL DEFAULT 'RUNNING',
+        CHECK (status IN ('RUNNING', 'SUCCESS', 'PARTIAL', 'FAILED')),
+        FOREIGN KEY (system_id) REFERENCES systems(id),
+        FOREIGN KEY (entity_id) REFERENCES entities(id)
+      );
+    `);
+
+    const legacySyncLogs = db.prepare(`
+      SELECT 1
+      FROM sqlite_master
+      WHERE type = 'table' AND name = 'sync_logs'
+    `).get();
+    if (legacySyncLogs !== undefined) {
+      db.exec('ALTER TABLE sync_logs RENAME TO sync_logs_before_poll_publication');
+    }
+
+    db.exec(`
+      CREATE TABLE sync_logs (
+        id TEXT PRIMARY KEY,
+        system_id TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        identifier TEXT,
+        payload JSON,
+        identity_projection JSON NOT NULL,
+        transfer_projection JSON NOT NULL,
+        source_representation JSON NOT NULL,
+        observation_metadata JSON,
+        sync_run_id TEXT NOT NULL,
+        polling_run_id TEXT NOT NULL,
+        reconciliation_state TEXT NOT NULL DEFAULT 'UNMAPPED',
+        reconciled_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        CHECK (
+          reconciliation_state IN (
+            'UNMAPPED',
+            'PENDING_MANUAL_REVIEW',
+            'MAPPED'
+          )
+        ),
+        UNIQUE(system_id, entity_id, external_id, sync_run_id),
+        UNIQUE(polling_run_id, external_id),
+        FOREIGN KEY (system_id) REFERENCES systems(id),
+        FOREIGN KEY (entity_id) REFERENCES entities(id),
+        FOREIGN KEY (polling_run_id) REFERENCES polling_runs(id)
+      );
+
+    `);
+
+    if (legacySyncLogs !== undefined) {
+      db.exec(`
+        INSERT OR IGNORE INTO polling_runs (
+        id, system_id, entity_id, started_at, completed_at,
+        record_count, status
+        )
+        SELECT
+          'legacy-' || hex(sync_run_id || ':' || system_id || ':' || entity_id),
+          system_id,
+          entity_id,
+          MIN(created_at),
+          MAX(created_at),
+          COUNT(*),
+          'SUCCESS'
+        FROM sync_logs_before_poll_publication
+        GROUP BY sync_run_id, system_id, entity_id;
+
+        INSERT INTO sync_logs (
+          id, system_id, entity_id, external_id, identifier, payload,
+          identity_projection, transfer_projection, source_representation,
+          observation_metadata, sync_run_id, polling_run_id,
+          reconciliation_state, reconciled_at, created_at
+        )
+        SELECT
+          legacy.id,
+          legacy.system_id,
+          legacy.entity_id,
+          legacy.external_id,
+          legacy.identifier,
+          legacy.payload,
+          json_object('legacyIdentifier', legacy.identifier),
+          COALESCE(legacy.payload, json_object()),
+          COALESCE(legacy.payload, json_object()),
+          json_object('migrated', 1),
+          legacy.sync_run_id,
+          'legacy-' || hex(
+            legacy.sync_run_id || ':' ||
+            legacy.system_id || ':' || legacy.entity_id
+          ),
+          legacy.reconciliation_state,
+          legacy.reconciled_at,
+          legacy.created_at
+        FROM sync_logs_before_poll_publication AS legacy;
+
+        DROP TABLE sync_logs_before_poll_publication;
+      `);
+    }
+
+    db.exec(`
+      CREATE INDEX idx_sync_logs_run ON sync_logs(sync_run_id);
+      CREATE INDEX idx_sync_logs_polling_run
+        ON sync_logs(polling_run_id);
+      CREATE INDEX idx_sync_logs_lookup
+        ON sync_logs(system_id, entity_id, external_id);
+    `);
+  })();
+}

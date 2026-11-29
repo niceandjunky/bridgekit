@@ -3,7 +3,10 @@ export interface PollingRecord {
   id: string;
   externalId: string;
   identifier: string | null;
-  payload: unknown;
+  identityProjection: Readonly<Record<string, unknown>>;
+  transferProjection: Readonly<Record<string, unknown>>;
+  sourceRepresentation: unknown;
+  observationMetadata: Readonly<Record<string, unknown>>;
 }
 
 export interface PollingSystemRegistration {
