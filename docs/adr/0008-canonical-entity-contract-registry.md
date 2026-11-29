@@ -2,14 +2,14 @@
 
 > **Audience:** Maintainers implementing canonical entity materialisation, system-specific contracts, and data mapping.
 
-**Status:** Accepted design, not fully implemented
+**Status:** Accepted; initial implementation Current
 **Date:** 2026-11-26
 **Authors:** @niceandjunky, Copilot
 **Related:** ADR-0002, ADR-0005, ADR-0007
 
 ## Context
 
-Bridgekit needs one shared vocabulary for entity shapes without turning the APP Database into a replica of every external business system. The existing runtime has System Connections, external Action Delivery Drivers, and a mapping ledger, but it does not yet have a registry that describes canonical entities, system-local representations, field transformations, matching rules, or relational composition.
+Bridgekit needs one shared vocabulary for entity shapes without turning the APP Database into a replica of every external business system. The runtime therefore includes a registry that describes canonical entities, system-local representations, field transformations, matching rules, and relational composition alongside System Connections, external Action Delivery Drivers, and the mapping ledger.
 
 Calling every concern a "schema" also hides important boundaries. Schema metadata, a real canonical identity, an external record association, transport credentials, and an external database table have different ownership and lifecycles.
 
@@ -90,9 +90,9 @@ Invalid definitions, missing transform targets, duplicate names, impossible phys
 
 The registry validates expected APP tables and columns but never creates or alters them dynamically. SQLite migrations remain reviewed, explicit artifacts.
 
-### Initial implementation slice
+### Current implementation slice
 
-The first slice must prove:
+The Current implementation provides:
 
 - `Person` and `Employee` composition;
 - persistent identifier fields;
@@ -102,9 +102,9 @@ The first slice must prove:
 - normalised matching and ambiguous-candidate rejection;
 - migration compatibility for the existing Current HR/Learning flow.
 
-It must migrate the current ad hoc Employee mapping flow rather than run a parallel implementation.
+The current HR/Learning flow consumes this registry rather than maintaining a parallel implementation.
 
-Automatic REST route generation, arbitrary SQL generation, and automatic migration generation are deferred to separate designs.
+Automatic REST route generation, arbitrary SQL generation, automatic migration generation, and scheduled Poll & Sync orchestration are deferred to separate designs. The reconciliation helpers and polling-specific code currently present do not by themselves make the Planned reconciliation lifecycle or scheduled Poll & Sync process Current.
 
 ## Rejected alternatives
 
@@ -127,15 +127,15 @@ Rejected because these hide constraints, complicate migration review, weaken rel
 ## Consequences
 
 - Canonical entity metadata and APP identity records are separate but intentionally related concepts.
-- The first implementation adds reviewed per-entity APP tables; the generic `entities` table remains metadata infrastructure.
+- The Current implementation adds reviewed per-entity APP tables; the generic `entities` table remains metadata infrastructure.
 - New adapters must consume validated canonical/system contracts rather than silently inventing field mappings.
 - External system schemas remain owned by those systems; Bridgekit validates what it accesses without creating or migrating external tables.
 - Runtime work remains governed by TAR, System Connection, Trigger Processing, and Action Delivery ADRs.
-- This ADR does not claim that polling, reconciliation, canonical APP entity tables, or the new registry are Current implementation.
+- The canonical APP entity tables and registry are Current implementation. Scheduled polling, reconciliation as an end-to-end lifecycle, and automatic route or migration generation are not.
 
 ## Verification
 
-The first implementing slice must add:
+The Current implementation includes verification for:
 
 - registry validity, inheritance, naming, transform, and conflict tests;
 - SQLite migration and schema-drift tests;
@@ -143,6 +143,8 @@ The first implementing slice must add:
 - manager relationship resolution coverage;
 - normalisation and ambiguous-match coverage;
 - `npm run type-check` and `npm run lint`.
+
+Future entity definitions and contract extensions must preserve these checks and add equivalent coverage for any new fields, relationships, transforms, or materialisation rules.
 
 ## Related decisions
 
