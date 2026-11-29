@@ -69,6 +69,9 @@ describe('ActionDelivery', () => {
         entityId: string;
         internalId: string;
         targetSystem: string;
+        externalId?: string;
+        sourceSystem?: string;
+        sourceExternalId?: string;
       };
       transactionId?: string;
     } = {},
@@ -611,6 +614,129 @@ describe('ActionDelivery', () => {
         id: 'learning-42',
         mock: true,
       }),
+    });
+  });
+
+  it('finalizes authoritative Employee absence only after deactivation succeeds', async () => {
+    db.close();
+    db = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    const report = await runEmployeeBootstrap({
+      appDatabase: db,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 42,
+          employeeId: 'EMP-42',
+          firstName: 'Absent',
+          lastName: 'Employee',
+          email: 'absent@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-42',
+          employeeId: 'EMP-42',
+          firstName: 'Absent',
+          lastName: 'Employee',
+          email: 'absent@example.com',
+        }],
+      },
+    });
+    activateEmployeeBootstrap(db, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved mapped employee.',
+    });
+    const internal = db.prepare(`
+      SELECT internal_id FROM mappings
+      WHERE system_id = 'system-hr' AND external_id = '42'
+    `).get() as { internal_id: string };
+    db.prepare(`
+      UPDATE desired_projections
+      SET source_present = 0
+    `).run();
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      operation: 'learning.deactivateEmployee',
+      targetId: 'learning-42',
+      payload: {},
+      mappingIntent: {
+        entityId: 'entity-employee',
+        internalId: internal.internal_id,
+        targetSystem: 'learning',
+        externalId: 'learning-42',
+        sourceSystem: 'hr',
+        sourceExternalId: '42',
+      },
+    });
+
+    let attempt = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new AppDatabaseClient(
+        db,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry,
+      deliver: async () => {
+        if (attempt++ === 0) {
+          return {
+            status: 'retryable_failure',
+            message: 'Learning is temporarily unavailable',
+          };
+        }
+        return {
+          status: 'success',
+          externalId: 'learning-42',
+        };
+      },
+    });
+    await delivery.processPending();
+
+    expect(db.prepare(`
+      SELECT state
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+      ORDER BY system_id
+    `).all()).toEqual([
+      { state: 'MAPPED' },
+      { state: 'MAPPED' },
+    ]);
+    expect(db.prepare(`
+      SELECT deleted_at FROM employees WHERE id = ?
+    `).get(internal.internal_id)).toEqual({ deleted_at: null });
+
+    await delivery.processPending();
+
+    expect(db.prepare(`
+      SELECT status FROM actions WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({ status: 'SUCCESS' });
+    expect(db.prepare(`
+      SELECT state
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+      ORDER BY system_id
+    `).all()).toEqual([
+      { state: 'ARCHIVED' },
+      { state: 'ARCHIVED' },
+    ]);
+    expect(db.prepare(`
+      SELECT deleted_at FROM employees WHERE id = ?
+    `).get(internal.internal_id)).toMatchObject({
+      deleted_at: expect.any(String),
+    });
+    expect(db.prepare(`
+      SELECT source_present, delivered_projection, delivered_at
+      FROM desired_projections
+    `).get()).toMatchObject({
+      source_present: 0,
+      delivered_projection: null,
+      delivered_at: expect.any(String),
     });
   });
 

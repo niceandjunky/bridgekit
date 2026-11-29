@@ -268,7 +268,7 @@ export class ActionDelivery {
     }
 
     try {
-      await this.persistIntent(mappingIntent, externalId);
+      await this.persistIntent(action.operation, mappingIntent, externalId);
     } catch (error) {
       const retryable = error instanceof AppClientError
         && error.reason === 'DATABASE_UNAVAILABLE';
@@ -333,7 +333,11 @@ export class ActionDelivery {
     }
 
     try {
-      await this.persistIntent(intent, action.delivery_external_id);
+      await this.persistIntent(
+        action.operation ?? '',
+        intent,
+        action.delivery_external_id,
+      );
       this.recordDeliveryAttempt({
         ...attemptIdentity(action),
         phase: 'MAPPING_PERSISTENCE',
@@ -357,9 +361,45 @@ export class ActionDelivery {
   }
 
   private async persistIntent(
+    operation: string,
     intent: MappingIntent,
     externalId: string,
   ): Promise<void> {
+    if (operation === 'learning.deactivateEmployee') {
+      if (
+        intent.sourceSystem === undefined ||
+        intent.sourceExternalId === undefined
+      ) {
+        throw new Error(
+          'APP_CLIENT: Deactivation requires source mapping identity',
+        );
+      }
+      try {
+        this.db.finalizeEmployeeAbsence(
+          intent.entityId,
+          intent.internalId,
+          intent.sourceSystem,
+          intent.sourceExternalId,
+          intent.targetSystem,
+          externalId,
+        );
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (
+          code === 'SQLITE_BUSY' ||
+          code === 'SQLITE_LOCKED' ||
+          code === 'SQLITE_BUSY_RECOVERY'
+        ) {
+          throw new AppClientError(
+            'finalizeEmployeeAbsence',
+            'DATABASE_UNAVAILABLE',
+            error,
+          );
+        }
+        throw error;
+      }
+      return;
+    }
     if (this.options.appClient.persistDeliveryState !== undefined) {
       await this.options.appClient.persistDeliveryState(
         intent,
