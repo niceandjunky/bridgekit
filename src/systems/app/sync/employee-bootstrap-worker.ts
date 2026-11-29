@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { SystemConnections } from '../../../engine/contracts/action-delivery-driver.js';
-import type { DatabaseConnection } from '../../../engine/persistence/database.js';
+import type { SyncBootstrapPersistence } from '../../../engine/contracts/sync-persistence.js';
 import { HttpLearningEmployeeSource } from '../../../drivers/cornerstone/learning-employee-source.js';
 import { SqliteHrEmployeeSnapshotSource } from '../../../drivers/sqlite/hr-employee-snapshot-source.js';
 import { SqliteLearningEmployeeSnapshotSource } from '../../../drivers/sqlite/learning-employee-snapshot-source.js';
 import { runEmployeeBootstrap } from './employee-bootstrap.js';
 
 export async function processSyncBootstrap(
-  database: DatabaseConnection,
+  database: SyncBootstrapPersistence,
   connections: SystemConnections,
 ): Promise<void> {
   const previous = database.getLatestSyncBootstrapRun(
