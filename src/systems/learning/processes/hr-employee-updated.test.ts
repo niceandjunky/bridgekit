@@ -20,10 +20,11 @@ function trigger(overrides: Record<string, unknown> = {}): ProcessReactionTrigge
     payload: {
       specversion: '1.0',
       data: {
-        employeeId: 'employee-42',
+        id: 42,
+        employeeId: 'EMP-42',
         firstName: 'Avery',
         email: 'avery.stone@example.test',
-        managerId: 'manager-7',
+        managerId: 7,
         ...overrides,
       },
     },
@@ -63,7 +64,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
         entity_id: 'entity-employee',
         internal_id: 'canonical-employee-42',
         target_system: 'hr',
-        external_id: 'employee-42',
+        external_id: '42',
       },
       {
         entity_id: 'entity-employee',
@@ -75,7 +76,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
         entity_id: 'entity-employee',
         internal_id: 'canonical-manager-7',
         target_system: 'hr',
-        external_id: 'manager-7',
+        external_id: '7',
       },
       {
         entity_id: 'entity-employee',
@@ -94,7 +95,13 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     expect(operation).toEqual({
       operation: 'learning.updateEmployee',
       targetId: 'learning-employee-42',
+      projectionIntent: {
+        entity: 'Employee',
+        internalId: 'canonical-employee-42',
+        projection: { employeeId: 'emp-42' },
+      },
       payload: {
+        employeeId: 'emp-42',
         firstName: 'Avery',
         email: 'avery.stone@example.test',
         managerId: 'learning-manager-9',
@@ -119,7 +126,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
       entity_id: 'entity-employee',
       internal_id: 'canonical-employee-42',
       target_system: 'hr',
-      external_id: 'employee-42',
+      external_id: '42',
     }, {
       entity_id: 'entity-employee',
       internal_id: 'canonical-employee-42',
@@ -144,7 +151,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
       ...trigger(),
       payload: {
         data: {
-          employeeId: 'employee-42',
+          id: 42,
         },
       },
     };
@@ -163,7 +170,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
         entity_id: 'entity-employee',
         internal_id: 'canonical-employee-42',
         target_system: 'hr',
-        external_id: 'employee-42',
+        external_id: '42',
       },
       {
         entity_id: 'entity-employee',
@@ -186,7 +193,13 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
       operation: 'learning.updateEmployee',
       targetId: 'learning-employee-42',
+      projectionIntent: {
+        entity: 'Employee',
+        internalId: 'canonical-employee-42',
+        projection: { employeeId: 'emp-42' },
+      },
       payload: {
+        employeeId: 'emp-42',
         firstName: 'Avery',
         lastName: 'Stone',
       },

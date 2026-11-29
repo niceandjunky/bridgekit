@@ -19,12 +19,28 @@ export const hrEmployeeContract = defineSystemEntityContract({
   physicalName: 'employees',
   fields: [
     {
-      name: 'externalId',
-      localPath: 'data.employeeId',
+      name: 'systemRecordId',
+      localPath: 'data.id',
       direction: 'inbound',
       required: true,
       correspondence: 'ignored',
-      ignoreReason: 'External identifiers are retained in System Mappings',
+      ignoreReason: 'System Record IDs are retained in System Mappings',
+    },
+    {
+      name: 'employeeId',
+      localPath: 'data.employeeId',
+      canonicalPath: 'Employee.employeeId',
+      direction: 'inbound',
+      required: false,
+      correspondence: 'direct',
+    },
+    {
+      name: 'legacyManagerEmployeeId',
+      localPath: 'data.managerEmployeeId',
+      direction: 'inbound',
+      required: false,
+      correspondence: 'ignored',
+      ignoreReason: 'Compatibility lookup for legacy System Mappings only',
     },
     {
       name: 'firstName',
@@ -104,10 +120,27 @@ function hrEmployeeField(name: string, required: boolean) {
   return field;
 }
 
+export const hrEmployeeIdInputSchema = z.union([
+  z.string(),
+  z.number(),
+]);
+
+export const hrEmployeeIdSchema = hrEmployeeIdInputSchema
+  .transform(normaliseHrEmployeeId)
+  .pipe(z.string().min(1));
+
+export function normaliseHrEmployeeId(value: string | number): string {
+  return String(value).trim().toLowerCase();
+}
+
 export const hrEmployeeRecordSchema = z.object({
-  id: hrEmployeeField('externalId', true).correspondence === 'ignored'
-    ? z.string().trim().min(1)
+  id: hrEmployeeField('systemRecordId', true).correspondence === 'ignored'
+    ? z.number().int().positive()
     : z.never(),
+  employeeId: hrEmployeeField('employeeId', false).correspondence === 'direct'
+    ? hrEmployeeIdSchema.optional()
+    : z.never(),
+  legacyEmployeeId: hrEmployeeIdInputSchema.transform(String).optional(),
   email: hrEmployeeField('email', false).correspondence === 'direct'
     ? z.string().trim().email().optional()
     : z.never(),
@@ -117,6 +150,13 @@ export const hrEmployeeRecordSchema = z.object({
   lastName: hrEmployeeField('lastName', false).correspondence === 'direct'
     ? z.string().trim().optional()
     : z.never(),
+  department: hrEmployeeField('department', false).correspondence === 'direct'
+    ? z.string().trim().min(1).optional()
+    : z.never(),
+  startDate: hrEmployeeField('startDate', false).correspondence === 'direct'
+    ? z.string().trim().min(1).optional()
+    : z.never(),
+  managerId: z.number().int().positive().optional(),
 });
 
 export type HrEmployeeRecord = z.infer<typeof hrEmployeeRecordSchema>;

@@ -33,6 +33,9 @@ export {
 } from '../app/entities/person.js';
 export {
   hrEmployeeContract,
+  hrEmployeeIdInputSchema,
+  hrEmployeeIdSchema,
+  normaliseHrEmployeeId,
   hrEmployeeRecordSchema,
   hrSystemDefinition,
   type HrEmployeeRecord,

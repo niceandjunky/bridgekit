@@ -51,6 +51,7 @@ describe('runProcessingWorker', () => {
     `).run(JSON.stringify({
       specversion: '1.0',
       data: {
+        id: 1,
         employeeId: 'employee-1',
         firstName: 'Avery',
         lastName: 'Stone',

@@ -8,16 +8,21 @@ import {
 } from '../../app/entities/person.js';
 import {
   hrEmployeeContract,
+  hrEmployeeIdInputSchema,
+  normaliseHrEmployeeId,
 } from '../entities/employee.js';
 
 export interface CanonicalEmployee {
-  externalId: string;
+  systemRecordId: number;
+  employeeId?: string;
+  legacyEmployeeId?: string;
   firstName?: string;
   lastName?: string;
   email?: string;
   department?: string;
   startDate?: string;
-  managerExternalId?: string;
+  managerSystemRecordId?: number;
+  legacyManagerEmployeeId?: string;
 }
 
 export const hrNewEmployeeJoinsEvent = {
@@ -30,21 +35,20 @@ export const hrEmployeeUpdatedEvent = {
   event: 'employee-updated',
 } as const;
 
-const externalIdentifierSchema = z.union([
-  z.string(),
-  z.number(),
-]).transform(String);
+const systemRecordIdSchema = z.number().int().positive();
 
 const hrEmployeeEventSchema = z.object({
   data: z.object({
-    employeeId: externalIdentifierSchema,
+    id: systemRecordIdSchema,
+    employeeId: hrEmployeeIdInputSchema.optional(),
     firstName: z.string().trim().min(1).optional(),
     lastName: z.string().trim().min(1).optional(),
     email: z.email().optional(),
     displayName: z.string().trim().min(1).optional(),
     department: z.string().trim().min(1).optional(),
     startDate: z.string().trim().min(1).optional(),
-    managerId: externalIdentifierSchema.optional(),
+    managerId: systemRecordIdSchema.optional(),
+    managerEmployeeId: hrEmployeeIdInputSchema.optional(),
   }),
 });
 
@@ -78,19 +82,32 @@ export function parseHrEmployeeInbound(
   }
 
   const canonical = {
-    externalId: data.employeeId,
+    systemRecordId: data.id,
+    employeeId: data.employeeId === undefined
+      ? undefined
+      : normaliseHrEmployeeId(data.employeeId),
+    legacyEmployeeId: data.employeeId === undefined
+      ? undefined
+      : String(data.employeeId),
     firstName,
     lastName,
     email: data.email,
     department: data.department,
     startDate: data.startDate,
-    managerExternalId: data.managerId,
+    managerSystemRecordId: data.managerId,
+    legacyManagerEmployeeId: data.managerEmployeeId === undefined
+      ? undefined
+      : String(data.managerEmployeeId),
   };
   if (operation === 'update') {
-    const { externalId: _externalId, managerExternalId, ...changes } =
+    const {
+      systemRecordId: _systemRecordId,
+      managerSystemRecordId,
+      ...changes
+    } =
       canonical;
     if (
-      managerExternalId === undefined &&
+      managerSystemRecordId === undefined &&
       Object.values(changes).every((value) => value === undefined)
     ) {
       throw new z.ZodError([{

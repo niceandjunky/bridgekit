@@ -74,7 +74,8 @@ describe('System contribution registry', () => {
     const hr = personEmployeeRegistry.getContract('hr', 'Employee', '0.1.0');
     const learning = personEmployeeRegistry.getContract('learning', 'Employee', '0.1.0');
 
-    expect(hr.fields.find((field) => field.name === 'externalId')?.required).toBe(true);
+    expect(hr.fields.find((field) => field.name === 'systemRecordId')?.required).toBe(true);
+    expect(hr.fields.find((field) => field.name === 'employeeId')?.required).toBe(false);
     expect(hr.fields.find((field) => field.name === 'email')?.required).toBe(false);
     expect(learning.fields.find((field) => field.name === 'email')?.required).toBe(true);
     expect(hr.relationships).toContainEqual(
@@ -103,12 +104,19 @@ describe('System contribution registry', () => {
       '0.1.0',
     );
     const displayName = hr.fields.find((field) => field.name === 'displayName');
-    const externalId = hr.fields.find((field) => field.name === 'externalId');
+    const systemRecordId = hr.fields.find(
+      (field) => field.name === 'systemRecordId',
+    );
     const transform = personEmployeeRegistry.getTransform('person-names-to-display-name');
     const inverse = personEmployeeRegistry.getTransform('person-display-name-to-names');
 
     expect(hr.fields.find((field) => field.name === 'email')?.correspondence).toBe('direct');
-    expect(externalId?.correspondence).toBe('ignored');
+    expect(systemRecordId?.correspondence).toBe('ignored');
+    expect(hr.fields.find((field) => field.name === 'employeeId'))
+      .toMatchObject({
+        canonicalPath: 'Employee.employeeId',
+        correspondence: 'direct',
+      });
     expect(learning.fields.map((field) => field.name)).not.toContain('displayName');
     expect(displayName?.correspondence).toBe('transform');
     expect(displayName).toMatchObject({

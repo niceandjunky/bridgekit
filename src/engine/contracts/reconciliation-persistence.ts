@@ -36,6 +36,11 @@ export interface ReconciliationPersistence {
     entityId: string,
     mapping: ReconciliationMappingUpdate,
   ): void;
+  replaceReconciliationMapping(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): void;
   archiveSupersededReconciliationMappings(
     entityId: string,
     logs: readonly PersistedSyncLog[],

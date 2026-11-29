@@ -14,7 +14,7 @@ import type {
 import { unsupportedLearningOperation } from './learning-operation.js';
 
 const createEmployeeSchema = z.object({
-  employeeId: z.string().min(1),
+  employeeId: z.string().min(1).optional(),
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   email: z.email(),
@@ -24,17 +24,7 @@ const createEmployeeSchema = z.object({
 });
 
 const updateEmployeeSchema = createEmployeeSchema
-  .omit({
-    employeeId: true,
-    firstName: true,
-    lastName: true,
-    email: true,
-  })
-  .extend({
-    firstName: z.string().min(1).optional(),
-    lastName: z.string().min(1).optional(),
-    email: z.email().optional(),
-  })
+  .partial()
   .refine(
     (payload) => Object.values(payload).some((value) => value !== undefined),
     { message: 'Employee update must include at least one changed field' },
@@ -123,6 +113,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       )
     `).run({
       ...payload,
+      employeeId: payload.employeeId ?? null,
       department: payload.department ?? null,
       startDate: payload.startDate ?? null,
       managerId: payload.managerId ?? null,

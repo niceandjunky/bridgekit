@@ -23,6 +23,8 @@ Bridgekit uses these distinct concepts:
 - **APP Entity Record**: a real canonical identity held in SQLite with a UUID ID and a minimal Current Identity Projection.
 - **System Entity Contract**: one system's declared local shape and participation in inbound or outbound mapping.
 - **System Mapping**: the durable association from an APP Entity Record to one record in one external System.
+- **System Record ID**: an external System's generated record identifier, stored in `mappings.external_id`.
+- **Business Identity Field**: a business value used for matching and transfer, such as Employee `employeeId`; it is not a System Mapping key.
 - **System Connection**: the runtime `api` or `sqlite` access configuration for a System.
 
 The Canonical Entity Definition is owned by Bridgekit as a whole. APP materialises it according to persistence metadata; APP is not treated as a peer external business system for modelling purposes.
@@ -66,6 +68,8 @@ Fields and relationship paths must belong to the canonical entity selected by th
 ### Identity and matching
 
 For one entity type, one APP Entity Record has at most one active System Mapping in each System, and one external record has at most one active APP Entity Record. Historical or superseded associations use `ARCHIVED` state.
+
+The System Record ID, Canonical Identity, and business Employee `employeeId` remain distinct through validation, materialisation, mapping resolution, and transfer. HR `id` and Learning `id` address their respective records and occupy separate HR/Learning System Mappings. Manager navigation first resolves the HR manager System Record ID to Canonical Identity and then resolves that identity through the Learning System Mapping.
 
 Each Identity Field declares:
 

@@ -50,6 +50,7 @@ Example:
   "source": "https://hr.example.com",
   "id": "event-123",
   "data": {
+    "id": 12345,
     "employeeId": "EMP-12345",
     "firstName": "Jane",
     "lastName": "Doe",
@@ -60,10 +61,11 @@ Example:
 
 For the registered `employee-updated` flow, `data` requires:
 
-- `employeeId`: a string or number;
+- `id`: the HR-generated positive-integer System Record ID;
+- `employeeId`: an optional business Employee Identity Field, normalized for storage and Learning transfer;
 - at least one changed field among `firstName`, `lastName`, `email`, `department`, `startDate`, or `managerId`.
 
-`firstName`, `lastName`, `department`, and `startDate` must be non-empty strings. `email` must be a valid email address. `managerId` accepts a string or number. The employee mapping and any supplied manager mapping must already exist for successful preparation.
+`employeeId` is not used to address HR or Learning records. `firstName`, `lastName`, `department`, and `startDate` must be non-empty strings. `email` must be a valid email address. `managerId` is the HR manager's positive-integer System Record ID. The employee mapping and any supplied manager mapping must already exist for successful preparation. During upgrades, `managerEmployeeId` may supply only the legacy mapping correlation needed to rekey a manager onto `managerId`; it is not a transfer or mapping key after rekeying. New-employee delivery uses the HR System Record ID as the source mapping key and the Learning delivery result as the Learning mapping key.
 
 ## HMAC behavior
 
@@ -80,7 +82,7 @@ When `HMAC_VERIFY=false`, signature verification is skipped.
 Generate a signature for the exact compact JSON sent to the server:
 
 ```bash
-PAYLOAD='{"specversion":"1.0","type":"com.example.hr.employee.joined","source":"https://hr.example.com","id":"event-123","data":{"employeeId":"EMP-12345","firstName":"Jane","lastName":"Doe","email":"jane.doe@example.com"}}'
+PAYLOAD='{"specversion":"1.0","type":"com.example.hr.employee.joined","source":"https://hr.example.com","id":"event-123","data":{"id":12345,"employeeId":"EMP-12345","firstName":"Jane","lastName":"Doe","email":"jane.doe@example.com"}}'
 SIGNATURE=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hex -hmac "$HR_WEBHOOK_SECRET" | cut -d' ' -f2)
 
 curl -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
@@ -140,7 +142,7 @@ Then send:
 ```bash
 curl -i -X POST http://localhost:3000/webhooks/hr/new-employee-joins \
   -H 'Content-Type: application/json' \
-  -d '{"specversion":"1.0","type":"com.example.hr.employee.joined","source":"https://hr.example.com","id":"manual-123","data":{"employeeId":"EMP-12345","firstName":"Jane","lastName":"Doe","email":"jane.doe@example.com"}}'
+  -d '{"specversion":"1.0","type":"com.example.hr.employee.joined","source":"https://hr.example.com","id":"manual-123","data":{"id":12345,"employeeId":"EMP-12345","firstName":"Jane","lastName":"Doe","email":"jane.doe@example.com"}}'
 ```
 
 After the workers run:

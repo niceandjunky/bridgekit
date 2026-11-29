@@ -253,6 +253,20 @@ export class EntityPersistenceRegistry {
     return repository as T;
   }
 
+  public updateProjection<TProjection>(
+    database: unknown,
+    entity: string,
+    internalId: string,
+    projection: TProjection,
+  ): void {
+    const repository = this.getRepositoryForEntity<EntityRepository<
+      unknown,
+      unknown,
+      TProjection
+    >>(entity);
+    repository.update(database, internalId, projection);
+  }
+
   public mappingSystemId(system: string): string {
     return this.mappingSystemIds[system] ?? system;
   }

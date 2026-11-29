@@ -18,7 +18,7 @@ describe('LearningSqliteDriver', () => {
     fixture.exec(`
       CREATE TABLE employees (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        employeeId TEXT NOT NULL UNIQUE,
+        employeeId TEXT UNIQUE,
         firstName TEXT NOT NULL,
         lastName TEXT NOT NULL,
         email TEXT NOT NULL UNIQUE,
@@ -86,6 +86,27 @@ describe('LearningSqliteDriver', () => {
     });
   });
 
+  it('creates an employee when the business employeeId is omitted', async () => {
+    const driver = new LearningSqliteDriver({ connectionString });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.createEmployee',
+      payload: {
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+      idempotencyKey: 'transaction-optional-employee-id#0',
+    })).resolves.toMatchObject({
+      status: 'success',
+      externalId: '1',
+    });
+    expect(fixture.prepare(
+      'SELECT employeeId FROM employees WHERE id = 1',
+    ).get()).toEqual({ employeeId: null });
+  });
+
   it('updates only supplied employee fields by target identifier', async () => {
     fixture.prepare(`
       INSERT INTO employees (
@@ -113,6 +134,7 @@ describe('LearningSqliteDriver', () => {
       operation: 'learning.updateEmployee',
       targetId: '1',
       payload: {
+        employeeId: 'employee-2',
         firstName: 'Avery-Rose',
         department: 'Engineering',
         managerId: 'learning-manager-9',
@@ -129,7 +151,7 @@ describe('LearningSqliteDriver', () => {
     });
     expect(fixture.prepare('SELECT * FROM employees').get()).toEqual({
       id: 1,
-      employeeId: 'employee-1',
+      employeeId: 'employee-2',
       firstName: 'Avery-Rose',
       lastName: 'Stone',
       email: 'avery@example.test',

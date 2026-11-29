@@ -131,6 +131,14 @@ The age policy governing how long authoritative Trigger history remains availabl
 
 A durable association between an APP Entity Record and one external system record. At most one active mapping exists in either direction for one entity type and system; inactive history is archived rather than discarded.
 
+### System Record ID
+
+The generated identifier assigned to a record by an external System. System Record IDs address records in that System and are stored in `mappings.external_id`; they do not identify the canonical APP record.
+
+### Employee `employeeId`
+
+The business identifier supplied by HR for identity matching and transfer. It is distinct from both the canonical UUID and generated System Record IDs. APP normalizes it with trim/lowercase semantics and persists the Current Identity Projection value; it is never a System Mapping key.
+
 ### APP Identity Store
 
 The APP Database's identity-mapping role used by Adapters to resolve a canonical entity across external systems. Broader polling and reconciliation capabilities are **Planned**.
@@ -151,7 +159,7 @@ _Avoid:_ Canonical Schema when referring to this domain model.
 
 ### Canonical Identity
 
-The stable UUID of one APP Entity Record. External system identifiers remain in System Mappings and never define canonical identity.
+The stable UUID of one APP Entity Record. External system identifiers remain in System Mappings and never define canonical identity. Business Identity Fields such as Employee `employeeId` are separate matching values, not canonical UUIDs.
 
 ### APP Entity Record
 

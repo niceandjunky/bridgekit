@@ -21,10 +21,18 @@ import type { ContractRegistry } from '../../contracts/types.js';
 import {
   toLearningEmployeeUpdatePayload,
 } from '../entities/employee.js';
+import {
+  resolveHrEmployeeIdentity,
+  resolveHrManagerIdentity,
+} from './hr-employee-identity.js';
 
 interface PreparedEmployeeUpdate {
   update: CanonicalEmployee;
+  canonicalEmployeeId: string;
+  needsHrMappingRekey: boolean;
+  needsManagerHrMappingRekey: boolean;
   learningEmployeeId: string;
+  managerCanonicalId?: string;
   managerLearningId?: string;
 }
 
@@ -46,56 +54,60 @@ export class HrEmployeeUpdatedToLearningAdapter
       'update',
       this.contractRegistry,
     );
-    const canonicalEmployeeId = await context.appClient
-      .resolveCanonicalIdentity(
-        'entity-employee',
-        'hr',
-        update.externalId,
-      );
-    if (canonicalEmployeeId === null) {
+    const resolvedIdentity = await resolveHrEmployeeIdentity(
+      context.appClient,
+      update,
+    );
+    if (resolvedIdentity === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
-        new Error(`No canonical mapping exists for employee ${update.externalId}`),
+        new Error(
+          `No canonical mapping exists for employee ${update.systemRecordId}`,
+        ),
       );
     }
     const learningEmployeeId = await context.appClient.resolveMapping(
       'entity-employee',
-      canonicalEmployeeId,
+      resolvedIdentity.canonicalId,
       this.targetSystem,
     );
     if (learningEmployeeId === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
-        new Error(`No Learning mapping exists for employee ${update.externalId}`),
+        new Error(
+          `No Learning mapping exists for employee ${update.systemRecordId}`,
+        ),
       );
     }
-
-    if (update.managerExternalId === undefined) {
+    if (update.managerSystemRecordId === undefined) {
       return {
         update,
+        canonicalEmployeeId: resolvedIdentity.canonicalId,
+        needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
+        needsManagerHrMappingRekey: false,
         learningEmployeeId: String(learningEmployeeId),
       };
     }
 
-    const managerCanonicalId = await context.appClient.resolveCanonicalIdentity(
-      'entity-employee',
-      'hr',
-      update.managerExternalId,
+    const resolvedManagerIdentity = await resolveHrManagerIdentity(
+      context.appClient,
+      update.managerSystemRecordId,
+      update.legacyManagerEmployeeId,
     );
-    if (managerCanonicalId === null) {
+    if (resolvedManagerIdentity === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
         new Error(
-          `No canonical mapping exists for manager ${update.managerExternalId}`,
+          `No canonical mapping exists for manager ${update.managerSystemRecordId}`,
         ),
       );
     }
     const managerLearningId = await context.appClient.resolveMapping(
       'entity-employee',
-      managerCanonicalId,
+      resolvedManagerIdentity.canonicalId,
       this.targetSystem,
     );
     if (managerLearningId === null) {
@@ -103,14 +115,18 @@ export class HrEmployeeUpdatedToLearningAdapter
         'resolveMapping',
         'MAPPING_NOT_FOUND',
         new Error(
-          `No Learning mapping exists for manager ${update.managerExternalId}`,
+          `No Learning mapping exists for manager ${update.managerSystemRecordId}`,
         ),
       );
     }
 
     return {
       update,
+      canonicalEmployeeId: resolvedIdentity.canonicalId,
+      needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
+      needsManagerHrMappingRekey: resolvedManagerIdentity.needsMappingRekey,
       learningEmployeeId: String(learningEmployeeId),
+      managerCanonicalId: resolvedManagerIdentity.canonicalId,
       managerLearningId: String(managerLearningId),
     };
   }
@@ -123,6 +139,34 @@ export class HrEmployeeUpdatedToLearningAdapter
     return {
       operation: 'learning.updateEmployee',
       targetId: prepared.learningEmployeeId,
+      ...((prepared.needsHrMappingRekey ||
+        prepared.needsManagerHrMappingRekey) ? {
+          mappingRekeyIntents: [
+            ...(prepared.needsHrMappingRekey ? [{
+              entityId: 'entity-employee',
+              internalId: prepared.canonicalEmployeeId,
+              system: 'hr',
+              externalId: String(prepared.update.systemRecordId),
+            }] : []),
+            ...(prepared.needsManagerHrMappingRekey &&
+              prepared.managerCanonicalId !== undefined &&
+              prepared.update.managerSystemRecordId !== undefined
+              ? [{
+                  entityId: 'entity-employee',
+                  internalId: prepared.managerCanonicalId,
+                  system: 'hr',
+                  externalId: String(prepared.update.managerSystemRecordId),
+                }]
+              : []),
+          ],
+        } : {}),
+      ...(prepared.update.employeeId === undefined ? {} : {
+        projectionIntent: {
+          entity: 'Employee',
+          internalId: prepared.canonicalEmployeeId,
+          projection: { employeeId: prepared.update.employeeId },
+        },
+      }),
       payload: toLearningEmployeeUpdatePayload(
         prepared.update,
         prepared.managerLearningId,

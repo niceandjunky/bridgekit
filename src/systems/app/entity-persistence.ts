@@ -11,6 +11,9 @@ import {
   materialiseCanonicalPersonEmployee,
   validateCanonicalPersonEmployeeSchema,
 } from './migrations/014_canonical_person_employee.js';
+import {
+  addCanonicalEmployeeId,
+} from './migrations/015_canonical_employee_id.js';
 import type {
   ContractRegistry,
 } from '../contracts/types.js';
@@ -29,12 +32,14 @@ export interface CanonicalPerson extends Required<PersonProjection> {
 }
 
 export interface EmployeeProjection {
+  readonly employeeId?: string | null;
   readonly personId: string;
   readonly managerEmployeeId?: string | null;
 }
 
 export interface CanonicalEmployee {
   readonly id: string;
+  readonly employeeId: string | null;
   readonly personId: string;
   readonly managerEmployeeId: string | null;
   readonly createdAt: string;
@@ -61,6 +66,7 @@ interface PersonRow {
 
 interface EmployeeRow {
   id: string;
+  employee_id: string | null;
   person_id: string;
   manager_employee_id: string | null;
   created_at: string;
@@ -171,9 +177,15 @@ const employeeRepository: EmployeeRepository = {
     }
     const id = randomUUID();
     sqlite.prepare(`
-      INSERT INTO employees (id, person_id, manager_employee_id)
-      VALUES (?, ?, ?)
-    `).run(id, projection.personId, projection.managerEmployeeId ?? null);
+      INSERT INTO employees (
+        id, employee_id, person_id, manager_employee_id
+      ) VALUES (?, ?, ?, ?)
+    `).run(
+      id,
+      normaliseEmployeeId(projection.employeeId),
+      projection.personId,
+      projection.managerEmployeeId ?? null,
+    );
     const employee = employeeRepository.load(sqlite, id);
     if (employee === null) {
       throw new Error(`Created Employee ${id} could not be loaded`);
@@ -183,13 +195,14 @@ const employeeRepository: EmployeeRepository = {
   load(database, id) {
     const row = sqliteDatabase(database).prepare(`
       SELECT
-        id, person_id, manager_employee_id,
+        id, employee_id, person_id, manager_employee_id,
         created_at, updated_at, deleted_at
       FROM employees
       WHERE id = ?
     `).get(id) as EmployeeRow | undefined;
     return row === undefined ? null : {
       id: row.id,
+      employeeId: row.employee_id,
       personId: row.person_id,
       managerEmployeeId: row.manager_employee_id,
       createdAt: row.created_at,
@@ -211,6 +224,7 @@ const employeeRepository: EmployeeRepository = {
     const updated = sqlite.prepare(`
       UPDATE employees
       SET
+        employee_id = CASE WHEN ? = 1 THEN ? ELSE employee_id END,
         person_id = CASE WHEN ? = 1 THEN ? ELSE person_id END,
         manager_employee_id = CASE
           WHEN ? = 1 THEN ?
@@ -219,6 +233,8 @@ const employeeRepository: EmployeeRepository = {
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND deleted_at IS NULL
     `).run(
+      'employeeId' in projection ? 1 : 0,
+      normaliseEmployeeId(projection.employeeId),
       'personId' in projection ? 1 : 0,
       projection.personId ?? null,
       'managerEmployeeId' in projection ? 1 : 0,
@@ -290,6 +306,11 @@ export const personEmployeeEntityPersistence =
           );
         },
       },
+      {
+        name: 'canonical-employee-id',
+        dependsOn: ['canonical-person-employee'],
+        apply: addCanonicalEmployeeId,
+      },
     ],
     materializers: [
       {
@@ -318,6 +339,7 @@ function materializeEmployee(
     throw new Error('Employee materialization requires a Person projection');
   }
   const managerEmployeeId = intent.managerEmployeeId;
+  const employeeId = intent.employeeId;
   if (
     managerEmployeeId !== undefined &&
     typeof managerEmployeeId !== 'string'
@@ -339,7 +361,7 @@ function materializeEmployee(
     INSERT OR IGNORE INTO entities (id, name, zod_schema)
     VALUES ('entity-employee', 'Employee', ?)
   `).run(JSON.stringify({
-    identifierFields: ['email'],
+    identifierFields: ['employeeId', 'email'],
     externalIdField: 'id',
   }));
   const createdPerson = (person as PersonRepository).create(
@@ -349,6 +371,7 @@ function materializeEmployee(
   const createdEmployee = (employee as EmployeeRepository).create(
     database,
     {
+      employeeId: normaliseEmployeeId(employeeId),
       personId: createdPerson.id,
       ...(managerEmployeeId === undefined ? {} : { managerEmployeeId }),
     },
@@ -370,6 +393,20 @@ function isPersonProjection(value: unknown): value is PersonProjection {
 
 function sqliteDatabase(database: unknown): EntityPersistenceDatabase {
   return database as EntityPersistenceDatabase;
+}
+
+function normaliseEmployeeId(value: unknown): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error('Employee employeeId must be a string');
+  }
+  const normalised = value.trim().toLowerCase();
+  if (normalised.length === 0) {
+    throw new Error('Employee employeeId must not be empty');
+  }
+  return normalised;
 }
 
 function assertActivePerson(

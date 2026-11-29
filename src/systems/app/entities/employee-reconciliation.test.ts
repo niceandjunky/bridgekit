@@ -52,6 +52,14 @@ function insertSyncLog(
     createdAt?: string;
   },
 ): void {
+  const payload =
+    options.systemId === 'system-hr' &&
+    options.payload !== null &&
+    typeof options.payload === 'object' &&
+    'id' in options.payload &&
+    typeof options.payload.id === 'string'
+      ? { ...options.payload, id: 1 }
+      : options.payload;
   database.prepare(`
     INSERT INTO sync_logs (
       id, system_id, entity_id, external_id, identifier,
@@ -62,12 +70,12 @@ function insertSyncLog(
     options.systemId,
     'entity-employee',
     options.externalId,
-    options.payload &&
-      typeof options.payload === 'object' &&
-      'email' in options.payload
-      ? String(options.payload.email)
+    payload !== null &&
+      typeof payload === 'object' &&
+      'email' in payload
+      ? String(payload.email)
       : null,
-    JSON.stringify(options.payload),
+    JSON.stringify(payload),
     options.syncRunId ?? `run-${options.id}`,
     options.createdAt ?? null,
   );

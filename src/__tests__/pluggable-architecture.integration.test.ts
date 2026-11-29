@@ -63,7 +63,7 @@ function seedHrDatabase(employees: Array<Record<string, unknown>>): Database.Dat
   const database = new Database(':memory:');
   database.exec(`
     CREATE TABLE employees (
-      id TEXT PRIMARY KEY,
+      id INTEGER PRIMARY KEY,
       email TEXT NOT NULL,
       firstName TEXT NOT NULL,
       lastName TEXT NOT NULL
@@ -211,25 +211,25 @@ describe('pluggable architecture integration', () => {
   it('categorizes reconciliation matches and records sync-policy outcomes', async () => {
     const employees = [
       {
-        id: 'exact-hr',
+        id: 1,
         email: 'exact@example.test',
         firstName: 'Exact',
         lastName: 'Match',
       },
       {
-        id: 'partial-hr',
+        id: 2,
         email: 'partial@example.test',
         firstName: 'Partial',
         lastName: 'Source',
       },
       {
-        id: 'conflict-hr',
+        id: 3,
         email: 'conflict@example.test',
         firstName: 'Conflicting',
         lastName: 'Match',
       },
       {
-        id: 'unmatched-hr',
+        id: 4,
         email: 'unmatched@example.test',
         firstName: 'No',
         lastName: 'Target',
@@ -292,8 +292,20 @@ describe('pluggable architecture integration', () => {
       ORDER BY external_id
     `).all()).toEqual([
       {
-        external_id: 'conflict-hr',
+        external_id: '1',
+        reconciliation_state: 'MAPPED',
+      },
+      {
+        external_id: '2',
         reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      },
+      {
+        external_id: '3',
+        reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      },
+      {
+        external_id: '4',
+        reconciliation_state: 'UNMAPPED',
       },
       {
         external_id: 'conflict-learning-a',
@@ -304,24 +316,12 @@ describe('pluggable architecture integration', () => {
         reconciliation_state: 'PENDING_MANUAL_REVIEW',
       },
       {
-        external_id: 'exact-hr',
-        reconciliation_state: 'MAPPED',
-      },
-      {
         external_id: 'exact-learning',
         reconciliation_state: 'MAPPED',
       },
       {
-        external_id: 'partial-hr',
-        reconciliation_state: 'PENDING_MANUAL_REVIEW',
-      },
-      {
         external_id: 'partial-learning',
         reconciliation_state: 'PENDING_MANUAL_REVIEW',
-      },
-      {
-        external_id: 'unmatched-hr',
-        reconciliation_state: 'UNMAPPED',
       },
     ]);
     expect(database.prepare(`
@@ -336,7 +336,7 @@ describe('pluggable architecture integration', () => {
 
   it('records a satisfied policy for complete exclusive reconciliation', async () => {
     const employee = {
-      id: 'complete-hr',
+      id: 5,
       email: 'complete@example.test',
       firstName: 'Complete',
       lastName: 'Mapping',
@@ -381,13 +381,13 @@ describe('pluggable architecture integration', () => {
   it('normalises identity fields and rejects missing full evidence', async () => {
     hrDatabase = seedHrDatabase([
       {
-        id: 'normalised-hr',
+        id: 6,
         email: ' ADA@Example.Test ',
         firstName: ' Ada ',
         lastName: 'Lovelace',
       },
       {
-        id: 'missing-full-hr',
+        id: 7,
         email: 'missing-full@example.test',
         firstName: 'Missing',
         lastName: 'Email',
@@ -423,16 +423,16 @@ describe('pluggable architecture integration', () => {
       ORDER BY external_id
     `).all()).toEqual([
       {
-        external_id: 'missing-full-hr',
+        external_id: '6',
+        reconciliation_state: 'MAPPED',
+      },
+      {
+        external_id: '7',
         reconciliation_state: 'UNMAPPED',
       },
       {
         external_id: 'missing-full-learning',
         reconciliation_state: 'UNMAPPED',
-      },
-      {
-        external_id: 'normalised-hr',
-        reconciliation_state: 'MAPPED',
       },
       {
         external_id: 'normalised-learning',
@@ -444,13 +444,13 @@ describe('pluggable architecture integration', () => {
   it('reviews authoritative ambiguity and archives superseded candidates', async () => {
     hrDatabase = seedHrDatabase([
       {
-        id: 'authority-hr-a',
+        id: 8,
         email: 'shared@example.test',
         firstName: 'Avery',
         lastName: 'One',
       },
       {
-        id: 'authority-hr-b',
+        id: 9,
         email: 'shared@example.test',
         firstName: 'Avery',
         lastName: 'Two',
@@ -522,7 +522,7 @@ describe('pluggable architecture integration', () => {
 
   it('uses reconciled identities through delivery, retry, and mutation', async () => {
     const manager = {
-      id: 'manager-7',
+      id: 7,
       email: 'manager@example.test',
       firstName: 'Morgan',
       lastName: 'Manager',
@@ -551,6 +551,7 @@ describe('pluggable architecture integration', () => {
     );
     const webhookHandler = createWebhookHandler(database);
     const event = cloudEvent('event-employee-42', {
+      id: 42,
       employeeId: 'employee-42',
       email: 'employee42@example.test',
       firstName: 'Avery',
@@ -638,7 +639,7 @@ describe('pluggable architecture integration', () => {
     const resolvedCanonicalEmployeeId = await appClient.resolveCanonicalIdentity(
       EMPLOYEE_ENTITY_ID,
       'hr',
-      'employee-42',
+      '42',
     );
     expect(resolvedCanonicalEmployeeId).toBe(canonicalEmployeeId);
     expect(learningClient.requests).toHaveLength(1);
@@ -657,7 +658,7 @@ describe('pluggable architecture integration', () => {
     `).get(result.transactionId)).toEqual({ status: 'processed' });
     expect(await appClient.resolveMapping(
       EMPLOYEE_ENTITY_ID,
-      'employee-42',
+      canonicalEmployeeId,
       LEARNING_SYSTEM_ID,
     )).toBe('learning-employee-42');
     expect(database.prepare(`
@@ -716,6 +717,7 @@ describe('pluggable architecture integration', () => {
       'hr',
       'employee-updated',
       cloudEvent('event-employee-42-update', {
+        id: 42,
         employeeId: 'employee-42',
         department: 'Platform',
         managerId: manager.id,
@@ -727,6 +729,7 @@ describe('pluggable architecture integration', () => {
     expect(learningClient.updateRequests).toEqual([{
       employeeId: 'learning-employee-42',
       payload: {
+        employeeId: 'employee-42',
         department: 'Platform',
         managerId: 'learning-manager-9',
       },
@@ -754,11 +757,12 @@ describe('pluggable architecture integration', () => {
       ON CONFLICT(id) DO NOTHING
     `).run(LEARNING_SYSTEM_ID);
     const event = cloudEvent('event-missing-manager', {
+      id: 43,
       employeeId: 'employee-without-manager-mapping',
       email: 'orphan@example.test',
       firstName: 'Orphan',
       lastName: 'Employee',
-      managerId: 'missing-manager',
+      managerId: 8,
     }, 'hr.new-employee-joins');
     const result = await webhookHandler.handleWebhook(
       'hr',

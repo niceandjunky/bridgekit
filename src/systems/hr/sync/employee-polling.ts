@@ -70,7 +70,7 @@ export async function pollHrEmployees(
         id: EMPLOYEE_ENTITY_ID,
         name: 'Employee',
         schema: {
-          identifierFields: ['email'],
+          identifierFields: ['employeeId', 'email'],
           externalIdField: 'id',
         },
       },
@@ -85,9 +85,14 @@ export async function pollHrEmployees(
 
     const employees = rows.map((row) => EmployeeSchema.parse({
       id: row.id,
+      employeeId: row.employeeId ?? row.employee_id,
+      legacyEmployeeId: row.employeeId ?? row.employee_id,
       email: row.email,
       firstName: row.firstName ?? row.first_name,
       lastName: row.lastName ?? row.last_name,
+      department: row.department,
+      startDate: row.startDate ?? row.start_date,
+      managerId: row.managerId ?? row.manager_id,
     }));
 
     options.appDatabase.completePollingRun(
@@ -97,7 +102,7 @@ export async function pollHrEmployees(
       syncRunId,
       employees.map((employee) => ({
         id: randomUUID(),
-        externalId: employee.id,
+        externalId: String(employee.id),
         identifier: employee.email ?? null,
         payload: employee,
       })),

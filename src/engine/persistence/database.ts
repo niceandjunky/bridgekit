@@ -157,6 +157,11 @@ export interface AppPersistence {
     entityId: string,
     mapping: ReconciliationMappingUpdate,
   ): void;
+  replaceReconciliationMapping(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): void;
   archiveSupersededReconciliationMappings(
     entityId: string,
     logs: readonly PersistedSyncLog[],
@@ -701,6 +706,27 @@ class SqliteAppPersistence implements AppPersistence {
         );
       }
       const externalIds = new Set(records.map((record) => record.externalId));
+      const legacyExternalIds = new Set(records.flatMap((record) => {
+        const payload = record.payload;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          !('employeeId' in payload) &&
+          !('legacyEmployeeId' in payload)
+        ) {
+          return [];
+        }
+        const values = [
+          'legacyEmployeeId' in payload ? payload.legacyEmployeeId : undefined,
+          'employeeId' in payload ? payload.employeeId : undefined,
+        ].filter((value): value is string | number =>
+          typeof value === 'string' || typeof value === 'number',
+        ).map(String);
+        return values.flatMap((value) => [
+          value,
+          value.trim().toLowerCase(),
+        ]);
+      }));
       const activeMappings = this.database.prepare(`
         SELECT id, external_id
         FROM mappings
@@ -717,7 +743,10 @@ class SqliteAppPersistence implements AppPersistence {
         WHERE id = ?
       `);
       for (const mapping of activeMappings) {
-        if (!externalIds.has(mapping.external_id)) {
+        if (
+          !externalIds.has(mapping.external_id) &&
+          !legacyExternalIds.has(mapping.external_id)
+        ) {
           archiveMapping.run(mapping.id);
         }
       }
@@ -876,6 +905,19 @@ class SqliteAppPersistence implements AppPersistence {
       log.external_id,
       log.identifier,
       state,
+    );
+  }
+
+  public replaceReconciliationMapping(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): void {
+    this.replaceMapping(
+      entityId,
+      internalId,
+      log.system_id,
+      log.external_id,
     );
   }
 

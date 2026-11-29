@@ -164,10 +164,31 @@ export class TriggerProcessor {
 
     this.db.transaction(() => {
       const persistedActions = actions.map(({ operation, ...action }) => {
-        if (!operation.materializationIntent) {
-          return { ...action, operation };
+        const {
+          projectionIntent,
+          mappingRekeyIntents,
+          ...persistableOperation
+        } = operation;
+        for (const intent of mappingRekeyIntents ?? []) {
+          this.db.replaceMapping(
+            String(intent.entityId),
+            String(intent.internalId),
+            this.entityPersistence.mappingSystemId(intent.system),
+            String(intent.externalId),
+          );
         }
-        const intent = operation.materializationIntent;
+        if (projectionIntent !== undefined) {
+          this.entityPersistence.updateProjection(
+            this.db,
+            projectionIntent.entity,
+            String(projectionIntent.internalId),
+            projectionIntent.projection,
+          );
+        }
+        if (!persistableOperation.materializationIntent) {
+          return { ...action, operation: persistableOperation };
+        }
+        const intent = persistableOperation.materializationIntent;
         const sourceSystem =
           this.entityPersistence.mappingSystemId(intent.sourceSystem);
         let internalId = this.db.resolveCanonicalIdentity(
@@ -190,7 +211,7 @@ export class TriggerProcessor {
         const {
           materializationIntent: _materializationIntent,
           ...materializedOperation
-        } = operation;
+        } = persistableOperation;
         return {
           ...action,
           operation: {

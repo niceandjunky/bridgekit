@@ -239,6 +239,7 @@ export class MockAppClient implements AppClient {
     });
   }
 
+
   public async archiveMapping(
     entity_id: AppIdentifier,
     internal_id: AppIdentifier,

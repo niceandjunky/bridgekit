@@ -125,6 +125,7 @@ describe('bootstrap integration', () => {
         source: 'hr',
         id: 'malformed-record-1',
         data: {
+          id: 1,
           employeeId: 'malformed-record-1',
           displayName: 'Ada Lovelace',
         },

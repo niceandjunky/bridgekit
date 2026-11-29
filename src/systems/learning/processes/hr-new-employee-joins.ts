@@ -21,12 +21,18 @@ import type { ContractRegistry } from '../../contracts/types.js';
 import {
   toLearningEmployeeCreatePayload,
 } from '../entities/employee.js';
+import {
+  resolveHrEmployeeIdentity,
+  resolveHrManagerIdentity,
+} from './hr-employee-identity.js';
 
 interface PreparedEmployee {
   employee: CanonicalEmployee;
   canonicalEmployeeId?: string;
+  needsHrMappingRekey?: boolean;
   managerCanonicalId?: string;
   managerLearningId?: string;
+  needsManagerHrMappingRekey?: boolean;
 }
 
 export class HrNewEmployeeJoinsToLearningAdapter
@@ -49,25 +55,25 @@ export class HrNewEmployeeJoinsToLearningAdapter
     );
     let managerCanonicalId: string | undefined;
     let managerLearningId: string | undefined;
-    if (employee.managerExternalId !== undefined) {
-      const resolvedManagerCanonicalId = await context.appClient
-        .resolveCanonicalIdentity(
-          'entity-employee',
-          'hr',
-          employee.managerExternalId,
-        );
-      if (resolvedManagerCanonicalId === null) {
+    let needsManagerHrMappingRekey = false;
+    if (employee.managerSystemRecordId !== undefined) {
+      const resolvedManagerIdentity = await resolveHrManagerIdentity(
+        context.appClient,
+        employee.managerSystemRecordId,
+        employee.legacyManagerEmployeeId,
+      );
+      if (resolvedManagerIdentity === null) {
         throw new AppClientError(
           'resolveMapping',
           'MAPPING_NOT_FOUND',
           new Error(
-            `No canonical mapping exists for manager ${employee.managerExternalId}`,
+            `No canonical mapping exists for manager ${employee.managerSystemRecordId}`,
           ),
         );
       }
       const resolvedManagerLearningId = await context.appClient.resolveMapping(
         'entity-employee',
-        resolvedManagerCanonicalId,
+        resolvedManagerIdentity.canonicalId,
         this.targetSystem,
       );
       if (resolvedManagerLearningId === null) {
@@ -75,26 +81,31 @@ export class HrNewEmployeeJoinsToLearningAdapter
           'resolveMapping',
           'MAPPING_NOT_FOUND',
           new Error(
-            `No Learning mapping exists for manager ${employee.managerExternalId}`,
+            `No Learning mapping exists for manager ${employee.managerSystemRecordId}`,
           ),
         );
       }
-      managerCanonicalId = String(resolvedManagerCanonicalId);
+      managerCanonicalId = resolvedManagerIdentity.canonicalId;
+      needsManagerHrMappingRekey =
+        resolvedManagerIdentity.needsMappingRekey;
       managerLearningId = String(resolvedManagerLearningId);
     }
 
     toLearningEmployeeCreatePayload(employee, managerLearningId);
-    const canonicalEmployeeId = await context.appClient.resolveCanonicalIdentity(
-      'entity-employee',
-      'hr',
-      employee.externalId,
+    const resolvedIdentity = await resolveHrEmployeeIdentity(
+      context.appClient,
+      employee,
     );
     return {
       employee,
-      ...(canonicalEmployeeId === null
+      ...(resolvedIdentity === null
         ? {}
-        : { canonicalEmployeeId: String(canonicalEmployeeId) }),
+        : {
+            canonicalEmployeeId: resolvedIdentity.canonicalId,
+            needsHrMappingRekey: resolvedIdentity.needsMappingRekey,
+          }),
       ...(managerCanonicalId === undefined ? {} : { managerCanonicalId }),
+      needsManagerHrMappingRekey,
       managerLearningId,
     };
   }
@@ -106,6 +117,16 @@ export class HrNewEmployeeJoinsToLearningAdapter
   ) {
     const operation = {
       operation: 'learning.createEmployee',
+      ...(prepared.canonicalEmployeeId === undefined ||
+        prepared.employee.employeeId === undefined
+        ? {}
+        : {
+            projectionIntent: {
+              entity: 'Employee',
+              internalId: prepared.canonicalEmployeeId,
+              projection: { employeeId: prepared.employee.employeeId },
+            },
+          }),
       payload: toLearningEmployeeCreatePayload(
         prepared.employee,
         prepared.managerLearningId,
@@ -115,8 +136,29 @@ export class HrNewEmployeeJoinsToLearningAdapter
       entityId: 'entity-employee',
       targetSystem: this.targetSystem,
       sourceSystem: 'hr',
-      sourceExternalId: prepared.employee.externalId,
+      sourceExternalId: String(prepared.employee.systemRecordId),
     };
+    const mappingRekeyIntents = [
+      ...(prepared.needsHrMappingRekey === true &&
+        prepared.canonicalEmployeeId !== undefined
+        ? [{
+            entityId: 'entity-employee',
+            internalId: prepared.canonicalEmployeeId,
+            system: 'hr',
+            externalId: String(prepared.employee.systemRecordId),
+          }]
+        : []),
+      ...(prepared.needsManagerHrMappingRekey === true &&
+        prepared.managerCanonicalId !== undefined &&
+        prepared.employee.managerSystemRecordId !== undefined
+        ? [{
+            entityId: 'entity-employee',
+            internalId: prepared.managerCanonicalId,
+            system: 'hr',
+            externalId: String(prepared.employee.managerSystemRecordId),
+          }]
+        : []),
+    ];
     if (prepared.canonicalEmployeeId !== undefined) {
       return {
         ...operation,
@@ -124,15 +166,20 @@ export class HrNewEmployeeJoinsToLearningAdapter
           ...mappingIntent,
           internalId: prepared.canonicalEmployeeId,
         },
+        ...(mappingRekeyIntents.length > 0 ? { mappingRekeyIntents } : {}),
       };
     }
     return {
       ...operation,
+      ...(mappingRekeyIntents.length > 0 ? { mappingRekeyIntents } : {}),
       mappingIntent,
       materializationIntent: {
         entityId: 'entity-employee',
         sourceSystem: 'hr',
-        sourceExternalId: prepared.employee.externalId,
+        sourceExternalId: String(prepared.employee.systemRecordId),
+        ...(prepared.employee.employeeId === undefined
+          ? {}
+          : { employeeId: prepared.employee.employeeId }),
         person: {
           firstName: prepared.employee.firstName,
           lastName: prepared.employee.lastName,

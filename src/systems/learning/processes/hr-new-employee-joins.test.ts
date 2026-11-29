@@ -20,13 +20,14 @@ function trigger(overrides: Record<string, unknown> = {}): ProcessReactionTrigge
     payload: {
       specversion: '1.0',
       data: {
-        employeeId: 'employee-42',
+        id: 42,
+        employeeId: 'EMP-42',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
         department: 'Engineering',
         startDate: '2026-11-24',
-        managerId: 'manager-7',
+        managerId: 7,
         ...overrides,
       },
     },
@@ -45,6 +46,77 @@ function context(appClient: MockAppClient): ProcessReactionContext {
 }
 
 describe('HrNewEmployeeJoinsToLearningAdapter', () => {
+  it('rekeys a legacy HR business-ID mapping to the generated record ID', async () => {
+    const appClient = new MockAppClient([
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-employee-42',
+        target_system: 'hr',
+        external_id: 'emp-42',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-manager-7',
+        target_system: 'hr',
+        external_id: 'manager-emp-7',
+      },
+      {
+        entity_id: 'entity-employee',
+        internal_id: 'canonical-manager-7',
+        target_system: 'learning',
+        external_id: 'learning-manager-9',
+      },
+    ]);
+    const adapter = new HrNewEmployeeJoinsToLearningAdapter();
+    const source = trigger({ managerEmployeeId: 'manager-emp-7' });
+    const adapterContext = context(appClient);
+
+    const prepared = await adapter.prepare(source, adapterContext);
+
+    expect(adapter.transform(source, prepared, adapterContext)).toMatchObject({
+      mappingRekeyIntents: [
+        {
+          entityId: 'entity-employee',
+          internalId: 'canonical-employee-42',
+          system: 'hr',
+          externalId: '42',
+        },
+        {
+          entityId: 'entity-employee',
+          internalId: 'canonical-manager-7',
+          system: 'hr',
+          externalId: '7',
+        },
+      ],
+    });
+  });
+
+  it('keeps the HR system record ID separate from the business employeeId', async () => {
+    const appClient = new MockAppClient();
+    const adapter = new HrNewEmployeeJoinsToLearningAdapter();
+    const source = trigger({
+      id: 42,
+      employeeId: 1234,
+      managerId: undefined,
+    });
+    const adapterContext = context(appClient);
+
+    const prepared = await adapter.prepare(source, adapterContext);
+
+    expect(adapter.transform(source, prepared, adapterContext)).toMatchObject({
+      payload: {
+        employeeId: '1234',
+      },
+      mappingIntent: {
+        sourceExternalId: '42',
+      },
+      materializationIntent: {
+        employeeId: '1234',
+        sourceExternalId: '42',
+      },
+    });
+  });
+
   it('is registered for production HR new-employee-joins events', () => {
     const registry = new ProcessReactionRegistry();
     registerProcessReactionContributions(
@@ -65,12 +137,12 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
       entity_id: 'entity-employee',
       internal_id: 'canonical-employee-42',
       target_system: 'hr',
-      external_id: 'employee-42',
+      external_id: '42',
     }, {
       entity_id: 'entity-employee',
       internal_id: 'canonical-manager-7',
       target_system: 'hr',
-      external_id: 'manager-7',
+      external_id: '7',
     }, {
       entity_id: 'entity-employee',
       internal_id: 'canonical-manager-7',
@@ -86,8 +158,13 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
     expect(operation).toEqual({
       operation: 'learning.createEmployee',
+      projectionIntent: {
+        entity: 'Employee',
+        internalId: 'canonical-employee-42',
+        projection: { employeeId: 'emp-42' },
+      },
       payload: {
-        employeeId: 'employee-42',
+        employeeId: 'emp-42',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -100,7 +177,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
         internalId: 'canonical-employee-42',
         targetSystem: 'learning',
         sourceSystem: 'hr',
-        sourceExternalId: 'employee-42',
+        sourceExternalId: '42',
       },
     });
   });
@@ -111,13 +188,13 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
         entity_id: 'entity-employee',
         internal_id: 'canonical-employee-42',
         target_system: 'hr',
-        external_id: 'employee-42',
+        external_id: '42',
       },
       {
         entity_id: 'entity-employee',
         internal_id: 'canonical-manager-7',
         target_system: 'hr',
-        external_id: 'manager-7',
+        external_id: '7',
       },
       {
         entity_id: 'entity-employee',
@@ -138,8 +215,13 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
       operation: 'learning.createEmployee',
+      projectionIntent: {
+        entity: 'Employee',
+        internalId: 'canonical-employee-42',
+        projection: { employeeId: 'emp-42' },
+      },
       payload: {
-        employeeId: 'employee-42',
+        employeeId: 'emp-42',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -152,7 +234,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
         internalId: 'canonical-employee-42',
         targetSystem: 'learning',
         sourceSystem: 'hr',
-        sourceExternalId: 'employee-42',
+        sourceExternalId: '42',
       },
     });
   });
@@ -168,7 +250,7 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
       operation: 'learning.createEmployee',
       payload: {
-        employeeId: 'employee-42',
+        employeeId: 'emp-42',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -179,12 +261,13 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
         entityId: 'entity-employee',
         targetSystem: 'learning',
         sourceSystem: 'hr',
-        sourceExternalId: 'employee-42',
+        sourceExternalId: '42',
       },
       materializationIntent: {
         entityId: 'entity-employee',
         sourceSystem: 'hr',
-        sourceExternalId: 'employee-42',
+        sourceExternalId: '42',
+        employeeId: 'emp-42',
         person: {
           firstName: 'Avery',
           lastName: 'Stone',

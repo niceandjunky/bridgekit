@@ -28,12 +28,12 @@ export const learningEmployeeContract = defineSystemEntityContract({
   physicalName: 'employees',
   fields: [
     {
-      name: 'externalId',
+      name: 'employeeId',
       localPath: 'employeeId',
+      canonicalPath: 'Employee.employeeId',
       direction: 'outbound',
-      required: true,
-      correspondence: 'ignored',
-      ignoreReason: 'External identifiers are supplied by System Mappings',
+      required: false,
+      correspondence: 'direct',
     },
     {
       name: 'firstName',
@@ -88,7 +88,7 @@ export const learningEmployeeContract = defineSystemEntityContract({
 });
 
 const learningEmployeeCreateSchema = z.object({
-  employeeId: z.string().min(1),
+  employeeId: z.string().min(1).optional(),
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   email: z.email(),
@@ -98,7 +98,6 @@ const learningEmployeeCreateSchema = z.object({
 });
 
 const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
-  .omit({ employeeId: true })
   .partial()
   .refine(
     (changes) => Object.values(changes).some((value) => value !== undefined),
@@ -159,7 +158,7 @@ export function toLearningEmployeeCreatePayload(
   managerId?: string,
 ) {
   return learningEmployeeCreateSchema.parse({
-    employeeId: employee.externalId,
+    employeeId: employee.employeeId,
     firstName: employee.firstName,
     lastName: employee.lastName,
     email: employee.email,
@@ -174,6 +173,7 @@ export function toLearningEmployeeUpdatePayload(
   managerId?: string,
 ) {
   return learningEmployeeUpdateSchema.parse({
+    employeeId: employee.employeeId,
     firstName: employee.firstName,
     lastName: employee.lastName,
     email: employee.email,

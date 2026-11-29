@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   ProcessReactionAppClient,
+  AppIdentifier,
 } from './app-client.js';
 import type {
   EntityMaterializationIntent,
@@ -42,6 +43,17 @@ interface ProcessReactionOutputBase {
   readonly operation: string;
   readonly payload: unknown;
   readonly targetId?: string;
+  readonly projectionIntent?: {
+    readonly entity: string;
+    readonly internalId: AppIdentifier;
+    readonly projection: Readonly<Record<string, unknown>>;
+  };
+  readonly mappingRekeyIntents?: readonly {
+    readonly entityId: AppIdentifier;
+    readonly internalId: AppIdentifier;
+    readonly system: string;
+    readonly externalId: AppIdentifier;
+  }[];
 }
 
 export type ProcessReactionOutput = ProcessReactionOutputBase & (
