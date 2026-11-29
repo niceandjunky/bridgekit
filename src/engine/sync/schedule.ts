@@ -338,12 +338,26 @@ export class SyncScheduleService {
     enabled: boolean,
   ): SyncScheduleRegistration {
     this.loadScheduleOrThrow(processName);
+    const bootstrapRequired = this.requiresBootstrap(processName);
     this.database.prepare(`
       UPDATE sync_schedules
-      SET enabled = ?,
+      SET bootstrap_was_enabled = CASE
+            WHEN ? THEN ?
+            ELSE NULL
+          END,
+          enabled = CASE
+            WHEN ? THEN 0
+            ELSE ?
+          END,
           updated_at = CURRENT_TIMESTAMP
       WHERE process_name = ?
-    `).run(enabled ? 1 : 0, processName);
+    `).run(
+      bootstrapRequired ? 1 : 0,
+      enabled ? 1 : 0,
+      bootstrapRequired ? 1 : 0,
+      enabled ? 1 : 0,
+      processName,
+    );
     return this.loadScheduleOrThrow(processName);
   }
 

@@ -951,14 +951,18 @@ class SqliteAppPersistence implements AppPersistence {
         `).get(report.bootstrapRunId) as
           | { process_name: string; schedule_was_enabled: number | null }
           | undefined;
-        if (bootstrap?.schedule_was_enabled === 1) {
+        if (bootstrap?.schedule_was_enabled !== null &&
+            bootstrap?.schedule_was_enabled !== undefined) {
           this.database.prepare(`
             UPDATE sync_schedules
-            SET enabled = 1,
+            SET enabled = ?,
                 bootstrap_was_enabled = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE process_name = ?
-          `).run(bootstrap.process_name);
+          `).run(
+            bootstrap.schedule_was_enabled,
+            bootstrap.process_name,
+          );
         }
       }
       this.database.prepare(`
