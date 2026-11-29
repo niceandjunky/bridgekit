@@ -67,10 +67,22 @@ Bootstrap schedules:
 - `processing-worker` every `PROCESSING_INTERVAL_SECONDS`;
 - `action-delivery-worker` every `PROCESSING_INTERVAL_SECONDS`;
 - `cleanup-worker` every `CLEANUP_INTERVAL_SECONDS`.
+- `sync-schedule-worker` every `PROCESSING_INTERVAL_SECONDS` when schedule
+  declarations are supplied at startup.
 
 There is no **Current** polling, reconciliation, Core shipping, or delivery-replay
 worker. The accepted Planned runtime model is the
 [Poll & Sync specification](./polling-and-sync.md).
+
+### Sync Schedule claiming
+
+Schedule registration creates a missing durable schedule state with its next
+future IANA wall-clock boundary. The scheduling worker atomically coalesces due
+slots and creates at most one scheduled Trigger and Sync Run per process and
+occurrence. Claims use renewable owner leases: failures release the occurrence
+for retry, and expired leases resume the same durable run. Enable, disable, and
+run-now operations never create a second active occurrence. Schedule claims are
+Current; polling and reconciliation of a `PENDING_POLL` run remain Planned.
 
 ### Trigger Processing
 
