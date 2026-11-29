@@ -115,6 +115,10 @@ The delivery worker claims durable Actions independently and owns each attempt a
 - Drivers return transport-neutral success, retryable failure, or terminal failure outcomes; HTTP details remain optional transport metadata.
 - Unconfigured System Connections and unsupported driver capabilities produce explicit terminal Results.
 - Successful target responses complete the Action.
+- Successful Learning creation captures the target-generated external ID, and
+  successful create or update persists its Delivered Projection only after the
+  destination succeeds. A failed or pending delivery retains the prior Delivered
+  Projection.
 - The Learning API driver treats HTTP 4xx responses as terminal and HTTP 5xx or ambiguous network outcomes as retryable.
 - The Learning SQLite driver requires an existing file and `employees` table with the canonical camelCase employee columns; Bridgekit does not create or migrate External System SQLite schemas.
 - The Learning SQLite driver treats open, busy, and locked database failures as retryable, while missing schema or columns, constraints, invalid payloads, and missing update targets are terminal.

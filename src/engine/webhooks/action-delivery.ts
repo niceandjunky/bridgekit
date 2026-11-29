@@ -53,6 +53,7 @@ const mappingIntentSchema = z.object({
   externalId: z.string().min(1).optional(),
   sourceSystem: z.string().min(1).optional(),
   sourceExternalId: z.string().min(1).optional(),
+  deliveredProjection: z.record(z.string(), z.unknown()).optional(),
 }).refine(
   (intent) =>
     (intent.sourceSystem === undefined) === (intent.sourceExternalId === undefined),
@@ -355,6 +356,19 @@ export class ActionDelivery {
         intent.internalId,
         intent.sourceSystem,
         intent.sourceExternalId,
+      );
+    }
+    if (intent.deliveredProjection !== undefined) {
+      if (this.options.appClient.persistDeliveredProjection === undefined) {
+        throw new Error(
+          'APP_CLIENT: Delivered Projection persistence is unavailable',
+        );
+      }
+      await this.options.appClient.persistDeliveredProjection(
+        intent.entityId,
+        intent.internalId,
+        intent.targetSystem,
+        intent.deliveredProjection,
       );
     }
   }

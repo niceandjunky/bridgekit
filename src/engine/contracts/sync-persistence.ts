@@ -4,6 +4,7 @@ import type {
   PersistedSyncLog,
   ReconciliationPersistence,
 } from './reconciliation-persistence.js';
+import type { MappingIntent } from './process-reaction.js';
 
 export type SyncBootstrapOutcome =
   | 'AUTO_MATCH'
@@ -65,6 +66,38 @@ export interface ActivatedBootstrapReview {
   targetPollingRunId: string;
 }
 
+export interface SyncBootstrapActivationRecord {
+  sourceSystemRecordId: string;
+  sourcePayload: Record<string, unknown>;
+  desiredProjection: Record<string, unknown>;
+  targetSystemRecordId?: string;
+  deliveredProjection?: Record<string, unknown>;
+  sourcePollingRunId: string;
+  targetPollingRunId: string;
+}
+
+export interface SyncBootstrapActivationPlan {
+  sourceSystemId: string;
+  targetSystemId: string;
+  entityId: string;
+  records: SyncBootstrapActivationRecord[];
+}
+
+export interface SyncBootstrapActivationAction {
+  actionIndex: number;
+  targetSystem: string;
+  transformedPayload: unknown;
+  operation: string;
+  targetId?: string;
+  mappingIntent?: MappingIntent;
+}
+
+export interface RecordSyncBootstrapActivationInput {
+  transactionId: string;
+  actions: readonly SyncBootstrapActivationAction[];
+  payload: unknown;
+}
+
 export interface SyncBootstrapReport {
   bootstrapRunId: string;
   processName: string;
@@ -105,6 +138,17 @@ export interface BeginSyncBootstrapInput {
 
 export interface SyncBootstrapPersistence
   extends PollingPersistence, ReconciliationPersistence {
+  resolveCanonicalIdentity(
+    entityId: string,
+    systemId: string,
+    externalId: string,
+  ): string | undefined;
+  replaceMapping(
+    entityId: string,
+    internalId: string,
+    systemId: string,
+    externalId: string,
+  ): void;
   listSyncLogsForPollingRun(
     pollingRunId: string,
     systemId: string,
@@ -130,6 +174,12 @@ export interface SyncBootstrapPersistence
   activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
   ): ActivatedBootstrapReview;
+  getSyncBootstrapActivationPlan(
+    bootstrapRunId: string,
+  ): SyncBootstrapActivationPlan;
+  recordSyncBootstrapActivation(
+    input: RecordSyncBootstrapActivationInput,
+  ): void;
 }
 
 export interface BootstrapMappingDecisionResult {

@@ -92,6 +92,8 @@ function materialiseDesiredProjections(
       projection JSON NOT NULL,
       source_present INTEGER NOT NULL,
       polling_run_id TEXT NOT NULL,
+      delivered_projection JSON,
+      delivered_at TIMESTAMP,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       CHECK (source_present IN (0, 1)),
@@ -112,6 +114,26 @@ function materialiseDesiredProjections(
         source_system_id, entity_id, target_system_id, polling_run_id
       );
   `);
+}
+
+function materialiseDeliveredProjections(
+  database: EntityPersistenceDatabase,
+): void {
+  const columns = database.prepare(
+    'PRAGMA table_info(desired_projections)',
+  ).all() as Array<{ name: string }>;
+  if (!columns.some(({ name }) => name === 'delivered_projection')) {
+    database.exec(`
+      ALTER TABLE desired_projections
+      ADD COLUMN delivered_projection JSON
+    `);
+  }
+  if (!columns.some(({ name }) => name === 'delivered_at')) {
+    database.exec(`
+      ALTER TABLE desired_projections
+      ADD COLUMN delivered_at TIMESTAMP
+    `);
+  }
 }
 
 const personRepository: PersonRepository = {
@@ -364,6 +386,11 @@ export const personEmployeeEntityPersistence =
           'canonical-employee-id',
         ],
         apply: materialiseDesiredProjections,
+      },
+      {
+        name: 'canonical-employee-delivered-projections',
+        dependsOn: ['canonical-employee-desired-projections'],
+        apply: materialiseDeliveredProjections,
       },
     ],
     materializers: [

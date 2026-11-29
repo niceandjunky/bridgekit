@@ -154,12 +154,18 @@ export class TriggerProcessor {
       targetSystem: string;
       operation: ProcessReactionOutput;
     }> = [];
-    for (const { reaction, actionIndex } of
-      this.options.processReactionRegistry.find({
-        sourceSystem: trigger.system,
-        event: trigger.event,
-      })) {
-      actions.push(await this.prepareAction(trigger, reaction, actionIndex));
+    let nextActionIndex = 0;
+    for (const { reaction } of this.options.processReactionRegistry.find({
+      sourceSystem: trigger.system,
+      event: trigger.event,
+    })) {
+      const prepared = await this.prepareActions(
+        trigger,
+        reaction,
+        nextActionIndex,
+      );
+      actions.push(...prepared);
+      nextActionIndex += prepared.length;
     }
 
     this.db.transaction(() => {
@@ -246,15 +252,15 @@ export class TriggerProcessor {
     })();
   }
 
-  private async prepareAction(
+  private async prepareActions(
     trigger: ProcessReactionTrigger,
     adapter: ProcessReaction,
     actionIndex: number,
-  ): Promise<{
+  ): Promise<Array<{
     actionIndex: number;
     targetSystem: string;
     operation: ProcessReactionOutput;
-  }> {
+  }>> {
     const context: ProcessReactionContext = {
       transactionId: trigger.transactionId,
       system: trigger.system,
@@ -288,23 +294,24 @@ export class TriggerProcessor {
     } catch (error) {
       throw new TriggerProcessingError('TRANSFORMATION', error, false);
     }
-    let operation: ProcessReactionOutput;
-    try {
-      this.operationRegistry.validateProcessOutput(output);
-      if (!isProcessReactionOutput(output)) {
-        throw new Error(
-          'Process output must include operation and payload properties',
-        );
+    const outputs = Array.isArray(output) ? output : [output];
+    return outputs.map((candidate, outputIndex) => {
+      try {
+        this.operationRegistry.validateProcessOutput(candidate);
+        if (!isProcessReactionOutput(candidate)) {
+          throw new Error(
+            'Process output must include operation and payload properties',
+          );
+        }
+        return {
+          actionIndex: actionIndex + outputIndex,
+          targetSystem: adapter.targetSystem,
+          operation: candidate,
+        };
+      } catch (error) {
+        throw new TriggerProcessingError('CONTRACT', error, false);
       }
-      operation = output;
-    } catch (error) {
-      throw new TriggerProcessingError('CONTRACT', error, false);
-    }
-    return {
-      actionIndex,
-      targetSystem: adapter.targetSystem,
-      operation,
-    };
+    });
   }
 }
 

@@ -25,6 +25,7 @@ export interface ReconciliationDesiredProjection {
   internalId: string;
   targetSystemId: string;
   projection: Readonly<Record<string, unknown>>;
+  deliveredProjection?: Readonly<Record<string, unknown>>;
   sourcePresent: boolean;
 }
 

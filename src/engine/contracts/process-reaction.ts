@@ -35,6 +35,7 @@ export interface MappingIntent {
   externalId?: string;
   sourceSystem?: string;
   sourceExternalId?: string;
+  deliveredProjection?: Readonly<Record<string, unknown>>;
 }
 
 export type DeferredMappingIntent = Omit<MappingIntent, 'internalId'>;
