@@ -945,9 +945,16 @@ class SqliteAppPersistence implements AppPersistence {
       }
       if (report.status === 'SUCCESS') {
         const bootstrap = this.database.prepare(`
-          SELECT process_name, schedule_was_enabled
-          FROM sync_bootstrap_runs
-          WHERE id = ?
+          SELECT
+            bootstrap.process_name,
+            COALESCE(
+              schedule.bootstrap_was_enabled,
+              bootstrap.schedule_was_enabled
+            ) AS schedule_was_enabled
+          FROM sync_bootstrap_runs AS bootstrap
+          LEFT JOIN sync_schedules AS schedule
+            ON schedule.process_name = bootstrap.process_name
+          WHERE bootstrap.id = ?
         `).get(report.bootstrapRunId) as
           | { process_name: string; schedule_was_enabled: number | null }
           | undefined;

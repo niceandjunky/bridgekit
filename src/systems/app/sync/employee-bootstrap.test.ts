@@ -682,6 +682,50 @@ describe('employee Sync Bootstrap', () => {
     );
   });
 
+  it('preserves an operator disable made during bootstrap', async () => {
+    const database = createDatabase();
+    const schedules = new SyncScheduleService(database);
+    schedules.register({
+      processName: 'hr-employees-learning',
+      sourceSystem: 'hr',
+      recurrence: { type: 'hourly', minute: 0 },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T10:30:00.000Z'));
+    let releaseEmployees = (
+      _rows: readonly Record<string, unknown>[],
+    ): void => {};
+    const bootstrap = runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      hrEmployeeSource: {
+        listEmployees: () => new Promise((resolve) => {
+          releaseEmployees = resolve;
+        }),
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+    });
+
+    schedules.disable('hr-employees-learning');
+    releaseEmployees([{
+      id: 1,
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+    }]);
+    await bootstrap;
+
+    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
+      false,
+    );
+  });
+
   it('reviews partial name evidence without auto-mapping', async () => {
     const database = createDatabase();
     const report = await runEmployeeBootstrap({
