@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+import type Database from 'better-sqlite3';
+
+export function migrateSyncBootstrap(db: Database.Database): void {
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS sync_bootstrap_runs (
+        id TEXT PRIMARY KEY,
+        process_name TEXT NOT NULL,
+        source_system_id TEXT NOT NULL,
+        target_system_id TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        sync_run_id TEXT NOT NULL,
+        source_polling_run_id TEXT,
+        target_polling_run_id TEXT,
+        status TEXT NOT NULL DEFAULT 'BOOTSTRAPPING',
+        report JSON,
+        error_message TEXT,
+        started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        completed_at TIMESTAMP,
+        CHECK (
+          status IN (
+            'BOOTSTRAPPING',
+            'AWAITING_REVIEW',
+            'SUCCESS',
+            'FAILED'
+          )
+        )
+      );
+
+      CREATE TABLE IF NOT EXISTS sync_bootstrap_outcomes (
+        bootstrap_run_id TEXT NOT NULL,
+        system_id TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        candidate_ids JSON NOT NULL,
+        PRIMARY KEY (bootstrap_run_id, system_id, external_id),
+        CHECK (
+          outcome IN (
+            'AUTO_MATCH',
+            'PLANNED_CREATE',
+            'UNMANAGED',
+            'PENDING_MANUAL_REVIEW'
+          )
+        ),
+        FOREIGN KEY (bootstrap_run_id)
+          REFERENCES sync_bootstrap_runs(id)
+          ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS sync_bootstrap_review_cases (
+        id TEXT PRIMARY KEY,
+        bootstrap_run_id TEXT NOT NULL,
+        system_id TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        candidate_ids JSON NOT NULL,
+        state TEXT NOT NULL DEFAULT 'OPEN',
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (state IN ('OPEN', 'RESOLVED')),
+        UNIQUE (bootstrap_run_id, system_id, external_id),
+        FOREIGN KEY (bootstrap_run_id)
+          REFERENCES sync_bootstrap_runs(id)
+          ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_bootstrap_process
+        ON sync_bootstrap_runs(process_name, status, started_at);
+      CREATE INDEX IF NOT EXISTS idx_sync_bootstrap_review_state
+        ON sync_bootstrap_review_cases(state, created_at);
+    `);
+  })();
+}

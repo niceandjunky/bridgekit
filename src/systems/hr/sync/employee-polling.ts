@@ -58,6 +58,15 @@ export interface HrEmployeePollingDependencies {
   allowEmptySnapshot?: boolean;
 }
 
+export interface LearningEmployeePollingOptions {
+  appDatabase: PollingPersistence;
+  learningEmployeeSource: HrEmployeeSource;
+  syncRunId: string;
+  allowEmptySnapshot?: boolean;
+}
+
+const LEARNING_SYSTEM_ID = 'system-learning';
+
 const HR_SYSTEM_ID = 'system-hr';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
 const HR_EMPLOYEE_MATCHING_RULES = deriveEmployeeMatchingRules(
@@ -211,6 +220,136 @@ export const hrEmployeePollingProcess: Omit<PollingProcess, 'intervalMs'> = {
     throw new Error('Configure hrEmployeePollingProcess via createHrEmployeePollingProcess');
   },
 };
+
+export async function pollLearningEmployees(
+  options: LearningEmployeePollingOptions,
+): Promise<PollHrEmployeesResult> {
+  const pollingRunId = randomUUID();
+
+  try {
+    if (!options.appDatabase.open) {
+      throw new Error('APP database is unavailable');
+    }
+    options.appDatabase.ensurePollingEntities(
+      {
+        id: LEARNING_SYSTEM_ID,
+        name: 'Learning',
+        connectionType: 'api',
+      },
+      {
+        id: EMPLOYEE_ENTITY_ID,
+        name: 'Employee',
+        schema: {
+          identifierFields: ['employeeId', 'email'],
+          externalIdField: 'id',
+        },
+      },
+    );
+    options.appDatabase.beginPollingRun(
+      pollingRunId,
+      LEARNING_SYSTEM_ID,
+      EMPLOYEE_ENTITY_ID,
+    );
+
+    const rows = await options.learningEmployeeSource.listEmployees();
+    if (rows.length === 0 && options.allowEmptySnapshot !== true) {
+      throw new Error('Learning Employee snapshot is empty');
+    }
+    const externalIds = new Set<string>();
+    const records = rows.map((row) => {
+      const externalIdValue = row.id;
+      if (
+        (typeof externalIdValue !== 'string' &&
+          typeof externalIdValue !== 'number') ||
+        String(externalIdValue).trim().length === 0
+      ) {
+        throw new Error('Learning Employee source record requires an ID');
+      }
+      const externalId = String(externalIdValue).trim();
+      if (externalIds.has(externalId)) {
+        throw new Error(
+          `Duplicate Learning Employee source record ID: ${externalId}`,
+        );
+      }
+      externalIds.add(externalId);
+      return {
+        id: randomUUID(),
+        externalId,
+        identifier: typeof row.email === 'string' ? row.email : null,
+        mappingExternalIdAliases: [externalId],
+        identityProjection: projectLearningIdentity(row),
+        transferProjection: pickLearningTransfer(row),
+        sourceRepresentation: row,
+        observationMetadata: {
+          observedAt: new Date().toISOString(),
+        },
+      };
+    });
+    options.appDatabase.completePollingRun(
+      pollingRunId,
+      LEARNING_SYSTEM_ID,
+      EMPLOYEE_ENTITY_ID,
+      options.syncRunId,
+      records,
+    );
+    return {
+      syncRunId: options.syncRunId,
+      recordCount: records.length,
+      status: 'SUCCESS',
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const cause = error instanceof Error ? error : new Error(message);
+    const pollingError = new Error(
+      `Learning employee polling failed: ${message}`,
+      { cause },
+    );
+    if (options.appDatabase.open) {
+      try {
+        options.appDatabase.failPollingRun(
+          pollingRunId,
+          pollingError.message,
+        );
+      } catch {
+        // Preserve the original polling failure if APP logging also fails.
+      }
+    }
+    throw pollingError;
+  }
+}
+
+function projectLearningIdentity(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    getIdentityFields(HR_EMPLOYEE_MATCHING_RULES).map((field) => [
+      field,
+      normaliseIdentityValue(
+        row[field],
+        HR_EMPLOYEE_MATCHING_RULES.normalisation?.[field],
+      ),
+    ]),
+  );
+}
+
+function pickLearningTransfer(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  const fields = [
+    'employeeId',
+    'email',
+    'firstName',
+    'lastName',
+    'department',
+    'startDate',
+    'managerId',
+  ];
+  return Object.fromEntries(
+    fields
+      .filter((field) => row[field] !== undefined)
+      .map((field) => [field, row[field]]),
+  );
+}
 
 export function createHrEmployeePollingProcess(
   dependencies: HrEmployeePollingDependencies,

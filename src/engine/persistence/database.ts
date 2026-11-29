@@ -26,6 +26,11 @@ import { removeShippingMetadata } from './migrations/012_remove_shipping_metadat
 import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
 import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
 import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
+import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
+import type {
+  BeginSyncBootstrapInput,
+  SyncBootstrapReport,
+} from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../../systems/contracts/types.js';
 import type {
   ReconciliationDesiredProjection,
@@ -185,6 +190,9 @@ export interface AppPersistence {
       policySatisfied: boolean;
     },
   ): void;
+  beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
+  completeSyncBootstrap(report: SyncBootstrapReport): void;
+  failSyncBootstrap(bootstrapRunId: string, message: string): void;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
     systemId: string,
@@ -848,6 +856,98 @@ class SqliteAppPersistence implements AppPersistence {
     `).run(runId, sourceSystemId, targetSystemId, entityId);
   }
 
+  public beginSyncBootstrap(input: BeginSyncBootstrapInput): void {
+    this.database.transaction(() => {
+      this.database.prepare(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id,
+          entity_id, sync_run_id, status
+        ) VALUES (?, ?, ?, ?, ?, ?, 'BOOTSTRAPPING')
+      `).run(
+        input.bootstrapRunId,
+        input.processName,
+        input.sourceSystemId,
+        input.targetSystemId,
+        input.entityId,
+        input.syncRunId,
+      );
+      this.database.prepare(`
+        UPDATE sync_schedules
+        SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ?
+      `).run(input.processName);
+    })();
+  }
+
+  public completeSyncBootstrap(report: SyncBootstrapReport): void {
+    this.database.transaction(() => {
+      const updated = this.database.prepare(`
+        UPDATE sync_bootstrap_runs
+        SET source_polling_run_id = ?,
+            target_polling_run_id = ?,
+            status = 'AWAITING_REVIEW',
+            report = ?,
+            completed_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(
+        report.sourcePollingRunId,
+        report.targetPollingRunId,
+        JSON.stringify(report),
+        report.bootstrapRunId,
+      );
+      if (updated.changes !== 1) {
+        throw new Error(
+          `Sync Bootstrap run ${report.bootstrapRunId} was not found`,
+        );
+      }
+      const insertOutcome = this.database.prepare(`
+        INSERT INTO sync_bootstrap_outcomes (
+          bootstrap_run_id, system_id, external_id, outcome,
+          reason, candidate_ids
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      const insertReviewCase = this.database.prepare(`
+        INSERT INTO sync_bootstrap_review_cases (
+          id, bootstrap_run_id, system_id, external_id,
+          reason, candidate_ids
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      for (const record of report.records) {
+        insertOutcome.run(
+          report.bootstrapRunId,
+          record.systemId,
+          record.externalId,
+          record.outcome,
+          record.reason,
+          JSON.stringify(record.candidateIds),
+        );
+        if (record.outcome === 'PENDING_MANUAL_REVIEW') {
+          insertReviewCase.run(
+            randomUUID(),
+            report.bootstrapRunId,
+            record.systemId,
+            record.externalId,
+            record.reason,
+            JSON.stringify(record.candidateIds),
+          );
+        }
+      }
+    })();
+  }
+
+  public failSyncBootstrap(
+    bootstrapRunId: string,
+    message: string,
+  ): void {
+    this.database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'FAILED',
+          error_message = ?,
+          completed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(message, bootstrapRunId);
+  }
+
   public listLatestSyncLogs(
     systemId: string,
     entityId: string,
@@ -1265,6 +1365,11 @@ function runMigrations(
       version: 16,
       name: 'Persist Sync Schedules and Runs',
       fn: migrateSyncSchedules,
+    },
+    {
+      version: 17,
+      name: 'Persist Sync Bootstrap state and reports',
+      fn: migrateSyncBootstrap,
     },
   ];
 

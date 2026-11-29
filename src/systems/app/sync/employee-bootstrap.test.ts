@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+import { afterEach, describe, expect, it } from 'vitest';
+import type { DatabaseConnection } from '../../../engine/persistence/database.js';
+import { initializeDatabase } from '../../../engine/persistence/database.js';
+import { SyncScheduleService } from '../../../engine/sync/schedule.js';
+import { personEmployeeEntityPersistence } from '../entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../../contracts/person-employee.registry.js';
+import { runEmployeeBootstrap } from './employee-bootstrap.js';
+
+describe('employee Sync Bootstrap', () => {
+  const databases: DatabaseConnection[] = [];
+
+  afterEach(() => {
+    for (const database of databases.splice(0)) {
+      if (database.open) database.close();
+    }
+  });
+
+  function createDatabase(): DatabaseConnection {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    return database;
+  }
+
+  it('persists a dry-run report and blocks normal claims', async () => {
+    const database = createDatabase();
+    const schedules = new SyncScheduleService(database);
+    schedules.register({
+      processName: 'hr-employees-learning',
+      sourceSystem: 'hr',
+      recurrence: { type: 'daily', localTime: '01:00' },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 1,
+            employeeId: 'EMP-1',
+            firstName: 'Ada',
+            lastName: 'Lovelace',
+            email: 'ada@example.com',
+          },
+          {
+            id: 2,
+            employeeId: 'EMP-2',
+            firstName: 'Grace',
+            lastName: 'Hopper',
+            email: 'grace@example.com',
+          },
+          {
+            id: 3,
+            employeeId: 'EMP-3',
+            firstName: 'Missing email',
+            lastName: 'Candidate',
+          },
+        ],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 'learning-1',
+            employeeId: 'emp-1',
+            firstName: 'Ada',
+            lastName: 'Lovelace',
+            email: 'ada@example.com',
+          },
+          {
+            id: 'learning-unmanaged',
+            firstName: 'Other',
+            lastName: 'Person',
+            email: 'other@example.com',
+          },
+        ],
+      },
+      syncRunId: 'bootstrap-snapshots',
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(report.records).toEqual(expect.arrayContaining([
+      {
+        systemId: 'system-hr',
+        externalId: '1',
+        outcome: 'AUTO_MATCH',
+        reason: 'UNIQUE_FULL_MATCH',
+        candidateIds: ['learning-1'],
+      },
+      {
+        systemId: 'system-hr',
+        externalId: '2',
+        outcome: 'PLANNED_CREATE',
+        reason: 'SOURCE_ONLY',
+        candidateIds: [],
+      },
+      {
+        systemId: 'system-hr',
+        externalId: '3',
+        outcome: 'PENDING_MANUAL_REVIEW',
+        reason: 'TARGET_CONTRACT_INVALID',
+        candidateIds: [],
+      },
+      {
+        systemId: 'system-learning',
+        externalId: 'learning-1',
+        outcome: 'AUTO_MATCH',
+        reason: 'UNIQUE_FULL_MATCH',
+        candidateIds: ['1'],
+      },
+      {
+        systemId: 'system-learning',
+        externalId: 'learning-unmanaged',
+        outcome: 'UNMANAGED',
+        reason: 'TARGET_ONLY',
+        candidateIds: [],
+      },
+    ]));
+    expect(report.counts).toEqual({
+      total: 5,
+      autoMatches: 2,
+      plannedCreates: 1,
+      unmanaged: 1,
+      pendingManualReview: 1,
+    });
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM actions',
+    ).get()).toEqual({ count: 0 });
+    expect(schedules.claimDue('hr-employees-learning', {
+      owner: 'normal-worker',
+      now: new Date('2026-01-10T02:00:00.000Z'),
+    })).toBeUndefined();
+    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(false);
+    expect(database.prepare(`
+      SELECT status, report
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      status: 'AWAITING_REVIEW',
+      report: JSON.stringify(report),
+    });
+  });
+
+  it('requires both complete snapshots before reconciliation', async () => {
+    const database = createDatabase();
+
+    await expect(runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: async () => {
+          throw new Error('Learning page 2 unavailable');
+        },
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    })).rejects.toThrow(
+      'Employee Sync Bootstrap failed: ' +
+        'Learning employee polling failed: Learning page 2 unavailable',
+    );
+
+    expect(database.prepare(`
+      SELECT status, error_message
+      FROM sync_bootstrap_runs
+    `).get()).toEqual({
+      status: 'FAILED',
+      error_message:
+        'Learning employee polling failed: Learning page 2 unavailable',
+    });
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM reconciliation_runs',
+    ).get()).toEqual({ count: 0 });
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM actions',
+    ).get()).toEqual({ count: 0 });
+  });
+
+  it('reviews duplicate and ambiguous candidates without Actions', async () => {
+    const database = createDatabase();
+
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 1,
+            employeeId: 'DUP-1',
+            firstName: 'Ada',
+            lastName: 'Lovelace',
+          },
+          {
+            id: 2,
+            employeeId: 'dup-1',
+            firstName: 'Augusta',
+            lastName: 'Lovelace',
+          },
+          {
+            id: 3,
+            employeeId: 'EMP-3',
+            firstName: 'Grace',
+            lastName: 'Hopper',
+            email: 'shared@example.com',
+          },
+        ],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 'learning-duplicate-a',
+            employeeId: 'dup-1',
+            firstName: 'Ada',
+            lastName: 'Lovelace',
+          },
+          {
+            id: 'learning-duplicate-b',
+            employeeId: 'DUP-1',
+            firstName: 'Augusta',
+            lastName: 'Lovelace',
+          },
+          {
+            id: 'learning-a',
+            firstName: 'Grace',
+            lastName: 'Hopper',
+            email: 'shared@example.com',
+          },
+          {
+            id: 'learning-b',
+            firstName: 'Grace',
+            lastName: 'Hopper',
+            email: 'shared@example.com',
+          },
+        ],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(report.counts).toMatchObject({
+      total: 7,
+      autoMatches: 0,
+      plannedCreates: 0,
+      unmanaged: 0,
+      pendingManualReview: 7,
+    });
+    expect(report.records.every(
+      ({ reason }) => [
+        'DUPLICATE_IDENTITY_EVIDENCE',
+        'AMBIGUOUS_MATCH',
+      ].includes(reason),
+    )).toBe(true);
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_bootstrap_review_cases
+    `).get()).toEqual({ count: 7 });
+    expect(database.prepare(
+      'SELECT COUNT(*) AS count FROM actions',
+    ).get()).toEqual({ count: 0 });
+  });
+});
