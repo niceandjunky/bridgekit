@@ -39,6 +39,7 @@ import {
 } from '../../app/entities/employee.js';
 import {
   personEmployeeEntityPersistence,
+  type EmployeeRepository,
   updateCanonicalEmployeeProjection,
 } from '../../app/entity-persistence.js';
 import type {
@@ -50,7 +51,6 @@ import type {
 import {
   SqliteHrEmployeeSnapshotSource,
 } from '../../../drivers/sqlite/hr-employee-snapshot-source.js';
-
 const materializationSchema = z.object({
   id: z.number().int().positive(),
   employeeId: z.string().trim().min(1).optional(),
@@ -148,6 +148,8 @@ export async function runHrEmployeeSync(
   const entityPersistence = new EntityPersistenceRegistry(
     personEmployeeEntityPersistence,
   );
+  const employeeRepository =
+    entityPersistence.getRepository<EmployeeRepository>('EmployeeRepository');
   const actionSourceLogs = new Map<string, (typeof sourceLogs)[number]>();
   let reviewCount = 0;
   const duplicateSourceLogIds = findDuplicateSyncLogIds(
@@ -160,17 +162,41 @@ export async function runHrEmployeeSync(
   );
 
   database.transaction(() => {
-    const records: SyncBootstrapActivationRecord[] = [];
+    const records: Array<
+      SyncBootstrapActivationRecord & {
+        sourcePresent?: boolean;
+        targetNeedsActivation?: boolean;
+      }
+    > = [];
     const internalIds = new Map<string, string>();
     for (const sourceLog of sourceLogs) {
       const sourcePayload = JSON.parse(
         sourceLog.payload,
       ) as Record<string, unknown>;
-      const sourceIdentity = database.findReconciliationIdentity(
+      let sourceIdentity = database.findReconciliationIdentity(
         'entity-employee',
         sourceLog,
         'MAPPED',
       );
+      if (sourceIdentity === undefined) {
+        const archivedIdentity = database.findReconciliationIdentity(
+          'entity-employee',
+          sourceLog,
+          'ARCHIVED',
+        );
+        if (archivedIdentity !== undefined) {
+          employeeRepository.reactivateEmployeeIdentity(
+            database,
+            archivedIdentity,
+          );
+          database.replaceReconciliationMapping(
+            'entity-employee',
+            sourceLog,
+            archivedIdentity,
+          );
+          sourceIdentity = archivedIdentity;
+        }
+      }
       const matches = targetLogs.flatMap((candidate) => {
         const state = matchRecords(
           sourcePayload,
@@ -182,6 +208,7 @@ export async function runHrEmployeeSync(
           : [{ log: candidate, state }];
       });
       let targetLog: typeof targetLogs[number] | undefined;
+      let targetNeedsActivation = false;
       let internalId = sourceIdentity;
       if (internalId !== undefined) {
         targetLog = targetLogs.find((candidate) =>
@@ -191,6 +218,28 @@ export async function runHrEmployeeSync(
             'MAPPED',
           ) === internalId,
         );
+        if (targetLog === undefined) {
+          const archivedTarget = targetLogs.find((candidate) =>
+            database.findReconciliationIdentity(
+              'entity-employee',
+              candidate,
+              'ARCHIVED',
+            ) === internalId,
+          );
+          if (archivedTarget !== undefined) {
+            database.replaceReconciliationMapping(
+              'entity-employee',
+              archivedTarget,
+              internalId,
+            );
+            targetLog = archivedTarget;
+            database.markSyncLogsState(
+              [sourceLog, archivedTarget],
+              'MAPPED',
+            );
+            targetNeedsActivation = true;
+          }
+        }
         const targetLogId = targetLog?.id;
         const competingMatches = targetLogId === undefined
           ? []
@@ -380,6 +429,7 @@ export async function runHrEmployeeSync(
             }),
         sourcePollingRunId: sourceLog.polling_run_id,
         targetPollingRunId: targetLog?.polling_run_id ?? '',
+        ...(targetNeedsActivation ? { targetNeedsActivation } : {}),
       });
     }
     for (const record of records) {
@@ -394,6 +444,23 @@ export async function runHrEmployeeSync(
         projection: record.desiredProjection,
         deliveredProjection: record.deliveredProjection,
         sourcePresent: true,
+      });
+    }
+    for (const absence of employeeRepository.planEmployeeAbsences(
+      database,
+      polling.pollingRunId,
+      sourceLogs.map(({ external_id }) => external_id),
+    )) {
+      internalIds.set(absence.sourceExternalId, absence.internalId);
+      records.push({
+        sourceSystemRecordId: absence.sourceExternalId,
+        sourcePayload: {},
+        desiredProjection: {},
+        targetSystemRecordId: absence.targetExternalId,
+        deliveredProjection: undefined,
+        sourcePollingRunId: polling.pollingRunId,
+        targetPollingRunId: '',
+        sourcePresent: false,
       });
     }
     database.recordSyncProcess({
@@ -512,6 +579,8 @@ const activationRecordSchema = z.object({
   deliveredProjection: z.record(z.string(), z.unknown()).optional(),
   sourcePollingRunId: z.string().min(1),
   targetPollingRunId: z.string(),
+  sourcePresent: z.boolean().optional(),
+  targetNeedsActivation: z.boolean().optional(),
 });
 const activationPayloadSchema = z.object({
   records: z.array(activationRecordSchema),
@@ -582,7 +651,12 @@ function createHrEmployeeSyncProcess(
 }
 
 export function createHrEmployeeSyncActions(
-  records: readonly SyncBootstrapActivationRecord[],
+  records: ReadonlyArray<
+    SyncBootstrapActivationRecord & {
+      sourcePresent?: boolean;
+      targetNeedsActivation?: boolean;
+    }
+  >,
   internalIds: ReadonlyMap<string, string>,
 ): HrEmployeeSyncAction[] {
   const recordsBySourceId = new Map(
@@ -604,6 +678,28 @@ export function createHrEmployeeSyncActions(
         `No canonical identity resolved for HR record ` +
           record.sourceSystemRecordId,
       );
+    }
+    if (record.sourcePresent === false) {
+      if (record.targetSystemRecordId === undefined) continue;
+      actions.push({
+        sourceSystemRecordId: record.sourceSystemRecordId,
+        action: {
+          actionIndex: actions.length,
+          targetSystem: 'learning',
+          transformedPayload: {},
+          operation: 'learning.deactivateEmployee',
+          targetId: record.targetSystemRecordId,
+          mappingIntent: {
+            entityId: 'entity-employee',
+            internalId,
+            targetSystem: 'learning',
+            externalId: record.targetSystemRecordId,
+            sourceSystem: 'hr',
+            sourceExternalId: record.sourceSystemRecordId,
+          },
+        },
+      });
+      continue;
     }
     const employee = parseHrEmployeeSyncSource(record.sourcePayload);
     const desiredProjection = projectForDelivery(
@@ -641,6 +737,7 @@ export function createHrEmployeeSyncActions(
       : deliveredManagerId !== undefined || relationshipIntents !== undefined;
     if (
       record.targetSystemRecordId !== undefined &&
+      record.targetNeedsActivation !== true &&
       projectionsEqual(
         desiredProjection,
         record.deliveredProjection,
@@ -668,7 +765,8 @@ export function createHrEmployeeSyncActions(
             desiredProjection,
             record.deliveredProjection,
           ),
-        }, managerChanged ? (managerId ?? null) : undefined);
+        }, managerChanged ? (managerId ?? null) : undefined,
+        record.targetNeedsActivation);
     actions.push({
       sourceSystemRecordId: record.sourceSystemRecordId,
       action: {
@@ -706,13 +804,34 @@ export function createHrEmployeeSyncActions(
 }
 
 function orderManagerRecords(
-  records: readonly SyncBootstrapActivationRecord[],
-  recordsBySourceId: ReadonlyMap<string, SyncBootstrapActivationRecord>,
-): SyncBootstrapActivationRecord[] {
-  const ordered: SyncBootstrapActivationRecord[] = [];
+  records: ReadonlyArray<
+    SyncBootstrapActivationRecord & {
+      sourcePresent?: boolean;
+      targetNeedsActivation?: boolean;
+    }
+  >,
+  recordsBySourceId: ReadonlyMap<
+    string,
+    SyncBootstrapActivationRecord & {
+      sourcePresent?: boolean;
+      targetNeedsActivation?: boolean;
+    }
+  >,
+): Array<SyncBootstrapActivationRecord & {
+  sourcePresent?: boolean;
+  targetNeedsActivation?: boolean;
+}> {
+  const ordered: Array<
+    SyncBootstrapActivationRecord & {
+      sourcePresent?: boolean;
+      targetNeedsActivation?: boolean;
+    }
+  > = [];
   const visiting = new Set<string>();
   const visited = new Set<string>();
-  const visit = (record: SyncBootstrapActivationRecord): void => {
+  const visit = (
+    record: SyncBootstrapActivationRecord & { targetNeedsActivation?: boolean },
+  ): void => {
     if (visited.has(record.sourceSystemRecordId)) return;
     if (visiting.has(record.sourceSystemRecordId)) {
       throw new Error('Employee manager relationships must be acyclic');

@@ -44,6 +44,24 @@ export interface EntityRepository<
   softDelete(database: unknown, id: string): void;
 }
 
+export interface EntityDeliveryStateInput {
+  readonly operation: string;
+  readonly entityId: string;
+  readonly internalId: string;
+  readonly targetSystem: string;
+  readonly externalId: string;
+  readonly sourceSystem?: string;
+  readonly sourceExternalId?: string;
+  readonly projection?: Readonly<Record<string, unknown>>;
+}
+
+export interface EntityDeliveryStateRepository {
+  persistDeliveryState(
+    database: unknown,
+    input: EntityDeliveryStateInput,
+  ): boolean;
+}
+
 export interface EntityMaterializationIntent {
   readonly entityId: string;
   readonly [key: string]: unknown;
@@ -265,6 +283,19 @@ export class EntityPersistenceRegistry {
       TProjection
     >>(entity);
     repository.update(database, internalId, projection);
+  }
+
+  public persistDeliveryState(
+    database: unknown,
+    input: EntityDeliveryStateInput,
+  ): boolean {
+    const materializer = this.materializers.get(input.entityId);
+    if (materializer === undefined) return false;
+    const repository = this.repositoriesByEntity.get(materializer.entity);
+    const persist = (
+      repository as Partial<EntityDeliveryStateRepository> | undefined
+    )?.persistDeliveryState;
+    return persist?.call(repository, database, input) ?? false;
   }
 
   public mappingSystemId(system: string): string {

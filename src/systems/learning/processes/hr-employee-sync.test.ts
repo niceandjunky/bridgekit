@@ -13,6 +13,7 @@ import {
   runEmployeeBootstrap,
 } from '../../app/sync/employee-bootstrap.js';
 import {
+  createHrEmployeeSyncActions,
   processHrEmployeeSyncClaim,
   runHrEmployeeSync,
 } from './hr-employee-sync.js';
@@ -991,5 +992,236 @@ describe('HR Employee bootstrap activation', () => {
     `).get()).toEqual({
       reconciliation_state: 'PENDING_MANUAL_REVIEW',
     });
+  });
+
+  it('turns authoritative HR absence into a Learning deactivation', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 208,
+          employeeId: 'EMP-208',
+          firstName: 'Absent',
+          lastName: 'Employee',
+          email: 'absent@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-208',
+          employeeId: 'EMP-208',
+          firstName: 'Absent',
+          lastName: 'Employee',
+          email: 'absent@example.com',
+        }],
+      },
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved mapped employee.',
+    });
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [],
+      },
+      syncRunId: 'normal-sync-absence',
+      allowEmptySnapshot: true,
+    });
+
+    expect(await processPendingTriggers(database)).toBe(1);
+    expect(result).toMatchObject({
+      status: 'COMPLETE',
+      reviewCount: 0,
+    });
+    expect(database.prepare(`
+      SELECT operation, target_id, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+      ORDER BY action_index
+    `).all(result.transactionId)).toEqual([{
+      operation: 'learning.deactivateEmployee',
+      target_id: 'learning-208',
+      transformed_payload: JSON.stringify({}),
+    }]);
+    expect(database.prepare(`
+      SELECT state
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+        AND system_id IN ('system-hr', 'system-learning')
+      ORDER BY system_id
+    `).all()).toEqual([
+      { state: 'MAPPED' },
+      { state: 'MAPPED' },
+    ]);
+    expect(database.prepare(`
+      SELECT deleted_at
+      FROM employees
+    `).get()).toEqual({ deleted_at: null });
+  });
+
+  it('reactivates the same canonical Employee when its HR record reappears', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const hrEmployee = {
+      id: 209,
+      employeeId: 'EMP-209',
+      firstName: 'Returning',
+      lastName: 'Employee',
+      email: 'returning@example.com',
+    };
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [hrEmployee],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-209',
+          employeeId: 'EMP-209',
+          firstName: 'Returning',
+          lastName: 'Employee',
+          email: 'returning@example.com',
+        }],
+      },
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved returning employee mapping.',
+    });
+    const original = database.prepare(`
+      SELECT internal_id
+      FROM mappings
+      WHERE system_id = 'system-hr' AND external_id = '209'
+    `).get() as { internal_id: string };
+
+    const absence = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [],
+      },
+      syncRunId: 'normal-sync-returning-absence',
+      allowEmptySnapshot: true,
+    });
+    await processPendingTriggers(database);
+    await new ActionDelivery(database, {
+      appClient: new AppDatabaseClient(
+        database,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      deliver: async () => ({
+        status: 'success',
+        externalId: 'learning-209',
+      }),
+    }).processPending();
+    expect(database.prepare(`
+      SELECT deleted_at FROM employees WHERE id = ?
+    `).get(original.internal_id)).toMatchObject({
+      deleted_at: expect.any(String),
+    });
+    expect(absence.status).toBe('COMPLETE');
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          ...hrEmployee,
+          employeeId: 'EMP-209-CHANGED',
+          firstName: 'Returned',
+          email: 'returned@example.com',
+        }],
+      },
+      syncRunId: 'normal-sync-returning-present',
+    });
+    expect(result).toMatchObject({
+      status: 'COMPLETE',
+      reviewCount: 0,
+    });
+
+    expect(database.prepare(`
+      SELECT internal_id, state
+      FROM mappings
+      WHERE system_id = 'system-hr'
+        AND external_id = '209'
+        AND state = 'MAPPED'
+    `).get()).toEqual({
+      internal_id: original.internal_id,
+      state: 'MAPPED',
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count, deleted_at
+      FROM employees
+      GROUP BY deleted_at
+    `).get()).toEqual({
+      count: 1,
+      deleted_at: null,
+    });
+    expect(database.prepare(`
+      SELECT employee_id FROM employees WHERE id = ?
+    `).get(original.internal_id)).toEqual({
+      employee_id: 'emp-209-changed',
+    });
+    await processPendingTriggers(database);
+    expect(database.prepare(`
+      SELECT operation, target_id, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({
+      operation: 'learning.updateEmployee',
+      target_id: 'learning-209',
+      transformed_payload: JSON.stringify({
+        employeeId: 'emp-209-changed',
+        firstName: 'Returned',
+        email: 'returned@example.com',
+        active: true,
+      }),
+    });
+  });
+
+  it('reactivates an unchanged Learning Employee on reappearance', () => {
+    const projection = {
+      employeeId: 'EMP-209',
+      firstName: 'Returning',
+      lastName: 'Employee',
+      email: 'returning@example.com',
+    };
+    const actions = createHrEmployeeSyncActions([{
+      sourceSystemRecordId: '209',
+      sourcePayload: { id: 209, ...projection },
+      desiredProjection: projection,
+      deliveredProjection: projection,
+      targetSystemRecordId: 'learning-209',
+      sourcePollingRunId: 'source-return',
+      targetPollingRunId: 'target-return',
+      targetNeedsActivation: true,
+    }], new Map([['209', 'employee-209']]));
+
+    expect(actions).toMatchObject([{
+      action: {
+        operation: 'learning.updateEmployee',
+        targetId: 'learning-209',
+        transformedPayload: { active: true },
+      },
+    }]);
   });
 });

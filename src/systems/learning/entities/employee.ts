@@ -81,7 +81,7 @@ export const learningEmployeeContract = defineSystemEntityContract({
       direction: 'outbound',
       required: false,
       correspondence: 'ignored',
-      ignoreReason: 'Managed by the deactivation operation, not field transfer',
+      ignoreReason: 'Managed by lifecycle operations, not ordinary field transfer',
     },
   ],
   relationships: [
@@ -109,6 +109,7 @@ const learningEmployeeUpdateSchema = learningEmployeeCreateSchema
   .partial()
   .extend({
     managerId: z.string().min(1).nullable().optional(),
+    active: z.boolean().optional(),
   })
   .refine(
     (changes) => Object.values(changes).some((value) => value !== undefined),
@@ -199,6 +200,7 @@ export function toLearningEmployeeCreatePayload(
 export function toLearningEmployeeUpdatePayload(
   employee: CanonicalEmployee,
   managerId?: string | null,
+  active?: boolean,
 ) {
   return learningEmployeeUpdateSchema.parse({
     employeeId: employee.employeeId,
@@ -208,6 +210,7 @@ export function toLearningEmployeeUpdatePayload(
     department: employee.department,
     startDate: employee.startDate,
     managerId,
+    active,
   });
 }
 

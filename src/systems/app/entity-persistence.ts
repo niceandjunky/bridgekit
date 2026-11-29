@@ -4,6 +4,7 @@ import {
   createEntityPersistenceContribution,
   type EntityMaterializationContext,
   type EntityMaterializationIntent,
+  type EntityDeliveryStateRepository,
   type EntityRepository,
   type EntityPersistenceDatabase,
 } from '../../engine/contracts/entity-persistence.js';
@@ -52,11 +53,24 @@ export interface CanonicalEmployee {
 }
 
 type PersonRepository = EntityRepository<CanonicalPerson, PersonProjection>;
-type EmployeeRepository = EntityRepository<
+export interface EmployeeAbsence {
+  internalId: string;
+  sourceExternalId: string;
+  targetExternalId: string;
+}
+
+export interface EmployeeRepository extends EntityRepository<
   CanonicalEmployee,
   EmployeeProjection,
   Partial<EmployeeProjection>
->;
+>, EntityDeliveryStateRepository {
+  planEmployeeAbsences(
+    database: unknown,
+    pollingRunId: string,
+    presentExternalIds: readonly string[],
+  ): EmployeeAbsence[];
+  reactivateEmployeeIdentity(database: unknown, internalId: string): void;
+}
 
 interface PersonRow {
   id: string;
@@ -337,6 +351,108 @@ const employeeRepository: EmployeeRepository = {
       }
     })();
   },
+  planEmployeeAbsences(database, pollingRunId, presentExternalIds) {
+    const sqlite = sqliteDatabase(database);
+    return sqlite.transaction(() => {
+      const placeholders = presentExternalIds.map(() => '?').join(', ');
+      const presenceFilter = placeholders.length === 0
+        ? ''
+        : `AND source_external_id NOT IN (${placeholders})`;
+      sqlite.prepare(`
+        UPDATE desired_projections
+        SET
+          source_present = 0,
+          polling_run_id = ?,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = 'entity-employee'
+          AND source_system_id = 'system-hr'
+          AND target_system_id = 'system-learning'
+          ${presenceFilter}
+      `).run(pollingRunId, ...presentExternalIds);
+      const rows = sqlite.prepare(`
+        SELECT
+          desired.internal_id,
+          desired.source_external_id,
+          target.external_id AS target_external_id
+        FROM desired_projections AS desired
+        INNER JOIN mappings AS source
+          ON source.entity_id = desired.entity_id
+         AND source.internal_id = desired.internal_id
+         AND source.system_id = desired.source_system_id
+         AND source.external_id = desired.source_external_id
+         AND source.state = 'MAPPED'
+        LEFT JOIN mappings AS target
+          ON target.entity_id = desired.entity_id
+         AND target.internal_id = desired.internal_id
+         AND target.system_id = desired.target_system_id
+         AND target.state = 'MAPPED'
+        WHERE desired.entity_id = 'entity-employee'
+          AND desired.source_system_id = 'system-hr'
+          AND desired.target_system_id = 'system-learning'
+          AND desired.source_present = 0
+          AND desired.polling_run_id = ?
+      `).all(pollingRunId) as Array<{
+        internal_id: string;
+        source_external_id: string;
+        target_external_id: string | null;
+      }>;
+      return rows.flatMap((row) => {
+        if (row.target_external_id === null) {
+          finalizeEmployeeAbsence(sqlite, {
+            internalId: row.internal_id,
+            sourceExternalId: row.source_external_id,
+            targetExternalId: '',
+          });
+          return [];
+        }
+        return [{
+          internalId: row.internal_id,
+          sourceExternalId: row.source_external_id,
+          targetExternalId: row.target_external_id,
+        }];
+      });
+    })();
+  },
+  reactivateEmployeeIdentity(database, internalId) {
+    const sqlite = sqliteDatabase(database);
+    sqlite.transaction(() => {
+      const employee = sqlite.prepare(`
+        SELECT person_id
+        FROM employees
+        WHERE id = ?
+      `).get(internalId) as { person_id: string } | undefined;
+      if (employee === undefined) {
+        throw new Error(`Employee identity ${internalId} does not exist`);
+      }
+      sqlite.prepare(`
+        UPDATE people
+        SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(employee.person_id);
+      sqlite.prepare(`
+        UPDATE employees
+        SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(internalId);
+    })();
+  },
+  persistDeliveryState(database, input) {
+    if (input.operation !== 'learning.deactivateEmployee') return false;
+    if (
+      input.sourceSystem === undefined ||
+      input.sourceExternalId === undefined
+    ) {
+      throw new Error(
+        'APP_CLIENT: Deactivation requires source mapping identity',
+      );
+    }
+    finalizeEmployeeAbsence(sqliteDatabase(database), {
+      internalId: input.internalId,
+      sourceExternalId: input.sourceExternalId,
+      targetExternalId: input.externalId,
+    });
+    return true;
+  },
 };
 
 export const personEmployeeEntityPersistence =
@@ -499,6 +615,99 @@ export function updateCanonicalEmployeeProjection(
 
 function sqliteDatabase(database: unknown): EntityPersistenceDatabase {
   return database as EntityPersistenceDatabase;
+}
+
+function finalizeEmployeeAbsence(
+  database: EntityPersistenceDatabase,
+  input: {
+    internalId: string;
+    sourceExternalId: string;
+    targetExternalId: string;
+  },
+): void {
+  database.transaction(() => {
+    const desired = database.prepare(`
+      SELECT 1
+      FROM desired_projections
+      WHERE entity_id = 'entity-employee'
+        AND internal_id = ?
+        AND source_system_id = 'system-hr'
+        AND source_external_id = ?
+        AND target_system_id = 'system-learning'
+        AND source_present = 0
+    `).get(input.internalId, input.sourceExternalId);
+    if (desired === undefined) {
+      throw new Error(
+        `Employee ${input.internalId} is not in a delivered-absence state`,
+      );
+    }
+    const archive = database.prepare(`
+      UPDATE mappings
+      SET
+        state = 'ARCHIVED',
+        archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
+        updated_at = CURRENT_TIMESTAMP
+      WHERE entity_id = 'entity-employee'
+        AND internal_id = ?
+        AND system_id = ?
+        AND external_id = ?
+        AND state = 'MAPPED'
+    `);
+    archive.run(input.internalId, 'system-hr', input.sourceExternalId);
+    archive.run(
+      input.internalId,
+      'system-learning',
+      input.targetExternalId,
+    );
+    database.prepare(`
+      UPDATE desired_projections
+      SET
+        delivered_projection = NULL,
+        delivered_at = CURRENT_TIMESTAMP,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE entity_id = 'entity-employee'
+        AND internal_id = ?
+        AND source_system_id = 'system-hr'
+        AND source_external_id = ?
+        AND target_system_id = 'system-learning'
+        AND source_present = 0
+    `).run(input.internalId, input.sourceExternalId);
+    const remainingRole = database.prepare(`
+      SELECT 1
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+        AND internal_id = ?
+        AND state = 'MAPPED'
+      UNION ALL
+      SELECT 1
+      FROM employees
+      WHERE manager_employee_id = ? AND deleted_at IS NULL
+      LIMIT 1
+    `).get(input.internalId, input.internalId);
+    if (remainingRole !== undefined) return;
+    const employee = database.prepare(`
+      SELECT person_id
+      FROM employees
+      WHERE id = ? AND deleted_at IS NULL
+    `).get(input.internalId) as { person_id: string } | undefined;
+    if (employee === undefined) return;
+    database.prepare(`
+      UPDATE employees
+      SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND deleted_at IS NULL
+    `).run(input.internalId);
+    database.prepare(`
+      UPDATE people
+      SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND deleted_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1
+          FROM employees
+          WHERE person_id = people.id AND deleted_at IS NULL
+        )
+    `).run(employee.person_id);
+  })();
 }
 
 function normaliseEmployeeId(value: unknown): string | null {
