@@ -84,6 +84,15 @@ function projectHrEmployeeIdentity(
   );
 }
 
+function getMappingExternalIdAliases(employee: HrEmployeeRecord): string[] {
+  return [employee.legacyEmployeeId, employee.employeeId]
+    .filter((value): value is string => value !== undefined)
+    .flatMap((value) => [
+      value,
+      value.trim().toLowerCase(),
+    ]);
+}
+
 export async function pollHrEmployees(
   options: PollHrEmployeesOptions,
 ): Promise<PollHrEmployeesResult> {
@@ -151,6 +160,7 @@ export async function pollHrEmployees(
         id: randomUUID(),
         externalId: String(employee.id),
         identifier: employee.email ?? null,
+        mappingExternalIdAliases: getMappingExternalIdAliases(employee),
         identityProjection: projectHrEmployeeIdentity(employee),
         transferProjection: {
           employeeId: employee.employeeId,

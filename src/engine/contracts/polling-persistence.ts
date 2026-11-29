@@ -3,6 +3,7 @@ export interface PollingRecord {
   id: string;
   externalId: string;
   identifier: string | null;
+  mappingExternalIdAliases: readonly string[];
   identityProjection: Readonly<Record<string, unknown>>;
   transferProjection: Readonly<Record<string, unknown>>;
   sourceRepresentation: unknown;

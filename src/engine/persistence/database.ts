@@ -769,27 +769,9 @@ class SqliteAppPersistence implements AppPersistence {
         );
       }
       const publishedExternalIds = new Set(externalIds);
-      const legacyExternalIds = new Set(records.flatMap((record) => {
-        const payload = record.sourceRepresentation;
-        if (
-          typeof payload !== 'object' ||
-          payload === null ||
-          !('employeeId' in payload) &&
-          !('legacyEmployeeId' in payload)
-        ) {
-          return [];
-        }
-        const values = [
-          'legacyEmployeeId' in payload ? payload.legacyEmployeeId : undefined,
-          'employeeId' in payload ? payload.employeeId : undefined,
-        ].filter((value): value is string | number =>
-          typeof value === 'string' || typeof value === 'number',
-        ).map(String);
-        return values.flatMap((value) => [
-          value,
-          value.trim().toLowerCase(),
-        ]);
-      }));
+      const mappingExternalIdAliases = new Set(
+        records.flatMap((record) => record.mappingExternalIdAliases),
+      );
       const activeMappings = this.database.prepare(`
         SELECT id, external_id
         FROM mappings
@@ -808,7 +790,7 @@ class SqliteAppPersistence implements AppPersistence {
       for (const mapping of activeMappings) {
         if (
           !publishedExternalIds.has(mapping.external_id) &&
-          !legacyExternalIds.has(mapping.external_id)
+          !mappingExternalIdAliases.has(mapping.external_id)
         ) {
           archiveMapping.run(mapping.id);
         }

@@ -557,6 +557,7 @@ describe('polling processes', () => {
         id: 'sync-log-current',
         externalId: '12',
         identifier: 'current@example.com',
+        mappingExternalIdAliases: [],
         identityProjection: { email: 'current@example.com' },
         transferProjection: { email: 'current@example.com' },
         sourceRepresentation: { id: 12, email: 'current@example.com' },
