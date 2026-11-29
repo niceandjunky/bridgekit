@@ -123,6 +123,7 @@ export function materialiseCanonicalPersonEmployee(
 
     CREATE TABLE IF NOT EXISTS employees (
       id TEXT PRIMARY KEY,
+      employee_id TEXT,
       person_id TEXT NOT NULL,
       manager_employee_id TEXT,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -167,17 +168,26 @@ export function validateCanonicalPersonEmployeeSchema(
   validateEntityTable(
     db,
     employeeEntity.tableName,
-    employeeEntity.relationships
-      .filter(({ persistence }) => persistence === 'persistent')
-      .map(({ name, columnName }) => ({
-        name: columnName ?? name,
-        type: 'TEXT',
-        required: relationshipIsParent(
-          employeeEntity.parentEntity,
-          name,
-          employeeEntity.relationships,
-        ),
-      })),
+    [
+      ...employeeEntity.fields
+        .filter(({ persistence }) => persistence === 'persistent')
+        .map(({ name, columnName, type }) => ({
+          name: columnName ?? name,
+          type: sqliteAffinity(type),
+          required: false,
+        })),
+      ...employeeEntity.relationships
+        .filter(({ persistence }) => persistence === 'persistent')
+        .map(({ name, columnName }) => ({
+          name: columnName ?? name,
+          type: 'TEXT' as const,
+          required: relationshipIsParent(
+            employeeEntity.parentEntity,
+            name,
+            employeeEntity.relationships,
+          ),
+        })),
+    ],
     employeeEntity.parentEntity === undefined
       ? []
       : employeeEntity.relationships

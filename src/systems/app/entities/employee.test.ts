@@ -13,13 +13,15 @@ describe('employee matching rules', () => {
   it('configures the employee identity fields', () => {
     expect(EmployeeMatchingRules).toEqual({
       fullMatch: ['firstName', 'lastName', 'email'],
-      partialMatch: ['email'],
+      partialMatch: ['email', 'employeeId'],
       normalisation: {
+        employeeId: 'trim-lowercase',
         firstName: 'trim-lowercase',
         lastName: 'trim-lowercase',
         email: 'trim-lowercase',
       },
       authoritativeSystems: {
+        employeeId: ['hr'],
         firstName: ['hr'],
         lastName: ['hr'],
         email: ['hr'],

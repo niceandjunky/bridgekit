@@ -33,6 +33,15 @@ export const employeeEntityDefinition = defineCanonicalEntity({
   tableName: 'employees',
   fields: [
     {
+      name: 'employeeId',
+      type: 'string',
+      persistence: 'persistent',
+      columnName: 'employee_id',
+      matchingRole: 'partial',
+      normalisation: 'trim-lowercase',
+      authoritativeSystems: ['hr'],
+    },
+    {
       name: 'department',
       type: 'string',
       persistence: 'transient',

@@ -59,7 +59,7 @@ describe('polling processes', () => {
     const hrDatabase = {
       prepare: (_sql: string) => ({
         all: () => [{
-          id: 'emp-1',
+          id: 1,
           email: 'jane@example.com',
           first_name: 'Jane',
           last_name: 'Doe',
@@ -83,31 +83,38 @@ describe('polling processes', () => {
 
   it('validates employee identifier fields', () => {
     expect(EmployeeSchema.parse({
-      id: 'emp-1',
+      id: 1,
+      employeeId: ' EMP-1 ',
       email: 'jane@example.com',
     })).toEqual({
-      id: 'emp-1',
+      id: 1,
+      employeeId: 'emp-1',
       email: 'jane@example.com',
     });
 
     expect(() => EmployeeSchema.parse({ email: 'jane@example.com' }))
       .toThrow();
+    expect(() => EmployeeSchema.parse({
+      id: 0,
+      email: 'jane@example.com',
+    })).toThrow();
   });
 
   it('writes a snapshot and polling run to the APP database', async () => {
     const hrDb = new Database(':memory:');
     hrDb.exec(`
       CREATE TABLE employees (
-        id TEXT PRIMARY KEY,
+        id INTEGER PRIMARY KEY,
+        employee_id TEXT,
         email TEXT,
         first_name TEXT,
         last_name TEXT
       )
     `);
     hrDb.prepare(`
-      INSERT INTO employees (id, email, first_name, last_name)
-      VALUES (?, ?, ?, ?)
-    `).run('emp-1', 'jane@example.com', 'Jane', 'Doe');
+      INSERT INTO employees (id, employee_id, email, first_name, last_name)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(1, ' EMP-1 ', 'jane@example.com', 'Jane', 'Doe');
 
     const syncRunId = randomUUID();
     const result = await pollHrEmployees({
@@ -117,11 +124,27 @@ describe('polling processes', () => {
     });
 
     expect(result.recordCount).toBe(1);
-    expect(appDb.prepare(
-      'SELECT external_id, identifier, sync_run_id FROM sync_logs',
-    ).get()).toEqual({
-      external_id: 'emp-1',
+    const row = appDb.prepare(
+      'SELECT external_id, identifier, payload, sync_run_id FROM sync_logs',
+    ).get() as {
+      external_id: string;
+      identifier: string;
+      payload: string;
+      sync_run_id: string;
+    };
+    expect({
+      ...row,
+      payload: JSON.parse(row.payload),
+    }).toEqual({
+      external_id: '1',
       identifier: 'jane@example.com',
+      payload: {
+        id: 1,
+        employeeId: 'emp-1',
+        email: 'jane@example.com',
+        firstName: 'Jane',
+        lastName: 'Doe',
+      },
       sync_run_id: syncRunId,
     });
     expect(appDb.prepare(
@@ -138,7 +161,7 @@ describe('polling processes', () => {
     const hrDb = new Database(':memory:');
     hrDb.exec(`
       CREATE TABLE employees (
-        id TEXT PRIMARY KEY,
+        id INTEGER PRIMARY KEY,
         email TEXT,
         first_name TEXT,
         last_name TEXT
@@ -147,7 +170,7 @@ describe('polling processes', () => {
     hrDb.prepare(`
       INSERT INTO employees (id, email, first_name, last_name)
       VALUES (?, ?, ?, ?)
-    `).run('emp-1', 'jane@example.com', 'Jane', 'Doe');
+    `).run(1, 'jane@example.com', 'Jane', 'Doe');
 
     const syncRunId = randomUUID();
     await pollHrEmployees({
@@ -172,7 +195,7 @@ describe('polling processes', () => {
     const hrDb = new Database(':memory:');
     hrDb.exec(`
       CREATE TABLE employees (
-        id TEXT PRIMARY KEY,
+        id INTEGER PRIMARY KEY,
         email TEXT,
         first_name TEXT,
         last_name TEXT
@@ -182,15 +205,15 @@ describe('polling processes', () => {
       INSERT INTO employees (id, email, first_name, last_name)
       VALUES (?, ?, ?, ?)
     `);
-    insertEmployee.run('emp-1', 'jane@example.com', 'Jane', 'Doe');
+    insertEmployee.run(1, 'jane@example.com', 'Jane', 'Doe');
     insertEmployee.run(
-      'emp-pending',
+      2,
       'pending@example.com',
       'Pending',
       'Employee',
     );
     insertEmployee.run(
-      'emp-unmapped',
+      3,
       'unmapped@example.com',
       'Unmapped',
       'Employee',
@@ -203,7 +226,7 @@ describe('polling processes', () => {
       'entity-employee',
       'canonical-1',
       'system-hr',
-      'emp-1',
+      '1',
     );
     const insertMapping = appDb.prepare(`
       INSERT INTO mappings (
@@ -213,13 +236,13 @@ describe('polling processes', () => {
     insertMapping.run(
       'mapping-pending',
       'canonical-pending',
-      'emp-pending',
+      '2',
       'PENDING_MANUAL_REVIEW',
     );
     insertMapping.run(
       'mapping-unmapped',
       'canonical-unmapped',
-      'emp-unmapped',
+      '3',
       'UNMAPPED',
     );
 
@@ -274,7 +297,7 @@ describe('polling processes', () => {
       appDatabase: closedDatabase,
       hrEmployeeSource: {
         listEmployees: () => [{
-          id: 'emp-1',
+          id: 1,
           email: 'jane@example.com',
         }],
       },

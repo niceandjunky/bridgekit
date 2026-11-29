@@ -256,7 +256,7 @@ describe('pluggable architecture runtime e2e', () => {
 
   it('ingests, processes, and persists mappings with Bree', async () => {
     const manager = {
-      id: 'manager-7',
+      id: 7,
       email: 'manager@example.test',
       firstName: 'Morgan',
       lastName: 'Manager',
@@ -354,6 +354,7 @@ describe('pluggable architecture runtime e2e', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cloudEvent('hr.new-employee-joins', {
+          id: 42,
           employeeId: 'employee-42',
           email: 'employee42@example.test',
           firstName: 'Avery',
@@ -404,6 +405,7 @@ describe('pluggable architecture runtime e2e', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cloudEvent('hr.employee-updated', {
+          id: 42,
           employeeId: 'employee-42',
           department: 'Platform',
           managerId: manager.id,
@@ -423,6 +425,7 @@ describe('pluggable architecture runtime e2e', () => {
         && request.path === '/employees/learning-employee-42',
     ));
     expect(updateRequest.body).toEqual({
+      employeeId: 'employee-42',
       department: 'Platform',
       managerId: 'learning-manager-9',
     });
@@ -433,7 +436,7 @@ describe('pluggable architecture runtime e2e', () => {
       SELECT internal_id
       FROM mappings
       WHERE entity_id = ?
-        AND external_id = 'employee-42'
+        AND external_id = '42'
         AND system_id = 'system-hr'
         AND state = 'MAPPED'
     `).get(EMPLOYEE_ENTITY_ID) as { internal_id: string };
@@ -455,11 +458,12 @@ describe('pluggable architecture runtime e2e', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cloudEvent('hr.new-employee-joins', {
+          id: 43,
           employeeId: 'employee-without-manager',
           email: 'orphan@example.test',
           firstName: 'Orphan',
           lastName: 'Employee',
-          managerId: 'missing-manager',
+          managerId: 8,
         })),
       },
     );
@@ -511,6 +515,7 @@ describe('pluggable architecture runtime e2e', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cloudEvent('hr.new-employee-joins', {
+          id: 44,
           employeeId: 'employee-retry-learning',
           email: 'retry@example.test',
           firstName: 'Retry',
@@ -556,6 +561,7 @@ describe('pluggable architecture runtime e2e', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cloudEvent('hr.new-employee-joins', {
+          id: 45,
           employeeId: 'employee-retry-mapping',
           email: 'mapping-retry@example.test',
           firstName: 'Retry',
@@ -612,7 +618,7 @@ describe('pluggable architecture runtime e2e', () => {
       SELECT internal_id
       FROM mappings
       WHERE entity_id = ?
-        AND external_id = 'employee-retry-mapping'
+        AND external_id = '45'
         AND system_id = 'system-hr'
         AND state = 'MAPPED'
     `).get(EMPLOYEE_ENTITY_ID) as { internal_id: string };
@@ -658,7 +664,7 @@ describe('pluggable architecture runtime e2e', () => {
 
   it('persists destination delivery in the local APP Database', async () => {
     const manager = {
-      id: 'manager-local',
+      id: 70,
       email: 'manager-local@example.test',
       firstName: 'Local',
       lastName: 'Manager',
@@ -727,6 +733,7 @@ describe('pluggable architecture runtime e2e', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cloudEvent('hr.new-employee-joins', {
+          id: 46,
           employeeId: 'employee-local',
           email: 'local@example.test',
           firstName: 'Local',
@@ -898,7 +905,7 @@ describe('pluggable architecture runtime e2e', () => {
         id: EMPLOYEE_ENTITY_ID,
         name: 'Employee',
         schema: {
-          identifierFields: ['email'],
+          identifierFields: ['employeeId', 'email'],
           externalIdField: 'id',
         },
       },
@@ -915,6 +922,7 @@ describe('pluggable architecture runtime e2e', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cloudEvent('hr.new-employee-joins', {
+          id: 47,
           employeeId: 'employee-sqlite',
           email: 'sqlite@example.test',
           firstName: 'SQLite',

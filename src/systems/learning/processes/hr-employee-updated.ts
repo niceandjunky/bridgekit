@@ -50,13 +50,15 @@ export class HrEmployeeUpdatedToLearningAdapter
       .resolveCanonicalIdentity(
         'entity-employee',
         'hr',
-        update.externalId,
+        String(update.systemRecordId),
       );
     if (canonicalEmployeeId === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
-        new Error(`No canonical mapping exists for employee ${update.externalId}`),
+        new Error(
+          `No canonical mapping exists for employee ${update.systemRecordId}`,
+        ),
       );
     }
     const learningEmployeeId = await context.appClient.resolveMapping(
@@ -68,11 +70,13 @@ export class HrEmployeeUpdatedToLearningAdapter
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
-        new Error(`No Learning mapping exists for employee ${update.externalId}`),
+        new Error(
+          `No Learning mapping exists for employee ${update.systemRecordId}`,
+        ),
       );
     }
 
-    if (update.managerExternalId === undefined) {
+    if (update.managerSystemRecordId === undefined) {
       return {
         update,
         learningEmployeeId: String(learningEmployeeId),
@@ -82,14 +86,14 @@ export class HrEmployeeUpdatedToLearningAdapter
     const managerCanonicalId = await context.appClient.resolveCanonicalIdentity(
       'entity-employee',
       'hr',
-      update.managerExternalId,
+      String(update.managerSystemRecordId),
     );
     if (managerCanonicalId === null) {
       throw new AppClientError(
         'resolveMapping',
         'MAPPING_NOT_FOUND',
         new Error(
-          `No canonical mapping exists for manager ${update.managerExternalId}`,
+          `No canonical mapping exists for manager ${update.managerSystemRecordId}`,
         ),
       );
     }
@@ -103,7 +107,7 @@ export class HrEmployeeUpdatedToLearningAdapter
         'resolveMapping',
         'MAPPING_NOT_FOUND',
         new Error(
-          `No Learning mapping exists for manager ${update.managerExternalId}`,
+          `No Learning mapping exists for manager ${update.managerSystemRecordId}`,
         ),
       );
     }

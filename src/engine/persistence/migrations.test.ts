@@ -1227,6 +1227,7 @@ describe('Database Migrations', () => {
         ]);
         expect(employeeColumns.map(({ name }) => name)).toEqual([
           'id',
+          'employee_id',
           'person_id',
           'manager_employee_id',
           'created_at',

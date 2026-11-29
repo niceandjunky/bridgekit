@@ -209,6 +209,7 @@ export class MockAppClient
     const now = new Date().toISOString();
     const employee: CanonicalEmployee = {
       id: randomUUID(),
+      employeeId: projection.employeeId?.trim().toLowerCase() ?? null,
       personId: projection.personId,
       managerEmployeeId: projection.managerEmployeeId ?? null,
       createdAt: now,
@@ -249,6 +250,11 @@ export class MockAppClient
     this.employees.set(id, {
       ...employee,
       ...projection,
+      ...(projection.employeeId === undefined
+        ? {}
+        : {
+            employeeId: projection.employeeId?.trim().toLowerCase() ?? null,
+          }),
       updatedAt: new Date().toISOString(),
     });
   }

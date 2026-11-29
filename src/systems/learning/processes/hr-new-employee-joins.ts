@@ -49,19 +49,19 @@ export class HrNewEmployeeJoinsToLearningAdapter
     );
     let managerCanonicalId: string | undefined;
     let managerLearningId: string | undefined;
-    if (employee.managerExternalId !== undefined) {
+    if (employee.managerSystemRecordId !== undefined) {
       const resolvedManagerCanonicalId = await context.appClient
         .resolveCanonicalIdentity(
           'entity-employee',
           'hr',
-          employee.managerExternalId,
+          String(employee.managerSystemRecordId),
         );
       if (resolvedManagerCanonicalId === null) {
         throw new AppClientError(
           'resolveMapping',
           'MAPPING_NOT_FOUND',
           new Error(
-            `No canonical mapping exists for manager ${employee.managerExternalId}`,
+            `No canonical mapping exists for manager ${employee.managerSystemRecordId}`,
           ),
         );
       }
@@ -75,7 +75,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
           'resolveMapping',
           'MAPPING_NOT_FOUND',
           new Error(
-            `No Learning mapping exists for manager ${employee.managerExternalId}`,
+            `No Learning mapping exists for manager ${employee.managerSystemRecordId}`,
           ),
         );
       }
@@ -87,7 +87,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
     const canonicalEmployeeId = await context.appClient.resolveCanonicalIdentity(
       'entity-employee',
       'hr',
-      employee.externalId,
+      String(employee.systemRecordId),
     );
     return {
       employee,
@@ -115,7 +115,7 @@ export class HrNewEmployeeJoinsToLearningAdapter
       entityId: 'entity-employee',
       targetSystem: this.targetSystem,
       sourceSystem: 'hr',
-      sourceExternalId: prepared.employee.externalId,
+      sourceExternalId: String(prepared.employee.systemRecordId),
     };
     if (prepared.canonicalEmployeeId !== undefined) {
       return {
@@ -132,7 +132,10 @@ export class HrNewEmployeeJoinsToLearningAdapter
       materializationIntent: {
         entityId: 'entity-employee',
         sourceSystem: 'hr',
-        sourceExternalId: prepared.employee.externalId,
+        sourceExternalId: String(prepared.employee.systemRecordId),
+        ...(prepared.employee.employeeId === undefined
+          ? {}
+          : { employeeId: prepared.employee.employeeId }),
         person: {
           firstName: prepared.employee.firstName,
           lastName: prepared.employee.lastName,

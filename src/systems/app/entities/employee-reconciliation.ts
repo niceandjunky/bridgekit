@@ -31,6 +31,12 @@ import {
 } from './employee.js';
 
 const EmployeeSchema = hrEmployeeRecordSchema;
+const TargetEmployeeSchema = hrEmployeeRecordSchema.extend({
+  id: z.union([
+    z.number().int().positive(),
+    z.string().trim().min(1),
+  ]),
+});
 const entityPersistence = new EntityPersistenceRegistry(
   personEmployeeEntityPersistence,
 );
@@ -145,7 +151,10 @@ export async function reconcileEmployeeRecords(
       parseEmployeeSyncLog(log, dependencies.recordSchema),
     );
     const target = targetLogs.map((log) =>
-      parseEmployeeSyncLog(log, dependencies.recordSchema),
+      parseEmployeeSyncLog(
+        log,
+        dependencies.recordSchema ?? TargetEmployeeSchema,
+      ),
     );
     const candidateGroups = source.map((sourceRecord) => ({
       source: sourceRecord,

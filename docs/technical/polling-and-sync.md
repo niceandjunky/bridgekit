@@ -46,6 +46,7 @@ name: hr-employees-learning
 sourceSystem: hr
 targetSystem: learning
 entity: Employee
+sourceRecordIdField: id
 ```
 
 Definitions are registered configuration. They are not inferred from table names or
@@ -278,9 +279,11 @@ A complete HR snapshot is authoritative for Employee lifecycle and presence:
 
 ### Target lifecycle
 
-The Learning mapping records the Learning-returned external ID, which need not equal
-the HR `employeeId`. The latter is only an input/correlation field unless Learning
-explicitly returns it as its authoritative ID.
+The Learning mapping records the Learning-returned generated System Record ID,
+which need not equal either the HR generated `id` or the business `employeeId`.
+The HR and Learning generated IDs address only their respective records. Employee
+`employeeId` remains a normalized Identity Field in the desired projection and is
+never used as a System Mapping key.
 
 If an update target is missing, create a manual-review case; do not create a
 replacement automatically. If a deactivate target is already missing, treat the

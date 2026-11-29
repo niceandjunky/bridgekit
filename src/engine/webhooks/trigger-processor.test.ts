@@ -367,6 +367,7 @@ describe('TriggerProcessor', () => {
   it('rolls back canonical materialization when Action persistence fails', async () => {
     const id = insertTrigger('hr', 'new-employee-joins', {
       data: {
+        id: 42,
         employeeId: 'employee-42',
         firstName: 'Avery',
         lastName: 'Stone',
@@ -394,7 +395,7 @@ describe('TriggerProcessor', () => {
     expect(db.prepare(`
       SELECT COUNT(*) AS count
       FROM mappings
-      WHERE entity_id = 'entity-employee' AND external_id = 'employee-42'
+      WHERE entity_id = 'entity-employee' AND external_id = '42'
     `).get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM actions').get())
       .toEqual({ count: 0 });
@@ -415,7 +416,7 @@ describe('TriggerProcessor', () => {
       FROM mappings
       WHERE entity_id = 'entity-employee'
         AND system_id = 'system-hr'
-        AND external_id = 'employee-42'
+        AND external_id = '42'
         AND state = 'MAPPED'
     `).all()).toHaveLength(1);
     expect(db.prepare(`
@@ -452,6 +453,7 @@ describe('TriggerProcessor', () => {
     });
     const id = insertTrigger('hr', 'new-employee-joins', {
       data: {
+        id: 42,
         employeeId: 'employee-42',
         firstName: 'Avery',
         lastName: 'Stone',
@@ -470,7 +472,7 @@ describe('TriggerProcessor', () => {
     expect(materialize).toHaveBeenCalledWith(
       expect.objectContaining({
         entityId: 'entity-employee',
-        sourceExternalId: 'employee-42',
+        sourceExternalId: '42',
       }),
       expect.objectContaining({
         database: db,
@@ -483,7 +485,7 @@ describe('TriggerProcessor', () => {
         AND system_id = 'system-hr'
     `).get()).toEqual({
       internal_id: 'host-employee-42',
-      external_id: 'employee-42',
+      external_id: '42',
     });
     expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
       .toEqual({ count: 0 });
