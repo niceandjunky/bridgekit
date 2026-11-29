@@ -7,10 +7,10 @@
 #
 # Prerequisites:
 #   - Bridgekit server running on http://localhost:3000
-#   - docs/examples/sample-payload.json file exists in the repository root
+#   - docs/technical/examples/sample-payload.json file exists in the repository root
 #
 # Usage:
-#   ./docs/examples/sample-webhooks.sh [unsigned|signed]
+#   ./docs/technical/examples/sample-webhooks.sh [unsigned|signed]
 #
 #   unsigned  - Send webhook without HMAC signature (requires HMAC_VERIFY=false)
 #   signed    - Send webhook with HMAC signature (requires HMAC_VERIFY=true)
@@ -29,7 +29,7 @@ SERVER_URL="http://localhost:3000"
 WEBHOOK_SYSTEM="hr"
 WEBHOOK_EVENT="new-employee-joins"
 WEBHOOK_ENDPOINT="/webhooks/$WEBHOOK_SYSTEM/$WEBHOOK_EVENT"
-PAYLOAD_FILE="docs/examples/sample-payload.json"
+PAYLOAD_FILE="docs/technical/examples/sample-payload.json"
 WEBHOOK_SECRET="test-webhook-secret-12345"
 
 # Helper function to print colored output
@@ -173,7 +173,7 @@ Environment Variables:
   SERVER_URL            Webhook server URL (default: http://localhost:3000)
   WEBHOOK_SYSTEM        Webhook system name (default: hr)
   WEBHOOK_EVENT         Webhook event name (default: new-employee-joins)
-  PAYLOAD_FILE          Path to payload JSON file (default: docs/examples/sample-payload.json)
+  PAYLOAD_FILE          Path to payload JSON file (default: docs/technical/examples/sample-payload.json)
   WEBHOOK_SECRET        Secret for HMAC signing (default: test-webhook-secret-12345)
 
 Examples:
