@@ -211,13 +211,17 @@ function createDefaultWorkerJobs(
         workerData: {
           dbPath: appConnection,
           driver: appConfig.type,
+          processingIntervalSeconds: policy.processingIntervalSeconds,
           operationContracts: operationRegistry.serialize(),
           triggerProcessingMaxAttempts:
             policy.triggerProcessingMaxAttempts,
           stuckThresholdSeconds: policy.stuckThresholdSeconds,
-          ...(registryConfiguration === undefined
-            ? {}
-            : { registryConfiguration }),
+          registryConfiguration: registryConfiguration ?? {
+            systems: [],
+            canonicalEntities: [],
+            contracts: [],
+            transforms: [],
+          },
           mappingSystemIds,
           processReactionModules: [
             ...(includeCompatibilityContribution

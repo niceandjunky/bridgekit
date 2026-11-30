@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { z } from 'zod';
 import { initializeDatabase } from '../persistence/database.js';
 import { runProcessingWorker } from './processing-worker.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
+import { createContractRegistry } from '../contracts/contract-registry.js';
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
@@ -30,6 +32,110 @@ afterEach(() => {
 });
 
 describe('runProcessingWorker', () => {
+  it('creates an Action from explicit domain-neutral contribution data', async () => {
+    const registryConfiguration = {
+      systems: [
+        {
+          name: 'orders',
+          label: 'Orders',
+          role: 'source',
+          enabled: true,
+        },
+        {
+          name: 'fulfillment',
+          label: 'Fulfillment',
+          role: 'destination',
+          enabled: true,
+        },
+      ],
+      canonicalEntities: [],
+      contracts: [],
+      transforms: [],
+    } as const;
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          systems: ${JSON.stringify(registryConfiguration.systems)},
+          processes: [{
+            name: 'fulfill-order',
+            sourceSystem: 'orders',
+            event: 'placed',
+            targetSystem: 'fulfillment',
+            process: {
+              prepare(trigger) {
+                return trigger.payload;
+              },
+              transform(_trigger, prepared) {
+                return {
+                  operation: 'fulfillment.createOrder',
+                  payload: { orderId: prepared.orderId }
+                };
+              }
+            }
+          }]
+        };
+      `)
+    }`;
+    const operationSchema = z.toJSONSchema(z.object({
+      operation: z.literal('fulfillment.createOrder'),
+      payload: z.object({ orderId: z.string().min(1) }),
+    }));
+    const db = initializeDatabase(
+      testDbPath,
+      createContractRegistry(registryConfiguration),
+    );
+    db.prepare(`
+      INSERT INTO triggers (
+        id, source_system, event_type, source_id, raw_payload, idempotency_key
+      ) VALUES (
+        'order-1', 'orders', 'placed', 'order-event-1', ?, 'order-1#trigger'
+      )
+    `).run(JSON.stringify({ orderId: 'order-123' }));
+    db.close();
+
+    await expect(runProcessingWorker({
+      dbPath: testDbPath,
+      driver: 'sqlite',
+      processingIntervalSeconds: 10,
+      operationContracts: [{
+        operation: 'fulfillment.createOrder',
+        processOutputSchema: operationSchema,
+        driverInputSchema: operationSchema,
+      }],
+      processReactionModules: [contributionModule],
+      triggerProcessingMaxAttempts: 3,
+      stuckThresholdSeconds: 300,
+      registryConfiguration: {
+        systems: [],
+        canonicalEntities: [],
+        contracts: [],
+        transforms: [],
+      },
+      mappingSystemIds: {},
+    })).resolves.toBe(1);
+
+    const resultDb = initializeDatabase(
+      testDbPath,
+      createContractRegistry(registryConfiguration),
+    );
+    const action = resultDb.prepare(`
+      SELECT target_system, operation, transformed_payload
+      FROM actions
+      WHERE transaction_id = 'order-1'
+    `).get() as {
+      target_system: string;
+      operation: string;
+      transformed_payload: string;
+    };
+    resultDb.close();
+
+    expect(action.target_system).toBe('fulfillment');
+    expect(action.operation).toBe('fulfillment.createOrder');
+    expect(JSON.parse(action.transformed_payload)).toEqual({
+      orderId: 'order-123',
+    });
+  });
+
   it('processes a production HR trigger into a durable Action without delivery', async () => {
     const db = initializeDatabase(
       testDbPath,
@@ -56,9 +162,20 @@ describe('runProcessingWorker', () => {
 
     const processed = await runProcessingWorker({
       dbPath: testDbPath,
+      driver: 'sqlite',
+      processingIntervalSeconds: 10,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
       processReactionModules: [systemContributionModule],
+      triggerProcessingMaxAttempts: 3,
+      stuckThresholdSeconds: 300,
+      registryConfiguration: {
+        systems: [],
+        canonicalEntities: [],
+        contracts: [],
+        transforms: [],
+      },
+      mappingSystemIds: {},
     });
 
     const resultDb = initializeDatabase(
@@ -104,9 +221,20 @@ describe('runProcessingWorker', () => {
 
     await expect(runProcessingWorker({
       dbPath: testDbPath,
+      driver: 'sqlite',
+      processingIntervalSeconds: 10,
       operationContracts:
         createPersonEmployeeActionOperationRegistry().serialize(),
       processReactionModules: [systemContributionModule],
+      triggerProcessingMaxAttempts: 3,
+      stuckThresholdSeconds: 300,
+      registryConfiguration: {
+        systems: [],
+        canonicalEntities: [],
+        contracts: [],
+        transforms: [],
+      },
+      mappingSystemIds: {},
     })).rejects.toThrow('worker dependency unavailable');
 
     const resultDb = initializeDatabase(
@@ -126,5 +254,13 @@ describe('runProcessingWorker', () => {
       status: 'FAILED',
       message: 'PROCESSING_WORKER: FAILED',
     });
+  });
+
+  it('rejects missing worker configuration before opening persistence', async () => {
+    await expect(runProcessingWorker()).rejects.toThrow(
+      'Processing worker configuration is required',
+    );
+
+    expect(fs.existsSync(testDbPath)).toBe(false);
   });
 });

@@ -9,8 +9,6 @@
  * All errors are caught and logged; worker never crashes the parent.
  */
 
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
@@ -41,41 +39,40 @@ import {
 } from '../contracts/contract-schemas.js';
 import {
   createEntityPersistenceContribution,
-  emptyEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
 export interface ProcessingWorkerData {
   dbPath: string;
-  driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  processingIntervalSeconds: number;
   operationContracts: readonly SerializableActionOperationContract[];
-  processReactionModules?: readonly string[];
+  processReactionModules: readonly string[];
   contractRegistryModules?: readonly string[];
-  triggerProcessingMaxAttempts?: number;
-  stuckThresholdSeconds?: number;
-  registryConfiguration?: RegistryConfiguration;
-  mappingSystemIds?: Readonly<Record<string, string>>;
+  triggerProcessingMaxAttempts: number;
+  stuckThresholdSeconds: number;
+  registryConfiguration: RegistryConfiguration;
+  mappingSystemIds: Readonly<Record<string, string>>;
 }
 
 const processingWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
-  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
+  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
+  processingIntervalSeconds: z.number().int().positive(),
   operationContracts: z.array(serializableActionOperationContractSchema),
-  processReactionModules: z.array(z.string().min(1)).optional(),
+  processReactionModules: z.array(z.string().min(1)),
   contractRegistryModules: z.array(z.string().min(1)).optional(),
-  triggerProcessingMaxAttempts: z.number().int().positive().optional(),
-  stuckThresholdSeconds: z.number().int().positive().optional(),
+  triggerProcessingMaxAttempts: z.number().int().positive(),
+  stuckThresholdSeconds: z.number().int().positive(),
   registryConfiguration: z.object({
     systems: z.array(systemDefinitionSchema),
     canonicalEntities: z.array(canonicalEntityDefinitionSchema),
     contracts: z.array(systemEntityContractSchema),
     transforms: z.array(mappingTransformDefinitionSchema),
-  }).strict().optional(),
-  mappingSystemIds: z.record(z.string(), z.string()).optional(),
+  }).strict(),
+  mappingSystemIds: z.record(z.string(), z.string()),
 });
 
 /**
@@ -84,19 +81,16 @@ const processingWorkerDataSchema = z.object({
 async function runProcessingWorker(
   configData?: ProcessingWorkerData,
 ): Promise<number> {
-  const dbPath = configData?.dbPath
-    || path.join(__dirname, '../../../.data/app.db');
+  if (configData === undefined) {
+    throw new Error('Processing worker configuration is required');
+  }
+  const config = processingWorkerDataSchema.parse(configData);
   const contributions: Array<
     ReturnType<typeof validateHostContribution>
   > = [];
   let registryConfiguration: RegistryConfiguration =
-    configData?.registryConfiguration ?? {
-    systems: [],
-    canonicalEntities: [],
-    contracts: [],
-    transforms: [],
-    };
-  for (const modulePath of configData?.contractRegistryModules ?? []) {
+    config.registryConfiguration;
+  for (const modulePath of config.contractRegistryModules ?? []) {
     const registryModule = await import(modulePath) as {
       default: RegistryConfiguration;
     };
@@ -106,12 +100,10 @@ async function runProcessingWorker(
     );
   }
   let entityPersistence: EntityPersistenceContribution =
-    configData?.mappingSystemIds === undefined
-      ? emptyEntityPersistenceContribution
-      : createEntityPersistenceContribution({
-          mappingSystemIds: configData.mappingSystemIds,
-        });
-  for (const modulePath of configData?.processReactionModules ?? []) {
+    createEntityPersistenceContribution({
+      mappingSystemIds: config.mappingSystemIds,
+    });
+  for (const modulePath of config.processReactionModules) {
     const contributionModule = await import(modulePath) as {
       default: HostContributionInput;
     };
@@ -131,14 +123,11 @@ async function runProcessingWorker(
   }
   const contractRegistry = createContractRegistry(registryConfiguration);
   const db = initializeAppPersistence({
-    connection: dbPath,
-    driver: configData?.driver ?? 'sqlite',
+    connection: config.dbPath,
+    driver: config.driver,
     entityPersistence,
   }, contractRegistry);
   try {
-    if (configData?.operationContracts === undefined) {
-      throw new Error('Operation contracts are required for processing workers');
-    }
     const processReactionRegistry = new ProcessReactionRegistry();
     for (const contribution of contributions) {
       registerProcessReactionContributions(
@@ -146,17 +135,13 @@ async function runProcessingWorker(
         contribution.processes,
       );
     }
-    const maxAttempts = configData.triggerProcessingMaxAttempts
-      ?? (await import('../../env.js')).config.triggerProcessingMaxAttempts;
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db, entityPersistence),
-      maxAttempts,
-      claimTimeoutMs: configData.stuckThresholdSeconds === undefined
-        ? undefined
-        : configData.stuckThresholdSeconds * 1000,
+      maxAttempts: config.triggerProcessingMaxAttempts,
+      claimTimeoutMs: config.stuckThresholdSeconds * 1000,
       processReactionRegistry,
       operationRegistry: ActionOperationRegistry.deserialize(
-        configData.operationContracts,
+        config.operationContracts,
       ),
       entityPersistence,
     });
@@ -166,7 +151,9 @@ async function runProcessingWorker(
   } catch (error) {
     console.error(
       '[processing-worker] FAILED while processing triggers; ' +
-        `reason=${errorCategory(error)}`,
+        `reason=${errorCategory(error)}; message=${
+          error instanceof Error ? error.message : String(error)
+        }`,
     );
     recordWorkerFailureBestEffort(db, 'processing', error);
     throw error;
@@ -201,7 +188,9 @@ if (parentPort) {
     .catch((error) => {
       console.error(
         '[processing-worker] FAILED while processing triggers; ' +
-          `reason=${errorCategory(error)}`,
+          `reason=${errorCategory(error)}; message=${
+            error instanceof Error ? error.message : String(error)
+          }`,
       );
   });
 }
