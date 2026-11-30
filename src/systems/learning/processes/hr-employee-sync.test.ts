@@ -69,6 +69,141 @@ describe('HR Employee bootstrap activation', () => {
     }
   });
 
+  it('rejects an older HR observation without regressing desired state', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const newer = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 301,
+          employeeId: 'EMP-301',
+          firstName: 'Current',
+          lastName: 'Employee',
+          email: 'current@example.com',
+          updatedAt: '2026-11-30T06:00:00.000Z',
+        }],
+      },
+      syncRunId: 'generation-newer',
+    });
+    await processPendingTriggers(database);
+
+    const older = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 301,
+          employeeId: 'EMP-301-STALE',
+          firstName: 'Stale',
+          lastName: 'Employee',
+          email: 'stale@example.com',
+          updatedAt: '2026-11-29T06:00:00.000Z',
+        }],
+      },
+      syncRunId: 'generation-older',
+    });
+    await processPendingTriggers(database);
+
+    expect(database.prepare(`
+      SELECT projection, source_version
+      FROM desired_projections
+    `).get()).toEqual({
+      projection: JSON.stringify({
+        employeeId: 'emp-301',
+        email: 'current@example.com',
+        firstName: 'Current',
+        lastName: 'Employee',
+      }),
+      source_version: '2026-11-30T06:00:00.000Z',
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(older.transactionId)).toEqual({ count: 0 });
+    expect(database.prepare(`
+      SELECT status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(newer.transactionId)).toEqual({ status: 'PENDING' });
+    expect(database.prepare('SELECT employee_id FROM employees').get())
+      .toEqual({ employee_id: 'emp-301' });
+  });
+
+  it('lets a complete snapshot supersede an unversioned prior state', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const versioned = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 302,
+          employeeId: 'EMP-302',
+          firstName: 'Versioned',
+          lastName: 'Employee',
+          email: 'versioned@example.com',
+          updatedAt: '2026-11-30T06:00:00.000Z',
+        }],
+      },
+      syncRunId: 'complete-snapshot-versioned',
+    });
+    await processPendingTriggers(database);
+
+    const snapshot = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 302,
+          employeeId: 'EMP-302',
+          firstName: 'Snapshot',
+          lastName: 'Authority',
+          email: 'snapshot@example.com',
+        }],
+      },
+      syncRunId: 'complete-snapshot-fallback',
+    });
+    await processPendingTriggers(database);
+
+    expect(database.prepare(`
+      SELECT status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(versioned.transactionId)).toEqual({ status: 'SUPERSEDED' });
+    expect(database.prepare(`
+      SELECT transformed_payload, desire_generation
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(snapshot.transactionId)).toEqual({
+      transformed_payload: JSON.stringify({
+        employeeId: 'emp-302',
+        firstName: 'Snapshot',
+        lastName: 'Authority',
+        email: 'snapshot@example.com',
+      }),
+      desire_generation: 2,
+    });
+    expect(database.prepare(`
+      SELECT projection, source_version
+      FROM desired_projections
+    `).get()).toEqual({
+      projection: JSON.stringify({
+        employeeId: 'emp-302',
+        email: 'snapshot@example.com',
+        firstName: 'Snapshot',
+        lastName: 'Authority',
+      }),
+      source_version: null,
+    });
+  });
+
   it('materializes an HR-only employee and creates its Learning Action atomically', async () => {
     const database = initializeDatabase(
       ':memory:',

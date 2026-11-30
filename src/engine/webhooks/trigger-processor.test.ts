@@ -173,6 +173,94 @@ describe('TriggerProcessor', () => {
       .toEqual([]);
   });
 
+  it('supersedes only obsolete pending Actions for a newer HR event', async () => {
+    const event = uniqueSystem();
+    registerAdapter('hr', event, {
+      name: `${event}-adapter`,
+      targetSystem: 'learning',
+      prepare(trigger) {
+        return trigger.payload;
+      },
+      transform(_trigger, prepared) {
+        const payload = prepared as {
+          data: { id: number; email: string };
+        };
+        return {
+          operation: 'learning.updateEmployee',
+          targetId: 'learning-401',
+          payload: { email: payload.data.email },
+          mappingIntent: {
+            entityId: 'entity-employee',
+            internalId: 'employee-401',
+            targetSystem: 'learning',
+            sourceSystem: 'hr',
+            sourceExternalId: String(payload.data.id),
+          },
+        };
+      },
+    });
+    const first = insertTrigger('hr', event, {
+      data: {
+        id: 401,
+        email: 'first@example.com',
+        updatedAt: '2026-11-29T06:00:00.000Z',
+      },
+    });
+    const processor = new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(
+        undefined,
+        createProcessReactionRegistry(),
+      ),
+    });
+
+    await processor.processPending();
+    const second = insertTrigger('hr', event, {
+      data: {
+        id: 401,
+        email: 'second@example.com',
+        updatedAt: '2026-11-30T06:00:00.000Z',
+      },
+    });
+    await processor.processPending();
+    const stale = insertTrigger('hr', event, {
+      data: {
+        id: 401,
+        email: 'stale@example.com',
+        updatedAt: '2026-11-28T06:00:00.000Z',
+      },
+    });
+    await processor.processPending();
+
+    expect(db.prepare(`
+      SELECT status, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(first)).toEqual({
+      status: 'SUPERSEDED',
+      transformed_payload: JSON.stringify({ email: 'first@example.com' }),
+    });
+    expect(db.prepare(`
+      SELECT status, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(second)).toEqual({
+      status: 'PENDING',
+      transformed_payload: JSON.stringify({ email: 'second@example.com' }),
+    });
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(stale)).toEqual({ count: 0 });
+    expect(db.prepare(`
+      SELECT transaction_id, status, response_payload
+      FROM results
+      WHERE transaction_id = ?
+    `).all(first)).toEqual([]);
+  });
+
   it('persists a Process Reaction batch as one complete Action set', async () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', {

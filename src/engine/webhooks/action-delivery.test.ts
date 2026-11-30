@@ -149,6 +149,186 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({ status: 'processed' });
   });
 
+  it('settles an ambiguous older generation before delivering its correction', async () => {
+    const logger = new TARLogger();
+    const oldTransactionId = addAction(logger, {
+      operation: 'learning.updateEmployee',
+      targetId: 'learning-501',
+      payload: { email: 'old@example.com' },
+    });
+    const observedAt = '2026-11-29T06:00:00.000Z';
+    db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-501',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '501',
+      targetSystemId: 'system-learning',
+      sourceVersion: observedAt,
+      observedAt,
+      completeSnapshot: false,
+      desiredSignature: 'old',
+    });
+    db.linkActionToDesire({
+      transactionId: oldTransactionId,
+      actionIndex: 0,
+      entityId: 'entity-employee',
+      internalId: 'employee-501',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '501',
+      targetSystemId: 'system-learning',
+      generation: 1,
+    });
+
+    let releaseOldDelivery: (() => void) | undefined;
+    let markOldDeliveryStarted: (() => void) | undefined;
+    const oldDeliveryStarted = new Promise<void>((resolve) => {
+      markOldDeliveryStarted = resolve;
+    });
+    const holdOldDelivery = new Promise<void>((resolve) => {
+      releaseOldDelivery = resolve;
+    });
+    const delivered: DeliveryRequest[] = [];
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async (request) => {
+        delivered.push(request);
+        if (delivered.length === 1) {
+          markOldDeliveryStarted?.();
+          await holdOldDelivery;
+          throw new Error('destination may have committed');
+        }
+        return { status: 'success' };
+      },
+    });
+
+    const firstPass = delivery.processPending();
+    await oldDeliveryStarted;
+    const correctedAt = '2026-11-30T06:00:00.000Z';
+    db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-501',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '501',
+      targetSystemId: 'system-learning',
+      sourceVersion: correctedAt,
+      observedAt: correctedAt,
+      completeSnapshot: false,
+      desiredSignature: 'corrected',
+    });
+    const correctedTransactionId = addAction(logger, {
+      operation: 'learning.updateEmployee',
+      targetId: 'learning-501',
+      payload: { email: 'corrected@example.com' },
+    });
+    db.linkActionToDesire({
+      transactionId: correctedTransactionId,
+      actionIndex: 0,
+      entityId: 'entity-employee',
+      internalId: 'employee-501',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '501',
+      targetSystemId: 'system-learning',
+      generation: 2,
+    });
+    releaseOldDelivery?.();
+    await firstPass;
+
+    expect(db.prepare(`
+      SELECT transaction_id, status
+      FROM actions
+      ORDER BY created_at
+    `).all()).toEqual([
+      { transaction_id: oldTransactionId, status: 'PENDING' },
+      { transaction_id: correctedTransactionId, status: 'PENDING' },
+    ]);
+
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(delivered.map(({ payload }) => payload)).toEqual([
+      { email: 'old@example.com' },
+      { email: 'old@example.com' },
+      { email: 'corrected@example.com' },
+    ]);
+    expect(db.prepare(`
+      SELECT status, ambiguous
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+      ORDER BY attempt_number
+    `).all(oldTransactionId)).toEqual([
+      { status: 'RETRY_PENDING', ambiguous: 1 },
+      { status: 'SUCCESS', ambiguous: 0 },
+    ]);
+    expect(db.prepare(`
+      SELECT status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(correctedTransactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('never delivers an Action already superseded by a newer generation', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const oldObservation = {
+      entityId: 'entity-employee',
+      internalId: 'employee-502',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '502',
+      targetSystemId: 'system-learning',
+      sourceVersion: '2026-11-29T06:00:00.000Z',
+      observedAt: '2026-11-29T06:00:00.000Z',
+      completeSnapshot: false,
+      desiredSignature: 'old',
+    };
+    db.recordDesireObservation(oldObservation);
+    db.linkActionToDesire({
+      transactionId,
+      actionIndex: 0,
+      entityId: 'entity-employee',
+      internalId: 'employee-502',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '502',
+      targetSystemId: 'system-learning',
+      generation: 1,
+    });
+    db.recordDesireObservation({
+      ...oldObservation,
+      sourceVersion: '2026-11-30T06:00:00.000Z',
+      observedAt: '2026-11-30T06:00:00.000Z',
+      desiredSignature: 'new',
+    });
+    let deliveries = 0;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return { status: 'success' };
+      },
+    }).processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare(`
+      SELECT status, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'SUPERSEDED',
+      transformed_payload: JSON.stringify({
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      }),
+    });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM results').get())
+      .toEqual({ count: 0 });
+  });
+
   it('terminally rejects an invalid registered Driver input', async () => {
     const logger = new TARLogger();
     const operationRegistry = new ActionOperationRegistry().register({

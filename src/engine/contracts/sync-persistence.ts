@@ -196,7 +196,8 @@ export interface CompleteSyncProcessInput {
   transactionId: string;
 }
 
-export interface SyncProcessPersistence extends SyncBootstrapPersistence {
+export interface SyncProcessPersistence
+  extends SyncBootstrapPersistence, DesireGenerationPersistence {
   recordSyncProcess(input: RecordSyncProcessInput): void;
   completeSyncProcess(input: CompleteSyncProcessInput): void;
 }
@@ -206,3 +207,6 @@ export interface BootstrapMappingDecisionResult {
   sourceSystemRecordId: string;
   targetSystemRecordId: string;
 }
+import type {
+  DesireGenerationPersistence,
+} from './desire-generation.js';

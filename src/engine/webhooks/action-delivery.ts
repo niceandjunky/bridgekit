@@ -106,6 +106,9 @@ export class ActionDelivery {
 
     let completed = 0;
     for (const candidate of candidates) {
+      if (!this.db.isActionEligibleForDelivery(candidate.id)) {
+        continue;
+      }
       if (candidate.status === 'PROCESSING') {
         this.recordStaleAttempt(candidate);
         completed += 1;

@@ -11,6 +11,7 @@ export interface PersistedSyncLog {
   identifier: string | null;
   payload: string;
   transfer_projection: string;
+  observation_metadata?: string | null;
   polling_run_id: string;
 }
 

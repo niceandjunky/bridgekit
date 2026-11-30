@@ -19,6 +19,9 @@ import {
   EntityPersistenceRegistry,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
+import {
+  sourceVersionFromObservation,
+} from '../contracts/desire-generation.js';
 
 export {
   DeliveryError,
@@ -169,18 +172,72 @@ export class TriggerProcessor {
     }
 
     this.db.transaction(() => {
-      const persistedActions = actions.map(({ operation, ...action }) => {
+      const persistedActions = actions.flatMap(({ operation, ...action }) => {
         const {
           projectionIntent,
           mappingRekeyIntents,
           ...persistableOperation
         } = operation;
+        let materializedOperation = persistableOperation;
+        const mappingInternalId =
+          materializedOperation.mappingIntent !== undefined &&
+          'internalId' in materializedOperation.mappingIntent
+            ? String(materializedOperation.mappingIntent.internalId)
+            : undefined;
+        let internalId = mappingInternalId
+          ?? (projectionIntent === undefined
+            ? undefined
+            : String(projectionIntent.internalId));
+        if (persistableOperation.materializationIntent) {
+          const intent = persistableOperation.materializationIntent;
+          const sourceSystem =
+            this.entityPersistence.mappingSystemId(intent.sourceSystem);
+          internalId = this.db.resolveCanonicalIdentity(
+            intent.entityId,
+            sourceSystem,
+            intent.sourceExternalId,
+          );
+          if (internalId === undefined) {
+            internalId = this.entityPersistence.materialize(
+              this.db,
+              intent,
+            ).internalId;
+          }
+          const {
+            materializationIntent: _materializationIntent,
+            ...operationWithoutMaterialization
+          } = persistableOperation;
+          materializedOperation = {
+            ...operationWithoutMaterialization,
+            mappingIntent: {
+              ...operationWithoutMaterialization.mappingIntent,
+              internalId,
+            },
+          };
+        }
+        const desire = this.recordDesireObservation(
+          trigger,
+          action,
+          materializedOperation,
+          internalId,
+        );
+        if (desire?.accepted === false) return [];
+
         for (const intent of mappingRekeyIntents ?? []) {
           this.db.replaceMapping(
             String(intent.entityId),
             String(intent.internalId),
             this.entityPersistence.mappingSystemId(intent.system),
             String(intent.externalId),
+          );
+        }
+        if (persistableOperation.materializationIntent && internalId) {
+          const intent = persistableOperation.materializationIntent;
+          this.db.replaceMapping(
+            intent.entityId,
+            internalId,
+            this.entityPersistence.mappingSystemId(intent.sourceSystem),
+            intent.sourceExternalId,
           );
         }
         if (projectionIntent !== undefined) {
@@ -191,55 +248,33 @@ export class TriggerProcessor {
             projectionIntent.projection,
           );
         }
-        if (!persistableOperation.materializationIntent) {
-          return { ...action, operation: persistableOperation };
-        }
-        const intent = persistableOperation.materializationIntent;
-        const sourceSystem =
-          this.entityPersistence.mappingSystemId(intent.sourceSystem);
-        let internalId = this.db.resolveCanonicalIdentity(
-          intent.entityId,
-          sourceSystem,
-          intent.sourceExternalId,
-        );
-        if (internalId === undefined) {
-          internalId = this.entityPersistence.materialize(
-            this.db,
-            intent,
-          ).internalId;
-        }
-        this.db.replaceMapping(
-          intent.entityId,
-          internalId,
-          sourceSystem,
-          intent.sourceExternalId,
-        );
-        const {
-          materializationIntent: _materializationIntent,
-          ...materializedOperation
-        } = persistableOperation;
-        return {
+        return [{
           ...action,
           operation: {
             ...materializedOperation,
-            mappingIntent: {
-              ...materializedOperation.mappingIntent,
-              internalId,
-            },
           },
-        };
+          desire: desire === undefined ? undefined : {
+            ...desire,
+            internalId: internalId as string,
+          },
+        }];
       });
       this.tarLogger.logActionSet(
         this.db,
         trigger.transactionId,
-        persistedActions.map(({ operation, ...action }) => ({
+        persistedActions.map(({
+          operation,
+          desire: _desire,
+          ...action
+        }) => ({
           ...action,
           operation: operation.operation,
           transformedPayload: operation.payload,
           ...(operation.targetId !== undefined
             ? { targetId: operation.targetId }
             : {}),
-          ...(operation.mappingIntent
+          ...(operation.mappingIntent &&
+          'internalId' in operation.mappingIntent
             ? { mappingIntent: operation.mappingIntent }
             : {}),
           ...(operation.dependencyActionIndexes
@@ -250,6 +285,24 @@ export class TriggerProcessor {
             : {}),
         })),
       );
+      for (const action of persistedActions) {
+        if (action.desire === undefined) continue;
+        if (action.desire.observed) {
+          this.db.linkActionToDesire({
+            transactionId: trigger.transactionId,
+            actionIndex: action.actionIndex,
+            ...action.desire,
+          });
+        } else {
+          this.db.linkActionToCurrentDesire(
+            trigger.transactionId,
+            action.actionIndex,
+            action.desire.entityId,
+            action.desire.internalId,
+            action.desire.targetSystemId,
+          );
+        }
+      }
       this.tarLogger.updateTriggerStatus(
         this.db,
         trigger.transactionId,
@@ -259,6 +312,87 @@ export class TriggerProcessor {
         transactionId: trigger.transactionId,
       });
     })();
+  }
+
+  private recordDesireObservation(
+    trigger: ProcessReactionTrigger,
+    action: { targetSystem: string },
+    operation: ProcessReactionOutput,
+    internalId: string | undefined,
+  ): {
+    accepted: boolean;
+    observed: boolean;
+    entityId: string;
+    internalId?: string;
+    sourceSystemId: string;
+    sourceExternalId: string;
+    targetSystemId: string;
+    generation: number;
+  } | undefined {
+    const mappingIntent = operation.mappingIntent !== undefined &&
+      'internalId' in operation.mappingIntent
+      ? operation.mappingIntent
+      : undefined;
+    const sourceExternalId = mappingIntent?.sourceExternalId
+      ?? sourceExternalIdFromPayload(trigger.payload);
+    if (sourceExternalId === undefined) return undefined;
+    const sourceSystemId = this.entityPersistence.mappingSystemId(
+      mappingIntent?.sourceSystem ?? trigger.system,
+    );
+    const resolved = this.db.resolveDesireIdentity(
+      sourceSystemId,
+      sourceExternalId,
+    );
+    const entityId = mappingIntent?.entityId !== undefined
+      ? String(mappingIntent.entityId)
+      : resolved?.entityId;
+    internalId ??= resolved?.internalId;
+    if (entityId === undefined || internalId === undefined) {
+      return undefined;
+    }
+    const targetSystemId =
+      this.entityPersistence.mappingSystemId(action.targetSystem);
+    if (isCompleteSnapshotTrigger(trigger)) {
+      return {
+        accepted: true,
+        observed: false,
+        entityId,
+        internalId,
+        sourceSystemId,
+        sourceExternalId,
+        targetSystemId,
+        generation: 0,
+      };
+    }
+    const data = extractPayloadData(trigger.payload);
+    const sourceVersion = sourceVersionFromObservation(data);
+    if (sourceVersion === undefined) return undefined;
+    const observed = this.db.recordDesireObservation({
+      entityId,
+      internalId,
+      sourceSystemId,
+      sourceExternalId,
+      targetSystemId,
+      ...(sourceVersion === undefined ? {} : { sourceVersion }),
+      observedAt: typeof data?.time === 'string'
+        ? data.time
+        : new Date().toISOString(),
+      completeSnapshot: false,
+      desiredSignature: JSON.stringify({
+        operation: operation.operation,
+        targetId: operation.targetId,
+        payload: operation.payload,
+      }),
+    });
+    return {
+      ...observed,
+      observed: true,
+      entityId,
+      internalId,
+      sourceSystemId,
+      sourceExternalId,
+      targetSystemId,
+    };
   }
 
   private async prepareActions(
@@ -334,6 +468,32 @@ function isProcessReactionOutput(
     && typeof input.operation === 'string'
     && 'payload' in input
   );
+}
+
+function extractPayloadData(
+  payload: unknown,
+): Record<string, unknown> | undefined {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return undefined;
+  }
+  const data = (payload as Record<string, unknown>).data;
+  return typeof data === 'object' && data !== null && !Array.isArray(data)
+    ? data as Record<string, unknown>
+    : undefined;
+}
+
+function sourceExternalIdFromPayload(payload: unknown): string | undefined {
+  const id = extractPayloadData(payload)?.id;
+  return typeof id === 'string' || typeof id === 'number'
+    ? String(id)
+    : undefined;
+}
+
+function isCompleteSnapshotTrigger(trigger: ProcessReactionTrigger): boolean {
+  if (trigger.event === 'sync-schedule') return true;
+  return typeof trigger.payload === 'object' &&
+    trigger.payload !== null &&
+    'processName' in trigger.payload;
 }
 
 class TriggerProcessingError extends Error {
