@@ -286,6 +286,13 @@ function validateContributionReferences(
       );
     }
   }
+  for (const system of Object.keys(contribution.mappingSystemIds)) {
+    if (!systems.has(system)) {
+      throw new Error(
+        `Mapping System ID ${system} references unknown System ${system}`,
+      );
+    }
+  }
 }
 
 function validateCapabilityNames(contribution: HostContribution): void {
@@ -296,6 +303,9 @@ function validateCapabilityNames(contribution: HostContribution): void {
     ...contribution.entityRepositories,
     ...contribution.migrations,
     ...contribution.materializers,
+    ...(contribution.syncSchedules ?? []).map(({ processName }) => ({
+      name: processName,
+    })),
   ];
 
   for (const capability of capabilities) {

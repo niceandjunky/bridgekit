@@ -45,18 +45,32 @@ describe('bootstrap', () => {
           },
         },
         integration: {
-          systems: [
-            {
-              name: 'orderSource',
-              label: 'Order source',
-              role: 'source',
-            },
-            {
-              name: 'fulfillment',
-              label: 'Fulfillment',
-              role: 'destination',
-            },
-          ],
+          contributionModule: `data:text/javascript,${
+            encodeURIComponent(
+              `export default {
+                systems: [{
+                  name: 'fulfillment',
+                  label: 'Fulfillment',
+                  role: 'destination'
+                }],
+                processes: [{
+                  name: 'fulfill-order',
+                  sourceSystem: 'orderSource',
+                  targetSystem: 'fulfillment',
+                  event: 'placed',
+                  process: {
+                    prepare() {},
+                    transform() {}
+                  }
+                }]
+              };`,
+            )
+          }`,
+          systems: [{
+            name: 'orderSource',
+            label: 'Order source',
+            role: 'source',
+          }],
         },
       },
       dependencies: {
@@ -103,10 +117,7 @@ describe('bootstrap', () => {
       triggerProcessingMaxAttempts: 4,
       stuckThresholdSeconds: 300,
       registryConfiguration: expect.objectContaining({
-        systems: expect.arrayContaining([
-          expect.objectContaining({ name: 'orderSource' }),
-          expect.objectContaining({ name: 'fulfillment' }),
-        ]),
+        systems: [expect.objectContaining({ name: 'orderSource' })],
       }),
     }));
     expect(jobs.find(

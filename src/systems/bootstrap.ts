@@ -393,6 +393,7 @@ export async function bootstrap(
   let contribution: HostContribution | undefined;
   let engineConfiguration: EngineConfiguration | undefined;
   let registryConfiguration: RegistryConfiguration | undefined;
+  let workerRegistryConfiguration: RegistryConfiguration | undefined;
   let entityPersistence = options.configuration === undefined
     ? getEntityPersistenceContribution(
         compatibility!.bridgekitSystemContribution,
@@ -405,6 +406,8 @@ export async function bootstrap(
     if (options.configuration !== undefined) {
       engineConfiguration = defineEngineConfiguration(options.configuration);
       const declaredContribution = engineConfiguration.integration;
+      workerRegistryConfiguration =
+        registryConfigurationFromContribution(declaredContribution);
       if (declaredContribution.contributionModule === undefined) {
         contribution = declaredContribution;
       } else {
@@ -728,7 +731,7 @@ export async function bootstrap(
       ),
       engineConfiguration === undefined
         ? undefined
-        : registryConfiguration,
+        : workerRegistryConfiguration,
       contributionRequiresProcessingModule(contribution)
         ? options.processReactionModule
           ?? contribution?.contributionModule
@@ -884,5 +887,16 @@ function mergeHostContributionInputs(
     syncProcessModule:
       declared.syncProcessModule
       ?? loaded.syncProcessModule,
+  };
+}
+
+function registryConfigurationFromContribution(
+  contribution: HostContribution,
+): RegistryConfiguration {
+  return {
+    systems: [...contribution.systems],
+    canonicalEntities: [...contribution.canonicalEntities],
+    contracts: [...contribution.contracts],
+    transforms: [...contribution.transforms],
   };
 }

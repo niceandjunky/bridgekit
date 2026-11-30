@@ -153,6 +153,43 @@ describe('defineEngineConfiguration', () => {
     expect(() => defineEngineConfiguration(malformedOperation)).toThrow(
       'INVALID_OPERATION: not-namespaced must be namespaced',
     );
+
+    const duplicateSchedule = validConfiguration();
+    duplicateSchedule.integration = {
+      ...duplicateSchedule.integration,
+      syncBootstrapProcessModule: '/modules/sync-bootstrap.js',
+      syncProcessModule: '/modules/sync-process.js',
+      syncSchedules: [
+        {
+          processName: 'orders-sync',
+          sourceSystem: 'orderSource',
+          eventType: 'sync',
+          recurrence: { type: 'hourly', minute: 0 },
+          timeZone: 'UTC',
+        },
+        {
+          processName: 'orders-sync',
+          sourceSystem: 'orderSource',
+          eventType: 'sync',
+          recurrence: { type: 'hourly', minute: 30 },
+          timeZone: 'UTC',
+        },
+      ],
+    };
+    expect(() => defineEngineConfiguration(duplicateSchedule)).toThrow(
+      'Duplicate contribution name orders-sync',
+    );
+
+    const unknownMapping = validConfiguration();
+    unknownMapping.integration = {
+      ...unknownMapping.integration,
+      mappingSystemIds: {
+        inventory: 'inventoryId',
+      },
+    };
+    expect(() => defineEngineConfiguration(unknownMapping)).toThrow(
+      'Mapping System ID inventory references unknown System inventory',
+    );
   });
 
   it('requires callback-bearing contributions to use module references', () => {
