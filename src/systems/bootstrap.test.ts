@@ -8,6 +8,147 @@ import type { ContractRegistry } from './contracts/types.js';
 import { bootstrap, getSystemConnection } from './bootstrap.js';
 
 describe('bootstrap', () => {
+  it('constructs a domain-neutral Engine from explicit configuration', async () => {
+    const database = {
+      checkHealth: vi.fn(),
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const validateSystemConfigs = vi.fn(() => {
+      throw new Error('environment configuration must not be used');
+    });
+    const createWorkerScheduler = vi.fn().mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    const context = await bootstrap({
+      configuration: {
+        policy: {
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 4,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: false,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {
+          orderSource: {
+            type: 'api',
+            apiUrl: 'https://orders.example.test',
+            apiToken: 'orders-token',
+          },
+        },
+        integration: {
+          systems: [
+            {
+              name: 'orderSource',
+              label: 'Order source',
+              role: 'source',
+            },
+            {
+              name: 'fulfillment',
+              label: 'Fulfillment',
+              role: 'destination',
+            },
+          ],
+        },
+      },
+      dependencies: {
+        validateSystemConfigs,
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        initializeSystemConnection: vi.fn().mockResolvedValue({}),
+        createWorkerScheduler,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(validateSystemConfigs).not.toHaveBeenCalled();
+    expect(context.config.registry).toEqual({
+      app: { enabled: true },
+      orderSource: {
+        enabled: true,
+        description: 'Order source',
+      },
+      fulfillment: {
+        enabled: true,
+        description: 'Fulfillment',
+      },
+    });
+    expect(context.config.systems).toEqual({
+      app: {
+        type: 'sqlite',
+        connectionString: ':memory:',
+      },
+      orderSource: {
+        type: 'api',
+        apiUrl: 'https://orders.example.test',
+        apiToken: 'orders-token',
+      },
+    });
+    const jobs = createWorkerScheduler.mock.calls[0]?.[0].jobs;
+    expect(jobs.map((worker: { interval: number }) => worker.interval)).toEqual([
+      5000,
+      5000,
+      60000,
+    ]);
+    expect(context.connections.fulfillment).toEqual({
+      status: 'unavailable',
+      error: 'No System Connection configured',
+    });
+    expect(() => getSystemConnection(context, 'fulfillment')).toThrow(
+      'System fulfillment connection is unavailable: No System Connection configured',
+    );
+  });
+
+  it('rejects invalid explicit configuration before opening the APP Database', async () => {
+    const initializeDatabase = vi.fn();
+
+    await expect(bootstrap({
+      configuration: {
+        policy: {
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 4,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: false,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {
+          systems: [{
+            name: 'orders',
+            label: 'Orders',
+            role: 'source',
+          }],
+          operations: [{
+            operation: 'not-namespaced',
+            processOutputSchema: {},
+            driverInputSchema: {},
+          }],
+        },
+      },
+      dependencies: {
+        initializeDatabase,
+      },
+    })).rejects.toThrow(
+      'Bootstrap step 1 (registry validation) failed: INVALID_OPERATION: not-namespaced must be namespaced',
+    );
+
+    expect(initializeDatabase).not.toHaveBeenCalled();
+  });
+
   it('constructs a Driver registry from host factories and configured bindings', async () => {
     const database = {
       checkHealth: vi.fn(),

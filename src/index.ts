@@ -17,6 +17,10 @@ export type {
 } from './engine/persistence/database.js';
 export { bootstrap } from './systems/bootstrap.js';
 export {
+  defineEngineConfiguration,
+  validateEngineConfiguration,
+} from './engine/engine-configuration.js';
+export {
   createEmployeeBootstrapProcess,
   runEmployeeBootstrap,
 } from './systems/app/processes.js';
@@ -28,6 +32,7 @@ export {
   createContractRegistry,
   defineCanonicalEntity,
   defineHostContribution,
+  defineIntegrationDefinition,
   defineMappingTransform,
   defineSystem,
   defineSystemEntityContract,
@@ -49,6 +54,12 @@ export type {
   ValidatedBootstrapConfig,
 } from './systems/bootstrap.js';
 export type {
+  AppDatabaseConfiguration,
+  EngineConfiguration,
+  EngineConfigurationInput,
+  EngineRuntimePolicy,
+} from './engine/engine-configuration.js';
+export type {
   CanonicalEntityDefinition,
   CanonicalFieldDefinition,
   CanonicalRelationshipDefinition,
@@ -65,6 +76,8 @@ export type {
   HostMigrationContribution,
   HostProcess,
   HostProcessContribution,
+  IntegrationDefinition,
+  IntegrationDefinitionInput,
   IgnoredContractField,
   ManyToManyMappingTransform,
   ManyToOneMappingTransform,

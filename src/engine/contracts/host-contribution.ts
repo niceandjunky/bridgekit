@@ -28,6 +28,7 @@ import {
   type EntityPersistenceContribution,
 } from './entity-persistence.js';
 import { functionSchema } from './schema-helpers.js';
+import { syncScheduleDefinitionSchema } from './sync-schedule.js';
 
 export * from './contract-registry.js';
 export * from './contract-schemas.js';
@@ -144,12 +145,15 @@ const hostContributionSchema = z
     materializers: z.array(hostEntityMaterializerContributionSchema)
       .readonly()
       .default([]),
+    syncSchedules: z.array(syncScheduleDefinitionSchema).readonly().optional(),
     mappingSystemIds: z.record(nameSchema, nameSchema).default({}),
   })
   .strict();
 
 export type HostContributionInput = z.input<typeof hostContributionSchema>;
 export type HostContribution = z.output<typeof hostContributionSchema>;
+export type IntegrationDefinitionInput = HostContributionInput;
+export type IntegrationDefinition = HostContribution;
 export type HostProcessContribution = HostContribution['processes'][number];
 export type HostDriverContribution = HostContribution['drivers'][number];
 export type HostEntityRepositoryContribution =
@@ -162,6 +166,12 @@ export function defineHostContribution(
   input: HostContributionInput,
 ): HostContribution {
   return validateHostContribution(input);
+}
+
+export function defineIntegrationDefinition(
+  input: IntegrationDefinitionInput,
+): IntegrationDefinition {
+  return defineHostContribution(input);
 }
 
 export function validateHostContribution(
@@ -263,6 +273,13 @@ function validateContributionReferences(
     if (!entities.has(materializer.entity)) {
       throw new Error(
         `Entity materializer ${materializer.name} references unknown entity ${materializer.entity}`,
+      );
+    }
+  }
+  for (const schedule of contribution.syncSchedules ?? []) {
+    if (!systems.has(schedule.sourceSystem)) {
+      throw new Error(
+        `Sync schedule ${schedule.processName} references unknown source System ${schedule.sourceSystem}`,
       );
     }
   }
