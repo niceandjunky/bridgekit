@@ -27,6 +27,7 @@ import {
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
+import { errorCategory } from '../error-category.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -122,8 +123,8 @@ export async function runActionDeliveryWorker(
     return delivered;
   } catch (error) {
     console.error(
-      '[action-delivery-worker] FAILED while delivering actions:',
-      error,
+      '[action-delivery-worker] FAILED while delivering actions; ' +
+        `reason=${errorCategory(error)}`,
     );
     recordWorkerFailureBestEffort(db, 'action-delivery', error);
     throw error;
@@ -139,8 +140,8 @@ if (parentPort) {
     ))
     .catch((error) => {
       console.error(
-        '[action-delivery-worker] FAILED while delivering actions:',
-        error,
+        '[action-delivery-worker] FAILED while delivering actions; ' +
+          `reason=${errorCategory(error)}`,
       );
     });
 }

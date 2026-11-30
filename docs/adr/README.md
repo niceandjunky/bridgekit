@@ -18,7 +18,7 @@
 
 - [ADR-0005](./0005-pluggable-multi-system-architecture.md): target multi-system mapping, polling, and reconciliation design. Its Planned sections are not Current runtime claims.
 - [ADR-0009](./0009-engine-systems-and-drivers-ownership.md): target module ownership and public extension seam. Its repository-wide reorganization is not yet Current.
-- [ADR-0010](./0010-poll-and-sync-process.md): scheduled Poll & Sync orchestration, bootstrap duplicate prevention, reconciliation, and action-generation boundaries. This is accepted Planned design, not Current runtime.
+- [ADR-0010](./0010-poll-and-sync-process.md): scheduled Poll & Sync orchestration, bootstrap duplicate prevention, reconciliation, and action-generation boundaries. Its concrete HR Employee process is Current; generic extensions remain Planned.
 
 ## Archive
 

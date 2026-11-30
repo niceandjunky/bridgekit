@@ -1289,7 +1289,7 @@ describe('HR Employee bootstrap activation', () => {
         FROM sync_runs
         WHERE id = ?
       `).get(claim.id)).toEqual({
-        phase: 'PENDING_POLL',
+        phase: 'ACTIONS_READY',
         completed_at: null,
         trigger_id: claim.triggerId,
       });

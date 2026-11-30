@@ -2,6 +2,7 @@
 import { randomUUID } from 'crypto';
 import type { AppPersistence } from '../persistence/database.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
+import { errorCategory } from '../error-category.js';
 
 export function recordWorkerFailure(
   db: AppPersistence,
@@ -48,8 +49,8 @@ export function recordWorkerFailureBestEffort(
     recordWorkerFailure(db, workerName, error);
   } catch (reportingError) {
     console.error(
-      `[${workerName}-worker] FAILED to record Core worker failure state:`,
-      reportingError,
+      `[${workerName}-worker] FAILED to record Core worker failure state; ` +
+        `reason=${errorCategory(reportingError)}`,
     );
   }
 }

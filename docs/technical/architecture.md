@@ -51,9 +51,10 @@ src/
 ```
 
 This layout contains only implemented capabilities. Empty placeholders are not
-created for Planned work. Polling and reconciliation contracts remain documented
-as Planned even where current HR reconciliation tests and fixtures exercise the
-deferred design.
+created for Planned work. The concrete `hr-employees-learning` HR polling,
+bootstrap, reconciliation, and scheduled delivery lifecycle is Current. Generic
+polling extensions, routine target polling, and a management surface remain
+Planned.
 
 ## Runtime topology
 
@@ -138,7 +139,7 @@ dependencies, and Driver-to-System business dependencies.
 | Connection Type | The selected transport or persistence mode, currently `api` or `sqlite` |
 | Adapter | Deterministically translates a Trigger into a destination Action after required identity preparation |
 | Action Delivery Driver | Performs one Action operation for a destination System and Connection Type |
-| Polling Driver | **Planned:** reads external-system snapshots for polling |
+| Polling Driver | **Current for HR SQLite sync; Planned generically:** reads external-system snapshots for polling |
 | Poll Mapper | **Planned:** converts a polled external record into the canonical polling model |
 
 A System Connection does not perform domain transformation. An Adapter does not own HTTP or database delivery. The Action Delivery registry selects a driver by destination System and Connection Type.

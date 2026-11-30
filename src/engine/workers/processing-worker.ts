@@ -43,6 +43,7 @@ import {
 import type {
   RegistryConfiguration,
 } from '../../systems/contracts/types.js';
+import { errorCategory } from '../error-category.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -138,7 +139,10 @@ async function runProcessingWorker(
     console.log(`[processing-worker] Processed ${processed} trigger(s)`);
     return processed;
   } catch (error) {
-    console.error('[processing-worker] FAILED while processing triggers:', error);
+    console.error(
+      '[processing-worker] FAILED while processing triggers; ' +
+        `reason=${errorCategory(error)}`,
+    );
     recordWorkerFailureBestEffort(db, 'processing', error);
     throw error;
   } finally {
@@ -170,6 +174,9 @@ if (parentPort) {
       processingWorkerDataSchema.parse(workerData),
     ))
     .catch((error) => {
-    console.error('[processing-worker] FAILED while processing triggers:', error);
+      console.error(
+        '[processing-worker] FAILED while processing triggers; ' +
+          `reason=${errorCategory(error)}`,
+      );
   });
 }

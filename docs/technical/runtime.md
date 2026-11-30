@@ -32,6 +32,7 @@ Configuration is validated at bootstrap. Start from `.env.example` and supply:
 | `STUCK_THRESHOLD_SECONDS` | `300` | Validated but not consumed by a Current runtime check |
 | `CLEANUP_INTERVAL_SECONDS` | `3600` | Cleanup schedule, in seconds |
 | `RETENTION_DAYS` | `30` | APP history retention |
+| `SYNC_LOG_RETENTION_DAYS` | `30` | Poll & Sync snapshot and Sync Log retention |
 | `MOCK_OUTBOUND` | `false` | Simulated target delivery after Action persistence |
 
 Webhook authentication variables and signature behavior are defined in the [webhook contract](./webhooks.md).
@@ -162,7 +163,12 @@ After an Action is durable, `MOCK_OUTBOUND=true` skips the external Learning cal
 
 ## Cleanup
 
-Cleanup deletes expired Results, delivery-attempt rows, Actions, and Triggers in one transaction according to `RETENTION_DAYS`. Retention applies to the authoritative APP history without a shipping acknowledgement dependency.
+Cleanup deletes expired Results, delivery-attempt rows, Actions, and Triggers in
+one transaction according to `RETENTION_DAYS`. Polling Runs and their Sync Logs
+use the independent `SYNC_LOG_RETENTION_DAYS` policy. Poll & Sync cleanup
+preserves the latest complete baseline per System/entity, snapshots referenced by
+pending Actions or unresolved review, and bootstrap candidate evidence that can
+still participate in matching.
 
 ## Shutdown and failures
 
@@ -191,8 +197,14 @@ Pending database migrations run during each startup. Keep the APP Database file 
 
 ## Debugging
 
-- Check `GET /health` for the Fastify and APP Database state.
+- Check `GET /health` for Fastify and APP Database state plus registered
+  schedules, active phases and leases, snapshot counts, Action aggregates, and
+  the oldest unresolved review case. The response contains IDs and counts, not
+  raw Employee payloads.
 - Read startup validation errors before investigating downstream worker behavior.
 - Inspect workers' process output for Trigger Processing, Action Delivery, and Cleanup failures.
+- Check `GET /health` for registered schedules, active phases and leases,
+  snapshot counts, Action aggregates, and the oldest unresolved review case.
+  This surface contains IDs and counts, not raw Employee payloads.
 - Use `./scripts/query-buffer.sh` to inspect the authoritative APP Database.
 - Use the [webhook troubleshooting section](./webhooks.md#troubleshooting) for request, HMAC, Trigger, and Action symptoms.

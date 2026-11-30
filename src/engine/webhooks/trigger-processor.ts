@@ -19,6 +19,7 @@ import {
   EntityPersistenceRegistry,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
+import { errorCategory } from '../error-category.js';
 
 export {
   DeliveryError,
@@ -112,8 +113,8 @@ export class TriggerProcessor {
         const terminal = !retryable || attempt >= this.maxAttempts;
         const message = error instanceof Error ? error.message : String(error);
         console.error(
-          `[trigger-processor] FAILED to process trigger ${candidate.id}`,
-          error,
+          `[trigger-processor] FAILED to process trigger ${candidate.id}; ` +
+            `reason=${errorCategory(error)}`,
         );
         this.tarLogger.updateTriggerStatus(
           this.db,
@@ -466,7 +467,7 @@ function isProcessReactionOutput(
 
 class TriggerProcessingError extends Error {
   public constructor(
-    category: string,
+    public readonly category: string,
     cause: unknown,
     public readonly retryable: boolean,
   ) {

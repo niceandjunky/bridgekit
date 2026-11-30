@@ -21,6 +21,7 @@ import {
   initializeAppPersistence,
   type AppPersistence,
 } from '../persistence/database.js';
+import { errorCategory } from '../error-category.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -28,12 +29,14 @@ export interface WorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   retentionDays: number;
+  syncRetentionDays?: number;
 }
 
 const cleanupWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   retentionDays: z.number().int().positive(),
+  syncRetentionDays: z.number().int().positive().optional(),
 });
 
 /**
@@ -58,14 +61,22 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     });
     db = database;
 
-    const rowsDeleted = database.deleteExpiredRecords(retentionDays);
+    const syncRetentionDays =
+      configData?.syncRetentionDays ?? config.syncLogRetentionDays;
+    const syncRowsDeleted =
+      database.deleteExpiredSyncRecords(syncRetentionDays);
+    const tarRowsDeleted = database.deleteExpiredRecords(retentionDays);
 
     console.log(
-      `[cleanup-worker] Cleanup completed: deleted ${rowsDeleted} aged records`,
+      `[cleanup-worker] Cleanup completed: deleted ${tarRowsDeleted} TAR ` +
+      `record(s) and ${syncRowsDeleted} Poll & Sync record(s)`,
     );
 
   } catch (error) {
-    console.error('[cleanup-worker] Fatal error in cleanup worker:', error);
+    console.error(
+      `[cleanup-worker] Fatal error in cleanup worker; ` +
+        `reason=${errorCategory(error)}`,
+    );
     if (db) {
       recordWorkerFailureBestEffort(db, 'cleanup', error);
     }
@@ -85,6 +96,9 @@ if (parentPort) {
       cleanupWorkerDataSchema.parse(workerData),
     ))
     .catch((error) => {
-    console.error('[cleanup-worker] Unhandled error:', error);
+      console.error(
+        `[cleanup-worker] Unhandled error; ` +
+          `reason=${errorCategory(error)}`,
+      );
   });
 }

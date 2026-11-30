@@ -9,14 +9,19 @@
 import {
   checkAppPersistenceHealth,
   type AppPersistence,
+  type SyncObservability,
 } from '../persistence/database.js';
+
+export type SyncHealth = SyncObservability;
 
 export interface HealthStatus {
   status: 'healthy' | 'degraded' | 'unhealthy';
   details: {
     appDatabase?: boolean;
     sqlite?: boolean;
+    syncObservability?: boolean;
   };
+  sync?: SyncHealth;
   timestamp: string;
 }
 
@@ -30,6 +35,7 @@ export class HealthCheck {
    */
   check(): HealthStatus {
     const details: HealthStatus['details'] = {};
+    let sync: SyncHealth | undefined;
     const driver = (this.db as { driver?: string }).driver;
     const reportsSqlite = driver !== 'postgres'
       && driver !== 'mysql'
@@ -43,6 +49,14 @@ export class HealthCheck {
       details.appDatabase = false;
       details.sqlite = reportsSqlite ? false : undefined;
     }
+    if (details.appDatabase === true) {
+      try {
+        sync = this.readSyncHealth();
+        details.syncObservability = true;
+      } catch {
+        details.syncObservability = false;
+      }
+    }
 
     // Determine overall status
     const allHealthy = Object.values(details).every(v => v === true);
@@ -51,7 +65,12 @@ export class HealthCheck {
     return {
       status: allHealthy ? 'healthy' : anyUnhealthy ? 'unhealthy' : 'degraded',
       details,
+      ...(sync === undefined ? {} : { sync }),
       timestamp: new Date().toISOString(),
     };
+  }
+
+  private readSyncHealth(): SyncHealth {
+    return this.db.getSyncObservability();
   }
 }

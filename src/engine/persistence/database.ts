@@ -115,6 +115,47 @@ export interface ReconciliationMappingUpdate {
   state: ReconciliationState;
 }
 
+export interface SyncObservability {
+  schedules: Array<{
+    processName: string;
+    enabled: boolean;
+    nextDueAt: string;
+    activeRunId: string | null;
+    leaseOwner: string | null;
+    leaseExpiresAt: string | null;
+  }>;
+  activeRuns: Array<{
+    id: string;
+    processName: string;
+    phase: string;
+    attempts: number;
+    leaseOwner: string | null;
+    leaseExpiresAt: string | null;
+    updatedAt: string;
+  }>;
+  snapshots: {
+    success: number;
+    incomplete: number;
+    records: number;
+  };
+  actions: {
+    pending: number;
+    processing: number;
+    success: number;
+    failed: number;
+    retryPending: number;
+    ambiguous: number;
+    superseded: number;
+  };
+  oldestReviewCase: {
+    id: string;
+    syncRunId: string;
+    source: 'NORMAL_SYNC' | 'BOOTSTRAP';
+    reason: string;
+    createdAt: string;
+  } | null;
+}
+
 export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
@@ -130,6 +171,14 @@ export interface AppPersistence {
     internalId: string,
     targetSystem: string,
   ): string | undefined;
+  getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): {
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined;
   replaceMapping(
     entityId: string,
     internalId: string,
@@ -155,6 +204,13 @@ export interface AppPersistence {
   isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
   cacheEvent(sourceSystem: string, sourceId: string): void;
   deleteExpiredRecords(retentionDays: number): number;
+  deleteExpiredSyncRecords(retentionDays: number): number;
+  getSyncObservability(): SyncObservability;
+  setSyncProcessPhase(input: {
+    syncRunId: string;
+    leaseOwner: string;
+    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  }): void;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
@@ -822,6 +878,40 @@ class SqliteAppPersistence implements AppPersistence {
     return mapping?.external_id;
   }
 
+  public getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): {
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined {
+    const state = this.database.prepare(`
+      SELECT mappings.external_id,
+             desired_projections.delivered_projection
+      FROM mappings
+      LEFT JOIN desired_projections
+        ON desired_projections.entity_id = mappings.entity_id
+       AND desired_projections.internal_id = mappings.internal_id
+       AND desired_projections.target_system_id = mappings.system_id
+      WHERE mappings.entity_id = ?
+        AND mappings.internal_id = ?
+        AND mappings.system_id = ?
+        AND mappings.state = 'MAPPED'
+      LIMIT 1
+    `).get(entityId, internalId, targetSystemId) as {
+      external_id: string;
+      delivered_projection: string | null;
+    } | undefined;
+    if (state === undefined) return undefined;
+    return {
+      externalId: state.external_id,
+      deliveredProjection: state.delivered_projection === null
+        ? undefined
+        : JSON.parse(state.delivered_projection) as Record<string, unknown>,
+    };
+  }
+
   public resolveCanonicalIdentity(
     entityId: string,
     systemId: string,
@@ -952,6 +1042,25 @@ class SqliteAppPersistence implements AppPersistence {
         SELECT id
         FROM triggers
         WHERE created_at < datetime('now', ? || ' days')
+          AND NOT EXISTS (
+            SELECT 1
+            FROM actions
+            WHERE actions.transaction_id = triggers.id
+              AND actions.status IN ('PENDING', 'PROCESSING')
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_runs
+            WHERE sync_runs.trigger_id = triggers.id
+              AND (
+                sync_runs.completed_at IS NULL
+                OR EXISTS (
+                  SELECT 1
+                  FROM sync_schedules
+                  WHERE sync_schedules.active_run_id = sync_runs.id
+                )
+              )
+          )
       `;
       const cutoff = `-${retentionDays}`;
       this.database.prepare(
@@ -968,11 +1077,274 @@ class SqliteAppPersistence implements AppPersistence {
       this.database.prepare(
         `DELETE FROM actions WHERE transaction_id IN (${expiredTriggers})`,
       ).run(cutoff);
-      return this.database.prepare(`
-        DELETE FROM triggers
-        WHERE created_at < datetime('now', ? || ' days')
-      `).run(cutoff).changes;
+      this.database.prepare(`
+        DELETE FROM sync_runs
+        WHERE trigger_id IN (${expiredTriggers})
+          AND completed_at IS NOT NULL
+      `).run(cutoff);
+      return this.database.prepare(
+        `DELETE FROM triggers WHERE id IN (${expiredTriggers})`,
+      ).run(cutoff).changes;
     })();
+  }
+
+  public deleteExpiredSyncRecords(retentionDays: number): number {
+    return this.database.transaction(() => {
+      const cutoff = `-${retentionDays} days`;
+      const hasDesiredProjections = this.database.prepare(`
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'desired_projections'
+      `).get() !== undefined;
+      const desiredProjectionReference = hasDesiredProjections
+        ? `
+          AND NOT EXISTS (
+            SELECT 1
+            FROM desired_projections
+            WHERE desired_projections.polling_run_id = candidate.id
+          )
+        `
+        : '';
+      const expiredSnapshots = `
+        SELECT candidate.id
+        FROM polling_runs AS candidate
+        WHERE candidate.completed_at < datetime('now', ?)
+          AND candidate.status <> 'RUNNING'
+          AND EXISTS (
+            SELECT 1
+            FROM polling_runs AS latest
+            WHERE latest.system_id = candidate.system_id
+              AND (latest.entity_id = candidate.entity_id
+                   OR (latest.entity_id IS NULL
+                       AND candidate.entity_id IS NULL))
+              AND latest.status = 'SUCCESS'
+              AND (
+                latest.completed_at > candidate.completed_at
+                OR (
+                  latest.completed_at = candidate.completed_at
+                  AND latest.id > candidate.id
+                )
+              )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_runs
+            INNER JOIN actions
+              ON actions.transaction_id = sync_runs.trigger_id
+            WHERE sync_runs.id = candidate.sync_run_id
+              AND actions.status IN ('PENDING', 'PROCESSING')
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_logs
+            WHERE sync_logs.polling_run_id = candidate.id
+              AND sync_logs.reconciliation_state =
+                'PENDING_MANUAL_REVIEW'
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE (
+                sync_bootstrap_runs.source_polling_run_id = candidate.id
+                OR sync_bootstrap_runs.target_polling_run_id = candidate.id
+              )
+              AND sync_bootstrap_runs.status IN (
+                'BOOTSTRAPPING',
+                'AWAITING_REVIEW',
+                'AWAITING_ACTIVATION',
+                'SUCCESS'
+              )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            INNER JOIN sync_bootstrap_review_cases
+              ON sync_bootstrap_review_cases.bootstrap_run_id =
+                sync_bootstrap_runs.id
+            WHERE (
+                sync_bootstrap_runs.source_polling_run_id = candidate.id
+                OR sync_bootstrap_runs.target_polling_run_id = candidate.id
+              )
+              AND sync_bootstrap_review_cases.state = 'OPEN'
+              AND sync_bootstrap_review_cases.snapshot_status = 'CURRENT'
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_schedules
+            INNER JOIN sync_runs
+              ON sync_runs.id = sync_schedules.active_run_id
+            WHERE sync_runs.id = candidate.sync_run_id
+          )
+          ${desiredProjectionReference}
+      `;
+      const deletedLogs = this.database.prepare(`
+        DELETE FROM sync_logs
+        WHERE polling_run_id IN (${expiredSnapshots})
+      `).run(cutoff).changes;
+      const deletedSnapshots = this.database.prepare(`
+        DELETE FROM polling_runs
+        WHERE id IN (${expiredSnapshots})
+      `).run(cutoff).changes;
+      const deletedRuns = this.database.prepare(`
+        DELETE FROM sync_runs
+        WHERE completed_at < datetime('now', ?)
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_schedules
+            WHERE sync_schedules.active_run_id = sync_runs.id
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM polling_runs
+            WHERE polling_runs.sync_run_id = sync_runs.id
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM actions
+            WHERE actions.transaction_id = sync_runs.trigger_id
+              AND actions.status IN ('PENDING', 'PROCESSING')
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
+          )
+      `).run(cutoff).changes;
+      return deletedLogs + deletedSnapshots + deletedRuns;
+    })();
+  }
+
+  public getSyncObservability(): SyncObservability {
+    const scheduleRows = this.database.prepare(`
+      SELECT process_name, enabled, next_due_at, active_run_id,
+             lease_owner, lease_expires_at
+      FROM sync_schedules
+      ORDER BY process_name
+    `).all() as Array<{
+      process_name: string;
+      enabled: number;
+      next_due_at: string;
+      active_run_id: string | null;
+      lease_owner: string | null;
+      lease_expires_at: string | null;
+    }>;
+    const activeRunRows = this.database.prepare(`
+      SELECT id, process_name, phase, attempts, lease_owner,
+             lease_expires_at, updated_at
+      FROM sync_runs
+      WHERE completed_at IS NULL
+      ORDER BY created_at
+    `).all() as Array<{
+      id: string;
+      process_name: string;
+      phase: string;
+      attempts: number;
+      lease_owner: string | null;
+      lease_expires_at: string | null;
+      updated_at: string;
+    }>;
+    const snapshot = this.database.prepare(`
+      SELECT
+        SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS success,
+        SUM(CASE WHEN status <> 'SUCCESS' THEN 1 ELSE 0 END) AS incomplete,
+        COALESCE(SUM(record_count), 0) AS records
+      FROM polling_runs
+    `).get() as {
+      success: number | null;
+      incomplete: number | null;
+      records: number | null;
+    };
+    const actionRows = this.database.prepare(`
+      SELECT status, COUNT(*) AS count
+      FROM actions
+      GROUP BY status
+    `).all() as Array<{ status: string; count: number }>;
+    const result = this.database.prepare(`
+      SELECT
+        SUM(CASE WHEN status = 'RETRY_PENDING' THEN 1 ELSE 0 END)
+          AS retry_pending
+      FROM results
+    `).get() as { retry_pending: number | null };
+    const ambiguous = this.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM action_delivery_attempts AS latest
+      WHERE latest.ambiguous = 1
+        AND latest.attempt_number = (
+          SELECT MAX(attempt.attempt_number)
+          FROM action_delivery_attempts AS attempt
+          WHERE attempt.action_id = latest.action_id
+        )
+    `).get() as { count: number };
+    const actionCounts = Object.fromEntries(
+      actionRows.map(({ status, count }) => [status, count]),
+    );
+    const oldestReview = this.database.prepare(`
+      SELECT id, sync_run_id, source, reason, created_at
+      FROM (
+        SELECT id, sync_run_id, 'NORMAL_SYNC' AS source,
+               reconciliation_state AS reason, created_at
+        FROM sync_logs
+        WHERE reconciliation_state = 'PENDING_MANUAL_REVIEW'
+        UNION ALL
+        SELECT review.id, bootstrap.sync_run_id, 'BOOTSTRAP' AS source,
+               'OPEN_BOOTSTRAP_REVIEW' AS reason, review.created_at
+        FROM sync_bootstrap_review_cases AS review
+        INNER JOIN sync_bootstrap_runs AS bootstrap
+          ON bootstrap.id = review.bootstrap_run_id
+        WHERE review.state = 'OPEN'
+      )
+      ORDER BY created_at
+      LIMIT 1
+    `).get() as {
+      id: string;
+      sync_run_id: string;
+      source: 'NORMAL_SYNC' | 'BOOTSTRAP';
+      reason: string;
+      created_at: string;
+    } | undefined;
+
+    return {
+      schedules: scheduleRows.map((row) => ({
+        processName: row.process_name,
+        enabled: row.enabled === 1,
+        nextDueAt: row.next_due_at,
+        activeRunId: row.active_run_id,
+        leaseOwner: row.lease_owner,
+        leaseExpiresAt: row.lease_expires_at,
+      })),
+      activeRuns: activeRunRows.map((row) => ({
+        id: row.id,
+        processName: row.process_name,
+        phase: row.phase,
+        attempts: row.attempts,
+        leaseOwner: row.lease_owner,
+        leaseExpiresAt: row.lease_expires_at,
+        updatedAt: row.updated_at,
+      })),
+      snapshots: {
+        success: snapshot.success ?? 0,
+        incomplete: snapshot.incomplete ?? 0,
+        records: snapshot.records ?? 0,
+      },
+      actions: {
+        pending: actionCounts.PENDING ?? 0,
+        processing: actionCounts.PROCESSING ?? 0,
+        success: actionCounts.SUCCESS ?? 0,
+        failed: actionCounts.FAILED ?? 0,
+        retryPending: result.retry_pending ?? 0,
+        ambiguous: ambiguous.count,
+        superseded: actionCounts.SUPERSEDED ?? 0,
+      },
+      oldestReviewCase: oldestReview === undefined
+        ? null
+        : {
+            id: oldestReview.id,
+            syncRunId: oldestReview.sync_run_id,
+            source: oldestReview.source,
+            reason: oldestReview.reason,
+            createdAt: oldestReview.created_at,
+          },
+    };
   }
 
   public ensurePollingEntities(
@@ -2080,6 +2452,31 @@ class SqliteAppPersistence implements AppPersistence {
       SET phase = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(phase, row.id);
+  }
+
+  public setSyncProcessPhase(
+    input: {
+      syncRunId: string;
+      leaseOwner: string;
+      phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+    },
+  ): void {
+    const run = this.database.prepare(`
+      SELECT id
+      FROM sync_runs
+      WHERE id = ? AND completed_at IS NULL
+    `).get(input.syncRunId);
+    if (run === undefined) return;
+    const updated = this.database.prepare(`
+      UPDATE sync_runs
+      SET phase = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND lease_owner = ?
+        AND completed_at IS NULL
+    `).run(input.phase, input.syncRunId, input.leaseOwner);
+    if (updated.changes !== 1) {
+      throw new Error(`Sync Run ${input.syncRunId} lease is no longer active`);
+    }
   }
 
   public updateSyncBootstrapDeliveryStatus(transactionId: string): void {

@@ -7,11 +7,22 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import type { DatabaseConnection } from '../engine/persistence/database.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../engine/persistence/database.js';
+import { SyncScheduleService } from '../engine/sync/schedule.js';
+import { runCleanupWorker } from '../engine/workers/cleanup-worker.js';
+import { SyncScheduleWorker } from '../engine/workers/sync-schedule-worker.js';
 import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
 } from '../systems/app/sync/employee-bootstrap.js';
+import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
+import { personEmployeeEntityPersistence } from '../systems/app/entity-persistence.js';
+import {
+  runHrEmployeeSync,
+} from '../systems/learning/processes/hr-employee-sync.js';
 import type { ServerRuntime } from '../server.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import hostContribution from './fixtures/host-process-contribution.js';
@@ -231,6 +242,137 @@ describe('pluggable architecture runtime e2e', () => {
     }
     vi.resetModules();
   });
+
+  const lifecycleManager = {
+    id: 701,
+    employeeId: 'manager-hr',
+    email: 'sync-manager@example.test',
+    firstName: 'Sync',
+    lastName: 'Manager',
+  };
+  const lifecycleEmployee = {
+    id: 702,
+    employeeId: 'employee-hr',
+    email: 'sync-employee@example.test',
+    firstName: 'Sync',
+    lastName: 'Employee',
+    managerId: lifecycleManager.id,
+  };
+
+  async function startLifecycleServer(
+    respondToCreate?: (
+      request: BoundaryRequest,
+    ) => Promise<BoundaryResponse> | BoundaryResponse,
+  ): Promise<TestServer> {
+    const learning = await startTestServer((request) => {
+      if (request.method === 'GET' && request.path === '/employees') {
+        return {
+          body: [{
+            id: 'learning-manager-701',
+            email: lifecycleManager.email,
+          }],
+        };
+      }
+      if (request.method === 'POST' && request.path === '/employees') {
+        return respondToCreate?.(request) ?? {
+          status: 201,
+          body: { id: 'learning-employee-702' },
+        };
+      }
+      if (
+        (request.method === 'PATCH' || request.method === 'DELETE')
+        && request.path.startsWith('/employees/')
+      ) {
+        return { body: { id: request.path.split('/').at(-1) } };
+      }
+      return { status: 404, body: { error: 'Not found' } };
+    });
+    servers.push(learning);
+    Object.assign(process.env, {
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: databasePath,
+      LEARNING_CONNECTION_TYPE: 'api',
+      HMAC_VERIFY: 'false',
+      MOCK_OUTBOUND: 'false',
+      LEARNING_API_URL: learning.baseUrl,
+      LEARNING_API_TOKEN: 'learning-test-token',
+      PROCESSING_INTERVAL_SECONDS: '1',
+      STUCK_THRESHOLD_SECONDS: '300',
+      CLEANUP_INTERVAL_SECONDS: '600',
+    });
+    return learning;
+  }
+
+  async function startLifecycleRuntime(): Promise<ServerRuntime> {
+    vi.resetModules();
+    const { main } = await import('../server.js');
+    const started = await main({
+      host: '127.0.0.1',
+      port: 0,
+      registerSignalHandlers: false,
+    });
+    runtime = started;
+    return started;
+  }
+
+  async function activateLifecycle(
+    activeRuntime: ServerRuntime,
+    learning: TestServer,
+  ): Promise<DatabaseConnection> {
+    const database = activeRuntime.bootstrapContext.database;
+    const bootstrap = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [lifecycleManager],
+      },
+      learningEmployeeSource: {
+        listEmployees: async () => {
+          const response = await fetch(`${learning.baseUrl}/employees`);
+          return await response.json() as Array<Record<string, unknown>>;
+        },
+      },
+      contractRegistry: activeRuntime.bootstrapContext.contractRegistry,
+    });
+    expect(bootstrap.records.filter(
+      (record) => record.outcome !== 'AUTO_MATCH',
+    )).toEqual([]);
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: bootstrap.bootstrapRunId,
+      expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
+      expectedTargetPollingRunId: bootstrap.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'e2e-operator',
+      reason: 'Activate full sync lifecycle.',
+    });
+    return database;
+  }
+
+  async function createLifecycleEmployee(
+    database: DatabaseConnection,
+  ): Promise<void> {
+    const creation = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [lifecycleManager, lifecycleEmployee],
+      },
+    });
+    expect(creation.status).toBe('COMPLETE');
+    await waitFor(() => {
+      const mapping = database.prepare(`
+        SELECT external_id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND external_id = ?
+          AND state = 'MAPPED'
+      `).get(
+        EMPLOYEE_ENTITY_ID,
+        LEARNING_SYSTEM_ID,
+        'learning-employee-702',
+      ) as { external_id: string } | undefined;
+      return mapping;
+    });
+  }
 
   it('ingests, processes, and persists mappings with Bree', async () => {
     const manager = {
@@ -981,6 +1123,459 @@ describe('pluggable architecture runtime e2e', () => {
       http_status: null,
     });
   }, 15_000);
+
+  it.each([
+    {
+      label: 'employeeId-only',
+      hr: {
+        id: 801,
+        employeeId: 'identity-only',
+      },
+      learning: {
+        id: 'learning-801',
+        employeeId: 'identity-only',
+      },
+      automatic: true,
+    },
+    {
+      label: 'name-only',
+      hr: {
+        id: 802,
+        firstName: 'Alternative',
+        lastName: 'Identity',
+      },
+      learning: {
+        id: 'learning-802',
+        firstName: 'Alternative',
+        lastName: 'Identity',
+      },
+      automatic: true,
+    },
+    {
+      label: 'shared-empty-values',
+      hr: {
+        id: 803,
+      },
+      learning: {
+        id: 'learning-803',
+      },
+      automatic: false,
+    },
+  ])('applies $label bootstrap matching semantics', async ({
+    hr,
+    learning,
+    automatic,
+  }) => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    try {
+      const report = await runEmployeeBootstrap({
+        appDatabase: database,
+        hrEmployeeSource: { listEmployees: () => [hr] },
+        learningEmployeeSource: { listEmployees: () => [learning] },
+        contractRegistry: runtime?.bootstrapContext.contractRegistry,
+      });
+      const automaticMatches = report.records.filter(
+        ({ outcome }) => outcome === 'AUTO_MATCH',
+      );
+      expect(automaticMatches.length > 0).toBe(automatic);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('recovers and activates an interrupted employee bootstrap', async () => {
+    const learning = await startLifecycleServer();
+    const initialRuntime = await startLifecycleRuntime();
+    let database = initialRuntime.bootstrapContext.database;
+    const bootstrapPollingStarted = deferred();
+    const releaseBootstrapPolling = deferred();
+    const interruptedBootstrap = runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: async () => {
+          bootstrapPollingStarted.resolve();
+          await releaseBootstrapPolling.promise;
+          return [lifecycleManager];
+        },
+      },
+      learningEmployeeSource: {
+        listEmployees: async () => {
+          const response = await fetch(`${learning.baseUrl}/employees`);
+          return await response.json() as Array<Record<string, unknown>>;
+        },
+      },
+      bootstrapRunId: 'e2e-bootstrap-restart',
+      syncRunId: 'e2e-bootstrap-sync-restart',
+      contractRegistry: initialRuntime.bootstrapContext.contractRegistry,
+    });
+    await bootstrapPollingStarted.promise;
+    await initialRuntime.close();
+    runtime = undefined;
+    releaseBootstrapPolling.resolve();
+    await expect(interruptedBootstrap).rejects.toThrow();
+    const restartedRuntime = await startLifecycleRuntime();
+    database = restartedRuntime.bootstrapContext.database;
+    const bootstrap = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [lifecycleManager],
+      },
+      learningEmployeeSource: {
+        listEmployees: async () => {
+          const response = await fetch(`${learning.baseUrl}/employees`);
+          return await response.json() as Array<Record<string, unknown>>;
+        },
+      },
+      bootstrapRunId: 'e2e-bootstrap-restart',
+      syncRunId: 'e2e-bootstrap-sync-restart',
+      contractRegistry: restartedRuntime.bootstrapContext.contractRegistry,
+    });
+    expect(bootstrap.records.filter(
+      (record) => record.outcome !== 'AUTO_MATCH',
+    )).toEqual([]);
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: bootstrap.bootstrapRunId,
+      expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
+      expectedTargetPollingRunId: bootstrap.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'e2e-operator',
+      reason: 'Activate full sync lifecycle.',
+    });
+  }, 45_000);
+
+  it('fails closed for an empty activated sync source', async () => {
+    const learning = await startLifecycleServer();
+    const activeRuntime = await startLifecycleRuntime();
+    const database = await activateLifecycle(activeRuntime, learning);
+    await expect(runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: { listEmployees: () => [] },
+    })).rejects.toThrow('empty');
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE operation = 'learning.deactivateEmployee'
+    `).get()).toEqual({ count: 0 });
+  }, 45_000);
+
+  it('retries a stale employee delivery with the same idempotency key', async () => {
+    const deliveryStarted = deferred();
+    const releaseDelivery = deferred();
+    const learning = await startLifecycleServer(() => {
+      deliveryStarted.resolve();
+      return releaseDelivery.promise.then(() => ({
+        status: 201,
+        body: { id: 'learning-employee-702' },
+      }));
+    });
+    const initialRuntime = await startLifecycleRuntime();
+    let database = await activateLifecycle(initialRuntime, learning);
+    const creation = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [lifecycleManager, lifecycleEmployee],
+      },
+    });
+    await deliveryStarted.promise;
+    database.prepare(`
+      UPDATE actions
+      SET delivery_started_at = datetime('now', '-1 hour'),
+          updated_at = datetime('now', '-1 hour')
+      WHERE transaction_id = ?
+        AND operation = 'learning.createEmployee'
+    `).run(creation.transactionId);
+    const restartedRuntime = await startLifecycleRuntime();
+    await waitFor(() => {
+      const requests = learning.requests.filter(
+        (request) =>
+          request.method === 'POST'
+          && request.path === '/employees',
+      );
+      return requests.length === 2 ? requests : undefined;
+    });
+    releaseDelivery.resolve();
+    await initialRuntime.close();
+    database = restartedRuntime.bootstrapContext.database;
+    await waitFor(() => {
+      const mapping = database.prepare(`
+        SELECT external_id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND external_id = ?
+          AND state = 'MAPPED'
+      `).get(
+        EMPLOYEE_ENTITY_ID,
+        LEARNING_SYSTEM_ID,
+        'learning-employee-702',
+      ) as { external_id: string } | undefined;
+      return mapping;
+    });
+    expect(creation.status).toBe('COMPLETE');
+    expect(learning.requests.find(
+      (request) =>
+        request.method === 'POST'
+        && request.path === '/employees',
+    )?.body).toMatchObject({
+      employeeId: 'employee-hr',
+      managerId: 'learning-manager-701',
+    });
+    const createRequests = learning.requests.filter(
+      (request) =>
+        request.method === 'POST'
+        && request.path === '/employees',
+    );
+    expect(createRequests).toHaveLength(2);
+    expect(new Set(createRequests.map(
+      (request) => request.headers['idempotency-key'],
+    ))).toHaveLength(1);
+  }, 45_000);
+
+  it('updates an activated employee mapping', async () => {
+    const learning = await startLifecycleServer();
+    const activeRuntime = await startLifecycleRuntime();
+    const database = await activateLifecycle(activeRuntime, learning);
+    await createLifecycleEmployee(database);
+    const update = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          lifecycleManager,
+          {
+            ...lifecycleEmployee,
+            employeeId: 'employee-hr-updated',
+            department: 'Platform',
+          },
+        ],
+      },
+    });
+    expect(update.status).toBe('COMPLETE');
+    await waitFor(() => {
+      const row = database.prepare(`
+        SELECT status
+        FROM results
+        WHERE transaction_id = ?
+          AND action_index = (
+            SELECT MIN(action_index)
+            FROM actions
+            WHERE transaction_id = ?
+              AND operation = 'learning.updateEmployee'
+          )
+      `).get(update.transactionId, update.transactionId) as
+        | { status: string }
+        | undefined;
+      return row?.status === 'SUCCESS' ? row : undefined;
+    });
+    const updateRequest = learning.requests.find(
+      (request) =>
+        request.method === 'PATCH'
+        && request.path === '/employees/learning-employee-702',
+    );
+    expect(updateRequest?.body).toMatchObject({
+      employeeId: 'employee-hr-updated',
+    });
+  }, 45_000);
+
+  it('queues conflicting employee changes for manual review', async () => {
+    const learning = await startLifecycleServer();
+    const activeRuntime = await startLifecycleRuntime();
+    const database = await activateLifecycle(activeRuntime, learning);
+    await createLifecycleEmployee(database);
+    const review = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          lifecycleManager,
+          lifecycleEmployee,
+          {
+            ...lifecycleEmployee,
+            id: 703,
+            employeeId: 'employee-conflict',
+          },
+        ],
+      },
+    });
+    expect(review.status).toBe('PARTIAL');
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_logs
+      WHERE sync_run_id = ?
+        AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
+    `).get(review.syncRunId)).toEqual({ count: 1 });
+    expect(database.prepare(`
+      SELECT external_id
+      FROM mappings
+      WHERE entity_id = ?
+        AND system_id = ?
+        AND external_id = ?
+        AND state = 'MAPPED'
+    `).get(
+      EMPLOYEE_ENTITY_ID,
+      LEARNING_SYSTEM_ID,
+      'learning-employee-702',
+    )).toEqual({ external_id: 'learning-employee-702' });
+  }, 45_000);
+
+  it('deactivates an employee removed from the activated source', async () => {
+    const learning = await startLifecycleServer();
+    const activeRuntime = await startLifecycleRuntime();
+    const database = await activateLifecycle(activeRuntime, learning);
+    await createLifecycleEmployee(database);
+    const deactivation = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [lifecycleManager],
+      },
+    });
+    await waitFor(() => {
+      const row = database.prepare(`
+        SELECT results.status
+        FROM actions
+        INNER JOIN results
+          ON results.transaction_id = actions.transaction_id
+         AND results.action_index = actions.action_index
+        WHERE actions.transaction_id = ?
+          AND actions.operation = 'learning.deactivateEmployee'
+      `).get(deactivation.transactionId) as
+        | { status: string }
+        | undefined;
+      return row?.status === 'SUCCESS' ? row : undefined;
+    });
+    expect(learning.requests).toContainEqual(expect.objectContaining({
+      method: 'PATCH',
+      path: '/employees/learning-employee-702',
+      body: { active: false },
+    }));
+  }, 45_000);
+
+  it('resumes a durable schedule through cleanup after a lease restart', async () => {
+    const definition = {
+      processName: 'e2e-recovery',
+      sourceSystem: 'hr',
+      recurrence: {
+        type: 'hourly' as const,
+        minute: 0,
+      },
+      timeZone: 'UTC',
+    };
+    const recoveredEmployee = {
+      id: 901,
+      employeeId: 'recovered-employee',
+      email: 'recovered@example.test',
+      firstName: 'Recovered',
+      lastName: 'Employee',
+    };
+    const initialDatabase = initializeDatabase(
+      databasePath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    initialDatabase.ensurePollingEntities(
+      { id: LEARNING_SYSTEM_ID, name: 'Learning', connectionType: 'api' },
+      {
+        id: EMPLOYEE_ENTITY_ID,
+        name: 'Employee',
+        schema: {
+          identifierFields: ['employeeId', 'email'],
+          externalIdField: 'id',
+        },
+      },
+    );
+    const schedule = new SyncScheduleService(initialDatabase);
+    const claimedAt = new Date('2026-01-10T10:30:00.000Z');
+    schedule.register(
+      definition,
+      new Date('2026-01-10T09:30:00.000Z'),
+    );
+    const firstClaim = schedule.claimDue(definition.processName, {
+      owner: 'e2e-worker-a',
+      now: claimedAt,
+      leaseDurationMs: 1_000,
+    });
+    const competingClaim = schedule.claimDue(definition.processName, {
+      owner: 'e2e-worker-b',
+      now: claimedAt,
+      leaseDurationMs: 1_000,
+    });
+    expect(firstClaim).toBeDefined();
+    expect(competingClaim).toBeUndefined();
+    initialDatabase.close();
+
+    const recoveredDatabase = initializeDatabase(
+      databasePath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    const recoveredSchedule = new SyncScheduleService(recoveredDatabase);
+    const recoveredClaim = recoveredSchedule.claimDue(
+      definition.processName,
+      {
+        owner: 'e2e-restarted-worker',
+        now: new Date(claimedAt.getTime() + 2_000),
+        leaseDurationMs: 1_000,
+      },
+    );
+    expect(recoveredClaim?.id).toBe(firstClaim?.id);
+    recoveredSchedule.releaseForRetry(
+      recoveredClaim!.id,
+      'e2e-restarted-worker',
+      new Error('simulated restart handoff'),
+    );
+    const resumedClaims: string[] = [];
+    const resumedWorker = new SyncScheduleWorker(
+      recoveredSchedule,
+      [definition],
+      {
+        owner: 'e2e-resumed-worker',
+        now: new Date(claimedAt.getTime() + 3_000),
+        processClaim: async (claim) => {
+          resumedClaims.push(claim.id);
+          await runHrEmployeeSync({
+            appDatabase: recoveredDatabase,
+            hrEmployeeSource: {
+              listEmployees: () => [recoveredEmployee],
+            },
+            syncRunId: claim.id,
+            triggerId: claim.triggerId,
+            syncLeaseOwner: 'e2e-resumed-worker',
+          });
+        },
+      },
+    );
+    await resumedWorker.run();
+    expect(resumedClaims).toEqual([firstClaim?.id]);
+    expect(recoveredDatabase.prepare(`
+      SELECT phase
+      FROM sync_runs
+      WHERE id = ?
+    `).get(firstClaim!.id)).toEqual({ phase: 'ACTIONS_READY' });
+    recoveredDatabase.close();
+
+    const cleanupProbeDatabase = initializeDatabase(databasePath);
+    cleanupProbeDatabase.prepare(`
+      INSERT INTO polling_runs (
+        id, system_id, entity_id, completed_at, record_count, status
+      ) VALUES (
+        'expired-cleanup-probe', 'system-hr', 'entity-employee',
+        datetime('now', '-40 days'), 1, 'SUCCESS'
+      )
+    `).run();
+    cleanupProbeDatabase.close();
+    await runCleanupWorker({
+      dbPath: databasePath,
+      retentionDays: 30,
+      syncRetentionDays: 1,
+    });
+    const cleanupDatabase = initializeDatabase(databasePath);
+    expect(cleanupDatabase.prepare(`
+      SELECT id FROM polling_runs WHERE id = 'expired-cleanup-probe'
+    `).get()).toBeUndefined();
+    cleanupDatabase.close();
+  });
 
   it.each([
     {

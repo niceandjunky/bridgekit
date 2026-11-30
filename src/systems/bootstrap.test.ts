@@ -894,6 +894,7 @@ describe('bootstrap', () => {
       dbPath: '/data/custom-bridgekit.db',
       driver: 'sqlite',
       retentionDays: 30,
+      syncRetentionDays: 30,
     });
   });
 

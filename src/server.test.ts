@@ -534,6 +534,144 @@ describe('Server Bootstrap', () => {
       }
     });
 
+    it('exposes a privacy-safe Poll & Sync operator summary', async () => {
+      const routeDbPath = path.join(
+        process.cwd(),
+        `.test-data/server-health-${Date.now()}.db`,
+      );
+      const routeDb = initializeDatabase(routeDbPath);
+      routeDb.exec(`
+        INSERT INTO systems (id, name, type)
+        VALUES ('system-hr', 'HR', 'api');
+        INSERT INTO entities (id, name, zod_schema)
+        VALUES ('entity-employee', 'Employee', '{}');
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload
+        ) VALUES (
+          'sync-trigger', 'hr', 'sync-schedule', 'sync-trigger', '{}'
+        );
+        INSERT INTO sync_schedules (
+          process_name, source_system, event_type, recurrence, time_zone,
+          next_due_at, active_run_id, lease_owner, lease_expires_at
+        ) VALUES (
+          'hr-employees-learning', 'hr', 'sync-schedule',
+          '{"type":"daily","localTime":"01:00"}', 'UTC',
+          '2026-11-31T01:00:00.000Z', 'sync-run', 'worker-a',
+          '2026-11-30T08:00:00.000Z'
+        );
+        INSERT INTO sync_runs (
+          id, process_name, scheduled_occurrence_at, trigger_id,
+          phase, attempts, lease_owner, lease_expires_at
+        ) VALUES (
+          'sync-run', 'hr-employees-learning',
+          '2026-11-30T01:00:00.000Z', 'sync-trigger',
+          'RECONCILING', 2, 'worker-a', '2026-11-30T08:00:00.000Z'
+        );
+        INSERT INTO polling_runs (
+          id, system_id, entity_id, sync_run_id, record_count, status,
+          completed_at
+        ) VALUES (
+          'snapshot-1', 'system-hr', 'entity-employee', 'sync-run',
+          2, 'SUCCESS', '2026-11-30T07:30:00.000Z'
+        );
+        INSERT INTO sync_logs (
+          id, system_id, entity_id, external_id, identity_projection,
+          transfer_projection, source_representation, sync_run_id,
+          polling_run_id, reconciliation_state, created_at
+        ) VALUES (
+          'review-1', 'system-hr', 'entity-employee', 'employee-1',
+          '{"employeeId":"normalized-only"}', '{"firstName":"Private"}',
+          '{"email":"private@example.test"}', 'sync-run', 'snapshot-1',
+          'PENDING_MANUAL_REVIEW', '2026-11-30T07:31:00.000Z'
+        );
+        INSERT INTO actions (
+          id, transaction_id, action_index, target_system,
+          transformed_payload, status
+        ) VALUES (
+          'action-1', 'sync-trigger', 0, 'learning',
+          '{"firstName":"Private"}', 'PENDING'
+        ), (
+          'action-ambiguous-then-success', 'sync-trigger', 1, 'learning',
+          '{}', 'SUCCESS'
+        );
+        INSERT INTO action_delivery_attempts (
+          id, action_id, attempt_number, phase, status, ambiguous
+        ) VALUES (
+          'ambiguous-attempt', 'action-ambiguous-then-success',
+          1, 'DELIVERY', 'RETRY_PENDING', 1
+        ), (
+          'successful-attempt', 'action-ambiguous-then-success',
+          2, 'DELIVERY', 'SUCCESS', 0
+        );
+      `);
+      const runtime = await main({
+        // @ts-expect-error Health registration consumes a subset of the context.
+        bootstrapApplication: async () => ({
+          config: {
+            registry: {},
+            policies: [],
+            systems: {},
+          },
+          database: routeDb,
+          connections: {},
+          workers: [],
+          scheduler: {
+            async start() {},
+            async stop() {},
+          },
+        }),
+        host: '127.0.0.1',
+        port: 0,
+        registerSignalHandlers: false,
+      });
+
+      try {
+        const response = await runtime.fastify.inject({
+          method: 'GET',
+          url: '/health',
+        });
+        const body = response.json();
+        expect(response.statusCode, response.body).toBe(200);
+        expect(body.sync).toMatchObject({
+          schedules: [{
+            processName: 'hr-employees-learning',
+            enabled: true,
+            activeRunId: 'sync-run',
+            leaseOwner: 'worker-a',
+          }],
+          activeRuns: [{
+            id: 'sync-run',
+            phase: 'RECONCILING',
+            attempts: 2,
+            leaseOwner: 'worker-a',
+          }],
+          snapshots: {
+            success: 1,
+            incomplete: 0,
+            records: 2,
+          },
+          actions: expect.objectContaining({
+            pending: 1,
+            success: 1,
+            ambiguous: 0,
+          }),
+          oldestReviewCase: {
+            id: 'review-1',
+            syncRunId: 'sync-run',
+            source: 'NORMAL_SYNC',
+            createdAt: '2026-11-30T07:31:00.000Z',
+          },
+        });
+        expect(response.body).not.toContain('Private');
+        expect(response.body).not.toContain('private@example.test');
+      } finally {
+        await runtime.close();
+        fs.rmSync(routeDbPath, { force: true });
+        fs.rmSync(`${routeDbPath}-wal`, { force: true });
+        fs.rmSync(`${routeDbPath}-shm`, { force: true });
+      }
+    });
+
     it('should initialize server with environment config', async () => {
       // This test verifies server.ts main() initialization works
       // We can't easily test the full main() with process.exit, but we verify

@@ -12,6 +12,7 @@ import {
 } from '../contracts/sync-schedule.js';
 import { initializeDatabase } from '../persistence/database.js';
 import { SyncScheduleService } from '../sync/schedule.js';
+import { errorCategory } from '../error-category.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 
@@ -27,7 +28,6 @@ export interface SyncScheduleWorkerOptions {
   processBootstrap?: () => Promise<void>;
   logger?: ScheduleWorkerLogger;
 }
-
 export interface SyncScheduleWorkerData {
   dbPath: string;
   schedules: readonly SyncScheduleDefinition[];
@@ -112,8 +112,8 @@ export class SyncScheduleWorker {
           } catch (error) {
             controller.abort(error);
             this.logger.error(
-              `[sync-schedule-worker] FAILED to renew Sync Run ${claimedRun.id}`,
-              error,
+              `[sync-schedule-worker] FAILED to renew Sync Run ` +
+                `${claimedRun.id}; reason=${errorCategory(error)}`,
             );
           }
         }, Math.max(1, Math.floor(this.leaseDurationMs / 3)));
@@ -133,14 +133,14 @@ export class SyncScheduleWorker {
             this.schedules.releaseForRetry(run.id, this.owner, error);
           } catch (retryError) {
             this.logger.error(
-              `[sync-schedule-worker] FAILED to release Sync Run ${run.id}`,
-              retryError,
+              `[sync-schedule-worker] FAILED to release Sync Run ${run.id}; ` +
+                `reason=${errorCategory(retryError)}`,
             );
           }
         }
         this.logger.error(
-          `[sync-schedule-worker] FAILED for ${definition.processName}`,
-          error,
+          `[sync-schedule-worker] FAILED for ${definition.processName}; ` +
+            `reason=${errorCategory(error)}`,
         );
       }
     }
@@ -196,7 +196,9 @@ export async function runSyncScheduleWorker(
       },
     ).run();
   } catch (error) {
-    console.error('[sync-schedule-worker] FAILED to run:', error);
+    console.error(
+      `[sync-schedule-worker] FAILED to run; reason=${errorCategory(error)}`,
+    );
     return 0;
   } finally {
     database?.close();
@@ -250,6 +252,8 @@ if (parentPort) {
       syncScheduleWorkerDataSchema.parse(workerData),
     ))
     .catch((error) => {
-      console.error('[sync-schedule-worker] FAILED:', error);
+      console.error(
+        `[sync-schedule-worker] FAILED; reason=${errorCategory(error)}`,
+      );
     });
 }

@@ -66,47 +66,99 @@ Exit SQLite:
 .quit
 ```
 
-## Poll & Sync queries
+## Current Poll & Sync queries
 
-Poll & Sync is Planned. The following examples are a supported query shape for
-maintenance and acceptance work once the corresponding migrations land; do not run
-them against a Current database that lacks these tables.
+The concrete `hr-employees-learning` HR-to-Learning process is Current after
+bootstrap activation. Generic Poll & Sync process management remains Planned;
+these queries describe the implemented process and schema.
 
 Inspect schedule state:
 
 ```sql
-SELECT process_name, enabled, next_due_at, active_run_id,
+SELECT process_name, enabled, time_zone, next_due_at, active_run_id,
        lease_owner, lease_expires_at
-FROM polling_schedules
+FROM sync_schedules
 ORDER BY next_due_at;
 ```
 
 Inspect recent runs by phase:
 
 ```sql
-SELECT id, process_name, occurrence_at, phase, status,
-       started_at, completed_at
+SELECT id, process_name, scheduled_occurrence_at, phase, attempts,
+       lease_owner, lease_expires_at, error_message,
+       created_at, updated_at, completed_at
 FROM sync_runs
-ORDER BY occurrence_at DESC
+ORDER BY scheduled_occurrence_at DESC
 LIMIT 20;
+```
+
+Inspect complete, collecting, and failed snapshot counts without selecting raw
+Employee payloads:
+
+```sql
+SELECT system_id, entity_id, status,
+       COUNT(*) AS snapshot_count,
+       SUM(record_count) AS record_count
+FROM polling_runs
+GROUP BY system_id, entity_id, status
+ORDER BY system_id, entity_id, status;
+```
+
+Inspect Action outcomes and retry state:
+
+```sql
+SELECT action.status AS action_status,
+       result.status AS result_status,
+       COUNT(*) AS action_count
+FROM actions AS action
+LEFT JOIN results AS result
+  ON result.transaction_id = action.transaction_id
+ AND result.action_index = action.action_index
+GROUP BY action.status, result.status
+ORDER BY action_status, result_status;
+
+SELECT COUNT(DISTINCT action_id) AS ambiguous_action_count
+FROM action_delivery_attempts
+WHERE ambiguous = 1;
+```
+
+Inspect the oldest unresolved normal or bootstrap review case:
+
+```sql
+SELECT id, sync_run_id, source, reason, created_at
+FROM (
+  SELECT id, sync_run_id, 'NORMAL_SYNC' AS source,
+         reconciliation_state AS reason, created_at
+  FROM sync_logs
+  WHERE reconciliation_state = 'PENDING_MANUAL_REVIEW'
+  UNION ALL
+  SELECT review.id, bootstrap.sync_run_id, 'BOOTSTRAP' AS source,
+         review.reason, review.created_at
+  FROM sync_bootstrap_review_cases AS review
+  JOIN sync_bootstrap_runs AS bootstrap
+    ON bootstrap.id = review.bootstrap_run_id
+  WHERE review.state = 'OPEN'
+)
+ORDER BY created_at
+LIMIT 1;
 ```
 
 Inspect a bootstrap report:
 
 ```sql
-SELECT reconciliation_state, COUNT(*) AS record_count
-FROM sync_review_cases
-WHERE sync_run_id = 'sync-run-id-here'
-GROUP BY reconciliation_state
-ORDER BY reconciliation_state;
+SELECT state, outcome, COUNT(*) AS record_count
+FROM sync_bootstrap_review_cases
+WHERE bootstrap_run_id = 'bootstrap-run-id-here'
+GROUP BY state, outcome
+ORDER BY state, outcome;
 ```
 
 Inspect unresolved manual review:
 
 ```sql
-SELECT id, sync_run_id, entity_id, reason, created_at
-FROM sync_review_cases
-WHERE status = 'PENDING'
+SELECT id, bootstrap_run_id, system_id, external_id, reason, created_at
+FROM sync_bootstrap_review_cases
+WHERE state = 'OPEN'
 ORDER BY created_at;
 ```
 
@@ -528,7 +580,7 @@ Inspect the latest complete snapshot:
 SELECT sync_run_id, system_id, entity_id, COUNT(*) AS record_count
 FROM sync_logs
 JOIN polling_runs ON polling_runs.id = sync_logs.polling_run_id
-WHERE polling_runs.status = 'COMPLETE'
+WHERE polling_runs.status = 'SUCCESS'
 GROUP BY sync_run_id, system_id, entity_id
 ORDER BY sync_run_id DESC
 LIMIT 20;
@@ -537,3 +589,24 @@ LIMIT 20;
 Never copy raw Employee rows into shared logs or tickets. Use IDs, counts, states,
 and sanitized field names unless a restricted diagnostic artifact is explicitly
 authorized.
+
+## Planned Poll & Sync queries
+
+Additional generic process definitions, routine target polling, source filters,
+historical backfill, a management API, and management UI remain Planned. No
+operator query in this section implies that those capabilities are Current.
+
+Audit the Current process boundary with an executable label query:
+
+```sql
+SELECT process_name,
+       CASE process_name
+         WHEN 'hr-employees-learning' THEN 'Current'
+         ELSE 'Planned extension'
+       END AS capability_status
+FROM sync_schedules
+ORDER BY process_name;
+```
+
+Rows other than `hr-employees-learning` would be a future extension and are
+Planned, not evidence that the generic capability is available.
