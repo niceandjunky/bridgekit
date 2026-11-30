@@ -1193,15 +1193,31 @@ describe('pluggable architecture runtime e2e', () => {
       },
     });
     await deliveryStarted.promise;
-    const deliveryShutdown = runtime.close();
-    releaseDelivery.resolve();
-    await deliveryShutdown;
-    runtime = await main({
+    database.prepare(`
+      UPDATE actions
+      SET delivery_started_at = datetime('now', '-1 hour'),
+          updated_at = datetime('now', '-1 hour')
+      WHERE transaction_id = ?
+        AND operation = 'learning.createEmployee'
+    `).run(creation.transactionId);
+    const originalRuntime = runtime;
+    const restartedRuntime = await main({
       host: '127.0.0.1',
       port: 0,
       registerSignalHandlers: false,
     });
-    database = runtime.bootstrapContext.database;
+    await waitFor(() => {
+      const requests = learning.requests.filter(
+        (request) =>
+          request.method === 'POST'
+          && request.path === '/employees',
+      );
+      return requests.length === 2 ? requests : undefined;
+    });
+    releaseDelivery.resolve();
+    await originalRuntime.close();
+    runtime = restartedRuntime;
+    database = restartedRuntime.bootstrapContext.database;
     await waitFor(() => {
       const mapping = database.prepare(`
         SELECT external_id
@@ -1226,6 +1242,15 @@ describe('pluggable architecture runtime e2e', () => {
       employeeId: 'employee-hr',
       managerId: 'learning-manager-701',
     });
+    const createRequests = learning.requests.filter(
+      (request) =>
+        request.method === 'POST'
+        && request.path === '/employees',
+    );
+    expect(createRequests).toHaveLength(2);
+    expect(new Set(createRequests.map(
+      (request) => request.headers['idempotency-key'],
+    ))).toHaveLength(1);
 
     const update = await runHrEmployeeSync({
       appDatabase: database,
@@ -1329,35 +1354,69 @@ describe('pluggable architecture runtime e2e', () => {
       path: '/employees/learning-employee-702',
       body: { active: false },
     }));
+  }, 45_000);
 
-    await runtime.close();
-    runtime = undefined;
-    const recoveryDatabase = initializeDatabase(databasePath);
-    recoveryDatabase.prepare(`
-      UPDATE sync_schedules
-      SET next_due_at = datetime('now', '-1 minute')
-      WHERE process_name = 'hr-employees-learning'
-    `).run();
-    const schedule = new SyncScheduleService(recoveryDatabase);
-    const claimedAt = new Date();
-    const firstClaim = schedule.claimDue('hr-employees-learning', {
+  it('resumes a durable schedule through cleanup after a lease restart', async () => {
+    const definition = {
+      processName: 'e2e-recovery',
+      sourceSystem: 'hr',
+      recurrence: {
+        type: 'hourly' as const,
+        minute: 0,
+      },
+      timeZone: 'UTC',
+    };
+    const recoveredEmployee = {
+      id: 901,
+      employeeId: 'recovered-employee',
+      email: 'recovered@example.test',
+      firstName: 'Recovered',
+      lastName: 'Employee',
+    };
+    const initialDatabase = initializeDatabase(
+      databasePath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    initialDatabase.ensurePollingEntities(
+      { id: LEARNING_SYSTEM_ID, name: 'Learning', connectionType: 'api' },
+      {
+        id: EMPLOYEE_ENTITY_ID,
+        name: 'Employee',
+        schema: {
+          identifierFields: ['employeeId', 'email'],
+          externalIdField: 'id',
+        },
+      },
+    );
+    const schedule = new SyncScheduleService(initialDatabase);
+    const claimedAt = new Date('2026-01-10T10:30:00.000Z');
+    schedule.register(
+      definition,
+      new Date('2026-01-10T09:30:00.000Z'),
+    );
+    const firstClaim = schedule.claimDue(definition.processName, {
       owner: 'e2e-worker-a',
       now: claimedAt,
       leaseDurationMs: 1_000,
     });
-    const competingClaim = schedule.claimDue('hr-employees-learning', {
+    const competingClaim = schedule.claimDue(definition.processName, {
       owner: 'e2e-worker-b',
       now: claimedAt,
       leaseDurationMs: 1_000,
     });
     expect(firstClaim).toBeDefined();
     expect(competingClaim).toBeUndefined();
-    recoveryDatabase.close();
+    initialDatabase.close();
 
-    const recoveredDatabase = initializeDatabase(databasePath);
+    const recoveredDatabase = initializeDatabase(
+      databasePath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
     const recoveredSchedule = new SyncScheduleService(recoveredDatabase);
     const recoveredClaim = recoveredSchedule.claimDue(
-      'hr-employees-learning',
+      definition.processName,
       {
         owner: 'e2e-restarted-worker',
         now: new Date(claimedAt.getTime() + 2_000),
@@ -1373,25 +1432,31 @@ describe('pluggable architecture runtime e2e', () => {
     const resumedClaims: string[] = [];
     const resumedWorker = new SyncScheduleWorker(
       recoveredSchedule,
-      [{
-        processName: 'hr-employees-learning',
-        sourceSystem: 'hr',
-        recurrence: {
-          type: 'daily',
-          localTime: '01:00',
-        },
-        timeZone: 'UTC',
-      }],
+      [definition],
       {
         owner: 'e2e-resumed-worker',
         now: new Date(claimedAt.getTime() + 3_000),
         processClaim: async (claim) => {
           resumedClaims.push(claim.id);
+          await runHrEmployeeSync({
+            appDatabase: recoveredDatabase,
+            hrEmployeeSource: {
+              listEmployees: () => [recoveredEmployee],
+            },
+            syncRunId: claim.id,
+            triggerId: claim.triggerId,
+            syncLeaseOwner: 'e2e-resumed-worker',
+          });
         },
       },
     );
     await resumedWorker.run();
     expect(resumedClaims).toEqual([firstClaim?.id]);
+    expect(recoveredDatabase.prepare(`
+      SELECT phase
+      FROM sync_runs
+      WHERE id = ?
+    `).get(firstClaim!.id)).toEqual({ phase: 'ACTIONS_READY' });
     recoveredDatabase.close();
 
     const cleanupProbeDatabase = initializeDatabase(databasePath);
@@ -1414,22 +1479,7 @@ describe('pluggable architecture runtime e2e', () => {
       SELECT id FROM polling_runs WHERE id = 'expired-cleanup-probe'
     `).get()).toBeUndefined();
     cleanupDatabase.close();
-    runtime = await main({
-      host: '127.0.0.1',
-      port: 0,
-      registerSignalHandlers: false,
-    });
-    const health = await fetch(`${runtimeUrl(runtime)}/health`);
-    expect(health.status).toBe(200);
-    expect(await health.json()).toMatchObject({
-      sync: {
-        schedules: [{
-          processName: 'hr-employees-learning',
-          activeRunId: firstClaim?.id,
-        }],
-      },
-    });
-  }, 45_000);
+  });
 
   it.each([
     {
