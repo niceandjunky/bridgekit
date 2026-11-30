@@ -7,7 +7,12 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import type { DatabaseConnection } from '../engine/persistence/database.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../engine/persistence/database.js';
+import { SyncScheduleService } from '../engine/sync/schedule.js';
+import { runCleanupWorker } from '../engine/workers/cleanup-worker.js';
 import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
@@ -1216,6 +1221,69 @@ describe('pluggable architecture runtime e2e', () => {
       path: '/employees/learning-employee-702',
       body: { active: false },
     }));
+
+    await runtime.close();
+    runtime = undefined;
+    const recoveryDatabase = initializeDatabase(databasePath);
+    recoveryDatabase.prepare(`
+      UPDATE sync_schedules
+      SET next_due_at = datetime('now', '-1 minute')
+      WHERE process_name = 'hr-employees-learning'
+    `).run();
+    const schedule = new SyncScheduleService(recoveryDatabase);
+    const claimedAt = new Date();
+    const firstClaim = schedule.claimDue('hr-employees-learning', {
+      owner: 'e2e-worker-a',
+      now: claimedAt,
+      leaseDurationMs: 1_000,
+    });
+    const competingClaim = schedule.claimDue('hr-employees-learning', {
+      owner: 'e2e-worker-b',
+      now: claimedAt,
+      leaseDurationMs: 1_000,
+    });
+    expect(firstClaim).toBeDefined();
+    expect(competingClaim).toBeUndefined();
+    recoveryDatabase.close();
+
+    const recoveredDatabase = initializeDatabase(databasePath);
+    const recoveredSchedule = new SyncScheduleService(recoveredDatabase);
+    const recoveredClaim = recoveredSchedule.claimDue(
+      'hr-employees-learning',
+      {
+        owner: 'e2e-restarted-worker',
+        now: new Date(claimedAt.getTime() + 2_000),
+        leaseDurationMs: 1_000,
+      },
+    );
+    expect(recoveredClaim?.id).toBe(firstClaim?.id);
+    recoveredSchedule.releaseForRetry(
+      recoveredClaim!.id,
+      'e2e-restarted-worker',
+      new Error('simulated restart handoff'),
+    );
+    recoveredDatabase.close();
+
+    await runCleanupWorker({
+      dbPath: databasePath,
+      retentionDays: 30,
+      syncRetentionDays: 30,
+    });
+    runtime = await main({
+      host: '127.0.0.1',
+      port: 0,
+      registerSignalHandlers: false,
+    });
+    const health = await fetch(`${runtimeUrl(runtime)}/health`);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({
+      sync: {
+        schedules: [{
+          processName: 'hr-employees-learning',
+          activeRunId: firstClaim?.id,
+        }],
+      },
+    });
   }, 30_000);
 
   it.each([

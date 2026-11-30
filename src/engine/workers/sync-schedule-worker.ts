@@ -12,6 +12,7 @@ import {
 } from '../contracts/sync-schedule.js';
 import { initializeDatabase } from '../persistence/database.js';
 import { SyncScheduleService } from '../sync/schedule.js';
+import { errorCategory } from '../error-category.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 
@@ -27,7 +28,6 @@ export interface SyncScheduleWorkerOptions {
   processBootstrap?: () => Promise<void>;
   logger?: ScheduleWorkerLogger;
 }
-
 export interface SyncScheduleWorkerData {
   dbPath: string;
   schedules: readonly SyncScheduleDefinition[];
@@ -113,7 +113,7 @@ export class SyncScheduleWorker {
             controller.abort(error);
             this.logger.error(
               `[sync-schedule-worker] FAILED to renew Sync Run ` +
-                `${claimedRun.id}; reason=${errorType(error)}`,
+                `${claimedRun.id}; reason=${errorCategory(error)}`,
             );
           }
         }, Math.max(1, Math.floor(this.leaseDurationMs / 3)));
@@ -134,13 +134,13 @@ export class SyncScheduleWorker {
           } catch (retryError) {
             this.logger.error(
               `[sync-schedule-worker] FAILED to release Sync Run ${run.id}; ` +
-                `reason=${errorType(retryError)}`,
+                `reason=${errorCategory(retryError)}`,
             );
           }
         }
         this.logger.error(
           `[sync-schedule-worker] FAILED for ${definition.processName}; ` +
-            `reason=${errorType(error)}`,
+            `reason=${errorCategory(error)}`,
         );
       }
     }
@@ -197,7 +197,7 @@ export async function runSyncScheduleWorker(
     ).run();
   } catch (error) {
     console.error(
-      `[sync-schedule-worker] FAILED to run; reason=${errorType(error)}`,
+      `[sync-schedule-worker] FAILED to run; reason=${errorCategory(error)}`,
     );
     return 0;
   } finally {
@@ -253,11 +253,7 @@ if (parentPort) {
     ))
     .catch((error) => {
       console.error(
-        `[sync-schedule-worker] FAILED; reason=${errorType(error)}`,
+        `[sync-schedule-worker] FAILED; reason=${errorCategory(error)}`,
       );
     });
-}
-
-function errorType(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
 }

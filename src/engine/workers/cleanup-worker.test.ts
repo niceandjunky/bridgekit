@@ -41,10 +41,11 @@ describe('cleanup worker', () => {
         ('retained', 'hr', 'employee-updated', 'retained-source', '{}',
          datetime('now', '-1 day'));
       INSERT INTO actions (
-        id, transaction_id, action_index, target_system, transformed_payload
+        id, transaction_id, action_index, target_system, transformed_payload,
+        status
       ) VALUES
-        ('expired-action', 'expired', 0, 'learning', '{}'),
-        ('retained-action', 'retained', 0, 'learning', '{}');
+        ('expired-action', 'expired', 0, 'learning', '{}', 'SUCCESS'),
+        ('retained-action', 'retained', 0, 'learning', '{}', 'SUCCESS');
       INSERT INTO results (
         id, transaction_id, action_index, status
       ) VALUES
@@ -190,9 +191,10 @@ describe('cleanup worker', () => {
       INSERT INTO entities (id, name, zod_schema)
       VALUES ('entity-employee', 'Employee', '{}');
       INSERT INTO triggers (
-        id, source_system, event_type, source_id, raw_payload
+        id, source_system, event_type, source_id, raw_payload, created_at
       ) VALUES (
-        'pending-trigger', 'hr', 'sync-schedule', 'pending', '{}'
+        'pending-trigger', 'hr', 'sync-schedule', 'pending', '{}',
+        datetime('now', '-40 days')
       );
       INSERT INTO sync_schedules (
         process_name, source_system, event_type, recurrence, time_zone,
@@ -262,6 +264,9 @@ describe('cleanup worker', () => {
       { id: 'pending-snapshot' },
       { id: 'review-snapshot' },
     ]);
+    expect(cleaned.prepare(
+      'SELECT id FROM triggers WHERE id = ?',
+    ).all('pending-trigger')).toEqual([{ id: 'pending-trigger' }]);
     cleaned.close();
   });
 });

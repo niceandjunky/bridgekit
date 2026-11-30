@@ -21,6 +21,7 @@ import {
   initializeAppPersistence,
   type AppPersistence,
 } from '../persistence/database.js';
+import { errorCategory } from '../error-category.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -72,7 +73,10 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     );
 
   } catch (error) {
-    console.error('[cleanup-worker] Fatal error in cleanup worker:', error);
+    console.error(
+      `[cleanup-worker] Fatal error in cleanup worker; ` +
+        `reason=${errorCategory(error)}`,
+    );
     if (db) {
       recordWorkerFailureBestEffort(db, 'cleanup', error);
     }
@@ -92,6 +96,9 @@ if (parentPort) {
       cleanupWorkerDataSchema.parse(workerData),
     ))
     .catch((error) => {
-    console.error('[cleanup-worker] Unhandled error:', error);
+      console.error(
+        `[cleanup-worker] Unhandled error; ` +
+          `reason=${errorCategory(error)}`,
+      );
   });
 }
