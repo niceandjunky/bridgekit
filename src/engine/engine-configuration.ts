@@ -14,6 +14,7 @@ const positiveIntegerSchema = z.number().int().positive();
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 
 const engineRuntimePolicySchema = z.object({
+  role: z.enum(['all', 'http', 'workers']).default('all'),
   processingIntervalSeconds: positiveIntegerSchema,
   triggerProcessingMaxAttempts: positiveIntegerSchema,
   actionDeliveryMaxAttempts: positiveIntegerSchema,

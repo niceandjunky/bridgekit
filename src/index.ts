@@ -15,11 +15,18 @@ export type {
   AppPersistenceOptions,
   DatabaseConnection,
 } from './engine/persistence/database.js';
-export { bootstrap } from './systems/bootstrap.js';
 export {
   defineEngineConfiguration,
   validateEngineConfiguration,
 } from './engine/engine-configuration.js';
+export { createEngine } from './server.js';
+export type {
+  CreateEngineOptions,
+} from './server.js';
+export type {
+  Engine,
+  EngineRuntimeRole,
+} from './engine/engine-runtime.js';
 export {
   createEmployeeBootstrapProcess,
   runEmployeeBootstrap,
@@ -47,12 +54,6 @@ export {
 export {
   ProcessReactionRegistry,
 } from './engine/contracts/process-reaction.js';
-export type {
-  BootstrapContext,
-  BootstrapOptions,
-  BootstrapWorker,
-  ValidatedBootstrapConfig,
-} from './systems/bootstrap.js';
 export type {
   AppDatabaseConfiguration,
   EngineConfiguration,

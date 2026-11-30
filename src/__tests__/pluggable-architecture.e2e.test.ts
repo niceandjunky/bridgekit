@@ -952,10 +952,11 @@ describe('pluggable architecture runtime e2e', () => {
       host: '127.0.0.1',
       port: 0,
       registerSignalHandlers: false,
-      bootstrapApplication: () => bootstrap({
+      bootstrapApplication: ({ startWorkers }) => bootstrap({
         contribution: hostContribution,
         processReactionModule: contributionModule,
         actionDeliveryDriverModule: contributionModule,
+        startWorkers,
       }),
     });
 

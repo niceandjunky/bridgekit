@@ -154,6 +154,7 @@ export interface BootstrapDependencies {
 
 export interface BootstrapOptions {
   configuration?: EngineConfigurationInput;
+  validatedConfiguration?: EngineConfiguration;
   contribution?: HostContributionInput;
   processReactionModule?: string;
   actionDeliveryDriverModule?: string;
@@ -162,6 +163,7 @@ export interface BootstrapOptions {
   environment?: Readonly<Record<string, string | undefined>>;
   workerJobs?: readonly BootstrapWorker[];
   syncSchedules?: readonly SyncScheduleDefinition[];
+  startWorkers?: boolean;
   dependencies?: Partial<BootstrapDependencies>;
 }
 
@@ -373,10 +375,21 @@ export function getSystemConnection(
 export async function bootstrap(
   options: BootstrapOptions = {},
 ): Promise<BootstrapContext> {
-  const compatibility = options.configuration === undefined
+  if (
+    options.configuration !== undefined
+    && options.validatedConfiguration !== undefined
+  ) {
+    throw new Error(
+      'Bootstrap accepts either configuration or validatedConfiguration',
+    );
+  }
+  const hasExplicitConfiguration =
+    options.configuration !== undefined
+    || options.validatedConfiguration !== undefined;
+  const compatibility = !hasExplicitConfiguration
     ? await import('./contribution.js')
     : undefined;
-  const compatibilityEnvironment = options.configuration === undefined
+  const compatibilityEnvironment = !hasExplicitConfiguration
     ? await import('../env.js')
     : undefined;
   let syncSchedules = options.syncSchedules ?? [];
@@ -399,17 +412,26 @@ export async function bootstrap(
   let engineConfiguration: EngineConfiguration | undefined;
   let registryConfiguration: RegistryConfiguration | undefined;
   let workerRegistryConfiguration: RegistryConfiguration | undefined;
-  let entityPersistence = options.configuration === undefined
+  let entityPersistence = !hasExplicitConfiguration
     ? getEntityPersistenceContribution(
         compatibility!.bridgekitSystemContribution,
       )
     : undefined;
-  let registry = options.configuration === undefined
+  let registry = !hasExplicitConfiguration
     ? options.registry ?? compatibility!.bridgekitSystemRegistry
     : undefined;
   try {
-    if (options.configuration !== undefined) {
-      engineConfiguration = defineEngineConfiguration(options.configuration);
+    if (hasExplicitConfiguration) {
+      const configuration = options.validatedConfiguration
+        ?? (
+          options.configuration === undefined
+            ? undefined
+            : defineEngineConfiguration(options.configuration)
+        );
+      if (configuration === undefined) {
+        throw new Error('Explicit Engine Configuration is required');
+      }
+      engineConfiguration = configuration;
       const declaredContribution = engineConfiguration.integration;
       workerRegistryConfiguration =
         registryConfigurationFromContribution(declaredContribution);
@@ -719,6 +741,7 @@ export async function bootstrap(
       operationRegistry,
       mockOutbound,
       engineConfiguration?.policy ?? {
+        role: 'all',
         processingIntervalSeconds:
           compatibilityEnvironment!.config.processingIntervalSeconds,
         triggerProcessingMaxAttempts:
@@ -774,7 +797,9 @@ export async function bootstrap(
       root: workerRoot,
       jobs: workers,
     });
-    await scheduler.start();
+    if (options.startWorkers !== false) {
+      await scheduler.start();
+    }
   } catch (error) {
     if (typeof scheduler !== 'undefined') {
       try {
