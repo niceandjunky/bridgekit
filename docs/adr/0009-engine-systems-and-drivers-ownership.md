@@ -3,7 +3,7 @@
 > **Audience:** Maintainers restructuring Bridgekit for host-owned integrations
 > and a future engine package split.
 
-**Status:** Accepted and implemented
+**Status:** Accepted; partially implemented
 **Date:** 2026-11-28  
 **Authors:** @niceandjunky, Copilot  
 **Related:** ADR-0001, ADR-0005, ADR-0006, ADR-0007, ADR-0008
@@ -87,6 +87,31 @@ vendors.
 Engine database rows, Fastify internals, Bree jobs, worker classes, and concrete
 host materializers are private implementation details.
 
+### Standard runtime boundary
+
+Fastify and Bree belong to the Engine runtime rather than to a Client Project
+or a separate transport-hosting package. They are direct Engine dependencies,
+and the Engine owns HTTP listening, worker scheduling, startup, and shutdown.
+Fastify server/request/reply objects, Bree scheduler/job objects, and concrete
+workers remain outside the public API.
+
+The Engine lifecycle is constructed from validated Engine Configuration and
+provides Engine-owned start and stop operations. Runtime configuration selects
+`all`, `http`, or `workers` roles so the same package can run one combined
+process or separate HTTP and worker processes without changing ownership.
+Combined startup is atomic: a failure in either required component stops
+resources created by that startup attempt.
+
+Client Projects contribute configuration and integrations. They do not install
+Fastify or Bree separately, register raw scheduler jobs, or attach unrelated
+HTTP routes/plugins to the Engine-owned listener. Alternate HTTP frameworks or
+schedulers are not currently required and do not justify additional hosting
+packages.
+
+This ownership decision is accepted. The public lifecycle API and runtime role
+selection are not yet implemented; the physical publication and extraction of
+the Engine package also remain deferred.
+
 ### Durable Actions and Drivers
 
 A durable Action has an extensible, namespaced operation key and an opaque
@@ -152,6 +177,21 @@ vendor implementations.
 
 Rejected because authentication, pagination, retry classification, and
 transport composition would be duplicated across domains.
+
+### Move HTTP and worker hosting into separate packages
+
+Rejected for the target product because there is no current requirement for
+alternate HTTP frameworks or schedulers. Separate hosting packages would make
+each Client Project assemble lifecycle and failure policy without improving a
+required deployment scenario. Runtime roles provide split-process deployment
+within one Engine package.
+
+### Make Client Projects own Fastify or Bree
+
+Rejected because every client would need to coordinate compatible dependency
+versions, process startup, worker isolation, signal handling, and shutdown.
+Framework objects are also inappropriate public extension points for
+Client Projects.
 
 ### Make the engine own every canonical entity table
 

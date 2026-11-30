@@ -12,7 +12,7 @@ inside the current package.
 
 | Area | Owns | Must not own |
 | --- | --- | --- |
-| Engine | HTTP durability, TAR persistence, Trigger Processing, Action Delivery, durable retries, workers, cleanup, health, and reusable generic transport capabilities | Concrete Systems, vendor details, or project-specific business rules |
+| Engine | Standard HTTP and worker hosting, HTTP durability, TAR persistence, Trigger Processing, Action Delivery, durable retries, workers, cleanup, health, and reusable generic transport capabilities | Concrete Systems, vendor details, project-specific business rules, or publicly exposed framework internals |
 | Systems | Business semantics, Canonical Entity Definitions, System Entity Contracts, source Business Events, target Process Reactions, and System-specific synchronization policy | Worker scheduling, durable TAR orchestration, or generic transport mechanics |
 | Drivers | Vendor-specific wire formats, endpoints, authentication variations, pagination, response envelopes, and external transport behavior | Domain translation, matching policy, durable retries, or TAR persistence |
 
@@ -25,6 +25,32 @@ APP is a special platform-owned canonical model area, not another external
 System. Canonical definitions may be organized below APP, while APP Database
 operations and entity materialization remain separate from System business
 rules and external drivers.
+
+## Standard runtime boundary
+
+The target Engine package owns the standard process runtime. Fastify supplies
+the Engine's HTTP host and Bree supplies its isolated background-work runtime;
+both are direct Engine dependencies and private implementation details. Client
+Projects do not install, configure, type against, or extend Fastify or Bree
+directly.
+
+The target public lifecycle starts from validated Engine Configuration and
+exposes Engine-owned construction, start, and stop operations rather than
+Fastify server or Bree scheduler objects. Engine Configuration selects whether
+one process runs `all`, `http`, or `workers`, allowing the same package to scale
+across processes without creating separate transport-hosting packages. Combined
+startup is atomic: failure to initialize a required component stops resources
+already created by that attempt.
+
+Engine-owned Fastify routes accept Bridgekit HTTP input and expose health.
+Client application routes belong to another service. Engine-owned Bree tasks
+execute Trigger Processing, Action Delivery, cleanup, and registered
+schedules. Client Projects contribute declarative Processes, Drivers,
+schedules, and migrations; they do not register raw jobs.
+
+The package and lifecycle boundary above is the accepted target. The current
+repository still publishes one package and currently starts HTTP and workers in
+one process; role selection and the public lifecycle API remain Planned.
 
 ### Current source layout
 
@@ -172,8 +198,10 @@ operation without compatibility operation identifiers, host-specific operation
 unions, or host materialization branches.
 
 The public seam is intentionally narrower than the implementation. Database
-rows, Fastify request internals, Bree jobs, concrete worker classes, and
-host-specific materialization details are private to their owners.
+rows, Fastify request internals and server objects, Bree jobs and scheduler
+objects, concrete worker classes, and host-specific materialization details are
+private to their owners. A package dependency is therefore not a public
+extension contract.
 
 Generic API behavior is built by composing reusable authentication, pagination,
 response classification, rate-limit, and retry-hint capabilities. Vendor
