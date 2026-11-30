@@ -2399,7 +2399,9 @@ class SqliteAppPersistence implements AppPersistence {
       log.observation_metadata,
     );
     const sourceVersion = sourceVersionFromObservation(observationMetadata);
-    const observed = observationMetadata === undefined
+    const observed = desired.desireGeneration !== undefined
+      ? { accepted: true, generation: desired.desireGeneration, superseded: false }
+      : observationMetadata === undefined
       ? undefined
       : this.recordDesireObservation({
           entityId,
@@ -2416,6 +2418,29 @@ class SqliteAppPersistence implements AppPersistence {
           }),
         });
     if (observed?.accepted === false) return false;
+    if (desired.desireGeneration !== undefined) {
+      const bound = this.database.prepare(`
+        UPDATE desire_observations
+        SET internal_id = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = ?
+          AND source_system_id = ?
+          AND source_external_id = ?
+          AND target_system_id = ?
+          AND generation = ?
+          AND (internal_id IS NULL OR internal_id = ?)
+      `).run(
+        desired.internalId,
+        entityId,
+        log.system_id,
+        log.external_id,
+        desired.targetSystemId,
+        desired.desireGeneration,
+        desired.internalId,
+      );
+      if (bound.changes !== 1) {
+        return false;
+      }
+    }
     this.database.prepare(`
       INSERT INTO desired_projections (
         entity_id, internal_id, source_system_id, source_external_id,
@@ -2720,11 +2745,11 @@ class SqliteAppPersistence implements AppPersistence {
   }
 
   public isActionEligibleForDelivery(actionId: string): boolean {
-    const action = this.database.prepare(`
+    const     action = this.database.prepare(`
       SELECT
         desire_entity_id, desire_source_system_id,
         desire_source_external_id, desire_target_system_id,
-        desire_generation, status
+        desire_generation, status, delivery_phase
       FROM actions
       WHERE id = ?
     `).get(actionId) as {
@@ -2734,6 +2759,7 @@ class SqliteAppPersistence implements AppPersistence {
       desire_target_system_id: string | null;
       desire_generation: number | null;
       status: string;
+      delivery_phase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
     } | undefined;
     if (
       action === undefined ||
@@ -2760,6 +2786,7 @@ class SqliteAppPersistence implements AppPersistence {
     ) as { generation: number } | undefined;
     if (current !== undefined && current.generation !== action.desire_generation) {
       if (action.status === 'PROCESSING') return true;
+      if (action.delivery_phase === 'MAPPING_PERSISTENCE') return true;
       const latest = this.database.prepare(`
         SELECT ambiguous
         FROM action_delivery_attempts

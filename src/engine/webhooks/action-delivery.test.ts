@@ -269,6 +269,89 @@ describe('ActionDelivery', () => {
     `).get(correctedTransactionId)).toEqual({ status: 'SUCCESS' });
   });
 
+  it('settles interrupted mapping persistence before its correction', async () => {
+    const logger = new TARLogger();
+    const oldTransactionId = addAction(logger, {
+      mappingIntent: {
+        entityId: 'entity-employee',
+        internalId: 'employee-504',
+        targetSystem: 'learning',
+      },
+    });
+    const identity = {
+      entityId: 'entity-employee',
+      internalId: 'employee-504',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '504',
+      targetSystemId: 'system-learning',
+      observedAt: '2026-11-29T06:00:00.000Z',
+      completeSnapshot: false,
+      desiredSignature: 'old',
+      sourceVersion: '2026-11-29T06:00:00.000Z',
+    };
+    db.recordDesireObservation(identity);
+    db.linkActionToDesire({
+      transactionId: oldTransactionId,
+      actionIndex: 0,
+      entityId: identity.entityId,
+      internalId: identity.internalId,
+      sourceSystemId: identity.sourceSystemId,
+      sourceExternalId: identity.sourceExternalId,
+      targetSystemId: identity.targetSystemId,
+      generation: 1,
+    });
+    db.prepare(`
+      UPDATE actions
+      SET
+        status = 'PROCESSING',
+        delivery_phase = 'MAPPING_PERSISTENCE',
+        delivery_started_at = '2000-01-01 00:00:00',
+        delivery_attempts = 1,
+        delivery_external_id = 'learning-504'
+      WHERE transaction_id = ?
+    `).run(oldTransactionId);
+    db.recordDesireObservation({
+      ...identity,
+      observedAt: '2026-11-30T06:00:00.000Z',
+      sourceVersion: '2026-11-30T06:00:00.000Z',
+      desiredSignature: 'corrected',
+    });
+    const correctedTransactionId = addAction(logger);
+    db.linkActionToDesire({
+      transactionId: correctedTransactionId,
+      actionIndex: 0,
+      entityId: identity.entityId,
+      internalId: identity.internalId,
+      sourceSystemId: identity.sourceSystemId,
+      sourceExternalId: identity.sourceExternalId,
+      targetSystemId: identity.targetSystemId,
+      generation: 2,
+    });
+    let deliveries = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return { status: 'success' };
+      },
+    });
+
+    await delivery.processPending();
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(deliveries).toBe(1);
+    expect(db.prepare(`
+      SELECT transaction_id, status
+      FROM actions
+      ORDER BY created_at
+    `).all()).toEqual([
+      { transaction_id: oldTransactionId, status: 'SUCCESS' },
+      { transaction_id: correctedTransactionId, status: 'SUCCESS' },
+    ]);
+  });
+
   it('never delivers an Action already superseded by a newer generation', async () => {
     const logger = new TARLogger();
     const transactionId = addAction(logger);

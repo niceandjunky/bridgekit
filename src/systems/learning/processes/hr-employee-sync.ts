@@ -162,6 +162,7 @@ export async function runHrEmployeeSync(
     sourceLogs.map(({ external_id }) => external_id),
   );
   const supersededSourceExternalIds = new Set<string>();
+  const acceptedDesireGenerations = new Map<string, number>();
   const managerRecords = sourceLogs.map((log) => ({
     log,
     sourceSystemRecordId: log.external_id,
@@ -220,6 +221,10 @@ export async function runHrEmployeeSync(
         }),
       });
       if (!observation.accepted) continue;
+      acceptedDesireGenerations.set(
+        sourceLog.external_id,
+        observation.generation,
+      );
       if (observation.superseded) {
         supersededSourceExternalIds.add(sourceLog.external_id);
       }
@@ -550,6 +555,9 @@ export async function runHrEmployeeSync(
         projection: record.desiredProjection,
         deliveredProjection: record.deliveredProjection,
         sourcePresent: true,
+        desireGeneration: acceptedDesireGenerations.get(
+          record.sourceSystemRecordId,
+        ),
       });
     }
     for (const absence of employeeRepository.planEmployeeAbsences(

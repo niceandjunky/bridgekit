@@ -110,6 +110,7 @@ export function parseHrEmployeeInbound(
     const {
       systemRecordId: _systemRecordId,
       managerSystemRecordId,
+      sourceVersion: _sourceVersion,
       ...changes
     } =
       canonical;

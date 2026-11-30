@@ -324,6 +324,62 @@ describe('TriggerProcessor', () => {
     `).get(transactionId)).toEqual({ count: 0 });
   });
 
+  it('keeps all Actions from one observation on the same generation', async () => {
+    const event = uniqueSystem();
+    registerAdapter('hr', event, {
+      name: `${event}-batch`,
+      targetSystem: 'learning',
+      prepare(trigger) {
+        return trigger.payload;
+      },
+      transform() {
+        const desireIntent = {
+          entityId: 'entity-employee',
+          internalId: 'employee-403',
+          sourceSystem: 'hr',
+          sourceExternalId: '403',
+          sourceVersion: '2026-11-30T06:00:00.000Z',
+        };
+        return [
+          {
+            operation: 'learning.updateEmployee',
+            targetId: 'learning-403',
+            payload: { email: 'new@example.com' },
+            desireIntent,
+          },
+          {
+            operation: 'learning.updateEmployee',
+            targetId: 'learning-403',
+            payload: { department: 'Research' },
+            desireIntent,
+          },
+        ];
+      },
+    });
+    const transactionId = insertTrigger('hr', event, {
+      data: { id: 403, email: 'new@example.com', department: 'Research' },
+    });
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(
+        undefined,
+        createProcessReactionRegistry(),
+      ),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT desire_generation
+      FROM actions
+      WHERE transaction_id = ?
+      ORDER BY action_index
+    `).all(transactionId)).toEqual([
+      { desire_generation: 1 },
+      { desire_generation: 1 },
+    ]);
+  });
+
   it('persists a Process Reaction batch as one complete Action set', async () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', {

@@ -158,6 +158,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
       payload: {
         data: {
           id: 42,
+          version: 2,
         },
       },
     };

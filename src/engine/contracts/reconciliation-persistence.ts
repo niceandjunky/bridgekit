@@ -28,6 +28,7 @@ export interface ReconciliationDesiredProjection {
   projection: Readonly<Record<string, unknown>>;
   deliveredProjection?: Readonly<Record<string, unknown>>;
   sourcePresent: boolean;
+  desireGeneration?: number;
 }
 
 export interface ReconciliationPersistence {

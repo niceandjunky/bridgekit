@@ -214,6 +214,7 @@ export class TriggerProcessor {
           };
         }
         const desire = this.recordDesireObservation(
+          trigger,
           action,
           materializedOperation,
           internalId,
@@ -313,6 +314,7 @@ export class TriggerProcessor {
   }
 
   private recordDesireObservation(
+    trigger: ProcessReactionTrigger,
     action: { targetSystem: string },
     operation: ProcessReactionOutput,
     internalId: string | undefined,
@@ -374,11 +376,7 @@ export class TriggerProcessor {
         : { sourceVersion: desireIntent.sourceVersion }),
       observedAt: new Date().toISOString(),
       completeSnapshot: false,
-      desiredSignature: JSON.stringify({
-        operation: operation.operation,
-        targetId: operation.targetId,
-        payload: operation.payload,
-      }),
+      desiredSignature: JSON.stringify(trigger.payload),
     });
     return {
       ...observed,
