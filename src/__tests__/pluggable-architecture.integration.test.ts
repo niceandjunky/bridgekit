@@ -38,7 +38,7 @@ import {
 } from '../systems/app/entity-persistence.js';
 
 const HR_SYSTEM_ID = 'system-hr';
-const LEARNING_SYSTEM_ID = 'learning';
+const LEARNING_SYSTEM_ID = 'system-learning';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
 
 function initializeDatabase(dbPath?: string): DatabaseConnection {
@@ -95,9 +95,17 @@ function seedLearningSnapshot(
     ON CONFLICT(id) DO NOTHING
   `).run(LEARNING_SYSTEM_ID);
   database.prepare(`
+    INSERT INTO polling_runs (
+      id, system_id, entity_id, record_count, status
+    ) VALUES ('learning-polling-run-1', ?, ?, 1, 'SUCCESS')
+    ON CONFLICT(id) DO NOTHING
+  `).run(LEARNING_SYSTEM_ID, EMPLOYEE_ENTITY_ID);
+  database.prepare(`
     INSERT INTO sync_logs (
-      id, system_id, entity_id, external_id, identifier, payload, sync_run_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      id, system_id, entity_id, external_id, identifier, payload,
+      identity_projection, transfer_projection, source_representation,
+      observation_metadata, sync_run_id, polling_run_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     `learning-${externalId}`,
     LEARNING_SYSTEM_ID,
@@ -105,7 +113,12 @@ function seedLearningSnapshot(
     externalId,
     employee.email,
     JSON.stringify(employee),
+    JSON.stringify(employee),
+    JSON.stringify(employee),
+    JSON.stringify(employee),
+    '{}',
     'learning-snapshot-1',
+    'learning-polling-run-1',
   );
 }
 
@@ -270,8 +283,8 @@ describe('pluggable architecture integration', () => {
     });
 
     expect(result).toMatchObject({
-      matchedCount: 2,
-      unmappedCount: 1,
+      matchedCount: 3,
+      unmappedCount: 0,
       pendingManualReviewCount: 5,
       policySatisfied: false,
       status: 'PARTIAL',
@@ -282,9 +295,8 @@ describe('pluggable architecture integration', () => {
       GROUP BY reconciliation_state
       ORDER BY reconciliation_state
     `).all()).toEqual([
-      { reconciliation_state: 'MAPPED', count: 2 },
+      { reconciliation_state: 'MAPPED', count: 3 },
       { reconciliation_state: 'PENDING_MANUAL_REVIEW', count: 5 },
-      { reconciliation_state: 'UNMAPPED', count: 1 },
     ]);
     expect(database.prepare(`
       SELECT external_id, reconciliation_state
@@ -305,7 +317,7 @@ describe('pluggable architecture integration', () => {
       },
       {
         external_id: '4',
-        reconciliation_state: 'UNMAPPED',
+        reconciliation_state: 'MAPPED',
       },
       {
         external_id: 'conflict-learning-a',
@@ -484,9 +496,17 @@ describe('pluggable architecture integration', () => {
     ]);
 
     database.prepare(`
+        INSERT INTO polling_runs (
+          id, system_id, entity_id, record_count, status
+        ) VALUES ('learning-polling-run-2', ?, ?, 1, 'SUCCESS')
+    `).run(LEARNING_SYSTEM_ID, EMPLOYEE_ENTITY_ID);
+
+    database.prepare(`
       INSERT INTO sync_logs (
-        id, system_id, entity_id, external_id, identifier, payload, sync_run_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          id, system_id, entity_id, external_id, identifier, payload,
+          identity_projection, transfer_projection, source_representation,
+          observation_metadata, sync_run_id, polling_run_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       'authority-learning-latest',
       LEARNING_SYSTEM_ID,
@@ -499,7 +519,27 @@ describe('pluggable architecture integration', () => {
         firstName: 'Avery',
         lastName: 'Target',
       }),
+      JSON.stringify({
+        id: 'authority-learning',
+        email: 'different@example.test',
+        firstName: 'Avery',
+        lastName: 'Target',
+      }),
+      JSON.stringify({
+        id: 'authority-learning',
+        email: 'different@example.test',
+        firstName: 'Avery',
+        lastName: 'Target',
+      }),
+      JSON.stringify({
+        id: 'authority-learning',
+        email: 'different@example.test',
+        firstName: 'Avery',
+        lastName: 'Target',
+      }),
+      '{}',
       'learning-snapshot-2',
+      'learning-polling-run-2',
     );
 
     await reconcileEmployeeRecords({
@@ -659,9 +699,9 @@ describe('pluggable architecture integration', () => {
     const canonicalEmployeeId = (
       JSON.parse(action.mapping_intent) as { internalId: string }
     ).internalId;
-    vi.spyOn(appClient, 'replaceMapping').mockRejectedValueOnce(
+    vi.spyOn(appClient, 'persistDeliveryState').mockRejectedValueOnce(
       new AppClientError(
-        'replaceMapping',
+        'persistDeliveryState',
         'DATABASE_UNAVAILABLE',
         new Error('temporary APP write failure'),
       ),

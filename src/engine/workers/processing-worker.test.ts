@@ -37,12 +37,6 @@ describe('runProcessingWorker', () => {
       personEmployeeEntityPersistence,
     );
     db.prepare(`
-      INSERT INTO systems (id, name, type) VALUES ('learning', 'Learning', 'mysql')
-    `).run();
-    db.prepare(`
-      INSERT INTO entities (id, name, zod_schema) VALUES ('entity-employee', 'Employee', '{}')
-    `).run();
-    db.prepare(`
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, idempotency_key
       ) VALUES (
