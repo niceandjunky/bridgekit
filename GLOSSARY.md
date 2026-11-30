@@ -6,6 +6,46 @@
 
 ## Core Concepts
 
+### Bridgekit Engine
+
+The reusable Bridgekit runtime responsible for hosting, lifecycle
+orchestration, persistence, public extension contracts, scheduling, delivery,
+and retry behavior. It contains no declaration for a particular business
+domain, System, entity, event, vendor, or client environment.
+
+The Engine starts and stops the standard HTTP and background-work runtimes and
+exposes their lifecycle through Engine-owned contracts. Its hosting
+implementation is private; Client Projects contribute integrations rather than
+framework resources or scheduler jobs.
+
+### Client Project
+
+A project that supplies configuration and contributions that specialise the
+Bridgekit Engine for one organisation's business integrations. It does not own
+the Engine's standard HTTP or background-worker lifecycle.
+
+### Integration Definition
+
+The client-owned declaration of one or more business integrations. It may
+compose System Definitions, System Connections, Canonical Entity Definitions,
+Event and Action contracts, Adapters, Sync Process Definitions, and
+vendor-specific Action Delivery Drivers.
+
+_Avoid:_ Business Rules as the package-boundary term. It is useful only as
+informal shorthand because it does not distinguish declarative policy from
+translation, transport, or runtime configuration.
+
+### Engine Configuration
+
+The complete validated input used to construct a Bridgekit Engine instance. It
+separates Engine runtime policy, APP Database configuration, external System
+Connections, and an Integration Definition.
+
+### APP Database Configuration
+
+The Engine runtime settings that locate and configure the authoritative TAR and
+mapping store. APP Database configuration is not an external System Connection.
+
 ### Trigger
 
 An immutable input occurrence from which zero or more Actions may be produced. A
@@ -23,7 +63,12 @@ A domain translation that prepares required identity references and deterministi
 
 ### System Connection
 
-One validated runtime configuration for a named System. A connection records its selected Connection Type and only the credentials or database path required by that branch. External System Connections are optional; an unavailable destination produces an explicit Action Delivery failure.
+One validated, serializable runtime configuration for a named external System.
+A connection records its selected Connection Type and only the resolved
+credentials or database path required by that branch. External System
+Connections are optional; an unavailable destination produces an explicit
+Action Delivery failure. Live database or HTTP handles are created by
+registered factories rather than stored in Engine Configuration.
 
 ### System Definition
 

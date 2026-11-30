@@ -10,6 +10,18 @@
 
 Bootstrap validates the system registry, synchronization policies, System Connections, and host entity-persistence contribution. It runs engine migrations first, then applies host entity migrations in declared dependency order, and validates registry-to-schema compatibility before external connections or workers initialize. External HR and Learning connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available.
 
+**Current:** one Bridgekit process starts the Fastify HTTP listener and Bree
+workers together. Bridgekit owns both runtimes; a Client Project supplies
+configuration and contributions rather than framework instances or scheduler
+jobs.
+
+**Planned:** the Engine package will expose one construction/start/stop
+lifecycle and a runtime role of `all`, `http`, or `workers`. The roles permit
+separate HTTP and worker processes while retaining one package and one
+configuration model. Fastify and Bree objects will remain private to the
+Engine. See the [standard runtime boundary](./architecture.md#standard-runtime-boundary)
+for the accepted ownership model.
+
 `APP_CONNECTION_TYPE=sqlite` is mandatory. `api`, `postgres`, `mysql`, and `mariadb` are not supported for APP. Higher-level code uses `AppPersistence`; APP SQLite construction and migrations remain inside the database implementation.
 
 ## Configuration
@@ -184,7 +196,7 @@ curl http://localhost:3000/health
 
 ## Deployment
 
-Run Bridgekit as a long-lived Node.js 20+ process:
+**Current:** run Bridgekit as a long-lived Node.js 20+ process:
 
 1. Install production dependencies.
 2. Provide the validated environment and system connection configuration.
@@ -194,6 +206,10 @@ Run Bridgekit as a long-lived Node.js 20+ process:
 6. Terminate or proxy inbound transport according to the hosting environment; Bridgekit itself provides the Fastify HTTP listener.
 
 Pending database migrations run during each startup. Keep the APP Database file available across process replacements.
+
+**Planned:** operators can select combined, HTTP-only, or worker-only Engine
+runtime roles for separate deployment processes. This changes process topology,
+not package ownership; Fastify and Bree remain Engine-owned dependencies.
 
 ## Debugging
 
