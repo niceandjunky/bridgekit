@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ActionOperation } from './action-operation.js';
+import { z } from 'zod';
 
 export type ActionDeliveryConnectionType = 'sqlite' | 'api';
 
@@ -21,6 +22,32 @@ export type SystemConnectionAvailability = Readonly<Record<
   | { status: 'connected' }
   | { status: 'unavailable'; error: string }
 >>;
+
+export const systemConnectionsSchema = z.record(
+  z.string(),
+  z.discriminatedUnion('type', [
+    z.object({
+      type: z.literal('api'),
+      apiUrl: z.url(),
+      apiToken: z.string().min(1),
+    }).strict(),
+    z.object({
+      type: z.literal('sqlite'),
+      connectionString: z.string().min(1),
+    }).strict(),
+  ]),
+);
+
+export const systemConnectionAvailabilitySchema = z.record(
+  z.string(),
+  z.discriminatedUnion('status', [
+    z.object({ status: z.literal('connected') }).strict(),
+    z.object({
+      status: z.literal('unavailable'),
+      error: z.string().min(1),
+    }).strict(),
+  ]),
+);
 
 export interface DeliveryRequest {
   targetSystem: string;
