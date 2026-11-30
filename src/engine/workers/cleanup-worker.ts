@@ -63,9 +63,9 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
 
     const syncRetentionDays =
       configData?.syncRetentionDays ?? config.syncLogRetentionDays;
-    const tarRowsDeleted = database.deleteExpiredRecords(retentionDays);
     const syncRowsDeleted =
       database.deleteExpiredSyncRecords(syncRetentionDays);
+    const tarRowsDeleted = database.deleteExpiredRecords(retentionDays);
 
     console.log(
       `[cleanup-worker] Cleanup completed: deleted ${tarRowsDeleted} TAR ` +

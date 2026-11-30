@@ -1010,8 +1010,8 @@ describe('pluggable architecture runtime e2e', () => {
       if (request.method === 'GET' && request.path === '/employees') {
         return {
           body: [{
-            ...manager,
             id: 'learning-manager-701',
+            email: manager.email,
           }],
         };
       }
@@ -1050,7 +1050,16 @@ describe('pluggable architecture runtime e2e', () => {
       port: 0,
       registerSignalHandlers: false,
     });
-    const database = runtime.bootstrapContext.database;
+    let database = runtime.bootstrapContext.database;
+    const restartRuntime = async (): Promise<void> => {
+      await runtime!.close();
+      runtime = await main({
+        host: '127.0.0.1',
+        port: 0,
+        registerSignalHandlers: false,
+      });
+      database = runtime.bootstrapContext.database;
+    };
     const source = {
       listEmployees: () => [manager],
     };
@@ -1069,6 +1078,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(bootstrap.records.filter(
       (record) => record.outcome !== 'AUTO_MATCH',
     )).toEqual([]);
+    await restartRuntime();
     activateEmployeeBootstrap(database, {
       bootstrapRunId: bootstrap.bootstrapRunId,
       expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
@@ -1094,6 +1104,7 @@ describe('pluggable architecture runtime e2e', () => {
         listEmployees: () => [manager, employee],
       },
     });
+    await restartRuntime();
     await waitFor(() => {
       const mapping = database.prepare(`
         SELECT external_id
@@ -1264,11 +1275,26 @@ describe('pluggable architecture runtime e2e', () => {
     );
     recoveredDatabase.close();
 
+    const cleanupProbeDatabase = initializeDatabase(databasePath);
+    cleanupProbeDatabase.prepare(`
+      INSERT INTO polling_runs (
+        id, system_id, entity_id, completed_at, record_count, status
+      ) VALUES (
+        'expired-cleanup-probe', 'system-hr', 'entity-employee',
+        datetime('now', '-40 days'), 1, 'SUCCESS'
+      )
+    `).run();
+    cleanupProbeDatabase.close();
     await runCleanupWorker({
       dbPath: databasePath,
       retentionDays: 30,
-      syncRetentionDays: 30,
+      syncRetentionDays: 1,
     });
+    const cleanupDatabase = initializeDatabase(databasePath);
+    expect(cleanupDatabase.prepare(`
+      SELECT id FROM polling_runs WHERE id = 'expired-cleanup-probe'
+    `).get()).toBeUndefined();
+    cleanupDatabase.close();
     runtime = await main({
       host: '127.0.0.1',
       port: 0,
@@ -1284,7 +1310,7 @@ describe('pluggable architecture runtime e2e', () => {
         }],
       },
     });
-  }, 30_000);
+  }, 45_000);
 
   it.each([
     {

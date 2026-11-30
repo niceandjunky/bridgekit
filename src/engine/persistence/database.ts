@@ -1043,6 +1043,11 @@ class SqliteAppPersistence implements AppPersistence {
             WHERE actions.transaction_id = triggers.id
               AND actions.status IN ('PENDING', 'PROCESSING')
           )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_runs
+            WHERE sync_runs.trigger_id = triggers.id
+          )
       `;
       const cutoff = `-${retentionDays}`;
       this.database.prepare(
@@ -1128,7 +1133,8 @@ class SqliteAppPersistence implements AppPersistence {
               AND sync_bootstrap_runs.status IN (
                 'BOOTSTRAPPING',
                 'AWAITING_REVIEW',
-                'AWAITING_ACTIVATION'
+                'AWAITING_ACTIVATION',
+                'SUCCESS'
               )
           )
           AND NOT EXISTS (

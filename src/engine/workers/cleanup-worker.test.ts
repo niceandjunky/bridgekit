@@ -121,7 +121,7 @@ describe('cleanup worker', () => {
         id, source_system, event_type, source_id, raw_payload, created_at
       ) VALUES (
         'terminal-trigger', 'hr', 'sync-schedule', 'terminal-run', '{}',
-        datetime('now', '-10 days')
+        datetime('now', '-40 days')
       );
       INSERT INTO sync_runs (
         id, process_name, scheduled_occurrence_at, trigger_id,
@@ -178,10 +178,7 @@ describe('cleanup worker', () => {
     ).all()).toEqual([]);
     expect(cleaned.prepare(
       'SELECT id FROM triggers ORDER BY id',
-    ).all()).toEqual([
-      { id: 'recent-trigger' },
-      { id: 'terminal-trigger' },
-    ]);
+    ).all()).toEqual([{ id: 'recent-trigger' }]);
     cleaned.close();
   });
 
@@ -240,6 +237,15 @@ describe('cleanup worker', () => {
           'activation-snapshot', 'system-hr', 'entity-employee', NULL,
           datetime('now', '-7 days'), datetime('now', '-7 days'),
           1, 'SUCCESS'
+        ),
+        (
+          'successful-snapshot', 'system-learning', 'entity-employee', NULL,
+          datetime('now', '-8 days'), datetime('now', '-8 days'),
+          1, 'SUCCESS'
+        ),
+        (
+          'latest-learning-snapshot', 'system-learning', 'entity-employee',
+          NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 'SUCCESS'
         );
       INSERT INTO sync_logs (
         id, system_id, entity_id, external_id, identity_projection,
@@ -286,6 +292,11 @@ describe('cleanup worker', () => {
         'system-hr', 'system-learning', 'entity-employee',
         'activation-bootstrap-run', 'activation-snapshot',
         'latest-snapshot', 'AWAITING_ACTIVATION'
+      ), (
+        'activated-bootstrap', 'hr-employees-learning',
+        'system-hr', 'system-learning', 'entity-employee',
+        'activated-bootstrap-run', 'latest-snapshot',
+        'successful-snapshot', 'SUCCESS'
       );
     `);
     database.close();
@@ -302,9 +313,11 @@ describe('cleanup worker', () => {
     ).all()).toEqual([
       { id: 'activation-snapshot' },
       { id: 'desired-snapshot' },
+      { id: 'latest-learning-snapshot' },
       { id: 'latest-snapshot' },
       { id: 'pending-snapshot' },
       { id: 'review-snapshot' },
+      { id: 'successful-snapshot' },
     ]);
     expect(cleaned.prepare(
       'SELECT id FROM triggers WHERE id = ?',
