@@ -1,9 +1,74 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { defineHostContribution } from './host-contribution.js';
+import * as enginePublic from '../index.js';
+import { ApiDriver } from '../../drivers/api/api-driver.js';
+import { SqliteDriver } from '../../drivers/sqlite/sqlite-driver.js';
+import { ActionOperationRegistry } from './action-operation.js';
+import { ActionDeliveryDriverRegistry } from './action-delivery-driver.js';
+import {
+  createContractRegistry,
+  defineCanonicalEntity,
+  defineHostContribution,
+  defineSystem,
+} from './host-contribution.js';
+import {
+  createContractRegistry as createCompatibilityContractRegistry,
+  defineCanonicalEntity as defineCompatibilityCanonicalEntity,
+  defineSystem as defineCompatibilitySystem,
+} from '../../systems/contracts/registry.js';
 
 describe('defineHostContribution', () => {
+  it('exposes the Engine public contract and Driver set together', () => {
+    expect(enginePublic.defineSystem).toBe(defineSystem);
+    expect(enginePublic.createContractRegistry).toBe(createContractRegistry);
+    expect(enginePublic.ActionOperationRegistry).toBe(ActionOperationRegistry);
+    expect(enginePublic.ActionDeliveryDriverRegistry).toBe(
+      ActionDeliveryDriverRegistry,
+    );
+    expect(enginePublic.ApiDriver).toBe(ApiDriver);
+    expect(enginePublic.SqliteDriver).toBe(SqliteDriver);
+  });
+
+  it('exposes generic registry contracts from the Engine-owned boundary', () => {
+    const system = defineSystem({
+      name: 'host',
+      label: 'Host',
+      role: 'source',
+    });
+    const entity = defineCanonicalEntity({
+      name: 'Record',
+      tableName: 'records',
+      fields: [
+        {
+          name: 'identifier',
+          type: 'string',
+          persistence: 'persistent',
+          matchingRole: 'full',
+          normalisation: 'trim-lowercase',
+          authoritativeSystems: ['host'],
+        },
+      ],
+      relationships: [],
+    });
+
+    const registry = createContractRegistry({
+      systems: [system],
+      canonicalEntities: [entity],
+      contracts: [],
+      transforms: [],
+    });
+
+    expect(registry.getSystem('host')).toBe(system);
+    expect(registry.getCanonicalEntity('Record')).toBe(entity);
+  });
+
+  it('preserves the previous registry access path as an accessor', () => {
+    expect(createCompatibilityContractRegistry).toBe(createContractRegistry);
+    expect(defineCompatibilityCanonicalEntity).toBe(defineCanonicalEntity);
+    expect(defineCompatibilitySystem).toBe(defineSystem);
+  });
+
   it('normalizes a minimal host-owned System contribution', () => {
     const contribution = defineHostContribution({
       systems: [
