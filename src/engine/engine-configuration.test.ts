@@ -48,12 +48,20 @@ describe('defineEngineConfiguration', () => {
     const configuration = defineEngineConfiguration(validConfiguration());
 
     expect(configuration.policy.processingIntervalSeconds).toBe(5);
+    expect(configuration.policy.role).toBe('all');
     expect(configuration.appDatabase.connectionString).toBe(':memory:');
     expect(configuration.systemConnections.orderSource?.type).toBe('api');
     expect(configuration.integration.systems.map(({ name }) => name)).toEqual([
       'orderSource',
       'fulfillment',
     ]);
+  });
+
+  it('preserves the selected runtime role', () => {
+    const input = validConfiguration();
+    input.policy.role = 'workers';
+
+    expect(defineEngineConfiguration(input).policy.role).toBe('workers');
   });
 
   it('rejects incomplete and unknown System Connections', () => {

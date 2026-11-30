@@ -14,6 +14,11 @@ import {
   bootstrap,
   type BootstrapContext,
 } from './systems/bootstrap.js';
+import type { EngineConfiguration } from './engine/engine-configuration.js';
+import {
+  Engine,
+  EngineLifecycle,
+} from './engine/engine-runtime.js';
 import type {
   SyncScheduleDefinition,
 } from './engine/contracts/sync-schedule.js';
@@ -22,7 +27,9 @@ import {
 } from './systems/registry.js';
 
 export interface MainOptions {
-  bootstrapApplication?: () => Promise<BootstrapContext>;
+  bootstrapApplication?: (
+    options: { startWorkers: false },
+  ) => Promise<BootstrapContext>;
   createServer?: () => FastifyInstance;
   host?: string;
   port?: number;
@@ -36,53 +43,34 @@ export interface ServerRuntime {
   close(): Promise<void>;
 }
 
-/**
- * Main server initialization function
- */
-export async function main(
-  options: MainOptions = {},
-): Promise<ServerRuntime> {
-  const bootstrapContext = await (
-    options.bootstrapApplication
-      ?? (() => bootstrap({
-        syncSchedules: options.syncSchedules ?? bridgekitSyncSchedules,
-      }))
-  )();
-  const { database: db, scheduler } = bootstrapContext;
-  const fastify = (options.createServer ?? (() => Fastify()))();
-  let closePromise: Promise<void> | undefined;
-  let removeSignalHandlers = (): void => {};
+export interface CreateEngineOptions {
+  host?: string;
+  port?: number;
+}
 
-  const close = (): Promise<void> => {
-    closePromise ??= (async () => {
-      removeSignalHandlers();
-      const errors: unknown[] = [];
+interface HttpRuntime {
+  fastify: FastifyInstance;
+  close(): Promise<void>;
+}
 
-      try {
-        await fastify.close();
-      } catch (error) {
-        errors.push(error);
-      }
-      try {
-        await scheduler.stop();
-      } catch (error) {
-        errors.push(error);
-      }
-      try {
-        db.close();
-      } catch (error) {
-        errors.push(error);
-      }
-
-      if (errors.length === 1) {
-        throw errors[0];
-      }
-      if (errors.length > 1) {
-        throw new AggregateError(errors, 'Failed to close all server resources');
-      }
-    })();
-    return closePromise;
+interface RuntimeHost {
+  lifecycle: {
+    initialize(): Promise<void>;
+    startHttp(): Promise<void>;
+    startWorkers(): Promise<void>;
+    close(): Promise<void>;
   };
+  bootstrapContext(): BootstrapContext;
+  httpRuntime(): HttpRuntime;
+}
+
+async function startHttpRuntime(
+  bootstrapContext: BootstrapContext,
+  options: Pick<MainOptions, 'createServer' | 'host' | 'port'>,
+): Promise<HttpRuntime> {
+  const { database: db } = bootstrapContext;
+  const fastify = (options.createServer ?? (() => Fastify()))();
+  const close = (): Promise<void> => fastify.close();
 
   try {
     console.log('[bootstrap] Creating Fastify server...');
@@ -98,19 +86,20 @@ export async function main(
     const orchestrator = new RequestOrchestrator(webhookHandler);
     const healthCheck = new HealthCheck(db);
 
-    // Register /health endpoint
-    fastify.get('/health', async (_request: FastifyRequest, reply: FastifyReply) => {
+    fastify.get('/health', async (
+      _request: FastifyRequest,
+      reply: FastifyReply,
+    ) => {
       const status = healthCheck.check();
       const statusCode = status.status === 'healthy' ? 200 : 503;
       return reply.status(statusCode).send(status);
     });
 
-    // Register webhook handler route
     fastify.post(
       '/webhooks/:system/:event',
       { bodyLimit: 1048576 },
-      (req: FastifyRequest, reply: FastifyReply) =>
-        orchestrator.handleWebhookRequest(req, reply)
+      (request: FastifyRequest, reply: FastifyReply) =>
+        orchestrator.handleWebhookRequest(request, reply),
     );
 
     const routesList = ['/health', '/webhooks/{system}/{event}'];
@@ -121,6 +110,142 @@ export async function main(
     console.log(`[bootstrap] Starting Fastify server on http://${host}:${port}...`);
     await fastify.listen({ port, host });
     console.log(`[bootstrap] Fastify server listening on http://${host}:${port}`);
+
+    return { fastify, close };
+  } catch (error) {
+    try {
+      await close();
+    } catch (closeError) {
+      throw new AggregateError(
+        [error, closeError],
+        'HTTP startup failed and cleanup also failed',
+        { cause: closeError },
+      );
+    }
+    throw error;
+  }
+}
+
+function createRuntimeHost(
+  initializeBootstrap: () => Promise<BootstrapContext>,
+  options: Pick<MainOptions, 'createServer' | 'host' | 'port'>,
+): RuntimeHost {
+  let bootstrapContext: BootstrapContext | undefined;
+  let httpRuntime: HttpRuntime | undefined;
+  let workersStarting = false;
+  let closePromise: Promise<void> | undefined;
+
+  const requireBootstrapContext = (): BootstrapContext => {
+    if (bootstrapContext === undefined) {
+      throw new Error('Engine resources must be initialized before startup');
+    }
+    return bootstrapContext;
+  };
+
+  return {
+    lifecycle: {
+      async initialize() {
+        bootstrapContext = await initializeBootstrap();
+      },
+      async startHttp() {
+        httpRuntime = await startHttpRuntime(
+          requireBootstrapContext(),
+          options,
+        );
+      },
+      async startWorkers() {
+        workersStarting = true;
+        await requireBootstrapContext().scheduler.start();
+      },
+      close() {
+        closePromise ??= (async () => {
+          const errors: unknown[] = [];
+          if (httpRuntime !== undefined) {
+            try {
+              await httpRuntime.close();
+            } catch (error) {
+              errors.push(error);
+            }
+          }
+          if (bootstrapContext !== undefined && workersStarting) {
+            try {
+              await bootstrapContext.scheduler.stop();
+            } catch (error) {
+              errors.push(error);
+            }
+          }
+          if (bootstrapContext !== undefined) {
+            try {
+              bootstrapContext.database.close();
+            } catch (error) {
+              errors.push(error);
+            }
+          }
+          if (errors.length === 1) {
+            throw errors[0];
+          }
+          if (errors.length > 1) {
+            throw new AggregateError(
+              errors,
+              'Failed to close all Engine resources',
+            );
+          }
+        })();
+        return closePromise;
+      },
+    },
+    bootstrapContext: requireBootstrapContext,
+    httpRuntime() {
+      if (httpRuntime === undefined) {
+        throw new Error('HTTP resources are unavailable for this Engine role');
+      }
+      return httpRuntime;
+    },
+  };
+}
+
+export function createEngine(
+  configuration: EngineConfiguration,
+  options: CreateEngineOptions = {},
+): Engine {
+  const runtime = createRuntimeHost(
+    () => bootstrap({
+      validatedConfiguration: configuration,
+      startWorkers: false,
+    }),
+    options,
+  );
+  return new Engine(configuration, runtime.lifecycle);
+}
+
+/**
+ * Main server initialization function
+ */
+export async function main(
+  options: MainOptions = {},
+): Promise<ServerRuntime> {
+  const bootstrapApplication = options.bootstrapApplication;
+  const runtime = createRuntimeHost(
+    bootstrapApplication !== undefined
+      ? () => bootstrapApplication({ startWorkers: false })
+      : () => bootstrap({
+        syncSchedules: options.syncSchedules ?? bridgekitSyncSchedules,
+        startWorkers: false,
+      }),
+    options,
+  );
+  const lifecycle = new EngineLifecycle('all', runtime.lifecycle);
+  let removeSignalHandlers = (): void => {};
+
+  const close = async (): Promise<void> => {
+    removeSignalHandlers();
+    await lifecycle.stop();
+  };
+
+  try {
+    await lifecycle.start();
+    const bootstrapContext = runtime.bootstrapContext();
+    const httpRuntime = runtime.httpRuntime();
 
     if (options.registerSignalHandlers !== false) {
       const gracefulShutdown = async (signal: string): Promise<void> => {
@@ -150,7 +275,7 @@ export async function main(
 
     return {
       bootstrapContext,
-      fastify,
+      fastify: httpRuntime.fastify,
       close,
     };
   } catch (error) {

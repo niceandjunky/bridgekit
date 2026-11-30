@@ -109,8 +109,8 @@ schedulers are not currently required and do not justify additional hosting
 packages.
 
 This ownership decision is accepted. The public lifecycle API and runtime role
-selection are not yet implemented; the physical publication and extraction of
-the Engine package also remain deferred.
+selection are implemented; the physical publication and extraction of the
+Engine package remain deferred.
 
 ### Durable Actions and Drivers
 

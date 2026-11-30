@@ -28,13 +28,13 @@ rules and external drivers.
 
 ## Standard runtime boundary
 
-The target Engine package owns the standard process runtime. Fastify supplies
+The Engine package owns the standard process runtime. Fastify supplies
 the Engine's HTTP host and Bree supplies its isolated background-work runtime;
 both are direct Engine dependencies and private implementation details. Client
 Projects do not install, configure, type against, or extend Fastify or Bree
 directly.
 
-The target public lifecycle starts from validated Engine Configuration and
+The public lifecycle starts from validated Engine Configuration and
 exposes Engine-owned construction, start, and stop operations rather than
 Fastify server or Bree scheduler objects. Engine Configuration selects whether
 one process runs `all`, `http`, or `workers`, allowing the same package to scale
@@ -48,9 +48,9 @@ execute Trigger Processing, Action Delivery, cleanup, and registered
 schedules. Client Projects contribute declarative Processes, Drivers,
 schedules, and migrations; they do not register raw jobs.
 
-The package and lifecycle boundary above is the accepted target. The current
-repository still publishes one package and currently starts HTTP and workers in
-one process; role selection and the public lifecycle API remain Planned.
+The repository publishes one package and starts HTTP and workers through the
+Engine lifecycle. Runtime policy selects `all`, `http`, or `workers` while the
+same configuration and package ownership remain unchanged.
 
 ### Current source layout
 

@@ -339,11 +339,12 @@ describe('bootstrap integration', () => {
       host: '127.0.0.1',
       port: 0,
       registerSignalHandlers: false,
-      bootstrapApplication: async () => {
+      bootstrapApplication: async ({ startWorkers }) => {
         order.push('bootstrap');
         const context = await bootstrap({
           environment,
           workerJobs: [],
+          startWorkers,
           dependencies: {
             initializeSystemConnection: vi.fn().mockResolvedValue({ connected: true }),
             createWorkerScheduler: vi.fn().mockReturnValue({

@@ -24,7 +24,11 @@ import { RequestOrchestrator } from './engine/webhooks/request-orchestrator.js';
 import { PayloadValidator } from './engine/webhooks/payload-validator.js';
 import { DeduplicationEngine } from './engine/webhooks/deduplication-engine.js';
 import { TARLogger } from './engine/webhooks/tar-logger.js';
-import { main } from './server.js';
+import { createEngine, main } from './server.js';
+import {
+  defineEngineConfiguration,
+  type EngineConfigurationInput,
+} from './engine/engine-configuration.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -485,6 +489,36 @@ describe('Server Bootstrap', () => {
   });
 
   describe('Bootstrap Main Function', () => {
+    it('constructs an Engine without exposing framework runtime objects', () => {
+      const input: EngineConfigurationInput = {
+        policy: {
+          role: 'workers',
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 3,
+          actionDeliveryMaxAttempts: 3,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: true,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {},
+      };
+      const configuration = defineEngineConfiguration(input);
+      const engine = createEngine(configuration);
+
+      expect(engine.configuration).toBe(configuration);
+      expect(engine.configuration.policy.role).toBe('workers');
+      expect(engine).not.toHaveProperty('fastify');
+      expect(engine).not.toHaveProperty('scheduler');
+      expect(engine).not.toHaveProperty('workers');
+    });
+
     it('registers only the health and webhook route families', async () => {
       const routeDbPath = path.join(
         process.cwd(),
