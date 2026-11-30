@@ -28,6 +28,7 @@ import {
   type EntityPersistenceContribution,
 } from './entity-persistence.js';
 import { functionSchema } from './schema-helpers.js';
+import { syncScheduleDefinitionSchema } from './sync-schedule.js';
 
 export * from './contract-registry.js';
 export * from './contract-schemas.js';
@@ -144,12 +145,18 @@ const hostContributionSchema = z
     materializers: z.array(hostEntityMaterializerContributionSchema)
       .readonly()
       .default([]),
+    contributionModule: z.string().trim().min(1).optional(),
+    syncBootstrapProcessModule: z.string().trim().min(1).optional(),
+    syncProcessModule: z.string().trim().min(1).optional(),
+    syncSchedules: z.array(syncScheduleDefinitionSchema).readonly().optional(),
     mappingSystemIds: z.record(nameSchema, nameSchema).default({}),
   })
   .strict();
 
 export type HostContributionInput = z.input<typeof hostContributionSchema>;
 export type HostContribution = z.output<typeof hostContributionSchema>;
+export type IntegrationDefinitionInput = HostContributionInput;
+export type IntegrationDefinition = HostContribution;
 export type HostProcessContribution = HostContribution['processes'][number];
 export type HostDriverContribution = HostContribution['drivers'][number];
 export type HostEntityRepositoryContribution =
@@ -162,6 +169,12 @@ export function defineHostContribution(
   input: HostContributionInput,
 ): HostContribution {
   return validateHostContribution(input);
+}
+
+export function defineIntegrationDefinition(
+  input: IntegrationDefinitionInput,
+): IntegrationDefinition {
+  return defineHostContribution(input);
 }
 
 export function validateHostContribution(
@@ -266,6 +279,20 @@ function validateContributionReferences(
       );
     }
   }
+  for (const schedule of contribution.syncSchedules ?? []) {
+    if (!systems.has(schedule.sourceSystem)) {
+      throw new Error(
+        `Sync schedule ${schedule.processName} references unknown source System ${schedule.sourceSystem}`,
+      );
+    }
+  }
+  for (const system of Object.keys(contribution.mappingSystemIds)) {
+    if (!systems.has(system)) {
+      throw new Error(
+        `Mapping System ID ${system} references unknown System ${system}`,
+      );
+    }
+  }
 }
 
 function validateCapabilityNames(contribution: HostContribution): void {
@@ -276,6 +303,9 @@ function validateCapabilityNames(contribution: HostContribution): void {
     ...contribution.entityRepositories,
     ...contribution.migrations,
     ...contribution.materializers,
+    ...(contribution.syncSchedules ?? []).map(({ processName }) => ({
+      name: processName,
+    })),
   ];
 
   for (const capability of capabilities) {

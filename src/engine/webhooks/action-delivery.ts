@@ -9,8 +9,8 @@ import {
   type ActionDeliveryConnectionType,
   type DeliveryOutcome,
   type DeliveryRequest,
+  type SystemConnectionAvailability,
 } from '../contracts/action-delivery-driver.js';
-import { config } from '../../env.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import {
   TARLogger,
@@ -35,6 +35,7 @@ export interface ActionDeliveryOptions {
   appClient: AppClient;
   deliver?: DeliveryFn;
   connectionTypes?: Readonly<Record<string, ActionDeliveryConnectionType>>;
+  connectionAvailability?: SystemConnectionAvailability;
   driverRegistry?: ActionDeliveryDriverRegistry;
   tarLogger?: TARLogger;
   claimTimeoutMs?: number;
@@ -85,11 +86,12 @@ export class ActionDelivery {
     this.deliver = options.deliver ?? createDefaultDeliver(
       options.connectionTypes,
       options.driverRegistry,
+      options.connectionAvailability,
     );
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.maxAttempts = options.maxAttempts
-      ?? config.actionDeliveryMaxAttempts;
+      ?? 3;
     this.now = options.now ?? (() => new Date());
     this.operationRegistry = options.operationRegistry;
   }
@@ -595,8 +597,16 @@ function errorMessage(error: unknown): string {
 function createDefaultDeliver(
   connectionTypes: Readonly<Record<string, ActionDeliveryConnectionType>> = {},
   configuredRegistry?: ActionDeliveryDriverRegistry,
+  connectionAvailability: SystemConnectionAvailability = {},
 ): DeliveryFn {
   return async ({ targetSystem, operation, targetId, payload, idempotencyKey }) => {
+    const availability = connectionAvailability[targetSystem];
+    if (availability?.status === 'unavailable') {
+      throw new DeliveryError(
+        `System Connection ${targetSystem} is unavailable: ${availability.error}`,
+        false,
+      );
+    }
     const selectedType = connectionTypes[targetSystem];
     if (!selectedType) {
       throw new DeliveryError(

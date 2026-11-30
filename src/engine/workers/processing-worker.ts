@@ -15,7 +15,6 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
-import { config } from '../../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../persistence/database.js';
 import {
@@ -35,6 +34,13 @@ import {
   type RegistryConfiguration,
 } from '../contracts/host-contribution.js';
 import {
+  canonicalEntityDefinitionSchema,
+  mappingTransformDefinitionSchema,
+  systemDefinitionSchema,
+  systemEntityContractSchema,
+} from '../contracts/contract-schemas.js';
+import {
+  createEntityPersistenceContribution,
   emptyEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
@@ -49,6 +55,10 @@ export interface ProcessingWorkerData {
   operationContracts: readonly SerializableActionOperationContract[];
   processReactionModules?: readonly string[];
   contractRegistryModules?: readonly string[];
+  triggerProcessingMaxAttempts?: number;
+  stuckThresholdSeconds?: number;
+  registryConfiguration?: RegistryConfiguration;
+  mappingSystemIds?: Readonly<Record<string, string>>;
 }
 
 const processingWorkerDataSchema = z.object({
@@ -57,6 +67,15 @@ const processingWorkerDataSchema = z.object({
   operationContracts: z.array(serializableActionOperationContractSchema),
   processReactionModules: z.array(z.string().min(1)).optional(),
   contractRegistryModules: z.array(z.string().min(1)).optional(),
+  triggerProcessingMaxAttempts: z.number().int().positive().optional(),
+  stuckThresholdSeconds: z.number().int().positive().optional(),
+  registryConfiguration: z.object({
+    systems: z.array(systemDefinitionSchema),
+    canonicalEntities: z.array(canonicalEntityDefinitionSchema),
+    contracts: z.array(systemEntityContractSchema),
+    transforms: z.array(mappingTransformDefinitionSchema),
+  }).strict().optional(),
+  mappingSystemIds: z.record(z.string(), z.string()).optional(),
 });
 
 /**
@@ -70,12 +89,13 @@ async function runProcessingWorker(
   const contributions: Array<
     ReturnType<typeof validateHostContribution>
   > = [];
-  let registryConfiguration: RegistryConfiguration = {
+  let registryConfiguration: RegistryConfiguration =
+    configData?.registryConfiguration ?? {
     systems: [],
     canonicalEntities: [],
     contracts: [],
     transforms: [],
-  };
+    };
   for (const modulePath of configData?.contractRegistryModules ?? []) {
     const registryModule = await import(modulePath) as {
       default: RegistryConfiguration;
@@ -86,7 +106,11 @@ async function runProcessingWorker(
     );
   }
   let entityPersistence: EntityPersistenceContribution =
-    emptyEntityPersistenceContribution;
+    configData?.mappingSystemIds === undefined
+      ? emptyEntityPersistenceContribution
+      : createEntityPersistenceContribution({
+          mappingSystemIds: configData.mappingSystemIds,
+        });
   for (const modulePath of configData?.processReactionModules ?? []) {
     const contributionModule = await import(modulePath) as {
       default: HostContributionInput;
@@ -122,9 +146,14 @@ async function runProcessingWorker(
         contribution.processes,
       );
     }
+    const maxAttempts = configData.triggerProcessingMaxAttempts
+      ?? (await import('../../env.js')).config.triggerProcessingMaxAttempts;
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db, entityPersistence),
-      maxAttempts: config.triggerProcessingMaxAttempts,
+      maxAttempts,
+      claimTimeoutMs: configData.stuckThresholdSeconds === undefined
+        ? undefined
+        : configData.stuckThresholdSeconds * 1000,
       processReactionRegistry,
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,

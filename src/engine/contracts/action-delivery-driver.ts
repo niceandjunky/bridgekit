@@ -16,6 +16,11 @@ export interface ApiSystemConnection {
 
 export type SystemConnection = SqliteSystemConnection | ApiSystemConnection;
 export type SystemConnections = Readonly<Record<string, SystemConnection>>;
+export type SystemConnectionAvailability = Readonly<Record<
+  string,
+  | { status: 'connected' }
+  | { status: 'unavailable'; error: string }
+>>;
 
 export interface DeliveryRequest {
   targetSystem: string;

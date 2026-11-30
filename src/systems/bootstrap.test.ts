@@ -8,6 +8,366 @@ import type { ContractRegistry } from './contracts/types.js';
 import { bootstrap, getSystemConnection } from './bootstrap.js';
 
 describe('bootstrap', () => {
+  it('constructs a domain-neutral Engine from explicit configuration', async () => {
+    const database = {
+      checkHealth: vi.fn(),
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const validateSystemConfigs = vi.fn(() => {
+      throw new Error('environment configuration must not be used');
+    });
+    const createWorkerScheduler = vi.fn().mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    const context = await bootstrap({
+      configuration: {
+        policy: {
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 4,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: false,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {
+          orderSource: {
+            type: 'api',
+            apiUrl: 'https://orders.example.test',
+            apiToken: 'orders-token',
+          },
+          fulfillment: {
+            type: 'api',
+            apiUrl: 'https://fulfillment.example.test',
+            apiToken: 'fulfillment-token',
+          },
+        },
+        integration: {
+          contributionModule: `data:text/javascript,${
+            encodeURIComponent(
+              `export default {
+                systems: [
+                  {
+                    name: 'fulfillment',
+                    label: 'Fulfillment',
+                    role: 'destination'
+                  },
+                  {
+                    name: 'notifications',
+                    label: 'Notifications',
+                    role: 'destination'
+                  }
+                ],
+                processes: [{
+                  name: 'fulfill-order',
+                  sourceSystem: 'orderSource',
+                  targetSystem: 'fulfillment',
+                  event: 'placed',
+                  process: {
+                    prepare() {},
+                    transform() {}
+                  }
+                }]
+              };`,
+            )
+          }`,
+          systems: [{
+            name: 'orderSource',
+            label: 'Order source',
+            role: 'source',
+          }],
+          mappingSystemIds: {
+            fulfillment: 'fulfillment_id',
+          },
+        },
+      },
+      dependencies: {
+        validateSystemConfigs,
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        createWorkerScheduler,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+
+    expect(validateSystemConfigs).not.toHaveBeenCalled();
+    expect(context.config.registry).toEqual({
+      app: { enabled: true },
+      orderSource: {
+        enabled: true,
+        description: 'Order source',
+      },
+      fulfillment: {
+        enabled: true,
+        description: 'Fulfillment',
+      },
+      notifications: {
+        enabled: true,
+        description: 'Notifications',
+      },
+    });
+    expect(context.config.systems).toEqual({
+      app: {
+        type: 'sqlite',
+        connectionString: ':memory:',
+      },
+      orderSource: {
+        type: 'api',
+        apiUrl: 'https://orders.example.test',
+        apiToken: 'orders-token',
+      },
+      fulfillment: {
+        type: 'api',
+        apiUrl: 'https://fulfillment.example.test',
+        apiToken: 'fulfillment-token',
+      },
+    });
+    const jobs = createWorkerScheduler.mock.calls[0]?.[0].jobs;
+    expect(jobs.map((worker: { interval: number }) => worker.interval)).toEqual([
+      5000,
+      5000,
+      60000,
+    ]);
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'processing-worker',
+    ).worker.workerData).toEqual(expect.objectContaining({
+      triggerProcessingMaxAttempts: 4,
+      stuckThresholdSeconds: 300,
+      registryConfiguration: expect.objectContaining({
+        systems: [expect.objectContaining({ name: 'orderSource' })],
+      }),
+      mappingSystemIds: {
+        fulfillment: 'fulfillment_id',
+      },
+    }));
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'action-delivery-worker',
+    ).worker.workerData).toEqual(expect.objectContaining({
+      actionDeliveryMaxAttempts: 6,
+      stuckThresholdSeconds: 300,
+      mappingSystemIds: {
+        fulfillment: 'fulfillment_id',
+      },
+      systemConnectionAvailability: {
+        orderSource: { status: 'connected' },
+        fulfillment: { status: 'connected' },
+        notifications: {
+          status: 'unavailable',
+          error: 'No System Connection configured',
+        },
+      },
+    }));
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'cleanup-worker',
+    ).worker.workerData).toEqual(expect.objectContaining({
+      retentionDays: 30,
+      syncRetentionDays: 7,
+    }));
+    expect(context.connections.notifications).toEqual({
+      status: 'unavailable',
+      error: 'No System Connection configured',
+    });
+    expect(() => getSystemConnection(context, 'notifications')).toThrow(
+      'System notifications connection is unavailable: No System Connection configured',
+    );
+  });
+
+  it('rejects invalid explicit configuration before opening the APP Database', async () => {
+    const initializeDatabase = vi.fn();
+
+    await expect(bootstrap({
+      configuration: {
+        policy: {
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 4,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: false,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {
+          contributionModule: `data:text/javascript,${
+            encodeURIComponent(
+              `export default {
+                migrations: [{
+                  name: 'orders',
+                  dependsOn: ['missing'],
+                  apply() {}
+                }]
+              };`,
+            )
+          }`,
+          systems: [{
+            name: 'orders',
+            label: 'Orders',
+            role: 'source',
+          }],
+        },
+      },
+      dependencies: {
+        initializeDatabase,
+      },
+    })).rejects.toThrow(
+      'Bootstrap step 1 (registry validation) failed: Migration orders references unknown dependency missing',
+    );
+
+    expect(initializeDatabase).not.toHaveBeenCalled();
+  });
+
+  it('validates schedule module exports before opening the APP Database', async () => {
+    const initializeDatabase = vi.fn();
+    const validBootstrapModule = `data:text/javascript,${
+      encodeURIComponent('export async function processSyncBootstrap() {}')
+    }`;
+    const invalidSyncModule = `data:text/javascript,${
+      encodeURIComponent('export const unrelated = true;')
+    }`;
+
+    await expect(bootstrap({
+      configuration: {
+        policy: {
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 4,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: false,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {
+          systems: [{
+            name: 'orders',
+            label: 'Orders',
+            role: 'source',
+          }],
+          syncBootstrapProcessModule: validBootstrapModule,
+          syncProcessModule: invalidSyncModule,
+          syncSchedules: [{
+            processName: 'orders-sync',
+            sourceSystem: 'orders',
+            eventType: 'sync',
+            recurrence: {
+              type: 'hourly',
+              minute: 0,
+            },
+            timeZone: 'UTC',
+          }],
+        },
+      },
+      dependencies: {
+        initializeDatabase,
+      },
+    })).rejects.toThrow('does not export processSyncClaim');
+
+    expect(initializeDatabase).not.toHaveBeenCalled();
+  });
+
+  it('does not load environment configuration for an explicit Engine', async () => {
+    const previousHmacVerify = process.env.HMAC_VERIFY;
+    const previousWebhookSecret = process.env.HR_WEBHOOK_SECRET;
+    process.env.HMAC_VERIFY = 'true';
+    delete process.env.HR_WEBHOOK_SECRET;
+    vi.resetModules();
+
+    try {
+      const { bootstrap: bootstrapExplicit } = await import('./bootstrap.js');
+      const database = {
+        checkHealth: vi.fn(),
+        prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+      } as unknown as DatabaseConnection;
+      const createWorkerScheduler = vi.fn().mockReturnValue({
+        start: vi.fn(),
+        stop: vi.fn(),
+      });
+
+      await bootstrapExplicit({
+        configuration: {
+          policy: {
+            processingIntervalSeconds: 5,
+            triggerProcessingMaxAttempts: 4,
+            actionDeliveryMaxAttempts: 6,
+            stuckThresholdSeconds: 300,
+            cleanupIntervalSeconds: 60,
+            retentionDays: 30,
+            syncLogRetentionDays: 7,
+            mockOutbound: false,
+          },
+          appDatabase: {
+            type: 'sqlite',
+            connectionString: ':memory:',
+          },
+          systemConnections: {},
+          integration: {
+            contributionModule: `data:text/javascript,${
+              encodeURIComponent(
+                `export default {
+                  systems: [{
+                    name: 'archive',
+                    label: 'Archive',
+                    role: 'destination'
+                  }]
+                };`,
+              )
+            }`,
+            systems: [{
+              name: 'orders',
+              label: 'Orders',
+              role: 'source',
+            }],
+          },
+        },
+        dependencies: {
+          validateSystemConfigs: vi.fn(() => {
+            throw new Error('environment configuration must not be loaded');
+          }),
+          initializeDatabase: vi.fn().mockReturnValue(database),
+          createWorkerScheduler,
+          logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        },
+      });
+      const jobs = createWorkerScheduler.mock.calls[0]?.[0].jobs;
+      const processingWorker = jobs.find(
+        (worker: { name: string }) => worker.name === 'processing-worker',
+      );
+      expect(processingWorker.worker.workerData.registryConfiguration.systems)
+        .toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: 'orders' }),
+          expect.objectContaining({ name: 'archive' }),
+        ]));
+    } finally {
+      if (previousHmacVerify === undefined) {
+        delete process.env.HMAC_VERIFY;
+      } else {
+        process.env.HMAC_VERIFY = previousHmacVerify;
+      }
+      if (previousWebhookSecret === undefined) {
+        delete process.env.HR_WEBHOOK_SECRET;
+      } else {
+        process.env.HR_WEBHOOK_SECRET = previousWebhookSecret;
+      }
+      vi.resetModules();
+    }
+  });
+
   it('constructs a Driver registry from host factories and configured bindings', async () => {
     const database = {
       checkHealth: vi.fn(),

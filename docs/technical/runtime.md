@@ -26,7 +26,17 @@ for the accepted ownership model.
 
 ## Configuration
 
-Configuration is validated at bootstrap. Start from `.env.example` and supply:
+Engine-owned composition accepts one explicit `EngineConfiguration` with runtime
+policy, APP Database Configuration, external System Connections, and one
+Integration Definition. `defineEngineConfiguration` validates the declaration
+without consulting the process environment, global registries, or filesystem
+discovery. Callback-bearing capabilities and sync processes are supplied through
+explicit module references so the configuration remains serializable. Explicit
+composition retains unavailable external destinations as runtime states rather
+than rejecting the Integration Definition.
+
+The compatibility CLI still maps environment variables at bootstrap. Start
+from `.env.example` and supply:
 
 | Variable | Current default | Ownership |
 | --- | --- | --- |

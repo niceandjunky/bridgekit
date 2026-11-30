@@ -9,26 +9,22 @@ import {
   type SyncPolicy,
   type SystemRegistryEntry,
 } from './registry.js';
-import {
-  config,
-  validateSystemConfigs,
-  type SystemConfig,
-  type SystemConfigs,
-} from '../env.js';
+import type { SystemConfig, SystemConfigs } from '../env.js';
 import {
   checkAppPersistenceHealth,
   initializeDatabase,
   type DatabaseConnection,
 } from '../engine/persistence/database.js';
 import {
-  bridgekitSyncPolicies,
-  bridgekitSystemRegistry,
-  bridgekitSystemContribution,
-  createBridgekitProcessReactionRegistry,
-} from './contribution.js';
-import {
   createContractRegistry as createRegistry,
 } from './contracts/registry.js';
+import {
+  defineEngineConfiguration,
+  validateEngineConnectionReferences,
+  type EngineConfiguration,
+  type EngineConfigurationInput,
+  type EngineRuntimePolicy,
+} from '../engine/engine-configuration.js';
 import type {
   ContractRegistry,
   RegistryConfiguration,
@@ -45,6 +41,7 @@ import {
   type ActionOperationRegistry,
 } from '../engine/contracts/action-operation.js';
 import {
+  ProcessReactionRegistry as RuntimeProcessReactionRegistry,
   registerProcessReactionContributions,
 } from '../engine/contracts/process-reaction.js';
 import type {
@@ -53,6 +50,7 @@ import type {
 import {
   createActionDeliveryDriverRegistry,
   type ActionDeliveryDriverRegistry,
+  type SystemConnectionAvailability,
 } from '../engine/contracts/action-delivery-driver.js';
 import {
   mergeEntityPersistenceContributions,
@@ -67,6 +65,7 @@ import {
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
+  engineConfiguration?: EngineConfiguration;
   database: DatabaseConnection;
   connections: Readonly<Record<string, SystemConnectionState>>;
   workers: readonly BootstrapWorker[];
@@ -154,6 +153,7 @@ export interface BootstrapDependencies {
 }
 
 export interface BootstrapOptions {
+  configuration?: EngineConfigurationInput;
   contribution?: HostContributionInput;
   processReactionModule?: string;
   actionDeliveryDriverModule?: string;
@@ -177,9 +177,16 @@ function createDefaultWorkerJobs(
   systemConfigs: SystemConfigs,
   operationRegistry: ActionOperationRegistry,
   mockOutbound: boolean,
+  policy: EngineRuntimePolicy,
+  systemConnectionAvailability: SystemConnectionAvailability,
+  mappingSystemIds: Readonly<Record<string, string>>,
+  registryConfiguration?: RegistryConfiguration,
   processReactionModule?: string,
   actionDeliveryDriverModule?: string,
   syncSchedules: readonly SyncScheduleDefinition[] = [],
+  includeCompatibilityContribution = true,
+  syncBootstrapProcessModule?: string,
+  syncProcessModule?: string,
 ): readonly BootstrapWorker[] {
   const appConfig = systemConfigs.app;
   if (!appConfig) {
@@ -196,15 +203,24 @@ function createDefaultWorkerJobs(
     {
       name: 'processing-worker',
       path: path.join(workerRoot, `processing-worker${workerExtension}`),
-      interval: config.processingIntervalSeconds * 1000,
+      interval: policy.processingIntervalSeconds * 1000,
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
           driver: appConfig.type,
           operationContracts: operationRegistry.serialize(),
+          triggerProcessingMaxAttempts:
+            policy.triggerProcessingMaxAttempts,
+          stuckThresholdSeconds: policy.stuckThresholdSeconds,
+          ...(registryConfiguration === undefined
+            ? {}
+            : { registryConfiguration }),
+          mappingSystemIds,
           processReactionModules: [
-            bridgekitContributionModule,
+            ...(includeCompatibilityContribution
+              ? [bridgekitContributionModule]
+              : []),
             ...(processReactionModule === undefined
               ? []
               : [processReactionModule]),
@@ -218,7 +234,7 @@ function createDefaultWorkerJobs(
         workerRoot,
         `action-delivery-worker${workerExtension}`,
       ),
-      interval: config.processingIntervalSeconds * 1000,
+      interval: policy.processingIntervalSeconds * 1000,
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
@@ -226,33 +242,41 @@ function createDefaultWorkerJobs(
           driver: appConfig.type,
           systemConnections,
           actionDeliveryDriverModules: [
-            bridgekitContributionModule,
+            ...(includeCompatibilityContribution
+              ? [bridgekitContributionModule]
+              : []),
             ...(actionDeliveryDriverModule === undefined
               ? []
               : [actionDeliveryDriverModule]),
           ],
           hostContributionModules: [
-            bridgekitContributionModule,
+            ...(includeCompatibilityContribution
+              ? [bridgekitContributionModule]
+              : []),
             ...(processReactionModule === undefined
               ? []
               : [processReactionModule]),
           ],
           mockOutbound,
           operationContracts: operationRegistry.serialize(),
+          actionDeliveryMaxAttempts: policy.actionDeliveryMaxAttempts,
+          stuckThresholdSeconds: policy.stuckThresholdSeconds,
+          systemConnectionAvailability,
+          mappingSystemIds,
         },
       },
     },
     {
       name: 'cleanup-worker',
       path: path.join(workerRoot, `cleanup-worker${workerExtension}`),
-      interval: config.cleanupIntervalSeconds * 1000,
+      interval: policy.cleanupIntervalSeconds * 1000,
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
           driver: appConfig.type,
-          retentionDays: config.retentionDays,
-          syncRetentionDays: config.syncLogRetentionDays,
+          retentionDays: policy.retentionDays,
+          syncRetentionDays: policy.syncLogRetentionDays,
         },
       },
     },
@@ -264,21 +288,23 @@ function createDefaultWorkerJobs(
         workerRoot,
         `sync-schedule-worker${workerExtension}`,
       ),
-      interval: config.processingIntervalSeconds * 1000,
+      interval: policy.processingIntervalSeconds * 1000,
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           dbPath: appConnection,
           schedules: syncSchedules,
           systemConnections,
-          bootstrapProcessModule: path.join(
-            path.dirname(modulePath),
-            `bootstrap-process${workerExtension}`,
-          ),
-          syncProcessModule: path.join(
-            path.dirname(modulePath),
-            `learning/processes/hr-employee-sync${workerExtension}`,
-          ),
+          bootstrapProcessModule: syncBootstrapProcessModule
+            ?? path.join(
+              path.dirname(modulePath),
+              `bootstrap-process${workerExtension}`,
+            ),
+          syncProcessModule: syncProcessModule
+            ?? path.join(
+              path.dirname(modulePath),
+              `learning/processes/hr-employee-sync${workerExtension}`,
+            ),
         },
       },
     });
@@ -288,23 +314,30 @@ function createDefaultWorkerJobs(
 }
 
 const defaultDependencies: BootstrapDependencies = {
-  createContractRegistry: (configuration) =>
-    createRegistry(configuration ?? bridgekitSystemContribution),
+  createContractRegistry: (configuration) => {
+    if (configuration === undefined) {
+      throw new Error('A Registry Configuration is required');
+    }
+    return createRegistry(configuration);
+  },
   validateHostContribution,
   validateRegistry,
   validatePolicies,
-  validateSystemConfigs,
+  validateSystemConfigs: () => {
+    throw new Error('Compatibility environment configuration is not loaded');
+  },
   initializeDatabase,
   initializeSystemConnection: async (name, config) => {
+    if (config.type === 'api') {
+      return config;
+    }
     if (config.type === 'sqlite') {
       return new Database(config.connectionString, {
         fileMustExist: true,
       });
     }
 
-    throw new Error(
-      `No ${config.type} connection initializer is registered for ${name}`,
-    );
+    throw new Error(`No connection initializer is registered for ${name}`);
   },
   createWorkerScheduler: ({ root, jobs }) =>
     new Bree({
@@ -340,11 +373,22 @@ export function getSystemConnection(
 export async function bootstrap(
   options: BootstrapOptions = {},
 ): Promise<BootstrapContext> {
-  const syncSchedules = options.syncSchedules ?? [];
-  const policies = options.policies ?? bridgekitSyncPolicies;
+  const compatibility = options.configuration === undefined
+    ? await import('./contribution.js')
+    : undefined;
+  const compatibilityEnvironment = options.configuration === undefined
+    ? await import('../env.js')
+    : undefined;
+  let syncSchedules = options.syncSchedules ?? [];
+  const policies = options.policies
+    ?? compatibility?.bridgekitSyncPolicies
+    ?? [];
   const dependencies = {
     ...defaultDependencies,
     ...options.dependencies,
+    validateSystemConfigs: options.dependencies?.validateSystemConfigs
+      ?? compatibilityEnvironment?.validateSystemConfigs
+      ?? defaultDependencies.validateSystemConfigs,
   };
 
   let contractRegistry: ContractRegistry;
@@ -352,15 +396,103 @@ export async function bootstrap(
   let processReactionRegistry: ProcessReactionRegistry;
   let driverRegistry: ActionDeliveryDriverRegistry;
   let contribution: HostContribution | undefined;
-  let entityPersistence =
-    getEntityPersistenceContribution(bridgekitSystemContribution);
-  let registry = options.registry ?? bridgekitSystemRegistry;
+  let engineConfiguration: EngineConfiguration | undefined;
+  let registryConfiguration: RegistryConfiguration | undefined;
+  let workerRegistryConfiguration: RegistryConfiguration | undefined;
+  let entityPersistence = options.configuration === undefined
+    ? getEntityPersistenceContribution(
+        compatibility!.bridgekitSystemContribution,
+      )
+    : undefined;
+  let registry = options.configuration === undefined
+    ? options.registry ?? compatibility!.bridgekitSystemRegistry
+    : undefined;
   try {
-    if (options.contribution !== undefined) {
+    if (options.configuration !== undefined) {
+      engineConfiguration = defineEngineConfiguration(options.configuration);
+      const declaredContribution = engineConfiguration.integration;
+      workerRegistryConfiguration =
+        registryConfigurationFromContribution(declaredContribution);
+      if (declaredContribution.contributionModule === undefined) {
+        contribution = declaredContribution;
+      } else {
+        const contributionModule = await import(
+          declaredContribution.contributionModule
+        ) as { default: HostContributionInput };
+        contribution = dependencies.validateHostContribution(
+          mergeHostContributionInputs(
+            declaredContribution,
+            contributionModule.default,
+          ),
+        );
+        engineConfiguration = {
+          ...engineConfiguration,
+          integration: contribution,
+        };
+      }
+      validateEngineConnectionReferences(
+        engineConfiguration.systemConnections,
+        contribution,
+      );
+      if (!contributionRequiresProcessingModule(contribution)) {
+        workerRegistryConfiguration =
+          registryConfigurationFromContribution(contribution);
+      }
+      syncSchedules = contribution.syncSchedules ?? [];
+      if (syncSchedules.length > 0) {
+        const syncBootstrapProcessModule =
+          contribution.syncBootstrapProcessModule;
+        const syncProcessModule =
+          contribution.syncProcessModule;
+        if (
+          syncBootstrapProcessModule === undefined
+          || syncProcessModule === undefined
+        ) {
+          throw new Error(
+            'Explicit schedules require syncBootstrapProcessModule and syncProcessModule',
+          );
+        }
+        const syncBootstrapModule = await import(
+          syncBootstrapProcessModule
+        ) as Record<string, unknown>;
+        const syncClaimModule = await import(
+          syncProcessModule
+        ) as Record<string, unknown>;
+        if (typeof syncBootstrapModule.processSyncBootstrap !== 'function') {
+          throw new Error(
+            `Bootstrap process module ${syncBootstrapProcessModule} does not export processSyncBootstrap`,
+          );
+        }
+        if (typeof syncClaimModule.processSyncClaim !== 'function') {
+          throw new Error(
+            `Sync process module ${syncProcessModule} does not export processSyncClaim`,
+          );
+        }
+      }
+      entityPersistence = getEntityPersistenceContribution(contribution);
+      registry = {
+        app: { enabled: true },
+        ...Object.fromEntries(
+          contribution.systems.map((system) => [
+            system.name,
+            {
+              enabled: system.enabled,
+              description: system.label,
+            },
+          ]),
+        ),
+      };
+    } else if (options.contribution !== undefined) {
+      if (compatibility === undefined) {
+        throw new Error('Compatibility contribution is not loaded');
+      }
       contribution = dependencies.validateHostContribution(
         options.contribution,
-        bridgekitSystemContribution,
+        compatibility.bridgekitSystemContribution,
       );
+      if (entityPersistence === undefined) {
+        throw new Error('Compatibility persistence contribution is required');
+      }
       entityPersistence = mergeEntityPersistenceContributions(
         entityPersistence,
         getEntityPersistenceContribution(contribution),
@@ -378,41 +510,66 @@ export async function bootstrap(
         ),
       };
     }
+    if (
+      registry === undefined ||
+      entityPersistence === undefined
+    ) {
+      throw new Error('Engine configuration did not produce a registry');
+    }
+    if (engineConfiguration !== undefined) {
+      if (contribution === undefined) {
+        throw new Error(
+          'Engine configuration did not produce an Integration Definition',
+        );
+      }
+      registryConfiguration = {
+        canonicalEntities: [...contribution.canonicalEntities],
+        systems: [...contribution.systems],
+        contracts: [...contribution.contracts],
+        transforms: [...contribution.transforms],
+      };
+    } else {
+      if (compatibility === undefined) {
+        throw new Error('Compatibility contribution is not loaded');
+      }
+      registryConfiguration = {
+        canonicalEntities: [
+          ...compatibility.bridgekitSystemContribution.canonicalEntities,
+          ...(contribution?.canonicalEntities ?? []),
+        ],
+        systems: [
+          ...compatibility.bridgekitSystemContribution.systems,
+          ...(contribution?.systems ?? []),
+        ],
+        contracts: [
+          ...compatibility.bridgekitSystemContribution.contracts,
+          ...(contribution?.contracts ?? []),
+        ],
+        transforms: [
+          ...compatibility.bridgekitSystemContribution.transforms,
+          ...(contribution?.transforms ?? []),
+        ],
+      };
+    }
     contractRegistry = dependencies.createContractRegistry(
-      contribution === undefined
-        ? undefined
-        : {
-            canonicalEntities: [
-              ...bridgekitSystemContribution.canonicalEntities,
-              ...contribution.canonicalEntities,
-            ],
-            systems: [
-              ...bridgekitSystemContribution.systems,
-              ...contribution.systems,
-            ],
-            contracts: [
-              ...bridgekitSystemContribution.contracts,
-              ...contribution.contracts,
-            ],
-            transforms: [
-              ...bridgekitSystemContribution.transforms,
-              ...contribution.transforms,
-            ],
-          },
+      registryConfiguration,
     );
     dependencies.validateRegistry(registry);
     dependencies.validatePolicies(policies, registry);
     operationRegistry = new RuntimeActionOperationRegistry();
     registerActionOperationContributions(
       operationRegistry,
-      bridgekitSystemContribution.operations,
+      engineConfiguration === undefined
+        ? compatibility!.bridgekitSystemContribution.operations
+        : [],
     );
     registerActionOperationContributions(
       operationRegistry,
       contribution?.operations ?? [],
     );
-    processReactionRegistry =
-      createBridgekitProcessReactionRegistry(contractRegistry);
+    processReactionRegistry = engineConfiguration === undefined
+      ? compatibility!.createBridgekitProcessReactionRegistry(contractRegistry)
+      : new RuntimeProcessReactionRegistry();
     registerProcessReactionContributions(
       processReactionRegistry,
       contribution?.processes ?? [],
@@ -420,6 +577,7 @@ export async function bootstrap(
     if (
       contributionRequiresProcessingModule(contribution)
       && options.processReactionModule === undefined
+      && contribution?.contributionModule === undefined
       && options.workerJobs === undefined
     ) {
       throw new Error(
@@ -429,6 +587,7 @@ export async function bootstrap(
     if (
       contribution?.drivers.length
       && options.actionDeliveryDriverModule === undefined
+      && contribution?.contributionModule === undefined
       && options.workerJobs === undefined
     ) {
       throw new Error(
@@ -438,19 +597,39 @@ export async function bootstrap(
   } catch (error) {
     throw bootstrapError(1, 'registry validation', error);
   }
+  if (registryConfiguration === undefined) {
+    throw bootstrapError(
+      1,
+      'registry validation',
+      new Error('Engine configuration did not produce Registry Configuration'),
+    );
+  }
 
   let systemConfigs: SystemConfigs;
   let mockOutbound: boolean;
   try {
-    systemConfigs = dependencies.validateSystemConfigs(
-      options.environment,
-      registry,
-    );
-    mockOutbound =
-      (options.environment?.MOCK_OUTBOUND ?? config.mockOutbound) === 'true';
+    if (engineConfiguration === undefined) {
+      systemConfigs = dependencies.validateSystemConfigs(
+        options.environment,
+        registry,
+      );
+      mockOutbound =
+        (
+          options.environment?.MOCK_OUTBOUND
+          ?? compatibilityEnvironment!.config.mockOutbound
+        ) === 'true';
+    } else {
+      systemConfigs = {
+        app: engineConfiguration.appDatabase,
+        ...engineConfiguration.systemConnections,
+      };
+      mockOutbound = engineConfiguration.policy.mockOutbound;
+    }
     driverRegistry = createActionDeliveryDriverRegistry(
       [
-        ...bridgekitSystemContribution.drivers,
+        ...(engineConfiguration === undefined
+          ? compatibility!.bridgekitSystemContribution.drivers
+          : []),
         ...(contribution?.drivers ?? []),
       ],
       systemConfigs,
@@ -497,6 +676,19 @@ export async function bootstrap(
   }
 
   const connections: Record<string, SystemConnectionState> = {};
+  if (engineConfiguration !== undefined) {
+    for (const system of engineConfiguration.integration.systems) {
+      if (
+        system.enabled &&
+        engineConfiguration.systemConnections[system.name] === undefined
+      ) {
+        connections[system.name] = {
+          status: 'unavailable',
+          error: 'No System Connection configured',
+        };
+      }
+    }
+  }
   for (const [name, systemConfig] of Object.entries(systemConfigs)) {
     if (name === 'app') continue;
 
@@ -526,13 +718,46 @@ export async function bootstrap(
       systemConfigs,
       operationRegistry,
       mockOutbound,
+      engineConfiguration?.policy ?? {
+        processingIntervalSeconds:
+          compatibilityEnvironment!.config.processingIntervalSeconds,
+        triggerProcessingMaxAttempts:
+          compatibilityEnvironment!.config.triggerProcessingMaxAttempts,
+        actionDeliveryMaxAttempts:
+          compatibilityEnvironment!.config.actionDeliveryMaxAttempts,
+        stuckThresholdSeconds:
+          compatibilityEnvironment!.config.stuckThresholdSeconds,
+        cleanupIntervalSeconds:
+          compatibilityEnvironment!.config.cleanupIntervalSeconds,
+        retentionDays: compatibilityEnvironment!.config.retentionDays,
+        syncLogRetentionDays:
+          compatibilityEnvironment!.config.syncLogRetentionDays,
+        mockOutbound,
+      },
+      Object.fromEntries(
+        Object.entries(connections).map(([name, state]) => [
+          name,
+          state.status === 'connected'
+            ? { status: 'connected' as const }
+            : { status: 'unavailable' as const, error: state.error },
+        ]),
+      ),
+      contribution?.mappingSystemIds ?? {},
+      engineConfiguration === undefined
+        ? undefined
+        : workerRegistryConfiguration,
       contributionRequiresProcessingModule(contribution)
         ? options.processReactionModule
+          ?? contribution?.contributionModule
         : undefined,
       contribution?.drivers.length
         ? options.actionDeliveryDriverModule
+          ?? contribution?.contributionModule
         : undefined,
       syncSchedules,
+      engineConfiguration === undefined,
+      engineConfiguration?.integration.syncBootstrapProcessModule,
+      engineConfiguration?.integration.syncProcessModule,
     );
   const syncScheduleService = new SyncScheduleService(database);
   for (const definition of syncSchedules) {
@@ -603,6 +828,7 @@ export async function bootstrap(
   );
 
   return {
+    ...(engineConfiguration === undefined ? {} : { engineConfiguration }),
     config: {
       registry,
       policies,
@@ -633,4 +859,58 @@ function contributionRequiresProcessingModule(
     contribution.materializers.length > 0 ||
     Object.keys(contribution.mappingSystemIds).length > 0
   );
+}
+
+function mergeHostContributionInputs(
+  declared: HostContribution,
+  loaded: HostContributionInput,
+): HostContributionInput {
+  return {
+    ...declared,
+    systems: [...declared.systems, ...(loaded.systems ?? [])],
+    canonicalEntities: [
+      ...declared.canonicalEntities,
+      ...(loaded.canonicalEntities ?? []),
+    ],
+    contracts: [...declared.contracts, ...(loaded.contracts ?? [])],
+    transforms: [...declared.transforms, ...(loaded.transforms ?? [])],
+    operations: [...declared.operations, ...(loaded.operations ?? [])],
+    processes: [...declared.processes, ...(loaded.processes ?? [])],
+    drivers: [...declared.drivers, ...(loaded.drivers ?? [])],
+    entityRepositories: [
+      ...declared.entityRepositories,
+      ...(loaded.entityRepositories ?? []),
+    ],
+    migrations: [...declared.migrations, ...(loaded.migrations ?? [])],
+    materializers: [
+      ...declared.materializers,
+      ...(loaded.materializers ?? []),
+    ],
+    syncSchedules: [
+      ...(declared.syncSchedules ?? []),
+      ...(loaded.syncSchedules ?? []),
+    ],
+    mappingSystemIds: {
+      ...declared.mappingSystemIds,
+      ...(loaded.mappingSystemIds ?? {}),
+    },
+    contributionModule: declared.contributionModule,
+    syncBootstrapProcessModule:
+      declared.syncBootstrapProcessModule
+      ?? loaded.syncBootstrapProcessModule,
+    syncProcessModule:
+      declared.syncProcessModule
+      ?? loaded.syncProcessModule,
+  };
+}
+
+function registryConfigurationFromContribution(
+  contribution: HostContribution,
+): RegistryConfiguration {
+  return {
+    systems: [...contribution.systems],
+    canonicalEntities: [...contribution.canonicalEntities],
+    contracts: [...contribution.contracts],
+    transforms: [...contribution.transforms],
+  };
 }

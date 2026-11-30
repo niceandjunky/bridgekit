@@ -8,8 +8,9 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import {
   createActionDeliveryDriverRegistry,
   type ActionDeliveryDriverContribution,
+  type SystemConnectionAvailability,
+  type SystemConnections,
 } from '../contracts/action-delivery-driver.js';
-import { config, type SystemConfigs } from '../../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../persistence/database.js';
 import {
@@ -23,6 +24,7 @@ import {
   validateHostDriverContributions,
 } from '../contracts/host-contribution.js';
 import {
+  createEntityPersistenceContribution,
   emptyEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
@@ -34,10 +36,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export interface ActionDeliveryWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-  systemConnections?: SystemConfigs;
+  systemConnections?: SystemConnections;
   actionDeliveryDriverModules?: readonly string[];
   hostContributionModules?: readonly string[];
   mockOutbound?: boolean;
+  actionDeliveryMaxAttempts?: number;
+  stuckThresholdSeconds?: number;
+  systemConnectionAvailability?: SystemConnectionAvailability;
+  mappingSystemIds?: Readonly<Record<string, string>>;
   operationContracts: readonly SerializableActionOperationContract[];
 }
 
@@ -58,9 +64,22 @@ const actionDeliveryWorkerDataSchema = z.object({
       }).strict(),
     ]),
   ).optional(),
+  mappingSystemIds: z.record(z.string(), z.string()).optional(),
   actionDeliveryDriverModules: z.array(z.string().min(1)).optional(),
   hostContributionModules: z.array(z.string().min(1)).optional(),
   mockOutbound: z.boolean().optional(),
+  actionDeliveryMaxAttempts: z.number().int().positive().optional(),
+  stuckThresholdSeconds: z.number().int().positive().optional(),
+  systemConnectionAvailability: z.record(
+    z.string(),
+    z.discriminatedUnion('status', [
+      z.object({ status: z.literal('connected') }).strict(),
+      z.object({
+        status: z.literal('unavailable'),
+        error: z.string().min(1),
+      }).strict(),
+    ]),
+  ).optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
 });
 
@@ -94,10 +113,15 @@ export async function runActionDeliveryWorker(
     const driverRegistry = createActionDeliveryDriverRegistry(
       contributions,
       systemConnections,
-      configData?.mockOutbound ?? config.mockOutbound === 'true',
+      configData?.mockOutbound
+        ?? (await import('../../env.js')).config.mockOutbound === 'true',
     );
     let entityPersistence: EntityPersistenceContribution =
-      emptyEntityPersistenceContribution;
+      configData?.mappingSystemIds === undefined
+        ? emptyEntityPersistenceContribution
+        : createEntityPersistenceContribution({
+            mappingSystemIds: configData.mappingSystemIds,
+          });
     for (const modulePath of configData?.hostContributionModules ?? []) {
       const contributionModule = await import(modulePath) as {
         default: HostContribution;
@@ -110,10 +134,16 @@ export async function runActionDeliveryWorker(
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, entityPersistence),
       mockOutbound: configData?.mockOutbound
-        ?? config.mockOutbound === 'true',
+        ?? (await import('../../env.js')).config.mockOutbound === 'true',
       connectionTypes,
+      connectionAvailability:
+        configData.systemConnectionAvailability,
       driverRegistry,
-      maxAttempts: config.actionDeliveryMaxAttempts,
+      claimTimeoutMs: configData.stuckThresholdSeconds === undefined
+        ? undefined
+        : configData.stuckThresholdSeconds * 1000,
+      maxAttempts: configData.actionDeliveryMaxAttempts
+        ?? (await import('../../env.js')).config.actionDeliveryMaxAttempts,
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,
       ),

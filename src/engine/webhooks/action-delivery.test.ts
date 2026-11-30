@@ -1515,6 +1515,20 @@ describe('ActionDelivery', () => {
       message: 'No System Connection configured for destination learning',
     },
     {
+      name: 'unavailable System Connection',
+      options: {
+        connectionTypes: { learning: 'api' as const },
+        connectionAvailability: {
+          learning: {
+            status: 'unavailable' as const,
+            error: 'learning destination is offline',
+          },
+        },
+      },
+      message:
+        'System Connection learning is unavailable: learning destination is offline',
+    },
+    {
       name: 'unsupported capability',
       options: {
         connectionTypes: { learning: 'sqlite' as const },
