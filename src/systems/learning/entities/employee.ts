@@ -186,7 +186,7 @@ export function toLearningEmployeeCreatePayload(
   employee: CanonicalEmployee,
   managerId?: string,
 ) {
-  return learningEmployeeCreateSchema.parse({
+  return learningEmployeeCreateSchema.parse(compactDefined({
     employeeId: employee.employeeId,
     firstName: employee.firstName,
     lastName: employee.lastName,
@@ -194,7 +194,7 @@ export function toLearningEmployeeCreatePayload(
     department: employee.department,
     startDate: employee.startDate,
     managerId,
-  });
+  }));
 }
 
 export function toLearningEmployeeUpdatePayload(
@@ -202,7 +202,7 @@ export function toLearningEmployeeUpdatePayload(
   managerId?: string | null,
   active?: boolean,
 ) {
-  return learningEmployeeUpdateSchema.parse({
+  return learningEmployeeUpdateSchema.parse(compactDefined({
     employeeId: employee.employeeId,
     firstName: employee.firstName,
     lastName: employee.lastName,
@@ -211,7 +211,15 @@ export function toLearningEmployeeUpdatePayload(
     startDate: employee.startDate,
     managerId,
     active,
-  });
+  }));
+}
+
+function compactDefined(
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(values).filter(([, value]) => value !== undefined),
+  );
 }
 
 function requireNonEmptyPayload(

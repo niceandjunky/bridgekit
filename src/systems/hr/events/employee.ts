@@ -11,6 +11,10 @@ import {
   hrEmployeeIdInputSchema,
   normaliseHrEmployeeId,
 } from '../entities/employee.js';
+import {
+  sourceVersionFromObservation,
+  type SourceVersion,
+} from '../../../engine/contracts/desire-generation.js';
 
 export interface CanonicalEmployee {
   systemRecordId: number;
@@ -23,6 +27,7 @@ export interface CanonicalEmployee {
   startDate?: string;
   managerSystemRecordId?: number;
   legacyManagerEmployeeId?: string;
+  sourceVersion?: SourceVersion;
 }
 
 export const hrNewEmployeeJoinsEvent = {
@@ -49,6 +54,8 @@ const hrEmployeeEventSchema = z.object({
     startDate: z.string().trim().min(1).optional(),
     managerId: systemRecordIdSchema.optional(),
     managerEmployeeId: hrEmployeeIdInputSchema.optional(),
+    version: hrEmployeeIdInputSchema.optional(),
+    updatedAt: z.string().optional(),
   }),
 });
 
@@ -98,11 +105,13 @@ export function parseHrEmployeeInbound(
     legacyManagerEmployeeId: data.managerEmployeeId === undefined
       ? undefined
       : String(data.managerEmployeeId),
+    sourceVersion: sourceVersionFromObservation(data),
   };
   if (operation === 'update') {
     const {
       systemRecordId: _systemRecordId,
       managerSystemRecordId,
+      sourceVersion: _sourceVersion,
       ...changes
     } =
       canonical;

@@ -117,6 +117,17 @@ export class HrNewEmployeeJoinsToLearningAdapter
   ) {
     const operation = {
       operation: 'learning.createEmployee',
+      desireIntent: {
+        entityId: 'entity-employee',
+        ...(prepared.canonicalEmployeeId === undefined
+          ? {}
+          : { internalId: prepared.canonicalEmployeeId }),
+        sourceSystem: 'hr',
+        sourceExternalId: String(prepared.employee.systemRecordId),
+        ...(prepared.employee.sourceVersion === undefined
+          ? {}
+          : { sourceVersion: prepared.employee.sourceVersion }),
+      },
       ...(prepared.canonicalEmployeeId === undefined ||
         prepared.employee.employeeId === undefined
         ? {}

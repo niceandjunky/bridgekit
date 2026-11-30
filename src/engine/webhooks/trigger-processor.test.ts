@@ -173,6 +173,256 @@ describe('TriggerProcessor', () => {
       .toEqual([]);
   });
 
+  it('supersedes only obsolete pending Actions for a newer HR event', async () => {
+    const event = uniqueSystem();
+    registerAdapter('hr', event, {
+      name: `${event}-adapter`,
+      targetSystem: 'learning',
+      prepare(trigger) {
+        return trigger.payload;
+      },
+      transform(_trigger, prepared) {
+        const payload = prepared as {
+          data: { id: number; email: string };
+        };
+        return {
+          operation: 'learning.updateEmployee',
+          targetId: 'learning-401',
+          desireIntent: {
+            entityId: 'entity-employee',
+            internalId: 'employee-401',
+            sourceSystem: 'hr',
+            sourceExternalId: String(payload.data.id),
+            sourceVersion: {
+              kind: 'timestamp',
+              value: String(
+                (payload.data as Record<string, unknown>).updatedAt,
+              ),
+            },
+          },
+          payload: { email: payload.data.email },
+          mappingIntent: {
+            entityId: 'entity-employee',
+            internalId: 'employee-401',
+            targetSystem: 'learning',
+            sourceSystem: 'hr',
+            sourceExternalId: String(payload.data.id),
+          },
+        };
+      },
+    });
+    const first = insertTrigger('hr', event, {
+      data: {
+        id: 401,
+        email: 'first@example.com',
+        updatedAt: '2026-11-29T06:00:00.000Z',
+      },
+    });
+    const processor = new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(
+        undefined,
+        createProcessReactionRegistry(),
+      ),
+    });
+
+    await processor.processPending();
+    const second = insertTrigger('hr', event, {
+      data: {
+        id: 401,
+        email: 'second@example.com',
+        updatedAt: '2026-11-30T06:00:00.000Z',
+      },
+    });
+    await processor.processPending();
+    const stale = insertTrigger('hr', event, {
+      data: {
+        id: 401,
+        email: 'stale@example.com',
+        updatedAt: '2026-11-28T06:00:00.000Z',
+      },
+    });
+    await processor.processPending();
+
+    expect(db.prepare(`
+      SELECT status, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(first)).toEqual({
+      status: 'SUPERSEDED',
+      transformed_payload: JSON.stringify({ email: 'first@example.com' }),
+    });
+    expect(db.prepare(`
+      SELECT status, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(second)).toEqual({
+      status: 'PENDING',
+      transformed_payload: JSON.stringify({ email: 'second@example.com' }),
+    });
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(stale)).toEqual({ count: 0 });
+    expect(db.prepare(`
+      SELECT transaction_id, status, response_payload
+      FROM results
+      WHERE transaction_id = ?
+    `).all(first)).toEqual([]);
+  });
+
+  it('rejects a versionless event behind a complete snapshot', async () => {
+    const event = uniqueSystem();
+    registerAdapter('hr', event, {
+      name: `${event}-adapter`,
+      targetSystem: 'learning',
+      prepare(trigger) {
+        return trigger.payload;
+      },
+      transform() {
+        return {
+          operation: 'learning.updateEmployee',
+          targetId: 'learning-402',
+          payload: { email: 'webhook@example.com' },
+          desireIntent: {
+            entityId: 'entity-employee',
+            internalId: 'employee-402',
+            sourceSystem: 'hr',
+            sourceExternalId: '402',
+          },
+        };
+      },
+    });
+    db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-402',
+      sourceSystemId: 'hr',
+      sourceExternalId: '402',
+      targetSystemId: 'learning',
+      observedAt: '2026-11-30T06:00:00.000Z',
+      completeSnapshot: true,
+      desiredSignature: JSON.stringify({
+        email: 'snapshot@example.com',
+      }),
+    });
+    const transactionId = insertTrigger('hr', event, {
+      data: { id: 402, email: 'webhook@example.com' },
+    });
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(
+        undefined,
+        createProcessReactionRegistry(),
+      ),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({ count: 0 });
+  });
+
+  it('rejects an incomparable version-kind change for one source record', () => {
+    expect(db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-409',
+      sourceSystemId: 'hr',
+      sourceExternalId: '409',
+      targetSystemId: 'learning',
+      sourceVersion: { kind: 'integer', value: '5' },
+      observedAt: '2026-11-29T06:00:00.000Z',
+      completeSnapshot: false,
+      desiredSignature: 'integer-version',
+    }).accepted).toBe(true);
+
+    expect(db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-409',
+      sourceSystemId: 'hr',
+      sourceExternalId: '409',
+      targetSystemId: 'learning',
+      sourceVersion: {
+        kind: 'timestamp',
+        value: '2026-11-30T06:00:00.000Z',
+      },
+      observedAt: '2026-11-30T06:00:00.000Z',
+      completeSnapshot: false,
+      desiredSignature: 'timestamp-version',
+    })).toEqual({ accepted: false, generation: 1, superseded: false });
+    expect(db.prepare(`
+      SELECT source_version_kind, source_version
+      FROM desire_observations
+      WHERE source_external_id = '409'
+    `).get()).toEqual({
+      source_version_kind: 'integer',
+      source_version: '5',
+    });
+  });
+
+  it('keeps all Actions from one observation on the same generation', async () => {
+    const event = uniqueSystem();
+    registerAdapter('hr', event, {
+      name: `${event}-batch`,
+      targetSystem: 'learning',
+      prepare(trigger) {
+        return trigger.payload;
+      },
+      transform() {
+        const desireIntent = {
+          entityId: 'entity-employee',
+          internalId: 'employee-403',
+          sourceSystem: 'hr',
+          sourceExternalId: '403',
+          sourceVersion: {
+            kind: 'timestamp',
+            value: '2026-11-30T06:00:00.000Z',
+          },
+        };
+        return [
+          {
+            operation: 'learning.updateEmployee',
+            targetId: 'learning-403',
+            payload: { email: 'new@example.com' },
+            desireIntent,
+          },
+          {
+            operation: 'learning.updateEmployee',
+            targetId: 'learning-403',
+            payload: { department: 'Research' },
+            desireIntent,
+          },
+        ];
+      },
+    });
+    const transactionId = insertTrigger('hr', event, {
+      data: { id: 403, email: 'new@example.com', department: 'Research' },
+    });
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(
+        undefined,
+        createProcessReactionRegistry(),
+      ),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT desire_generation
+      FROM actions
+      WHERE transaction_id = ?
+      ORDER BY action_index
+    `).all(transactionId)).toEqual([
+      { desire_generation: 1 },
+      { desire_generation: 1 },
+    ]);
+  });
+
   it('persists a Process Reaction batch as one complete Action set', async () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', {

@@ -95,6 +95,12 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     expect(operation).toEqual({
       operation: 'learning.updateEmployee',
       targetId: 'learning-employee-42',
+      desireIntent: {
+        entityId: 'entity-employee',
+        internalId: 'canonical-employee-42',
+        sourceSystem: 'hr',
+        sourceExternalId: '42',
+      },
       projectionIntent: {
         entity: 'Employee',
         internalId: 'canonical-employee-42',
@@ -152,6 +158,7 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
       payload: {
         data: {
           id: 42,
+          version: 2,
         },
       },
     };
@@ -193,6 +200,12 @@ describe('HrEmployeeUpdatedToLearningAdapter', () => {
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
       operation: 'learning.updateEmployee',
       targetId: 'learning-employee-42',
+      desireIntent: {
+        entityId: 'entity-employee',
+        internalId: 'canonical-employee-42',
+        sourceSystem: 'hr',
+        sourceExternalId: '42',
+      },
       projectionIntent: {
         entity: 'Employee',
         internalId: 'canonical-employee-42',

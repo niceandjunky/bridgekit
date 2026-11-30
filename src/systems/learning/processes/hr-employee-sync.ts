@@ -49,6 +49,10 @@ import type {
   SyncRunClaim,
 } from '../../../engine/contracts/sync-schedule.js';
 import {
+  parseObservationMetadata,
+  sourceVersionFromObservation,
+} from '../../../engine/contracts/desire-generation.js';
+import {
   SqliteHrEmployeeSnapshotSource,
 } from '../../../drivers/sqlite/hr-employee-snapshot-source.js';
 import {
@@ -157,6 +161,8 @@ export async function runHrEmployeeSync(
   const sourceRecordIds = new Set(
     sourceLogs.map(({ external_id }) => external_id),
   );
+  const supersededSourceExternalIds = new Set<string>();
+  const acceptedDesireGenerations = new Map<string, number>();
   const managerRecords = sourceLogs.map((log) => ({
     log,
     sourceSystemRecordId: log.external_id,
@@ -191,6 +197,37 @@ export async function runHrEmployeeSync(
     > = [];
     const internalIds = new Map<string, string>();
     for (const sourceLog of orderedSourceLogs) {
+      const sourcePayloadProjection = JSON.parse(
+        sourceLog.transfer_projection,
+      ) as Record<string, unknown>;
+      const observationMetadata = parseObservationMetadata(
+        sourceLog.observation_metadata,
+      );
+      const sourceVersion = sourceVersionFromObservation(observationMetadata);
+      const observation = database.recordDesireObservation({
+        entityId: 'entity-employee',
+        sourceSystemId: 'system-hr',
+        sourceExternalId: sourceLog.external_id,
+        targetSystemId: 'system-learning',
+        ...(sourceVersion === undefined ? {} : { sourceVersion }),
+        observedAt:
+          typeof observationMetadata?.observedAt === 'string'
+            ? observationMetadata.observedAt
+            : new Date().toISOString(),
+        completeSnapshot: true,
+        desiredSignature: JSON.stringify({
+          sourcePresent: true,
+          projection: sourcePayloadProjection,
+        }),
+      });
+      if (!observation.accepted) continue;
+      acceptedDesireGenerations.set(
+        sourceLog.external_id,
+        observation.generation,
+      );
+      if (observation.superseded) {
+        supersededSourceExternalIds.add(sourceLog.external_id);
+      }
       const sourcePayload = JSON.parse(
         sourceLog.payload,
       ) as Record<string, unknown>;
@@ -349,7 +386,10 @@ export async function runHrEmployeeSync(
           }
         }
         if (targetLog === undefined) {
-          if (matches.length === 0) {
+          if (
+            matches.length === 0 &&
+            !supersededSourceExternalIds.has(sourceLog.external_id)
+          ) {
             reviewCount += 1;
             materializeReviewIdentity(
               database,
@@ -364,19 +404,21 @@ export async function runHrEmployeeSync(
             );
             continue;
           }
-          reviewCount += 1;
-          materializeReviewIdentity(
-            database,
-            entityPersistence,
-            sourceLog,
-            sourcePayload,
-            matches.map(({ log }) => log),
-          );
-          database.markSyncLogsState(
-            [sourceLog, ...matches.map(({ log }) => log)],
-            'PENDING_MANUAL_REVIEW',
-          );
-          continue;
+          if (matches.length > 0) {
+            reviewCount += 1;
+            materializeReviewIdentity(
+              database,
+              entityPersistence,
+              sourceLog,
+              sourcePayload,
+              matches.map(({ log }) => log),
+            );
+            database.markSyncLogsState(
+              [sourceLog, ...matches.map(({ log }) => log)],
+              'PENDING_MANUAL_REVIEW',
+            );
+            continue;
+          }
         }
       } else if (
         duplicateSourceLogIds.has(sourceLog.id) ||
@@ -513,6 +555,9 @@ export async function runHrEmployeeSync(
         projection: record.desiredProjection,
         deliveredProjection: record.deliveredProjection,
         sourcePresent: true,
+        desireGeneration: acceptedDesireGenerations.get(
+          record.sourceSystemRecordId,
+        ),
       });
     }
     for (const absence of employeeRepository.planEmployeeAbsences(
@@ -520,6 +565,20 @@ export async function runHrEmployeeSync(
       polling.pollingRunId,
       sourceLogs.map(({ external_id }) => external_id),
     )) {
+      const observation = database.recordDesireObservation({
+        entityId: 'entity-employee',
+        internalId: absence.internalId,
+        sourceSystemId: 'system-hr',
+        sourceExternalId: absence.sourceExternalId,
+        targetSystemId: 'system-learning',
+        observedAt: new Date().toISOString(),
+        completeSnapshot: true,
+        desiredSignature: JSON.stringify({
+          sourcePresent: false,
+          projection: {},
+        }),
+      });
+      if (!observation.accepted) continue;
       internalIds.set(absence.sourceExternalId, absence.internalId);
       records.push({
         sourceSystemRecordId: absence.sourceExternalId,
@@ -532,6 +591,7 @@ export async function runHrEmployeeSync(
         sourcePresent: false,
       });
     }
+
     database.recordSyncProcess({
       transactionId,
       sourceSystem: 'hr',

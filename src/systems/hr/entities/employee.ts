@@ -167,6 +167,8 @@ export const hrEmployeeRecordSchema = z.object({
     ? z.string().trim().min(1).optional()
     : z.never(),
   managerId: hrManagerSystemRecordIdSchema,
+  version: z.union([z.string(), z.number()]).optional(),
+  updatedAt: z.string().datetime().optional(),
 });
 
 export type HrEmployeeRecord = z.infer<typeof hrEmployeeRecordSchema>;

@@ -158,6 +158,12 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
     expect(operation).toEqual({
       operation: 'learning.createEmployee',
+      desireIntent: {
+        entityId: 'entity-employee',
+        internalId: 'canonical-employee-42',
+        sourceSystem: 'hr',
+        sourceExternalId: '42',
+      },
       projectionIntent: {
         entity: 'Employee',
         internalId: 'canonical-employee-42',
@@ -215,6 +221,12 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
       operation: 'learning.createEmployee',
+      desireIntent: {
+        entityId: 'entity-employee',
+        internalId: 'canonical-employee-42',
+        sourceSystem: 'hr',
+        sourceExternalId: '42',
+      },
       projectionIntent: {
         entity: 'Employee',
         internalId: 'canonical-employee-42',
@@ -249,6 +261,11 @@ describe('HrNewEmployeeJoinsToLearningAdapter', () => {
 
     expect(adapter.transform(source, prepared, adapterContext)).toEqual({
       operation: 'learning.createEmployee',
+      desireIntent: {
+        entityId: 'entity-employee',
+        sourceSystem: 'hr',
+        sourceExternalId: '42',
+      },
       payload: {
         employeeId: 'emp-42',
         firstName: 'Avery',

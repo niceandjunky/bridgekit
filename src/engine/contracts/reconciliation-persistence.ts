@@ -11,6 +11,7 @@ export interface PersistedSyncLog {
   identifier: string | null;
   payload: string;
   transfer_projection: string;
+  observation_metadata?: string | null;
   polling_run_id: string;
 }
 
@@ -27,6 +28,7 @@ export interface ReconciliationDesiredProjection {
   projection: Readonly<Record<string, unknown>>;
   deliveredProjection?: Readonly<Record<string, unknown>>;
   sourcePresent: boolean;
+  desireGeneration?: number;
 }
 
 export interface ReconciliationPersistence {

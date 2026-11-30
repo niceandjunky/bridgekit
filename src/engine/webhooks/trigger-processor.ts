@@ -169,18 +169,74 @@ export class TriggerProcessor {
     }
 
     this.db.transaction(() => {
-      const persistedActions = actions.map(({ operation, ...action }) => {
+      const persistedActions = actions.flatMap(({ operation, ...action }) => {
         const {
           projectionIntent,
           mappingRekeyIntents,
+          desireIntent,
           ...persistableOperation
         } = operation;
+        let materializedOperation = persistableOperation;
+        const mappingInternalId =
+          materializedOperation.mappingIntent !== undefined &&
+          'internalId' in materializedOperation.mappingIntent
+            ? String(materializedOperation.mappingIntent.internalId)
+            : undefined;
+        let internalId = mappingInternalId
+          ?? (projectionIntent === undefined
+            ? undefined
+            : String(projectionIntent.internalId));
+        if (persistableOperation.materializationIntent) {
+          const intent = persistableOperation.materializationIntent;
+          const sourceSystem =
+            this.entityPersistence.mappingSystemId(intent.sourceSystem);
+          internalId = this.db.resolveCanonicalIdentity(
+            intent.entityId,
+            sourceSystem,
+            intent.sourceExternalId,
+          );
+          if (internalId === undefined) {
+            internalId = this.entityPersistence.materialize(
+              this.db,
+              intent,
+            ).internalId;
+          }
+          const {
+            materializationIntent: _materializationIntent,
+            ...operationWithoutMaterialization
+          } = persistableOperation;
+          materializedOperation = {
+            ...operationWithoutMaterialization,
+            mappingIntent: {
+              ...operationWithoutMaterialization.mappingIntent,
+              internalId,
+            },
+          };
+        }
+        const desire = this.recordDesireObservation(
+          trigger,
+          action,
+          materializedOperation,
+          internalId,
+          desireIntent,
+        );
+        if (desire?.accepted === false) return [];
+
         for (const intent of mappingRekeyIntents ?? []) {
           this.db.replaceMapping(
             String(intent.entityId),
             String(intent.internalId),
             this.entityPersistence.mappingSystemId(intent.system),
             String(intent.externalId),
+          );
+        }
+        if (persistableOperation.materializationIntent && internalId) {
+          const intent = persistableOperation.materializationIntent;
+          this.db.replaceMapping(
+            intent.entityId,
+            internalId,
+            this.entityPersistence.mappingSystemId(intent.sourceSystem),
+            intent.sourceExternalId,
           );
         }
         if (projectionIntent !== undefined) {
@@ -191,55 +247,33 @@ export class TriggerProcessor {
             projectionIntent.projection,
           );
         }
-        if (!persistableOperation.materializationIntent) {
-          return { ...action, operation: persistableOperation };
-        }
-        const intent = persistableOperation.materializationIntent;
-        const sourceSystem =
-          this.entityPersistence.mappingSystemId(intent.sourceSystem);
-        let internalId = this.db.resolveCanonicalIdentity(
-          intent.entityId,
-          sourceSystem,
-          intent.sourceExternalId,
-        );
-        if (internalId === undefined) {
-          internalId = this.entityPersistence.materialize(
-            this.db,
-            intent,
-          ).internalId;
-        }
-        this.db.replaceMapping(
-          intent.entityId,
-          internalId,
-          sourceSystem,
-          intent.sourceExternalId,
-        );
-        const {
-          materializationIntent: _materializationIntent,
-          ...materializedOperation
-        } = persistableOperation;
-        return {
+        return [{
           ...action,
           operation: {
             ...materializedOperation,
-            mappingIntent: {
-              ...materializedOperation.mappingIntent,
-              internalId,
-            },
           },
-        };
+          desire: desire === undefined ? undefined : {
+            ...desire,
+            internalId: internalId as string,
+          },
+        }];
       });
       this.tarLogger.logActionSet(
         this.db,
         trigger.transactionId,
-        persistedActions.map(({ operation, ...action }) => ({
+        persistedActions.map(({
+          operation,
+          desire: _desire,
+          ...action
+        }) => ({
           ...action,
           operation: operation.operation,
           transformedPayload: operation.payload,
           ...(operation.targetId !== undefined
             ? { targetId: operation.targetId }
             : {}),
-          ...(operation.mappingIntent
+          ...(operation.mappingIntent &&
+          'internalId' in operation.mappingIntent
             ? { mappingIntent: operation.mappingIntent }
             : {}),
           ...(operation.dependencyActionIndexes
@@ -250,6 +284,24 @@ export class TriggerProcessor {
             : {}),
         })),
       );
+      for (const action of persistedActions) {
+        if (action.desire === undefined) continue;
+        if (action.desire.observed) {
+          this.db.linkActionToDesire({
+            transactionId: trigger.transactionId,
+            actionIndex: action.actionIndex,
+            ...action.desire,
+          });
+        } else {
+          this.db.linkActionToCurrentDesire(
+            trigger.transactionId,
+            action.actionIndex,
+            action.desire.entityId,
+            action.desire.internalId,
+            action.desire.targetSystemId,
+          );
+        }
+      }
       this.tarLogger.updateTriggerStatus(
         this.db,
         trigger.transactionId,
@@ -259,6 +311,82 @@ export class TriggerProcessor {
         transactionId: trigger.transactionId,
       });
     })();
+  }
+
+  private recordDesireObservation(
+    trigger: ProcessReactionTrigger,
+    action: { targetSystem: string },
+    operation: ProcessReactionOutput,
+    internalId: string | undefined,
+    desireIntent: ProcessReactionOutput['desireIntent'],
+  ): {
+    accepted: boolean;
+    observed: boolean;
+    entityId: string;
+    internalId?: string;
+    sourceSystemId: string;
+    sourceExternalId: string;
+    targetSystemId: string;
+    generation: number;
+  } | undefined {
+    const mappingIntent = operation.mappingIntent !== undefined &&
+      'internalId' in operation.mappingIntent
+      ? operation.mappingIntent
+      : undefined;
+    if (desireIntent === undefined) {
+      if (mappingIntent?.sourceSystem === undefined ||
+        mappingIntent.sourceExternalId === undefined) {
+        return undefined;
+      }
+      return {
+        accepted: true,
+        observed: false,
+        entityId: String(mappingIntent.entityId),
+        internalId: internalId ?? String(mappingIntent.internalId),
+        sourceSystemId: this.entityPersistence.mappingSystemId(
+          mappingIntent.sourceSystem,
+        ),
+        sourceExternalId: mappingIntent.sourceExternalId,
+        targetSystemId:
+          this.entityPersistence.mappingSystemId(action.targetSystem),
+        generation: 0,
+      };
+    }
+    const sourceExternalId = desireIntent.sourceExternalId;
+    const sourceSystemId = this.entityPersistence.mappingSystemId(
+      desireIntent.sourceSystem,
+    );
+    const entityId = String(desireIntent.entityId);
+    internalId ??= desireIntent.internalId === undefined
+      ? undefined
+      : String(desireIntent.internalId);
+    if (entityId === undefined || internalId === undefined) {
+      return undefined;
+    }
+    const targetSystemId =
+      this.entityPersistence.mappingSystemId(action.targetSystem);
+    const observed = this.db.recordDesireObservation({
+      entityId,
+      internalId,
+      sourceSystemId,
+      sourceExternalId,
+      targetSystemId,
+      ...(desireIntent.sourceVersion === undefined
+        ? {}
+        : { sourceVersion: desireIntent.sourceVersion }),
+      observedAt: new Date().toISOString(),
+      completeSnapshot: false,
+      desiredSignature: JSON.stringify(trigger.payload),
+    });
+    return {
+      ...observed,
+      observed: true,
+      entityId,
+      internalId,
+      sourceSystemId,
+      sourceExternalId,
+      targetSystemId,
+    };
   }
 
   private async prepareActions(

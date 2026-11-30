@@ -5,6 +5,9 @@ import type {
   ReconciliationPersistence,
 } from './reconciliation-persistence.js';
 import type { MappingIntent } from './process-reaction.js';
+import type {
+  DesireGenerationPersistence,
+} from './desire-generation.js';
 
 export type SyncBootstrapOutcome =
   | 'AUTO_MATCH'
@@ -196,7 +199,8 @@ export interface CompleteSyncProcessInput {
   transactionId: string;
 }
 
-export interface SyncProcessPersistence extends SyncBootstrapPersistence {
+export interface SyncProcessPersistence
+  extends SyncBootstrapPersistence, DesireGenerationPersistence {
   recordSyncProcess(input: RecordSyncProcessInput): void;
   completeSyncProcess(input: CompleteSyncProcessInput): void;
 }

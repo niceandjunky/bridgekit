@@ -30,6 +30,15 @@ import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
 import { migrateSyncBootstrapReview } from './migrations/017_sync_bootstrap_review.js';
 import { migrateSyncBootstrapDelivery } from './migrations/019_sync_bootstrap_delivery.js';
 import { addActionDependencies } from './migrations/020_action_dependencies.js';
+import { migrateSyncGenerations } from './migrations/021_sync_generations.js';
+import {
+  compareSourceVersions,
+  parseObservationMetadata,
+  sourceVersionFromObservation,
+  type DesireActionIdentity,
+  type DesireObservation,
+  type DesireObservationResult,
+} from '../contracts/desire-generation.js';
 import type {
   ActivateBootstrapReviewInput,
   ActivatedBootstrapReview,
@@ -96,6 +105,7 @@ export interface PersistedSyncLog {
   identifier: string | null;
   payload: string;
   transfer_projection: string;
+  observation_metadata: string | null;
   polling_run_id: string;
 }
 
@@ -182,7 +192,19 @@ export interface AppPersistence {
   upsertDesiredProjection(
     entityId: string,
     desired: ReconciliationDesiredProjection,
+  ): boolean;
+  recordDesireObservation(
+    observation: DesireObservation,
+  ): DesireObservationResult;
+  linkActionToDesire(identity: DesireActionIdentity): void;
+  linkActionToCurrentDesire(
+    transactionId: string,
+    actionIndex: number,
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
   ): void;
+  isActionEligibleForDelivery(actionId: string): boolean;
   replaceReconciliationMapping(
     entityId: string,
     log: PersistedSyncLog,
@@ -1064,12 +1086,16 @@ class SqliteAppPersistence implements AppPersistence {
         INSERT INTO sync_logs (
           id, system_id, entity_id, external_id, identifier, payload,
           identity_projection, transfer_projection, source_representation,
-          observation_metadata, sync_run_id, polling_run_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          observation_metadata, sync_run_id, polling_run_id,
+          source_version_kind, source_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(system_id, entity_id, external_id, sync_run_id)
         DO NOTHING
       `);
       for (const record of records) {
+        const sourceVersion = sourceVersionFromObservation(
+          record.observationMetadata,
+        );
         insert.run(
           record.id,
           systemId,
@@ -1083,6 +1109,8 @@ class SqliteAppPersistence implements AppPersistence {
           JSON.stringify(record.observationMetadata),
           syncRunId,
           pollingRunId,
+          sourceVersion?.kind ?? null,
+          sourceVersion?.value ?? null,
         );
       }
       const publishedExternalIds = new Set(externalIds);
@@ -2188,7 +2216,7 @@ class SqliteAppPersistence implements AppPersistence {
       )
       SELECT
         id, system_id, external_id, identifier, payload,
-        transfer_projection, polling_run_id
+        transfer_projection, observation_metadata, polling_run_id
       FROM sync_logs
       WHERE polling_run_id = (
         SELECT id FROM latest_poll
@@ -2205,7 +2233,7 @@ class SqliteAppPersistence implements AppPersistence {
     return this.database.prepare(`
       SELECT
         id, system_id, external_id, identifier, payload,
-        transfer_projection, polling_run_id
+        transfer_projection, observation_metadata, polling_run_id
       FROM sync_logs
       WHERE polling_run_id = ?
         AND system_id = ?
@@ -2367,14 +2395,61 @@ class SqliteAppPersistence implements AppPersistence {
   public upsertDesiredProjection(
     entityId: string,
     desired: ReconciliationDesiredProjection,
-  ): void {
+  ): boolean {
     const { log } = desired;
+    const observationMetadata = parseObservationMetadata(
+      log.observation_metadata,
+    );
+    const sourceVersion = sourceVersionFromObservation(observationMetadata);
+    const observed = desired.desireGeneration !== undefined
+      ? { accepted: true, generation: desired.desireGeneration, superseded: false }
+      : observationMetadata === undefined
+      ? undefined
+      : this.recordDesireObservation({
+          entityId,
+          internalId: desired.internalId,
+          sourceSystemId: log.system_id,
+          sourceExternalId: log.external_id,
+          targetSystemId: desired.targetSystemId,
+          ...(sourceVersion === undefined ? {} : { sourceVersion }),
+          observedAt: new Date().toISOString(),
+          completeSnapshot: true,
+          desiredSignature: JSON.stringify({
+            sourcePresent: desired.sourcePresent,
+            projection: desired.projection,
+          }),
+        });
+    if (observed?.accepted === false) return false;
+    if (desired.desireGeneration !== undefined) {
+      const bound = this.database.prepare(`
+        UPDATE desire_observations
+        SET internal_id = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = ?
+          AND source_system_id = ?
+          AND source_external_id = ?
+          AND target_system_id = ?
+          AND generation = ?
+          AND (internal_id IS NULL OR internal_id = ?)
+      `).run(
+        desired.internalId,
+        entityId,
+        log.system_id,
+        log.external_id,
+        desired.targetSystemId,
+        desired.desireGeneration,
+        desired.internalId,
+      );
+      if (bound.changes !== 1) {
+        return false;
+      }
+    }
     this.database.prepare(`
       INSERT INTO desired_projections (
         entity_id, internal_id, source_system_id, source_external_id,
         target_system_id, projection, source_present, polling_run_id,
-        delivered_projection, delivered_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        delivered_projection, delivered_at, source_version_kind,
+        source_version, desire_generation
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(
         entity_id, source_system_id, target_system_id, internal_id
       ) DO UPDATE SET
@@ -2390,6 +2465,9 @@ class SqliteAppPersistence implements AppPersistence {
         ),
         source_present = excluded.source_present,
         polling_run_id = excluded.polling_run_id,
+        source_version_kind = excluded.source_version_kind,
+        source_version = excluded.source_version,
+        desire_generation = excluded.desire_generation,
         updated_at = CURRENT_TIMESTAMP
     `).run(
       entityId,
@@ -2404,6 +2482,401 @@ class SqliteAppPersistence implements AppPersistence {
         ? null
         : JSON.stringify(desired.deliveredProjection),
       desired.deliveredProjection === undefined ? null : new Date().toISOString(),
+      sourceVersion?.kind ?? null,
+      sourceVersion?.value ?? null,
+      observed?.generation ?? 1,
+    );
+    return true;
+  }
+
+  public recordDesireObservation(
+    observation: DesireObservation,
+  ): DesireObservationResult {
+    const current = this.database.prepare(`
+      SELECT
+        internal_id, source_version_kind, source_version, observed_at,
+        complete_snapshot, desired_signature, generation
+      FROM desire_observations
+      WHERE entity_id = ?
+        AND source_system_id = ?
+        AND source_external_id = ?
+        AND target_system_id = ?
+    `).get(
+      observation.entityId,
+      observation.sourceSystemId,
+      observation.sourceExternalId,
+      observation.targetSystemId,
+    ) as {
+      internal_id: string | null;
+      source_version_kind: 'timestamp' | 'integer' | null;
+      source_version: string | null;
+      observed_at: string;
+      complete_snapshot: number;
+      desired_signature: string;
+      generation: number;
+    } | undefined;
+
+    if (current === undefined) {
+      const inserted = this.database.prepare(`
+        INSERT INTO desire_observations (
+          entity_id, internal_id, source_system_id, source_external_id,
+          target_system_id, source_version_kind, source_version, observed_at,
+          complete_snapshot, desired_signature, generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT (
+          entity_id, source_system_id, source_external_id, target_system_id
+        ) DO NOTHING
+      `).run(
+        observation.entityId,
+        observation.internalId ?? null,
+        observation.sourceSystemId,
+        observation.sourceExternalId,
+        observation.targetSystemId,
+        observation.sourceVersion?.kind ?? null,
+        observation.sourceVersion?.value ?? null,
+        observation.observedAt,
+        observation.completeSnapshot ? 1 : 0,
+        observation.desiredSignature,
+      );
+      if (inserted.changes === 0) {
+        return this.recordDesireObservation(observation);
+      }
+      return { accepted: true, generation: 1, superseded: false };
+    }
+
+    if (
+      current.internal_id !== null &&
+      observation.internalId !== undefined &&
+      current.internal_id !== observation.internalId
+    ) {
+      return {
+        accepted: false,
+        generation: current.generation,
+        superseded: false,
+      };
+    }
+    if (
+      observation.sourceVersion !== undefined &&
+      current.source_version_kind !== null &&
+      current.source_version !== null
+    ) {
+      if (observation.sourceVersion.kind !== current.source_version_kind) {
+        return {
+          accepted: false,
+          generation: current.generation,
+          superseded: false,
+        };
+      }
+      const comparison = compareSourceVersions(
+        observation.sourceVersion,
+        {
+          kind: current.source_version_kind,
+          value: current.source_version,
+        },
+      );
+      if (
+        comparison === 0 &&
+        current.desired_signature === observation.desiredSignature &&
+        (
+          current.internal_id === null ||
+          observation.internalId === undefined ||
+          current.internal_id === observation.internalId
+        )
+      ) {
+        if (
+          observation.internalId !== undefined &&
+          current.internal_id === null
+        ) {
+          this.database.prepare(`
+            UPDATE desire_observations
+            SET internal_id = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE entity_id = ?
+              AND source_system_id = ?
+              AND source_external_id = ?
+              AND target_system_id = ?
+              AND generation = ?
+          `).run(
+            observation.internalId,
+            observation.entityId,
+            observation.sourceSystemId,
+            observation.sourceExternalId,
+            observation.targetSystemId,
+            current.generation,
+          );
+        }
+        return {
+          accepted: true,
+          generation: current.generation,
+          superseded: false,
+        };
+      }
+      if (
+        comparison <= 0
+      ) {
+        return {
+          accepted: false,
+          generation: current.generation,
+          superseded: false,
+        };
+      }
+    } else if (
+      observation.sourceVersion === undefined &&
+      !observation.completeSnapshot
+    ) {
+      if (
+        current.complete_snapshot === 0 &&
+        current.source_version_kind === null
+      ) {
+        return this.updateAcceptedDesireObservation(observation, current);
+      }
+      return {
+        accepted: false,
+        generation: current.generation,
+        superseded: false,
+      };
+    } else if (
+      observation.sourceVersion !== undefined &&
+      (current.source_version === null ||
+        current.source_version_kind === null) &&
+      current.complete_snapshot === 1 &&
+      observation.sourceVersion.kind === 'timestamp' &&
+      Date.parse(observation.sourceVersion.value) <=
+        Date.parse(current.observed_at)
+    ) {
+      return {
+        accepted: false,
+        generation: current.generation,
+        superseded: false,
+      };
+    }
+
+    return this.updateAcceptedDesireObservation(observation, current);
+  }
+
+  private updateAcceptedDesireObservation(
+    observation: DesireObservation,
+    current: {
+      source_version_kind: 'timestamp' | 'integer' | null;
+      source_version: string | null;
+      desired_signature: string;
+      generation: number;
+    },
+  ): DesireObservationResult {
+    const superseded = current.desired_signature !== observation.desiredSignature;
+    const generation = current.generation + (superseded ? 1 : 0);
+    const updated = this.database.prepare(`
+      UPDATE desire_observations
+      SET
+        internal_id = COALESCE(?, internal_id),
+        source_version_kind = ?,
+        source_version = ?,
+        observed_at = ?,
+        complete_snapshot = ?,
+        desired_signature = ?,
+        generation = ?,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE entity_id = ?
+        AND source_system_id = ?
+        AND source_external_id = ?
+        AND target_system_id = ?
+        AND generation = ?
+        AND desired_signature = ?
+        AND COALESCE(source_version_kind, '') = COALESCE(?, '')
+        AND COALESCE(source_version, '') = COALESCE(?, '')
+    `).run(
+      observation.internalId ?? null,
+      observation.sourceVersion?.kind ?? null,
+      observation.sourceVersion?.value ?? null,
+      observation.observedAt,
+      observation.completeSnapshot ? 1 : 0,
+      observation.desiredSignature,
+      generation,
+      observation.entityId,
+      observation.sourceSystemId,
+      observation.sourceExternalId,
+      observation.targetSystemId,
+      current.generation,
+      current.desired_signature,
+      current.source_version_kind,
+      current.source_version,
+    );
+    if (updated.changes === 0) {
+      return this.recordDesireObservation(observation);
+    }
+    if (superseded) {
+      this.supersedeObsoleteActions(observation, generation);
+    }
+    return { accepted: true, generation, superseded };
+  }
+
+  public linkActionToDesire(identity: DesireActionIdentity): void {
+    const linked = this.database.prepare(`
+      UPDATE actions
+      SET
+        desire_entity_id = ?,
+        desire_internal_id = ?,
+        desire_source_system_id = ?,
+        desire_source_external_id = ?,
+        desire_target_system_id = ?,
+        desire_generation = ?
+      WHERE transaction_id = ?
+        AND action_index = ?
+    `).run(
+      identity.entityId,
+      identity.internalId,
+      identity.sourceSystemId,
+      identity.sourceExternalId,
+      identity.targetSystemId,
+      identity.generation,
+      identity.transactionId,
+      identity.actionIndex,
+    );
+    if (linked.changes !== 1) {
+      throw new Error(
+        `Action ${identity.transactionId}#${identity.actionIndex} was not found`,
+      );
+    }
+  }
+
+  public linkActionToCurrentDesire(
+    transactionId: string,
+    actionIndex: number,
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): void {
+    const current = this.database.prepare(`
+      SELECT source_system_id, source_external_id, generation
+      FROM desire_observations
+      WHERE entity_id = ?
+        AND internal_id = ?
+        AND target_system_id = ?
+      ORDER BY generation DESC
+      LIMIT 1
+    `).get(entityId, internalId, targetSystemId) as {
+      source_system_id: string;
+      source_external_id: string;
+      generation: number;
+    } | undefined;
+    if (current === undefined) return;
+    this.linkActionToDesire({
+      transactionId,
+      actionIndex,
+      entityId,
+      internalId,
+      sourceSystemId: current.source_system_id,
+      sourceExternalId: current.source_external_id,
+      targetSystemId,
+      generation: current.generation,
+    });
+  }
+
+  public isActionEligibleForDelivery(actionId: string): boolean {
+    const     action = this.database.prepare(`
+      SELECT
+        desire_entity_id, desire_source_system_id,
+        desire_source_external_id, desire_target_system_id,
+        desire_generation, status, delivery_phase
+      FROM actions
+      WHERE id = ?
+    `).get(actionId) as {
+      desire_entity_id: string | null;
+      desire_source_system_id: string | null;
+      desire_source_external_id: string | null;
+      desire_target_system_id: string | null;
+      desire_generation: number | null;
+      status: string;
+      delivery_phase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
+    } | undefined;
+    if (
+      action === undefined ||
+      action.desire_entity_id === null ||
+      action.desire_source_system_id === null ||
+      action.desire_source_external_id === null ||
+      action.desire_target_system_id === null ||
+      action.desire_generation === null
+    ) {
+      return action !== undefined;
+    }
+    const current = this.database.prepare(`
+      SELECT generation
+      FROM desire_observations
+      WHERE entity_id = ?
+        AND source_system_id = ?
+        AND source_external_id = ?
+        AND target_system_id = ?
+    `).get(
+      action.desire_entity_id,
+      action.desire_source_system_id,
+      action.desire_source_external_id,
+      action.desire_target_system_id,
+    ) as { generation: number } | undefined;
+    if (current !== undefined && current.generation !== action.desire_generation) {
+      if (action.status === 'PROCESSING') return true;
+      if (action.delivery_phase === 'MAPPING_PERSISTENCE') return true;
+      const latest = this.database.prepare(`
+        SELECT ambiguous
+        FROM action_delivery_attempts
+        WHERE action_id = ?
+        ORDER BY attempt_number DESC, rowid DESC
+        LIMIT 1
+      `).get(actionId) as { ambiguous: number } | undefined;
+      return latest?.ambiguous === 1;
+    }
+    const blocking = this.database.prepare(`
+      SELECT 1
+      FROM actions
+      WHERE desire_entity_id = ?
+        AND desire_source_system_id = ?
+        AND desire_source_external_id = ?
+        AND desire_target_system_id = ?
+        AND desire_generation < ?
+        AND status IN ('PENDING', 'PROCESSING')
+      LIMIT 1
+    `).get(
+      action.desire_entity_id,
+      action.desire_source_system_id,
+      action.desire_source_external_id,
+      action.desire_target_system_id,
+      action.desire_generation,
+    );
+    return blocking === undefined;
+  }
+
+  private supersedeObsoleteActions(
+    observation: DesireObservation,
+    generation: number,
+  ): void {
+    this.database.prepare(`
+      UPDATE actions
+      SET
+        status = 'SUPERSEDED',
+        delivery_error = 'SUPERSEDED: newer desired state is authoritative'
+      WHERE desire_entity_id = ?
+        AND desire_source_system_id = ?
+        AND desire_source_external_id = ?
+        AND desire_target_system_id = ?
+        AND desire_generation < ?
+        AND status = 'PENDING'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM action_delivery_attempts
+          WHERE action_delivery_attempts.action_id = actions.id
+            AND action_delivery_attempts.id = (
+              SELECT latest.id
+              FROM action_delivery_attempts AS latest
+              WHERE latest.action_id = actions.id
+              ORDER BY latest.attempt_number DESC, latest.rowid DESC
+              LIMIT 1
+            )
+            AND action_delivery_attempts.ambiguous = 1
+        )
+    `).run(
+      observation.entityId,
+      observation.sourceSystemId,
+      observation.sourceExternalId,
+      observation.targetSystemId,
+      generation,
     );
   }
 
@@ -2692,6 +3165,11 @@ function runMigrations(
       version: 20,
       name: 'Persist Action delivery dependencies',
       fn: addActionDependencies,
+    },
+    {
+      version: 21,
+      name: 'Persist Desired State generations',
+      fn: migrateSyncGenerations,
     },
   ];
 

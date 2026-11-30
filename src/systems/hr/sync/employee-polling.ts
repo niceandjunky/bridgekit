@@ -126,6 +126,8 @@ export async function pollHrEmployees(
       department: row.department,
       startDate: row.startDate ?? row.start_date,
       managerId: row.managerId ?? row.manager_id,
+      version: row.version ?? row.source_version,
+      updatedAt: row.updatedAt ?? row.updated_at,
     }));
     const sourceIds = new Set<number>();
     for (const employee of employees) {
@@ -154,6 +156,19 @@ export async function pollHrEmployees(
         sourceRepresentation: employee,
         observationMetadata: {
           observedAt: new Date().toISOString(),
+          ...(employee.version === undefined
+            ? {}
+            : { sourceVersion: {
+                kind: 'integer' as const,
+                value: String(employee.version),
+              } }),
+          ...(employee.version !== undefined ||
+            employee.updatedAt === undefined
+            ? {}
+            : { sourceVersion: {
+                kind: 'timestamp' as const,
+                value: employee.updatedAt,
+              } }),
         },
       }));
     },
