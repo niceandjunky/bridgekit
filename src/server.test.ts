@@ -590,6 +590,18 @@ describe('Server Bootstrap', () => {
         ) VALUES (
           'action-1', 'sync-trigger', 0, 'learning',
           '{"firstName":"Private"}', 'PENDING'
+        ), (
+          'action-ambiguous-then-success', 'sync-trigger', 1, 'learning',
+          '{}', 'SUCCESS'
+        );
+        INSERT INTO action_delivery_attempts (
+          id, action_id, attempt_number, phase, status, ambiguous
+        ) VALUES (
+          'ambiguous-attempt', 'action-ambiguous-then-success',
+          1, 'DELIVERY', 'RETRY_PENDING', 1
+        ), (
+          'successful-attempt', 'action-ambiguous-then-success',
+          2, 'DELIVERY', 'SUCCESS', 0
         );
       `);
       const runtime = await main({
@@ -640,6 +652,8 @@ describe('Server Bootstrap', () => {
           },
           actions: expect.objectContaining({
             pending: 1,
+            success: 1,
+            ambiguous: 0,
           }),
           oldestReviewCase: {
             id: 'review-1',

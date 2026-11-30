@@ -105,7 +105,9 @@ describe('cleanup worker', () => {
     const { dbPath, database } = createDatabase();
     database.exec(`
       INSERT INTO systems (id, name, type)
-      VALUES ('system-hr', 'HR', 'api');
+      VALUES
+        ('system-hr', 'HR', 'api'),
+        ('system-learning', 'Learning', 'api');
       INSERT INTO entities (id, name, zod_schema)
       VALUES ('entity-employee', 'Employee', '{}');
       INSERT INTO sync_schedules (
@@ -187,7 +189,9 @@ describe('cleanup worker', () => {
     const { dbPath, database } = createDatabase();
     database.exec(`
       INSERT INTO systems (id, name, type)
-      VALUES ('system-hr', 'HR', 'api');
+      VALUES
+        ('system-hr', 'HR', 'api'),
+        ('system-learning', 'Learning', 'api');
       INSERT INTO entities (id, name, zod_schema)
       VALUES ('entity-employee', 'Employee', '{}');
       INSERT INTO triggers (
@@ -226,6 +230,16 @@ describe('cleanup worker', () => {
         (
           'latest-snapshot', 'system-hr', 'entity-employee', NULL,
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 'SUCCESS'
+        ),
+        (
+          'desired-snapshot', 'system-hr', 'entity-employee', NULL,
+          datetime('now', '-8 days'), datetime('now', '-8 days'),
+          1, 'SUCCESS'
+        ),
+        (
+          'activation-snapshot', 'system-hr', 'entity-employee', NULL,
+          datetime('now', '-7 days'), datetime('now', '-7 days'),
+          1, 'SUCCESS'
         );
       INSERT INTO sync_logs (
         id, system_id, entity_id, external_id, identity_projection,
@@ -247,6 +261,32 @@ describe('cleanup worker', () => {
       ) VALUES (
         'pending-action', 'pending-trigger', 0, 'learning', '{}'
       );
+      CREATE TABLE desired_projections (
+        entity_id TEXT NOT NULL,
+        internal_id TEXT NOT NULL,
+        source_system_id TEXT NOT NULL,
+        source_external_id TEXT NOT NULL,
+        target_system_id TEXT NOT NULL,
+        projection JSON NOT NULL,
+        source_present INTEGER NOT NULL,
+        polling_run_id TEXT NOT NULL
+      );
+      INSERT INTO desired_projections (
+        entity_id, internal_id, source_system_id, source_external_id,
+        target_system_id, projection, source_present, polling_run_id
+      ) VALUES (
+        'entity-employee', 'canonical-1', 'system-hr', 'employee-1',
+        'system-learning', '{}', 1, 'desired-snapshot'
+      );
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id, status
+      ) VALUES (
+        'activation-ready-bootstrap', 'hr-employees-learning',
+        'system-hr', 'system-learning', 'entity-employee',
+        'activation-bootstrap-run', 'activation-snapshot',
+        'latest-snapshot', 'AWAITING_ACTIVATION'
+      );
     `);
     database.close();
 
@@ -260,6 +300,8 @@ describe('cleanup worker', () => {
     expect(cleaned.prepare(
       'SELECT id FROM polling_runs ORDER BY id',
     ).all()).toEqual([
+      { id: 'activation-snapshot' },
+      { id: 'desired-snapshot' },
       { id: 'latest-snapshot' },
       { id: 'pending-snapshot' },
       { id: 'review-snapshot' },

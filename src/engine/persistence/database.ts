@@ -1068,6 +1068,20 @@ class SqliteAppPersistence implements AppPersistence {
   public deleteExpiredSyncRecords(retentionDays: number): number {
     return this.database.transaction(() => {
       const cutoff = `-${retentionDays} days`;
+      const hasDesiredProjections = this.database.prepare(`
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'desired_projections'
+      `).get() !== undefined;
+      const desiredProjectionReference = hasDesiredProjections
+        ? `
+          AND NOT EXISTS (
+            SELECT 1
+            FROM desired_projections
+            WHERE desired_projections.polling_run_id = candidate.id
+          )
+        `
+        : '';
       const expiredSnapshots = `
         SELECT candidate.id
         FROM polling_runs AS candidate
@@ -1107,6 +1121,19 @@ class SqliteAppPersistence implements AppPersistence {
           AND NOT EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
+            WHERE (
+                sync_bootstrap_runs.source_polling_run_id = candidate.id
+                OR sync_bootstrap_runs.target_polling_run_id = candidate.id
+              )
+              AND sync_bootstrap_runs.status IN (
+                'BOOTSTRAPPING',
+                'AWAITING_REVIEW',
+                'AWAITING_ACTIVATION'
+              )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
             INNER JOIN sync_bootstrap_review_cases
               ON sync_bootstrap_review_cases.bootstrap_run_id =
                 sync_bootstrap_runs.id
@@ -1124,6 +1151,7 @@ class SqliteAppPersistence implements AppPersistence {
               ON sync_runs.id = sync_schedules.active_run_id
             WHERE sync_runs.id = candidate.sync_run_id
           )
+          ${desiredProjectionReference}
       `;
       const deletedLogs = this.database.prepare(`
         DELETE FROM sync_logs
@@ -1214,9 +1242,14 @@ class SqliteAppPersistence implements AppPersistence {
       FROM results
     `).get() as { retry_pending: number | null };
     const ambiguous = this.database.prepare(`
-      SELECT COUNT(DISTINCT action_id) AS count
-      FROM action_delivery_attempts
-      WHERE ambiguous = 1
+      SELECT COUNT(*) AS count
+      FROM action_delivery_attempts AS latest
+      WHERE latest.ambiguous = 1
+        AND latest.attempt_number = (
+          SELECT MAX(attempt.attempt_number)
+          FROM action_delivery_attempts AS attempt
+          WHERE attempt.action_id = latest.action_id
+        )
     `).get() as { count: number };
     const actionCounts = Object.fromEntries(
       actionRows.map(({ status, count }) => [status, count]),
