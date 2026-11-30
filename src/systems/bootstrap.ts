@@ -49,6 +49,7 @@ import type {
 import {
   createActionDeliveryDriverRegistry,
   type ActionDeliveryDriverRegistry,
+  type SystemConnectionAvailability,
 } from '../engine/contracts/action-delivery-driver.js';
 import {
   mergeEntityPersistenceContributions,
@@ -176,6 +177,8 @@ function createDefaultWorkerJobs(
   operationRegistry: ActionOperationRegistry,
   mockOutbound: boolean,
   policy: EngineRuntimePolicy,
+  systemConnectionAvailability: SystemConnectionAvailability,
+  registryConfiguration?: RegistryConfiguration,
   processReactionModule?: string,
   actionDeliveryDriverModule?: string,
   syncSchedules: readonly SyncScheduleDefinition[] = [],
@@ -207,6 +210,10 @@ function createDefaultWorkerJobs(
           operationContracts: operationRegistry.serialize(),
           triggerProcessingMaxAttempts:
             policy.triggerProcessingMaxAttempts,
+          stuckThresholdSeconds: policy.stuckThresholdSeconds,
+          ...(registryConfiguration === undefined
+            ? {}
+            : { registryConfiguration }),
           processReactionModules: [
             ...(includeCompatibilityContribution
               ? [bridgekitContributionModule]
@@ -250,6 +257,8 @@ function createDefaultWorkerJobs(
           mockOutbound,
           operationContracts: operationRegistry.serialize(),
           actionDeliveryMaxAttempts: policy.actionDeliveryMaxAttempts,
+          stuckThresholdSeconds: policy.stuckThresholdSeconds,
+          systemConnectionAvailability,
         },
       },
     },
@@ -383,6 +392,7 @@ export async function bootstrap(
   let driverRegistry: ActionDeliveryDriverRegistry;
   let contribution: HostContribution | undefined;
   let engineConfiguration: EngineConfiguration | undefined;
+  let registryConfiguration: RegistryConfiguration | undefined;
   let entityPersistence = options.configuration === undefined
     ? getEntityPersistenceContribution(
         compatibility!.bridgekitSystemContribution,
@@ -413,16 +423,35 @@ export async function bootstrap(
         };
       }
       syncSchedules = contribution.syncSchedules ?? [];
-      if (
-        syncSchedules.length > 0
-        && (
-          contribution.syncBootstrapProcessModule === undefined
-          || contribution.syncProcessModule === undefined
-        )
-      ) {
-        throw new Error(
-          'Explicit schedules require syncBootstrapProcessModule and syncProcessModule',
-        );
+      if (syncSchedules.length > 0) {
+        const syncBootstrapProcessModule =
+          contribution.syncBootstrapProcessModule;
+        const syncProcessModule =
+          contribution.syncProcessModule;
+        if (
+          syncBootstrapProcessModule === undefined
+          || syncProcessModule === undefined
+        ) {
+          throw new Error(
+            'Explicit schedules require syncBootstrapProcessModule and syncProcessModule',
+          );
+        }
+        const syncBootstrapModule = await import(
+          syncBootstrapProcessModule
+        ) as Record<string, unknown>;
+        const syncClaimModule = await import(
+          syncProcessModule
+        ) as Record<string, unknown>;
+        if (typeof syncBootstrapModule.processSyncBootstrap !== 'function') {
+          throw new Error(
+            `Bootstrap process module ${syncBootstrapProcessModule} does not export processSyncBootstrap`,
+          );
+        }
+        if (typeof syncClaimModule.processSyncClaim !== 'function') {
+          throw new Error(
+            `Sync process module ${syncProcessModule} does not export processSyncClaim`,
+          );
+        }
       }
       entityPersistence = getEntityPersistenceContribution(contribution);
       registry = {
@@ -471,7 +500,6 @@ export async function bootstrap(
     ) {
       throw new Error('Engine configuration did not produce a registry');
     }
-    let registryConfiguration: RegistryConfiguration | undefined;
     if (engineConfiguration !== undefined) {
       if (contribution === undefined) {
         throw new Error(
@@ -552,6 +580,13 @@ export async function bootstrap(
     }
   } catch (error) {
     throw bootstrapError(1, 'registry validation', error);
+  }
+  if (registryConfiguration === undefined) {
+    throw bootstrapError(
+      1,
+      'registry validation',
+      new Error('Engine configuration did not produce Registry Configuration'),
+    );
   }
 
   let systemConfigs: SystemConfigs;
@@ -683,6 +718,17 @@ export async function bootstrap(
           compatibilityEnvironment!.config.syncLogRetentionDays,
         mockOutbound,
       },
+      Object.fromEntries(
+        Object.entries(connections).map(([name, state]) => [
+          name,
+          state.status === 'connected'
+            ? { status: 'connected' as const }
+            : { status: 'unavailable' as const, error: state.error },
+        ]),
+      ),
+      engineConfiguration === undefined
+        ? undefined
+        : registryConfiguration,
       contributionRequiresProcessingModule(contribution)
         ? options.processReactionModule
           ?? contribution?.contributionModule

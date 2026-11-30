@@ -99,10 +99,29 @@ describe('bootstrap', () => {
     ]);
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'processing-worker',
-    ).worker.workerData.triggerProcessingMaxAttempts).toBe(4);
+    ).worker.workerData).toEqual(expect.objectContaining({
+      triggerProcessingMaxAttempts: 4,
+      stuckThresholdSeconds: 300,
+      registryConfiguration: expect.objectContaining({
+        systems: expect.arrayContaining([
+          expect.objectContaining({ name: 'orderSource' }),
+          expect.objectContaining({ name: 'fulfillment' }),
+        ]),
+      }),
+    }));
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'action-delivery-worker',
-    ).worker.workerData.actionDeliveryMaxAttempts).toBe(6);
+    ).worker.workerData).toEqual(expect.objectContaining({
+      actionDeliveryMaxAttempts: 6,
+      stuckThresholdSeconds: 300,
+      systemConnectionAvailability: {
+        orderSource: { status: 'connected' },
+        fulfillment: {
+          status: 'unavailable',
+          error: 'No System Connection configured',
+        },
+      },
+    }));
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'cleanup-worker',
     ).worker.workerData).toEqual(expect.objectContaining({
@@ -163,6 +182,60 @@ describe('bootstrap', () => {
     })).rejects.toThrow(
       'Bootstrap step 1 (registry validation) failed: Migration orders references unknown dependency missing',
     );
+
+    expect(initializeDatabase).not.toHaveBeenCalled();
+  });
+
+  it('validates schedule module exports before opening the APP Database', async () => {
+    const initializeDatabase = vi.fn();
+    const validBootstrapModule = `data:text/javascript,${
+      encodeURIComponent('export async function processSyncBootstrap() {}')
+    }`;
+    const invalidSyncModule = `data:text/javascript,${
+      encodeURIComponent('export const unrelated = true;')
+    }`;
+
+    await expect(bootstrap({
+      configuration: {
+        policy: {
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 4,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: false,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {
+          systems: [{
+            name: 'orders',
+            label: 'Orders',
+            role: 'source',
+          }],
+          syncBootstrapProcessModule: validBootstrapModule,
+          syncProcessModule: invalidSyncModule,
+          syncSchedules: [{
+            processName: 'orders-sync',
+            sourceSystem: 'orders',
+            eventType: 'sync',
+            recurrence: {
+              type: 'hourly',
+              minute: 0,
+            },
+            timeZone: 'UTC',
+          }],
+        },
+      },
+      dependencies: {
+        initializeDatabase,
+      },
+    })).rejects.toThrow('does not export processSyncClaim');
 
     expect(initializeDatabase).not.toHaveBeenCalled();
   });

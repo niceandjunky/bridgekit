@@ -8,6 +8,7 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import {
   createActionDeliveryDriverRegistry,
   type ActionDeliveryDriverContribution,
+  type SystemConnectionAvailability,
   type SystemConnections,
 } from '../contracts/action-delivery-driver.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
@@ -39,6 +40,8 @@ export interface ActionDeliveryWorkerData {
   hostContributionModules?: readonly string[];
   mockOutbound?: boolean;
   actionDeliveryMaxAttempts?: number;
+  stuckThresholdSeconds?: number;
+  systemConnectionAvailability?: SystemConnectionAvailability;
   operationContracts: readonly SerializableActionOperationContract[];
 }
 
@@ -63,6 +66,17 @@ const actionDeliveryWorkerDataSchema = z.object({
   hostContributionModules: z.array(z.string().min(1)).optional(),
   mockOutbound: z.boolean().optional(),
   actionDeliveryMaxAttempts: z.number().int().positive().optional(),
+  stuckThresholdSeconds: z.number().int().positive().optional(),
+  systemConnectionAvailability: z.record(
+    z.string(),
+    z.discriminatedUnion('status', [
+      z.object({ status: z.literal('connected') }).strict(),
+      z.object({
+        status: z.literal('unavailable'),
+        error: z.string().min(1),
+      }).strict(),
+    ]),
+  ).optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
 });
 
@@ -115,7 +129,12 @@ export async function runActionDeliveryWorker(
       mockOutbound: configData?.mockOutbound
         ?? (await import('../../env.js')).config.mockOutbound === 'true',
       connectionTypes,
+      connectionAvailability:
+        configData.systemConnectionAvailability,
       driverRegistry,
+      claimTimeoutMs: configData.stuckThresholdSeconds === undefined
+        ? undefined
+        : configData.stuckThresholdSeconds * 1000,
       maxAttempts: configData.actionDeliveryMaxAttempts
         ?? (await import('../../env.js')).config.actionDeliveryMaxAttempts,
       operationRegistry: ActionOperationRegistry.deserialize(

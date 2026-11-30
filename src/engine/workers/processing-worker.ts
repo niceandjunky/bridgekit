@@ -34,6 +34,12 @@ import {
   type RegistryConfiguration,
 } from '../contracts/host-contribution.js';
 import {
+  canonicalEntityDefinitionSchema,
+  mappingTransformDefinitionSchema,
+  systemDefinitionSchema,
+  systemEntityContractSchema,
+} from '../contracts/contract-schemas.js';
+import {
   emptyEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
@@ -49,6 +55,8 @@ export interface ProcessingWorkerData {
   processReactionModules?: readonly string[];
   contractRegistryModules?: readonly string[];
   triggerProcessingMaxAttempts?: number;
+  stuckThresholdSeconds?: number;
+  registryConfiguration?: RegistryConfiguration;
 }
 
 const processingWorkerDataSchema = z.object({
@@ -58,6 +66,13 @@ const processingWorkerDataSchema = z.object({
   processReactionModules: z.array(z.string().min(1)).optional(),
   contractRegistryModules: z.array(z.string().min(1)).optional(),
   triggerProcessingMaxAttempts: z.number().int().positive().optional(),
+  stuckThresholdSeconds: z.number().int().positive().optional(),
+  registryConfiguration: z.object({
+    systems: z.array(systemDefinitionSchema),
+    canonicalEntities: z.array(canonicalEntityDefinitionSchema),
+    contracts: z.array(systemEntityContractSchema),
+    transforms: z.array(mappingTransformDefinitionSchema),
+  }).strict().optional(),
 });
 
 /**
@@ -71,12 +86,13 @@ async function runProcessingWorker(
   const contributions: Array<
     ReturnType<typeof validateHostContribution>
   > = [];
-  let registryConfiguration: RegistryConfiguration = {
+  let registryConfiguration: RegistryConfiguration =
+    configData?.registryConfiguration ?? {
     systems: [],
     canonicalEntities: [],
     contracts: [],
     transforms: [],
-  };
+    };
   for (const modulePath of configData?.contractRegistryModules ?? []) {
     const registryModule = await import(modulePath) as {
       default: RegistryConfiguration;
@@ -128,6 +144,9 @@ async function runProcessingWorker(
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db, entityPersistence),
       maxAttempts,
+      claimTimeoutMs: configData.stuckThresholdSeconds === undefined
+        ? undefined
+        : configData.stuckThresholdSeconds * 1000,
       processReactionRegistry,
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,
