@@ -60,6 +60,9 @@ import {
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
+import {
+  validateActionDependencies,
+} from '../contracts/action-dependency.js';
 
 type WithoutDatabase<F> = F extends (
   database: Database.Database,
@@ -665,8 +668,10 @@ class SqliteAppPersistence implements AppPersistence {
         repository.listPendingTriggers(database, staleBefore, limit),
       loadResult: (transactionId, actionIndex) =>
         repository.loadResult(database, transactionId, actionIndex),
-      logActionSet: (transactionId, actions) =>
-        repository.logActionSet(database, transactionId, actions),
+      logActionSet: (transactionId, actions) => {
+        validateActionDependencies(actions);
+        repository.logActionSet(database, transactionId, actions);
+      },
       logTrigger: (
         transactionId,
         sourceSystem,
@@ -689,6 +694,7 @@ class SqliteAppPersistence implements AppPersistence {
         operation,
         targetId,
         mappingIntent,
+        dependencyActionIndexes,
       ) => repository.logAction(
         database,
         transactionId,
@@ -698,6 +704,7 @@ class SqliteAppPersistence implements AppPersistence {
         operation,
         targetId,
         mappingIntent,
+        dependencyActionIndexes,
       ),
       listPendingActions: (staleBefore, limit) =>
         repository.listPendingActions(database, staleBefore, limit),

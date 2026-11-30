@@ -308,10 +308,11 @@ export class SqliteTarRepository {
               FROM json_each(
                 COALESCE(actions.dependency_action_indexes, '[]')
               ) AS dependency
-              INNER JOIN actions AS prerequisite
+              LEFT JOIN actions AS prerequisite
                 ON prerequisite.transaction_id = actions.transaction_id
                AND prerequisite.action_index = dependency.value
-              WHERE prerequisite.status <> 'SUCCESS'
+              WHERE prerequisite.id IS NULL
+                 OR prerequisite.status <> 'SUCCESS'
             )
         `).run(actionId, staleBefore);
         return result.changes === 1;
