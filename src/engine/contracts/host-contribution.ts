@@ -27,13 +27,12 @@ import {
   type EntityPersistenceDatabase,
   type EntityPersistenceContribution,
 } from './entity-persistence.js';
+import { functionSchema } from './schema-helpers.js';
 
 export * from './contract-registry.js';
 export * from './contract-schemas.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
-const functionSchema = <T extends (...args: never[]) => unknown>() =>
-  z.custom<T>((value) => typeof value === 'function', 'must be a function');
 
 export interface HostProcess {
   prepare(
@@ -88,7 +87,7 @@ const hostDriverContributionSchema = z
     system: nameSchema,
     connectionType: z.enum(['api', 'sqlite']),
     requiredRuntimeConfiguration: z.array(nameSchema).default([]),
-    factory: functionSchema<ActionDeliveryDriverFactory>(),
+    factory: functionSchema<ActionDeliveryDriverFactory>('must be a function'),
   })
   .strict();
 
@@ -105,12 +104,12 @@ const hostMigrationContributionSchema = z
     name: nameSchema,
     apply: functionSchema<
       (database: EntityPersistenceDatabase) => unknown
-    >(),
+    >('must be a function'),
     dependsOn: z.array(nameSchema).default([]),
     adoptedEngineVersion: z.number().int().positive().optional(),
     validate: functionSchema<
       (database: EntityPersistenceDatabase, registry: unknown) => void
-    >().optional(),
+    >('must be a function').optional(),
   })
   .strict();
 
@@ -119,7 +118,9 @@ const hostEntityMaterializerContributionSchema = z
     name: nameSchema,
     entity: nameSchema,
     entityId: nameSchema,
-    materialize: functionSchema<EntityMaterializer['materialize']>(),
+    materialize: functionSchema<EntityMaterializer['materialize']>(
+      'must be a function',
+    ),
   })
   .strict();
 

@@ -54,7 +54,7 @@ import type {
   RecordSyncProcessInput,
   RecordSyncBootstrapActivationInput,
 } from '../contracts/sync-persistence.js';
-import type { ContractRegistry } from '../../systems/contracts/types.js';
+import type { ContractRegistry } from '../contracts/host-contribution.js';
 import type {
   ReconciliationDesiredProjection,
 } from '../contracts/reconciliation-persistence.js';

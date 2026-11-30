@@ -28,21 +28,17 @@ import {
   type SerializableActionOperationContract,
 } from '../contracts/action-operation.js';
 import {
+  createContractRegistry,
   getEntityPersistenceContribution,
   validateHostContribution,
   type HostContributionInput,
+  type RegistryConfiguration,
 } from '../contracts/host-contribution.js';
 import {
   emptyEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
-import {
-  createContractRegistry,
-} from '../../systems/contracts/registry.js';
-import type {
-  RegistryConfiguration,
-} from '../../systems/contracts/types.js';
 import { errorCategory } from '../error-category.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

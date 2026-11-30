@@ -9,6 +9,7 @@ import {
   type OneToManyMappingTransform,
   type OneToOneMappingTransform,
 } from './contract-types.js';
+import { functionSchema } from './schema-helpers.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 const physicalNameSchema = z.string().trim().min(1);
@@ -153,9 +154,6 @@ const transformBase = {
   inverseName: nameSchema.optional(),
   inverseOf: nameSchema.optional(),
 };
-const functionSchema = <T extends (...args: never[]) => unknown>() =>
-  z.custom<T>((value) => typeof value === 'function', 'apply must be a function');
-
 export const mappingTransformDefinitionSchema = z
   .discriminatedUnion('cardinality', [
     z
@@ -164,7 +162,9 @@ export const mappingTransformDefinitionSchema = z
         cardinality: z.literal('one-to-one'),
         inputPaths: z.tuple([pathSchema]).readonly(),
         outputPaths: z.tuple([pathSchema]).readonly(),
-        apply: functionSchema<OneToOneMappingTransform['apply']>(),
+        apply: functionSchema<OneToOneMappingTransform['apply']>(
+          'apply must be a function',
+        ),
       })
       .strict(),
     z
@@ -173,7 +173,9 @@ export const mappingTransformDefinitionSchema = z
         cardinality: z.literal('many-to-one'),
         inputPaths: z.array(pathSchema).min(2).readonly(),
         outputPaths: z.tuple([pathSchema]).readonly(),
-        apply: functionSchema<ManyToOneMappingTransform['apply']>(),
+        apply: functionSchema<ManyToOneMappingTransform['apply']>(
+          'apply must be a function',
+        ),
       })
       .strict(),
     z
@@ -182,7 +184,9 @@ export const mappingTransformDefinitionSchema = z
         cardinality: z.literal('one-to-many'),
         inputPaths: z.tuple([pathSchema]).readonly(),
         outputPaths: z.array(pathSchema).min(2).readonly(),
-        apply: functionSchema<OneToManyMappingTransform['apply']>(),
+        apply: functionSchema<OneToManyMappingTransform['apply']>(
+          'apply must be a function',
+        ),
       })
       .strict(),
     z
@@ -191,7 +195,9 @@ export const mappingTransformDefinitionSchema = z
         cardinality: z.literal('many-to-many'),
         inputPaths: z.array(pathSchema).min(2).readonly(),
         outputPaths: z.array(pathSchema).min(2).readonly(),
-        apply: functionSchema<ManyToManyMappingTransform['apply']>(),
+        apply: functionSchema<ManyToManyMappingTransform['apply']>(
+          'apply must be a function',
+        ),
       })
       .strict(),
   ])

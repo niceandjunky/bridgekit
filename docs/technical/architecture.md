@@ -177,7 +177,12 @@ and return namespaced operation keys.
 ## Public extension seam
 
 The engine consumes a small declarative contribution from the host. That
-contribution supplies:
+contribution and the generic API and SQLite Driver primitives are published
+through the `bridgekit/engine` entry point. The package root retains the current
+composition conveniences for compatibility without making them part of the
+host-neutral import boundary.
+
+The contribution supplies:
 
 - System definitions and System Entity Contracts;
 - Canonical Entity Definitions and Mapping Transforms;

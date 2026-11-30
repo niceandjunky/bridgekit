@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import * as enginePublic from '../index.js';
+import { ApiDriver } from '../../drivers/api/api-driver.js';
+import { SqliteDriver } from '../../drivers/sqlite/sqlite-driver.js';
+import { ActionOperationRegistry } from './action-operation.js';
+import { ActionDeliveryDriverRegistry } from './action-delivery-driver.js';
 import {
   createContractRegistry,
   defineCanonicalEntity,
@@ -14,6 +19,17 @@ import {
 } from '../../systems/contracts/registry.js';
 
 describe('defineHostContribution', () => {
+  it('exposes the Engine public contract and Driver set together', () => {
+    expect(enginePublic.defineSystem).toBe(defineSystem);
+    expect(enginePublic.createContractRegistry).toBe(createContractRegistry);
+    expect(enginePublic.ActionOperationRegistry).toBe(ActionOperationRegistry);
+    expect(enginePublic.ActionDeliveryDriverRegistry).toBe(
+      ActionDeliveryDriverRegistry,
+    );
+    expect(enginePublic.ApiDriver).toBe(ApiDriver);
+    expect(enginePublic.SqliteDriver).toBe(SqliteDriver);
+  });
+
   it('exposes generic registry contracts from the Engine-owned boundary', () => {
     const system = defineSystem({
       name: 'host',
