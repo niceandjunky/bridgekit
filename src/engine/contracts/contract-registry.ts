@@ -53,16 +53,20 @@ class ValidatedContractRegistry implements ContractRegistry {
   }
 
   getCanonicalEntity(name: string): CanonicalEntityDefinition {
-    return this.#require(this.#entities, name, 'canonical entity');
+    return this.#getRequiredEntry(this.#entities, name, 'canonical entity');
   }
 
   getSystem(name: string): SystemDefinition {
-    return this.#require(this.#systems, name, 'system');
+    return this.#getRequiredEntry(this.#systems, name, 'system');
   }
 
   getContract(system: string, entity: string, version?: string): SystemEntityContract {
     if (version !== undefined) {
-      return this.#require(this.#contracts, `${system}:${entity}:${version}`, 'system entity contract');
+      return this.#getRequiredEntry(
+        this.#contracts,
+        `${system}:${entity}:${version}`,
+        'system entity contract',
+      );
     }
 
     const matches = [...this.#contracts.values()].filter(
@@ -102,7 +106,7 @@ class ValidatedContractRegistry implements ContractRegistry {
   }
 
   getTransform(name: string): MappingTransformDefinition {
-    return this.#require(this.#transforms, name, 'mapping transform');
+    return this.#getRequiredEntry(this.#transforms, name, 'mapping transform');
   }
 
   #validateReferences(configuration: RegistryConfiguration): void {
@@ -404,7 +408,7 @@ class ValidatedContractRegistry implements ContractRegistry {
     map.set(key, value);
   }
 
-  #require<T>(map: Map<string, T>, key: string, kind: string): T {
+  #getRequiredEntry<T>(map: Map<string, T>, key: string, kind: string): T {
     const value = map.get(key);
     if (value === undefined) {
       throw new Error(`Unknown ${kind}: ${key}`);
