@@ -13,10 +13,13 @@ import {
 } from '../engine/persistence/database.js';
 import { SyncScheduleService } from '../engine/sync/schedule.js';
 import { runCleanupWorker } from '../engine/workers/cleanup-worker.js';
+import { SyncScheduleWorker } from '../engine/workers/sync-schedule-worker.js';
 import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
 } from '../systems/app/sync/employee-bootstrap.js';
+import { getPersonEmployeeRegistry } from '../systems/contracts/person-employee.registry.js';
+import { personEmployeeEntityPersistence } from '../systems/app/entity-persistence.js';
 import {
   runHrEmployeeSync,
 } from '../systems/learning/processes/hr-employee-sync.js';
@@ -990,6 +993,69 @@ describe('pluggable architecture runtime e2e', () => {
     });
   }, 15_000);
 
+  it.each([
+    {
+      label: 'employeeId-only',
+      hr: {
+        id: 801,
+        employeeId: 'identity-only',
+      },
+      learning: {
+        id: 'learning-801',
+        employeeId: 'identity-only',
+      },
+      automatic: true,
+    },
+    {
+      label: 'name-only',
+      hr: {
+        id: 802,
+        firstName: 'Alternative',
+        lastName: 'Identity',
+      },
+      learning: {
+        id: 'learning-802',
+        firstName: 'Alternative',
+        lastName: 'Identity',
+      },
+      automatic: true,
+    },
+    {
+      label: 'shared-empty-values',
+      hr: {
+        id: 803,
+      },
+      learning: {
+        id: 'learning-803',
+      },
+      automatic: false,
+    },
+  ])('applies $label bootstrap matching semantics', async ({
+    hr,
+    learning,
+    automatic,
+  }) => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    try {
+      const report = await runEmployeeBootstrap({
+        appDatabase: database,
+        hrEmployeeSource: { listEmployees: () => [hr] },
+        learningEmployeeSource: { listEmployees: () => [learning] },
+        contractRegistry: runtime?.bootstrapContext.contractRegistry,
+      });
+      const automaticMatches = report.records.filter(
+        ({ outcome }) => outcome === 'AUTO_MATCH',
+      );
+      expect(automaticMatches.length > 0).toBe(automatic);
+    } finally {
+      database.close();
+    }
+  });
+
   it('runs fail-closed, activated sync, review, update, and deactivation', async () => {
     const manager = {
       id: 701,
@@ -1006,6 +1072,8 @@ describe('pluggable architecture runtime e2e', () => {
       lastName: 'Employee',
       managerId: manager.id,
     };
+    const deliveryStarted = deferred();
+    const releaseDelivery = deferred();
     const learning = await startTestServer((request) => {
       if (request.method === 'GET' && request.path === '/employees') {
         return {
@@ -1016,10 +1084,11 @@ describe('pluggable architecture runtime e2e', () => {
         };
       }
       if (request.method === 'POST' && request.path === '/employees') {
-        return {
+        deliveryStarted.resolve();
+        return releaseDelivery.promise.then(() => ({
           status: 201,
           body: { id: 'learning-employee-702' },
-        };
+        }));
       }
       if (
         (request.method === 'PATCH' || request.method === 'DELETE')
@@ -1051,15 +1120,6 @@ describe('pluggable architecture runtime e2e', () => {
       registerSignalHandlers: false,
     });
     let database = runtime.bootstrapContext.database;
-    const restartRuntime = async (): Promise<void> => {
-      await runtime!.close();
-      runtime = await main({
-        host: '127.0.0.1',
-        port: 0,
-        registerSignalHandlers: false,
-      });
-      database = runtime.bootstrapContext.database;
-    };
     const source = {
       listEmployees: () => [manager],
     };
@@ -1069,16 +1129,44 @@ describe('pluggable architecture runtime e2e', () => {
         return await response.json() as Array<Record<string, unknown>>;
       },
     };
+    const bootstrapPollingStarted = deferred();
+    const releaseBootstrapPolling = deferred();
+    const interruptedBootstrap = runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: async () => {
+          bootstrapPollingStarted.resolve();
+          await releaseBootstrapPolling.promise;
+          return [manager];
+        },
+      },
+      learningEmployeeSource: target,
+      bootstrapRunId: 'e2e-bootstrap-restart',
+      syncRunId: 'e2e-bootstrap-sync-restart',
+      contractRegistry: runtime.bootstrapContext.contractRegistry,
+    });
+    await bootstrapPollingStarted.promise;
+    await runtime.close();
+    runtime = undefined;
+    releaseBootstrapPolling.resolve();
+    await expect(interruptedBootstrap).rejects.toThrow();
+    runtime = await main({
+      host: '127.0.0.1',
+      port: 0,
+      registerSignalHandlers: false,
+    });
+    database = runtime.bootstrapContext.database;
     const bootstrap = await runEmployeeBootstrap({
       appDatabase: database,
       hrEmployeeSource: source,
       learningEmployeeSource: target,
+      bootstrapRunId: 'e2e-bootstrap-restart',
+      syncRunId: 'e2e-bootstrap-sync-restart',
       contractRegistry: runtime.bootstrapContext.contractRegistry,
     });
     expect(bootstrap.records.filter(
       (record) => record.outcome !== 'AUTO_MATCH',
     )).toEqual([]);
-    await restartRuntime();
     activateEmployeeBootstrap(database, {
       bootstrapRunId: bootstrap.bootstrapRunId,
       expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
@@ -1104,7 +1192,16 @@ describe('pluggable architecture runtime e2e', () => {
         listEmployees: () => [manager, employee],
       },
     });
-    await restartRuntime();
+    await deliveryStarted.promise;
+    const deliveryShutdown = runtime.close();
+    releaseDelivery.resolve();
+    await deliveryShutdown;
+    runtime = await main({
+      host: '127.0.0.1',
+      port: 0,
+      registerSignalHandlers: false,
+    });
+    database = runtime.bootstrapContext.database;
     await waitFor(() => {
       const mapping = database.prepare(`
         SELECT external_id
@@ -1273,6 +1370,28 @@ describe('pluggable architecture runtime e2e', () => {
       'e2e-restarted-worker',
       new Error('simulated restart handoff'),
     );
+    const resumedClaims: string[] = [];
+    const resumedWorker = new SyncScheduleWorker(
+      recoveredSchedule,
+      [{
+        processName: 'hr-employees-learning',
+        sourceSystem: 'hr',
+        recurrence: {
+          type: 'daily',
+          localTime: '01:00',
+        },
+        timeZone: 'UTC',
+      }],
+      {
+        owner: 'e2e-resumed-worker',
+        now: new Date(claimedAt.getTime() + 3_000),
+        processClaim: async (claim) => {
+          resumedClaims.push(claim.id);
+        },
+      },
+    );
+    await resumedWorker.run();
+    expect(resumedClaims).toEqual([firstClaim?.id]);
     recoveredDatabase.close();
 
     const cleanupProbeDatabase = initializeDatabase(databasePath);

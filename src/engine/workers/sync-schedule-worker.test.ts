@@ -164,4 +164,33 @@ describe('SyncScheduleWorker', () => {
     expect(logText).not.toContain('Jane Doe');
     expect(logText).not.toContain('jane.doe@example.test');
   });
+
+  it('does not log sensitive structured failure metadata', async () => {
+    const { service } = createContext();
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    };
+    const sensitiveError = new Error('private');
+    Object.assign(sensitiveError, {
+      name: 'JaneDoeError',
+      reason: 'JANE_DOE',
+    });
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async () => {
+        throw sensitiveError;
+      },
+      logger,
+    });
+
+    await worker.run();
+
+    const logText = logger.error.mock.calls.flat().map(String).join(' ');
+    expect(logText).toContain('UNEXPECTED_ERROR');
+    expect(logText).not.toContain('JaneDoeError');
+    expect(logText).not.toContain('JANE_DOE');
+  });
 });

@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 export function errorCategory(error: unknown): string {
+  const allowed = new Set([
+    'APP_CLIENT',
+    'CONSTRAINT_VIOLATION',
+    'CONTRACT',
+    'DATABASE_UNAVAILABLE',
+    'DELIVERY',
+    'INTERNAL',
+    'INVALID_INPUT',
+    'MAPPING_NOT_FOUND',
+    'TRANSFORMATION',
+    'VALIDATION_ERROR',
+  ]);
   if (typeof error === 'object' && error !== null) {
     const candidate = error as {
       category?: unknown;
@@ -14,19 +26,12 @@ export function errorCategory(error: unknown): string {
     ]) {
       if (
         typeof value === 'string'
-        && /^[A-Z][A-Z0-9_]*$/.test(value)
+        && allowed.has(value)
       ) {
         return value;
       }
     }
     if (candidate.name === 'ZodError') return 'VALIDATION_ERROR';
-    if (
-      typeof candidate.name === 'string'
-      && candidate.name !== 'Error'
-      && /^[A-Za-z][A-Za-z0-9]*Error$/.test(candidate.name)
-    ) {
-      return candidate.name;
-    }
   }
   return 'UNEXPECTED_ERROR';
 }
