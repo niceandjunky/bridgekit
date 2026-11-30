@@ -126,6 +126,19 @@ export const envSchema = z
         return num;
       })
       .describe('Number of days to retain authoritative APP records.'),
+    SYNC_LOG_RETENTION_DAYS: z
+      .string()
+      .default('30')
+      .transform((val) => {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error(
+            'SYNC_LOG_RETENTION_DAYS must be a positive integer',
+          );
+        }
+        return num;
+      })
+      .describe('Number of days to retain Poll & Sync records.'),
   })
   .superRefine((data, ctx) => {
     // If HMAC_VERIFY is true, HR_WEBHOOK_SECRET is required
@@ -312,6 +325,7 @@ export const config: Readonly<{
   stuckThresholdSeconds: ConfigType['STUCK_THRESHOLD_SECONDS'];
   cleanupIntervalSeconds: ConfigType['CLEANUP_INTERVAL_SECONDS'];
   retentionDays: ConfigType['RETENTION_DAYS'];
+  syncLogRetentionDays: ConfigType['SYNC_LOG_RETENTION_DAYS'];
   systemConfigs: SystemConfigs;
 }> = {
   hmacVerify: parsedEnv.HMAC_VERIFY,
@@ -328,5 +342,6 @@ export const config: Readonly<{
   stuckThresholdSeconds: parsedEnv.STUCK_THRESHOLD_SECONDS,
   cleanupIntervalSeconds: parsedEnv.CLEANUP_INTERVAL_SECONDS,
   retentionDays: parsedEnv.RETENTION_DAYS,
+  syncLogRetentionDays: parsedEnv.SYNC_LOG_RETENTION_DAYS,
   systemConfigs,
 };

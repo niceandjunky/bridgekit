@@ -252,6 +252,7 @@ function createDefaultWorkerJobs(
           dbPath: appConnection,
           driver: appConfig.type,
           retentionDays: config.retentionDays,
+          syncRetentionDays: config.syncLogRetentionDays,
         },
       },
     },

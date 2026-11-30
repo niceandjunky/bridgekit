@@ -28,12 +28,14 @@ export interface WorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   retentionDays: number;
+  syncRetentionDays?: number;
 }
 
 const cleanupWorkerDataSchema = z.object({
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   retentionDays: z.number().int().positive(),
+  syncRetentionDays: z.number().int().positive().optional(),
 });
 
 /**
@@ -58,10 +60,15 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     });
     db = database;
 
-    const rowsDeleted = database.deleteExpiredRecords(retentionDays);
+    const syncRetentionDays =
+      configData?.syncRetentionDays ?? config.syncLogRetentionDays;
+    const tarRowsDeleted = database.deleteExpiredRecords(retentionDays);
+    const syncRowsDeleted =
+      database.deleteExpiredSyncRecords(syncRetentionDays);
 
     console.log(
-      `[cleanup-worker] Cleanup completed: deleted ${rowsDeleted} aged records`,
+      `[cleanup-worker] Cleanup completed: deleted ${tarRowsDeleted} TAR ` +
+      `record(s) and ${syncRowsDeleted} Poll & Sync record(s)`,
     );
 
   } catch (error) {

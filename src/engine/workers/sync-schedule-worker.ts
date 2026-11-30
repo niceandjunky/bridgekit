@@ -112,8 +112,8 @@ export class SyncScheduleWorker {
           } catch (error) {
             controller.abort(error);
             this.logger.error(
-              `[sync-schedule-worker] FAILED to renew Sync Run ${claimedRun.id}`,
-              error,
+              `[sync-schedule-worker] FAILED to renew Sync Run ` +
+                `${claimedRun.id}; reason=${errorType(error)}`,
             );
           }
         }, Math.max(1, Math.floor(this.leaseDurationMs / 3)));
@@ -133,14 +133,14 @@ export class SyncScheduleWorker {
             this.schedules.releaseForRetry(run.id, this.owner, error);
           } catch (retryError) {
             this.logger.error(
-              `[sync-schedule-worker] FAILED to release Sync Run ${run.id}`,
-              retryError,
+              `[sync-schedule-worker] FAILED to release Sync Run ${run.id}; ` +
+                `reason=${errorType(retryError)}`,
             );
           }
         }
         this.logger.error(
-          `[sync-schedule-worker] FAILED for ${definition.processName}`,
-          error,
+          `[sync-schedule-worker] FAILED for ${definition.processName}; ` +
+            `reason=${errorType(error)}`,
         );
       }
     }
@@ -196,7 +196,9 @@ export async function runSyncScheduleWorker(
       },
     ).run();
   } catch (error) {
-    console.error('[sync-schedule-worker] FAILED to run:', error);
+    console.error(
+      `[sync-schedule-worker] FAILED to run; reason=${errorType(error)}`,
+    );
     return 0;
   } finally {
     database?.close();
@@ -250,6 +252,12 @@ if (parentPort) {
       syncScheduleWorkerDataSchema.parse(workerData),
     ))
     .catch((error) => {
-      console.error('[sync-schedule-worker] FAILED:', error);
+      console.error(
+        `[sync-schedule-worker] FAILED; reason=${errorType(error)}`,
+      );
     });
+}
+
+function errorType(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
 }

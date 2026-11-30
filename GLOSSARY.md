@@ -206,7 +206,7 @@ The identity-ledger boundary used by Adapters and mapping persistence. Its Curre
 
 ### Sync Log
 
-**Status: Planned.** One external-system record observed within a Poll Run snapshot. Sync Logs are eligible for reconciliation only after their Poll Run is explicitly complete.
+**Status: Current for the HR Employee sync; Planned generically.** One external-system record observed within a Poll Run snapshot. Sync Logs are eligible for reconciliation only after their Poll Run is explicitly complete.
 
 ### Sync Process Definition
 

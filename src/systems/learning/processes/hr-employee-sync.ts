@@ -346,78 +346,85 @@ export async function runHrEmployeeSync(
             targetNeedsActivation = true;
           }
         }
-        const targetLogId = targetLog?.id;
-        const competingMatches = targetLogId === undefined
-          ? []
-          : matches.filter(({ log }) => log.id !== targetLogId);
-        if (competingMatches.length > 0) {
-          reviewCount += 1;
-          materializeReviewIdentity(
-            database,
-            entityPersistence,
-            sourceLog,
-            sourcePayload,
-            competingMatches.map(({ log }) => log),
-          );
-          database.markSyncLogsState(
-            competingMatches.map(({ log }) => log),
-            'PENDING_MANUAL_REVIEW',
-          );
-          continue;
-        }
-        if (
-          targetLog === undefined &&
-          matches.length === 1 &&
-          matches[0]?.state === 'MAPPED'
-        ) {
-          const candidateIdentity = database.findReconciliationIdentity(
-            'entity-employee',
-            matches[0].log,
-            'MAPPED',
-          );
-          if (candidateIdentity === undefined) {
-            targetLog = matches[0].log;
-            database.replaceMapping(
-              'entity-employee',
-              internalId,
-              'system-learning',
-              targetLog.external_id,
+        const mappedTargetState = database.getMappedTargetState(
+          'entity-employee',
+          internalId,
+          'system-learning',
+        );
+        if (mappedTargetState === undefined) {
+          const targetLogId = targetLog?.id;
+          const competingMatches = targetLogId === undefined
+            ? []
+            : matches.filter(({ log }) => log.id !== targetLogId);
+          if (competingMatches.length > 0) {
+            reviewCount += 1;
+            materializeReviewIdentity(
+              database,
+              entityPersistence,
+              sourceLog,
+              sourcePayload,
+              competingMatches.map(({ log }) => log),
             );
+            database.markSyncLogsState(
+              competingMatches.map(({ log }) => log),
+              'PENDING_MANUAL_REVIEW',
+            );
+            continue;
           }
-        }
-        if (targetLog === undefined) {
           if (
-            matches.length === 0 &&
-            !supersededSourceExternalIds.has(sourceLog.external_id)
+            targetLog === undefined &&
+            matches.length === 1 &&
+            matches[0]?.state === 'MAPPED'
           ) {
-            reviewCount += 1;
-            materializeReviewIdentity(
-              database,
-              entityPersistence,
-              sourceLog,
-              sourcePayload,
-              [],
+            const candidateIdentity = database.findReconciliationIdentity(
+              'entity-employee',
+              matches[0].log,
+              'MAPPED',
             );
-            database.markSyncLogsState(
-              [sourceLog],
-              'PENDING_MANUAL_REVIEW',
-            );
-            continue;
+            if (candidateIdentity === undefined) {
+              targetLog = matches[0].log;
+              database.replaceMapping(
+                'entity-employee',
+                internalId,
+                'system-learning',
+                targetLog.external_id,
+              );
+            }
           }
-          if (matches.length > 0) {
-            reviewCount += 1;
-            materializeReviewIdentity(
-              database,
-              entityPersistence,
-              sourceLog,
-              sourcePayload,
-              matches.map(({ log }) => log),
-            );
-            database.markSyncLogsState(
-              [sourceLog, ...matches.map(({ log }) => log)],
-              'PENDING_MANUAL_REVIEW',
-            );
-            continue;
+          if (targetLog === undefined) {
+            if (
+              matches.length === 0 &&
+              !supersededSourceExternalIds.has(sourceLog.external_id)
+            ) {
+              reviewCount += 1;
+              materializeReviewIdentity(
+                database,
+                entityPersistence,
+                sourceLog,
+                sourcePayload,
+                [],
+              );
+              database.markSyncLogsState(
+                [sourceLog],
+                'PENDING_MANUAL_REVIEW',
+              );
+              continue;
+            }
+            if (matches.length > 0) {
+              reviewCount += 1;
+              materializeReviewIdentity(
+                database,
+                entityPersistence,
+                sourceLog,
+                sourcePayload,
+                matches.map(({ log }) => log),
+              );
+              database.markSyncLogsState(
+                [sourceLog, ...matches.map(({ log }) => log)],
+                'PENDING_MANUAL_REVIEW',
+              );
+              continue;
+            }
           }
         }
       } else if (
@@ -524,19 +531,29 @@ export async function runHrEmployeeSync(
       );
       internalIds.set(sourceLog.external_id, internalId);
       actionSourceLogs.set(sourceLog.external_id, sourceLog);
+      const mappedTargetState = database.getMappedTargetState(
+        'entity-employee',
+        internalId,
+        'system-learning',
+      );
       records.push({
         sourceSystemRecordId: sourceLog.external_id,
         sourcePayload,
         desiredProjection: JSON.parse(
           sourceLog.transfer_projection,
         ) as Record<string, unknown>,
-        ...(targetLog === undefined
+        ...(mappedTargetState === undefined && targetLog === undefined
           ? {}
           : {
-              targetSystemRecordId: targetLog.external_id,
-              deliveredProjection: JSON.parse(
-                targetLog.transfer_projection,
-              ) as Record<string, unknown>,
+              targetSystemRecordId:
+                mappedTargetState?.externalId ?? targetLog!.external_id,
+              deliveredProjection:
+                mappedTargetState?.deliveredProjection
+                ?? (targetLog === undefined
+                  ? undefined
+                  : JSON.parse(
+                      targetLog.transfer_projection,
+                    ) as Record<string, unknown>),
             }),
         sourcePollingRunId: sourceLog.polling_run_id,
         targetPollingRunId: targetLog?.polling_run_id ?? '',

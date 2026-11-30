@@ -1,6 +1,6 @@
 # ADR-0010: Poll & Sync as a Gated Reconciliation Process
 
-> **Status:** Accepted design, not fully implemented  
+> **Status:** Accepted design; concrete HR Employee process Current, generic Poll & Sync extensions Planned
 > **Date:** 2026-11-29  
 > **Authors:** @niceandjunky
 

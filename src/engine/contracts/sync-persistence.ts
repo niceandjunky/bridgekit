@@ -201,6 +201,14 @@ export interface CompleteSyncProcessInput {
 
 export interface SyncProcessPersistence
   extends SyncBootstrapPersistence, DesireGenerationPersistence {
+  getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): {
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined;
   recordSyncProcess(input: RecordSyncProcessInput): void;
   completeSyncProcess(input: CompleteSyncProcessInput): void;
 }

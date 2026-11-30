@@ -17,10 +17,12 @@ This document owns the business outcomes and safeguards of that role; runtime me
 - Durable Trigger, Action, and Result history.
 - Independent delivery outcomes and retry state.
 - Configurable retention and offline outbound verification.
+- Operator-activated, scheduled HR Employee polling and reconciliation to
+  Learning, including create, update, and deactivation safeguards.
 
 **Planned**
 
-- Integrations for recruitment, CRM, booking, polling, reconciliation, and other future systems.
+- Generic polling extensions and integrations for recruitment, CRM, booking, and other future systems.
 - APP Database drivers beyond SQLite.
 
 Planned capabilities are not operational commitments and must not be treated as available.

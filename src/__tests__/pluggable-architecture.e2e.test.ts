@@ -12,6 +12,9 @@ import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
 } from '../systems/app/sync/employee-bootstrap.js';
+import {
+  runHrEmployeeSync,
+} from '../systems/learning/processes/hr-employee-sync.js';
 import type { ServerRuntime } from '../server.js';
 import type { ContractRegistry } from '../systems/contracts/types.js';
 import hostContribution from './fixtures/host-process-contribution.js';
@@ -981,6 +984,239 @@ describe('pluggable architecture runtime e2e', () => {
       http_status: null,
     });
   }, 15_000);
+
+  it('runs fail-closed, activated sync, review, update, and deactivation', async () => {
+    const manager = {
+      id: 701,
+      employeeId: 'manager-hr',
+      email: 'sync-manager@example.test',
+      firstName: 'Sync',
+      lastName: 'Manager',
+    };
+    const employee = {
+      id: 702,
+      employeeId: 'employee-hr',
+      email: 'sync-employee@example.test',
+      firstName: 'Sync',
+      lastName: 'Employee',
+      managerId: manager.id,
+    };
+    const learning = await startTestServer((request) => {
+      if (request.method === 'GET' && request.path === '/employees') {
+        return {
+          body: [{
+            ...manager,
+            id: 'learning-manager-701',
+          }],
+        };
+      }
+      if (request.method === 'POST' && request.path === '/employees') {
+        return {
+          status: 201,
+          body: { id: 'learning-employee-702' },
+        };
+      }
+      if (
+        (request.method === 'PATCH' || request.method === 'DELETE')
+        && request.path.startsWith('/employees/')
+      ) {
+        return { body: { id: request.path.split('/').at(-1) } };
+      }
+      return { status: 404, body: { error: 'Not found' } };
+    });
+    servers.push(learning);
+    Object.assign(process.env, {
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: databasePath,
+      LEARNING_CONNECTION_TYPE: 'api',
+      HMAC_VERIFY: 'false',
+      MOCK_OUTBOUND: 'false',
+      LEARNING_API_URL: learning.baseUrl,
+      LEARNING_API_TOKEN: 'learning-test-token',
+      PROCESSING_INTERVAL_SECONDS: '1',
+      STUCK_THRESHOLD_SECONDS: '300',
+      CLEANUP_INTERVAL_SECONDS: '600',
+    });
+
+    vi.resetModules();
+    const { main } = await import('../server.js');
+    runtime = await main({
+      host: '127.0.0.1',
+      port: 0,
+      registerSignalHandlers: false,
+    });
+    const database = runtime.bootstrapContext.database;
+    const source = {
+      listEmployees: () => [manager],
+    };
+    const target = {
+      listEmployees: async () => {
+        const response = await fetch(`${learning.baseUrl}/employees`);
+        return await response.json() as Array<Record<string, unknown>>;
+      },
+    };
+    const bootstrap = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: source,
+      learningEmployeeSource: target,
+      contractRegistry: runtime.bootstrapContext.contractRegistry,
+    });
+    expect(bootstrap.records.filter(
+      (record) => record.outcome !== 'AUTO_MATCH',
+    )).toEqual([]);
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: bootstrap.bootstrapRunId,
+      expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
+      expectedTargetPollingRunId: bootstrap.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'e2e-operator',
+      reason: 'Activate full sync lifecycle.',
+    });
+
+    await expect(runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: { listEmployees: () => [] },
+    })).rejects.toThrow('empty');
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE operation = 'learning.deactivateEmployee'
+    `).get()).toEqual({ count: 0 });
+
+    const creation = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [manager, employee],
+      },
+    });
+    await waitFor(() => {
+      const mapping = database.prepare(`
+        SELECT external_id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND external_id = ?
+          AND state = 'MAPPED'
+      `).get(
+        EMPLOYEE_ENTITY_ID,
+        LEARNING_SYSTEM_ID,
+        'learning-employee-702',
+      ) as { external_id: string } | undefined;
+      return mapping;
+    });
+    expect(creation.status).toBe('COMPLETE');
+    expect(learning.requests.find(
+      (request) =>
+        request.method === 'POST'
+        && request.path === '/employees',
+    )?.body).toMatchObject({
+      employeeId: 'employee-hr',
+      managerId: 'learning-manager-701',
+    });
+
+    const update = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          manager,
+          {
+            ...employee,
+            employeeId: 'employee-hr-updated',
+            department: 'Platform',
+          },
+        ],
+      },
+    });
+    expect(update.status).toBe('COMPLETE');
+    await waitFor(() => {
+      const row = database.prepare(`
+        SELECT status
+        FROM results
+        WHERE transaction_id = ?
+          AND action_index = (
+            SELECT MIN(action_index)
+            FROM actions
+            WHERE transaction_id = ?
+              AND operation = 'learning.updateEmployee'
+          )
+      `).get(update.transactionId, update.transactionId) as
+        | { status: string }
+        | undefined;
+      return row?.status === 'SUCCESS' ? row : undefined;
+    });
+    const updateRequest = learning.requests.find(
+      (request) =>
+        request.method === 'PATCH'
+        && request.path === '/employees/learning-employee-702',
+    );
+    expect(updateRequest?.body).toMatchObject({
+      employeeId: 'employee-hr-updated',
+    });
+
+    const review = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          manager,
+          {
+            ...employee,
+            employeeId: 'employee-hr-updated',
+            department: 'Platform',
+          },
+          {
+            ...employee,
+            id: 703,
+            employeeId: 'employee-conflict',
+          },
+        ],
+      },
+    });
+    expect(review.status).toBe('PARTIAL');
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_logs
+      WHERE sync_run_id = ?
+        AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
+    `).get(review.syncRunId)).toEqual({ count: 1 });
+    expect(database.prepare(`
+      SELECT external_id
+      FROM mappings
+      WHERE entity_id = ?
+        AND system_id = ?
+        AND external_id = ?
+        AND state = 'MAPPED'
+    `).get(
+      EMPLOYEE_ENTITY_ID,
+      LEARNING_SYSTEM_ID,
+      'learning-employee-702',
+    )).toEqual({ external_id: 'learning-employee-702' });
+
+    const deactivation = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [manager],
+      },
+    });
+    await waitFor(() => {
+      const row = database.prepare(`
+        SELECT results.status
+        FROM actions
+        INNER JOIN results
+          ON results.transaction_id = actions.transaction_id
+         AND results.action_index = actions.action_index
+        WHERE actions.transaction_id = ?
+          AND actions.operation = 'learning.deactivateEmployee'
+      `).get(deactivation.transactionId) as
+        | { status: string }
+        | undefined;
+      return row?.status === 'SUCCESS' ? row : undefined;
+    });
+    expect(learning.requests).toContainEqual(expect.objectContaining({
+      method: 'PATCH',
+      path: '/employees/learning-employee-702',
+      body: { active: false },
+    }));
+  }, 30_000);
 
   it.each([
     {

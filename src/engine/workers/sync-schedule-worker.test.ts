@@ -135,4 +135,32 @@ describe('SyncScheduleWorker', () => {
 
     expect(processAborted).toBe(true);
   });
+
+  it('does not emit Employee payload values in normal failure logs', async () => {
+    const { service } = createContext();
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    };
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async () => {
+        throw new Error(
+          'Invalid payload for Jane Doe at jane.doe@example.test',
+        );
+      },
+      logger,
+    });
+
+    await worker.run();
+
+    const logText = logger.error.mock.calls
+      .flatMap((call) => call.map(String))
+      .join(' ');
+    expect(logText).toContain('FAILED');
+    expect(logText).not.toContain('Jane Doe');
+    expect(logText).not.toContain('jane.doe@example.test');
+  });
 });

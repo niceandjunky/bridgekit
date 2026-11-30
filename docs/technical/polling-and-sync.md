@@ -3,8 +3,9 @@
 > **Audience:** Maintainers, product owners, and operators specifying scheduled
 > source-to-target synchronization.
 >
-> **Status:** Accepted Planned design. The runtime does not yet operate Polling
-> Drivers, Sync Workers, or Reconciliation Workers. See [ADR-0010](../adr/0010-poll-and-sync-process.md).
+> **Status:** The concrete `hr-employees-learning` process is Current. Generic
+> Poll & Sync extensions and routine target polling remain Planned. See
+> [ADR-0010](../adr/0010-poll-and-sync-process.md).
 
 ## Purpose
 
