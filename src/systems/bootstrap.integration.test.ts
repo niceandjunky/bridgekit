@@ -82,6 +82,116 @@ function isClosableConnection(
 }
 
 describe('bootstrap integration', () => {
+  it('serializes complete Action Delivery configuration for isolated workers', async () => {
+    const operation = 'fulfillment.createOrder';
+    const operationSchema = z.toJSONSchema(z.object({
+      targetSystem: z.literal('fulfillment'),
+      operation: z.literal(operation),
+      payload: z.object({ orderId: z.string().min(1) }),
+      idempotencyKey: z.string().min(1),
+    }));
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          drivers: [{
+            name: 'fulfillment-api',
+            system: 'fulfillment',
+            connectionType: 'api',
+            requiredRuntimeConfiguration: ['apiUrl', 'apiToken'],
+            factory() {
+              return {
+                async deliver() {
+                  return { status: 'success' };
+                }
+              };
+            }
+          }]
+        };
+      `)
+    }`;
+    const createWorkerScheduler = vi.fn().mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+    const initializeSystemConnection = vi.fn().mockResolvedValue({});
+    const context = await bootstrap({
+      configuration: {
+        policy: {
+          processingIntervalSeconds: 17,
+          triggerProcessingMaxAttempts: 4,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 301,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: false,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {
+          fulfillment: {
+            type: 'api',
+            apiUrl: 'https://fulfillment.example.test/api',
+            apiToken: 'fulfillment-token',
+          },
+        },
+        integration: {
+          contributionModule,
+          systems: [{
+            name: 'fulfillment',
+            label: 'Fulfillment',
+            role: 'destination',
+          }],
+          operations: [{
+            operation,
+            processOutputSchema: operationSchema,
+            driverInputSchema: operationSchema,
+          }],
+        },
+      },
+      dependencies: {
+        initializeSystemConnection,
+        createWorkerScheduler,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+    runtimes.push(context);
+    const actionDeliveryWorker = context.workers.find(
+      ({ name }) => name === 'action-delivery-worker',
+    );
+
+    expect(actionDeliveryWorker).toMatchObject({
+      interval: 17_000,
+      worker: {
+        workerData: {
+          dbPath: ':memory:',
+          driver: 'sqlite',
+          systemConnections: {
+            fulfillment: {
+              type: 'api',
+              apiUrl: 'https://fulfillment.example.test/api',
+              apiToken: 'fulfillment-token',
+            },
+          },
+          actionDeliveryDriverModules: [contributionModule],
+          hostContributionModules: [],
+          mockOutbound: false,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 301,
+          systemConnectionAvailability: {
+            fulfillment: { status: 'connected' },
+          },
+          mappingSystemIds: {},
+          operationContracts: [
+            expect.objectContaining({ operation }),
+          ],
+        },
+      },
+    });
+  });
+
   it('serializes complete Trigger Processing configuration for isolated workers', async () => {
     const operationSchema = z.toJSONSchema(z.object({
       operation: z.literal('fulfillment.createOrder'),

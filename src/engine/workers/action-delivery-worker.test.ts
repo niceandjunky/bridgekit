@@ -3,9 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { z } from 'zod';
 import { initializeDatabase } from '../persistence/database.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
-import { runActionDeliveryWorker } from './action-delivery-worker.js';
+import {
+  runActionDeliveryWorker,
+  type ActionDeliveryWorkerData,
+} from './action-delivery-worker.js';
 import {
   createPersonEmployeeActionOperationRegistry,
 } from '../../systems/contracts/person-employee.registry.js';
@@ -21,12 +25,185 @@ const learningActionDeliveryDriverModule = new URL(
   import.meta.url,
 ).href;
 
+function workerData(
+  overrides: Partial<ActionDeliveryWorkerData> = {},
+): ActionDeliveryWorkerData {
+  return {
+    dbPath: testDbPath,
+    driver: 'sqlite',
+    systemConnections: {},
+    actionDeliveryDriverModules: [learningActionDeliveryDriverModule],
+    hostContributionModules: [],
+    mockOutbound: true,
+    actionDeliveryMaxAttempts: 3,
+    stuckThresholdSeconds: 300,
+    systemConnectionAvailability: {},
+    mappingSystemIds: {},
+    operationContracts:
+      createPersonEmployeeActionOperationRegistry().serialize(),
+    ...overrides,
+  };
+}
+
+function seedPendingLearningAction(): void {
+  const db = initializeDatabase(testDbPath);
+  const logger = new TARLogger();
+  logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+  logger.logAction(
+    db,
+    'transaction-1',
+    0,
+    'learning',
+    {
+      employeeId: 'employee-1',
+      firstName: 'Avery',
+      lastName: 'Stone',
+      email: 'avery@example.test',
+    },
+    'learning.createEmployee',
+  );
+  logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+  db.close();
+}
+
+function expectLearningActionUnclaimed(): void {
+  const db = initializeDatabase(testDbPath);
+  expect(db.prepare(`
+    SELECT status, delivery_attempts
+    FROM actions
+    WHERE transaction_id = ?
+  `).get('transaction-1')).toEqual({
+    status: 'PENDING',
+    delivery_attempts: 0,
+  });
+  db.close();
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(testDbPath, { force: true });
 });
 
 describe('runActionDeliveryWorker', () => {
+  it('delivers a domain-neutral Action through an explicit Driver contribution', async () => {
+    const operation = 'fulfillment.createOrder';
+    const operationSchema = z.toJSONSchema(z.object({
+      targetSystem: z.literal('fulfillment'),
+      operation: z.literal(operation),
+      payload: z.object({ orderId: z.string().min(1) }),
+      idempotencyKey: z.string().min(1),
+    }));
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          drivers: [{
+            name: 'fulfillment-api',
+            system: 'fulfillment',
+            connectionType: 'api',
+            requiredRuntimeConfiguration: ['apiUrl', 'apiToken'],
+            factory() {
+              return {
+                async deliver() {
+                  return {
+                    status: 'success',
+                    externalId: 'fulfillment-order-1',
+                    transportMetadata: {
+                      httpStatus: 202,
+                      body: { id: 'fulfillment-order-1' }
+                    }
+                  };
+                }
+              };
+            }
+          }]
+        };
+      `)
+    }`;
+    const db = initializeDatabase(testDbPath);
+    const logger = new TARLogger();
+    logger.logTrigger(db, 'order-1', 'orders', 'placed', 'order-event-1', {});
+    logger.logAction(
+      db,
+      'order-1',
+      0,
+      'fulfillment',
+      { orderId: 'order-123' },
+      operation,
+    );
+    logger.updateTriggerStatus(db, 'order-1', 'processed');
+    db.close();
+
+    await expect(runActionDeliveryWorker(workerData({
+      systemConnections: {
+        fulfillment: {
+          type: 'api',
+          apiUrl: 'https://fulfillment.example.test/api',
+          apiToken: 'fulfillment-token',
+        },
+      },
+      actionDeliveryDriverModules: [contributionModule],
+      mockOutbound: false,
+      actionDeliveryMaxAttempts: 4,
+      systemConnectionAvailability: {
+        fulfillment: { status: 'connected' },
+      },
+      operationContracts: [{
+        operation,
+        processOutputSchema: operationSchema,
+        driverInputSchema: operationSchema,
+      }],
+    }))).resolves.toBe(1);
+
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT status, delivery_external_id
+      FROM actions
+      WHERE transaction_id = ?
+    `).get('order-1')).toEqual({
+      status: 'SUCCESS',
+      delivery_external_id: 'fulfillment-order-1',
+    });
+    expect(resultDb.prepare(`
+      SELECT status, http_status
+      FROM results
+      WHERE transaction_id = ?
+    `).get('order-1')).toEqual({
+      status: 'SUCCESS',
+      http_status: 202,
+    });
+    resultDb.close();
+  });
+
+  it('rejects missing Driver contribution data before claiming an Action', async () => {
+    seedPendingLearningAction();
+
+    await expect(runActionDeliveryWorker({
+      dbPath: testDbPath,
+      driver: 'sqlite',
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-token',
+        },
+      },
+      // @ts-expect-error Exercise validation of incomplete worker data.
+      actionDeliveryDriverModules: undefined,
+      hostContributionModules: [],
+      mockOutbound: true,
+      actionDeliveryMaxAttempts: 3,
+      stuckThresholdSeconds: 300,
+      systemConnectionAvailability: {
+        learning: { status: 'connected' },
+      },
+      mappingSystemIds: {},
+      operationContracts:
+        createPersonEmployeeActionOperationRegistry().serialize(),
+    })).rejects.toThrow();
+
+    expectLearningActionUnclaimed();
+  });
+
   it('reconstructs contributed Drivers and delivers a durable custom Action', async () => {
     const db = initializeDatabase(testDbPath);
     const logger = new TARLogger();
@@ -51,8 +228,7 @@ describe('runActionDeliveryWorker', () => {
       import.meta.url,
     ).href;
 
-    expect(await runActionDeliveryWorker({
-      dbPath: testDbPath,
+    expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
         learning: {
           type: 'api',
@@ -62,8 +238,11 @@ describe('runActionDeliveryWorker', () => {
       },
       actionDeliveryDriverModules: [contributionModule],
       mockOutbound: false,
+      systemConnectionAvailability: {
+        learning: { status: 'connected' },
+      },
       operationContracts: operationRegistry.serialize(),
-    })).toBe(1);
+    }))).toBe(1);
 
     const resultDb = initializeDatabase(testDbPath);
     expect(resultDb.prepare(`
@@ -105,8 +284,7 @@ describe('runActionDeliveryWorker', () => {
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
 
-    expect(await runActionDeliveryWorker({
-      dbPath: testDbPath,
+    expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
         learning: {
           type: 'api',
@@ -114,13 +292,10 @@ describe('runActionDeliveryWorker', () => {
           apiToken: 'secret',
         },
       },
-      actionDeliveryDriverModules: [
-        learningActionDeliveryDriverModule,
-      ],
-      mockOutbound: true,
-      operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
-    })).toBe(1);
+      systemConnectionAvailability: {
+        learning: { status: 'connected' },
+      },
+    }))).toBe(1);
 
     const resultDb = initializeDatabase(testDbPath);
     expect(resultDb.prepare(`
@@ -165,8 +340,7 @@ describe('runActionDeliveryWorker', () => {
       }),
     );
 
-    expect(await runActionDeliveryWorker({
-      dbPath: testDbPath,
+    expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
         learning: {
           type: 'api',
@@ -174,13 +348,11 @@ describe('runActionDeliveryWorker', () => {
           apiToken: 'secret',
         },
       },
-      actionDeliveryDriverModules: [
-        learningActionDeliveryDriverModule,
-      ],
       mockOutbound: false,
-      operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
-    })).toBe(1);
+      systemConnectionAvailability: {
+        learning: { status: 'connected' },
+      },
+    }))).toBe(1);
 
     expect(fetchRequest).toHaveBeenCalledOnce();
     const resultDb = initializeDatabase(testDbPath);
@@ -232,8 +404,7 @@ describe('runActionDeliveryWorker', () => {
       import.meta.url,
     ).href;
 
-    expect(await runActionDeliveryWorker({
-      dbPath: testDbPath,
+    expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
         learning: {
           type: 'api',
@@ -243,9 +414,10 @@ describe('runActionDeliveryWorker', () => {
       },
       actionDeliveryDriverModules: [oauthDriverModule],
       mockOutbound: false,
-      operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
-    })).toBe(1);
+      systemConnectionAvailability: {
+        learning: { status: 'connected' },
+      },
+    }))).toBe(1);
 
     expect(fetchRequest).toHaveBeenCalledOnce();
     expect(fetchRequest).toHaveBeenCalledWith(
@@ -265,11 +437,8 @@ describe('runActionDeliveryWorker', () => {
         throw new Error('delivery worker dependency unavailable');
       });
 
-    await expect(runActionDeliveryWorker({
-      dbPath: testDbPath,
-      operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
-    })).rejects.toThrow('delivery worker dependency unavailable');
+    await expect(runActionDeliveryWorker(workerData()))
+      .rejects.toThrow('delivery worker dependency unavailable');
 
     const resultDb = initializeDatabase(testDbPath);
     const result = resultDb.prepare(`
@@ -284,6 +453,70 @@ describe('runActionDeliveryWorker', () => {
       status: 'FAILED',
       message: 'ACTION-DELIVERY_WORKER: FAILED',
     });
+  });
+
+  it('rejects malformed Driver contribution data before claiming an Action', async () => {
+    seedPendingLearningAction();
+    const malformedContributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          drivers: [{
+            name: 'malformed-learning',
+            system: 'learning',
+            connectionType: 'api',
+            requiredRuntimeConfiguration: [],
+            factory: 'not-a-function'
+          }]
+        };
+      `)
+    }`;
+
+    await expect(runActionDeliveryWorker(workerData({
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-token',
+        },
+      },
+      actionDeliveryDriverModules: [malformedContributionModule],
+      systemConnectionAvailability: {
+        learning: { status: 'connected' },
+      },
+    }))).rejects.toThrow('must be a function');
+
+    expectLearningActionUnclaimed();
+  });
+
+  it('rejects a Driver contribution with no Drivers before claiming an Action', async () => {
+    seedPendingLearningAction();
+    const emptyContributionModule = `data:text/javascript,${
+      encodeURIComponent('export default { drivers: [] };')
+    }`;
+
+    await expect(runActionDeliveryWorker(workerData({
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-token',
+        },
+      },
+      actionDeliveryDriverModules: [emptyContributionModule],
+      systemConnectionAvailability: {
+        learning: { status: 'connected' },
+      },
+    }))).rejects.toThrow('must declare at least one Driver');
+
+    expectLearningActionUnclaimed();
+  });
+
+  it('rejects missing worker configuration without opening persistence', async () => {
+    await expect(runActionDeliveryWorker()).rejects.toThrow(
+      'Action Delivery worker configuration is required',
+    );
+
+    expect(fs.existsSync(testDbPath)).toBe(false);
   });
 
   it('records an explicit failure for an unsupported configured capability', async () => {
@@ -306,8 +539,7 @@ describe('runActionDeliveryWorker', () => {
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
 
-    expect(await runActionDeliveryWorker({
-      dbPath: testDbPath,
+    expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
         booking: {
           type: 'api',
@@ -316,9 +548,10 @@ describe('runActionDeliveryWorker', () => {
         },
       },
       mockOutbound: false,
-      operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
-    })).toBe(1);
+      systemConnectionAvailability: {
+        booking: { status: 'connected' },
+      },
+    }))).toBe(1);
 
     const resultDb = initializeDatabase(testDbPath);
     expect(resultDb.prepare(`

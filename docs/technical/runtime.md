@@ -160,6 +160,10 @@ The delivery worker claims durable Actions independently and owns each attempt a
   configuration fields, and a Driver factory. Bootstrap resolves the configured
   binding and constructs the registry; isolated delivery workers reconstruct it
   from the host contribution module and generic System Connection records.
+- Isolated Action Delivery worker data explicitly carries validated System
+  Connections, Driver contribution modules, operation contracts, retry policy,
+  and Mock Outbound Mode. Missing or malformed Driver contribution data fails
+  before an Action is claimed.
 - Learning API and SQLite Driver factories remain compatibility registrations;
   their credentials and paths are carried only as generic System Connections.
 - The same registered operation contract validates the durable Driver input before transport dispatch, including inside isolated workers. Unregistered operations and invalid driver payloads produce terminal contract Results.
