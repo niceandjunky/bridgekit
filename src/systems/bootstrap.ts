@@ -20,6 +20,7 @@ import {
 } from './contracts/registry.js';
 import {
   defineEngineConfiguration,
+  validateEngineConnectionReferences,
   type EngineConfiguration,
   type EngineConfigurationInput,
   type EngineRuntimePolicy,
@@ -178,6 +179,7 @@ function createDefaultWorkerJobs(
   mockOutbound: boolean,
   policy: EngineRuntimePolicy,
   systemConnectionAvailability: SystemConnectionAvailability,
+  mappingSystemIds: Readonly<Record<string, string>>,
   registryConfiguration?: RegistryConfiguration,
   processReactionModule?: string,
   actionDeliveryDriverModule?: string,
@@ -214,6 +216,7 @@ function createDefaultWorkerJobs(
           ...(registryConfiguration === undefined
             ? {}
             : { registryConfiguration }),
+          mappingSystemIds,
           processReactionModules: [
             ...(includeCompatibilityContribution
               ? [bridgekitContributionModule]
@@ -259,6 +262,7 @@ function createDefaultWorkerJobs(
           actionDeliveryMaxAttempts: policy.actionDeliveryMaxAttempts,
           stuckThresholdSeconds: policy.stuckThresholdSeconds,
           systemConnectionAvailability,
+          mappingSystemIds,
         },
       },
     },
@@ -324,15 +328,16 @@ const defaultDependencies: BootstrapDependencies = {
   },
   initializeDatabase,
   initializeSystemConnection: async (name, config) => {
+    if (config.type === 'api') {
+      return config;
+    }
     if (config.type === 'sqlite') {
       return new Database(config.connectionString, {
         fileMustExist: true,
       });
     }
 
-    throw new Error(
-      `No ${config.type} connection initializer is registered for ${name}`,
-    );
+    throw new Error(`No connection initializer is registered for ${name}`);
   },
   createWorkerScheduler: ({ root, jobs }) =>
     new Bree({
@@ -425,6 +430,10 @@ export async function bootstrap(
           integration: contribution,
         };
       }
+      validateEngineConnectionReferences(
+        engineConfiguration.systemConnections,
+        contribution,
+      );
       syncSchedules = contribution.syncSchedules ?? [];
       if (syncSchedules.length > 0) {
         const syncBootstrapProcessModule =
@@ -729,6 +738,7 @@ export async function bootstrap(
             : { status: 'unavailable' as const, error: state.error },
         ]),
       ),
+      contribution?.mappingSystemIds ?? {},
       engineConfiguration === undefined
         ? undefined
         : workerRegistryConfiguration,

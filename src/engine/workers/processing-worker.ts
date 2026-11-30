@@ -40,6 +40,7 @@ import {
   systemEntityContractSchema,
 } from '../contracts/contract-schemas.js';
 import {
+  createEntityPersistenceContribution,
   emptyEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
@@ -57,6 +58,7 @@ export interface ProcessingWorkerData {
   triggerProcessingMaxAttempts?: number;
   stuckThresholdSeconds?: number;
   registryConfiguration?: RegistryConfiguration;
+  mappingSystemIds?: Readonly<Record<string, string>>;
 }
 
 const processingWorkerDataSchema = z.object({
@@ -73,6 +75,7 @@ const processingWorkerDataSchema = z.object({
     contracts: z.array(systemEntityContractSchema),
     transforms: z.array(mappingTransformDefinitionSchema),
   }).strict().optional(),
+  mappingSystemIds: z.record(z.string(), z.string()).optional(),
 });
 
 /**
@@ -103,7 +106,11 @@ async function runProcessingWorker(
     );
   }
   let entityPersistence: EntityPersistenceContribution =
-    emptyEntityPersistenceContribution;
+    configData?.mappingSystemIds === undefined
+      ? emptyEntityPersistenceContribution
+      : createEntityPersistenceContribution({
+          mappingSystemIds: configData.mappingSystemIds,
+        });
   for (const modulePath of configData?.processReactionModules ?? []) {
     const contributionModule = await import(modulePath) as {
       default: HostContributionInput;

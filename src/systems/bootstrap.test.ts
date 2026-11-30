@@ -43,16 +43,28 @@ describe('bootstrap', () => {
             apiUrl: 'https://orders.example.test',
             apiToken: 'orders-token',
           },
+          fulfillment: {
+            type: 'api',
+            apiUrl: 'https://fulfillment.example.test',
+            apiToken: 'fulfillment-token',
+          },
         },
         integration: {
           contributionModule: `data:text/javascript,${
             encodeURIComponent(
               `export default {
-                systems: [{
-                  name: 'fulfillment',
-                  label: 'Fulfillment',
-                  role: 'destination'
-                }],
+                systems: [
+                  {
+                    name: 'fulfillment',
+                    label: 'Fulfillment',
+                    role: 'destination'
+                  },
+                  {
+                    name: 'notifications',
+                    label: 'Notifications',
+                    role: 'destination'
+                  }
+                ],
                 processes: [{
                   name: 'fulfill-order',
                   sourceSystem: 'orderSource',
@@ -71,12 +83,14 @@ describe('bootstrap', () => {
             label: 'Order source',
             role: 'source',
           }],
+          mappingSystemIds: {
+            fulfillment: 'fulfillment_id',
+          },
         },
       },
       dependencies: {
         validateSystemConfigs,
         initializeDatabase: vi.fn().mockReturnValue(database),
-        initializeSystemConnection: vi.fn().mockResolvedValue({}),
         createWorkerScheduler,
         logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       },
@@ -93,6 +107,10 @@ describe('bootstrap', () => {
         enabled: true,
         description: 'Fulfillment',
       },
+      notifications: {
+        enabled: true,
+        description: 'Notifications',
+      },
     });
     expect(context.config.systems).toEqual({
       app: {
@@ -103,6 +121,11 @@ describe('bootstrap', () => {
         type: 'api',
         apiUrl: 'https://orders.example.test',
         apiToken: 'orders-token',
+      },
+      fulfillment: {
+        type: 'api',
+        apiUrl: 'https://fulfillment.example.test',
+        apiToken: 'fulfillment-token',
       },
     });
     const jobs = createWorkerScheduler.mock.calls[0]?.[0].jobs;
@@ -119,15 +142,22 @@ describe('bootstrap', () => {
       registryConfiguration: expect.objectContaining({
         systems: [expect.objectContaining({ name: 'orderSource' })],
       }),
+      mappingSystemIds: {
+        fulfillment: 'fulfillment_id',
+      },
     }));
     expect(jobs.find(
       (worker: { name: string }) => worker.name === 'action-delivery-worker',
     ).worker.workerData).toEqual(expect.objectContaining({
       actionDeliveryMaxAttempts: 6,
       stuckThresholdSeconds: 300,
+      mappingSystemIds: {
+        fulfillment: 'fulfillment_id',
+      },
       systemConnectionAvailability: {
         orderSource: { status: 'connected' },
-        fulfillment: {
+        fulfillment: { status: 'connected' },
+        notifications: {
           status: 'unavailable',
           error: 'No System Connection configured',
         },
@@ -139,12 +169,12 @@ describe('bootstrap', () => {
       retentionDays: 30,
       syncRetentionDays: 7,
     }));
-    expect(context.connections.fulfillment).toEqual({
+    expect(context.connections.notifications).toEqual({
       status: 'unavailable',
       error: 'No System Connection configured',
     });
-    expect(() => getSystemConnection(context, 'fulfillment')).toThrow(
-      'System fulfillment connection is unavailable: No System Connection configured',
+    expect(() => getSystemConnection(context, 'notifications')).toThrow(
+      'System notifications connection is unavailable: No System Connection configured',
     );
   });
 

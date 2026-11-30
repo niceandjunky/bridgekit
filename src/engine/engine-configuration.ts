@@ -85,8 +85,25 @@ export function validateEngineConfiguration(
 ): EngineConfiguration {
   const parsed = engineConfigurationSchema.parse(input);
   assertSerializable(parsed.integration, 'integration');
-  const integration = defineIntegrationDefinition(parsed.integration);
-  validateConnectionReferences(parsed.systemConnections, integration);
+  const configuredMappingSystemIds =
+    parsed.integration.mappingSystemIds;
+  const integration = defineIntegrationDefinition(
+    parsed.integration.contributionModule === undefined
+      ? parsed.integration
+      : {
+          ...parsed.integration,
+          mappingSystemIds: {},
+        },
+  );
+  if (integration.contributionModule !== undefined) {
+    integration.mappingSystemIds = configuredMappingSystemIds ?? {};
+  }
+  if (integration.contributionModule === undefined) {
+    validateEngineConnectionReferences(
+      parsed.systemConnections,
+      integration,
+    );
+  }
   if (
     integration.syncSchedules?.length
     && (
@@ -104,7 +121,7 @@ export function validateEngineConfiguration(
   };
 }
 
-function validateConnectionReferences(
+export function validateEngineConnectionReferences(
   systemConnections: Readonly<Record<string, SystemConnection>>,
   integration: IntegrationDefinition,
 ): void {

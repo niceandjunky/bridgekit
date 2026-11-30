@@ -24,6 +24,7 @@ import {
   validateHostDriverContributions,
 } from '../contracts/host-contribution.js';
 import {
+  createEntityPersistenceContribution,
   emptyEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
@@ -42,6 +43,7 @@ export interface ActionDeliveryWorkerData {
   actionDeliveryMaxAttempts?: number;
   stuckThresholdSeconds?: number;
   systemConnectionAvailability?: SystemConnectionAvailability;
+  mappingSystemIds?: Readonly<Record<string, string>>;
   operationContracts: readonly SerializableActionOperationContract[];
 }
 
@@ -62,6 +64,7 @@ const actionDeliveryWorkerDataSchema = z.object({
       }).strict(),
     ]),
   ).optional(),
+  mappingSystemIds: z.record(z.string(), z.string()).optional(),
   actionDeliveryDriverModules: z.array(z.string().min(1)).optional(),
   hostContributionModules: z.array(z.string().min(1)).optional(),
   mockOutbound: z.boolean().optional(),
@@ -114,7 +117,11 @@ export async function runActionDeliveryWorker(
         ?? (await import('../../env.js')).config.mockOutbound === 'true',
     );
     let entityPersistence: EntityPersistenceContribution =
-      emptyEntityPersistenceContribution;
+      configData?.mappingSystemIds === undefined
+        ? emptyEntityPersistenceContribution
+        : createEntityPersistenceContribution({
+            mappingSystemIds: configData.mappingSystemIds,
+          });
     for (const modulePath of configData?.hostContributionModules ?? []) {
       const contributionModule = await import(modulePath) as {
         default: HostContribution;
