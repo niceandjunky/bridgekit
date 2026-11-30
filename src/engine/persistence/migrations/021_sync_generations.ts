@@ -18,7 +18,9 @@ function addColumn(
 
 export function migrateSyncGenerations(db: Database.Database): void {
   db.transaction(() => {
+    addColumn(db, 'sync_logs', 'source_version_kind', 'TEXT');
     addColumn(db, 'sync_logs', 'source_version', 'TEXT');
+    addColumn(db, 'desired_projections', 'source_version_kind', 'TEXT');
     addColumn(db, 'desired_projections', 'source_version', 'TEXT');
     addColumn(
       db,
@@ -40,6 +42,7 @@ export function migrateSyncGenerations(db: Database.Database): void {
         source_system_id TEXT NOT NULL,
         source_external_id TEXT NOT NULL,
         target_system_id TEXT NOT NULL,
+        source_version_kind TEXT,
         source_version TEXT,
         observed_at TIMESTAMP NOT NULL,
         complete_snapshot INTEGER NOT NULL,
@@ -47,6 +50,13 @@ export function migrateSyncGenerations(db: Database.Database): void {
         generation INTEGER NOT NULL DEFAULT 1,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         CHECK (complete_snapshot IN (0, 1)),
+        CHECK (
+          (source_version_kind IS NULL AND source_version IS NULL)
+          OR (
+            source_version_kind IN ('timestamp', 'integer')
+            AND source_version IS NOT NULL
+          )
+        ),
         UNIQUE (
           entity_id,
           source_system_id,

@@ -30,7 +30,7 @@ import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
 import { migrateSyncBootstrapReview } from './migrations/017_sync_bootstrap_review.js';
 import { migrateSyncBootstrapDelivery } from './migrations/019_sync_bootstrap_delivery.js';
 import { addActionDependencies } from './migrations/020_action_dependencies.js';
-import { migrateSyncGenerations } from './migrations/018_sync_generations.js';
+import { migrateSyncGenerations } from './migrations/021_sync_generations.js';
 import {
   compareSourceVersions,
   parseObservationMetadata,
@@ -1086,8 +1086,9 @@ class SqliteAppPersistence implements AppPersistence {
         INSERT INTO sync_logs (
           id, system_id, entity_id, external_id, identifier, payload,
           identity_projection, transfer_projection, source_representation,
-          observation_metadata, sync_run_id, polling_run_id, source_version
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          observation_metadata, sync_run_id, polling_run_id,
+          source_version_kind, source_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(system_id, entity_id, external_id, sync_run_id)
         DO NOTHING
       `);
@@ -1108,7 +1109,8 @@ class SqliteAppPersistence implements AppPersistence {
           JSON.stringify(record.observationMetadata),
           syncRunId,
           pollingRunId,
-          sourceVersion ?? null,
+          sourceVersion?.kind ?? null,
+          sourceVersion?.value ?? null,
         );
       }
       const publishedExternalIds = new Set(externalIds);
@@ -2445,9 +2447,9 @@ class SqliteAppPersistence implements AppPersistence {
       INSERT INTO desired_projections (
         entity_id, internal_id, source_system_id, source_external_id,
         target_system_id, projection, source_present, polling_run_id,
-        delivered_projection, delivered_at, source_version,
-        desire_generation
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        delivered_projection, delivered_at, source_version_kind,
+        source_version, desire_generation
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(
         entity_id, source_system_id, target_system_id, internal_id
       ) DO UPDATE SET
@@ -2463,6 +2465,7 @@ class SqliteAppPersistence implements AppPersistence {
         ),
         source_present = excluded.source_present,
         polling_run_id = excluded.polling_run_id,
+        source_version_kind = excluded.source_version_kind,
         source_version = excluded.source_version,
         desire_generation = excluded.desire_generation,
         updated_at = CURRENT_TIMESTAMP
@@ -2479,7 +2482,8 @@ class SqliteAppPersistence implements AppPersistence {
         ? null
         : JSON.stringify(desired.deliveredProjection),
       desired.deliveredProjection === undefined ? null : new Date().toISOString(),
-      sourceVersion ?? null,
+      sourceVersion?.kind ?? null,
+      sourceVersion?.value ?? null,
       observed?.generation ?? 1,
     );
     return true;
@@ -2490,8 +2494,8 @@ class SqliteAppPersistence implements AppPersistence {
   ): DesireObservationResult {
     const current = this.database.prepare(`
       SELECT
-        internal_id, source_version, observed_at, complete_snapshot,
-        desired_signature, generation
+        internal_id, source_version_kind, source_version, observed_at,
+        complete_snapshot, desired_signature, generation
       FROM desire_observations
       WHERE entity_id = ?
         AND source_system_id = ?
@@ -2504,6 +2508,7 @@ class SqliteAppPersistence implements AppPersistence {
       observation.targetSystemId,
     ) as {
       internal_id: string | null;
+      source_version_kind: 'timestamp' | 'integer' | null;
       source_version: string | null;
       observed_at: string;
       complete_snapshot: number;
@@ -2515,9 +2520,9 @@ class SqliteAppPersistence implements AppPersistence {
       const inserted = this.database.prepare(`
         INSERT INTO desire_observations (
           entity_id, internal_id, source_system_id, source_external_id,
-          target_system_id, source_version, observed_at, complete_snapshot,
-          desired_signature, generation
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+          target_system_id, source_version_kind, source_version, observed_at,
+          complete_snapshot, desired_signature, generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
         ON CONFLICT (
           entity_id, source_system_id, source_external_id, target_system_id
         ) DO NOTHING
@@ -2527,7 +2532,8 @@ class SqliteAppPersistence implements AppPersistence {
         observation.sourceSystemId,
         observation.sourceExternalId,
         observation.targetSystemId,
-        observation.sourceVersion ?? null,
+        observation.sourceVersion?.kind ?? null,
+        observation.sourceVersion?.value ?? null,
         observation.observedAt,
         observation.completeSnapshot ? 1 : 0,
         observation.desiredSignature,
@@ -2551,11 +2557,22 @@ class SqliteAppPersistence implements AppPersistence {
     }
     if (
       observation.sourceVersion !== undefined &&
+      current.source_version_kind !== null &&
       current.source_version !== null
     ) {
+      if (observation.sourceVersion.kind !== current.source_version_kind) {
+        return {
+          accepted: false,
+          generation: current.generation,
+          superseded: false,
+        };
+      }
       const comparison = compareSourceVersions(
         observation.sourceVersion,
-        current.source_version,
+        {
+          kind: current.source_version_kind,
+          value: current.source_version,
+        },
       );
       if (
         comparison === 0 &&
@@ -2606,7 +2623,10 @@ class SqliteAppPersistence implements AppPersistence {
       observation.sourceVersion === undefined &&
       !observation.completeSnapshot
     ) {
-      if (current.complete_snapshot === 0) {
+      if (
+        current.complete_snapshot === 0 &&
+        current.source_version_kind === null
+      ) {
         return this.updateAcceptedDesireObservation(observation, current);
       }
       return {
@@ -2616,10 +2636,12 @@ class SqliteAppPersistence implements AppPersistence {
       };
     } else if (
       observation.sourceVersion !== undefined &&
-      current.source_version === null &&
+      (current.source_version === null ||
+        current.source_version_kind === null) &&
       current.complete_snapshot === 1 &&
-      Number.isFinite(Date.parse(observation.sourceVersion)) &&
-      Date.parse(observation.sourceVersion) <= Date.parse(current.observed_at)
+      observation.sourceVersion.kind === 'timestamp' &&
+      Date.parse(observation.sourceVersion.value) <=
+        Date.parse(current.observed_at)
     ) {
       return {
         accepted: false,
@@ -2634,6 +2656,7 @@ class SqliteAppPersistence implements AppPersistence {
   private updateAcceptedDesireObservation(
     observation: DesireObservation,
     current: {
+      source_version_kind: 'timestamp' | 'integer' | null;
       source_version: string | null;
       desired_signature: string;
       generation: number;
@@ -2645,6 +2668,7 @@ class SqliteAppPersistence implements AppPersistence {
       UPDATE desire_observations
       SET
         internal_id = COALESCE(?, internal_id),
+        source_version_kind = ?,
         source_version = ?,
         observed_at = ?,
         complete_snapshot = ?,
@@ -2657,10 +2681,12 @@ class SqliteAppPersistence implements AppPersistence {
         AND target_system_id = ?
         AND generation = ?
         AND desired_signature = ?
+        AND COALESCE(source_version_kind, '') = COALESCE(?, '')
         AND COALESCE(source_version, '') = COALESCE(?, '')
     `).run(
       observation.internalId ?? null,
-      observation.sourceVersion ?? null,
+      observation.sourceVersion?.kind ?? null,
+      observation.sourceVersion?.value ?? null,
       observation.observedAt,
       observation.completeSnapshot ? 1 : 0,
       observation.desiredSignature,
@@ -2671,6 +2697,7 @@ class SqliteAppPersistence implements AppPersistence {
       observation.targetSystemId,
       current.generation,
       current.desired_signature,
+      current.source_version_kind,
       current.source_version,
     );
     if (updated.changes === 0) {

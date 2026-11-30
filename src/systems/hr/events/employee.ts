@@ -11,6 +11,10 @@ import {
   hrEmployeeIdInputSchema,
   normaliseHrEmployeeId,
 } from '../entities/employee.js';
+import {
+  sourceVersionFromObservation,
+  type SourceVersion,
+} from '../../../engine/contracts/desire-generation.js';
 
 export interface CanonicalEmployee {
   systemRecordId: number;
@@ -23,7 +27,7 @@ export interface CanonicalEmployee {
   startDate?: string;
   managerSystemRecordId?: number;
   legacyManagerEmployeeId?: string;
-  sourceVersion?: string;
+  sourceVersion?: SourceVersion;
 }
 
 export const hrNewEmployeeJoinsEvent = {
@@ -101,10 +105,7 @@ export function parseHrEmployeeInbound(
     legacyManagerEmployeeId: data.managerEmployeeId === undefined
       ? undefined
       : String(data.managerEmployeeId),
-    sourceVersion:
-      data.version === undefined
-        ? data.updatedAt
-        : String(data.version),
+    sourceVersion: sourceVersionFromObservation(data),
   };
   if (operation === 'update') {
     const {

@@ -193,9 +193,12 @@ describe('TriggerProcessor', () => {
             internalId: 'employee-401',
             sourceSystem: 'hr',
             sourceExternalId: String(payload.data.id),
-            sourceVersion: String(
-              (payload.data as Record<string, unknown>).updatedAt,
-            ),
+            sourceVersion: {
+              kind: 'timestamp',
+              value: String(
+                (payload.data as Record<string, unknown>).updatedAt,
+              ),
+            },
           },
           payload: { email: payload.data.email },
           mappingIntent: {
@@ -324,6 +327,43 @@ describe('TriggerProcessor', () => {
     `).get(transactionId)).toEqual({ count: 0 });
   });
 
+  it('rejects an incomparable version-kind change for one source record', () => {
+    expect(db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-409',
+      sourceSystemId: 'hr',
+      sourceExternalId: '409',
+      targetSystemId: 'learning',
+      sourceVersion: { kind: 'integer', value: '5' },
+      observedAt: '2026-11-29T06:00:00.000Z',
+      completeSnapshot: false,
+      desiredSignature: 'integer-version',
+    }).accepted).toBe(true);
+
+    expect(db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-409',
+      sourceSystemId: 'hr',
+      sourceExternalId: '409',
+      targetSystemId: 'learning',
+      sourceVersion: {
+        kind: 'timestamp',
+        value: '2026-11-30T06:00:00.000Z',
+      },
+      observedAt: '2026-11-30T06:00:00.000Z',
+      completeSnapshot: false,
+      desiredSignature: 'timestamp-version',
+    })).toEqual({ accepted: false, generation: 1, superseded: false });
+    expect(db.prepare(`
+      SELECT source_version_kind, source_version
+      FROM desire_observations
+      WHERE source_external_id = '409'
+    `).get()).toEqual({
+      source_version_kind: 'integer',
+      source_version: '5',
+    });
+  });
+
   it('keeps all Actions from one observation on the same generation', async () => {
     const event = uniqueSystem();
     registerAdapter('hr', event, {
@@ -338,7 +378,10 @@ describe('TriggerProcessor', () => {
           internalId: 'employee-403',
           sourceSystem: 'hr',
           sourceExternalId: '403',
-          sourceVersion: '2026-11-30T06:00:00.000Z',
+          sourceVersion: {
+            kind: 'timestamp',
+            value: '2026-11-30T06:00:00.000Z',
+          },
         };
         return [
           {

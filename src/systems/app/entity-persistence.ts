@@ -108,6 +108,7 @@ function materialiseDesiredProjections(
       polling_run_id TEXT NOT NULL,
       delivered_projection JSON,
       delivered_at TIMESTAMP,
+      source_version_kind TEXT,
       source_version TEXT,
       desire_generation INTEGER NOT NULL DEFAULT 1,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

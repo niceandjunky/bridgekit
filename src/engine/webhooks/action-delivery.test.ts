@@ -163,7 +163,7 @@ describe('ActionDelivery', () => {
       sourceSystemId: 'system-hr',
       sourceExternalId: '501',
       targetSystemId: 'system-learning',
-      sourceVersion: observedAt,
+      sourceVersion: { kind: 'timestamp', value: observedAt },
       observedAt,
       completeSnapshot: false,
       desiredSignature: 'old',
@@ -211,7 +211,7 @@ describe('ActionDelivery', () => {
       sourceSystemId: 'system-hr',
       sourceExternalId: '501',
       targetSystemId: 'system-learning',
-      sourceVersion: correctedAt,
+      sourceVersion: { kind: 'timestamp', value: correctedAt },
       observedAt: correctedAt,
       completeSnapshot: false,
       desiredSignature: 'corrected',
@@ -287,7 +287,10 @@ describe('ActionDelivery', () => {
       observedAt: '2026-11-29T06:00:00.000Z',
       completeSnapshot: false,
       desiredSignature: 'old',
-      sourceVersion: '2026-11-29T06:00:00.000Z',
+      sourceVersion: {
+        kind: 'timestamp' as const,
+        value: '2026-11-29T06:00:00.000Z',
+      },
     };
     db.recordDesireObservation(identity);
     db.linkActionToDesire({
@@ -313,7 +316,10 @@ describe('ActionDelivery', () => {
     db.recordDesireObservation({
       ...identity,
       observedAt: '2026-11-30T06:00:00.000Z',
-      sourceVersion: '2026-11-30T06:00:00.000Z',
+      sourceVersion: {
+        kind: 'timestamp',
+        value: '2026-11-30T06:00:00.000Z',
+      },
       desiredSignature: 'corrected',
     });
     const correctedTransactionId = addAction(logger);
@@ -361,7 +367,10 @@ describe('ActionDelivery', () => {
       sourceSystemId: 'system-hr',
       sourceExternalId: '502',
       targetSystemId: 'system-learning',
-      sourceVersion: '2026-11-29T06:00:00.000Z',
+      sourceVersion: {
+        kind: 'timestamp' as const,
+        value: '2026-11-29T06:00:00.000Z',
+      },
       observedAt: '2026-11-29T06:00:00.000Z',
       completeSnapshot: false,
       desiredSignature: 'old',
@@ -379,7 +388,10 @@ describe('ActionDelivery', () => {
     });
     db.recordDesireObservation({
       ...oldObservation,
-      sourceVersion: '2026-11-30T06:00:00.000Z',
+      sourceVersion: {
+        kind: 'timestamp',
+        value: '2026-11-30T06:00:00.000Z',
+      },
       observedAt: '2026-11-30T06:00:00.000Z',
       desiredSignature: 'new',
     });

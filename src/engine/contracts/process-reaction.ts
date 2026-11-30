@@ -6,6 +6,7 @@ import type {
 import type {
   EntityMaterializationIntent,
 } from './entity-persistence.js';
+import type { SourceVersion } from './desire-generation.js';
 
 export interface BusinessEvent {
   readonly sourceSystem: string;
@@ -55,7 +56,7 @@ interface ProcessReactionOutputBase {
     readonly internalId?: AppIdentifier;
     readonly sourceSystem: string;
     readonly sourceExternalId: string;
-    readonly sourceVersion?: string;
+    readonly sourceVersion?: SourceVersion;
   };
   readonly projectionIntent?: {
     readonly entity: string;

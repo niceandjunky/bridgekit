@@ -1124,6 +1124,26 @@ describe('Database Migrations', () => {
           'transfer_projection',
           'source_representation',
           'observation_metadata',
+          'source_version_kind',
+          'source_version',
+        ]),
+      );
+      const desireObservationColumns = verifyDb
+        .prepare('PRAGMA table_info(desire_observations)')
+        .all() as Array<{ name: string }>;
+      expect(desireObservationColumns.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'source_version_kind',
+          'source_version',
+        ]),
+      );
+      const desiredProjectionColumns = verifyDb
+        .prepare('PRAGMA table_info(desired_projections)')
+        .all() as Array<{ name: string }>;
+      expect(desiredProjectionColumns.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'source_version_kind',
+          'source_version',
         ]),
       );
 

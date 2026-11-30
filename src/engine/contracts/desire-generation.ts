@@ -1,13 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
 
+const sourceVersionSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('timestamp'),
+    value: z.string().refine(
+      (value) => Number.isFinite(Date.parse(value)),
+      'Expected a valid timestamp',
+    ),
+  }),
+  z.object({
+    kind: z.literal('integer'),
+    value: z.string().regex(/^-?\d+$/),
+  }),
+]);
+
 const observationMetadataSchema = z.object({
-  sourceVersion: z.union([z.string(), z.number()]).optional(),
+  sourceVersion: z.union([
+    sourceVersionSchema,
+    z.string(),
+    z.number(),
+  ]).optional(),
   version: z.union([z.string(), z.number()]).optional(),
   updatedAt: z.string().optional(),
   updated_at: z.string().optional(),
   observedAt: z.string().optional(),
 }).loose();
+
+export type SourceVersion = z.infer<typeof sourceVersionSchema>;
 
 export interface DesireObservation {
   entityId: string;
@@ -15,7 +35,7 @@ export interface DesireObservation {
   sourceSystemId: string;
   sourceExternalId: string;
   targetSystemId: string;
-  sourceVersion?: string;
+  sourceVersion?: SourceVersion;
   observedAt: string;
   completeSnapshot: boolean;
   desiredSignature: string;
@@ -55,17 +75,33 @@ export interface DesireGenerationPersistence {
 
 export function sourceVersionFromObservation(
   observation: Readonly<Record<string, unknown>> | undefined,
-): string | undefined {
+): SourceVersion | undefined {
   if (observation === undefined) return undefined;
   const parsed = observationMetadataSchema.safeParse(observation);
-  if (!parsed.success) return undefined;
-  const value =
-    parsed.data.sourceVersion
-    ?? parsed.data.version
-    ?? parsed.data.updatedAt
-    ?? parsed.data.updated_at;
-  if (typeof value === 'string' && value.trim() !== '') return value;
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (!parsed.success) {
+    throw new Error(z.prettifyError(parsed.error));
+  }
+  const metadata = parsed.data;
+  if (
+    metadata.sourceVersion !== undefined &&
+    typeof metadata.sourceVersion === 'object'
+  ) {
+    return metadata.sourceVersion;
+  }
+  if (metadata.version !== undefined) {
+    const value = String(metadata.version).trim();
+    if (!/^-?\d+$/.test(value)) {
+      throw new Error('Observation version must be an integer');
+    }
+    return { kind: 'integer', value };
+  }
+  const timestamp = metadata.updatedAt ?? metadata.updated_at;
+  if (timestamp !== undefined) {
+    if (!Number.isFinite(Date.parse(timestamp))) {
+      throw new Error('Observation updatedAt must be a timestamp');
+    }
+    return { kind: 'timestamp', value: timestamp };
+  }
   return undefined;
 }
 
@@ -82,26 +118,40 @@ export function parseObservationMetadata(
 }
 
 export function compareSourceVersions(
-  incoming: string,
-  current: string,
+  incoming: SourceVersion,
+  current: SourceVersion,
 ): -1 | 0 | 1 {
-  const incomingDate = Date.parse(incoming);
-  const currentDate = Date.parse(current);
-  if (Number.isFinite(incomingDate) && Number.isFinite(currentDate)) {
-    return incomingDate < currentDate
+  const parsedIncoming = sourceVersionSchema.parse(incoming);
+  const parsedCurrent = sourceVersionSchema.parse(current);
+  if (parsedIncoming.kind !== parsedCurrent.kind) {
+    throw new Error(
+      `Cannot compare source versions of kind ${parsedIncoming.kind} and ${parsedCurrent.kind}`,
+    );
+  }
+  if (
+    parsedIncoming.kind === 'timestamp' &&
+    parsedCurrent.kind === 'timestamp'
+  ) {
+    const incomingTimestamp = Date.parse(parsedIncoming.value);
+    const currentTimestamp = Date.parse(parsedCurrent.value);
+    return incomingTimestamp < currentTimestamp
       ? -1
-      : incomingDate > currentDate
+      : incomingTimestamp > currentTimestamp
         ? 1
         : 0;
   }
-  if (/^-?\d+$/.test(incoming) && /^-?\d+$/.test(current)) {
-    const comparison = BigInt(incoming) < BigInt(current)
+  if (
+    parsedIncoming.kind === 'integer' &&
+    parsedCurrent.kind === 'integer'
+  ) {
+    const comparison =
+      BigInt(parsedIncoming.value) < BigInt(parsedCurrent.value)
       ? -1
-      : BigInt(incoming) > BigInt(current)
+      : BigInt(parsedIncoming.value) > BigInt(parsedCurrent.value)
         ? 1
         : 0;
     return comparison;
   }
-  return incoming < current ? -1 : incoming > current ? 1 : 0;
+  return 0;
 }
 

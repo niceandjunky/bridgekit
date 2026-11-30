@@ -158,10 +158,17 @@ export async function pollHrEmployees(
           observedAt: new Date().toISOString(),
           ...(employee.version === undefined
             ? {}
-            : { version: employee.version }),
-          ...(employee.updatedAt === undefined
+            : { sourceVersion: {
+                kind: 'integer' as const,
+                value: String(employee.version),
+              } }),
+          ...(employee.version !== undefined ||
+            employee.updatedAt === undefined
             ? {}
-            : { updatedAt: employee.updatedAt }),
+            : { sourceVersion: {
+                kind: 'timestamp' as const,
+                value: employee.updatedAt,
+              } }),
         },
       }));
     },

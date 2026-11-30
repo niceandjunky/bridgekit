@@ -352,9 +352,17 @@ check so older input cannot regress newer state.
 
 Prefer a source `version` or `updatedAt`:
 
+- persist the ordering kind explicitly as `integer` or `timestamp`;
+- derive the kind from the source field, not from the shape of its value;
 - reject writes older than the current source observation;
 - preserve the source ordering value with the Action lineage;
 - allow a newer observation to supersede undelivered older work.
+
+An established ordering kind does not change for the same source record.
+Malformed version fields fail validation, and an untyped legacy
+`sourceVersion` is treated as unversioned rather than compared heuristically.
+Opaque source versions require an explicit comparator before they can
+participate in generation ordering.
 
 If HR cannot provide a version, complete HR snapshots explicitly adopt the weaker
 policy that a later successfully completed snapshot supersedes earlier observations.
