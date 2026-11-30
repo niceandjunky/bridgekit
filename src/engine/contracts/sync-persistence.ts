@@ -5,6 +5,9 @@ import type {
   ReconciliationPersistence,
 } from './reconciliation-persistence.js';
 import type { MappingIntent } from './process-reaction.js';
+import type {
+  DesireGenerationPersistence,
+} from './desire-generation.js';
 
 export type SyncBootstrapOutcome =
   | 'AUTO_MATCH'
@@ -207,6 +210,3 @@ export interface BootstrapMappingDecisionResult {
   sourceSystemRecordId: string;
   targetSystemRecordId: string;
 }
-import type {
-  DesireGenerationPersistence,
-} from './desire-generation.js';

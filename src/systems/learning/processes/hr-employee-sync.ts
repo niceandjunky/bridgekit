@@ -49,6 +49,7 @@ import type {
   SyncRunClaim,
 } from '../../../engine/contracts/sync-schedule.js';
 import {
+  parseObservationMetadata,
   sourceVersionFromObservation,
 } from '../../../engine/contracts/desire-generation.js';
 import {
@@ -605,18 +606,6 @@ export async function runHrEmployeeSync(
     reviewCount,
     status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
   };
-}
-
-function parseObservationMetadata(
-  value: string | null | undefined,
-): Record<string, unknown> | undefined {
-  if (value === null || value === undefined) return undefined;
-  const parsed = JSON.parse(value) as unknown;
-  return typeof parsed === 'object' &&
-    parsed !== null &&
-    !Array.isArray(parsed)
-    ? parsed as Record<string, unknown>
-    : undefined;
 }
 
 function findDuplicateSyncLogIds(

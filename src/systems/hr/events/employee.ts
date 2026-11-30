@@ -23,6 +23,7 @@ export interface CanonicalEmployee {
   startDate?: string;
   managerSystemRecordId?: number;
   legacyManagerEmployeeId?: string;
+  sourceVersion?: string;
 }
 
 export const hrNewEmployeeJoinsEvent = {
@@ -49,6 +50,8 @@ const hrEmployeeEventSchema = z.object({
     startDate: z.string().trim().min(1).optional(),
     managerId: systemRecordIdSchema.optional(),
     managerEmployeeId: hrEmployeeIdInputSchema.optional(),
+    version: hrEmployeeIdInputSchema.optional(),
+    updatedAt: z.string().optional(),
   }),
 });
 
@@ -98,6 +101,10 @@ export function parseHrEmployeeInbound(
     legacyManagerEmployeeId: data.managerEmployeeId === undefined
       ? undefined
       : String(data.managerEmployeeId),
+    sourceVersion:
+      data.version === undefined
+        ? data.updatedAt
+        : String(data.version),
   };
   if (operation === 'update') {
     const {

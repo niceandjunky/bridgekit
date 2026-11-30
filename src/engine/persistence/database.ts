@@ -33,6 +33,7 @@ import { addActionDependencies } from './migrations/020_action_dependencies.js';
 import { migrateSyncGenerations } from './migrations/018_sync_generations.js';
 import {
   compareSourceVersions,
+  parseObservationMetadata,
   sourceVersionFromObservation,
   type DesireActionIdentity,
   type DesireObservation,
@@ -124,13 +125,6 @@ export interface AppPersistence {
     systemId: string,
     externalId: string,
   ): string | undefined;
-  resolveDesireIdentity(
-    sourceSystemId: string,
-    sourceExternalId: string,
-  ): {
-    entityId: string;
-    internalId: string;
-  } | undefined;
   resolveMapping(
     entityId: string,
     internalId: string,
@@ -845,33 +839,6 @@ class SqliteAppPersistence implements AppPersistence {
       internal_id: string;
     } | undefined;
     return mapping?.internal_id;
-  }
-
-  public resolveDesireIdentity(
-    sourceSystemId: string,
-    sourceExternalId: string,
-  ): {
-    entityId: string;
-    internalId: string;
-  } | undefined {
-    const matches = this.database.prepare(`
-      SELECT entity_id, internal_id
-      FROM mappings
-      WHERE system_id = ?
-        AND external_id = ?
-        AND state = 'MAPPED'
-      GROUP BY entity_id, internal_id
-      LIMIT 2
-    `).all(sourceSystemId, sourceExternalId) as Array<{
-      entity_id: string;
-      internal_id: string;
-    }>;
-    return matches.length === 1
-      ? {
-          entityId: matches[0].entity_id,
-          internalId: matches[0].internal_id,
-        }
-      : undefined;
   }
 
   public replaceMapping(
@@ -2432,21 +2399,23 @@ class SqliteAppPersistence implements AppPersistence {
       log.observation_metadata,
     );
     const sourceVersion = sourceVersionFromObservation(observationMetadata);
-    const observed = this.recordDesireObservation({
-      entityId,
-      internalId: desired.internalId,
-      sourceSystemId: log.system_id,
-      sourceExternalId: log.external_id,
-      targetSystemId: desired.targetSystemId,
-      ...(sourceVersion === undefined ? {} : { sourceVersion }),
-      observedAt: new Date().toISOString(),
-      completeSnapshot: true,
-      desiredSignature: JSON.stringify({
-        sourcePresent: desired.sourcePresent,
-        projection: desired.projection,
-      }),
-    });
-    if (!observed.accepted) return false;
+    const observed = observationMetadata === undefined
+      ? undefined
+      : this.recordDesireObservation({
+          entityId,
+          internalId: desired.internalId,
+          sourceSystemId: log.system_id,
+          sourceExternalId: log.external_id,
+          targetSystemId: desired.targetSystemId,
+          ...(sourceVersion === undefined ? {} : { sourceVersion }),
+          observedAt: new Date().toISOString(),
+          completeSnapshot: true,
+          desiredSignature: JSON.stringify({
+            sourcePresent: desired.sourcePresent,
+            projection: desired.projection,
+          }),
+        });
+    if (observed?.accepted === false) return false;
     this.database.prepare(`
       INSERT INTO desired_projections (
         entity_id, internal_id, source_system_id, source_external_id,
@@ -2486,7 +2455,7 @@ class SqliteAppPersistence implements AppPersistence {
         : JSON.stringify(desired.deliveredProjection),
       desired.deliveredProjection === undefined ? null : new Date().toISOString(),
       sourceVersion ?? null,
-      observed.generation,
+      observed?.generation ?? 1,
     );
     return true;
   }
@@ -2612,6 +2581,9 @@ class SqliteAppPersistence implements AppPersistence {
       observation.sourceVersion === undefined &&
       !observation.completeSnapshot
     ) {
+      if (current.complete_snapshot === 0) {
+        return this.updateAcceptedDesireObservation(observation, current);
+      }
       return {
         accepted: false,
         generation: current.generation,
@@ -2631,6 +2603,17 @@ class SqliteAppPersistence implements AppPersistence {
       };
     }
 
+    return this.updateAcceptedDesireObservation(observation, current);
+  }
+
+  private updateAcceptedDesireObservation(
+    observation: DesireObservation,
+    current: {
+      source_version: string | null;
+      desired_signature: string;
+      generation: number;
+    },
+  ): DesireObservationResult {
     const superseded = current.desired_signature !== observation.desiredSignature;
     const generation = current.generation + (superseded ? 1 : 0);
     const updated = this.database.prepare(`
@@ -3129,6 +3112,11 @@ function runMigrations(
       name: 'Persist Action delivery dependencies',
       fn: addActionDependencies,
     },
+    {
+      version: 21,
+      name: 'Persist Desired State generations',
+      fn: migrateSyncGenerations,
+    },
   ];
 
   for (const migration of migrations) {
@@ -3143,26 +3131,6 @@ function runMigrations(
   }
 
   runEntityPersistenceMigrations(db, entityPersistence, contractRegistry);
-  const generationMigration = db.prepare(`
-    SELECT version FROM _schema_version WHERE version = 21
-  `).get();
-  if (generationMigration === undefined) {
-    migrateSyncGenerations(db);
-    db.prepare(`
-      INSERT INTO _schema_version (version) VALUES (21)
-    `).run();
-  }
-}
-
-function parseObservationMetadata(
-  value: string | null | undefined,
-): Record<string, unknown> | undefined {
-  if (value === null || value === undefined) return undefined;
-  const parsed = JSON.parse(value) as unknown;
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return undefined;
-  }
-  return parsed as Record<string, unknown>;
 }
 
 /**

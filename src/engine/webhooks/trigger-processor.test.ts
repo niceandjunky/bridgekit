@@ -188,6 +188,15 @@ describe('TriggerProcessor', () => {
         return {
           operation: 'learning.updateEmployee',
           targetId: 'learning-401',
+          desireIntent: {
+            entityId: 'entity-employee',
+            internalId: 'employee-401',
+            sourceSystem: 'hr',
+            sourceExternalId: String(payload.data.id),
+            sourceVersion: String(
+              (payload.data as Record<string, unknown>).updatedAt,
+            ),
+          },
           payload: { email: payload.data.email },
           mappingIntent: {
             entityId: 'entity-employee',
@@ -259,6 +268,60 @@ describe('TriggerProcessor', () => {
       FROM results
       WHERE transaction_id = ?
     `).all(first)).toEqual([]);
+  });
+
+  it('rejects a versionless event behind a complete snapshot', async () => {
+    const event = uniqueSystem();
+    registerAdapter('hr', event, {
+      name: `${event}-adapter`,
+      targetSystem: 'learning',
+      prepare(trigger) {
+        return trigger.payload;
+      },
+      transform() {
+        return {
+          operation: 'learning.updateEmployee',
+          targetId: 'learning-402',
+          payload: { email: 'webhook@example.com' },
+          desireIntent: {
+            entityId: 'entity-employee',
+            internalId: 'employee-402',
+            sourceSystem: 'hr',
+            sourceExternalId: '402',
+          },
+        };
+      },
+    });
+    db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-402',
+      sourceSystemId: 'hr',
+      sourceExternalId: '402',
+      targetSystemId: 'learning',
+      observedAt: '2026-11-30T06:00:00.000Z',
+      completeSnapshot: true,
+      desiredSignature: JSON.stringify({
+        email: 'snapshot@example.com',
+      }),
+    });
+    const transactionId = insertTrigger('hr', event, {
+      data: { id: 402, email: 'webhook@example.com' },
+    });
+
+    await new TriggerProcessor(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      processReactionRegistry: createBridgekitProcessReactionRegistry(
+        undefined,
+        createProcessReactionRegistry(),
+      ),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({ count: 0 });
   });
 
   it('persists a Process Reaction batch as one complete Action set', async () => {

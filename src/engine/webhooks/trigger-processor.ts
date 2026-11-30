@@ -19,9 +19,6 @@ import {
   EntityPersistenceRegistry,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
-import {
-  sourceVersionFromObservation,
-} from '../contracts/desire-generation.js';
 
 export {
   DeliveryError,
@@ -176,6 +173,7 @@ export class TriggerProcessor {
         const {
           projectionIntent,
           mappingRekeyIntents,
+          desireIntent,
           ...persistableOperation
         } = operation;
         let materializedOperation = persistableOperation;
@@ -216,10 +214,10 @@ export class TriggerProcessor {
           };
         }
         const desire = this.recordDesireObservation(
-          trigger,
           action,
           materializedOperation,
           internalId,
+          desireIntent,
         );
         if (desire?.accepted === false) return [];
 
@@ -315,10 +313,10 @@ export class TriggerProcessor {
   }
 
   private recordDesireObservation(
-    trigger: ProcessReactionTrigger,
     action: { targetSystem: string },
     operation: ProcessReactionOutput,
     internalId: string | undefined,
+    desireIntent: ProcessReactionOutput['desireIntent'],
   ): {
     accepted: boolean;
     observed: boolean;
@@ -333,50 +331,48 @@ export class TriggerProcessor {
       'internalId' in operation.mappingIntent
       ? operation.mappingIntent
       : undefined;
-    const sourceExternalId = mappingIntent?.sourceExternalId
-      ?? sourceExternalIdFromPayload(trigger.payload);
-    if (sourceExternalId === undefined) return undefined;
+    if (desireIntent === undefined) {
+      if (mappingIntent?.sourceSystem === undefined ||
+        mappingIntent.sourceExternalId === undefined) {
+        return undefined;
+      }
+      return {
+        accepted: true,
+        observed: false,
+        entityId: String(mappingIntent.entityId),
+        internalId: internalId ?? String(mappingIntent.internalId),
+        sourceSystemId: this.entityPersistence.mappingSystemId(
+          mappingIntent.sourceSystem,
+        ),
+        sourceExternalId: mappingIntent.sourceExternalId,
+        targetSystemId:
+          this.entityPersistence.mappingSystemId(action.targetSystem),
+        generation: 0,
+      };
+    }
+    const sourceExternalId = desireIntent.sourceExternalId;
     const sourceSystemId = this.entityPersistence.mappingSystemId(
-      mappingIntent?.sourceSystem ?? trigger.system,
+      desireIntent.sourceSystem,
     );
-    const resolved = this.db.resolveDesireIdentity(
-      sourceSystemId,
-      sourceExternalId,
-    );
-    const entityId = mappingIntent?.entityId !== undefined
-      ? String(mappingIntent.entityId)
-      : resolved?.entityId;
-    internalId ??= resolved?.internalId;
+    const entityId = String(desireIntent.entityId);
+    internalId ??= desireIntent.internalId === undefined
+      ? undefined
+      : String(desireIntent.internalId);
     if (entityId === undefined || internalId === undefined) {
       return undefined;
     }
     const targetSystemId =
       this.entityPersistence.mappingSystemId(action.targetSystem);
-    if (isCompleteSnapshotTrigger(trigger)) {
-      return {
-        accepted: true,
-        observed: false,
-        entityId,
-        internalId,
-        sourceSystemId,
-        sourceExternalId,
-        targetSystemId,
-        generation: 0,
-      };
-    }
-    const data = extractPayloadData(trigger.payload);
-    const sourceVersion = sourceVersionFromObservation(data);
-    if (sourceVersion === undefined) return undefined;
     const observed = this.db.recordDesireObservation({
       entityId,
       internalId,
       sourceSystemId,
       sourceExternalId,
       targetSystemId,
-      ...(sourceVersion === undefined ? {} : { sourceVersion }),
-      observedAt: typeof data?.time === 'string'
-        ? data.time
-        : new Date().toISOString(),
+      ...(desireIntent.sourceVersion === undefined
+        ? {}
+        : { sourceVersion: desireIntent.sourceVersion }),
+      observedAt: new Date().toISOString(),
       completeSnapshot: false,
       desiredSignature: JSON.stringify({
         operation: operation.operation,
@@ -468,32 +464,6 @@ function isProcessReactionOutput(
     && typeof input.operation === 'string'
     && 'payload' in input
   );
-}
-
-function extractPayloadData(
-  payload: unknown,
-): Record<string, unknown> | undefined {
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
-    return undefined;
-  }
-  const data = (payload as Record<string, unknown>).data;
-  return typeof data === 'object' && data !== null && !Array.isArray(data)
-    ? data as Record<string, unknown>
-    : undefined;
-}
-
-function sourceExternalIdFromPayload(payload: unknown): string | undefined {
-  const id = extractPayloadData(payload)?.id;
-  return typeof id === 'string' || typeof id === 'number'
-    ? String(id)
-    : undefined;
-}
-
-function isCompleteSnapshotTrigger(trigger: ProcessReactionTrigger): boolean {
-  if (trigger.event === 'sync-schedule') return true;
-  return typeof trigger.payload === 'object' &&
-    trigger.payload !== null &&
-    'processName' in trigger.payload;
 }
 
 class TriggerProcessingError extends Error {

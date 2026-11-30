@@ -139,6 +139,15 @@ export class HrEmployeeUpdatedToLearningAdapter
     return {
       operation: 'learning.updateEmployee',
       targetId: prepared.learningEmployeeId,
+      desireIntent: {
+        entityId: 'entity-employee',
+        internalId: prepared.canonicalEmployeeId,
+        sourceSystem: 'hr',
+        sourceExternalId: String(prepared.update.systemRecordId),
+        ...(prepared.update.sourceVersion === undefined
+          ? {}
+          : { sourceVersion: prepared.update.sourceVersion }),
+      },
       ...((prepared.needsHrMappingRekey ||
         prepared.needsManagerHrMappingRekey) ? {
           mappingRekeyIntents: [

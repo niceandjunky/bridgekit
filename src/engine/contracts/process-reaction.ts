@@ -50,6 +50,13 @@ interface ProcessReactionOutputBase {
   readonly payload: unknown;
   readonly targetId?: string;
   readonly dependencyActionIndexes?: readonly number[];
+  readonly desireIntent?: {
+    readonly entityId: AppIdentifier;
+    readonly internalId?: AppIdentifier;
+    readonly sourceSystem: string;
+    readonly sourceExternalId: string;
+    readonly sourceVersion?: string;
+  };
   readonly projectionIntent?: {
     readonly entity: string;
     readonly internalId: AppIdentifier;
