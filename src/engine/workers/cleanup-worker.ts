@@ -15,7 +15,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
-import { config } from '../../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
   initializeAppPersistence,
@@ -50,7 +49,8 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     console.log('[cleanup-worker] Starting cleanup worker');
 
     // Use provided config or fallback to environment config
-    const retentionDays = configData?.retentionDays ?? config.retentionDays;
+    const retentionDays = configData?.retentionDays
+      ?? (await import('../../env.js')).config.retentionDays;
     const dbPath = configData?.dbPath
       || path.join(__dirname, '../../../.data/app.db');
 
@@ -62,7 +62,8 @@ async function runCleanupWorker(configData?: WorkerData): Promise<void> {
     db = database;
 
     const syncRetentionDays =
-      configData?.syncRetentionDays ?? config.syncLogRetentionDays;
+      configData?.syncRetentionDays
+      ?? (await import('../../env.js')).config.syncLogRetentionDays;
     const syncRowsDeleted =
       database.deleteExpiredSyncRecords(syncRetentionDays);
     const tarRowsDeleted = database.deleteExpiredRecords(retentionDays);

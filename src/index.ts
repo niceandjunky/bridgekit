@@ -58,6 +58,7 @@ export type {
   EngineConfiguration,
   EngineConfigurationInput,
   EngineRuntimePolicy,
+  SerializableIntegrationDefinitionInput,
 } from './engine/engine-configuration.js';
 export type {
   CanonicalEntityDefinition,

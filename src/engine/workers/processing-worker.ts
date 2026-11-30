@@ -15,7 +15,6 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
-import { config } from '../../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../persistence/database.js';
 import {
@@ -49,6 +48,7 @@ export interface ProcessingWorkerData {
   operationContracts: readonly SerializableActionOperationContract[];
   processReactionModules?: readonly string[];
   contractRegistryModules?: readonly string[];
+  triggerProcessingMaxAttempts?: number;
 }
 
 const processingWorkerDataSchema = z.object({
@@ -57,6 +57,7 @@ const processingWorkerDataSchema = z.object({
   operationContracts: z.array(serializableActionOperationContractSchema),
   processReactionModules: z.array(z.string().min(1)).optional(),
   contractRegistryModules: z.array(z.string().min(1)).optional(),
+  triggerProcessingMaxAttempts: z.number().int().positive().optional(),
 });
 
 /**
@@ -122,9 +123,11 @@ async function runProcessingWorker(
         contribution.processes,
       );
     }
+    const maxAttempts = configData.triggerProcessingMaxAttempts
+      ?? (await import('../../env.js')).config.triggerProcessingMaxAttempts;
     const processor = new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db, entityPersistence),
-      maxAttempts: config.triggerProcessingMaxAttempts,
+      maxAttempts,
       processReactionRegistry,
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,

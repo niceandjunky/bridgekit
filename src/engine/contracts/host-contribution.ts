@@ -145,6 +145,9 @@ const hostContributionSchema = z
     materializers: z.array(hostEntityMaterializerContributionSchema)
       .readonly()
       .default([]),
+    contributionModule: z.string().trim().min(1).optional(),
+    syncBootstrapProcessModule: z.string().trim().min(1).optional(),
+    syncProcessModule: z.string().trim().min(1).optional(),
     syncSchedules: z.array(syncScheduleDefinitionSchema).readonly().optional(),
     mappingSystemIds: z.record(nameSchema, nameSchema).default({}),
   })

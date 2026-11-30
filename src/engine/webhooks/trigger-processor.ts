@@ -3,7 +3,6 @@ import { ZodError } from 'zod';
 import type { AppPersistence } from '../persistence/database.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
-import { config } from '../../env.js';
 import type {
   ProcessReaction,
   ProcessReactionContext,
@@ -67,7 +66,7 @@ export class TriggerProcessor {
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.maxAttempts = options.maxAttempts
-      ?? config.triggerProcessingMaxAttempts;
+      ?? 3;
     this.now = options.now ?? (() => new Date());
     this.operationRegistry = options.operationRegistry;
     this.entityPersistence = new EntityPersistenceRegistry(

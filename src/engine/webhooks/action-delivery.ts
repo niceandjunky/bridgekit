@@ -10,7 +10,6 @@ import {
   type DeliveryOutcome,
   type DeliveryRequest,
 } from '../contracts/action-delivery-driver.js';
-import { config } from '../../env.js';
 import { AppClientError, type AppClient } from './app-client.js';
 import {
   TARLogger,
@@ -89,7 +88,7 @@ export class ActionDelivery {
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.maxAttempts = options.maxAttempts
-      ?? config.actionDeliveryMaxAttempts;
+      ?? 3;
     this.now = options.now ?? (() => new Date());
     this.operationRegistry = options.operationRegistry;
   }

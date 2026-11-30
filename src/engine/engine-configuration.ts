@@ -14,7 +14,6 @@ const positiveIntegerSchema = z.number().int().positive();
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 
 const engineRuntimePolicySchema = z.object({
-  role: z.enum(['all', 'http', 'workers']).default('all'),
   processingIntervalSeconds: positiveIntegerSchema,
   triggerProcessingMaxAttempts: positiveIntegerSchema,
   actionDeliveryMaxAttempts: positiveIntegerSchema,
@@ -42,11 +41,22 @@ const systemConnectionSchema = z.discriminatedUnion('type', [
   }).strict(),
 ]);
 
+type CallbackContribution =
+  | 'processes'
+  | 'drivers'
+  | 'entityRepositories'
+  | 'migrations'
+  | 'materializers';
+
+export type SerializableIntegrationDefinitionInput =
+  & Omit<IntegrationDefinitionInput, CallbackContribution>
+  & Partial<Record<CallbackContribution, never>>;
+
 const engineConfigurationSchema = z.object({
   policy: engineRuntimePolicySchema,
   appDatabase: appDatabaseConfigurationSchema,
   systemConnections: z.record(nameSchema, systemConnectionSchema),
-  integration: z.custom<IntegrationDefinitionInput>(() => true),
+  integration: z.custom<SerializableIntegrationDefinitionInput>(() => true),
 }).strict();
 
 export type EngineRuntimePolicy = z.output<typeof engineRuntimePolicySchema>;
@@ -74,8 +84,20 @@ export function validateEngineConfiguration(
   input: EngineConfigurationInput,
 ): EngineConfiguration {
   const parsed = engineConfigurationSchema.parse(input);
+  assertSerializable(parsed.integration, 'integration');
   const integration = defineIntegrationDefinition(parsed.integration);
   validateConnectionReferences(parsed.systemConnections, integration);
+  if (
+    integration.syncSchedules?.length
+    && (
+      integration.syncBootstrapProcessModule === undefined
+      || integration.syncProcessModule === undefined
+    )
+  ) {
+    throw new Error(
+      'Integration Definition schedules require syncBootstrapProcessModule and syncProcessModule',
+    );
+  }
   return {
     ...parsed,
     integration,
@@ -94,4 +116,29 @@ function validateConnectionReferences(
       );
     }
   }
+}
+
+function assertSerializable(
+  value: unknown,
+  path: string,
+  ancestors = new Set<object>(),
+): void {
+  if (
+    typeof value === 'function'
+    || typeof value === 'symbol'
+    || typeof value === 'bigint'
+  ) {
+    throw new Error(`${path} must contain only serializable data`);
+  }
+  if (typeof value !== 'object' || value === null) {
+    return;
+  }
+  if (ancestors.has(value)) {
+    throw new Error(`${path} must not contain circular references`);
+  }
+  ancestors.add(value);
+  for (const [key, nested] of Object.entries(value)) {
+    assertSerializable(nested, `${path}.${key}`, ancestors);
+  }
+  ancestors.delete(value);
 }

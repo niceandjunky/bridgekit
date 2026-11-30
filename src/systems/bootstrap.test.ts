@@ -97,6 +97,18 @@ describe('bootstrap', () => {
       5000,
       60000,
     ]);
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'processing-worker',
+    ).worker.workerData.triggerProcessingMaxAttempts).toBe(4);
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'action-delivery-worker',
+    ).worker.workerData.actionDeliveryMaxAttempts).toBe(6);
+    expect(jobs.find(
+      (worker: { name: string }) => worker.name === 'cleanup-worker',
+    ).worker.workerData).toEqual(expect.objectContaining({
+      retentionDays: 30,
+      syncRetentionDays: 7,
+    }));
     expect(context.connections.fulfillment).toEqual({
       status: 'unavailable',
       error: 'No System Connection configured',
@@ -127,15 +139,21 @@ describe('bootstrap', () => {
         },
         systemConnections: {},
         integration: {
+          contributionModule: `data:text/javascript,${
+            encodeURIComponent(
+              `export default {
+                migrations: [{
+                  name: 'orders',
+                  dependsOn: ['missing'],
+                  apply() {}
+                }]
+              };`,
+            )
+          }`,
           systems: [{
             name: 'orders',
             label: 'Orders',
             role: 'source',
-          }],
-          operations: [{
-            operation: 'not-namespaced',
-            processOutputSchema: {},
-            driverInputSchema: {},
           }],
         },
       },
@@ -143,10 +161,77 @@ describe('bootstrap', () => {
         initializeDatabase,
       },
     })).rejects.toThrow(
-      'Bootstrap step 1 (registry validation) failed: INVALID_OPERATION: not-namespaced must be namespaced',
+      'Bootstrap step 1 (registry validation) failed: Migration orders references unknown dependency missing',
     );
 
     expect(initializeDatabase).not.toHaveBeenCalled();
+  });
+
+  it('does not load environment configuration for an explicit Engine', async () => {
+    const previousHmacVerify = process.env.HMAC_VERIFY;
+    const previousWebhookSecret = process.env.HR_WEBHOOK_SECRET;
+    process.env.HMAC_VERIFY = 'true';
+    delete process.env.HR_WEBHOOK_SECRET;
+    vi.resetModules();
+
+    try {
+      const { bootstrap: bootstrapExplicit } = await import('./bootstrap.js');
+      const database = {
+        checkHealth: vi.fn(),
+        prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+      } as unknown as DatabaseConnection;
+
+      await bootstrapExplicit({
+        configuration: {
+          policy: {
+            processingIntervalSeconds: 5,
+            triggerProcessingMaxAttempts: 4,
+            actionDeliveryMaxAttempts: 6,
+            stuckThresholdSeconds: 300,
+            cleanupIntervalSeconds: 60,
+            retentionDays: 30,
+            syncLogRetentionDays: 7,
+            mockOutbound: false,
+          },
+          appDatabase: {
+            type: 'sqlite',
+            connectionString: ':memory:',
+          },
+          systemConnections: {},
+          integration: {
+            systems: [{
+              name: 'orders',
+              label: 'Orders',
+              role: 'source',
+            }],
+          },
+        },
+        workerJobs: [],
+        dependencies: {
+          validateSystemConfigs: vi.fn(() => {
+            throw new Error('environment configuration must not be loaded');
+          }),
+          initializeDatabase: vi.fn().mockReturnValue(database),
+          createWorkerScheduler: vi.fn().mockReturnValue({
+            start: vi.fn(),
+            stop: vi.fn(),
+          }),
+          logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        },
+      });
+    } finally {
+      if (previousHmacVerify === undefined) {
+        delete process.env.HMAC_VERIFY;
+      } else {
+        process.env.HMAC_VERIFY = previousHmacVerify;
+      }
+      if (previousWebhookSecret === undefined) {
+        delete process.env.HR_WEBHOOK_SECRET;
+      } else {
+        process.env.HR_WEBHOOK_SECRET = previousWebhookSecret;
+      }
+      vi.resetModules();
+    }
   });
 
   it('constructs a Driver registry from host factories and configured bindings', async () => {

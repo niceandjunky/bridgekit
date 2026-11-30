@@ -8,8 +8,8 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import {
   createActionDeliveryDriverRegistry,
   type ActionDeliveryDriverContribution,
+  type SystemConnections,
 } from '../contracts/action-delivery-driver.js';
-import { config, type SystemConfigs } from '../../env.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import { initializeAppPersistence } from '../persistence/database.js';
 import {
@@ -34,10 +34,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export interface ActionDeliveryWorkerData {
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-  systemConnections?: SystemConfigs;
+  systemConnections?: SystemConnections;
   actionDeliveryDriverModules?: readonly string[];
   hostContributionModules?: readonly string[];
   mockOutbound?: boolean;
+  actionDeliveryMaxAttempts?: number;
   operationContracts: readonly SerializableActionOperationContract[];
 }
 
@@ -61,6 +62,7 @@ const actionDeliveryWorkerDataSchema = z.object({
   actionDeliveryDriverModules: z.array(z.string().min(1)).optional(),
   hostContributionModules: z.array(z.string().min(1)).optional(),
   mockOutbound: z.boolean().optional(),
+  actionDeliveryMaxAttempts: z.number().int().positive().optional(),
   operationContracts: z.array(serializableActionOperationContractSchema),
 });
 
@@ -94,7 +96,8 @@ export async function runActionDeliveryWorker(
     const driverRegistry = createActionDeliveryDriverRegistry(
       contributions,
       systemConnections,
-      configData?.mockOutbound ?? config.mockOutbound === 'true',
+      configData?.mockOutbound
+        ?? (await import('../../env.js')).config.mockOutbound === 'true',
     );
     let entityPersistence: EntityPersistenceContribution =
       emptyEntityPersistenceContribution;
@@ -110,10 +113,11 @@ export async function runActionDeliveryWorker(
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, entityPersistence),
       mockOutbound: configData?.mockOutbound
-        ?? config.mockOutbound === 'true',
+        ?? (await import('../../env.js')).config.mockOutbound === 'true',
       connectionTypes,
       driverRegistry,
-      maxAttempts: config.actionDeliveryMaxAttempts,
+      maxAttempts: configData.actionDeliveryMaxAttempts
+        ?? (await import('../../env.js')).config.actionDeliveryMaxAttempts,
       operationRegistry: ActionOperationRegistry.deserialize(
         configData.operationContracts,
       ),

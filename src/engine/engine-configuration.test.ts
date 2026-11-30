@@ -79,48 +79,66 @@ describe('defineEngineConfiguration', () => {
     );
   });
 
-  it('rejects duplicate names, unknown references, malformed operations, and invalid migrations', () => {
+  it('requires explicit modules for schedules', () => {
+    const scheduled = validConfiguration();
+    scheduled.integration = {
+      ...scheduled.integration,
+      syncSchedules: [{
+        processName: 'orders-sync',
+        sourceSystem: 'orderSource',
+        eventType: 'sync',
+        recurrence: {
+          type: 'hourly',
+          minute: 0,
+        },
+        timeZone: 'UTC',
+      }],
+    };
+
+    expect(() => defineEngineConfiguration(scheduled)).toThrow(
+      'Integration Definition schedules require syncBootstrapProcessModule and syncProcessModule',
+    );
+  });
+
+  it('rejects duplicate names, unknown references, and malformed operations', () => {
     const duplicate = validConfiguration();
     duplicate.integration = {
       ...duplicate.integration,
-      processes: [{
-        name: 'duplicate',
-        sourceSystem: 'orderSource',
-        targetSystem: 'fulfillment',
-        event: 'placed',
-        process: {
-          prepare: () => undefined,
-          transform: () => undefined,
+      operations: [
+        {
+          operation: 'orders.create',
+          processOutputSchema: {},
+          driverInputSchema: {},
         },
-      }],
-      drivers: [{
-        name: 'duplicate',
-        system: 'fulfillment',
-        connectionType: 'api',
-        factory: () => ({
-          deliver: async () => ({ status: 'success' }),
-        }),
-      }],
+        {
+          operation: 'orders.create',
+          processOutputSchema: {},
+          driverInputSchema: {},
+        },
+      ],
     };
     expect(() => defineEngineConfiguration(duplicate)).toThrow(
-      'Duplicate contribution name duplicate',
+      'DUPLICATE_OPERATION: orders.create',
     );
 
     const unknownReference = validConfiguration();
     unknownReference.integration = {
       ...unknownReference.integration,
-      processes: [{
-        name: 'unknown-source',
+      syncBootstrapProcessModule: '/modules/sync-bootstrap.js',
+      syncProcessModule: '/modules/sync-process.js',
+      syncSchedules: [{
+        processName: 'missing-sync',
         sourceSystem: 'missing',
-        event: 'placed',
-        process: {
-          prepare: () => undefined,
-          transform: () => undefined,
+        eventType: 'sync',
+        recurrence: {
+          type: 'hourly',
+          minute: 0,
         },
+        timeZone: 'UTC',
       }],
     };
     expect(() => defineEngineConfiguration(unknownReference)).toThrow(
-      'Process unknown-source references unknown source System missing',
+      'Sync schedule missing-sync references unknown source System missing',
     );
 
     const malformedOperation = validConfiguration();
@@ -135,18 +153,32 @@ describe('defineEngineConfiguration', () => {
     expect(() => defineEngineConfiguration(malformedOperation)).toThrow(
       'INVALID_OPERATION: not-namespaced must be namespaced',
     );
+  });
 
-    const invalidMigration = validConfiguration();
-    invalidMigration.integration = {
-      ...invalidMigration.integration,
-      migrations: [{
-        name: 'orders',
-        dependsOn: ['missing'],
-        apply: () => undefined,
-      }],
+  it('requires callback-bearing contributions to use module references', () => {
+    const inlineCallback = {
+      ...validConfiguration(),
+      integration: {
+        ...validConfiguration().integration,
+        processes: [{
+          name: 'place-order',
+          sourceSystem: 'orderSource',
+          targetSystem: 'fulfillment',
+          event: 'placed',
+          process: {
+            prepare: () => undefined,
+            transform: () => undefined,
+          },
+        }],
+      },
     };
-    expect(() => defineEngineConfiguration(invalidMigration)).toThrow(
-      'Migration orders references unknown dependency missing',
+    expect(() => defineEngineConfiguration(
+      inlineCallback as unknown as EngineConfigurationInput,
+    )).toThrow(
+      'integration.processes.0.process.prepare must contain only serializable data',
     );
+    expect(() => JSON.stringify(defineEngineConfiguration(
+      validConfiguration(),
+    ))).not.toThrow();
   });
 });
