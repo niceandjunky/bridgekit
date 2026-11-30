@@ -133,6 +133,16 @@ export function normaliseHrEmployeeId(value: string | number): string {
   return String(value).trim().toLowerCase();
 }
 
+export const hrManagerSystemRecordIdSchema = z.preprocess(
+  (value) =>
+    value === null || (
+      typeof value === 'string' && value.trim() === ''
+    )
+      ? undefined
+      : value,
+  z.number().int().positive().optional(),
+);
+
 export const hrEmployeeRecordSchema = z.object({
   id: hrEmployeeField('systemRecordId', true).correspondence === 'ignored'
     ? z.number().int().positive()
@@ -156,7 +166,7 @@ export const hrEmployeeRecordSchema = z.object({
   startDate: hrEmployeeField('startDate', false).correspondence === 'direct'
     ? z.string().trim().min(1).optional()
     : z.never(),
-  managerId: z.number().int().positive().optional(),
+  managerId: hrManagerSystemRecordIdSchema,
 });
 
 export type HrEmployeeRecord = z.infer<typeof hrEmployeeRecordSchema>;

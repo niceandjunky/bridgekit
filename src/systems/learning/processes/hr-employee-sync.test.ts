@@ -636,6 +636,273 @@ describe('HR Employee bootstrap activation', () => {
     });
   });
 
+  it('reviews only an Employee whose non-empty manager is missing', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 211,
+            employeeId: 'EMP-211',
+            firstName: 'Independent',
+            lastName: 'Employee',
+            email: 'independent@example.com',
+          },
+          {
+            id: 212,
+            employeeId: 'EMP-212',
+            firstName: 'Blocked',
+            lastName: 'Report',
+            email: 'blocked@example.com',
+            managerId: 999,
+          },
+        ],
+      },
+      syncRunId: 'normal-sync-missing-manager',
+    });
+
+    expect(result).toMatchObject({
+      status: 'PARTIAL',
+      reviewCount: 1,
+    });
+    expect(await processPendingTriggers(database)).toBe(1);
+    expect(database.prepare(`
+      SELECT operation, transformed_payload
+      FROM actions
+      ORDER BY action_index
+    `).all()).toEqual([{
+      operation: 'learning.createEmployee',
+      transformed_payload: JSON.stringify({
+        employeeId: 'emp-211',
+        firstName: 'Independent',
+        lastName: 'Employee',
+        email: 'independent@example.com',
+      }),
+    }]);
+    expect(database.prepare(`
+      SELECT external_id, reconciliation_state
+      FROM sync_logs
+      WHERE system_id = 'system-hr'
+        AND sync_run_id = 'normal-sync-missing-manager'
+      ORDER BY external_id
+    `).all()).toEqual([
+      { external_id: '211', reconciliation_state: 'MAPPED' },
+      {
+        external_id: '212',
+        reconciliation_state: 'PENDING_MANUAL_REVIEW',
+      },
+    ]);
+  });
+
+  it('blocks a report when its manager is in candidate review', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 219,
+            employeeId: 'EMP-219',
+            firstName: 'Independent',
+            lastName: 'Employee',
+            email: 'independent-219@example.com',
+          },
+          {
+            id: 220,
+            employeeId: 'EMP-220',
+            lastName: 'Reviewed Manager',
+            email: 'reviewed-manager@example.com',
+          },
+          {
+            id: 221,
+            employeeId: 'EMP-221',
+            firstName: 'Dependent',
+            lastName: 'Report',
+            email: 'dependent-report@example.com',
+            managerId: 220,
+          },
+        ],
+      },
+      syncRunId: 'normal-sync-reviewed-manager',
+    });
+
+    expect(result).toMatchObject({
+      status: 'PARTIAL',
+      reviewCount: 2,
+    });
+    expect(await processPendingTriggers(database)).toBe(1);
+    expect(database.prepare(`
+      SELECT operation, transformed_payload
+      FROM actions
+    `).all()).toEqual([{
+      operation: 'learning.createEmployee',
+      transformed_payload: JSON.stringify({
+        employeeId: 'emp-219',
+        firstName: 'Independent',
+        lastName: 'Employee',
+        email: 'independent-219@example.com',
+      }),
+    }]);
+    expect(database.prepare(`
+      SELECT external_id
+      FROM sync_logs
+      WHERE system_id = 'system-hr'
+        AND sync_run_id = 'normal-sync-reviewed-manager'
+        AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
+      ORDER BY external_id
+    `).all()).toEqual([
+      { external_id: '220' },
+      { external_id: '221' },
+    ]);
+  });
+
+  it('clears an existing manager from an HR snapshot with a blank reference', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 213,
+            employeeId: 'EMP-213',
+            firstName: 'Alice',
+            lastName: 'Manager',
+            email: 'alice-manager@example.com',
+          },
+          {
+            id: 214,
+            employeeId: 'EMP-214',
+            firstName: 'Bob',
+            lastName: 'Report',
+            email: 'bob-report@example.com',
+            managerId: 213,
+          },
+        ],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 'learning-213',
+            employeeId: 'EMP-213',
+            firstName: 'Alice',
+            lastName: 'Manager',
+            email: 'alice-manager@example.com',
+          },
+          {
+            id: 'learning-214',
+            employeeId: 'EMP-214',
+            firstName: 'Bob',
+            lastName: 'Report',
+            email: 'bob-report@example.com',
+            managerId: 'learning-213',
+          },
+        ],
+      },
+    });
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved existing manager mapping.',
+    });
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 213,
+            employeeId: 'EMP-213',
+            firstName: 'Alice',
+            lastName: 'Manager',
+            email: 'alice-manager@example.com',
+          },
+          {
+            id: 214,
+            employeeId: 'EMP-214',
+            firstName: 'Bob',
+            lastName: 'Report',
+            email: 'bob-report@example.com',
+            managerId: '   ',
+          },
+        ],
+      },
+      syncRunId: 'normal-sync-clear-manager',
+    });
+
+    expect(await processPendingTriggers(database)).toBe(1);
+    expect(result).toMatchObject({
+      status: 'COMPLETE',
+      reviewCount: 0,
+    });
+    expect(database.prepare(`
+      SELECT operation, target_id, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(result.transactionId)).toEqual({
+      operation: 'learning.updateEmployee',
+      target_id: 'learning-214',
+      transformed_payload: JSON.stringify({ managerId: null }),
+    });
+  });
+
+  it('fails a cyclic manager snapshot before persisting Actions', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+
+    await expect(runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 217,
+            employeeId: 'EMP-217',
+            firstName: 'Cycle',
+            lastName: 'Alpha',
+            email: 'cycle-alpha@example.com',
+            managerId: 218,
+          },
+          {
+            id: 218,
+            employeeId: 'EMP-218',
+            firstName: 'Cycle',
+            lastName: 'Beta',
+            email: 'cycle-beta@example.com',
+            managerId: 217,
+          },
+        ],
+      },
+      syncRunId: 'normal-sync-manager-cycle',
+    })).rejects.toThrow('Employee manager relationships must be acyclic');
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count FROM actions
+    `).get()).toEqual({ count: 0 });
+  });
+
   it('reuses a retained Learning candidate before creating an Employee', async () => {
     const database = initializeDatabase(
       ':memory:',
@@ -1224,4 +1491,137 @@ describe('HR Employee bootstrap activation', () => {
       },
     }]);
   });
+
+  it('resolves an existing manager through its Learning mapping', () => {
+    const manager = {
+      sourceSystemRecordId: '215',
+      sourcePayload: {
+        id: 215,
+        employeeId: 'EMP-215',
+        firstName: 'Mapped',
+        lastName: 'Manager',
+        email: 'mapped-manager@example.com',
+      },
+      desiredProjection: {
+        employeeId: 'EMP-215',
+        firstName: 'Mapped',
+        lastName: 'Manager',
+        email: 'mapped-manager@example.com',
+      },
+      deliveredProjection: {
+        employeeId: 'EMP-215',
+        firstName: 'Mapped',
+        lastName: 'Manager',
+        email: 'mapped-manager@example.com',
+      },
+      targetSystemRecordId: 'learning-manager-215',
+      sourcePollingRunId: 'source-mapped-manager',
+      targetPollingRunId: 'target-mapped-manager',
+    };
+    const report = {
+      sourceSystemRecordId: '216',
+      sourcePayload: {
+        id: 216,
+        employeeId: 'EMP-216',
+        firstName: 'Mapped',
+        lastName: 'Report',
+        email: 'mapped-report@example.com',
+        managerId: 215,
+      },
+      desiredProjection: {
+        employeeId: 'EMP-216',
+        firstName: 'Mapped',
+        lastName: 'Report',
+        email: 'mapped-report@example.com',
+        managerId: 215,
+      },
+      deliveredProjection: {
+        employeeId: 'EMP-216',
+        firstName: 'Mapped',
+        lastName: 'Report',
+        email: 'mapped-report@example.com',
+        managerId: 'learning-old-manager',
+      },
+      targetSystemRecordId: 'learning-report-216',
+      sourcePollingRunId: 'source-mapped-report',
+      targetPollingRunId: 'target-mapped-report',
+    };
+
+    const actions = createHrEmployeeSyncActions(
+      [manager, report],
+      new Map([
+        ['215', 'employee-215'],
+        ['216', 'employee-216'],
+      ]),
+    );
+
+    expect(actions).toMatchObject([{
+      sourceSystemRecordId: '216',
+      action: {
+        operation: 'learning.updateEmployee',
+        targetId: 'learning-report-216',
+        transformedPayload: {
+          managerId: 'learning-manager-215',
+        },
+        mappingIntent: {
+          deliveredProjection: {
+            managerId: 'learning-manager-215',
+          },
+        },
+      },
+    }]);
+    expect(actions[0]?.action).not.toHaveProperty(
+      'dependencyActionIndexes',
+    );
+  });
+
+  it.each([null, '   '])(
+    'clears an existing Learning manager for an explicit %s HR reference',
+    (managerId) => {
+      const actions = createHrEmployeeSyncActions([{
+        sourceSystemRecordId: '210',
+        sourcePayload: {
+          id: 210,
+          employeeId: 'EMP-210',
+          firstName: 'Cleared',
+          lastName: 'Report',
+          email: 'cleared@example.com',
+          managerId,
+        },
+        desiredProjection: {
+          employeeId: 'EMP-210',
+          firstName: 'Cleared',
+          lastName: 'Report',
+          email: 'cleared@example.com',
+          managerId,
+        },
+        deliveredProjection: {
+          employeeId: 'EMP-210',
+          firstName: 'Cleared',
+          lastName: 'Report',
+          email: 'cleared@example.com',
+          managerId: 'learning-manager',
+        },
+        targetSystemRecordId: 'learning-210',
+        sourcePollingRunId: 'source-clear',
+        targetPollingRunId: 'target-clear',
+      }], new Map([['210', 'employee-210']]));
+
+      expect(actions).toMatchObject([{
+        action: {
+          operation: 'learning.updateEmployee',
+          targetId: 'learning-210',
+          transformedPayload: { managerId: null },
+          mappingIntent: {
+            deliveredProjection: {
+              employeeId: 'EMP-210',
+              firstName: 'Cleared',
+              lastName: 'Report',
+              email: 'cleared@example.com',
+            },
+          },
+        },
+      }]);
+    },
+  );
 });

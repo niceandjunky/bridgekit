@@ -1019,6 +1019,215 @@ describe('ActionDelivery', () => {
       .get('processed')).toEqual({ count: 2 });
   });
 
+  it('rejects cyclic Action dependencies without persisting a partial set', () => {
+    const logger = new TARLogger();
+    const transactionId = randomUUID();
+    logger.logTrigger(db, transactionId, 'hr', 'sync-schedule', transactionId, {});
+
+    expect(() => logger.logActionSet(db, transactionId, [
+      {
+        actionIndex: 0,
+        targetSystem: 'learning',
+        transformedPayload: { employeeId: 'employee-1' },
+        operation: 'learning.createEmployee',
+        dependencyActionIndexes: [1],
+      },
+      {
+        actionIndex: 1,
+        targetSystem: 'learning',
+        transformedPayload: { employeeId: 'employee-2' },
+        operation: 'learning.createEmployee',
+        dependencyActionIndexes: [0],
+      },
+    ])).toThrow('Action dependency graph must be acyclic');
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({ count: 0 });
+  });
+
+  it.each(['retryable', 'ambiguous'] as const)(
+    'keeps a dependent blocked while its prerequisite has a %s outcome',
+    async (outcome) => {
+      const logger = new TARLogger();
+      const transactionId = randomUUID();
+      logger.logTrigger(
+        db,
+        transactionId,
+        'hr',
+        'sync-schedule',
+        transactionId,
+        {},
+      );
+      logger.logActionSet(db, transactionId, [
+        {
+          actionIndex: 0,
+          targetSystem: 'learning',
+          transformedPayload: {
+            employeeId: 'manager',
+            firstName: 'Manager',
+            lastName: 'Employee',
+            email: 'manager@example.test',
+          },
+          operation: 'learning.createEmployee',
+        },
+        {
+          actionIndex: 1,
+          targetSystem: 'learning',
+          transformedPayload: {
+            employeeId: 'report',
+            firstName: 'Report',
+            lastName: 'Employee',
+            email: 'report@example.test',
+          },
+          operation: 'learning.createEmployee',
+          dependencyActionIndexes: [0],
+        },
+      ]);
+      const requests: DeliveryRequest[] = [];
+      let prerequisiteAttempts = 0;
+      const delivery = new ActionDelivery(db, {
+        appClient: new MockAppClient(),
+        operationRegistry,
+        deliver: async (request) => {
+          requests.push(request);
+          if (
+            typeof request.payload === 'object' &&
+            request.payload !== null &&
+            'employeeId' in request.payload &&
+            request.payload.employeeId === 'manager' &&
+            prerequisiteAttempts++ === 0
+          ) {
+            if (outcome === 'ambiguous') {
+              throw new Error('destination may have committed');
+            }
+            return {
+              status: 'retryable_failure',
+              message: 'destination temporarily unavailable',
+            };
+          }
+          return { status: 'success' };
+        },
+      });
+
+      await delivery.processPending();
+
+      expect(requests.map(({ payload }) => payload)).toHaveLength(1);
+      expect(db.prepare(`
+        SELECT action_index, status, delivery_attempts
+        FROM actions
+        WHERE transaction_id = ?
+        ORDER BY action_index
+      `).all(transactionId)).toEqual([
+        { action_index: 0, status: 'PENDING', delivery_attempts: 1 },
+        { action_index: 1, status: 'PENDING', delivery_attempts: 0 },
+      ]);
+
+      await delivery.processPending();
+
+      expect(requests.map(({ payload }) =>
+        typeof payload === 'object' &&
+        payload !== null &&
+        'employeeId' in payload
+          ? payload.employeeId
+          : undefined,
+      )).toEqual(['manager', 'manager', 'report']);
+    },
+  );
+
+  it('leaves a dependent pending after a terminal prerequisite failure', async () => {
+    const logger = new TARLogger();
+    const transactionId = randomUUID();
+    logger.logTrigger(
+      db,
+      transactionId,
+      'hr',
+      'sync-schedule',
+      transactionId,
+      {},
+    );
+    logger.logActionSet(db, transactionId, [
+      {
+        actionIndex: 0,
+        targetSystem: 'learning',
+        transformedPayload: {
+          employeeId: 'manager',
+          firstName: 'Manager',
+          lastName: 'Employee',
+          email: 'manager@example.test',
+        },
+        operation: 'learning.createEmployee',
+      },
+      {
+        actionIndex: 1,
+        targetSystem: 'learning',
+        transformedPayload: {
+          employeeId: 'report',
+          firstName: 'Report',
+          lastName: 'Employee',
+          email: 'report@example.test',
+        },
+        operation: 'learning.createEmployee',
+        dependencyActionIndexes: [0],
+      },
+    ]);
+    let deliveries = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return {
+          status: 'terminal_failure',
+          message: 'manager rejected',
+        };
+      },
+    });
+
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(deliveries).toBe(1);
+    expect(db.prepare(`
+      SELECT action_index, status, delivery_attempts
+      FROM actions
+      WHERE transaction_id = ?
+      ORDER BY action_index
+    `).all(transactionId)).toEqual([
+      { action_index: 0, status: 'FAILED', delivery_attempts: 1 },
+      { action_index: 1, status: 'PENDING', delivery_attempts: 0 },
+    ]);
+  });
+
+  it('does not deliver an Action whose persisted prerequisite is missing', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    db.prepare(`
+      UPDATE actions
+      SET dependency_action_indexes = '[99]'
+      WHERE transaction_id = ?
+    `).run(transactionId);
+    let deliveries = 0;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return { status: 'success' };
+      },
+    }).processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare(`
+      SELECT status, delivery_attempts
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'PENDING',
+      delivery_attempts: 0,
+    });
+  });
+
   it.each([
     {
       name: 'unconfigured System Connection',

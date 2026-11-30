@@ -85,6 +85,12 @@ active through pending, retryable, ambiguous, or failed delivery; successful or
 already-satisfied deactivation then archives both mappings and finalizes APP
 soft deletion when no active role remains. Reappearance is keyed by the
 HR-generated record ID and reactivates the prior canonical Employee identity.
+Manager references use the HR-generated record ID. A manager created in the
+same snapshot is delivered and mapped before a dependent Employee becomes
+eligible; already mapped managers resolve to their Learning-generated record
+ID. Null or blank HR manager references clear the Learning relationship, while
+a non-empty reference missing from the snapshot creates review only for that
+dependent Employee.
 
 ### Sync Schedule claiming
 
@@ -119,6 +125,10 @@ Terminal or exhausted failures mark the Trigger `failed`.
 The delivery worker claims durable Actions independently and owns each attempt and current Result.
 
 - Each Action is resolved through an Action Delivery Driver registered for its destination System and configured Connection Type.
+- Explicit prerequisite Action indexes are persisted separately from the
+  deterministic target payload. A dependent Action is eligible only after every
+  referenced Action succeeds; retryable, ambiguous, failed, or missing
+  prerequisites remain ineligible.
 - Host contributions declare the System, Connection Type, required runtime
   configuration fields, and a Driver factory. Bootstrap resolves the configured
   binding and constructs the registry; isolated delivery workers reconstruct it

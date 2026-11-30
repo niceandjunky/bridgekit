@@ -51,13 +51,16 @@ import type {
 import {
   SqliteHrEmployeeSnapshotSource,
 } from '../../../drivers/sqlite/hr-employee-snapshot-source.js';
+import {
+  hrManagerSystemRecordIdSchema,
+} from '../../hr/entities/employee.js';
 const materializationSchema = z.object({
   id: z.number().int().positive(),
   employeeId: z.string().trim().min(1).optional(),
   firstName: z.string().trim().min(1).optional(),
   lastName: z.string().trim().min(1).optional(),
   email: z.email().optional(),
-  managerId: z.number().int().positive().optional(),
+  managerId: hrManagerSystemRecordIdSchema,
 }).passthrough();
 
 const targetRequiredEmployeeSchema = z.object({
@@ -151,6 +154,24 @@ export async function runHrEmployeeSync(
   const employeeRepository =
     entityPersistence.getRepository<EmployeeRepository>('EmployeeRepository');
   const actionSourceLogs = new Map<string, (typeof sourceLogs)[number]>();
+  const sourceRecordIds = new Set(
+    sourceLogs.map(({ external_id }) => external_id),
+  );
+  const managerRecords = sourceLogs.map((log) => ({
+    log,
+    sourceSystemRecordId: log.external_id,
+    desiredProjection: JSON.parse(log.transfer_projection) as Record<
+      string,
+      unknown
+    >,
+  }));
+  const orderedSourceLogs = orderManagerRecords(
+    managerRecords,
+    new Map(managerRecords.map((record) => [
+      record.sourceSystemRecordId,
+      record,
+    ])),
+  ).map(({ log }) => log);
   let reviewCount = 0;
   const duplicateSourceLogIds = findDuplicateSyncLogIds(
     sourceLogs,
@@ -169,10 +190,58 @@ export async function runHrEmployeeSync(
       }
     > = [];
     const internalIds = new Map<string, string>();
-    for (const sourceLog of sourceLogs) {
+    for (const sourceLog of orderedSourceLogs) {
       const sourcePayload = JSON.parse(
         sourceLog.payload,
       ) as Record<string, unknown>;
+      const managerSourceRecordId = normaliseManagerSourceRecordId(
+        sourcePayload.managerId,
+      );
+      if (
+        managerSourceRecordId !== undefined &&
+        !sourceRecordIds.has(managerSourceRecordId)
+      ) {
+        reviewCount += 1;
+        materializeReviewIdentity(
+          database,
+          entityPersistence,
+          sourceLog,
+          sourcePayload,
+          [],
+        );
+        database.markSyncLogsState(
+          [sourceLog],
+          'PENDING_MANUAL_REVIEW',
+        );
+        continue;
+      }
+      if (managerSourceRecordId !== undefined) {
+        const managerLog = sourceLogs.find(
+          ({ external_id }) => external_id === managerSourceRecordId,
+        );
+        if (
+          managerLog !== undefined &&
+          database.findReconciliationIdentity(
+            'entity-employee',
+            managerLog,
+            'MAPPED',
+          ) === undefined
+        ) {
+          reviewCount += 1;
+          materializeReviewIdentity(
+            database,
+            entityPersistence,
+            sourceLog,
+            sourcePayload,
+            [],
+          );
+          database.markSyncLogsState(
+            [sourceLog],
+            'PENDING_MANUAL_REVIEW',
+          );
+          continue;
+        }
+      }
       let sourceIdentity = database.findReconciliationIdentity(
         'entity-employee',
         sourceLog,
@@ -709,10 +778,9 @@ export function createHrEmployeeSyncActions(
     const managerId = typeof desiredProjection.managerId === 'string'
       ? desiredProjection.managerId
       : undefined;
-    const managerSourceRecordId =
-      record.desiredProjection.managerId === undefined
-        ? undefined
-        : String(record.desiredProjection.managerId);
+    const managerSourceRecordId = normaliseManagerSourceRecordId(
+      record.desiredProjection.managerId,
+    );
     const managerRecord = managerSourceRecordId === undefined
       ? undefined
       : recordsBySourceId.get(managerSourceRecordId);
@@ -803,43 +871,27 @@ export function createHrEmployeeSyncActions(
   return actions;
 }
 
-function orderManagerRecords(
-  records: ReadonlyArray<
-    SyncBootstrapActivationRecord & {
-      sourcePresent?: boolean;
-      targetNeedsActivation?: boolean;
-    }
-  >,
-  recordsBySourceId: ReadonlyMap<
-    string,
-    SyncBootstrapActivationRecord & {
-      sourcePresent?: boolean;
-      targetNeedsActivation?: boolean;
-    }
-  >,
-): Array<SyncBootstrapActivationRecord & {
-  sourcePresent?: boolean;
-  targetNeedsActivation?: boolean;
-}> {
-  const ordered: Array<
-    SyncBootstrapActivationRecord & {
-      sourcePresent?: boolean;
-      targetNeedsActivation?: boolean;
-    }
-  > = [];
+function orderManagerRecords<T extends {
+  sourceSystemRecordId: string;
+  desiredProjection: Record<string, unknown>;
+}>(
+  records: readonly T[],
+  recordsBySourceId: ReadonlyMap<string, T>,
+): T[] {
+  const ordered: T[] = [];
   const visiting = new Set<string>();
   const visited = new Set<string>();
-  const visit = (
-    record: SyncBootstrapActivationRecord & { targetNeedsActivation?: boolean },
-  ): void => {
+  const visit = (record: T): void => {
     if (visited.has(record.sourceSystemRecordId)) return;
     if (visiting.has(record.sourceSystemRecordId)) {
       throw new Error('Employee manager relationships must be acyclic');
     }
     visiting.add(record.sourceSystemRecordId);
-    const managerId = record.desiredProjection.managerId;
+    const managerId = normaliseManagerSourceRecordId(
+      record.desiredProjection.managerId,
+    );
     if (managerId !== undefined) {
-      const manager = recordsBySourceId.get(String(managerId));
+      const manager = recordsBySourceId.get(managerId);
       if (manager !== undefined) visit(manager);
     }
     visiting.delete(record.sourceSystemRecordId);
@@ -854,15 +906,32 @@ function projectForDelivery(
   projection: Record<string, unknown>,
   targetIdsBySource: ReadonlyMap<string, string>,
 ): Record<string, unknown> {
-  const managerTargetId = projection.managerId === undefined
+  const managerSourceRecordId = normaliseManagerSourceRecordId(
+    projection.managerId,
+  );
+  const managerTargetId = managerSourceRecordId === undefined
     ? undefined
-    : targetIdsBySource.get(String(projection.managerId));
+    : targetIdsBySource.get(managerSourceRecordId);
+  const { managerId: _managerId, ...projected } = projection;
   return {
-    ...projection,
+    ...projected,
     ...(managerTargetId === undefined
       ? {}
       : { managerId: managerTargetId }),
   };
+}
+
+function normaliseManagerSourceRecordId(
+  value: unknown,
+): string | undefined {
+  if (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'string' && value.trim() === '')
+  ) {
+    return undefined;
+  }
+  return String(value);
 }
 
 function employeeUpdateProjection(
