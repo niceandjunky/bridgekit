@@ -218,4 +218,31 @@ describe('defineEngineConfiguration', () => {
       validConfiguration(),
     ))).not.toThrow();
   });
+
+  it('rejects lossy or malformed serializable values', () => {
+    const invalidMapping = validConfiguration();
+    invalidMapping.integration = {
+      ...invalidMapping.integration,
+      contributionModule: 'data:text/javascript,export default {}',
+      mappingSystemIds: {
+        'bad key': '',
+      },
+    };
+    expect(() => defineEngineConfiguration(invalidMapping)).toThrow();
+
+    const undefinedSchemaValue = {
+      ...validConfiguration(),
+      integration: {
+        ...validConfiguration().integration,
+        operations: [{
+          operation: 'orders.create',
+          processOutputSchema: { const: undefined },
+          driverInputSchema: {},
+        }],
+      },
+    } as EngineConfigurationInput;
+    expect(() => defineEngineConfiguration(undefinedSchemaValue)).toThrow(
+      'configuration.integration.operations.0.processOutputSchema.const must contain only serializable data',
+    );
+  });
 });

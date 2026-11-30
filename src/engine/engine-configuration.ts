@@ -41,6 +41,8 @@ const systemConnectionSchema = z.discriminatedUnion('type', [
   }).strict(),
 ]);
 
+const mappingSystemIdsSchema = z.record(nameSchema, nameSchema);
+
 type CallbackContribution =
   | 'processes'
   | 'drivers'
@@ -84,9 +86,9 @@ export function validateEngineConfiguration(
   input: EngineConfigurationInput,
 ): EngineConfiguration {
   const parsed = engineConfigurationSchema.parse(input);
-  assertSerializable(parsed.integration, 'integration');
+  assertSerializable(parsed, 'configuration');
   const configuredMappingSystemIds =
-    parsed.integration.mappingSystemIds;
+    mappingSystemIdsSchema.parse(parsed.integration.mappingSystemIds ?? {});
   const integration = defineIntegrationDefinition(
     parsed.integration.contributionModule === undefined
       ? parsed.integration
@@ -96,7 +98,7 @@ export function validateEngineConfiguration(
         },
   );
   if (integration.contributionModule !== undefined) {
-    integration.mappingSystemIds = configuredMappingSystemIds ?? {};
+    integration.mappingSystemIds = configuredMappingSystemIds;
   }
   if (integration.contributionModule === undefined) {
     validateEngineConnectionReferences(
@@ -141,7 +143,12 @@ function assertSerializable(
   ancestors = new Set<object>(),
 ): void {
   if (
-    typeof value === 'function'
+    value === undefined
+    || (
+      typeof value === 'number'
+      && !Number.isFinite(value)
+    )
+    || typeof value === 'function'
     || typeof value === 'symbol'
     || typeof value === 'bigint'
   ) {
@@ -149,6 +156,14 @@ function assertSerializable(
   }
   if (typeof value !== 'object' || value === null) {
     return;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (
+    !Array.isArray(value)
+    && prototype !== Object.prototype
+    && prototype !== null
+  ) {
+    throw new Error(`${path} must contain only plain data objects`);
   }
   if (ancestors.has(value)) {
     throw new Error(`${path} must not contain circular references`);

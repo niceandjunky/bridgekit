@@ -294,6 +294,10 @@ describe('bootstrap', () => {
         checkHealth: vi.fn(),
         prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
       } as unknown as DatabaseConnection;
+      const createWorkerScheduler = vi.fn().mockReturnValue({
+        start: vi.fn(),
+        stop: vi.fn(),
+      });
 
       await bootstrapExplicit({
         configuration: {
@@ -313,6 +317,17 @@ describe('bootstrap', () => {
           },
           systemConnections: {},
           integration: {
+            contributionModule: `data:text/javascript,${
+              encodeURIComponent(
+                `export default {
+                  systems: [{
+                    name: 'archive',
+                    label: 'Archive',
+                    role: 'destination'
+                  }]
+                };`,
+              )
+            }`,
             systems: [{
               name: 'orders',
               label: 'Orders',
@@ -320,19 +335,24 @@ describe('bootstrap', () => {
             }],
           },
         },
-        workerJobs: [],
         dependencies: {
           validateSystemConfigs: vi.fn(() => {
             throw new Error('environment configuration must not be loaded');
           }),
           initializeDatabase: vi.fn().mockReturnValue(database),
-          createWorkerScheduler: vi.fn().mockReturnValue({
-            start: vi.fn(),
-            stop: vi.fn(),
-          }),
+          createWorkerScheduler,
           logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
         },
       });
+      const jobs = createWorkerScheduler.mock.calls[0]?.[0].jobs;
+      const processingWorker = jobs.find(
+        (worker: { name: string }) => worker.name === 'processing-worker',
+      );
+      expect(processingWorker.worker.workerData.registryConfiguration.systems)
+        .toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: 'orders' }),
+          expect.objectContaining({ name: 'archive' }),
+        ]));
     } finally {
       if (previousHmacVerify === undefined) {
         delete process.env.HMAC_VERIFY;

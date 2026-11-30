@@ -434,6 +434,10 @@ export async function bootstrap(
         engineConfiguration.systemConnections,
         contribution,
       );
+      if (!contributionRequiresProcessingModule(contribution)) {
+        workerRegistryConfiguration =
+          registryConfigurationFromContribution(contribution);
+      }
       syncSchedules = contribution.syncSchedules ?? [];
       if (syncSchedules.length > 0) {
         const syncBootstrapProcessModule =
