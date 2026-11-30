@@ -467,7 +467,7 @@ function isProcessReactionOutput(
 
 class TriggerProcessingError extends Error {
   public constructor(
-    category: string,
+    public readonly category: string,
     cause: unknown,
     public readonly retryable: boolean,
   ) {

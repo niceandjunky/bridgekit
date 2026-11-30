@@ -26,7 +26,7 @@ interface RunRow {
   process_name: string;
   scheduled_occurrence_at: string;
   trigger_id: string;
-  phase: 'PENDING_POLL';
+  phase: SyncRunClaim['phase'];
   attempts: number;
   lease_owner: string | null;
   lease_expires_at: string | null;

@@ -89,6 +89,7 @@ export interface RunHrEmployeeSyncOptions {
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   triggerId?: string;
+  syncLeaseOwner?: string;
   allowEmptySnapshot?: boolean;
 }
 
@@ -123,6 +124,7 @@ export async function processSyncClaim(
     ),
     syncRunId: claim.id,
     triggerId: claim.triggerId,
+    syncLeaseOwner: claim.leaseOwner,
   });
   signal.throwIfAborted();
 }
@@ -135,6 +137,17 @@ export async function runHrEmployeeSync(
   const database = options.appDatabase;
   const syncRunId = options.syncRunId ?? randomUUID();
   const transactionId = options.triggerId ?? randomUUID();
+  const setPhase = (
+    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
+  ): void => {
+    if (options.syncLeaseOwner === undefined) return;
+    database.setSyncProcessPhase({
+      syncRunId,
+      leaseOwner: options.syncLeaseOwner,
+      phase,
+    });
+  };
+  setPhase('POLLING');
   const polling = await pollHrEmployees({
     appDatabase: database,
     hrEmployeeSource: options.hrEmployeeSource,
@@ -142,6 +155,7 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,
   });
+  setPhase('RECONCILING');
   const sourceLogs = database.listSyncLogsForPollingRun(
     polling.pollingRunId,
     'system-hr',
@@ -609,6 +623,7 @@ export async function runHrEmployeeSync(
       });
     }
 
+    setPhase('ACTIONS_READY');
     database.recordSyncProcess({
       transactionId,
       sourceSystem: 'hr',

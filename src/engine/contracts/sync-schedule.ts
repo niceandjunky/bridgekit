@@ -48,7 +48,14 @@ export interface SyncRunClaim {
   processName: string;
   scheduledOccurrenceAt: string;
   triggerId: string;
-  phase: 'PENDING_POLL';
+  phase:
+    | 'PENDING_POLL'
+    | 'POLLING'
+    | 'RECONCILING'
+    | 'ACTIONS_READY'
+    | 'COMPLETE'
+    | 'PARTIAL'
+    | 'FAILED';
   attempts: number;
   leaseOwner: string;
   leaseExpiresAt: string;

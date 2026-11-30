@@ -206,6 +206,11 @@ export interface AppPersistence {
   deleteExpiredRecords(retentionDays: number): number;
   deleteExpiredSyncRecords(retentionDays: number): number;
   getSyncObservability(): SyncObservability;
+  setSyncProcessPhase(input: {
+    syncRunId: string;
+    leaseOwner: string;
+    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  }): void;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
@@ -1047,6 +1052,14 @@ class SqliteAppPersistence implements AppPersistence {
             SELECT 1
             FROM sync_runs
             WHERE sync_runs.trigger_id = triggers.id
+              AND (
+                sync_runs.completed_at IS NULL
+                OR EXISTS (
+                  SELECT 1
+                  FROM sync_schedules
+                  WHERE sync_schedules.active_run_id = sync_runs.id
+                )
+              )
           )
       `;
       const cutoff = `-${retentionDays}`;
@@ -1064,6 +1077,11 @@ class SqliteAppPersistence implements AppPersistence {
       this.database.prepare(
         `DELETE FROM actions WHERE transaction_id IN (${expiredTriggers})`,
       ).run(cutoff);
+      this.database.prepare(`
+        DELETE FROM sync_runs
+        WHERE trigger_id IN (${expiredTriggers})
+          AND completed_at IS NOT NULL
+      `).run(cutoff);
       return this.database.prepare(
         `DELETE FROM triggers WHERE id IN (${expiredTriggers})`,
       ).run(cutoff).changes;
@@ -2434,6 +2452,31 @@ class SqliteAppPersistence implements AppPersistence {
       SET phase = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(phase, row.id);
+  }
+
+  public setSyncProcessPhase(
+    input: {
+      syncRunId: string;
+      leaseOwner: string;
+      phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+    },
+  ): void {
+    const run = this.database.prepare(`
+      SELECT id
+      FROM sync_runs
+      WHERE id = ? AND completed_at IS NULL
+    `).get(input.syncRunId);
+    if (run === undefined) return;
+    const updated = this.database.prepare(`
+      UPDATE sync_runs
+      SET phase = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND lease_owner = ?
+        AND completed_at IS NULL
+    `).run(input.phase, input.syncRunId, input.leaseOwner);
+    if (updated.changes !== 1) {
+      throw new Error(`Sync Run ${input.syncRunId} lease is no longer active`);
+    }
   }
 
   public updateSyncBootstrapDeliveryStatus(transactionId: string): void {

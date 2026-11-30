@@ -160,6 +160,7 @@ describe('SyncScheduleWorker', () => {
       .flatMap((call) => call.map(String))
       .join(' ');
     expect(logText).toContain('FAILED');
+    expect(logText).toContain('UNEXPECTED_ERROR');
     expect(logText).not.toContain('Jane Doe');
     expect(logText).not.toContain('jane.doe@example.test');
   });

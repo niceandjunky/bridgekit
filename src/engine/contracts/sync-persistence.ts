@@ -201,6 +201,13 @@ export interface CompleteSyncProcessInput {
 
 export interface SyncProcessPersistence
   extends SyncBootstrapPersistence, DesireGenerationPersistence {
+  setSyncProcessPhase(
+    input: {
+      syncRunId: string;
+      leaseOwner: string;
+      phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+    },
+  ): void;
   getMappedTargetState(
     entityId: string,
     internalId: string,
