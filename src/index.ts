@@ -25,7 +25,12 @@ export type {
   RunEmployeeBootstrapOptions,
 } from './systems/app/processes.js';
 export {
+  createContractRegistry,
+  defineCanonicalEntity,
   defineHostContribution,
+  defineMappingTransform,
+  defineSystem,
+  defineSystemEntityContract,
   getEntityPersistenceContribution,
   validateHostDriverContributions,
   validateHostContribution,
@@ -44,6 +49,12 @@ export type {
   ValidatedBootstrapConfig,
 } from './systems/bootstrap.js';
 export type {
+  CanonicalEntityDefinition,
+  CanonicalFieldDefinition,
+  CanonicalRelationshipDefinition,
+  CanonicalScalarType,
+  ContractRegistry,
+  DirectContractField,
   HostContribution,
   HostContributionInput,
   HostDriver,
@@ -54,7 +65,36 @@ export type {
   HostMigrationContribution,
   HostProcess,
   HostProcessContribution,
+  IgnoredContractField,
+  ManyToManyMappingTransform,
+  ManyToOneMappingTransform,
+  MappingDirection,
+  MappingTransformDefinition,
+  MatchingRole,
+  NormalisationPolicy,
+  OneToManyMappingTransform,
+  OneToOneMappingTransform,
+  PersistencePolicy,
+  RegistryConfiguration,
+  RelationshipCardinality,
+  SystemContractField,
+  SystemContractRelationship,
+  SystemDefinition,
+  SystemEntityContract,
+  SystemRole,
+  TransformCardinality,
+  TransformContractField,
 } from './engine/contracts/host-contribution.js';
+export {
+  classifySqliteFailure,
+  SqliteDriver,
+} from './drivers/sqlite/sqlite-driver.js';
+export type {
+  SqliteDriverOptions,
+  SqliteFailure,
+  SqliteOutcome,
+  SqliteSuccess,
+} from './drivers/sqlite/sqlite-driver.js';
 export {
   createEntityPersistenceContribution,
   EntityPersistenceRegistry,

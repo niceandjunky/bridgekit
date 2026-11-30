@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
-import { createContractRegistry } from '../../systems/contracts/registry.js';
+import { createContractRegistry } from './contract-registry.js';
 import {
   canonicalEntityDefinitionSchema,
   mappingTransformDefinitionSchema,
   systemDefinitionSchema,
   systemEntityContractSchema,
-} from '../../systems/contracts/schemas.js';
-import type { RegistryConfiguration } from '../../systems/contracts/types.js';
+} from './contract-schemas.js';
+import type { RegistryConfiguration } from './contract-types.js';
 import {
   ActionOperationRegistry,
   registerActionOperationContributions,
@@ -27,6 +27,9 @@ import {
   type EntityPersistenceDatabase,
   type EntityPersistenceContribution,
 } from './entity-persistence.js';
+
+export * from './contract-registry.js';
+export * from './contract-schemas.js';
 
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
 const functionSchema = <T extends (...args: never[]) => unknown>() =>
