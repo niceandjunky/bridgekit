@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { main } from '../server.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
@@ -81,6 +82,116 @@ function isClosableConnection(
 }
 
 describe('bootstrap integration', () => {
+  it('serializes complete Trigger Processing configuration for isolated workers', async () => {
+    const operationSchema = z.toJSONSchema(z.object({
+      operation: z.literal('fulfillment.createOrder'),
+      payload: z.object({ orderId: z.string().min(1) }),
+    }));
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          systems: [{
+            name: 'fulfillment',
+            label: 'Fulfillment',
+            role: 'destination',
+            enabled: true
+          }],
+          processes: [{
+            name: 'fulfill-order',
+            sourceSystem: 'orders',
+            event: 'placed',
+            targetSystem: 'fulfillment',
+            process: {
+              prepare() {},
+              transform() {
+                return {
+                  operation: 'fulfillment.createOrder',
+                  payload: { orderId: 'order-123' }
+                };
+              }
+            }
+          }]
+        };
+      `)
+    }`;
+    const context = await bootstrap({
+      configuration: {
+        policy: {
+          processingIntervalSeconds: 17,
+          triggerProcessingMaxAttempts: 4,
+          actionDeliveryMaxAttempts: 6,
+          stuckThresholdSeconds: 301,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: true,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {
+          contributionModule,
+          systems: [{
+            name: 'orders',
+            label: 'Orders',
+            role: 'source',
+          }],
+          operations: [{
+            operation: 'fulfillment.createOrder',
+            processOutputSchema: operationSchema,
+            driverInputSchema: operationSchema,
+          }],
+          mappingSystemIds: {
+            fulfillment: 'fulfillment_id',
+          },
+        },
+      },
+      dependencies: {
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      },
+    });
+    runtimes.push(context);
+    const processingWorker = context.workers.find(
+      ({ name }) => name === 'processing-worker',
+    );
+
+    expect(processingWorker).toMatchObject({
+      interval: 17_000,
+      worker: {
+        workerData: {
+          dbPath: ':memory:',
+          driver: 'sqlite',
+          processingIntervalSeconds: 17,
+          triggerProcessingMaxAttempts: 4,
+          stuckThresholdSeconds: 301,
+          operationContracts: [
+            expect.objectContaining({
+              operation: 'fulfillment.createOrder',
+            }),
+          ],
+          registryConfiguration: {
+            systems: [
+              expect.objectContaining({ name: 'orders' }),
+            ],
+            canonicalEntities: [],
+            contracts: [],
+            transforms: [],
+          },
+          mappingSystemIds: {
+            fulfillment: 'fulfillment_id',
+          },
+          processReactionModules: [contributionModule],
+        },
+      },
+    });
+    expect(processingWorker?.worker?.workerData.processReactionModules)
+      .not.toEqual(expect.arrayContaining([
+        expect.stringContaining('systems/contribution'),
+      ]));
+  });
+
   it('passes the bootstrapped registry to record-scoped adapter validation', async () => {
     const scheduler = {
       start: vi.fn(),
