@@ -11,6 +11,11 @@ import {
   initializeDatabase,
   type DatabaseConnection,
 } from '../engine/persistence/database.js';
+import {
+  createEngine,
+  defineEngineConfiguration,
+  type Engine,
+} from '../index.js';
 import { SyncScheduleService } from '../engine/sync/schedule.js';
 import { runCleanupWorker } from '../engine/workers/cleanup-worker.js';
 import { SyncScheduleWorker } from '../engine/workers/sync-schedule-worker.js';
@@ -207,6 +212,7 @@ describe('pluggable architecture runtime e2e', () => {
   let tempDirectory: string;
   let databasePath: string;
   let runtime: ServerRuntime | undefined;
+  let engine: Engine | undefined;
   let servers: TestServer[];
   let savedEnv: Partial<Record<(typeof runtimeEnvKeys)[number], string>>;
 
@@ -223,6 +229,10 @@ describe('pluggable architecture runtime e2e', () => {
     if (runtime) {
       await runtime.close();
       runtime = undefined;
+    }
+    if (engine) {
+      await engine.stop();
+      engine = undefined;
     }
     await Promise.all(servers.map((server) => server.close()));
     await rm(databasePath, { force: true });
@@ -938,6 +948,7 @@ describe('pluggable architecture runtime e2e', () => {
       STUCK_THRESHOLD_SECONDS: '300',
       CLEANUP_INTERVAL_SECONDS: '600',
     });
+
     const contributionModule = new URL(
       './fixtures/host-process-contribution.ts',
       import.meta.url,
@@ -1006,6 +1017,151 @@ describe('pluggable architecture runtime e2e', () => {
       http_status: 201,
     });
   });
+
+  it('runs a synthetic Client Project through the public Engine lifecycle', async () => {
+    const destination = await startTestServer((request) => {
+      expect(request.method).toBe('POST');
+      expect(request.path).toBe('/records');
+      expect(request.headers.authorization).toBe('Bearer synthetic-token');
+      expect(request.body).toEqual({ recordId: 'record-42' });
+      return {
+        status: 201,
+        body: { id: 'record-42' },
+      };
+    });
+    servers.push(destination);
+    const reservation = await startTestServer(() => ({}));
+    const port = Number(new URL(reservation.baseUrl).port);
+    await reservation.close();
+    const contributionModule = new URL(
+      './fixtures/synthetic-client-contribution.ts',
+      import.meta.url,
+    ).href;
+    const configuration = defineEngineConfiguration({
+      policy: {
+        role: 'all',
+        processingIntervalSeconds: 1,
+        triggerProcessingMaxAttempts: 3,
+        actionDeliveryMaxAttempts: 3,
+        stuckThresholdSeconds: 300,
+        cleanupIntervalSeconds: 600,
+        retentionDays: 30,
+        syncLogRetentionDays: 7,
+        mockOutbound: false,
+      },
+      appDatabase: {
+        type: 'sqlite',
+        connectionString: databasePath,
+      },
+      systemConnections: {
+        destination: {
+          type: 'api',
+          apiUrl: destination.baseUrl,
+          apiToken: 'synthetic-token',
+        },
+      },
+      integration: {
+        contributionModule,
+      },
+    });
+    engine = createEngine(configuration, {
+      host: '127.0.0.1',
+      port,
+      hmacVerify: false,
+    });
+
+    await engine.start();
+    const response = await fetch(
+      `http://127.0.0.1:${port}/webhooks/source/record-created`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(cloudEvent('synthetic.record-created', {
+          recordId: 'record-42',
+        })),
+      },
+    );
+    const body = await response.json() as {
+      accepted: boolean;
+      transactionId: string;
+    };
+
+    expect(response.status).toBe(202);
+    expect(body.accepted).toBe(true);
+    const observation = new Database(databasePath, {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      const tar = await waitFor(() => {
+        const action = observation.prepare(`
+          SELECT status, delivery_attempts
+          FROM actions
+          WHERE transaction_id = ?
+        `).get(body.transactionId) as
+          | { status: string; delivery_attempts: number }
+          | undefined;
+        return action?.status === 'SUCCESS' ? action : undefined;
+      });
+
+      expect(observation.prepare(`
+        SELECT source_system, event_type, status, processing_attempts
+        FROM triggers
+        WHERE id = ?
+      `).get(body.transactionId)).toEqual({
+        source_system: 'source',
+        event_type: 'record-created',
+        status: 'processed',
+        processing_attempts: 1,
+      });
+      expect(observation.prepare(`
+        SELECT target_system, operation, transformed_payload, status,
+          delivery_attempts, delivery_http_status, delivery_external_id
+        FROM actions
+        WHERE transaction_id = ?
+      `).get(body.transactionId)).toEqual({
+        target_system: 'destination',
+        operation: 'synthetic.createRecord',
+        transformed_payload: '{"recordId":"record-42"}',
+        status: 'SUCCESS',
+        delivery_attempts: 1,
+        delivery_http_status: 201,
+        delivery_external_id: 'record-42',
+      });
+      expect(observation.prepare(`
+        SELECT status, http_status, response_payload
+        FROM results
+        WHERE transaction_id = ?
+      `).get(body.transactionId)).toEqual({
+        status: 'SUCCESS',
+        http_status: 201,
+        response_payload: '{"id":"record-42"}',
+      });
+      expect(observation.prepare(`
+        SELECT attempt_number, phase, status, ambiguous, http_status,
+          response_payload
+        FROM action_delivery_attempts
+        WHERE action_id = (
+          SELECT id FROM actions WHERE transaction_id = ?
+        )
+      `).get(body.transactionId)).toEqual({
+        attempt_number: 1,
+        phase: 'DELIVERY',
+        status: 'SUCCESS',
+        ambiguous: 0,
+        http_status: 201,
+        response_payload: '{"id":"record-42"}',
+      });
+      expect(tar.delivery_attempts).toBe(1);
+      expect(destination.requests).toHaveLength(1);
+    } finally {
+      observation.close();
+    }
+
+    await engine.stop();
+    engine = undefined;
+    await expect(fetch(`http://127.0.0.1:${port}/health`)).rejects.toThrow();
+  }, 15_000);
 
   it('routes Learning Actions through its configured SQLite connection', async () => {
     const learningDatabasePath = path.join(tempDirectory, 'learning.db');

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -33,6 +33,7 @@ import {
   createBridgekitProcessReactionRegistry,
 } from '../systems/contribution.js';
 import hostProcessContribution from './fixtures/host-process-contribution.js';
+import syntheticClientContribution from './fixtures/synthetic-client-contribution.js';
 import {
   personEmployeeEntityPersistence,
 } from '../systems/app/entity-persistence.js';
@@ -147,6 +148,40 @@ describe('pluggable architecture integration', () => {
   afterEach(() => {
     hrDatabase?.close();
     database.close();
+  });
+
+  it('defines the synthetic Client Project through public package contracts', () => {
+    const fixture = new URL(
+      './fixtures/synthetic-client-contribution.ts',
+      import.meta.url,
+    );
+    const source = readFileSync(fixture, 'utf8');
+    const imports = [...source.matchAll(/from ['"]([^'"]+)['"]/g)]
+      .map((match) => match[1]);
+
+    expect(imports).toEqual(['../../index.js']);
+    expect(imports.join(' ')).not.toMatch(
+      /\b(?:hr|learning|employee|person|zellis|cornerstone)\b/i,
+    );
+    expect(syntheticClientContribution.systems.map(({ name, role }) => ({
+      name,
+      role,
+    }))).toEqual([{
+      name: 'source',
+      role: 'source',
+    }, {
+      name: 'destination',
+      role: 'destination',
+    }]);
+    expect(syntheticClientContribution.processes.map((process) => ({
+      event: process.event,
+      sourceSystem: process.sourceSystem,
+      targetSystem: process.targetSystem,
+    }))).toEqual([{
+      event: 'record-created',
+      sourceSystem: 'source',
+      targetSystem: 'destination',
+    }]);
   });
 
   it('persists Actions from a host Process Reaction contribution', async () => {
