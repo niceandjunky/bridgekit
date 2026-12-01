@@ -41,6 +41,7 @@
     "test": "npm run build:engine && npm run build:baseline && npm run build:client && vitest --exclude 'src/**/*.e2e.test.ts'",
     "test:run": "npm run build:engine && npm run build:baseline && npm run build:client && vitest run --exclude 'src/**/*.e2e.test.ts'",
     "test:e2e": "npm run build:engine && npm run build:baseline && MOCK_OUTBOUND=true vitest run src/__tests__/pluggable-architecture.e2e.test.ts",
+    "package:smoke": "node scripts/package-smoke.mjs",
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
