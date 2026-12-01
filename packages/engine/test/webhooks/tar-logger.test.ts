@@ -5,11 +5,11 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID } from 'crypto';
-import { TARLogger, TriggerLogError } from './tar-logger.js';
+import { TARLogger, TriggerLogError } from '../../src/webhooks/tar-logger.js';
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../persistence/database.js';
+} from '../../src/persistence/database.js';
 
 type SqliteRow = Record<string, string | number | null>;
 

@@ -3,14 +3,22 @@
  * Request Orchestrator Tests
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  vi,
+  type Mock,
+} from 'vitest';
 import { randomUUID, createHmac } from 'crypto';
 import { FastifyInstance } from 'fastify';
 import Fastify from 'fastify';
-import { RequestOrchestrator } from './request-orchestrator.js';
-import { WebhookHandler } from './handler.js';
-import { ValidationError } from './payload-validator.js';
-import { TriggerLogError } from './tar-logger.js';
+import { RequestOrchestrator } from '../../src/webhooks/request-orchestrator.js';
+import { WebhookHandler } from '../../src/webhooks/handler.js';
+import { ValidationError } from '../../src/webhooks/payload-validator.js';
+import { TriggerLogError } from '../../src/webhooks/tar-logger.js';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
@@ -37,13 +45,13 @@ function signPayload(payload: unknown, secret: string): string {
 
 describe('RequestOrchestrator', () => {
   let orchestrator: RequestOrchestrator;
-  let mockHandler: ReturnType<typeof vi.fn>;
+  let mockHandler: Mock<WebhookHandler['handleWebhook']>;
   let fastify: FastifyInstance;
 
   beforeEach(async () => {
     fastify = Fastify();
 
-    mockHandler = vi.fn() as any;
+    mockHandler = vi.fn<WebhookHandler['handleWebhook']>();
     const handler = {
       handleWebhook: mockHandler,
     } as unknown as WebhookHandler;

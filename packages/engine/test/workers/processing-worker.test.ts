@@ -4,26 +4,26 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
-import { initializeDatabase } from '../persistence/database.js';
-import { runProcessingWorker } from './processing-worker.js';
-import { TARLogger } from '../webhooks/tar-logger.js';
-import { createContractRegistry } from '../contracts/contract-registry.js';
+import { initializeDatabase } from '../../src/persistence/database.js';
+import { runProcessingWorker } from '../../src/workers/processing-worker.js';
+import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import { createContractRegistry } from '../../src/contracts/contract-registry.js';
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
-} from '../../systems/contracts/person-employee.registry.js';
+} from '../../../../src/systems/contracts/person-employee.registry.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../systems/app/entity-persistence.js';
+} from '../../../../src/systems/app/entity-persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
   __dirname,
-  '../../../.test-data/processing-worker.db',
+  '../../../../.test-data/processing-worker.db',
 );
 const systemContributionModule = path.join(
   __dirname,
-  '../../systems/contribution.ts',
+  '../../../../src/systems/contribution.ts',
 );
 
 afterEach(() => {

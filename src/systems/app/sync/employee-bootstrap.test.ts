@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { DatabaseConnection } from '../../../engine/persistence/database.js';
-import { initializeDatabase } from '../../../engine/persistence/database.js';
-import { SyncScheduleService } from '../../../engine/sync/schedule.js';
+import type { DatabaseConnection } from '../../../../packages/engine/src/persistence/database.js';
+import { initializeDatabase } from '../../../../packages/engine/src/persistence/database.js';
+import { SyncScheduleService } from '../../../../packages/engine/src/sync/schedule.js';
 import { personEmployeeEntityPersistence } from '../entity-persistence.js';
 import {
   getPersonEmployeeRegistry,

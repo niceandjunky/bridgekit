@@ -32,6 +32,7 @@ export interface EngineRuntimeHost {
   initialize(): Promise<void>;
   startHttp(): Promise<void>;
   startWorkers(): Promise<void>;
+  httpBaseUrl?(): string;
   close(): Promise<void>;
 }
 
@@ -96,9 +97,16 @@ export class EngineLifecycle {
 export class Engine extends EngineLifecycle {
   constructor(
     readonly configuration: EngineConfiguration,
-    host: EngineRuntimeHost,
+    private readonly runtimeHost: EngineRuntimeHost,
   ) {
-    super(configuration.policy.role, host);
+    super(configuration.policy.role, runtimeHost);
+  }
+
+  httpBaseUrl(): string {
+    if (this.runtimeHost.httpBaseUrl === undefined) {
+      throw new Error('HTTP resources are unavailable for this Engine');
+    }
+    return this.runtimeHost.httpBaseUrl();
   }
 }
 
@@ -238,6 +246,12 @@ function createRuntimeHost(
       async startWorkers() {
         await requireBootstrapContext().scheduler.start();
       },
+      httpBaseUrl() {
+        return httpRuntime?.baseUrl
+          ?? (() => {
+            throw new Error('HTTP resources are unavailable for this Engine role');
+          })();
+      },
       close() {
         closePromise ??= (async () => {
           const errors: unknown[] = [];
@@ -285,7 +299,7 @@ function createRuntimeHost(
   };
 }
 
-export function createEngineRuntime(
+function createEngineRuntime(
   configuration: EngineConfiguration,
   options: CreateEngineRuntimeOptions = {},
 ): EngineRuntimeHandle {

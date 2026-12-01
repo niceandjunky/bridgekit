@@ -10,31 +10,31 @@
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
-import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
-import { PayloadValidator } from './payload-validator.js';
-import { DeduplicationEngine } from './deduplication-engine.js';
-import { TARLogger } from './tar-logger.js';
-import { TriggerProcessor } from './trigger-processor.js';
-import { MockAppClient } from './app-client.js';
+import { WebhookHandler, WebhookHandlerConfig } from '../../src/webhooks/handler.js';
+import { PayloadValidator } from '../../src/webhooks/payload-validator.js';
+import { DeduplicationEngine } from '../../src/webhooks/deduplication-engine.js';
+import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import { TriggerProcessor } from '../../src/webhooks/trigger-processor.js';
+import { MockAppClient } from '../../src/webhooks/app-client.js';
 import {
   ProcessReactionRegistry,
   type ProcessReaction,
-} from '../contracts/process-reaction.js';
+} from '../../src/contracts/process-reaction.js';
 import {
   createBridgekitProcessReactionRegistry,
-} from '../../systems/contribution.js';
+} from '../../../../src/systems/contribution.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
-} from '../persistence/database.js';
-import { ActionDelivery } from './action-delivery.js';
+} from '../../src/persistence/database.js';
+import { ActionDelivery } from '../../src/webhooks/action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
-} from '../../systems/contracts/person-employee.registry.js';
+} from '../../../../src/systems/contracts/person-employee.registry.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../systems/app/entity-persistence.js';
+} from '../../../../src/systems/app/entity-persistence.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 const registeredAdapters: Array<{
@@ -96,7 +96,7 @@ const testAdapter: ProcessReaction = {
   async prepare(trigger) {
     return trigger.payload;
   },
-  transform(_trigger, _prepared) {
+  transform() {
     return {
       operation: 'learning.createEmployee',
       payload: {

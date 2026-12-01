@@ -45,6 +45,24 @@ export interface EngineBootstrapContext {
   };
 }
 
+export interface EngineScheduler {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export function createEngineScheduler(
+  jobs: readonly ReturnType<typeof createEngineWorkerJobs>[number][],
+): EngineScheduler {
+  const bree = new Bree({
+    root: engineWorkerRoot,
+    jobs: [...jobs],
+  });
+  return {
+    start: bree.start.bind(bree),
+    stop: bree.stop.bind(bree),
+  };
+}
+
 interface SystemConnectionState {
   status: 'connected' | 'unavailable';
   connection?: unknown;
@@ -151,21 +169,16 @@ export async function bootstrapEngine(
   }
 
   try {
-    const bree = new Bree({
-      root: engineWorkerRoot,
-      jobs: [...workers],
-    });
-    const start = bree.start.bind(bree);
-    const stop = bree.stop.bind(bree);
+    const scheduler = createEngineScheduler(workers);
     let stopPromise: Promise<void> | undefined;
     return {
       database,
       scheduler: {
-        start,
+        start: scheduler.start,
         stop: () => {
           stopPromise ??= (async () => {
             try {
-              await stop();
+              await scheduler.stop();
             } finally {
               await closeSystemConnections(connections);
             }

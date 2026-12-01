@@ -3,23 +3,23 @@ import { describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
-} from '../persistence/database.js';
+} from '../../src/persistence/database.js';
 import {
   AppClientError,
-} from './app-client.js';
+} from '../../src/webhooks/app-client.js';
 import {
   createEntityPersistenceContribution,
-} from '../contracts/entity-persistence.js';
+} from '../../src/contracts/entity-persistence.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../systems/app/entity-persistence.js';
+} from '../../../../src/systems/app/entity-persistence.js';
 import {
   getPersonEmployeeRegistry,
-} from '../../systems/contracts/person-employee.registry.js';
+} from '../../../../src/systems/contracts/person-employee.registry.js';
 import {
   AppDatabaseClient,
   MockAppClient,
-} from '../../systems/app/client.js';
+} from '../../../../src/systems/app/client.js';
 
 function initializeDatabase(dbPath: string): DatabaseConnection {
   return initializeDatabaseWithContribution(

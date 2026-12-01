@@ -28,15 +28,25 @@ const publicRuntimeExports = [
   'ActionOperationContractError',
   'ActionOperationRegistry',
   'AppClientError',
+  'AppDatabaseClient',
+  'MockAppClient',
+  'Engine',
   'EntityPersistenceRegistry',
   'ProcessReactionRegistry',
+  'SyncScheduleService',
   'canonicalEntityDefinitionSchema',
   'canonicalFieldSchema',
   'canonicalScalarTypes',
   'compareSourceVersions',
   'createActionDeliveryDriverRegistry',
   'createContractRegistry',
+  'createEngine',
+  'createEngineScheduler',
+  'createEngineWorkerJobs',
   'createEntityPersistenceContribution',
+  'checkAppPersistenceHealth',
+  'initializeAppPersistence',
+  'initializeDatabase',
   'defineCanonicalEntity',
   'defineEngineConfiguration',
   'defineHostContribution',
@@ -88,7 +98,7 @@ beforeAll(() => {
   ], {
     cwd: temporaryRoot,
     stdio: 'pipe',
-    timeout: 60_000,
+    timeout: 180_000,
   });
   writeFileSync(path.join(temporaryRoot, 'package.json'), JSON.stringify({
     name: 'bridgekit-engine-consumer',
@@ -98,19 +108,19 @@ beforeAll(() => {
   execFileSync('npm', [
     'install',
     packageArchive,
-    '--ignore-scripts',
     '--no-audit',
     '--no-fund',
   ], {
     cwd: temporaryRoot,
     stdio: 'pipe',
-    timeout: 60_000,
+    timeout: 180_000,
   });
 
   writeFileSync(path.join(temporaryRoot, 'consumer.ts'), `
     import {
       defineEngineConfiguration,
       defineHostContribution,
+      createEngine,
       type EngineConfigurationInput,
     } from '@niceandjunky/bridgekit-engine';
 
@@ -124,6 +134,7 @@ beforeAll(() => {
 
     const input: EngineConfigurationInput = {
       policy: {
+        role: 'http',
         processingIntervalSeconds: 5,
         triggerProcessingMaxAttempts: 4,
         actionDeliveryMaxAttempts: 6,
@@ -143,7 +154,14 @@ beforeAll(() => {
       },
     };
 
-    console.log(defineEngineConfiguration(input).integration.systems[0]?.name);
+    const configuration = defineEngineConfiguration(input);
+    const engine = createEngine(configuration, {
+      host: '127.0.0.1',
+      port: 0,
+    });
+    await engine.start();
+    await engine.stop();
+    console.log(configuration.integration.systems[0]?.name);
   `);
   writeFileSync(path.join(temporaryRoot, 'tsconfig.json'), JSON.stringify({
     compilerOptions: {
@@ -156,7 +174,7 @@ beforeAll(() => {
     },
     include: ['consumer.ts'],
   }));
-}, 60_000);
+}, 180_000);
 
 afterAll(() => {
   rmSync(temporaryRoot, { force: true, recursive: true });
@@ -206,7 +224,7 @@ describe('packed Engine package', () => {
       timeout: 60_000,
     });
 
-    expect(output.trim()).toBe('orders');
+    expect(output.trim().split('\n').at(-1)).toBe('orders');
   }, 60_000);
 
   it('documents the package root as the only import path', () => {

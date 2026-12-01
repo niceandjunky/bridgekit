@@ -3,8 +3,8 @@ import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { initializeDatabase, type DatabaseConnection } from '../persistence/database.js';
-import { runCleanupWorker } from './cleanup-worker.js';
+import { initializeDatabase, type DatabaseConnection } from '../../src/persistence/database.js';
+import { runCleanupWorker } from '../../src/workers/cleanup-worker.js';
 
 describe('cleanup worker', () => {
   const dbPaths = new Set<string>();

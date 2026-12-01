@@ -11,14 +11,14 @@ import {
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../engine/persistence/database.js';
-import { MockAppClient } from '../engine/webhooks/app-client.js';
-import { DeduplicationEngine } from '../engine/webhooks/deduplication-engine.js';
-import { WebhookHandler } from '../engine/webhooks/handler.js';
-import { PayloadValidator } from '../engine/webhooks/payload-validator.js';
-import { TARLogger } from '../engine/webhooks/tar-logger.js';
-import { TriggerProcessor } from '../engine/webhooks/trigger-processor.js';
-import { ActionDelivery } from '../engine/webhooks/action-delivery.js';
+} from '../../packages/engine/src/persistence/database.js';
+import { MockAppClient } from '../../packages/engine/src/webhooks/app-client.js';
+import { DeduplicationEngine } from '../../packages/engine/src/webhooks/deduplication-engine.js';
+import { WebhookHandler } from '../../packages/engine/src/webhooks/handler.js';
+import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-validator.js';
+import { TARLogger } from '../../packages/engine/src/webhooks/tar-logger.js';
+import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
+import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
 } from '../systems/contracts/person-employee.registry.js';

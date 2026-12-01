@@ -11,7 +11,11 @@ import {
   type DeliveryRequest,
   type SystemConnectionAvailability,
 } from '../contracts/action-delivery-driver.js';
-import { AppClientError, type AppClient } from './app-client.js';
+import {
+  AppClientError,
+  isAppClientError,
+  type AppClient,
+} from './app-client.js';
 import {
   TARLogger,
   type DeliveryAttemptRecord,
@@ -181,7 +185,7 @@ export class ActionDelivery {
     } catch (error) {
       this.recordOutcome(
         action,
-        error instanceof AppClientError &&
+        isAppClientError(error) &&
           error.reason === 'DATABASE_UNAVAILABLE',
         `CONTRACT: ${errorMessage(error)}`,
         null,
@@ -275,7 +279,7 @@ export class ActionDelivery {
     try {
       await this.persistIntent(action.operation, mappingIntent, externalId);
     } catch (error) {
-      const retryable = error instanceof AppClientError
+      const retryable = isAppClientError(error)
         && error.reason === 'DATABASE_UNAVAILABLE';
       this.recordOutcome(
         action,
@@ -352,7 +356,7 @@ export class ActionDelivery {
         nextActionStatus: 'SUCCESS',
       });
     } catch (error) {
-      const retryable = error instanceof AppClientError
+      const retryable = isAppClientError(error)
         && error.reason === 'DATABASE_UNAVAILABLE';
       this.recordOutcome(
         action,

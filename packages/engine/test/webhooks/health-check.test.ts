@@ -4,11 +4,11 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { HealthCheck } from './health-check.js';
+import { HealthCheck } from '../../src/webhooks/health-check.js';
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../persistence/database.js';
+} from '../../src/persistence/database.js';
 
 describe('HealthCheck', () => {
   let healthCheck: HealthCheck;

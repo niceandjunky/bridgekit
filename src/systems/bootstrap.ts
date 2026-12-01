@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Bree from 'bree';
 import Database from 'better-sqlite3';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -13,8 +12,12 @@ import type { SystemConfig, SystemConfigs } from '../env.js';
 import {
   checkAppPersistenceHealth,
   initializeDatabase,
+  SyncScheduleService,
+  createEngineScheduler,
+  createEngineWorkerJobs,
   type DatabaseConnection,
-} from '../engine/persistence/database.js';
+  type EngineWorkerJob,
+} from '@niceandjunky/bridgekit-engine';
 import {
   createContractRegistry as createRegistry,
 } from '../engine/contracts/contract-registry.js';
@@ -57,15 +60,6 @@ import {
 import type {
   SyncScheduleDefinition,
 } from '../engine/contracts/sync-schedule.js';
-import {
-  SyncScheduleService,
-} from '../engine/sync/schedule.js';
-import {
-  createEngineWorkerJobs,
-  engineWorkerRoot,
-  type EngineWorkerJob,
-} from '../engine/worker-jobs.js';
-
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
   engineConfiguration?: EngineConfiguration;
@@ -195,11 +189,7 @@ const defaultDependencies: BootstrapDependencies = {
 
     throw new Error(`No connection initializer is registered for ${name}`);
   },
-  createWorkerScheduler: ({ root, jobs }) =>
-    new Bree({
-      root,
-      jobs: [...jobs],
-    }),
+  createWorkerScheduler: ({ jobs }) => createEngineScheduler(jobs),
   logger: console,
 };
 
@@ -698,7 +688,7 @@ export async function bootstrap(
   let scheduler: WorkerScheduler | undefined;
   try {
     scheduler = dependencies.createWorkerScheduler({
-      root: engineWorkerRoot,
+      root: '',
       jobs: workers,
     });
     if (options.startWorkers !== false) {

@@ -3,11 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   defineEngineConfiguration,
   type EngineConfigurationInput,
-} from './engine-configuration.js';
+} from '../src/engine-configuration.js';
 import {
   Engine,
   type EngineRuntimeHost,
-} from './engine-runtime.js';
+} from '../src/engine-runtime.js';
 
 function configuration(): EngineConfigurationInput {
   return {
@@ -34,18 +34,18 @@ function configuration(): EngineConfigurationInput {
 describe('Engine lifecycle', () => {
   it('loads the public Engine lifecycle without compatibility modules', async () => {
     vi.resetModules();
-    vi.doMock('../env.js', () => {
+    vi.doMock('../../../src/env.js', () => {
       throw new Error('compatibility environment was loaded');
     });
-    vi.doMock('../systems/contribution.js', () => {
+    vi.doMock('../../../../src/systems/contribution.js', () => {
       throw new Error('compatibility contribution was loaded');
     });
-    vi.doMock('../systems/bootstrap.js', () => {
+    vi.doMock('../../../../src/systems/bootstrap.js', () => {
       throw new Error('compatibility bootstrap was loaded');
     });
 
     try {
-      const engineModule = await import('../index.js');
+      const engineModule = await import('../src/index.js');
       const configuration = engineModule.defineEngineConfiguration({
         policy: {
           role: 'http',
@@ -74,9 +74,9 @@ describe('Engine lifecycle', () => {
       await engine.start();
       await engine.stop();
     } finally {
-      vi.doUnmock('../env.js');
-      vi.doUnmock('../systems/contribution.js');
-      vi.doUnmock('../systems/bootstrap.js');
+      vi.doUnmock('../../../src/env.js');
+      vi.doUnmock('../../../../src/systems/contribution.js');
+      vi.doUnmock('../../../../src/systems/bootstrap.js');
       vi.resetModules();
     }
   });

@@ -7,6 +7,53 @@ export {
 export type * from './engine-configuration.js';
 
 export {
+  createEngine,
+  Engine,
+} from './engine-runtime.js';
+export type {
+  CreateEngineOptions,
+  EngineRuntimeRole,
+} from './engine-runtime.js';
+
+export {
+  checkAppPersistenceHealth,
+  initializeAppPersistence,
+  initializeDatabase,
+} from './persistence/database.js';
+export type {
+  AppPersistence,
+  AppPersistenceOptions,
+  DatabaseConnection,
+} from './persistence/database.js';
+
+export {
+  AppClientError,
+  AppDatabaseClient,
+  MockAppClient,
+} from './webhooks/app-client.js';
+export type {
+  AppMappingFixture,
+} from './webhooks/app-client.js';
+
+export { SyncScheduleService } from './sync/schedule.js';
+
+export {
+  createEngineWorkerJobs,
+} from './worker-jobs.js';
+export type {
+  EngineWorkerJob,
+  EngineWorkerJobOptions,
+} from './worker-jobs.js';
+
+export {
+  createEngineScheduler,
+} from './engine-bootstrap.js';
+export type {
+  EngineBootstrapContext,
+  EngineScheduler,
+} from './engine-bootstrap.js';
+
+export {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
   systemConnectionAvailabilitySchema,
@@ -22,7 +69,6 @@ export {
 } from './contracts/action-operation.js';
 export type * from './contracts/action-operation.js';
 
-export { AppClientError } from './contracts/app-client.js';
 export type * from './contracts/app-client.js';
 
 export {

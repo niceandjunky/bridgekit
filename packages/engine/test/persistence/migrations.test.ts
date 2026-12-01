@@ -16,27 +16,27 @@ import fs from 'fs';
 import {
   initializeAppPersistence,
   initializeDatabase as initializeDatabaseWithContribution,
-} from './database.js';
-import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
-import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
-import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
+} from '../../src/persistence/database.js';
+import { addTriggerProcessingClaim } from '../../src/persistence/migrations/011_trigger_processing_claim.js';
+import { separateProcessingAndDelivery } from '../../src/persistence/migrations/013_separate_processing_and_delivery.js';
+import { migratePollAndSync } from '../../src/persistence/migrations/014_poll_and_sync.js';
 import Database from 'better-sqlite3';
 import {
   getPersonEmployeeRegistry,
   employeeEntityDefinition,
   personEntityDefinition,
-} from '../../systems/contracts/person-employee.registry.js';
+} from '../../../../src/systems/contracts/person-employee.registry.js';
 import {
   createEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
-} from '../contracts/entity-persistence.js';
+} from '../../src/contracts/entity-persistence.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../systems/app/entity-persistence.js';
-import { TARLogger } from '../webhooks/tar-logger.js';
+} from '../../../../src/systems/app/entity-persistence.js';
+import { TARLogger } from '../../src/webhooks/tar-logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const testDbPath = path.join(__dirname, '../../../.test-data/test-app.db');
+const testDbPath = path.join(__dirname, '../../../../.test-data/test-app.db');
 
 function initializeDatabase(
   dbPath?: string,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ZodError } from 'zod';
 import type { AppPersistence } from '../persistence/database.js';
-import { AppClientError, type AppClient } from './app-client.js';
+import { isAppClientError, type AppClient } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
 import type {
   ProcessReaction,
@@ -187,7 +187,10 @@ export class TriggerProcessor {
             ? undefined
             : String(projectionIntent.internalId));
         if (persistableOperation.materializationIntent) {
-          const intent = persistableOperation.materializationIntent;
+          const {
+            materializationIntent: intent,
+            ...operationWithoutMaterialization
+          } = persistableOperation;
           const sourceSystem =
             this.entityPersistence.mappingSystemId(intent.sourceSystem);
           internalId = this.db.resolveCanonicalIdentity(
@@ -201,10 +204,6 @@ export class TriggerProcessor {
               intent,
             ).internalId;
           }
-          const {
-            materializationIntent: _materializationIntent,
-            ...operationWithoutMaterialization
-          } = persistableOperation;
           materializedOperation = {
             ...operationWithoutMaterialization,
             mappingIntent: {
@@ -263,7 +262,6 @@ export class TriggerProcessor {
         trigger.transactionId,
         persistedActions.map(({
           operation,
-          desire: _desire,
           ...action
         }) => ({
           ...action,
@@ -411,7 +409,7 @@ export class TriggerProcessor {
     try {
       prepared = await adapter.prepare(trigger, context);
     } catch (error) {
-      if (error instanceof AppClientError) {
+      if (isAppClientError(error)) {
         throw new TriggerProcessingError(
           'APP_CLIENT',
           error,

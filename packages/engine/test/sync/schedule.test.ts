@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
-import { initializeDatabase } from '../persistence/database.js';
-import type { DatabaseConnection } from '../persistence/database.js';
-import { SyncScheduleService } from './schedule.js';
+import { initializeDatabase } from '../../src/persistence/database.js';
+import type { DatabaseConnection } from '../../src/persistence/database.js';
+import { SyncScheduleService } from '../../src/sync/schedule.js';
 
 const databases: DatabaseConnection[] = [];
 

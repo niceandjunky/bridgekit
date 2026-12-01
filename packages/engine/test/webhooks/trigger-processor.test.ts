@@ -2,35 +2,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { ActionOperationRegistry } from '../contracts/action-operation.js';
+import { ActionOperationRegistry } from '../../src/contracts/action-operation.js';
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
-} from '../../systems/contracts/person-employee.registry.js';
+} from '../../../../src/systems/contracts/person-employee.registry.js';
 import {
   ProcessReactionRegistry,
   type ProcessReaction,
-} from '../contracts/process-reaction.js';
+} from '../../src/contracts/process-reaction.js';
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../persistence/database.js';
+} from '../../src/persistence/database.js';
 import {
   createBridgekitProcessReactionRegistry,
-} from '../../systems/contribution.js';
+} from '../../../../src/systems/contribution.js';
 import {
   AppDatabaseClient,
   AppClientError,
   MockAppClient,
-} from './app-client.js';
-import { TARLogger } from './tar-logger.js';
-import { TriggerProcessor } from './trigger-processor.js';
+} from '../../src/webhooks/app-client.js';
+import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import { TriggerProcessor } from '../../src/webhooks/trigger-processor.js';
 import {
   createEntityPersistenceContribution,
-} from '../contracts/entity-persistence.js';
+} from '../../src/contracts/entity-persistence.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../systems/app/entity-persistence.js';
+} from '../../../../src/systems/app/entity-persistence.js';
 
 let sequence = 0;
 const adapterRegistry = new Map<
@@ -80,7 +80,7 @@ function adapter(
     async prepare(trigger) {
       return trigger.payload;
     },
-    transform(_trigger, _prepared) {
+    transform() {
       return {
         operation: 'learning.createEmployee',
         payload: {

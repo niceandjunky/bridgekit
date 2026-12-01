@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { defineEngineConfiguration } from './engine-configuration.js';
+import { defineEngineConfiguration } from '../src/engine-configuration.js';
 import {
   createEngineWorkerJobs,
   engineWorkerRoot,
-} from './worker-jobs.js';
+} from '../src/worker-jobs.js';
 
 const configuration = defineEngineConfiguration({
   policy: {

@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
-import type { AppPersistence } from '../../engine/persistence/database.js';
 import {
   AppClientError,
-  type AppMappingFixture,
-} from '../../engine/webhooks/app-client.js';
-import {
   AppDatabaseClient as EngineAppDatabaseClient,
   MockAppClient as EngineMockAppClient,
-} from '../../engine/webhooks/app-client.js';
-import {
   EntityPersistenceRegistry,
   mergeEntityPersistenceContributions,
+  type AppMappingFixture,
+  type AppPersistence,
   type EntityPersistenceContribution,
   type EntityRepository,
-} from '../../engine/contracts/entity-persistence.js';
+} from '@niceandjunky/bridgekit-engine';
 import {
   personEmployeeEntityPersistence,
   type CanonicalEmployee,

@@ -7,8 +7,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../persistence/database.js';
-import { DeduplicationEngine, DeduplicationError } from './deduplication-engine.js';
+} from '../../src/persistence/database.js';
+import { DeduplicationEngine, DeduplicationError } from '../../src/webhooks/deduplication-engine.js';
 
 describe('DeduplicationEngine', () => {
   let engine: DeduplicationEngine;

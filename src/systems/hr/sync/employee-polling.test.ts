@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
-} from '../../../engine/persistence/database.js';
+} from '../../../../packages/engine/src/persistence/database.js';
 import {
   SqliteHrEmployeeSource,
 } from '../../../drivers/sqlite/hr-employee-source.js';

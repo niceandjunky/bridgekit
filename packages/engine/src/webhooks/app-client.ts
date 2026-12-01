@@ -13,6 +13,7 @@ import {
 
 export {
   AppClientError,
+  isAppClientError,
   type AppClientErrorReason,
   type AppIdentifier,
 } from '../contracts/app-client.js';

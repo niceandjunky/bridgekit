@@ -8,12 +8,12 @@ import { randomUUID, createHmac } from 'crypto';
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../persistence/database.js';
-import { WebhookHandler, WebhookHandlerConfig } from './handler.js';
-import { PayloadValidator } from './payload-validator.js';
-import { DeduplicationEngine } from './deduplication-engine.js';
-import { TARLogger } from './tar-logger.js';
-import { ValidationError } from './payload-validator.js';
+} from '../../src/persistence/database.js';
+import { WebhookHandler, WebhookHandlerConfig } from '../../src/webhooks/handler.js';
+import { PayloadValidator } from '../../src/webhooks/payload-validator.js';
+import { DeduplicationEngine } from '../../src/webhooks/deduplication-engine.js';
+import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import { ValidationError } from '../../src/webhooks/payload-validator.js';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
-import type { DatabaseConnection } from '../../../engine/persistence/database.js';
-import { initializeDatabase } from '../../../engine/persistence/database.js';
+import type { DatabaseConnection } from '../../../../packages/engine/src/persistence/database.js';
+import { initializeDatabase } from '../../../../packages/engine/src/persistence/database.js';
 import { getPersonEmployeeRegistry } from '../../contracts/person-employee.registry.js';
 import { personEmployeeEntityPersistence } from '../entity-persistence.js';
 import {

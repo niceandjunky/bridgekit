@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { validateHMACSignature } from './hmac.js';
+import { validateHMACSignature } from '../../src/webhooks/hmac.js';
 import { createHmac } from 'crypto';
 
 describe('validateHMACSignature', () => {

@@ -6,44 +6,44 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { ActionOperationRegistry } from '../contracts/action-operation.js';
+import { ActionOperationRegistry } from '../../src/contracts/action-operation.js';
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../persistence/database.js';
+} from '../../src/persistence/database.js';
 import {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
-} from '../contracts/action-delivery-driver.js';
+} from '../../src/contracts/action-delivery-driver.js';
 import {
   learningActionDeliveryDriverContributions,
-} from '../../drivers/cornerstone/action-delivery-drivers.js';
-import { LearningApiDriver } from '../../drivers/cornerstone/learning-client.js';
+} from '../../../../src/drivers/cornerstone/action-delivery-drivers.js';
+import { LearningApiDriver } from '../../../../src/drivers/cornerstone/learning-client.js';
 import {
   createPersonEmployeeActionOperationRegistry,
-} from '../../systems/contracts/person-employee.registry.js';
+} from '../../../../src/systems/contracts/person-employee.registry.js';
 import {
   AppDatabaseClient,
   AppClientError,
   MockAppClient,
   type AppClient,
-} from './app-client.js';
+} from '../../src/webhooks/app-client.js';
 import {
   ActionDelivery,
   DeliveryError,
   type DeliveryRequest,
-} from './action-delivery.js';
-import { TARLogger } from './tar-logger.js';
+} from '../../src/webhooks/action-delivery.js';
+import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
   getPersonEmployeeRegistry,
-} from '../../systems/contracts/person-employee.registry.js';
+} from '../../../../src/systems/contracts/person-employee.registry.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../systems/app/entity-persistence.js';
+} from '../../../../src/systems/app/entity-persistence.js';
 import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
-} from '../../systems/app/sync/employee-bootstrap.js';
+} from '../../../../src/systems/app/sync/employee-bootstrap.js';
 
 describe('ActionDelivery', () => {
   let db: DatabaseConnection;

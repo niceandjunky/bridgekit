@@ -4,24 +4,24 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
-import { initializeDatabase } from '../persistence/database.js';
-import { TARLogger } from '../webhooks/tar-logger.js';
+import { initializeDatabase } from '../../src/persistence/database.js';
+import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
   runActionDeliveryWorker,
   type ActionDeliveryWorkerData,
-} from './action-delivery-worker.js';
+} from '../../src/workers/action-delivery-worker.js';
 import {
   createPersonEmployeeActionOperationRegistry,
-} from '../../systems/contracts/person-employee.registry.js';
-import hostContribution from '../../__tests__/fixtures/host-process-contribution.js';
+} from '../../../../src/systems/contracts/person-employee.registry.js';
+import hostContribution from '../../../../src/__tests__/fixtures/host-process-contribution.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
   __dirname,
-  '../../../.test-data/action-delivery-worker.db',
+  '../../../../.test-data/action-delivery-worker.db',
 );
 const learningActionDeliveryDriverModule = new URL(
-  '../../drivers/cornerstone/action-delivery-drivers.ts',
+  '../../../../src/drivers/cornerstone/action-delivery-drivers.ts',
   import.meta.url,
 ).href;
 
@@ -224,7 +224,7 @@ describe('runActionDeliveryWorker', () => {
       operationRegistry.register(operation);
     }
     const contributionModule = new URL(
-      '../../__tests__/fixtures/host-process-contribution.ts',
+      '../../../../src/__tests__/fixtures/host-process-contribution.ts',
       import.meta.url,
     ).href;
 
@@ -400,7 +400,7 @@ describe('runActionDeliveryWorker', () => {
       new Response(JSON.stringify({ id: 'learning-1' }), { status: 201 }),
     );
     const oauthDriverModule = new URL(
-      '../../__tests__/fixtures/oauth-learning-driver.ts',
+      '../../../../src/__tests__/fixtures/oauth-learning-driver.ts',
       import.meta.url,
     ).href;
 

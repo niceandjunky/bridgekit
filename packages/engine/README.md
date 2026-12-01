@@ -9,6 +9,7 @@ Import the supported API from the package root:
 
 ```ts
 import {
+  createEngine,
   defineEngineConfiguration,
   defineHostContribution,
 } from '@niceandjunky/bridgekit-engine';
@@ -20,6 +21,9 @@ The package does not publish or support deep import paths.
 
 - **Configuration:** `defineEngineConfiguration`,
   `validateEngineConfiguration`, `validateEngineConnectionReferences`.
+- **Runtime lifecycle:** `createEngine` constructs an Engine that exposes
+  `start()`, `stop()`, configuration, and the bound HTTP base URL when an HTTP
+  role is active.
 - **Host Contribution:** `defineHostContribution`,
   `defineIntegrationDefinition`, `getEntityPersistenceContribution`,
   `validateHostContribution`, `validateHostDriverContributions`.
@@ -52,9 +56,28 @@ Configuration, Host Contribution, definitions, registries, Process Reactions,
 Action Delivery, entity persistence, polling, reconciliation, desire
 generation, and synchronization.
 
-Runtime hosting implementations and Client Project composition remain owned by
-the Bridgekit host package. Callback-bearing contributions use explicit host
-module references when they are serialized into Engine Configuration.
+The Engine owns persistence, TAR handling, HTTP hosting, Trigger Processing,
+Action Delivery, retries, schedules, cleanup, and Bree worker scheduling.
+Fastify and Bree implementation objects remain private. Client Projects provide
+contributions through the public package root; callback-bearing contributions
+use explicit host module references when serialized into Engine Configuration.
+
+## Lifecycle
+
+```ts
+const engine = createEngine(configuration, {
+  host: '127.0.0.1',
+  port: 3000,
+});
+
+await engine.start();
+const baseUrl = engine.httpBaseUrl();
+await engine.stop();
+```
+
+Combined, HTTP-only, and worker-only roles use the same lifecycle. Startup is
+atomic: if any selected component fails, already initialized resources are
+closed before `start()` rejects.
 
 ## License
 

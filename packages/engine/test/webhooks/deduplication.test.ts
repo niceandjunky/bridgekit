@@ -10,9 +10,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../persistence/database.js';
-import { checkDeduplication, addToDeduplicationCache, extractDedupKey } from './deduplication.js';
-import { CloudEvent } from './schemas.js';
+} from '../../src/persistence/database.js';
+import { checkDeduplication, addToDeduplicationCache, extractDedupKey } from '../../src/webhooks/deduplication.js';
+import { CloudEvent } from '../../src/webhooks/schemas.js';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}): CloudEvent {
   return {
@@ -90,7 +90,9 @@ describe('Deduplication', () => {
       expect(result.wasCached).toBe(false);
 
       // Verify the stale entry was deleted
-      const remaining = db.prepare('SELECT COUNT(*) as count FROM dedup_cache').get() as any;
+      const remaining = db
+        .prepare('SELECT COUNT(*) as count FROM dedup_cache')
+        .get() as { count: number };
       expect(remaining.count).toBe(0);
     });
 
@@ -113,7 +115,9 @@ describe('Deduplication', () => {
       checkDeduplication(db, 'hr', 'new-event');
 
       // Verify only recent entries remain
-      const remaining = db.prepare('SELECT source_id FROM dedup_cache ORDER BY source_id').all() as any[];
+      const remaining = db
+        .prepare('SELECT source_id FROM dedup_cache ORDER BY source_id')
+        .all() as Array<{ source_id: string }>;
       expect(remaining.length).toBe(2);
       expect(remaining[0].source_id).toBe('recent-event-1');
       expect(remaining[1].source_id).toBe('recent-event-2');
@@ -144,7 +148,11 @@ describe('Deduplication', () => {
 
       const entry = db
         .prepare('SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?')
-        .get('hr', 'event-id-123') as any;
+        .get('hr', 'event-id-123') as {
+          source_system: string;
+          source_id: string;
+          seen_at: string;
+        };
 
       expect(entry).toBeDefined();
       expect(entry.source_system).toBe('hr');
@@ -157,7 +165,7 @@ describe('Deduplication', () => {
       addToDeduplicationCache(db, 'hr', 'event-id-123');
       const firstEntry = db
         .prepare('SELECT seen_at FROM dedup_cache WHERE source_system = ? AND source_id = ?')
-        .get('hr', 'event-id-123') as any;
+        .get('hr', 'event-id-123') as { seen_at: string };
 
       // Wait and insert again
       const originalSeenAt = firstEntry.seen_at;
@@ -166,7 +174,7 @@ describe('Deduplication', () => {
       addToDeduplicationCache(db, 'hr', 'event-id-123');
       const secondEntry = db
         .prepare('SELECT seen_at FROM dedup_cache WHERE source_system = ? AND source_id = ?')
-        .get('hr', 'event-id-123') as any;
+        .get('hr', 'event-id-123') as { seen_at: string };
 
       // The entry should be updated with a new timestamp (or at least equal)
       expect(new Date(secondEntry.seen_at).getTime()).toBeGreaterThanOrEqual(
@@ -174,7 +182,9 @@ describe('Deduplication', () => {
       );
 
       // Only one entry should exist
-      const count = db.prepare('SELECT COUNT(*) as count FROM dedup_cache').get() as any;
+      const count = db
+        .prepare('SELECT COUNT(*) as count FROM dedup_cache')
+        .get() as { count: number };
       expect(count.count).toBe(1);
     });
   });

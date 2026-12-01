@@ -5,7 +5,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { randomUUID } from 'crypto';
-import { PayloadValidator, ValidationError } from './payload-validator.js';
+import { PayloadValidator, ValidationError } from '../../src/webhooks/payload-validator.js';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {

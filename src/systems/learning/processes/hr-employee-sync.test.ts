@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
-import type { DatabaseConnection } from '../../../engine/persistence/database.js';
-import { initializeDatabase } from '../../../engine/persistence/database.js';
+import type { DatabaseConnection } from '../../../../packages/engine/src/persistence/database.js';
+import { initializeDatabase } from '../../../../packages/engine/src/persistence/database.js';
 import { getPersonEmployeeRegistry } from '../../contracts/person-employee.registry.js';
 import { personEmployeeEntityPersistence } from '../../app/entity-persistence.js';
 import {
@@ -19,7 +19,7 @@ import {
 } from './hr-employee-sync.js';
 import {
   SyncScheduleService,
-} from '../../../engine/sync/schedule.js';
+} from '../../../../packages/engine/src/sync/schedule.js';
 import {
   bridgekitSyncSchedules,
 } from '../../registry.js';
@@ -35,14 +35,14 @@ import {
 } from '../../contracts/person-employee.registry.js';
 import {
   AppDatabaseClient,
-} from '../../../engine/webhooks/app-client.js';
+} from '../../../../packages/engine/src/webhooks/app-client.js';
 import {
   ActionDelivery,
   type DeliveryRequest,
-} from '../../../engine/webhooks/action-delivery.js';
+} from '../../../../packages/engine/src/webhooks/action-delivery.js';
 import {
   TriggerProcessor,
-} from '../../../engine/webhooks/trigger-processor.js';
+} from '../../../../packages/engine/src/webhooks/trigger-processor.js';
 
 async function processPendingTriggers(
   database: DatabaseConnection,

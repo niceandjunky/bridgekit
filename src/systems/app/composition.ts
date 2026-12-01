@@ -2,20 +2,16 @@
 import {
   initializeAppPersistence as initializeEngineAppPersistence,
   initializeDatabase as initializeEngineDatabase,
+  mergeEntityPersistenceContributions,
   type AppPersistence,
   type AppPersistenceOptions,
+  type ContractRegistry,
   type DatabaseConnection,
-} from '../../engine/persistence/database.js';
-import {
-  mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
-} from '../../engine/contracts/entity-persistence.js';
+} from '@niceandjunky/bridgekit-engine';
 import {
   getPersonEmployeeRegistry,
 } from '../contracts/person-employee.registry.js';
-import type {
-  ContractRegistry,
-} from '../../engine/contracts/contract-types.js';
 import {
   personEmployeeEntityPersistence,
 } from './entity-persistence.js';
