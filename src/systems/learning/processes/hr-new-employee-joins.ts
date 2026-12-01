@@ -17,7 +17,7 @@ import {
 import {
   hrNewEmployeeJoinsEvent,
 } from '../../hr/events/employee.js';
-import type { ContractRegistry } from '../../contracts/types.js';
+import type { ContractRegistry } from '../../../engine/contracts/contract-types.js';
 import {
   toLearningEmployeeCreatePayload,
 } from '../entities/employee.js';

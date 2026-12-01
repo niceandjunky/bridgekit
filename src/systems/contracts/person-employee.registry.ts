@@ -17,11 +17,11 @@ import {
 } from '../learning/entities/employee.js';
 import {
   createContractRegistry,
-} from './registry.js';
+} from '../../engine/contracts/contract-registry.js';
 import type {
   ContractRegistry,
   RegistryConfiguration,
-} from './types.js';
+} from '../../engine/contracts/contract-types.js';
 
 export {
   employeeEntityDefinition,

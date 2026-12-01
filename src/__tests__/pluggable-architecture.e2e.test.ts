@@ -24,7 +24,7 @@ import {
   runHrEmployeeSync,
 } from '../systems/learning/processes/hr-employee-sync.js';
 import type { ServerRuntime } from '../server.js';
-import type { ContractRegistry } from '../systems/contracts/types.js';
+import type { ContractRegistry } from '../engine/contracts/host-contribution.js';
 import hostContribution from './fixtures/host-process-contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';

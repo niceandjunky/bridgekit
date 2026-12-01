@@ -15,7 +15,7 @@ import {
 } from '../contracts/person-employee.registry.js';
 import type {
   ContractRegistry,
-} from '../contracts/types.js';
+} from '../../engine/contracts/contract-types.js';
 import {
   personEmployeeEntityPersistence,
 } from './entity-persistence.js';

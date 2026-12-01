@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   defineSystem,
   defineSystemEntityContract,
-} from '../../contracts/registry.js';
+} from '../../../engine/contracts/contract-factories.js';
 
 export const hrSystemDefinition = defineSystem({
   name: 'hr',

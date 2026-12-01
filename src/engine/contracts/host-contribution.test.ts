@@ -12,11 +12,6 @@ import {
   defineHostContribution,
   defineSystem,
 } from './host-contribution.js';
-import {
-  createContractRegistry as createCompatibilityContractRegistry,
-  defineCanonicalEntity as defineCompatibilityCanonicalEntity,
-  defineSystem as defineCompatibilitySystem,
-} from '../../systems/contracts/registry.js';
 
 describe('defineHostContribution', () => {
   it('exposes the Engine public contract and Driver set together', () => {
@@ -61,12 +56,6 @@ describe('defineHostContribution', () => {
 
     expect(registry.getSystem('host')).toBe(system);
     expect(registry.getCanonicalEntity('Record')).toBe(entity);
-  });
-
-  it('preserves the previous registry access path as an accessor', () => {
-    expect(createCompatibilityContractRegistry).toBe(createContractRegistry);
-    expect(defineCompatibilityCanonicalEntity).toBe(defineCanonicalEntity);
-    expect(defineCompatibilitySystem).toBe(defineSystem);
   });
 
   it('normalizes a minimal host-owned System contribution', () => {

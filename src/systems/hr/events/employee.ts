@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import type {
   ContractRegistry,
-} from '../../contracts/types.js';
+} from '../../../engine/contracts/contract-types.js';
 import {
   personDisplayNameToNamesTransform,
 } from '../../app/entities/person.js';

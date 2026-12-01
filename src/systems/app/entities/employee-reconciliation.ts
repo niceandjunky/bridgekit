@@ -12,7 +12,7 @@ import {
 } from '../../../engine/contracts/entity-persistence.js';
 import type {
   ContractRegistry,
-} from '../../contracts/types.js';
+} from '../../../engine/contracts/contract-types.js';
 import {
   hrEmployeeRecordSchema,
 } from '../../hr/entities/employee.js';

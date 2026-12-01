@@ -2,7 +2,7 @@
 import type {
   CanonicalScalarType,
   ContractRegistry,
-} from '../../contracts/types.js';
+} from '../../../engine/contracts/contract-types.js';
 import type {
   EntityPersistenceDatabase,
 } from '../../../engine/contracts/entity-persistence.js';

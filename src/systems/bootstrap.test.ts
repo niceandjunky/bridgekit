@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { DatabaseConnection } from '../engine/persistence/database.js';
 import { personEmployeeRegistryConfiguration } from './contracts/person-employee.registry.js';
-import { createContractRegistry } from './contracts/registry.js';
-import type { ContractRegistry } from './contracts/types.js';
+import { createContractRegistry } from '../engine/contracts/contract-registry.js';
+import type { ContractRegistry } from '../engine/contracts/contract-types.js';
 import { bootstrap, getSystemConnection } from './bootstrap.js';
 
 describe('bootstrap', () => {

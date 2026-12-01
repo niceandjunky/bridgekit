@@ -12,7 +12,7 @@ import {
 } from '../engine/contracts/process-reaction.js';
 import type {
   ContractRegistry,
-} from './contracts/types.js';
+} from '../engine/contracts/contract-types.js';
 import {
   employeeEntityDefinition,
 } from './app/entities/employee.js';
