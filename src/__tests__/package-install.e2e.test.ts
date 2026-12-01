@@ -12,8 +12,8 @@ const repositoryRoot = path.resolve(
 describe('packed package consumer', () => {
   it('installs and runs both public packages outside the workspace', () => {
     const output = execFileSync(
-      process.execPath,
-      [path.join(repositoryRoot, 'scripts/package-smoke.mjs')],
+      'npm',
+      ['run', 'package:smoke', '--silent'],
       {
         cwd: repositoryRoot,
         encoding: 'utf8',

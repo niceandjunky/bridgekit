@@ -3,6 +3,7 @@ import {
   createEngine,
   defineCanonicalEntity,
   defineEngineConfiguration,
+  defineHostContribution,
   defineIntegrationDefinition,
   defineSystem,
   defineSystemEntityContract,
@@ -45,13 +46,19 @@ const sourceOrderContract = defineSystemEntityContract({
   relationships: [],
 });
 
-const integration = defineIntegrationDefinition({
+const hostContribution = defineHostContribution({
   systems: [sourceSystem],
   canonicalEntities: [orderEntity],
   contracts: [sourceOrderContract],
 });
 
-const input = {
+const integration = defineIntegrationDefinition({
+  systems: hostContribution.systems,
+  canonicalEntities: hostContribution.canonicalEntities,
+  contracts: hostContribution.contracts,
+});
+
+const engineConfigurationInput = {
   policy: {
     role: 'http',
     processingIntervalSeconds: 60,
@@ -75,7 +82,7 @@ const input = {
   },
 } satisfies EngineConfigurationInput;
 
-const engine = createEngine(defineEngineConfiguration(input), {
+const engine = createEngine(defineEngineConfiguration(engineConfigurationInput), {
   host: '127.0.0.1',
   port: 0,
 });
