@@ -89,7 +89,6 @@ beforeAll(() => {
     cwd: temporaryRoot,
     stdio: 'pipe',
     timeout: 60_000,
-    timeout: 60_000,
   });
   writeFileSync(path.join(temporaryRoot, 'package.json'), JSON.stringify({
     name: 'bridgekit-engine-consumer',
@@ -192,6 +191,7 @@ describe('packed Engine package', () => {
     ], {
       cwd: temporaryRoot,
       stdio: 'pipe',
+      timeout: 60_000,
     });
 
     const output = execFileSync(process.execPath, [
