@@ -13,9 +13,12 @@ import {
 } from '../engine/persistence/database.js';
 import {
   createEngine,
-  defineEngineConfiguration,
   type Engine,
 } from '../index.js';
+import {
+  defineEngineConfiguration,
+  type ContractRegistry,
+} from '@niceandjunky/bridgekit-engine';
 import { SyncScheduleService } from '../engine/sync/schedule.js';
 import { runCleanupWorker } from '../engine/workers/cleanup-worker.js';
 import { SyncScheduleWorker } from '../engine/workers/sync-schedule-worker.js';
@@ -29,7 +32,6 @@ import {
   runHrEmployeeSync,
 } from '../systems/learning/processes/hr-employee-sync.js';
 import type { ServerRuntime } from '../server.js';
-import type { ContractRegistry } from '../engine/contracts/host-contribution.js';
 import hostContribution from './fixtures/host-process-contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';

@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+import { execFileSync } from 'node:child_process';
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const packageRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+);
+const repositoryRoot = path.resolve(packageRoot, '../..');
+const temporaryRoot = mkdtempSync(
+  path.join(tmpdir(), 'bridgekit-engine-consumer-'),
+);
+const packageArchive = path.join(
+  temporaryRoot,
+  'niceandjunky-bridgekit-engine-0.1.0.tgz',
+);
+
+beforeAll(() => {
+  execFileSync('npm', [
+    'pack',
+    '--workspace',
+    '@niceandjunky/bridgekit-engine',
+    '--pack-destination',
+    temporaryRoot,
+    '--json',
+  ], {
+    cwd: repositoryRoot,
+    stdio: 'pipe',
+  });
+
+  const consumerRoot = path.join(temporaryRoot, 'consumer');
+  execFileSync('npm', [
+    'init',
+    '--yes',
+  ], {
+    cwd: temporaryRoot,
+    stdio: 'pipe',
+  });
+  writeFileSync(path.join(temporaryRoot, 'package.json'), JSON.stringify({
+    name: 'bridgekit-engine-consumer',
+    private: true,
+    type: 'module',
+  }));
+  execFileSync('npm', [
+    'install',
+    packageArchive,
+    '--ignore-scripts',
+    '--no-audit',
+    '--no-fund',
+  ], {
+    cwd: temporaryRoot,
+    stdio: 'pipe',
+  });
+
+  writeFileSync(path.join(temporaryRoot, 'consumer.ts'), `
+    import {
+      defineEngineConfiguration,
+      defineHostContribution,
+      type EngineConfigurationInput,
+    } from '@niceandjunky/bridgekit-engine';
+
+    const contribution = defineHostContribution({
+      systems: [{
+        name: 'orders',
+        label: 'Orders',
+        role: 'source',
+      }],
+    });
+
+    const input: EngineConfigurationInput = {
+      policy: {
+        processingIntervalSeconds: 5,
+        triggerProcessingMaxAttempts: 4,
+        actionDeliveryMaxAttempts: 6,
+        stuckThresholdSeconds: 300,
+        cleanupIntervalSeconds: 60,
+        retentionDays: 30,
+        syncLogRetentionDays: 7,
+        mockOutbound: false,
+      },
+      appDatabase: {
+        type: 'sqlite',
+        connectionString: ':memory:',
+      },
+      systemConnections: {},
+      integration: {
+        systems: contribution.systems,
+      },
+    };
+
+    console.log(defineEngineConfiguration(input).integration.systems[0]?.name);
+  `);
+  writeFileSync(path.join(temporaryRoot, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: {
+      module: 'NodeNext',
+      moduleResolution: 'NodeNext',
+      strict: true,
+      skipLibCheck: true,
+      outDir: consumerRoot,
+      target: 'ES2023',
+    },
+    include: ['consumer.ts'],
+  }));
+});
+
+afterAll(() => {
+  rmSync(temporaryRoot, { force: true, recursive: true });
+});
+
+describe('packed Engine package', () => {
+  it('publishes only the built public surface and license assets', () => {
+    const entries = execFileSync('tar', [
+      '-tzf',
+      packageArchive,
+    ], { encoding: 'utf8' })
+      .trim()
+      .split('\n');
+
+    expect(entries).toEqual(expect.arrayContaining([
+      'package/dist/index.js',
+      'package/dist/index.d.ts',
+      'package/dist/index.js.map',
+      'package/dist/index.d.ts.map',
+      'package/LICENSE',
+      'package/NOTICE',
+      'package/README.md',
+    ]));
+    expect(entries.some((entry) => /(?:test|fixture)/i.test(entry))).toBe(false);
+  });
+
+  it('type-checks and runs a clean consumer through the package root', () => {
+    execFileSync(process.execPath, [
+      path.join(repositoryRoot, 'node_modules/typescript/bin/tsc'),
+      '--project',
+      path.join(temporaryRoot, 'tsconfig.json'),
+    ], {
+      cwd: temporaryRoot,
+      stdio: 'pipe',
+    });
+
+    const output = execFileSync(process.execPath, [
+      path.join(temporaryRoot, 'consumer', 'consumer.js'),
+    ], {
+      cwd: temporaryRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    expect(output.trim()).toBe('orders');
+  });
+
+  it('documents the package root as the only import path', () => {
+    const readme = readFileSync(
+      path.join(packageRoot, 'README.md'),
+      'utf8',
+    );
+
+    expect(readme).toContain('@niceandjunky/bridgekit-engine');
+    expect(readme).not.toMatch(/@niceandjunky\/bridgekit-engine\/.+/);
+  });
+});

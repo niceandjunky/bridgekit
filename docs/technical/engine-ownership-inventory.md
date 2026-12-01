@@ -3,10 +3,11 @@
 > **Audience:** Maintainers verifying the Phase 1 Engine separation and planning
 > the later physical package or repository split.
 
-**Status:** Phase 1 implemented. The production import graph and public exports
-are host-neutral. Bridgekit is currently configured and built as one package,
-while package publication remains deferred and the current HR/Learning Client
-Project remains in this repository.
+**Status:** Phase 2.2 public-contract extraction implemented. The production
+import graph and public exports are host-neutral. Engine Configuration and
+public contribution contracts live in the
+`@niceandjunky/bridgekit-engine` workspace package. Runtime hosting and the
+current HR/Learning Client Project remain in the root package and repository.
 
 ## Scope and ownership categories
 
@@ -218,7 +219,7 @@ ownership design.
 | Phase 2 prerequisite | Required outcome |
 | --- | --- |
 | Split the root lifecycle module from its compatibility host | **Complete:** `createEngine` and the Engine-owned Fastify/Bree lifecycle load without importing `src/env.ts`, `src/systems/*`, or HR/Learning defaults. |
-| Select the physical Engine publication boundary | Decide whether the Engine is a package in this repository or moves to a separate repository, and publish only Engine plus Engine Baseline modules through the Engine API. |
+| Select the physical Engine public-contract boundary | **Complete:** Engine Configuration and public contribution/configuration contracts publish from the `@niceandjunky/bridgekit-engine` workspace package through its package root. Runtime and Engine Baseline extraction remain separate work. |
 | Extract the Client Project composition | Move Client Business modules and its environment/CLI compatibility entry point without changing the public Engine contribution contract. |
 | Extract vendor packages or a client-owned vendor area | Move Vendor Driver modules while retaining explicit Driver contributions and generic Engine Baseline dependencies. |
 | Define package release and validation policy | Choose package names, versioning, release automation, dependency publication order, and an external-client install smoke test. |
@@ -245,5 +246,5 @@ The following are **not** unresolved Phase 2 prerequisites:
   public extension objects.
 - Root exports expose the lifecycle, public contracts, and generic Driver
   primitives only.
-- Phase 2 documentation says that publication, package/repository extraction,
-  and release policy remain deferred.
+- Phase 2 documentation distinguishes the completed public-contract workspace
+  from deferred registry publication, runtime extraction, and release policy.

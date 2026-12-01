@@ -11,6 +11,8 @@ const sourceRoot = path.resolve(
   '..',
 );
 const repositoryRoot = path.resolve(sourceRoot, '..');
+const enginePackageRoot = path.join(repositoryRoot, 'packages/engine');
+const enginePackageSourceRoot = path.join(enginePackageRoot, 'src');
 
 interface SourceModule {
   relativePath: string;
@@ -26,6 +28,7 @@ function collectSourceModules(directory: string): SourceModule[] {
       modules.push(...collectSourceModules(fullPath));
       continue;
     }
+
     if (
       !entry.name.endsWith('.ts')
       || entry.name.endsWith('.test.ts')
@@ -38,6 +41,33 @@ function collectSourceModules(directory: string): SourceModule[] {
     const contents = readFileSync(fullPath, 'utf8');
     modules.push({
       relativePath: relative(fullPath),
+      contents,
+      imports: extractImports(contents),
+    });
+  }
+  return modules;
+}
+
+function collectEnginePackageModules(directory: string): SourceModule[] {
+  const modules: SourceModule[] = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      modules.push(...collectEnginePackageModules(fullPath));
+      continue;
+    }
+    if (
+      !entry.name.endsWith('.ts')
+      || entry.name.endsWith('.test.ts')
+    ) {
+      continue;
+    }
+
+    const contents = readFileSync(fullPath, 'utf8');
+    modules.push({
+      relativePath: path.relative(enginePackageSourceRoot, fullPath)
+        .split(path.sep)
+        .join('/'),
       contents,
       imports: extractImports(contents),
     });
@@ -131,6 +161,9 @@ function referencesProcessGlobal(
 }
 
 const modules = collectSourceModules(sourceRoot);
+const enginePackageModules = collectEnginePackageModules(
+  enginePackageSourceRoot,
+);
 const moduleByPath = new Map(modules.map((module) => [
   module.relativePath,
   module,
@@ -174,6 +207,15 @@ beforeAll(() => {
 });
 
 describe('package exports', () => {
+  it('publishes the Engine package through its root only', () => {
+    const manifest = JSON.parse(readFileSync(
+      path.join(enginePackageRoot, 'package.json'),
+      'utf8',
+    )) as { exports: Record<string, unknown> };
+
+    expect(Object.keys(manifest.exports)).toEqual(['.']);
+  });
+
   it('keeps the built runtime root limited to Engine-owned APIs', async () => {
     const packageRoot = await import('bridgekit');
     const exportNames = Object.keys(packageRoot);
@@ -228,6 +270,30 @@ describe('package exports', () => {
 });
 
 describe('architecture boundaries', () => {
+  it('keeps the Engine contract package independent of Client Business and Vendor Drivers', () => {
+    const forbiddenBareImport =
+      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$)|src\/(?:systems|drivers|adapters)|(?:systems|drivers|adapters)\/)/;
+    const violations = enginePackageModules.flatMap(
+      ({ relativePath, imports }) => imports.flatMap((specifier) => {
+        if (!specifier.startsWith('.')) {
+          return forbiddenBareImport.test(specifier)
+            ? [`${relativePath} -> ${specifier}`]
+            : [];
+        }
+        const resolved = path.resolve(
+          enginePackageSourceRoot,
+          path.posix.dirname(relativePath),
+          specifier.replace(/\.js$/, '.ts'),
+        );
+        return resolved.startsWith(`${enginePackageSourceRoot}${path.sep}`)
+          ? []
+          : [`${relativePath} -> ${specifier}`];
+      }),
+    );
+
+    expect(violations).toEqual([]);
+  });
+
   it('keeps engine-owned modules independent of concrete hosts and vendors', () => {
     const forbiddenHostPaths = /^(systems\/(?:contracts|hr|learning|app)|drivers\/(?:cornerstone|zellis)|adapters\/)/;
     const violations = modules

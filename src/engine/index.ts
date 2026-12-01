@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-export * from './contracts/action-delivery-driver.js';
-export * from './contracts/action-operation.js';
-export * from './contracts/host-contribution.js';
-export * from './engine-configuration.js';
+export * from '@niceandjunky/bridgekit-engine';
 export type {
   Engine,
   EngineRuntimeRole,
