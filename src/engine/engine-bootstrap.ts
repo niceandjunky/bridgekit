@@ -96,6 +96,11 @@ export async function bootstrapEngine(
     operationRegistry,
     contribution.operations,
   );
+  const syncSchedules =
+    configuredSchedules
+    ?? contribution.syncSchedules
+    ?? [];
+  await validateScheduleModules(syncSchedules, contribution);
   const driverRegistry = createActionDeliveryDriverRegistry(
     contribution.drivers,
     configuration.systemConnections,
@@ -121,11 +126,6 @@ export async function bootstrapEngine(
   const connections = initializeSystemConnections(
     configuration.systemConnections,
   );
-  const syncSchedules =
-    configuredSchedules
-    ?? contribution.syncSchedules
-    ?? [];
-  await validateScheduleModules(syncSchedules, contribution);
   const workers = createDefaultWorkerJobs(
     configuration,
     contribution,
@@ -249,10 +249,9 @@ function createDefaultWorkerJobs(
           stuckThresholdSeconds: policy.stuckThresholdSeconds,
           registryConfiguration,
           mappingSystemIds: contribution.mappingSystemIds,
-          processReactionModules:
-            processingModuleRequired && moduleReference !== undefined
-              ? [moduleReference]
-              : [],
+          processReactionModules: moduleReference === undefined
+            ? []
+            : [moduleReference],
         },
       },
     },

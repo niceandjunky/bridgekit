@@ -10,7 +10,7 @@ Project remains in this repository.
 
 ## Scope and ownership categories
 
-The inventory covers the 98 production TypeScript modules under `src/`. It
+The inventory covers the 99 production TypeScript modules under `src/`. It
 excludes `*.test.ts`, end-to-end test files, and `src/__tests__/fixtures/`, which
 are test support rather than production modules.
 
@@ -194,7 +194,7 @@ find src -type f -name '*.ts' \
   | sort
 ```
 
-The current result contains 98 paths. Each path must appear in exactly one
+The current result contains 99 paths. Each path must appear in exactly one
 ownership category above. Then verify the enforced boundaries and published
 surface:
 
