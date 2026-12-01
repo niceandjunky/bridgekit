@@ -1093,7 +1093,7 @@ describe('pluggable architecture runtime e2e', () => {
       fileMustExist: true,
     });
     try {
-      const tar = await waitFor(() => {
+      const action = await waitFor(() => {
         const action = observation.prepare(`
           SELECT status, delivery_attempts
           FROM actions
@@ -1152,7 +1152,7 @@ describe('pluggable architecture runtime e2e', () => {
         http_status: 201,
         response_payload: '{"id":"record-42"}',
       });
-      expect(tar.delivery_attempts).toBe(1);
+      expect(action.delivery_attempts).toBe(1);
       expect(destination.requests).toHaveLength(1);
     } finally {
       observation.close();

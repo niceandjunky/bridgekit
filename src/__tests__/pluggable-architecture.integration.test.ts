@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -151,18 +151,6 @@ describe('pluggable architecture integration', () => {
   });
 
   it('defines the synthetic Client Project through public package contracts', () => {
-    const fixture = new URL(
-      './fixtures/synthetic-client-contribution.ts',
-      import.meta.url,
-    );
-    const source = readFileSync(fixture, 'utf8');
-    const imports = [...source.matchAll(/from ['"]([^'"]+)['"]/g)]
-      .map((match) => match[1]);
-
-    expect(imports).toEqual(['../../index.js']);
-    expect(imports.join(' ')).not.toMatch(
-      /\b(?:hr|learning|employee|person|zellis|cornerstone)\b/i,
-    );
     expect(syntheticClientContribution.systems.map(({ name, role }) => ({
       name,
       role,

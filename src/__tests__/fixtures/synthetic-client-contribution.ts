@@ -3,7 +3,12 @@ import {
   ApiDriver,
   defineHostContribution,
   staticBearerAuthentication,
-} from '../../index.js';
+} from 'bridgekit';
+import { z } from 'zod';
+
+const recordPayloadSchema = z.object({
+  recordId: z.string().min(1),
+});
 
 const contribution = defineHostContribution({
   systems: [{
@@ -17,45 +22,16 @@ const contribution = defineHostContribution({
   }],
   operations: [{
     operation: 'synthetic.createRecord',
-    processOutputSchema: {
-      type: 'object',
-      required: ['operation', 'payload'],
-      additionalProperties: false,
-      properties: {
-        operation: { const: 'synthetic.createRecord' },
-        payload: {
-          type: 'object',
-          required: ['recordId'],
-          additionalProperties: false,
-          properties: {
-            recordId: { type: 'string', minLength: 1 },
-          },
-        },
-      },
-    },
-    driverInputSchema: {
-      type: 'object',
-      required: [
-        'targetSystem',
-        'operation',
-        'payload',
-        'idempotencyKey',
-      ],
-      additionalProperties: false,
-      properties: {
-        targetSystem: { const: 'destination' },
-        operation: { const: 'synthetic.createRecord' },
-        payload: {
-          type: 'object',
-          required: ['recordId'],
-          additionalProperties: false,
-          properties: {
-            recordId: { type: 'string', minLength: 1 },
-          },
-        },
-        idempotencyKey: { type: 'string', minLength: 1 },
-      },
-    },
+    processOutputSchema: z.toJSONSchema(z.object({
+      operation: z.literal('synthetic.createRecord'),
+      payload: recordPayloadSchema,
+    })),
+    driverInputSchema: z.toJSONSchema(z.object({
+      targetSystem: z.literal('destination'),
+      operation: z.literal('synthetic.createRecord'),
+      payload: recordPayloadSchema,
+      idempotencyKey: z.string().min(1),
+    })),
   }],
   processes: [{
     name: 'synthetic-create-record',
