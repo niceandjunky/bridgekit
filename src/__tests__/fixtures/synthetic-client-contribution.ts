@@ -3,7 +3,7 @@ import {
   ApiDriver,
   defineHostContribution,
   staticBearerAuthentication,
-} from 'bridgekit';
+} from '../../index.js';
 import { z } from 'zod';
 
 const recordPayloadSchema = z.object({
