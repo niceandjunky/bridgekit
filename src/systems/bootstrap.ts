@@ -23,7 +23,6 @@ import {
   validateEngineConnectionReferences,
   type EngineConfiguration,
   type EngineConfigurationInput,
-  type EngineRuntimePolicy,
 } from '../engine/engine-configuration.js';
 import type {
   ContractRegistry,
@@ -50,7 +49,6 @@ import type {
 import {
   createActionDeliveryDriverRegistry,
   type ActionDeliveryDriverRegistry,
-  type SystemConnectionAvailability,
 } from '../engine/contracts/action-delivery-driver.js';
 import {
   mergeEntityPersistenceContributions,
@@ -62,6 +60,11 @@ import type {
 import {
   SyncScheduleService,
 } from '../engine/sync/schedule.js';
+import {
+  createEngineWorkerJobs,
+  engineWorkerRoot,
+  type EngineWorkerJob,
+} from '../engine/worker-jobs.js';
 
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
@@ -98,15 +101,7 @@ export type SystemConnectionState =
 
 type BootstrapLogger = Pick<Console, 'info' | 'warn' | 'error'>;
 
-export interface BootstrapWorker {
-  name: string;
-  path: string;
-  interval: number;
-  worker?: {
-    execArgv?: string[];
-    workerData: Readonly<Record<string, unknown>>;
-  };
-}
+export type BootstrapWorker = EngineWorkerJob;
 
 export interface WorkerScheduler {
   start(): Promise<void>;
@@ -168,156 +163,11 @@ export interface BootstrapOptions {
 }
 
 const modulePath = fileURLToPath(import.meta.url);
-const workerRoot = path.join(path.dirname(modulePath), '../engine/workers');
 const workerExtension = path.extname(modulePath);
 const bridgekitContributionModule = path.join(
   path.dirname(modulePath),
   `contribution${workerExtension}`,
 );
-
-function createDefaultWorkerJobs(
-  systemConfigs: SystemConfigs,
-  operationRegistry: ActionOperationRegistry,
-  mockOutbound: boolean,
-  policy: EngineRuntimePolicy,
-  systemConnectionAvailability: SystemConnectionAvailability,
-  mappingSystemIds: Readonly<Record<string, string>>,
-  registryConfiguration?: RegistryConfiguration,
-  processReactionModule?: string,
-  actionDeliveryDriverModule?: string,
-  syncSchedules: readonly SyncScheduleDefinition[] = [],
-  includeCompatibilityContribution = true,
-  syncBootstrapProcessModule?: string,
-  syncProcessModule?: string,
-): readonly BootstrapWorker[] {
-  const appConfig = systemConfigs.app;
-  if (!appConfig) {
-    throw new Error('APP system configuration is required for worker data');
-  }
-  if (appConfig.type !== 'sqlite') {
-    throw new Error('APP system connection must use sqlite');
-  }
-  const appConnection = appConfig.connectionString;
-  const systemConnections = Object.fromEntries(
-    Object.entries(systemConfigs).filter(([name]) => name !== 'app'),
-  );
-  const jobs: BootstrapWorker[] = [
-    {
-      name: 'processing-worker',
-      path: path.join(workerRoot, `processing-worker${workerExtension}`),
-      interval: policy.processingIntervalSeconds * 1000,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: appConnection,
-          driver: appConfig.type,
-          processingIntervalSeconds: policy.processingIntervalSeconds,
-          operationContracts: operationRegistry.serialize(),
-          triggerProcessingMaxAttempts:
-            policy.triggerProcessingMaxAttempts,
-          stuckThresholdSeconds: policy.stuckThresholdSeconds,
-          registryConfiguration: registryConfiguration ?? {
-            systems: [],
-            canonicalEntities: [],
-            contracts: [],
-            transforms: [],
-          },
-          mappingSystemIds,
-          processReactionModules: [
-            ...(includeCompatibilityContribution
-              ? [bridgekitContributionModule]
-              : []),
-            ...(processReactionModule === undefined
-              ? []
-              : [processReactionModule]),
-          ],
-        },
-      },
-    },
-    {
-      name: 'action-delivery-worker',
-      path: path.join(
-        workerRoot,
-        `action-delivery-worker${workerExtension}`,
-      ),
-      interval: policy.processingIntervalSeconds * 1000,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: appConnection,
-          driver: appConfig.type,
-          systemConnections,
-          actionDeliveryDriverModules: [
-            ...(includeCompatibilityContribution
-              ? [bridgekitContributionModule]
-              : []),
-            ...(actionDeliveryDriverModule === undefined
-              ? []
-              : [actionDeliveryDriverModule]),
-          ],
-          hostContributionModules: [
-            ...(includeCompatibilityContribution
-              ? [bridgekitContributionModule]
-              : []),
-            ...(processReactionModule === undefined
-              ? []
-              : [processReactionModule]),
-          ],
-          mockOutbound,
-          operationContracts: operationRegistry.serialize(),
-          actionDeliveryMaxAttempts: policy.actionDeliveryMaxAttempts,
-          stuckThresholdSeconds: policy.stuckThresholdSeconds,
-          systemConnectionAvailability,
-          mappingSystemIds,
-        },
-      },
-    },
-    {
-      name: 'cleanup-worker',
-      path: path.join(workerRoot, `cleanup-worker${workerExtension}`),
-      interval: policy.cleanupIntervalSeconds * 1000,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: appConnection,
-          driver: appConfig.type,
-          retentionDays: policy.retentionDays,
-          syncRetentionDays: policy.syncLogRetentionDays,
-        },
-      },
-    },
-  ];
-  if (syncSchedules.length > 0) {
-    jobs.push({
-      name: 'sync-schedule-worker',
-      path: path.join(
-        workerRoot,
-        `sync-schedule-worker${workerExtension}`,
-      ),
-      interval: policy.processingIntervalSeconds * 1000,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: appConnection,
-          schedules: syncSchedules,
-          systemConnections,
-          bootstrapProcessModule: syncBootstrapProcessModule
-            ?? path.join(
-              path.dirname(modulePath),
-              `bootstrap-process${workerExtension}`,
-            ),
-          syncProcessModule: syncProcessModule
-            ?? path.join(
-              path.dirname(modulePath),
-              `learning/processes/hr-employee-sync${workerExtension}`,
-            ),
-        },
-      },
-    });
-  }
-
-  return jobs;
-}
 
 const defaultDependencies: BootstrapDependencies = {
   createContractRegistry: (configuration) => {
@@ -745,12 +595,28 @@ export async function bootstrap(
     }
   }
 
+  const appConfig = systemConfigs.app;
+  if (appConfig === undefined || appConfig.type !== 'sqlite') {
+    throw new Error('APP system connection must configure SQLite for workers');
+  }
+  const compatibilityModules = engineConfiguration === undefined
+    ? [bridgekitContributionModule]
+    : [];
+  const processReactionModule = contributionRequiresProcessingModule(
+    contribution,
+  )
+    ? options.processReactionModule ?? contribution?.contributionModule
+    : undefined;
+  const actionDeliveryDriverModule = contribution?.drivers.length
+    ? options.actionDeliveryDriverModule ?? contribution.contributionModule
+    : undefined;
   const workers = options.workerJobs
-    ?? createDefaultWorkerJobs(
-      systemConfigs,
-      operationRegistry,
-      mockOutbound,
-      engineConfiguration?.policy ?? {
+    ?? createEngineWorkerJobs({
+      appDatabase: appConfig,
+      systemConnections: Object.fromEntries(
+        Object.entries(systemConfigs).filter(([name]) => name !== 'app'),
+      ),
+      policy: engineConfiguration?.policy ?? {
         role: 'all',
         processingIntervalSeconds:
           compatibilityEnvironment!.config.processingIntervalSeconds,
@@ -767,7 +633,8 @@ export async function bootstrap(
           compatibilityEnvironment!.config.syncLogRetentionDays,
         mockOutbound,
       },
-      Object.fromEntries(
+      operationContracts: operationRegistry.serialize(),
+      systemConnectionAvailability: Object.fromEntries(
         Object.entries(connections).map(([name, state]) => [
           name,
           state.status === 'connected'
@@ -775,23 +642,45 @@ export async function bootstrap(
             : { status: 'unavailable' as const, error: state.error },
         ]),
       ),
-      contribution?.mappingSystemIds ?? {},
-      engineConfiguration === undefined
-        ? undefined
-        : workerRegistryConfiguration,
-      contributionRequiresProcessingModule(contribution)
-        ? options.processReactionModule
-          ?? contribution?.contributionModule
-        : undefined,
-      contribution?.drivers.length
-        ? options.actionDeliveryDriverModule
-          ?? contribution?.contributionModule
-        : undefined,
+      registryConfiguration: workerRegistryConfiguration ?? {
+        systems: [],
+        canonicalEntities: [],
+        contracts: [],
+        transforms: [],
+      },
+      mappingSystemIds: contribution?.mappingSystemIds ?? {},
+      processReactionModules: [
+        ...compatibilityModules,
+        ...(processReactionModule === undefined
+          ? []
+          : [processReactionModule]),
+      ],
+      actionDeliveryDriverModules: [
+        ...compatibilityModules,
+        ...(actionDeliveryDriverModule === undefined
+          ? []
+          : [actionDeliveryDriverModule]),
+      ],
+      hostContributionModules: [
+        ...compatibilityModules,
+        ...(processReactionModule === undefined
+          ? []
+          : [processReactionModule]),
+      ],
       syncSchedules,
-      engineConfiguration === undefined,
-      engineConfiguration?.integration.syncBootstrapProcessModule,
-      engineConfiguration?.integration.syncProcessModule,
-    );
+      syncBootstrapProcessModule:
+        engineConfiguration?.integration.syncBootstrapProcessModule
+        ?? path.join(
+          path.dirname(modulePath),
+          `bootstrap-process${workerExtension}`,
+        ),
+      syncProcessModule:
+        engineConfiguration?.integration.syncProcessModule
+        ?? path.join(
+          path.dirname(modulePath),
+          `learning/processes/hr-employee-sync${workerExtension}`,
+        ),
+    });
   const syncScheduleService = new SyncScheduleService(database);
   for (const definition of syncSchedules) {
     try {
@@ -809,7 +698,7 @@ export async function bootstrap(
   let scheduler: WorkerScheduler | undefined;
   try {
     scheduler = dependencies.createWorkerScheduler({
-      root: workerRoot,
+      root: engineWorkerRoot,
       jobs: workers,
     });
     if (options.startWorkers !== false) {

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
-import Fastify from 'fastify';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -554,7 +553,7 @@ describe('bootstrap integration', () => {
     expect(sourceTables).toEqual([]);
   });
 
-  it('bootstraps before the server is created', async () => {
+  it('bootstraps before the server accepts requests', async () => {
     const order: string[] = [];
     const runtime = await main({
       host: '127.0.0.1',
@@ -577,14 +576,10 @@ describe('bootstrap integration', () => {
         });
         return context;
       },
-      createServer: () => {
-        order.push('server');
-        return Fastify();
-      },
     });
 
-    expect(order).toEqual(['bootstrap', 'server']);
-    expect(runtime.fastify.server.listening).toBe(true);
+    expect(order).toEqual(['bootstrap']);
+    expect((await fetch(`${runtime.baseUrl}/health`)).status).toBe(200);
 
     await runtime.close();
   });

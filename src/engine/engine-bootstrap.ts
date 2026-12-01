@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Bree from 'bree';
 import Database from 'better-sqlite3';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type {
   RegistryConfiguration,
 } from './contracts/contract-types.js';
@@ -34,6 +32,10 @@ import {
 } from './persistence/database.js';
 import { SyncScheduleService } from './sync/schedule.js';
 import type { EngineConfiguration } from './engine-configuration.js';
+import {
+  createEngineWorkerJobs,
+  engineWorkerRoot,
+} from './worker-jobs.js';
 
 export interface EngineBootstrapContext {
   database: DatabaseConnection;
@@ -43,25 +45,11 @@ export interface EngineBootstrapContext {
   };
 }
 
-interface BootstrapWorker {
-  name: string;
-  path: string;
-  interval: number;
-  worker?: {
-    execArgv?: string[];
-    workerData: Readonly<Record<string, unknown>>;
-  };
-}
-
 interface SystemConnectionState {
   status: 'connected' | 'unavailable';
   connection?: unknown;
   error?: string;
 }
-
-const modulePath = fileURLToPath(import.meta.url);
-const workerRoot = path.join(path.dirname(modulePath), 'workers');
-const workerExtension = path.extname(modulePath);
 
 export async function bootstrapEngine(
   configuration: EngineConfiguration,
@@ -126,14 +114,32 @@ export async function bootstrapEngine(
   const connections = initializeSystemConnections(
     configuration.systemConnections,
   );
-  const workers = createDefaultWorkerJobs(
-    configuration,
-    contribution,
-    operationRegistry,
-    connectionAvailability(connections),
-    workerRegistryConfiguration,
+  const moduleReference = contribution.contributionModule;
+  const processingModuleRequired =
+    contributionRequiresProcessingModule(contribution);
+  const workers = createEngineWorkerJobs({
+    appDatabase: configuration.appDatabase,
+    systemConnections: configuration.systemConnections,
+    policy: configuration.policy,
+    operationContracts: operationRegistry.serialize(),
+    systemConnectionAvailability: connectionAvailability(connections),
+    registryConfiguration: workerRegistryConfiguration,
+    mappingSystemIds: contribution.mappingSystemIds,
+    processReactionModules: moduleReference === undefined
+      ? []
+      : [moduleReference],
+    actionDeliveryDriverModules:
+      contribution.drivers.length > 0 && moduleReference !== undefined
+        ? [moduleReference]
+        : [],
+    hostContributionModules:
+      processingModuleRequired && moduleReference !== undefined
+        ? [moduleReference]
+        : [],
     syncSchedules,
-  );
+    syncBootstrapProcessModule: contribution.syncBootstrapProcessModule,
+    syncProcessModule: contribution.syncProcessModule,
+  });
   const syncScheduleService = new SyncScheduleService(database);
   try {
     for (const definition of syncSchedules) {
@@ -146,7 +152,7 @@ export async function bootstrapEngine(
 
   try {
     const bree = new Bree({
-      root: workerRoot,
+      root: engineWorkerRoot,
       jobs: [...workers],
     });
     const start = bree.start.bind(bree);
@@ -217,111 +223,6 @@ async function validateScheduleModules(
       `Sync process module ${contribution.syncProcessModule} does not export processSyncClaim`,
     );
   }
-}
-
-function createDefaultWorkerJobs(
-  configuration: EngineConfiguration,
-  contribution: HostContribution,
-  operationRegistry: ActionOperationRegistry,
-  systemConnectionAvailability: SystemConnectionAvailability,
-  registryConfiguration: RegistryConfiguration,
-  syncSchedules: readonly SyncScheduleDefinition[],
-): readonly BootstrapWorker[] {
-  const policy = configuration.policy;
-  const moduleReference = contribution.contributionModule;
-  const processingModuleRequired = contributionRequiresProcessingModule(
-    contribution,
-  );
-  const jobs: BootstrapWorker[] = [
-    {
-      name: 'processing-worker',
-      path: path.join(workerRoot, `processing-worker${workerExtension}`),
-      interval: policy.processingIntervalSeconds * 1000,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: configuration.appDatabase.connectionString,
-          driver: configuration.appDatabase.type,
-          processingIntervalSeconds: policy.processingIntervalSeconds,
-          operationContracts: operationRegistry.serialize(),
-          triggerProcessingMaxAttempts:
-            policy.triggerProcessingMaxAttempts,
-          stuckThresholdSeconds: policy.stuckThresholdSeconds,
-          registryConfiguration,
-          mappingSystemIds: contribution.mappingSystemIds,
-          processReactionModules: moduleReference === undefined
-            ? []
-            : [moduleReference],
-        },
-      },
-    },
-    {
-      name: 'action-delivery-worker',
-      path: path.join(
-        workerRoot,
-        `action-delivery-worker${workerExtension}`,
-      ),
-      interval: policy.processingIntervalSeconds * 1000,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: configuration.appDatabase.connectionString,
-          driver: configuration.appDatabase.type,
-          systemConnections: configuration.systemConnections,
-          actionDeliveryDriverModules:
-            contribution.drivers.length > 0
-              && moduleReference !== undefined
-              ? [moduleReference]
-              : [],
-          hostContributionModules:
-            processingModuleRequired && moduleReference !== undefined
-              ? [moduleReference]
-              : [],
-          mockOutbound: policy.mockOutbound,
-          operationContracts: operationRegistry.serialize(),
-          actionDeliveryMaxAttempts: policy.actionDeliveryMaxAttempts,
-          stuckThresholdSeconds: policy.stuckThresholdSeconds,
-          systemConnectionAvailability,
-          mappingSystemIds: contribution.mappingSystemIds,
-        },
-      },
-    },
-    {
-      name: 'cleanup-worker',
-      path: path.join(workerRoot, `cleanup-worker${workerExtension}`),
-      interval: policy.cleanupIntervalSeconds * 1000,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: configuration.appDatabase.connectionString,
-          driver: configuration.appDatabase.type,
-          retentionDays: policy.retentionDays,
-          syncRetentionDays: policy.syncLogRetentionDays,
-        },
-      },
-    },
-  ];
-  if (syncSchedules.length > 0) {
-    jobs.push({
-      name: 'sync-schedule-worker',
-      path: path.join(
-        workerRoot,
-        `sync-schedule-worker${workerExtension}`,
-      ),
-      interval: policy.processingIntervalSeconds * 1000,
-      worker: {
-        ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
-        workerData: {
-          dbPath: configuration.appDatabase.connectionString,
-          schedules: syncSchedules,
-          systemConnections: configuration.systemConnections,
-          bootstrapProcessModule: contribution.syncBootstrapProcessModule,
-          syncProcessModule: contribution.syncProcessModule,
-        },
-      },
-    });
-  }
-  return jobs;
 }
 
 function initializeSystemConnections(

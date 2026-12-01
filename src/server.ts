@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { FastifyInstance } from 'fastify';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import {
@@ -8,7 +7,6 @@ import {
 } from './env.js';
 import {
   bootstrap,
-  type BootstrapContext,
 } from './systems/bootstrap.js';
 import type { EngineConfiguration } from './engine/engine-configuration.js';
 import { defineEngineConfiguration } from './engine/engine-configuration.js';
@@ -30,6 +28,11 @@ export {
   createEngine,
   type CreateEngineOptions,
 } from './engine/engine-runtime.js';
+
+type CompatibilityBootstrapContext = Pick<
+  Awaited<ReturnType<typeof bootstrap>>,
+  'database' | 'scheduler'
+>;
 
 const modulePath = fileURLToPath(import.meta.url);
 const moduleExtension = path.extname(modulePath);
@@ -91,7 +94,7 @@ export function createCompatibilityEngineConfiguration(
   });
 }
 
-export interface MainOptions {
+interface MainOptions {
   bootstrapApplication?: (
     options: {
       startWorkers: false;
@@ -99,10 +102,9 @@ export interface MainOptions {
       policies: readonly SyncPolicy[];
       syncSchedules?: readonly SyncScheduleDefinition[];
     },
-  ) => Promise<BootstrapContext>;
+  ) => Promise<CompatibilityBootstrapContext>;
   configuration?: EngineConfiguration;
   environment?: Readonly<Record<string, string | undefined>>;
-  createServer?: () => FastifyInstance;
   host?: string;
   port?: number;
   registerSignalHandlers?: boolean;
@@ -110,8 +112,7 @@ export interface MainOptions {
 }
 
 export interface ServerRuntime {
-  bootstrapContext: BootstrapContext;
-  fastify: FastifyInstance;
+  baseUrl: string;
   close(): Promise<void>;
 }
 
@@ -171,8 +172,6 @@ export async function main(
 
   try {
     await engine.start();
-    const bootstrapContext =
-      runtime.bootstrapContext() as BootstrapContext;
     const httpRuntime = runtime.httpRuntime();
 
     if (options.registerSignalHandlers !== false) {
@@ -202,8 +201,7 @@ export async function main(
     }
 
     return {
-      bootstrapContext,
-      fastify: httpRuntime.fastify,
+      baseUrl: httpRuntime.baseUrl,
       close,
     };
   } catch (error) {

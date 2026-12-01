@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { AddressInfo } from 'node:net';
 import type { EngineConfiguration } from './engine-configuration.js';
 import type {
   SyncScheduleDefinition,
@@ -102,7 +103,7 @@ export class Engine extends EngineLifecycle {
 }
 
 interface HttpRuntime {
-  fastify: FastifyInstance;
+  baseUrl: string;
   close(): Promise<void>;
 }
 
@@ -167,7 +168,26 @@ async function startHttpRuntime(
     await fastify.listen({ port, host });
     console.log(`[bootstrap] Fastify server listening on http://${host}:${port}`);
 
-    return { fastify, close };
+    const address = fastify.server.address();
+    if (address === null) {
+      throw new Error('HTTP server did not expose a bound address');
+    }
+    let addressHost: string;
+    if (typeof address === 'string') {
+      addressHost = address;
+    } else {
+      const boundAddress = address as AddressInfo;
+      const host = boundAddress.address === '::'
+        || boundAddress.address === '0.0.0.0'
+        ? '127.0.0.1'
+        : boundAddress.address;
+      addressHost = `${host.includes(':') ? `[${host}]` : host}:${boundAddress.port}`;
+    }
+
+    return {
+      baseUrl: `http://${addressHost}`,
+      close,
+    };
   } catch (error) {
     try {
       await close();
