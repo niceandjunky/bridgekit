@@ -11,9 +11,10 @@ current HR/Learning Client Project remain in the root package and repository.
 
 ## Scope and ownership categories
 
-The inventory covers the 99 production TypeScript modules under `src/`. It
-excludes `*.test.ts`, end-to-end test files, and `src/__tests__/fixtures/`, which
-are test support rather than production modules.
+The inventory covers the production TypeScript modules under `src/` and the
+extracted public-contract modules under `packages/engine/src/`. It excludes
+`*.test.ts`, end-to-end test files, and `src/__tests__/fixtures/`, which are test
+support rather than production modules.
 
 | Category | Ownership rule |
 | --- | --- |
@@ -26,6 +27,31 @@ Assignments describe the module's Phase 2 destination, not only its present
 directory. The Engine lifecycle and Fastify/Bree host now live below
 `src/engine/`. `src/server.ts` is the Client Business compatibility composition
 entry point and supplies environment parsing plus HR/Learning defaults.
+
+## Engine public-contract package
+
+- `packages/engine/src/index.ts`
+- `packages/engine/src/engine-configuration.ts`
+- `packages/engine/src/contracts/action-delivery-driver.ts`
+- `packages/engine/src/contracts/action-operation.ts`
+- `packages/engine/src/contracts/app-client.ts`
+- `packages/engine/src/contracts/contract-factories.ts`
+- `packages/engine/src/contracts/contract-registry.ts`
+- `packages/engine/src/contracts/contract-schemas.ts`
+- `packages/engine/src/contracts/contract-types.ts`
+- `packages/engine/src/contracts/desire-generation.ts`
+- `packages/engine/src/contracts/entity-persistence.ts`
+- `packages/engine/src/contracts/host-contribution.ts`
+- `packages/engine/src/contracts/polling-persistence.ts`
+- `packages/engine/src/contracts/process-reaction.ts`
+- `packages/engine/src/contracts/reconciliation-persistence.ts`
+- `packages/engine/src/contracts/schema-helpers.ts`
+- `packages/engine/src/contracts/sync-persistence.ts`
+- `packages/engine/src/contracts/sync-schedule.ts`
+
+The matching files below `src/engine/contracts/` and
+`src/engine/engine-configuration.ts` are temporary compatibility re-export
+shims for the root package.
 
 ## Engine
 
@@ -193,11 +219,13 @@ find src -type f -name '*.ts' \
   ! -name '*.test.ts' \
   ! -path '*/__tests__/*' -print \
   | sort
+find packages/engine/src -type f -name '*.ts' \
+  ! -name '*.test.ts' -print \
+  | sort
 ```
 
-The current result contains 99 paths. Each path must appear in exactly one
-ownership category above. Then verify the enforced boundaries and published
-surface:
+Each path must appear in exactly one ownership category above. Then verify the
+enforced boundaries and published surface:
 
 ```bash
 MOCK_OUTBOUND=true npx vitest run src/engine/architecture-boundaries.test.ts

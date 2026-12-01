@@ -23,6 +23,49 @@ const packageArchive = path.join(
   temporaryRoot,
   'niceandjunky-bridgekit-engine-0.1.0.tgz',
 );
+const publicRuntimeExports = [
+  'ActionDeliveryDriverRegistry',
+  'ActionOperationContractError',
+  'ActionOperationRegistry',
+  'AppClientError',
+  'EntityPersistenceRegistry',
+  'ProcessReactionRegistry',
+  'canonicalEntityDefinitionSchema',
+  'canonicalFieldSchema',
+  'canonicalScalarTypes',
+  'compareSourceVersions',
+  'createActionDeliveryDriverRegistry',
+  'createContractRegistry',
+  'createEntityPersistenceContribution',
+  'defineCanonicalEntity',
+  'defineEngineConfiguration',
+  'defineHostContribution',
+  'defineIntegrationDefinition',
+  'defineMappingTransform',
+  'defineSystem',
+  'defineSystemEntityContract',
+  'emptyEntityPersistenceContribution',
+  'getEntityPersistenceContribution',
+  'mappingTransformDefinitionSchema',
+  'mergeEntityPersistenceContributions',
+  'normalisationPolicies',
+  'parseObservationMetadata',
+  'registerActionOperationContributions',
+  'registerProcessReactionContributions',
+  'runEntityPersistenceMigrations',
+  'serializableActionOperationContractSchema',
+  'sourceVersionFromObservation',
+  'syncRecurrenceSchema',
+  'syncScheduleDefinitionSchema',
+  'systemConnectionAvailabilitySchema',
+  'systemConnectionsSchema',
+  'systemDefinitionSchema',
+  'systemEntityContractSchema',
+  'validateEngineConfiguration',
+  'validateEngineConnectionReferences',
+  'validateHostContribution',
+  'validateHostDriverContributions',
+];
 
 beforeAll(() => {
   execFileSync('npm', [
@@ -166,5 +209,20 @@ describe('packed Engine package', () => {
 
     expect(readme).toContain('@niceandjunky/bridgekit-engine');
     expect(readme).not.toMatch(/@niceandjunky\/bridgekit-engine\/.+/);
+  });
+
+  it('matches the documented runtime export allowlist', () => {
+    const modulePath = path.join(temporaryRoot, 'public-exports.mjs');
+    writeFileSync(modulePath, `
+      import * as enginePublic from '@niceandjunky/bridgekit-engine';
+      console.log(JSON.stringify(Object.keys(enginePublic).sort()));
+    `);
+
+    const output = execFileSync(process.execPath, [modulePath], {
+      cwd: temporaryRoot,
+      encoding: 'utf8',
+    });
+
+    expect(JSON.parse(output) as unknown).toEqual(publicRuntimeExports.sort());
   });
 });

@@ -5,7 +5,7 @@ Client Projects.
 
 ## Supported import
 
-Import the complete supported API from the package root:
+Import the supported API from the package root:
 
 ```ts
 import {
@@ -16,17 +16,41 @@ import {
 
 The package does not publish or support deep import paths.
 
-## Public API
+## Public values
 
-The package root exposes:
+- **Configuration:** `defineEngineConfiguration`,
+  `validateEngineConfiguration`, `validateEngineConnectionReferences`.
+- **Host Contribution:** `defineHostContribution`,
+  `defineIntegrationDefinition`, `getEntityPersistenceContribution`,
+  `validateHostContribution`, `validateHostDriverContributions`.
+- **Definitions and registries:** `defineCanonicalEntity`, `defineSystem`,
+  `defineSystemEntityContract`, `defineMappingTransform`,
+  `createContractRegistry`, `ActionOperationRegistry`,
+  `ActionOperationContractError`, `ProcessReactionRegistry`,
+  `ActionDeliveryDriverRegistry`, `EntityPersistenceRegistry`.
+- **Contribution construction:** `registerActionOperationContributions`,
+  `registerProcessReactionContributions`,
+  `createActionDeliveryDriverRegistry`,
+  `createEntityPersistenceContribution`,
+  `emptyEntityPersistenceContribution`,
+  `mergeEntityPersistenceContributions`,
+  `runEntityPersistenceMigrations`.
+- **Configuration schemas:** `systemConnectionsSchema`,
+  `systemConnectionAvailabilitySchema`,
+  `serializableActionOperationContractSchema`,
+  `canonicalFieldSchema`, `canonicalEntityDefinitionSchema`,
+  `systemDefinitionSchema`, `systemEntityContractSchema`,
+  `mappingTransformDefinitionSchema`, `syncRecurrenceSchema`,
+  `syncScheduleDefinitionSchema`.
+- **Contract constants and utilities:** `canonicalScalarTypes`,
+  `normalisationPolicies`, `compareSourceVersions`,
+  `parseObservationMetadata`, `sourceVersionFromObservation`,
+  `AppClientError`.
 
-- Engine Configuration validation and types;
-- Host Contribution and Integration Definition validation and types;
-- System, Canonical Entity, System Entity Contract, and Mapping Transform
-  definition helpers;
-- public registries and persistence contribution contracts;
-- Process Reaction, Action Delivery, Action Operation, polling, reconciliation,
-  desire-generation, and synchronization contracts.
+The package also exports the TypeScript types associated with Engine
+Configuration, Host Contribution, definitions, registries, Process Reactions,
+Action Delivery, entity persistence, polling, reconciliation, desire
+generation, and synchronization.
 
 Runtime hosting implementations and Client Project composition remain owned by
 the Bridgekit host package. Callback-bearing contributions use explicit host
