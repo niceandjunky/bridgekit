@@ -1,0 +1,31 @@
+{
+  "name": "@niceandjunky/bridgekit-engine",
+  "version": "0.1.0",
+  "description": "Public configuration and contribution contracts for the Bridgekit Engine",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

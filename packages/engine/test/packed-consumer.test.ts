@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+import { execFileSync } from 'node:child_process';
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const packageRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+);
+const repositoryRoot = path.resolve(packageRoot, '../..');
+const temporaryRoot = mkdtempSync(
+  path.join(tmpdir(), 'bridgekit-engine-consumer-'),
+);
+const packageArchive = path.join(
+  temporaryRoot,
+  'niceandjunky-bridgekit-engine-0.1.0.tgz',
+);
+const publicRuntimeExports = [
+  'ActionDeliveryDriverRegistry',
+  'ActionOperationContractError',
+  'ActionOperationRegistry',
+  'AppClientError',
+  'EntityPersistenceRegistry',
+  'ProcessReactionRegistry',
+  'canonicalEntityDefinitionSchema',
+  'canonicalFieldSchema',
+  'canonicalScalarTypes',
+  'compareSourceVersions',
+  'createActionDeliveryDriverRegistry',
+  'createContractRegistry',
+  'createEntityPersistenceContribution',
+  'defineCanonicalEntity',
+  'defineEngineConfiguration',
+  'defineHostContribution',
+  'defineIntegrationDefinition',
+  'defineMappingTransform',
+  'defineSystem',
+  'defineSystemEntityContract',
+  'emptyEntityPersistenceContribution',
+  'getEntityPersistenceContribution',
+  'mappingTransformDefinitionSchema',
+  'mergeEntityPersistenceContributions',
+  'normalisationPolicies',
+  'parseObservationMetadata',
+  'registerActionOperationContributions',
+  'registerProcessReactionContributions',
+  'runEntityPersistenceMigrations',
+  'serializableActionOperationContractSchema',
+  'sourceVersionFromObservation',
+  'syncRecurrenceSchema',
+  'syncScheduleDefinitionSchema',
+  'systemConnectionAvailabilitySchema',
+  'systemConnectionsSchema',
+  'systemDefinitionSchema',
+  'systemEntityContractSchema',
+  'validateEngineConfiguration',
+  'validateEngineConnectionReferences',
+  'validateHostContribution',
+  'validateHostDriverContributions',
+];
+
+beforeAll(() => {
+  execFileSync('npm', [
+    'pack',
+    '--workspace',
+    '@niceandjunky/bridgekit-engine',
+    '--pack-destination',
+    temporaryRoot,
+    '--json',
+  ], {
+    cwd: repositoryRoot,
+    stdio: 'pipe',
+    timeout: 60_000,
+  });
+
+  const consumerRoot = path.join(temporaryRoot, 'consumer');
+  execFileSync('npm', [
+    'init',
+    '--yes',
+  ], {
+    cwd: temporaryRoot,
+    stdio: 'pipe',
+    timeout: 60_000,
+  });
+  writeFileSync(path.join(temporaryRoot, 'package.json'), JSON.stringify({
+    name: 'bridgekit-engine-consumer',
+    private: true,
+    type: 'module',
+  }));
+  execFileSync('npm', [
+    'install',
+    packageArchive,
+    '--ignore-scripts',
+    '--no-audit',
+    '--no-fund',
+  ], {
+    cwd: temporaryRoot,
+    stdio: 'pipe',
+    timeout: 60_000,
+  });
+
+  writeFileSync(path.join(temporaryRoot, 'consumer.ts'), `
+    import {
+      defineEngineConfiguration,
+      defineHostContribution,
+      type EngineConfigurationInput,
+    } from '@niceandjunky/bridgekit-engine';
+
+    const contribution = defineHostContribution({
+      systems: [{
+        name: 'orders',
+        label: 'Orders',
+        role: 'source',
+      }],
+    });
+
+    const input: EngineConfigurationInput = {
+      policy: {
+        processingIntervalSeconds: 5,
+        triggerProcessingMaxAttempts: 4,
+        actionDeliveryMaxAttempts: 6,
+        stuckThresholdSeconds: 300,
+        cleanupIntervalSeconds: 60,
+        retentionDays: 30,
+        syncLogRetentionDays: 7,
+        mockOutbound: false,
+      },
+      appDatabase: {
+        type: 'sqlite',
+        connectionString: ':memory:',
+      },
+      systemConnections: {},
+      integration: {
+        systems: contribution.systems,
+      },
+    };
+
+    console.log(defineEngineConfiguration(input).integration.systems[0]?.name);
+  `);
+  writeFileSync(path.join(temporaryRoot, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: {
+      module: 'NodeNext',
+      moduleResolution: 'NodeNext',
+      strict: true,
+      skipLibCheck: true,
+      outDir: consumerRoot,
+      target: 'ES2023',
+    },
+    include: ['consumer.ts'],
+  }));
+}, 60_000);
+
+afterAll(() => {
+  rmSync(temporaryRoot, { force: true, recursive: true });
+});
+
+describe('packed Engine package', () => {
+  it('publishes only the built public surface and license assets', () => {
+    const entries = execFileSync('tar', [
+      '-tzf',
+      packageArchive,
+    ], {
+      encoding: 'utf8',
+      timeout: 60_000,
+    })
+      .trim()
+      .split('\n');
+
+    expect(entries).toEqual(expect.arrayContaining([
+      'package/dist/index.js',
+      'package/dist/index.d.ts',
+      'package/dist/index.js.map',
+      'package/dist/index.d.ts.map',
+      'package/LICENSE',
+      'package/NOTICE',
+      'package/README.md',
+    ]));
+    expect(entries.some((entry) => /(?:test|fixture)/i.test(entry))).toBe(false);
+  }, 60_000);
+
+  it('type-checks and runs a clean consumer through the package root', () => {
+    execFileSync(process.execPath, [
+      path.join(repositoryRoot, 'node_modules/typescript/bin/tsc'),
+      '--project',
+      path.join(temporaryRoot, 'tsconfig.json'),
+    ], {
+      cwd: temporaryRoot,
+      stdio: 'pipe',
+      timeout: 60_000,
+    });
+
+    const output = execFileSync(process.execPath, [
+      path.join(temporaryRoot, 'consumer', 'consumer.js'),
+    ], {
+      cwd: temporaryRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
+    });
+
+    expect(output.trim()).toBe('orders');
+  }, 60_000);
+
+  it('documents the package root as the only import path', () => {
+    const readme = readFileSync(
+      path.join(packageRoot, 'README.md'),
+      'utf8',
+    );
+
+    expect(readme).toContain('@niceandjunky/bridgekit-engine');
+    expect(readme).not.toMatch(/@niceandjunky\/bridgekit-engine\/.+/);
+  });
+
+  it('matches the documented runtime export allowlist', () => {
+    const modulePath = path.join(temporaryRoot, 'public-exports.mjs');
+    writeFileSync(modulePath, `
+      import * as enginePublic from '@niceandjunky/bridgekit-engine';
+      console.log(JSON.stringify(Object.keys(enginePublic).sort()));
+    `);
+
+    const output = execFileSync(process.execPath, [modulePath], {
+      cwd: temporaryRoot,
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+
+    expect(JSON.parse(output) as unknown).toEqual(publicRuntimeExports.sort());
+  });
+});

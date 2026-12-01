@@ -7,7 +7,7 @@ export type { Engine, EngineRuntimeRole } from './engine/engine-runtime.js';
 export {
   defineEngineConfiguration,
   validateEngineConfiguration,
-} from './engine/engine-configuration.js';
+} from '@niceandjunky/bridgekit-engine';
 export {
   createContractRegistry,
   defineCanonicalEntity,
@@ -19,19 +19,19 @@ export {
   getEntityPersistenceContribution,
   validateHostDriverContributions,
   validateHostContribution,
-} from './engine/contracts/host-contribution.js';
+} from '@niceandjunky/bridgekit-engine';
 export {
   ActionOperationContractError,
   ActionOperationRegistry,
-} from './engine/contracts/action-operation.js';
-export { ProcessReactionRegistry } from './engine/contracts/process-reaction.js';
+} from '@niceandjunky/bridgekit-engine';
+export { ProcessReactionRegistry } from '@niceandjunky/bridgekit-engine';
 export type {
   AppDatabaseConfiguration,
   EngineConfiguration,
   EngineConfigurationInput,
   EngineRuntimePolicy,
   SerializableIntegrationDefinitionInput,
-} from './engine/engine-configuration.js';
+} from '@niceandjunky/bridgekit-engine';
 export type {
   CanonicalEntityDefinition,
   CanonicalFieldDefinition,
@@ -70,7 +70,7 @@ export type {
   SystemRole,
   TransformCardinality,
   TransformContractField,
-} from './engine/contracts/host-contribution.js';
+} from '@niceandjunky/bridgekit-engine';
 export {
   classifySqliteFailure,
   SqliteDriver,
@@ -86,7 +86,7 @@ export {
   EntityPersistenceRegistry,
   mergeEntityPersistenceContributions,
   runEntityPersistenceMigrations,
-} from './engine/contracts/entity-persistence.js';
+} from '@niceandjunky/bridgekit-engine';
 export type {
   EntityMaterializationContext,
   EntityMaterializationIntent,
@@ -100,19 +100,19 @@ export type {
   EntityPersistenceStatement,
   EntityRepository,
   EntityRepositoryContribution,
-} from './engine/contracts/entity-persistence.js';
+} from '@niceandjunky/bridgekit-engine';
 export type {
   ActionOperation,
   ActionOperationContract,
   SerializableActionOperationContract,
-} from './engine/contracts/action-operation.js';
+} from '@niceandjunky/bridgekit-engine';
 export type {
   BusinessEvent,
   MatchedProcessReaction,
   ProcessReaction,
   ProcessReactionContext,
   ProcessReactionTrigger,
-} from './engine/contracts/process-reaction.js';
+} from '@niceandjunky/bridgekit-engine';
 export {
   ApiDriver,
   extractApiRetryHint,
@@ -130,7 +130,7 @@ export {
 export {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
-} from './engine/contracts/action-delivery-driver.js';
+} from '@niceandjunky/bridgekit-engine';
 export type {
   ApiDriverOptions,
   ApiRequest,
@@ -160,8 +160,8 @@ export type {
   DeliveryRequest,
   DeliverySuccess,
   DeliveryFailure,
-} from './engine/contracts/action-delivery-driver.js';
+} from '@niceandjunky/bridgekit-engine';
 export type {
   MappingIntent,
   ProcessReactionOutput,
-} from './engine/contracts/process-reaction.js';
+} from '@niceandjunky/bridgekit-engine';

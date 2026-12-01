@@ -20,7 +20,9 @@ import {
   reconcileEmployeeRecords,
 } from '../systems/app/processes.js';
 import { InMemoryLearningClient } from '../drivers/cornerstone/learning-client.js';
-import { ActionDeliveryDriverRegistry } from '../engine/contracts/action-delivery-driver.js';
+import {
+  ActionDeliveryDriverRegistry,
+} from '@niceandjunky/bridgekit-engine';
 import { AppClientError, AppDatabaseClient } from '../engine/webhooks/app-client.js';
 import { DeduplicationEngine } from '../engine/webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../engine/webhooks/handler.js';

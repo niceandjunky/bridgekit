@@ -3,7 +3,7 @@
 > **Audience:** Maintainers restructuring Bridgekit for host-owned integrations
 > and a future engine package split.
 
-**Status:** Accepted; Phase 1 implemented; physical package split deferred
+**Status:** Accepted; Phase 1 and Phase 2.2 public-contract extraction implemented; runtime package split deferred
 **Date:** 2026-11-28  
 **Authors:** @niceandjunky, Copilot  
 **Related:** ADR-0001, ADR-0005, ADR-0006, ADR-0007, ADR-0008
@@ -190,6 +190,12 @@ references rather than compatibility defaults.
 
 Phase 1 does not claim npm publication, an external-client install experience,
 or a physical package/repository split.
+
+Phase 2.2 later extracts Engine Configuration and the public contribution
+contracts into the `@niceandjunky/bridgekit-engine` workspace package. The
+package supports clean packed consumers through its root export while the
+Fastify/Bree runtime, Client Project, and registry publication remain in the
+deferred work.
 
 ## Alternatives considered
 

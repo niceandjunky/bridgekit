@@ -7,8 +7,10 @@
 ## Ownership areas
 
 Bridgekit is organized as a reusable engine plus host-owned integrations. The
-physical package split remains deferred; the dependency direction is enforced
-inside the current package.
+Engine Configuration and public contribution contracts are published as the
+`@niceandjunky/bridgekit-engine` workspace package. Runtime hosting remains in
+the root Bridgekit package, and the dependency direction is enforced across
+both packages.
 
 The complete, file-by-file classification is the
 [Engine ownership inventory](./engine-ownership-inventory.md). It is the
@@ -54,15 +56,16 @@ execute Trigger Processing, Action Delivery, cleanup, and registered
 schedules. Client Projects contribute declarative Processes, Drivers,
 schedules, and migrations; they do not register raw jobs.
 
-The repository is configured and built as one package and starts HTTP and
-workers through the Engine lifecycle. Runtime policy selects `all`, `http`, or
-`workers` while the same configuration and package ownership remain unchanged.
-External package publication remains deferred.
+The repository is configured as an npm workspace and starts HTTP and workers
+through the root Engine lifecycle. Runtime policy selects `all`, `http`, or
+`workers` while the same validated configuration remains in use. The public
+contract package can be packed and consumed independently; registry publication
+and extraction of the private runtime implementation remain deferred.
 
 Fastify and Bree are private Engine dependencies. This is the accepted
-hosting decision, not a Phase 2 question. Package publication, compatibility
-composition extraction, and any future package or repository boundary remain
-deferred; those prerequisites are limited to the
+hosting decision, not a Phase 2 question. Registry publication, compatibility
+composition extraction, runtime extraction, and any future repository boundary
+remain deferred; those prerequisites are limited to the
 [Phase 2 handover](./engine-ownership-inventory.md#phase-2-handover).
 
 ### Current source layout
@@ -221,8 +224,8 @@ unions, or host materialization branches.
 The public seam is intentionally narrower than the implementation. Database
 rows, Fastify request internals and server objects, Bree jobs and scheduler
 objects, concrete worker classes, and host-specific materialization details are
-private to their owners. A package dependency is therefore not a public
-extension contract.
+private to their owners. The Engine contract package exports only its package
+root; a package dependency is therefore not a public extension contract.
 
 Generic API behavior is built by composing reusable authentication, pagination,
 response classification, rate-limit, and retry-hint capabilities. Vendor
