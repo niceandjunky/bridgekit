@@ -24,9 +24,14 @@ import { RequestOrchestrator } from './engine/webhooks/request-orchestrator.js';
 import { PayloadValidator } from './engine/webhooks/payload-validator.js';
 import { DeduplicationEngine } from './engine/webhooks/deduplication-engine.js';
 import { TARLogger } from './engine/webhooks/tar-logger.js';
-import { createEngine, main } from './server.js';
+import {
+  createCompatibilityEngineConfiguration,
+  createEngine,
+  main,
+} from './server.js';
 import {
   defineEngineConfiguration,
+  type EngineConfiguration,
   type EngineConfigurationInput,
 } from './engine/engine-configuration.js';
 import fs from 'fs';
@@ -489,6 +494,69 @@ describe('Server Bootstrap', () => {
   });
 
   describe('Bootstrap Main Function', () => {
+    it('maps the compatibility environment to explicit Engine Configuration', () => {
+      const configuration = createCompatibilityEngineConfiguration({
+        HMAC_VERIFY: 'false',
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        LEARNING_CONNECTION_TYPE: 'api',
+        LEARNING_API_URL: 'https://learning.example.test/api',
+        LEARNING_API_TOKEN: 'learning-token',
+        PROCESSING_INTERVAL_SECONDS: '17',
+        TRIGGER_PROCESSING_MAX_ATTEMPTS: '4',
+        ACTION_DELIVERY_MAX_ATTEMPTS: '6',
+        STUCK_THRESHOLD_SECONDS: '301',
+        CLEANUP_INTERVAL_SECONDS: '60',
+        RETENTION_DAYS: '45',
+        SYNC_LOG_RETENTION_DAYS: '15',
+        MOCK_OUTBOUND: 'true',
+      });
+
+      expect(configuration.policy).toMatchObject({
+        role: 'all',
+        processingIntervalSeconds: 17,
+        triggerProcessingMaxAttempts: 4,
+        actionDeliveryMaxAttempts: 6,
+        stuckThresholdSeconds: 301,
+        cleanupIntervalSeconds: 60,
+        retentionDays: 45,
+        syncLogRetentionDays: 15,
+        mockOutbound: true,
+      });
+      expect(configuration.appDatabase).toEqual({
+        type: 'sqlite',
+        connectionString: ':memory:',
+      });
+      expect(configuration.systemConnections).toEqual({
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-token',
+        },
+      });
+      expect(configuration.integration).toMatchObject({
+        contributionModule: expect.stringMatching(
+          /systems\/contribution\.(?:js|ts)$/,
+        ),
+        syncBootstrapProcessModule: expect.stringMatching(
+          /systems\/bootstrap-process\.(?:js|ts)$/,
+        ),
+        syncProcessModule: expect.stringMatching(
+          /systems\/learning\/processes\/hr-employee-sync\.(?:js|ts)$/,
+        ),
+        syncSchedules: [{
+          processName: 'hr-employees-learning',
+          sourceSystem: 'hr',
+          eventType: 'sync-schedule',
+          recurrence: {
+            type: 'daily',
+            localTime: '01:00',
+          },
+          timeZone: 'UTC',
+        }],
+      });
+    });
+
     it('constructs an Engine without exposing framework runtime objects', () => {
       const input: EngineConfigurationInput = {
         policy: {
@@ -525,28 +593,42 @@ describe('Server Bootstrap', () => {
         `.test-data/server-routes-${Date.now()}.db`,
       );
       const routeDb = initializeDatabase(routeDbPath);
+      let receivedConfiguration: unknown;
       const runtime = await main({
         // @ts-expect-error Route registration only consumes a subset of the bootstrap context.
-        bootstrapApplication: async () => ({
-          config: {
-            registry: {},
-            policies: [],
-            systems: {},
-          },
-          database: routeDb,
-          connections: {},
-          workers: [],
-          scheduler: {
-            async start() {},
-            async stop() {},
-          },
-        }),
+        bootstrapApplication: async (options) => {
+          receivedConfiguration = (
+            options as { validatedConfiguration?: EngineConfiguration }
+          ).validatedConfiguration;
+          return {
+            config: {
+              registry: {},
+              policies: [],
+              systems: {},
+            },
+            database: routeDb,
+            connections: {},
+            workers: [],
+            scheduler: {
+              async start() {},
+              async stop() {},
+            },
+          };
+        },
         host: '127.0.0.1',
         port: 0,
         registerSignalHandlers: false,
       });
 
       try {
+        expect(receivedConfiguration).toMatchObject({
+          policy: {
+            role: 'all',
+          },
+          integration: {
+            contributionModule: expect.any(String),
+          },
+        });
         const routeResponse = await runtime.fastify.inject({
           method: 'PUT',
           url: '/actions/example/status',
