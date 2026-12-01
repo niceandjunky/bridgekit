@@ -17,11 +17,11 @@ import {
 } from '../../src/contracts/action-delivery-driver.js';
 import {
   learningActionDeliveryDriverContributions,
-} from '../../../../src/drivers/cornerstone/action-delivery-drivers.js';
-import { LearningApiDriver } from '../../../../src/drivers/cornerstone/learning-client.js';
+} from '../../../../apps/hr-learning/src/drivers/cornerstone/action-delivery-drivers.js';
+import { LearningApiDriver } from '../../../../apps/hr-learning/src/drivers/cornerstone/learning-client.js';
 import {
   createPersonEmployeeActionOperationRegistry,
-} from '../../../../src/systems/contracts/person-employee.registry.js';
+} from '../../../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
 import {
   AppDatabaseClient,
   AppClientError,
@@ -36,14 +36,14 @@ import {
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
   getPersonEmployeeRegistry,
-} from '../../../../src/systems/contracts/person-employee.registry.js';
+} from '../../../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../../../src/systems/app/entity-persistence.js';
+} from '../../../../apps/hr-learning/src/systems/app/entity-persistence.js';
 import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
-} from '../../../../src/systems/app/sync/employee-bootstrap.js';
+} from '../../../../apps/hr-learning/src/systems/app/sync/employee-bootstrap.js';
 
 describe('ActionDelivery', () => {
   let db: DatabaseConnection;

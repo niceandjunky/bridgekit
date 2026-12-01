@@ -11,10 +11,10 @@ import { createContractRegistry } from '../../src/contracts/contract-registry.js
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
-} from '../../../../src/systems/contracts/person-employee.registry.js';
+} from '../../../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../../../src/systems/app/entity-persistence.js';
+} from '../../../../apps/hr-learning/src/systems/app/entity-persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
@@ -23,7 +23,7 @@ const testDbPath = path.join(
 );
 const systemContributionModule = path.join(
   __dirname,
-  '../../../../src/systems/contribution.ts',
+  '../../../../apps/hr-learning/src/systems/contribution.ts',
 );
 
 afterEach(() => {

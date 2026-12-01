@@ -8,9 +8,12 @@
 
 Bridgekit is organized as a reusable engine plus host-owned integrations. The
 Engine Configuration, public contribution contracts, and the production runtime
-are published as the `@niceandjunky/bridgekit-engine` workspace package. The
-root Bridgekit package provides the compatibility Client Project composition,
-and the dependency direction is enforced across both packages.
+are published as the `@niceandjunky/bridgekit-engine` workspace package.
+Generic transport capabilities are published as
+`@niceandjunky/bridgekit-baseline`. The private
+`@niceandjunky/bridgekit-hr-learning` workspace owns the current Client
+composition, while the root Bridgekit package exposes the compatibility CLI
+and lifecycle facade. Dependency direction is enforced across all workspaces.
 
 The complete, file-by-file classification is the
 [Engine ownership inventory](./engine-ownership-inventory.md). It records the
@@ -62,21 +65,22 @@ through the package-owned Engine lifecycle. Runtime policy selects `all`,
 Engine package can be packed and consumed independently.
 
 Fastify and Bree are private Engine dependencies. This is the accepted
-hosting decision, not a Phase 2 question. Registry publication, compatibility
-composition extraction, release policy, and any future repository boundary
-remain separate work; those prerequisites are limited to the
+hosting decision, not a Phase 2 question. Compatibility composition now lives
+in the private HR/Learning Client Project. Registry publication, release
+policy, and any future repository boundary remain separate work; those
+prerequisites are limited to the
 [Phase 2 handover](./engine-ownership-inventory.md#phase-2-handover).
 
 ### Current source layout
 
 ```text
 src/
-  engine/
-    contracts/
+  server.ts
+apps/hr-learning/src/
+  env.ts
   drivers/
-    api/
-    sqlite/
     cornerstone/
+    sqlite/
   systems/
     app/entities/
     app/migrations/
@@ -94,6 +98,9 @@ packages/engine/src/
   workers/
   engine-bootstrap.ts
   engine-runtime.ts
+packages/baseline/src/
+  api/
+  sqlite/
 ```
 
 This layout contains only implemented capabilities. Empty placeholders are not
