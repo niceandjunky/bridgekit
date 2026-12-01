@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -198,6 +199,20 @@ describe('license header CLI', () => {
       join(directory, 'src/untracked.ts'),
       'export const untracked = true;\n',
     );
+
+    const result = runLicenseScript(directory, '--check');
+
+    expect(result.status).toBe(0);
+  });
+
+  it('ignores tracked files removed by a pending move', () => {
+    const { directory } = createFixture({
+      'src/moved.ts':
+        '// SPDX-License-Identifier: Apache-2.0\nexport const moved = true;\n',
+      'src/remaining.ts':
+        '// SPDX-License-Identifier: Apache-2.0\nexport const remaining = true;\n',
+    });
+    unlinkSync(join(directory, 'src/moved.ts'));
 
     const result = runLicenseScript(directory, '--check');
 

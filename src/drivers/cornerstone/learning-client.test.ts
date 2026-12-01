@@ -4,7 +4,7 @@ import {
   HttpLearningClient,
   LearningApiDriver,
 } from './learning-client.js';
-import { oauthAuthentication } from '../api/authentication.js';
+import { oauthAuthentication } from '@niceandjunky/bridgekit-baseline';
 
 describe('HttpLearningClient', () => {
   it('rejects operations outside its Employee contract', async () => {

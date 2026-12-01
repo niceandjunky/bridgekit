@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { HostContributionInput } from '../../engine/contracts/host-contribution.js';
-import { oauthAuthentication } from '../../drivers/api/authentication.js';
+import { oauthAuthentication } from '@niceandjunky/bridgekit-baseline';
 import { LearningApiDriver } from '../../drivers/cornerstone/learning-client.js';
 
 const contribution = {

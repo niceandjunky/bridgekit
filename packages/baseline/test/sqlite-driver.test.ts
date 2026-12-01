@@ -7,7 +7,7 @@ import path from 'node:path';
 import {
   classifySqliteFailure,
   SqliteDriver,
-} from './sqlite-driver.js';
+} from '../src/sqlite/sqlite-driver.js';
 
 describe('SqliteDriver', () => {
   let directory: string;

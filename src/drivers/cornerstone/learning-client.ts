@@ -2,21 +2,20 @@
 import { z } from 'zod';
 import {
   ApiDriver,
+  classifyHttpStatus,
+  isSuccessHttpStatus,
   shouldMockApiOutbound,
-  type ApiRequest,
-  type ApiRetryHintPolicy,
-  type ApiRetryHint,
-} from '../api/api-driver.js';
-import {
   staticBearerAuthentication,
   type ApiAuthentication,
-} from '../api/authentication.js';
+  type ApiRequest,
+  type ApiRetryHint,
+  type ApiRetryHintPolicy,
+} from '@niceandjunky/bridgekit-baseline';
 import type {
   ActionDeliveryDriver,
   DeliveryOutcome,
   DeliveryRequest,
 } from '../../engine/contracts/action-delivery-driver.js';
-import { classifyHttpStatus, isSuccessHttpStatus } from '../api/http-status.js';
 import { unsupportedLearningOperation } from './learning-operation.js';
 
 export interface LearningDeliveryResponse {

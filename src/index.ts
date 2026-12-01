@@ -75,13 +75,13 @@ export type {
 export {
   classifySqliteFailure,
   SqliteDriver,
-} from './drivers/sqlite/sqlite-driver.js';
+} from '@niceandjunky/bridgekit-baseline';
 export type {
   SqliteDriverOptions,
   SqliteFailure,
   SqliteOutcome,
   SqliteSuccess,
-} from './drivers/sqlite/sqlite-driver.js';
+} from '@niceandjunky/bridgekit-baseline';
 export {
   createEntityPersistenceContribution,
   EntityPersistenceRegistry,
@@ -116,18 +116,20 @@ export type {
 } from '@niceandjunky/bridgekit-engine';
 export {
   ApiDriver,
+  classifyHttpStatus,
   extractApiRetryHint,
+  isSuccessHttpStatus,
   shouldMockApiOutbound,
-} from './drivers/api/api-driver.js';
+} from '@niceandjunky/bridgekit-baseline';
 export {
   oauthAuthentication,
   staticBearerAuthentication,
-} from './drivers/api/authentication.js';
+} from '@niceandjunky/bridgekit-baseline';
 export {
   nextLinkPagination,
   offsetLimitPagination,
   pageNumberPagination,
-} from './drivers/api/pagination.js';
+} from '@niceandjunky/bridgekit-baseline';
 export {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
@@ -138,19 +140,19 @@ export type {
   ApiResponse,
   ApiRetryHint,
   ApiRetryHintPolicy,
-} from './drivers/api/api-driver.js';
+} from '@niceandjunky/bridgekit-baseline';
 export type {
   ApiAuthentication,
   AuthenticationRequest,
   OAuthTokenProvider,
-} from './drivers/api/authentication.js';
+} from '@niceandjunky/bridgekit-baseline';
 export type {
   NextLinkPaginationOptions,
   OffsetLimitPaginationOptions,
   PageNumberPaginationOptions,
   PaginationContext,
   PaginationPolicy,
-} from './drivers/api/pagination.js';
+} from '@niceandjunky/bridgekit-baseline';
 export type {
   ActionDeliveryConnectionType,
   ActionDeliveryDriver,

@@ -5,7 +5,7 @@ import {
   SqliteDriver,
   type SqliteDriverOptions,
   type SqliteFailure,
-} from '../sqlite/sqlite-driver.js';
+} from '@niceandjunky/bridgekit-baseline';
 import type {
   ActionDeliveryDriver,
   DeliveryOutcome,

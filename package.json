@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "description": "Webhook ingestion and event buffering middleware for multi-system integration",
   "workspaces": [
-    "packages/engine"
+    "packages/engine",
+    "packages/baseline"
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -27,18 +28,19 @@
   },
   "scripts": {
     "build:engine": "npm run build --workspace @niceandjunky/bridgekit-engine",
-    "build": "npm run build:engine && tsc -p tsconfig.build.json",
+    "build:baseline": "npm run build --workspace @niceandjunky/bridgekit-baseline",
+    "build": "npm run build:engine && npm run build:baseline && tsc -p tsconfig.build.json",
     "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
-    "test": "npm run build:engine && vitest --exclude 'src/**/*.e2e.test.ts'",
-    "test:run": "npm run build:engine && vitest run --exclude 'src/**/*.e2e.test.ts'",
-    "test:e2e": "npm run build:engine && MOCK_OUTBOUND=true vitest run src/__tests__/pluggable-architecture.e2e.test.ts",
+    "test": "npm run build:engine && npm run build:baseline && vitest --exclude 'src/**/*.e2e.test.ts'",
+    "test:run": "npm run build:engine && npm run build:baseline && vitest run --exclude 'src/**/*.e2e.test.ts'",
+    "test:e2e": "npm run build:engine && npm run build:baseline && MOCK_OUTBOUND=true vitest run src/__tests__/pluggable-architecture.e2e.test.ts",
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
-    "architecture:check": "npm run build:engine && vitest run src/engine/architecture-boundaries.test.ts",
-    "lint": "eslint src packages/engine/src packages/engine/test",
-    "type-check": "npm run build:engine && tsc --noEmit",
+    "architecture:check": "npm run build:engine && npm run build:baseline && vitest run src/engine/architecture-boundaries.test.ts",
+    "lint": "eslint src packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
+    "type-check": "npm run build:engine && npm run build:baseline && tsc --noEmit",
     "prepublishOnly": "npm run lint && npm run type-check && MOCK_OUTBOUND=true npm run test:run && npm run license:check && npm run build"
   },
   "keywords": [
@@ -61,6 +63,7 @@
     "vitest": "^5.1.1"
   },
   "dependencies": {
+    "@niceandjunky/bridgekit-baseline": "0.1.0",
     "@niceandjunky/bridgekit-engine": "0.1.0",
     "better-sqlite3": "^11.1.0",
     "dotenv": "^18.0.10",

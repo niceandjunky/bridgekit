@@ -1,0 +1,32 @@
+{
+  "name": "@niceandjunky/bridgekit-baseline",
+  "version": "0.1.0",
+  "description": "Generic API and SQLite transport primitives for Bridgekit integrations",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@niceandjunky/bridgekit-engine": "0.1.0",
+    "better-sqlite3": "^11.1.0"
+  }
+}
