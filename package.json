@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Webhook ingestion and event buffering middleware for multi-system integration",
   "workspaces": [
+    "apps/hr-learning",
     "packages/engine",
     "packages/baseline"
   ],
@@ -22,25 +23,31 @@
     "dist",
     "NOTICE"
   ],
+  "bundleDependencies": [
+    "@niceandjunky/bridgekit-hr-learning"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
   },
   "scripts": {
+    "clean": "node --input-type=module --eval \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
     "build:engine": "npm run build --workspace @niceandjunky/bridgekit-engine",
     "build:baseline": "npm run build --workspace @niceandjunky/bridgekit-baseline",
-    "build": "npm run build:engine && npm run build:baseline && tsc -p tsconfig.build.json",
+    "build:client": "npm run build --workspace @niceandjunky/bridgekit-hr-learning",
+    "build": "npm run clean && npm run build:engine && npm run build:baseline && npm run build:client && tsc -p tsconfig.build.json",
     "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
-    "test": "npm run build:engine && npm run build:baseline && vitest --exclude 'src/**/*.e2e.test.ts'",
-    "test:run": "npm run build:engine && npm run build:baseline && vitest run --exclude 'src/**/*.e2e.test.ts'",
+    "test": "npm run build:engine && npm run build:baseline && npm run build:client && vitest --exclude 'src/**/*.e2e.test.ts'",
+    "test:run": "npm run build:engine && npm run build:baseline && npm run build:client && vitest run --exclude 'src/**/*.e2e.test.ts'",
     "test:e2e": "npm run build:engine && npm run build:baseline && MOCK_OUTBOUND=true vitest run src/__tests__/pluggable-architecture.e2e.test.ts",
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
-    "architecture:check": "npm run build:engine && npm run build:baseline && vitest run src/engine/architecture-boundaries.test.ts",
-    "lint": "eslint src packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
-    "type-check": "npm run build:engine && npm run build:baseline && tsc --noEmit",
+    "architecture:check": "npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/engine/architecture-boundaries.test.ts",
+    "lint": "eslint src apps/hr-learning/src apps/hr-learning/test packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
+    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && tsc --noEmit",
+    "prepack": "npm run build",
     "prepublishOnly": "npm run lint && npm run type-check && MOCK_OUTBOUND=true npm run test:run && npm run license:check && npm run build"
   },
   "keywords": [
@@ -63,6 +70,7 @@
     "vitest": "^5.1.1"
   },
   "dependencies": {
+    "@niceandjunky/bridgekit-hr-learning": "0.1.0",
     "@niceandjunky/bridgekit-baseline": "0.1.0",
     "@niceandjunky/bridgekit-engine": "0.1.0",
     "better-sqlite3": "^11.1.0",

@@ -13,7 +13,7 @@
 - [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): asynchronous Trigger Processing and independent Action Delivery retries.
 - [ADR-0007](./0007-system-connections-and-delivery-drivers.md): System Connections, Action Delivery Drivers, and the Direct-SQL boundary.
 - [ADR-0008](./0008-canonical-entity-contract-registry.md): canonical entity definitions, APP identity projections, system contracts, and mapping boundaries.
-- [ADR-0009](./0009-engine-systems-and-drivers-ownership.md): accepted Phase 1 Engine, Engine Baseline, Client Business, and Vendor Driver ownership. Physical package or repository extraction remains deferred.
+- [ADR-0009](./0009-engine-systems-and-drivers-ownership.md): accepted Engine, Engine Baseline, Client Business, and Vendor Driver ownership after the workspace extraction.
 
 ## Planned design
 

@@ -3,7 +3,7 @@
 > **Audience:** Maintainers restructuring Bridgekit for host-owned integrations
 > and the Engine package.
 
-**Status:** Accepted; Phase 1, Phase 2.2 public-contract extraction, and Phase 2.3 runtime extraction implemented
+**Status:** Accepted; Phase 1, Phase 2.2 public-contract extraction, Phase 2.3 runtime extraction, and Phase 2.5 Client Project extraction implemented
 **Date:** 2026-11-28  
 **Authors:** @niceandjunky, Copilot  
 **Related:** ADR-0001, ADR-0005, ADR-0006, ADR-0007, ADR-0008
@@ -24,11 +24,14 @@ business processes, APP entity definitions, and vendor Drivers.
 
 ### Ownership model
 
-The source is organized conceptually around three ownership areas:
+The source is organized conceptually around four ownership areas:
 
 - `engine`: HTTP durability, TAR persistence, Trigger Processing, Action
-  Delivery, durable retries, workers, cleanup, health, and reusable generic
-  transport capabilities;
+  Delivery, durable retries, workers, cleanup, health, and public lifecycle
+  and contribution contracts;
+- `baseline`: reusable generic API and SQLite transport capabilities,
+  including authentication, pagination, response classification, retry
+  hints, and generic execution;
 - `systems`: business semantics, Canonical Entity Definitions, System Entity
   Contracts, source events, target Process Reactions, and System-owned
   synchronization policy;
@@ -53,12 +56,14 @@ packages/engine/src/
   sync/
   webhooks/
   workers/
-src/
+packages/baseline/src/
+  api/
+  sqlite/
+apps/hr-learning/src/
+  env.ts
   drivers/
-    api/
-    sqlite/
-    zellis/
     cornerstone/
+    sqlite/
   systems/
     app/entities/
     hr/entities/
@@ -67,9 +72,13 @@ src/
     learning/entities/
     learning/processes/
     learning/sync/
+src/
+  env.ts
+  server.ts
 ```
 
-Exact filenames may change. Directories must not be created merely to reserve
+The root `env.ts` and `server.ts` modules are compatibility facades. Exact
+filenames may change. Directories must not be created merely to reserve
 unimplemented Planned capabilities.
 
 ### Public contribution seam
@@ -161,8 +170,9 @@ Automated checks enforce that:
 
 The Engine and Client Project remain in one repository but are separate
 workspace packages. The Phase 1 dependency boundaries and migrations are
-implemented, as is the Phase 2.3 physical runtime move. Publication policy and
-the future repository boundary remain separate release work. The complete
+implemented, as are the Phase 2.3 physical runtime move and Phase 2.5 Client
+Project and Vendor Driver move. Publication policy and the future repository
+boundary remain separate release work. The complete
 module assignment is recorded in the
 [Engine ownership inventory](../technical/engine-ownership-inventory.md).
 
@@ -180,8 +190,9 @@ references rather than compatibility defaults.
   support combined, HTTP-only, and worker-only processes.
 - Engine workers receive validated configuration and explicit Client Project
   contribution module references.
-- Generic contracts, registry mechanics, persistence interfaces, and API and
-  SQLite baseline capabilities are Engine-owned.
+- Generic contracts, registry mechanics, and persistence interfaces are
+  Engine-owned; reusable API and SQLite transport capabilities are
+  Baseline-owned.
 - Current HR/Learning modules provide Client Business contracts, policy,
   repositories, migrations, and process contributions without becoming Engine
   dependencies.
@@ -200,7 +211,9 @@ contracts into the `@niceandjunky/bridgekit-engine` workspace package. The
 package supports clean packed consumers through its root export. Phase 2.3
 later moves persistence, TAR processing, webhook hosting, workers, schedules,
 cleanup, Fastify, and Bree into that package while keeping implementation
-objects private.
+objects private. Phase 2.5 moves the existing HR/Learning Client Business and
+Vendor Drivers into a private Client Project workspace and leaves the root
+application as a compatibility facade.
 
 ## Alternatives considered
 

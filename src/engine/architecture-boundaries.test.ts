@@ -16,6 +16,8 @@ const enginePackageRoot = path.join(repositoryRoot, 'packages/engine');
 const enginePackageSourceRoot = path.join(enginePackageRoot, 'src');
 const baselinePackageRoot = path.join(repositoryRoot, 'packages/baseline');
 const baselinePackageSourceRoot = path.join(baselinePackageRoot, 'src');
+const clientPackageRoot = path.join(repositoryRoot, 'apps/hr-learning');
+const clientPackageSourceRoot = path.join(clientPackageRoot, 'src');
 
 interface SourceModule {
   relativePath: string;
@@ -94,6 +96,17 @@ function reachableModules(
   return [...visited];
 }
 
+function localImportGraph(
+  sourceModules: readonly SourceModule[],
+): Map<string, readonly string[]> {
+  return new Map(sourceModules.map((module) => [
+    module.relativePath,
+    module.imports
+      .map((specifier) => resolveImport(module.relativePath, specifier))
+      .filter((resolved): resolved is string => resolved !== undefined),
+  ]));
+}
+
 function referencesProcessGlobal(
   filePath: string,
   program: ts.Program,
@@ -147,28 +160,18 @@ const baselinePackageModules = collectSourceModules(
   baselinePackageSourceRoot,
   baselinePackageSourceRoot,
 );
+const clientPackageModules = collectSourceModules(
+  clientPackageSourceRoot,
+  clientPackageSourceRoot,
+);
 const moduleByPath = new Map(modules.map((module) => [
   module.relativePath,
   module,
 ]));
-const graph = new Map(modules.map((module) => [
-  module.relativePath,
-  module.imports
-    .map((specifier) => resolveImport(module.relativePath, specifier))
-    .filter((resolved): resolved is string => resolved !== undefined),
-]));
-const enginePackageGraph = new Map(enginePackageModules.map((module) => [
-  module.relativePath,
-  module.imports
-    .map((specifier) => resolveImport(module.relativePath, specifier))
-    .filter((resolved): resolved is string => resolved !== undefined),
-]));
-const baselinePackageGraph = new Map(baselinePackageModules.map((module) => [
-  module.relativePath,
-  module.imports
-    .map((specifier) => resolveImport(module.relativePath, specifier))
-    .filter((resolved): resolved is string => resolved !== undefined),
-]));
+const graph = localImportGraph(modules);
+const enginePackageGraph = localImportGraph(enginePackageModules);
+const baselinePackageGraph = localImportGraph(baselinePackageModules);
+const clientPackageGraph = localImportGraph(clientPackageModules);
 const engineTypeScriptConfiguration = ts.readConfigFile(
   path.join(enginePackageRoot, 'tsconfig.build.json'),
   ts.sys.readFile,
@@ -220,6 +223,42 @@ describe('package exports', () => {
 
     expect(Object.keys(manifest.exports)).toEqual(['.']);
   });
+
+  it('keeps the HR/Learning Client Project private', () => {
+    const manifest = JSON.parse(readFileSync(
+      path.join(clientPackageRoot, 'package.json'),
+      'utf8',
+    )) as { exports: Record<string, unknown>; private?: boolean };
+
+    expect(manifest.private).toBe(true);
+    expect(Object.keys(manifest.exports)).toEqual(['.']);
+  });
+
+  it('bundles the private Client Project for the compatibility CLI', () => {
+    const manifest = JSON.parse(readFileSync(
+      path.join(repositoryRoot, 'package.json'),
+      'utf8',
+    )) as {
+      bundleDependencies?: readonly string[];
+    };
+    const packOutput = JSON.parse(execFileSync(
+      'npm',
+      ['pack', '--dry-run', '--json', '--ignore-scripts'],
+      {
+        cwd: repositoryRoot,
+        encoding: 'utf8',
+      },
+    )) as Array<{ files: Array<{ path: string }> }>;
+    const files = packOutput[0]?.files.map(({ path: filePath }) => filePath)
+      ?? [];
+
+    expect(manifest.bundleDependencies).toContain(
+      '@niceandjunky/bridgekit-hr-learning',
+    );
+    expect(files).toContain(
+      'node_modules/@niceandjunky/bridgekit-hr-learning/dist/index.js',
+    );
+  }, 30_000);
 
   it('keeps the built runtime root limited to Engine-owned APIs', async () => {
     const packageRoot = await import('bridgekit');
@@ -294,11 +333,15 @@ describe('architecture boundaries', () => {
     expect(baselineManifest.version).toBe(engineManifest.version);
     expect(baselineManifest.dependencies['@niceandjunky/bridgekit-engine'])
       .toBe(engineManifest.version);
+    expect(Object.keys(baselineManifest.dependencies).sort()).toEqual([
+      '@niceandjunky/bridgekit-engine',
+      'better-sqlite3',
+    ]);
   });
 
   it('keeps Baseline independent of Client Business and Vendor Drivers', () => {
     const forbiddenBareImport =
-      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$)|src\/(?:systems|drivers|adapters)|(?:systems|drivers|adapters)\/)/;
+      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$|-hr-learning(?:\/|$))|src\/(?:systems|drivers|adapters)|(?:systems|drivers|adapters)\/)/;
     const vendorPattern =
       /Cornerstone|Zellis|Learning|HR|employeeId|learning\.|hr\.|systems\//;
     const violations = baselinePackageModules.flatMap(
@@ -359,6 +402,48 @@ describe('architecture boundaries', () => {
     );
 
     expect(violations).toEqual([]);
+  });
+
+  it('keeps Client Business and Vendors on Engine and Baseline package roots', () => {
+    const forbiddenBareImports =
+      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$|-hr-learning(?:\/|$)|-(?:engine|baseline)\/)|src\/(?:systems|drivers)|(?:systems|drivers)\/|(?:packages|apps)\/)/;
+    const violations = clientPackageModules.flatMap(
+      ({ relativePath, imports }) => imports.flatMap((specifier) => {
+        if (!specifier.startsWith('.')) {
+          return forbiddenBareImports.test(specifier)
+            ? [`${relativePath} -> ${specifier}`]
+            : [];
+        }
+        const resolved = path.resolve(
+          clientPackageSourceRoot,
+          path.posix.dirname(relativePath),
+          specifier.replace(/\.js$/, '.ts'),
+        );
+        return resolved.startsWith(`${clientPackageSourceRoot}${path.sep}`)
+          ? []
+          : [`${relativePath} -> ${specifier}`];
+      }),
+    );
+
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps Cornerstone Drivers on the Baseline transport seam', () => {
+    const expectedBaselineConsumers = [
+      'drivers/cornerstone/learning-client.ts',
+      'drivers/cornerstone/learning-employee-source.ts',
+      'drivers/cornerstone/learning-sqlite-driver.ts',
+    ];
+    const modulesByPath = new Map(
+      clientPackageModules.map((module) => [module.relativePath, module]),
+    );
+
+    expect(expectedBaselineConsumers.flatMap((relativePath) => {
+      const module = modulesByPath.get(relativePath);
+      return module?.imports.includes('@niceandjunky/bridgekit-baseline')
+        ? []
+        : [relativePath];
+    })).toEqual([]);
   });
 
   it('enforces Engine direct and transitive package dependencies', () => {
@@ -516,11 +601,11 @@ describe('architecture boundaries', () => {
       'systems/hr/',
       'systems/learning/',
     ];
-    const violations = modules
+    const violations = clientPackageModules
       .filter(({ relativePath }) =>
         systemBusinessRoots.some((root) => relativePath.startsWith(root)))
       .flatMap(({ relativePath }) =>
-        reachableModules(relativePath, graph)
+        reachableModules(relativePath, clientPackageGraph)
           .filter((dependency) =>
             dependency.startsWith('engine/')
             && !dependency.startsWith('engine/contracts/'))
@@ -539,7 +624,7 @@ describe('architecture boundaries', () => {
       'systems/learning/',
     ];
     const forbiddenPackages = /^(?:fastify|bree)(?:\/|$)/;
-    const violations = modules
+    const violations = clientPackageModules
       .filter(({ relativePath }) =>
         systemBusinessRoots.some((root) => relativePath.startsWith(root)))
       .flatMap(({ relativePath, imports }) => imports
@@ -552,10 +637,10 @@ describe('architecture boundaries', () => {
   it('keeps Drivers independent of System business modules', () => {
     const forbiddenSystemBusiness =
       /^systems\/(?:hr|learning|app)(?:\/|$)/;
-    const violations = modules
+    const violations = clientPackageModules
       .filter(({ relativePath }) => relativePath.startsWith('drivers/'))
       .flatMap(({ relativePath }) =>
-        reachableModules(relativePath, graph)
+        reachableModules(relativePath, clientPackageGraph)
           .filter((dependency) => forbiddenSystemBusiness.test(dependency))
           .map((dependency) => `${relativePath} -> ${dependency}`));
 
@@ -583,10 +668,42 @@ describe('architecture boundaries', () => {
       .toEqual([]);
   });
 
+  it('moves client production modules out of the root source tree', () => {
+    const movedRoots = [
+      'env.ts',
+      'systems/',
+      'drivers/cornerstone/',
+      'drivers/sqlite/hr-employee-snapshot-source.ts',
+      'drivers/sqlite/hr-employee-source.ts',
+      'drivers/sqlite/learning-employee-snapshot-source.ts',
+    ];
+    const rootClientModules = modules
+      .filter(({ relativePath }) =>
+        movedRoots.some((root) =>
+          relativePath === root || relativePath.startsWith(root)))
+      .map(({ relativePath }) => relativePath);
+
+    expect(rootClientModules.filter((module) =>
+      module !== 'env.ts')).toEqual([]);
+    expect(clientPackageModules.length).toBeGreaterThan(20);
+  });
+
   it('resolves every local production import in the graph', () => {
     const missing = [...graph.entries()]
       .flatMap(([importer, dependencies]) => dependencies
         .filter((dependency) => !moduleByPath.has(dependency))
+        .map((dependency) => `${importer} -> ${dependency}`));
+
+    expect(missing).toEqual([]);
+  });
+
+  it('resolves every local Client Project production import', () => {
+    const modulesByPath = new Set(
+      clientPackageModules.map(({ relativePath }) => relativePath),
+    );
+    const missing = [...clientPackageGraph.entries()]
+      .flatMap(([importer, dependencies]) => dependencies
+        .filter((dependency) => !modulesByPath.has(dependency))
         .map((dependency) => `${importer} -> ${dependency}`));
 
     expect(missing).toEqual([]);

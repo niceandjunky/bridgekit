@@ -27,10 +27,12 @@ See the [standard runtime boundary](./architecture.md#standard-runtime-boundary)
 for the accepted ownership model.
 
 Phase 2.3 physically moved the production Engine runtime into
-`@niceandjunky/bridgekit-engine`. The production Engine imports are
-host-neutral, the package exports only its public lifecycle/contracts and
-generic transport primitives, and a synthetic Client Project proves the
-composition boundary. The current file-by-file ownership record and remaining
+`@niceandjunky/bridgekit-engine`. Phase 2.5 then moved the HR/Learning Client
+Project and Vendor Drivers into the private
+`@niceandjunky/bridgekit-hr-learning` workspace and generic transport
+primitives into `@niceandjunky/bridgekit-baseline`. The production Engine
+imports are host-neutral, and the package roots enforce the composition
+boundary. The current file-by-file ownership record and remaining
 release/repository work are in the
 [Engine ownership inventory](./engine-ownership-inventory.md).
 

@@ -1,88 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 import path from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { fileURLToPath } from 'url';
 import {
   envSchema,
-  validateSystemConfigs,
-} from './env.js';
+  bridgekitSyncSchedules,
+  createCompatibilityEngineConfiguration,
+} from '@niceandjunky/bridgekit-hr-learning';
 import {
   createEngine,
-  defineEngineConfiguration,
   type EngineConfiguration,
 } from '@niceandjunky/bridgekit-engine';
 import type {
   SyncScheduleDefinition,
 } from '@niceandjunky/bridgekit-engine';
-import {
-  bridgekitSyncSchedules,
-  bridgekitSystemContribution,
-  bridgekitSystemRegistry,
-} from './systems/contribution.js';
 
 export {
   createEngine,
   type CreateEngineOptions,
 } from '@niceandjunky/bridgekit-engine';
+export {
+  createCompatibilityEngineConfiguration,
+} from '@niceandjunky/bridgekit-hr-learning';
 
 const modulePath = fileURLToPath(import.meta.url);
-const moduleExtension = path.extname(modulePath);
-
-function compatibilityModuleReference(
-  relativePath: string,
-): string {
-  return pathToFileURL(path.join(
-    path.dirname(modulePath),
-    `${relativePath}${moduleExtension}`,
-  )).href;
-}
-
-export function createCompatibilityEngineConfiguration(
-  environment: Readonly<Record<string, string | undefined>> = process.env,
-): EngineConfiguration {
-  const parsed = envSchema.parse(environment);
-  const systems = validateSystemConfigs(
-    environment,
-    bridgekitSystemRegistry,
-  );
-  const appDatabase = systems.app;
-  if (appDatabase === undefined || appDatabase.type !== 'sqlite') {
-    throw new Error('APP_CONNECTION_TYPE must configure an SQLite database');
-  }
-  const systemConnections = Object.fromEntries(
-    Object.entries(systems).filter(([name]) => name !== 'app'),
-  );
-
-  return defineEngineConfiguration({
-    policy: {
-      role: 'all',
-      processingIntervalSeconds: parsed.PROCESSING_INTERVAL_SECONDS,
-      triggerProcessingMaxAttempts:
-        parsed.TRIGGER_PROCESSING_MAX_ATTEMPTS,
-      actionDeliveryMaxAttempts: parsed.ACTION_DELIVERY_MAX_ATTEMPTS,
-      stuckThresholdSeconds: parsed.STUCK_THRESHOLD_SECONDS,
-      cleanupIntervalSeconds: parsed.CLEANUP_INTERVAL_SECONDS,
-      retentionDays: parsed.RETENTION_DAYS,
-      syncLogRetentionDays: parsed.SYNC_LOG_RETENTION_DAYS,
-      mockOutbound: parsed.MOCK_OUTBOUND === 'true',
-    },
-    appDatabase,
-    systemConnections,
-    integration: {
-      contributionModule: compatibilityModuleReference(
-        'systems/contribution',
-      ),
-      systems: bridgekitSystemContribution.systems,
-      mappingSystemIds: bridgekitSystemContribution.mappingSystemIds,
-      syncSchedules: bridgekitSyncSchedules,
-      syncBootstrapProcessModule: compatibilityModuleReference(
-        'systems/bootstrap-process',
-      ),
-      syncProcessModule: compatibilityModuleReference(
-        'systems/learning/processes/hr-employee-sync',
-      ),
-    },
-  });
-}
 
 interface MainOptions {
   configuration?: EngineConfiguration;

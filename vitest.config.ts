@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 export default defineConfig({
   resolve: {
     alias: {
+      '@niceandjunky/bridgekit-hr-learning': fileURLToPath(
+        new URL('./apps/hr-learning/src/index.ts', import.meta.url),
+      ),
       '@niceandjunky/bridgekit-engine': fileURLToPath(
         new URL('./packages/engine/src/index.ts', import.meta.url),
       ),
@@ -18,6 +21,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: [
+      'apps/hr-learning/src/**/*.test.ts',
       'src/**/*.test.ts',
       'scripts/**/*.test.ts',
       'packages/engine/test/**/*.test.ts',

@@ -6,7 +6,7 @@ import { ActionOperationRegistry } from '../../src/contracts/action-operation.js
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
-} from '../../../../src/systems/contracts/person-employee.registry.js';
+} from '../../../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
 import {
   ProcessReactionRegistry,
   type ProcessReaction,
@@ -17,7 +17,7 @@ import {
 } from '../../src/persistence/database.js';
 import {
   createBridgekitProcessReactionRegistry,
-} from '../../../../src/systems/contribution.js';
+} from '../../../../apps/hr-learning/src/systems/contribution.js';
 import {
   AppDatabaseClient,
   AppClientError,
@@ -30,7 +30,7 @@ import {
 } from '../../src/contracts/entity-persistence.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../../../src/systems/app/entity-persistence.js';
+} from '../../../../apps/hr-learning/src/systems/app/entity-persistence.js';
 
 let sequence = 0;
 const adapterRegistry = new Map<
