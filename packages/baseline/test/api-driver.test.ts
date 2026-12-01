@@ -3,13 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   oauthAuthentication,
   staticBearerAuthentication,
-} from './authentication.js';
-import { ApiDriver } from './api-driver.js';
+} from '../src/api/authentication.js';
+import { ApiDriver } from '../src/api/api-driver.js';
 import {
   nextLinkPagination,
   offsetLimitPagination,
   pageNumberPagination,
-} from './pagination.js';
+} from '../src/api/pagination.js';
 
 describe('ApiDriver', () => {
   it('short-circuits external calls in explicit mock mode', async () => {

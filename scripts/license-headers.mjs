@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import process from 'node:process';
 
@@ -81,7 +81,8 @@ function trackedFiles() {
     encoding: 'utf8',
   })
     .split('\0')
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter(path => existsSync(join(process.cwd(), path)));
 }
 
 function commentPrefix(path) {

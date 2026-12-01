@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
-import { ApiDriver } from '../api/api-driver.js';
-import { staticBearerAuthentication } from '../api/authentication.js';
-import type { PaginationPolicy } from '../api/pagination.js';
+import {
+  ApiDriver,
+  staticBearerAuthentication,
+  type PaginationPolicy,
+} from '@niceandjunky/bridgekit-baseline';
 
 const learningEmployeeRecordSchema = z.object({
   id: z.union([z.string().trim().min(1), z.number().int()]),

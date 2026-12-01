@@ -14,6 +14,8 @@ const sourceRoot = path.resolve(
 const repositoryRoot = path.resolve(sourceRoot, '..');
 const enginePackageRoot = path.join(repositoryRoot, 'packages/engine');
 const enginePackageSourceRoot = path.join(enginePackageRoot, 'src');
+const baselinePackageRoot = path.join(repositoryRoot, 'packages/baseline');
+const baselinePackageSourceRoot = path.join(baselinePackageRoot, 'src');
 
 interface SourceModule {
   relativePath: string;
@@ -141,6 +143,10 @@ const enginePackageModules = collectSourceModules(
   enginePackageSourceRoot,
   enginePackageSourceRoot,
 );
+const baselinePackageModules = collectSourceModules(
+  baselinePackageSourceRoot,
+  baselinePackageSourceRoot,
+);
 const moduleByPath = new Map(modules.map((module) => [
   module.relativePath,
   module,
@@ -152,6 +158,12 @@ const graph = new Map(modules.map((module) => [
     .filter((resolved): resolved is string => resolved !== undefined),
 ]));
 const enginePackageGraph = new Map(enginePackageModules.map((module) => [
+  module.relativePath,
+  module.imports
+    .map((specifier) => resolveImport(module.relativePath, specifier))
+    .filter((resolved): resolved is string => resolved !== undefined),
+]));
+const baselinePackageGraph = new Map(baselinePackageModules.map((module) => [
   module.relativePath,
   module.imports
     .map((specifier) => resolveImport(module.relativePath, specifier))
@@ -200,6 +212,15 @@ describe('package exports', () => {
     expect(Object.keys(manifest.exports)).toEqual(['.']);
   });
 
+  it('publishes the Baseline package through its root only', () => {
+    const manifest = JSON.parse(readFileSync(
+      path.join(baselinePackageRoot, 'package.json'),
+      'utf8',
+    )) as { exports: Record<string, unknown> };
+
+    expect(Object.keys(manifest.exports)).toEqual(['.']);
+  });
+
   it('keeps the built runtime root limited to Engine-owned APIs', async () => {
     const packageRoot = await import('bridgekit');
     const exportNames = Object.keys(packageRoot);
@@ -208,6 +229,7 @@ describe('package exports', () => {
       'ActionOperationContractError',
       'ActionOperationRegistry',
       'ApiDriver',
+      'classifyHttpStatus',
       'EntityPersistenceRegistry',
       'Engine',
       'ProcessReactionRegistry',
@@ -226,6 +248,7 @@ describe('package exports', () => {
       'defineSystemEntityContract',
       'extractApiRetryHint',
       'getEntityPersistenceContribution',
+      'isSuccessHttpStatus',
       'mergeEntityPersistenceContributions',
       'nextLinkPagination',
       'oauthAuthentication',
@@ -255,6 +278,65 @@ describe('package exports', () => {
 });
 
 describe('architecture boundaries', () => {
+  it('pins Baseline to the exact matching Engine version', () => {
+    const engineManifest = JSON.parse(readFileSync(
+      path.join(enginePackageRoot, 'package.json'),
+      'utf8',
+    )) as { version: string };
+    const baselineManifest = JSON.parse(readFileSync(
+      path.join(baselinePackageRoot, 'package.json'),
+      'utf8',
+    )) as {
+      dependencies: Readonly<Record<string, string>>;
+      version: string;
+    };
+
+    expect(baselineManifest.version).toBe(engineManifest.version);
+    expect(baselineManifest.dependencies['@niceandjunky/bridgekit-engine'])
+      .toBe(engineManifest.version);
+  });
+
+  it('keeps Baseline independent of Client Business and Vendor Drivers', () => {
+    const forbiddenBareImport =
+      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$)|src\/(?:systems|drivers|adapters)|(?:systems|drivers|adapters)\/)/;
+    const vendorPattern =
+      /Cornerstone|Zellis|Learning|HR|employeeId|learning\.|hr\.|systems\//;
+    const violations = baselinePackageModules.flatMap(
+      ({ relativePath, contents, imports }) => [
+        ...(vendorPattern.test(contents)
+          ? [`${relativePath} contains client or vendor concepts`]
+          : []),
+        ...imports.flatMap((specifier) =>
+          forbiddenBareImport.test(specifier)
+            ? [`${relativePath} -> ${specifier}`]
+            : []),
+      ],
+    );
+
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps compatibility roots free of Baseline implementations', () => {
+    const duplicateImplementations = modules
+      .filter(({ relativePath }) =>
+        relativePath === 'drivers/sqlite/sqlite-driver.ts'
+        || relativePath.startsWith('drivers/api/'))
+      .map(({ relativePath }) => relativePath);
+    const baselineDelegationImports = modules
+      .filter(({ relativePath }) =>
+        relativePath === 'index.ts' || relativePath === 'engine/index.ts')
+      .flatMap(({ relativePath, imports }) => imports
+        .filter((specifier) =>
+          specifier === '@niceandjunky/bridgekit-baseline')
+        .map(() => relativePath));
+
+    expect(duplicateImplementations).toEqual([]);
+    expect(baselineDelegationImports.sort()).toEqual([
+      'engine/index.ts',
+      'index.ts',
+    ]);
+  });
+
   it('keeps the Engine contract package independent of Client Business and Vendor Drivers', () => {
     const forbiddenBareImport =
       /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$)|src\/(?:systems|drivers|adapters)|(?:systems|drivers|adapters)\/)/;
@@ -307,7 +389,7 @@ describe('architecture boundaries', () => {
       }>>;
     };
     const forbiddenPackage =
-      /^(?:bridgekit|@niceandjunky\/bridgekit$|.*(?:client-business|engine-baseline|cornerstone|zellis|hr-system|learning-system))/;
+      /^(?:bridgekit|@niceandjunky\/bridgekit$|.*(?:client-business|bridgekit-baseline|cornerstone|zellis|hr-system|learning-system))/;
     const visited = new Set<string>();
     const pending = Object.keys(engineManifest.dependencies);
     const transitiveForbidden: string[] = [];
@@ -344,6 +426,17 @@ describe('architecture boundaries', () => {
     expect(missing).toEqual([]);
   });
 
+  it('resolves every local Baseline package production import', () => {
+    const modulesByPath = new Set(
+      baselinePackageModules.map(({ relativePath }) => relativePath),
+    );
+    const missing = [...baselinePackageGraph.entries()]
+      .flatMap(([importer, dependencies]) => dependencies
+        .filter((dependency) => !modulesByPath.has(dependency))
+        .map((dependency) => `${importer} -> ${dependency}`));
+
+    expect(missing).toEqual([]);
+  });
   it('keeps engine-owned modules independent of concrete hosts and vendors', () => {
     const forbiddenHostPaths = /(?:^|\/)(?:systems|drivers|adapters)\//;
     const violations = enginePackageModules
