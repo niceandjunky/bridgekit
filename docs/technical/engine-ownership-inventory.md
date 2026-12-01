@@ -57,62 +57,17 @@ shims for the root package.
 
 - `src/index.ts`
 - `src/engine/index.ts`
-- `src/engine/engine-bootstrap.ts`
-- `src/engine/engine-configuration.ts`
-- `src/engine/engine-runtime.ts`
-- `src/engine/error-category.ts`
-- `src/engine/contracts/action-delivery-driver.ts`
-- `src/engine/contracts/action-dependency.ts`
-- `src/engine/contracts/action-operation.ts`
-- `src/engine/contracts/app-client.ts`
-- `src/engine/contracts/contract-factories.ts`
-- `src/engine/contracts/contract-registry.ts`
-- `src/engine/contracts/contract-schemas.ts`
-- `src/engine/contracts/contract-types.ts`
-- `src/engine/contracts/desire-generation.ts`
-- `src/engine/contracts/entity-persistence.ts`
-- `src/engine/contracts/host-contribution.ts`
-- `src/engine/contracts/polling-persistence.ts`
-- `src/engine/contracts/process-reaction.ts`
-- `src/engine/contracts/reconciliation-persistence.ts`
-- `src/engine/contracts/schema-helpers.ts`
-- `src/engine/contracts/sync-persistence.ts`
-- `src/engine/contracts/sync-schedule.ts`
-- `src/engine/persistence/database.ts`
-- `src/engine/persistence/sqlite-tar-repository.ts`
-- `src/engine/persistence/migrations/006_add_actions_status.ts`
-- `src/engine/persistence/migrations/007_add_actions_updated_at.ts`
-- `src/engine/persistence/migrations/008_add_pluggable_architecture_tables.ts`
-- `src/engine/persistence/migrations/009_enforce_mapped_identity_uniqueness.ts`
-- `src/engine/persistence/migrations/010_canonical_tar_action_results.ts`
-- `src/engine/persistence/migrations/011_trigger_processing_claim.ts`
-- `src/engine/persistence/migrations/012_remove_shipping_metadata.ts`
-- `src/engine/persistence/migrations/013_separate_processing_and_delivery.ts`
-- `src/engine/persistence/migrations/014_poll_and_sync.ts`
-- `src/engine/persistence/migrations/015_sync_schedules.ts`
-- `src/engine/persistence/migrations/016_sync_bootstrap.ts`
-- `src/engine/persistence/migrations/017_sync_bootstrap_review.ts`
-- `src/engine/persistence/migrations/019_sync_bootstrap_delivery.ts`
-- `src/engine/persistence/migrations/020_action_dependencies.ts`
-- `src/engine/persistence/migrations/021_sync_generations.ts`
-- `src/engine/sync/schedule.ts`
-- `src/engine/webhooks/action-delivery.ts`
-- `src/engine/webhooks/app-client.ts`
-- `src/engine/webhooks/deduplication-engine.ts`
-- `src/engine/webhooks/deduplication.ts`
-- `src/engine/webhooks/handler.ts`
-- `src/engine/webhooks/health-check.ts`
-- `src/engine/webhooks/hmac.ts`
-- `src/engine/webhooks/payload-validator.ts`
-- `src/engine/webhooks/request-orchestrator.ts`
-- `src/engine/webhooks/schemas.ts`
-- `src/engine/webhooks/tar-logger.ts`
-- `src/engine/webhooks/trigger-processor.ts`
-- `src/engine/workers/action-delivery-worker.ts`
-- `src/engine/workers/cleanup-worker.ts`
-- `src/engine/workers/processing-worker.ts`
-- `src/engine/workers/sync-schedule-worker.ts`
-- `src/engine/workers/worker-failure.ts`
+- `packages/engine/src/index.ts`
+- `packages/engine/src/engine-configuration.ts`
+- `packages/engine/src/engine-bootstrap.ts`
+- `packages/engine/src/engine-runtime.ts`
+- `packages/engine/src/error-category.ts`
+- `packages/engine/src/contracts/`
+- `packages/engine/src/persistence/`
+- `packages/engine/src/sync/`
+- `packages/engine/src/webhooks/`
+- `packages/engine/src/worker-jobs.ts`
+- `packages/engine/src/workers/`
 
 ## Engine Baseline
 
@@ -130,13 +85,10 @@ Engine package even though their present directory is named `drivers/`.
 - `src/env.ts`
 - `src/server.ts`
 - `src/systems/bootstrap-process.ts`
-- `src/systems/bootstrap.ts`
 - `src/systems/contribution.ts`
 - `src/systems/registry.ts`
 - `src/systems/contracts/factories.ts`
 - `src/systems/contracts/person-employee.registry.ts`
-- `src/systems/app/client.ts`
-- `src/systems/app/composition.ts`
 - `src/systems/app/entity-persistence.ts`
 - `src/systems/app/processes.ts`
 - `src/systems/app/entities/employee.ts`
@@ -241,13 +193,14 @@ this document.
 
 ## Phase 2 handover
 
-The remaining work is a packaging and extraction exercise, not a new runtime
-ownership design.
+The runtime extraction is complete. Remaining work is release and host/vendor
+composition packaging, not a new runtime ownership design.
 
 | Phase 2 prerequisite | Required outcome |
 | --- | --- |
 | Split the root lifecycle module from its compatibility host | **Complete:** `createEngine` and the Engine-owned Fastify/Bree lifecycle load without importing `src/env.ts`, `src/systems/*`, or HR/Learning defaults. |
-| Select the physical Engine public-contract boundary | **Complete:** Engine Configuration and public contribution/configuration contracts publish from the `@niceandjunky/bridgekit-engine` workspace package through its package root. Runtime and Engine Baseline extraction remain separate work. |
+| Select the physical Engine public-contract boundary | **Complete:** Engine Configuration, public contribution/configuration contracts, and the complete private runtime publish from the `@niceandjunky/bridgekit-engine` workspace package through its package root. |
+| Extract the private Engine runtime | **Complete:** Persistence, migrations, TAR processing, HTTP hosting, workers, schedules, cleanup, Fastify, and Bree live in the Engine package; root startup delegates to `createEngine`. |
 | Extract the Client Project composition | Move Client Business modules and its environment/CLI compatibility entry point without changing the public Engine contribution contract. |
 | Extract vendor packages or a client-owned vendor area | Move Vendor Driver modules while retaining explicit Driver contributions and generic Engine Baseline dependencies. |
 | Define package release and validation policy | Choose package names, versioning, release automation, dependency publication order, and an external-client install smoke test. |
@@ -267,12 +220,13 @@ The following are **not** unresolved Phase 2 prerequisites:
 ## Review checklist
 
 - No production module is unclassified or classified more than once.
-- `src/engine` has no concrete Client Business or Vendor Driver dependency.
+- `packages/engine/src` has no concrete Client Business or Vendor Driver dependency.
 - Client Business modules import Engine public contracts rather than Engine
   implementation details.
 - Fastify and Bree are Engine-owned implementation dependencies and are not
   public extension objects.
 - Root exports expose the lifecycle, public contracts, and generic Driver
   primitives only.
-- Phase 2 documentation distinguishes the completed public-contract workspace
-  from deferred registry publication, runtime extraction, and release policy.
+- Phase 2 documentation distinguishes the completed Engine workspace from
+  deferred registry publication, release policy, and any future repository
+  split.

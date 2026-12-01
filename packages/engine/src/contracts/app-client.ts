@@ -24,6 +24,23 @@ export class AppClientError extends Error {
   }
 }
 
+export function isAppClientError(error: unknown): error is AppClientError {
+  if (error instanceof AppClientError) return true;
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as {
+    name?: unknown;
+    operation?: unknown;
+    reason?: unknown;
+  };
+  return candidate.name === 'AppClientError'
+    && typeof candidate.operation === 'string'
+    && (
+      candidate.reason === 'MAPPING_NOT_FOUND'
+      || candidate.reason === 'DATABASE_UNAVAILABLE'
+      || candidate.reason === 'CONSTRAINT_VIOLATION'
+    );
+}
+
 export interface ProcessReactionAppClient {
   resolveCanonicalIdentity(
     entityId: AppIdentifier,

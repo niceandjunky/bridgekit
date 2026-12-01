@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import type { DatabaseConnection } from '../engine/persistence/database.js';
+import type { DatabaseConnection } from '../../packages/engine/src/persistence/database.js';
 import { personEmployeeRegistryConfiguration } from './contracts/person-employee.registry.js';
 import { createContractRegistry } from '../engine/contracts/contract-registry.js';
 import type { ContractRegistry } from '../engine/contracts/contract-types.js';
-import { bootstrap, getSystemConnection } from './bootstrap.js';
+import { bootstrap, getSystemConnection } from '../../packages/engine/test/support/compatibility-bootstrap.js';
 
 describe('bootstrap', () => {
   it('constructs a domain-neutral Engine from explicit configuration', async () => {
@@ -289,7 +289,9 @@ describe('bootstrap', () => {
     vi.resetModules();
 
     try {
-      const { bootstrap: bootstrapExplicit } = await import('./bootstrap.js');
+      const { bootstrap: bootstrapExplicit } = await import(
+        '../../packages/engine/test/support/compatibility-bootstrap.js'
+      );
       const database = {
         checkHealth: vi.fn(),
         prepare: vi.fn().mockReturnValue({ get: vi.fn() }),

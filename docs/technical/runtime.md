@@ -26,12 +26,12 @@ all initialized resources if HTTP or worker startup fails.
 See the [standard runtime boundary](./architecture.md#standard-runtime-boundary)
 for the accepted ownership model.
 
-Phase 1 has implemented the logical separation. The production Engine imports
-are host-neutral, the package exports only the public lifecycle/contracts and
-generic transport primitives, and a synthetic Client Project proves the public
-composition boundary. The physical publication and package or repository
-extraction remain deferred. The file-by-file split record and its genuine
-Phase 2 prerequisites are in the
+Phase 2.3 physically moved the production Engine runtime into
+`@niceandjunky/bridgekit-engine`. The production Engine imports are
+host-neutral, the package exports only its public lifecycle/contracts and
+generic transport primitives, and a synthetic Client Project proves the
+composition boundary. The current file-by-file ownership record and remaining
+release/repository work are in the
 [Engine ownership inventory](./engine-ownership-inventory.md).
 
 Fastify and Bree are owned by the Engine. Client Projects do not install them,

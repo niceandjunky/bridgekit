@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 export {
   createEngine,
+  Engine,
   type CreateEngineOptions,
-} from './engine/engine-runtime.js';
-export type { Engine, EngineRuntimeRole } from './engine/engine-runtime.js';
+  type EngineRuntimeRole,
+} from '@niceandjunky/bridgekit-engine';
 export {
   defineEngineConfiguration,
   validateEngineConfiguration,

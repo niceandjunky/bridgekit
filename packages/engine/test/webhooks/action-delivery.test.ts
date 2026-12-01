@@ -1,0 +1,1561 @@
+// SPDX-License-Identifier: Apache-2.0
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'crypto';
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { z } from 'zod';
+import { ActionOperationRegistry } from '../../src/contracts/action-operation.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../../src/persistence/database.js';
+import {
+  ActionDeliveryDriverRegistry,
+  createActionDeliveryDriverRegistry,
+} from '../../src/contracts/action-delivery-driver.js';
+import {
+  learningActionDeliveryDriverContributions,
+} from '../../../../src/drivers/cornerstone/action-delivery-drivers.js';
+import { LearningApiDriver } from '../../../../src/drivers/cornerstone/learning-client.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
+} from '../../../../src/systems/contracts/person-employee.registry.js';
+import {
+  AppDatabaseClient,
+  AppClientError,
+  MockAppClient,
+  type AppClient,
+} from '../../src/webhooks/app-client.js';
+import {
+  ActionDelivery,
+  DeliveryError,
+  type DeliveryRequest,
+} from '../../src/webhooks/action-delivery.js';
+import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../../../../src/systems/contracts/person-employee.registry.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../../../../src/systems/app/entity-persistence.js';
+import {
+  activateEmployeeBootstrap,
+  runEmployeeBootstrap,
+} from '../../../../src/systems/app/sync/employee-bootstrap.js';
+
+describe('ActionDelivery', () => {
+  let db: DatabaseConnection;
+  let operationRegistry: ActionOperationRegistry;
+
+  beforeEach(() => {
+    db = initializeDatabase(':memory:');
+    operationRegistry = createPersonEmployeeActionOperationRegistry();
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  function addAction(
+    logger: TARLogger,
+    options: {
+      targetSystem?: string;
+      operation?: string;
+      targetId?: string;
+      payload?: unknown;
+      mappingIntent?: {
+        entityId: string;
+        internalId: string;
+        targetSystem: string;
+        externalId?: string;
+        sourceSystem?: string;
+        sourceExternalId?: string;
+      };
+      transactionId?: string;
+    } = {},
+  ): string {
+    const transactionId = options.transactionId ?? randomUUID();
+    logger.logTrigger(db, transactionId, 'hr', 'created', transactionId, {});
+    logger.logAction(
+      db,
+      transactionId,
+      0,
+      options.targetSystem ?? 'learning',
+      options.payload ?? {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+      options.operation ?? 'learning.createEmployee',
+      options.targetId,
+      options.mappingIntent,
+    );
+    logger.updateTriggerStatus(db, transactionId, 'processed');
+    return transactionId;
+  }
+
+  it('delivers one durable Action once and records its current and historical Result', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const calls: DeliveryRequest[] = [];
+
+    const delivered = await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async (request) => {
+        calls.push(request);
+        return {
+          status: 'success',
+          transportMetadata: {
+            httpStatus: 201,
+            body: { id: 'learning-1' },
+          },
+        };
+      },
+    }).processPending();
+
+    expect(delivered).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(db.prepare(`
+      SELECT status, delivery_attempts, operation
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'SUCCESS',
+      delivery_attempts: 1,
+      operation: 'learning.createEmployee',
+    });
+    expect(db.prepare(`
+      SELECT status, http_status
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'SUCCESS',
+      http_status: 201,
+    });
+    expect(db.prepare(`
+      SELECT attempt_number, status, ambiguous
+      FROM action_delivery_attempts
+    `).all()).toEqual([
+      { attempt_number: 1, status: 'SUCCESS', ambiguous: 0 },
+    ]);
+    expect(db.prepare(`
+      SELECT status
+      FROM triggers
+      WHERE id = ?
+    `).get(transactionId)).toEqual({ status: 'processed' });
+  });
+
+  it('settles an ambiguous older generation before delivering its correction', async () => {
+    const logger = new TARLogger();
+    const oldTransactionId = addAction(logger, {
+      operation: 'learning.updateEmployee',
+      targetId: 'learning-501',
+      payload: { email: 'old@example.com' },
+    });
+    const observedAt = '2026-11-29T06:00:00.000Z';
+    db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-501',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '501',
+      targetSystemId: 'system-learning',
+      sourceVersion: { kind: 'timestamp', value: observedAt },
+      observedAt,
+      completeSnapshot: false,
+      desiredSignature: 'old',
+    });
+    db.linkActionToDesire({
+      transactionId: oldTransactionId,
+      actionIndex: 0,
+      entityId: 'entity-employee',
+      internalId: 'employee-501',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '501',
+      targetSystemId: 'system-learning',
+      generation: 1,
+    });
+
+    let releaseOldDelivery: (() => void) | undefined;
+    let markOldDeliveryStarted: (() => void) | undefined;
+    const oldDeliveryStarted = new Promise<void>((resolve) => {
+      markOldDeliveryStarted = resolve;
+    });
+    const holdOldDelivery = new Promise<void>((resolve) => {
+      releaseOldDelivery = resolve;
+    });
+    const delivered: DeliveryRequest[] = [];
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async (request) => {
+        delivered.push(request);
+        if (delivered.length === 1) {
+          markOldDeliveryStarted?.();
+          await holdOldDelivery;
+          throw new Error('destination may have committed');
+        }
+        return { status: 'success' };
+      },
+    });
+
+    const firstPass = delivery.processPending();
+    await oldDeliveryStarted;
+    const correctedAt = '2026-11-30T06:00:00.000Z';
+    db.recordDesireObservation({
+      entityId: 'entity-employee',
+      internalId: 'employee-501',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '501',
+      targetSystemId: 'system-learning',
+      sourceVersion: { kind: 'timestamp', value: correctedAt },
+      observedAt: correctedAt,
+      completeSnapshot: false,
+      desiredSignature: 'corrected',
+    });
+    const correctedTransactionId = addAction(logger, {
+      operation: 'learning.updateEmployee',
+      targetId: 'learning-501',
+      payload: { email: 'corrected@example.com' },
+    });
+    db.linkActionToDesire({
+      transactionId: correctedTransactionId,
+      actionIndex: 0,
+      entityId: 'entity-employee',
+      internalId: 'employee-501',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '501',
+      targetSystemId: 'system-learning',
+      generation: 2,
+    });
+    releaseOldDelivery?.();
+    await firstPass;
+
+    expect(db.prepare(`
+      SELECT transaction_id, status
+      FROM actions
+      ORDER BY created_at
+    `).all()).toEqual([
+      { transaction_id: oldTransactionId, status: 'PENDING' },
+      { transaction_id: correctedTransactionId, status: 'PENDING' },
+    ]);
+
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(delivered.map(({ payload }) => payload)).toEqual([
+      { email: 'old@example.com' },
+      { email: 'old@example.com' },
+      { email: 'corrected@example.com' },
+    ]);
+    expect(db.prepare(`
+      SELECT status, ambiguous
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+      ORDER BY attempt_number
+    `).all(oldTransactionId)).toEqual([
+      { status: 'RETRY_PENDING', ambiguous: 1 },
+      { status: 'SUCCESS', ambiguous: 0 },
+    ]);
+    expect(db.prepare(`
+      SELECT status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(correctedTransactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('settles interrupted mapping persistence before its correction', async () => {
+    const logger = new TARLogger();
+    const oldTransactionId = addAction(logger, {
+      mappingIntent: {
+        entityId: 'entity-employee',
+        internalId: 'employee-504',
+        targetSystem: 'learning',
+      },
+    });
+    const identity = {
+      entityId: 'entity-employee',
+      internalId: 'employee-504',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '504',
+      targetSystemId: 'system-learning',
+      observedAt: '2026-11-29T06:00:00.000Z',
+      completeSnapshot: false,
+      desiredSignature: 'old',
+      sourceVersion: {
+        kind: 'timestamp' as const,
+        value: '2026-11-29T06:00:00.000Z',
+      },
+    };
+    db.recordDesireObservation(identity);
+    db.linkActionToDesire({
+      transactionId: oldTransactionId,
+      actionIndex: 0,
+      entityId: identity.entityId,
+      internalId: identity.internalId,
+      sourceSystemId: identity.sourceSystemId,
+      sourceExternalId: identity.sourceExternalId,
+      targetSystemId: identity.targetSystemId,
+      generation: 1,
+    });
+    db.prepare(`
+      UPDATE actions
+      SET
+        status = 'PROCESSING',
+        delivery_phase = 'MAPPING_PERSISTENCE',
+        delivery_started_at = '2000-01-01 00:00:00',
+        delivery_attempts = 1,
+        delivery_external_id = 'learning-504'
+      WHERE transaction_id = ?
+    `).run(oldTransactionId);
+    db.recordDesireObservation({
+      ...identity,
+      observedAt: '2026-11-30T06:00:00.000Z',
+      sourceVersion: {
+        kind: 'timestamp',
+        value: '2026-11-30T06:00:00.000Z',
+      },
+      desiredSignature: 'corrected',
+    });
+    const correctedTransactionId = addAction(logger);
+    db.linkActionToDesire({
+      transactionId: correctedTransactionId,
+      actionIndex: 0,
+      entityId: identity.entityId,
+      internalId: identity.internalId,
+      sourceSystemId: identity.sourceSystemId,
+      sourceExternalId: identity.sourceExternalId,
+      targetSystemId: identity.targetSystemId,
+      generation: 2,
+    });
+    let deliveries = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return { status: 'success' };
+      },
+    });
+
+    await delivery.processPending();
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(deliveries).toBe(1);
+    expect(db.prepare(`
+      SELECT transaction_id, status
+      FROM actions
+      ORDER BY created_at
+    `).all()).toEqual([
+      { transaction_id: oldTransactionId, status: 'SUCCESS' },
+      { transaction_id: correctedTransactionId, status: 'SUCCESS' },
+    ]);
+  });
+
+  it('never delivers an Action already superseded by a newer generation', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const oldObservation = {
+      entityId: 'entity-employee',
+      internalId: 'employee-502',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '502',
+      targetSystemId: 'system-learning',
+      sourceVersion: {
+        kind: 'timestamp' as const,
+        value: '2026-11-29T06:00:00.000Z',
+      },
+      observedAt: '2026-11-29T06:00:00.000Z',
+      completeSnapshot: false,
+      desiredSignature: 'old',
+    };
+    db.recordDesireObservation(oldObservation);
+    db.linkActionToDesire({
+      transactionId,
+      actionIndex: 0,
+      entityId: 'entity-employee',
+      internalId: 'employee-502',
+      sourceSystemId: 'system-hr',
+      sourceExternalId: '502',
+      targetSystemId: 'system-learning',
+      generation: 1,
+    });
+    db.recordDesireObservation({
+      ...oldObservation,
+      sourceVersion: {
+        kind: 'timestamp',
+        value: '2026-11-30T06:00:00.000Z',
+      },
+      observedAt: '2026-11-30T06:00:00.000Z',
+      desiredSignature: 'new',
+    });
+    let deliveries = 0;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return { status: 'success' };
+      },
+    }).processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare(`
+      SELECT status, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'SUPERSEDED',
+      transformed_payload: JSON.stringify({
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      }),
+    });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM results').get())
+      .toEqual({ count: 0 });
+  });
+
+  it('terminally rejects an invalid registered Driver input', async () => {
+    const logger = new TARLogger();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
+        targetSystem: z.string().min(1),
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        idempotencyKey: z.string().min(1),
+      })),
+    });
+    const transactionId = addAction(logger, {
+      operation: 'host.provisionMember',
+      payload: { memberId: 42 },
+    });
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
+      },
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: expect.stringContaining('CONTRACT: INVALID_DRIVER_INPUT'),
+    });
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'FAILED' });
+  });
+
+  it('terminally rejects an unregistered durable operation', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      operation: 'host.unregistered',
+      payload: {},
+    });
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry: new ActionOperationRegistry(),
+      deliver: async () => {
+        throw new Error('unregistered operations must not reach delivery');
+      },
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: 'CONTRACT: UNREGISTERED_OPERATION: host.unregistered',
+    });
+  });
+
+  it('delivers a valid registered non-Employee operation', async () => {
+    const logger = new TARLogger();
+    const operationRegistry = new ActionOperationRegistry().register({
+      operation: 'host.provisionMember',
+      processOutputSchema: z.toJSONSchema(z.object({
+        operation: z.literal('host.provisionMember'),
+      })),
+      driverInputSchema: z.toJSONSchema(z.object({
+        targetSystem: z.literal('learning'),
+        operation: z.literal('host.provisionMember'),
+        payload: z.object({ memberId: z.string().min(1) }),
+        idempotencyKey: z.string().min(1),
+      })),
+    });
+    const transactionId = addAction(logger, {
+      operation: 'host.provisionMember',
+      payload: { memberId: 'member-42' },
+    });
+    let deliveredPayload: unknown;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async (request) => {
+        deliveredPayload = request.payload;
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
+      },
+    }).processPending();
+
+    expect(deliveredPayload).toEqual({ memberId: 'member-42' });
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('selects a driver by destination System and Connection Type', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const apiRequests: DeliveryRequest[] = [];
+    const sqliteRequests: DeliveryRequest[] = [];
+    const drivers = new ActionDeliveryDriverRegistry()
+      .register('learning', 'api', {
+        async deliver(request) {
+          apiRequests.push(request);
+          return { status: 'success' };
+        },
+      })
+      .register('learning', 'sqlite', {
+        async deliver(request) {
+          sqliteRequests.push(request);
+          return { status: 'success' };
+        },
+      });
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      connectionTypes: { learning: 'api' },
+      driverRegistry: drivers,
+      mockOutbound: false,
+    }).processPending();
+
+    expect(apiRequests).toHaveLength(1);
+    expect(sqliteRequests).toEqual([]);
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('registers the Learning SQLite driver from the System Connection', async () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'bridgekit-action-delivery-'),
+    );
+    const connectionString = path.join(directory, 'learning.db');
+    const learningDb = new Database(connectionString);
+    learningDb.exec(`
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        employeeId TEXT NOT NULL UNIQUE,
+        firstName TEXT NOT NULL,
+        lastName TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        department TEXT,
+        startDate TEXT,
+        managerId TEXT,
+        active INTEGER NOT NULL DEFAULT 1
+      )
+    `);
+    learningDb.close();
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      payload: {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+    });
+
+    try {
+      await new ActionDelivery(db, {
+        appClient: new MockAppClient(),
+        operationRegistry,
+        connectionTypes: { learning: 'sqlite' },
+        driverRegistry: createActionDeliveryDriverRegistry(
+          learningActionDeliveryDriverContributions,
+          {
+            learning: {
+              type: 'sqlite',
+              connectionString,
+            },
+          },
+        ),
+      }).processPending();
+
+      const resultDb = new Database(connectionString);
+      const learningResult = resultDb
+        .prepare('SELECT id, employeeId FROM employees')
+        .get();
+      resultDb.close();
+      expect(learningResult).toEqual({ id: 1, employeeId: 'employee-1' });
+      expect(db.prepare(`
+        SELECT status, message
+        FROM action_delivery_attempts
+        WHERE action_id = (
+          SELECT id FROM actions WHERE transaction_id = ?
+        )
+      `).get(transactionId)).toEqual({
+        status: 'SUCCESS',
+        message: null,
+      });
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('treats destination 4xx as terminal and 5xx as retryable until the Action cap', async () => {
+    const logger = new TARLogger();
+    const terminalId = addAction(logger);
+    const retryId = addAction(logger);
+    let retryCalls = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      maxAttempts: 2,
+      deliver: async (request) => {
+        if (request.targetSystem === 'invalid') {
+          return {
+            status: 'terminal_failure',
+            message: 'target rejected the Action',
+            transportMetadata: {
+              httpStatus: 422,
+              body: { error: 'invalid' },
+            },
+          };
+        }
+        retryCalls += 1;
+        return {
+          status: 'retryable_failure',
+          message: 'target is temporarily unavailable',
+          transportMetadata: {
+            httpStatus: 503,
+            body: { attempt: retryCalls },
+          },
+        };
+      },
+    });
+    db.prepare('UPDATE actions SET target_system = ? WHERE transaction_id = ?')
+      .run('invalid', terminalId);
+
+    await delivery.processPending();
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
+      .get(terminalId)).toEqual({ status: 'FAILED', delivery_attempts: 1 });
+    expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
+      .get(retryId)).toEqual({ status: 'FAILED', delivery_attempts: 2 });
+    expect(retryCalls).toBe(2);
+    expect(db.prepare(`
+      SELECT status, attempt_number, ambiguous
+      FROM action_delivery_attempts
+      WHERE action_id = (SELECT id FROM actions WHERE transaction_id = ?)
+      ORDER BY attempt_number
+    `).all(retryId)).toEqual([
+      { status: 'RETRY_PENDING', attempt_number: 1, ambiguous: 0 },
+      { status: 'FAILED', attempt_number: 2, ambiguous: 0 },
+    ]);
+  });
+
+  it('retries ambiguous outcomes with a stable key and records ambiguity explicitly', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const keys: string[] = [];
+    let attempt = 0;
+
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async (request) => {
+        keys.push(request.idempotencyKey);
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error('connection closed after request');
+        }
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
+      },
+    });
+
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(keys).toEqual([
+      `${transactionId}#0`,
+      `${transactionId}#0`,
+    ]);
+    expect(db.prepare(`
+      SELECT ambiguous, status
+      FROM action_delivery_attempts
+      ORDER BY attempt_number
+    `).all()).toEqual([
+      { ambiguous: 1, status: 'RETRY_PENDING' },
+      { ambiguous: 0, status: 'SUCCESS' },
+    ]);
+  });
+
+  it('does not retry a known pre-send DeliveryError', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        throw new DeliveryError('invalid destination contract', false);
+      },
+    }).processPending();
+
+    expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'FAILED', delivery_attempts: 1 });
+  });
+
+  it('will not redeliver an ambiguous outcome without a stable idempotency key', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    db.prepare('UPDATE actions SET idempotency_key = NULL WHERE transaction_id = ?')
+      .run(transactionId);
+    let deliveries = 0;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        throw new Error('destination may have committed');
+      },
+    }).processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'FAILED', delivery_attempts: 1 });
+    expect(db.prepare('SELECT message, ambiguous FROM action_delivery_attempts')
+      .get()).toEqual({
+        message: expect.stringContaining('stable idempotency key is required'),
+        ambiguous: 0,
+      });
+  });
+
+  it('records an abandoned stale claim as ambiguous before later redelivery', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    db.prepare(`
+      UPDATE actions
+      SET status = 'PROCESSING',
+          delivery_attempts = 1,
+          delivery_started_at = '2000-01-01 00:00:00'
+      WHERE transaction_id = ?
+    `).run(transactionId);
+    let deliveries = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      maxAttempts: 2,
+      deliver: async () => {
+        deliveries += 1;
+        return {
+          status: 'success',
+          transportMetadata: { httpStatus: 200, body: { ok: true } },
+        };
+      },
+    });
+
+    await delivery.processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'PENDING' });
+    expect(db.prepare(`
+      SELECT attempt_number, status, ambiguous, message
+      FROM action_delivery_attempts
+    `).get()).toEqual({
+      attempt_number: 1,
+      status: 'RETRY_PENDING',
+      ambiguous: 1,
+      message: 'AMBIGUOUS: Action Delivery was interrupted after claiming the Action',
+    });
+
+    await delivery.processPending();
+    expect(deliveries).toBe(1);
+  });
+
+  it('uses an explicit worker-local outbound mock setting', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    const driverRegistry = new ActionDeliveryDriverRegistry().register(
+      'learning',
+      'api',
+      new LearningApiDriver({
+        baseUrl: 'https://learning.example.test/api',
+        token: 'secret',
+        mockOutbound: true,
+      }),
+    );
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      connectionTypes: { learning: 'api' },
+      driverRegistry,
+      mockOutbound: true,
+    }).processPending();
+
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
+    expect(db.prepare(`
+      SELECT http_status, response_payload
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      http_status: null,
+      response_payload: JSON.stringify({
+        id: `mock-${transactionId}#0`,
+        mock: true,
+      }),
+    });
+  });
+
+  it('persists simulated deactivation success after the Action is durable', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      operation: 'learning.deactivateEmployee',
+      targetId: 'learning-42',
+      payload: {},
+    });
+    const driverRegistry = new ActionDeliveryDriverRegistry().register(
+      'learning',
+      'api',
+      new LearningApiDriver({
+        baseUrl: 'https://learning.example.test/api',
+        token: 'secret',
+        mockOutbound: true,
+      }),
+    );
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      connectionTypes: { learning: 'api' },
+      driverRegistry,
+      mockOutbound: true,
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, operation
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'SUCCESS',
+      operation: 'learning.deactivateEmployee',
+    });
+    expect(db.prepare(`
+      SELECT http_status, response_payload
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      http_status: null,
+      response_payload: JSON.stringify({
+        id: 'learning-42',
+        mock: true,
+      }),
+    });
+  });
+
+  it('finalizes authoritative Employee absence only after deactivation succeeds', async () => {
+    db.close();
+    db = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    const report = await runEmployeeBootstrap({
+      appDatabase: db,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 42,
+          employeeId: 'EMP-42',
+          firstName: 'Absent',
+          lastName: 'Employee',
+          email: 'absent@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-42',
+          employeeId: 'EMP-42',
+          firstName: 'Absent',
+          lastName: 'Employee',
+          email: 'absent@example.com',
+        }],
+      },
+    });
+    activateEmployeeBootstrap(db, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved mapped employee.',
+    });
+    const internal = db.prepare(`
+      SELECT internal_id FROM mappings
+      WHERE system_id = 'system-hr' AND external_id = '42'
+    `).get() as { internal_id: string };
+    db.prepare(`
+      UPDATE desired_projections
+      SET source_present = 0
+    `).run();
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      operation: 'learning.deactivateEmployee',
+      targetId: 'learning-42',
+      payload: {},
+      mappingIntent: {
+        entityId: 'entity-employee',
+        internalId: internal.internal_id,
+        targetSystem: 'learning',
+        externalId: 'learning-42',
+        sourceSystem: 'hr',
+        sourceExternalId: '42',
+      },
+    });
+
+    let attempt = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new AppDatabaseClient(
+        db,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry,
+      deliver: async () => {
+        if (attempt++ === 0) {
+          return {
+            status: 'retryable_failure',
+            message: 'Learning is temporarily unavailable',
+          };
+        }
+        return {
+          status: 'success',
+          externalId: 'learning-42',
+        };
+      },
+    });
+    await delivery.processPending();
+
+    expect(db.prepare(`
+      SELECT state
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+      ORDER BY system_id
+    `).all()).toEqual([
+      { state: 'MAPPED' },
+      { state: 'MAPPED' },
+    ]);
+    expect(db.prepare(`
+      SELECT deleted_at FROM employees WHERE id = ?
+    `).get(internal.internal_id)).toEqual({ deleted_at: null });
+
+    await delivery.processPending();
+
+    expect(db.prepare(`
+      SELECT status FROM actions WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({ status: 'SUCCESS' });
+    expect(db.prepare(`
+      SELECT state
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+      ORDER BY system_id
+    `).all()).toEqual([
+      { state: 'ARCHIVED' },
+      { state: 'ARCHIVED' },
+    ]);
+    expect(db.prepare(`
+      SELECT deleted_at FROM employees WHERE id = ?
+    `).get(internal.internal_id)).toMatchObject({
+      deleted_at: expect.any(String),
+    });
+    expect(db.prepare(`
+      SELECT source_present, delivered_projection, delivered_at
+      FROM desired_projections
+    `).get()).toMatchObject({
+      source_present: 0,
+      delivered_projection: null,
+      delivered_at: expect.any(String),
+    });
+  });
+
+  it('persists a successful mapping after delivery without redelivering', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger, {
+      mappingIntent: {
+        entityId: 'entity-employee',
+        internalId: 'employee-1',
+        targetSystem: 'learning',
+      },
+    });
+    let mappingAttempts = 0;
+    let deliveries = 0;
+    const appClient: AppClient = {
+      async resolveMapping() {
+        return null;
+      },
+      async replaceMapping() {
+        mappingAttempts += 1;
+        if (mappingAttempts === 1) {
+          throw new AppClientError(
+            'replaceMapping',
+            'DATABASE_UNAVAILABLE',
+            new Error('database locked'),
+          );
+        }
+      },
+      async resolveCanonicalIdentity() {
+        return null;
+      },
+      async archiveMapping() {},
+      async archiveMappingByExternalId() {},
+    };
+    const delivery = new ActionDelivery(db, {
+      appClient,
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return {
+          status: 'success',
+          externalId: 'learning-1',
+          transportMetadata: {
+            httpStatus: 201,
+            body: { id: 'learning-1' },
+          },
+        };
+      },
+    });
+
+    await delivery.processPending();
+    expect(db.prepare('SELECT status, delivery_phase FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({
+        status: 'PENDING',
+        delivery_phase: 'MAPPING_PERSISTENCE',
+      });
+
+    await delivery.processPending();
+
+    expect(deliveries).toBe(1);
+    expect(mappingAttempts).toBe(2);
+    expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
+      .get(transactionId)).toEqual({ status: 'SUCCESS' });
+  });
+
+  it('persists the Learning ID and Delivered Projection after creation', async () => {
+    db.close();
+    db = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    const report = await runEmployeeBootstrap({
+      appDatabase: db,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 42,
+          employeeId: 'EMP-42',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [],
+      },
+      allowEmptySnapshot: true,
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+    activateEmployeeBootstrap(db, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved bootstrap create.',
+    });
+    expect(db.prepare(`
+      SELECT delivery_status FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({ delivery_status: 'PENDING' });
+
+    await new ActionDelivery(db, {
+      appClient: new AppDatabaseClient(
+        db,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry,
+      deliver: async () => ({
+        status: 'success',
+        externalId: 'learning-generated-42',
+        transportMetadata: {
+          httpStatus: 201,
+          body: { id: 'learning-generated-42' },
+        },
+      }),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT mappings.external_id, delivered.delivered_projection AS projection
+      FROM mappings
+      INNER JOIN desired_projections AS delivered
+        ON delivered.internal_id = mappings.internal_id
+       AND delivered.target_system_id = mappings.system_id
+      WHERE mappings.system_id = 'system-learning'
+        AND mappings.state = 'MAPPED'
+    `).get()).toEqual({
+      external_id: 'learning-generated-42',
+      projection: JSON.stringify({
+        employeeId: 'emp-42',
+        email: 'ada@example.com',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+      }),
+    });
+    expect(db.prepare(`
+      SELECT delivery_status, delivery_error
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      delivery_status: 'SUCCESS',
+      delivery_error: null,
+    });
+  });
+
+  it('keeps the prior Delivered Projection when an update fails', async () => {
+    db.close();
+    db = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    const report = await runEmployeeBootstrap({
+      appDatabase: db,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 43,
+          employeeId: 'EMP-43',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'grace@example.com',
+          department: 'Engineering',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-43',
+          employeeId: 'EMP-43',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'grace@example.com',
+          department: 'Operations',
+        }],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+    activateEmployeeBootstrap(db, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'release-operator',
+      reason: 'Approved bootstrap update.',
+    });
+
+    await new ActionDelivery(db, {
+      appClient: new AppDatabaseClient(
+        db,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry,
+      deliver: async () => ({
+        status: 'terminal_failure',
+        message: 'Learning rejected the update.',
+        transportMetadata: {
+          httpStatus: 422,
+          body: { error: 'invalid employee' },
+        },
+      }),
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT delivered_projection, delivered_at
+      FROM desired_projections
+    `).get()).toEqual({
+      delivered_projection: JSON.stringify({
+        employeeId: 'EMP-43',
+        email: 'grace@example.com',
+        firstName: 'Grace',
+        lastName: 'Hopper',
+        department: 'Operations',
+      }),
+      delivered_at: expect.any(String),
+    });
+    expect(db.prepare(`
+      SELECT status FROM actions
+    `).get()).toEqual({ status: 'FAILED' });
+    expect(db.prepare(`
+      SELECT delivery_status, delivery_error
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      delivery_status: 'FAILED',
+      delivery_error: 'DELIVERY: Learning rejected the update.',
+    });
+  });
+
+  it('keeps Actions independent when one terminally fails', async () => {
+    const logger = new TARLogger();
+    const first = randomUUID();
+    const second = randomUUID();
+    logger.logTrigger(db, first, 'hr', 'created', first, {});
+    logger.logTrigger(db, second, 'hr', 'created', second, {});
+    logger.logActionSet(db, first, [{
+      actionIndex: 0,
+      targetSystem: 'bad',
+      transformedPayload: {
+        employeeId: 'employee-1',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'avery@example.test',
+      },
+      operation: 'learning.createEmployee',
+    }]);
+    logger.logActionSet(db, second, [{
+      actionIndex: 0,
+      targetSystem: 'good',
+      transformedPayload: {
+        employeeId: 'employee-2',
+        firstName: 'Jordan',
+        lastName: 'Lee',
+        email: 'jordan@example.test',
+      },
+      operation: 'learning.createEmployee',
+    }]);
+    logger.updateTriggerStatus(db, first, 'processed');
+    logger.updateTriggerStatus(db, second, 'processed');
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async (request) => request.targetSystem === 'bad'
+        ? {
+            status: 'terminal_failure',
+            message: 'target rejected the Action',
+            transportMetadata: { httpStatus: 400, body: {} },
+          }
+        : {
+            status: 'success',
+            transportMetadata: { httpStatus: 200, body: {} },
+          },
+    }).processPending();
+
+    expect(db.prepare('SELECT transaction_id, status FROM actions ORDER BY transaction_id')
+      .all()).toEqual(expect.arrayContaining([
+        { transaction_id: first, status: 'FAILED' },
+        { transaction_id: second, status: 'SUCCESS' },
+      ]));
+    expect(db.prepare('SELECT COUNT(*) AS count FROM triggers WHERE status = ?')
+      .get('processed')).toEqual({ count: 2 });
+  });
+
+  it('rejects cyclic Action dependencies without persisting a partial set', () => {
+    const logger = new TARLogger();
+    const transactionId = randomUUID();
+    logger.logTrigger(db, transactionId, 'hr', 'sync-schedule', transactionId, {});
+
+    expect(() => logger.logActionSet(db, transactionId, [
+      {
+        actionIndex: 0,
+        targetSystem: 'learning',
+        transformedPayload: { employeeId: 'employee-1' },
+        operation: 'learning.createEmployee',
+        dependencyActionIndexes: [1],
+      },
+      {
+        actionIndex: 1,
+        targetSystem: 'learning',
+        transformedPayload: { employeeId: 'employee-2' },
+        operation: 'learning.createEmployee',
+        dependencyActionIndexes: [0],
+      },
+    ])).toThrow('Action dependency graph must be acyclic');
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({ count: 0 });
+  });
+
+  it.each(['retryable', 'ambiguous'] as const)(
+    'keeps a dependent blocked while its prerequisite has a %s outcome',
+    async (outcome) => {
+      const logger = new TARLogger();
+      const transactionId = randomUUID();
+      logger.logTrigger(
+        db,
+        transactionId,
+        'hr',
+        'sync-schedule',
+        transactionId,
+        {},
+      );
+      logger.logActionSet(db, transactionId, [
+        {
+          actionIndex: 0,
+          targetSystem: 'learning',
+          transformedPayload: {
+            employeeId: 'manager',
+            firstName: 'Manager',
+            lastName: 'Employee',
+            email: 'manager@example.test',
+          },
+          operation: 'learning.createEmployee',
+        },
+        {
+          actionIndex: 1,
+          targetSystem: 'learning',
+          transformedPayload: {
+            employeeId: 'report',
+            firstName: 'Report',
+            lastName: 'Employee',
+            email: 'report@example.test',
+          },
+          operation: 'learning.createEmployee',
+          dependencyActionIndexes: [0],
+        },
+      ]);
+      const requests: DeliveryRequest[] = [];
+      let prerequisiteAttempts = 0;
+      const delivery = new ActionDelivery(db, {
+        appClient: new MockAppClient(),
+        operationRegistry,
+        deliver: async (request) => {
+          requests.push(request);
+          if (
+            typeof request.payload === 'object' &&
+            request.payload !== null &&
+            'employeeId' in request.payload &&
+            request.payload.employeeId === 'manager' &&
+            prerequisiteAttempts++ === 0
+          ) {
+            if (outcome === 'ambiguous') {
+              throw new Error('destination may have committed');
+            }
+            return {
+              status: 'retryable_failure',
+              message: 'destination temporarily unavailable',
+            };
+          }
+          return { status: 'success' };
+        },
+      });
+
+      await delivery.processPending();
+
+      expect(requests.map(({ payload }) => payload)).toHaveLength(1);
+      expect(db.prepare(`
+        SELECT action_index, status, delivery_attempts
+        FROM actions
+        WHERE transaction_id = ?
+        ORDER BY action_index
+      `).all(transactionId)).toEqual([
+        { action_index: 0, status: 'PENDING', delivery_attempts: 1 },
+        { action_index: 1, status: 'PENDING', delivery_attempts: 0 },
+      ]);
+
+      await delivery.processPending();
+
+      expect(requests.map(({ payload }) =>
+        typeof payload === 'object' &&
+        payload !== null &&
+        'employeeId' in payload
+          ? payload.employeeId
+          : undefined,
+      )).toEqual(['manager', 'manager', 'report']);
+    },
+  );
+
+  it('leaves a dependent pending after a terminal prerequisite failure', async () => {
+    const logger = new TARLogger();
+    const transactionId = randomUUID();
+    logger.logTrigger(
+      db,
+      transactionId,
+      'hr',
+      'sync-schedule',
+      transactionId,
+      {},
+    );
+    logger.logActionSet(db, transactionId, [
+      {
+        actionIndex: 0,
+        targetSystem: 'learning',
+        transformedPayload: {
+          employeeId: 'manager',
+          firstName: 'Manager',
+          lastName: 'Employee',
+          email: 'manager@example.test',
+        },
+        operation: 'learning.createEmployee',
+      },
+      {
+        actionIndex: 1,
+        targetSystem: 'learning',
+        transformedPayload: {
+          employeeId: 'report',
+          firstName: 'Report',
+          lastName: 'Employee',
+          email: 'report@example.test',
+        },
+        operation: 'learning.createEmployee',
+        dependencyActionIndexes: [0],
+      },
+    ]);
+    let deliveries = 0;
+    const delivery = new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return {
+          status: 'terminal_failure',
+          message: 'manager rejected',
+        };
+      },
+    });
+
+    await delivery.processPending();
+    await delivery.processPending();
+
+    expect(deliveries).toBe(1);
+    expect(db.prepare(`
+      SELECT action_index, status, delivery_attempts
+      FROM actions
+      WHERE transaction_id = ?
+      ORDER BY action_index
+    `).all(transactionId)).toEqual([
+      { action_index: 0, status: 'FAILED', delivery_attempts: 1 },
+      { action_index: 1, status: 'PENDING', delivery_attempts: 0 },
+    ]);
+  });
+
+  it('does not deliver an Action whose persisted prerequisite is missing', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    db.prepare(`
+      UPDATE actions
+      SET dependency_action_indexes = '[99]'
+      WHERE transaction_id = ?
+    `).run(transactionId);
+    let deliveries = 0;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return { status: 'success' };
+      },
+    }).processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare(`
+      SELECT status, delivery_attempts
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'PENDING',
+      delivery_attempts: 0,
+    });
+  });
+
+  it.each([
+    {
+      name: 'unconfigured System Connection',
+      options: {},
+      message: 'No System Connection configured for destination learning',
+    },
+    {
+      name: 'unconfigured System Connection in mock mode',
+      options: { mockOutbound: true },
+      message: 'No System Connection configured for destination learning',
+    },
+    {
+      name: 'unavailable System Connection',
+      options: {
+        connectionTypes: { learning: 'api' as const },
+        connectionAvailability: {
+          learning: {
+            status: 'unavailable' as const,
+            error: 'learning destination is offline',
+          },
+        },
+      },
+      message:
+        'System Connection learning is unavailable: learning destination is offline',
+    },
+    {
+      name: 'unsupported capability',
+      options: {
+        connectionTypes: { learning: 'sqlite' as const },
+        driverRegistry: new ActionDeliveryDriverRegistry(),
+      },
+      message: 'No Action Delivery Driver registered for learning/sqlite',
+    },
+  ])('fails explicitly for an $name', async ({ options, message }) => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      mockOutbound: false,
+      ...options,
+    }).processPending();
+
+    expect(db.prepare(`
+      SELECT status, message
+      FROM action_delivery_attempts
+      WHERE action_id = (
+        SELECT id FROM actions WHERE transaction_id = ?
+      )
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: expect.stringContaining(message),
+    });
+  });
+});

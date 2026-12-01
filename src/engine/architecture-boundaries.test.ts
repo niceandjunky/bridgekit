@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -95,6 +96,7 @@ function referencesProcessGlobal(
   filePath: string,
   program: ts.Program,
   checker: ts.TypeChecker,
+  productionRoot = sourceRoot,
 ): boolean {
   const sourceFile = program.getSourceFile(filePath);
   if (sourceFile === undefined) {
@@ -113,7 +115,7 @@ function referencesProcessGlobal(
       const isNonSourceDeclaration = symbol?.getDeclarations()?.some(
         (declaration) =>
           !path.resolve(declaration.getSourceFile().fileName)
-            .startsWith(`${sourceRoot}${path.sep}`),
+            .startsWith(`${productionRoot}${path.sep}`),
       ) ?? false;
       if (isNonSourceDeclaration) {
         found = true;
@@ -149,26 +151,32 @@ const graph = new Map(modules.map((module) => [
     .map((specifier) => resolveImport(module.relativePath, specifier))
     .filter((resolved): resolved is string => resolved !== undefined),
 ]));
-const typeScriptConfiguration = ts.readConfigFile(
-  path.join(repositoryRoot, 'tsconfig.build.json'),
+const enginePackageGraph = new Map(enginePackageModules.map((module) => [
+  module.relativePath,
+  module.imports
+    .map((specifier) => resolveImport(module.relativePath, specifier))
+    .filter((resolved): resolved is string => resolved !== undefined),
+]));
+const engineTypeScriptConfiguration = ts.readConfigFile(
+  path.join(enginePackageRoot, 'tsconfig.build.json'),
   ts.sys.readFile,
 );
-if (typeScriptConfiguration.error !== undefined) {
+if (engineTypeScriptConfiguration.error !== undefined) {
   throw new Error(ts.flattenDiagnosticMessageText(
-    typeScriptConfiguration.error.messageText,
+    engineTypeScriptConfiguration.error.messageText,
     '\n',
   ));
 }
-const parsedConfiguration = ts.parseJsonConfigFileContent(
-  typeScriptConfiguration.config,
+const parsedEngineConfiguration = ts.parseJsonConfigFileContent(
+  engineTypeScriptConfiguration.config,
   ts.sys,
-  repositoryRoot,
+  enginePackageRoot,
 );
-const typeScriptProgram = ts.createProgram(
-  parsedConfiguration.fileNames,
-  parsedConfiguration.options,
+const engineTypeScriptProgram = ts.createProgram(
+  parsedEngineConfiguration.fileNames,
+  parsedEngineConfiguration.options,
 );
-const typeScriptChecker = typeScriptProgram.getTypeChecker();
+const engineTypeScriptChecker = engineTypeScriptProgram.getTypeChecker();
 
 beforeAll(() => {
   execFileSync(
@@ -201,6 +209,7 @@ describe('package exports', () => {
       'ActionOperationRegistry',
       'ApiDriver',
       'EntityPersistenceRegistry',
+      'Engine',
       'ProcessReactionRegistry',
       'SqliteDriver',
       'classifySqliteFailure',
@@ -270,11 +279,76 @@ describe('architecture boundaries', () => {
     expect(violations).toEqual([]);
   });
 
+  it('enforces Engine direct and transitive package dependencies', () => {
+    const engineManifest = JSON.parse(readFileSync(
+      path.join(enginePackageRoot, 'package.json'),
+      'utf8',
+    )) as { dependencies: Readonly<Record<string, string>> };
+    const allowedDependencies = [
+      'better-sqlite3',
+      'bree',
+      'fastify',
+      'zod',
+    ];
+    const importedPackages = [...new Set(enginePackageModules
+      .flatMap(({ imports }) => imports)
+      .filter((specifier) => !specifier.startsWith('.'))
+      .filter((specifier) => !isBuiltin(specifier))
+      .map((specifier) => specifier.startsWith('@')
+        ? specifier.split('/').slice(0, 2).join('/')
+        : specifier.split('/')[0]!))];
+    const lock = JSON.parse(readFileSync(
+      path.join(repositoryRoot, 'package-lock.json'),
+      'utf8',
+    )) as {
+      packages: Readonly<Record<string, {
+        dependencies?: Readonly<Record<string, string>>;
+        optionalDependencies?: Readonly<Record<string, string>>;
+      }>>;
+    };
+    const forbiddenPackage =
+      /^(?:bridgekit|@niceandjunky\/bridgekit$|.*(?:client-business|engine-baseline|cornerstone|zellis|hr-system|learning-system))/;
+    const visited = new Set<string>();
+    const pending = Object.keys(engineManifest.dependencies);
+    const transitiveForbidden: string[] = [];
+
+    while (pending.length > 0) {
+      const dependency = pending.pop()!;
+      if (visited.has(dependency)) continue;
+      visited.add(dependency);
+      if (forbiddenPackage.test(dependency)) {
+        transitiveForbidden.push(dependency);
+      }
+      const packageEntry = lock.packages[`node_modules/${dependency}`];
+      pending.push(...Object.keys({
+        ...packageEntry?.dependencies,
+        ...packageEntry?.optionalDependencies,
+      }));
+    }
+
+    expect(Object.keys(engineManifest.dependencies).sort())
+      .toEqual(allowedDependencies);
+    expect(importedPackages.sort()).toEqual(allowedDependencies);
+    expect(transitiveForbidden).toEqual([]);
+  });
+
+  it('resolves every local Engine package production import', () => {
+    const modulesByPath = new Set(
+      enginePackageModules.map(({ relativePath }) => relativePath),
+    );
+    const missing = [...enginePackageGraph.entries()]
+      .flatMap(([importer, dependencies]) => dependencies
+        .filter((dependency) => !modulesByPath.has(dependency))
+        .map((dependency) => `${importer} -> ${dependency}`));
+
+    expect(missing).toEqual([]);
+  });
+
   it('keeps engine-owned modules independent of concrete hosts and vendors', () => {
-    const forbiddenHostPaths = /^(systems\/(?:contracts|hr|learning|app)|drivers\/(?:cornerstone|zellis)|adapters\/)/;
-    const violations = modules
-      .filter(({ relativePath }) => relativePath.startsWith('engine/'))
-      .flatMap(({ relativePath }) => reachableModules(relativePath, graph)
+    const forbiddenHostPaths = /(?:^|\/)(?:systems|drivers|adapters)\//;
+    const violations = enginePackageModules
+      .flatMap(({ relativePath }) =>
+        reachableModules(relativePath, enginePackageGraph)
         .filter((dependency) => forbiddenHostPaths.test(dependency))
         .map((dependency) => `${relativePath} -> ${dependency}`));
 
@@ -282,12 +356,12 @@ describe('architecture boundaries', () => {
   });
 
   it('keeps engine production modules off process globals', () => {
-    const violations = modules
-      .filter(({ relativePath }) => relativePath.startsWith('engine/'))
+    const violations = enginePackageModules
       .filter(({ relativePath }) => referencesProcessGlobal(
-        path.join(sourceRoot, relativePath),
-        typeScriptProgram,
-        typeScriptChecker,
+        path.join(enginePackageSourceRoot, relativePath),
+        engineTypeScriptProgram,
+        engineTypeScriptChecker,
+        enginePackageSourceRoot,
       ))
       .map(({ relativePath }) => relativePath);
 
@@ -297,9 +371,9 @@ describe('architecture boundaries', () => {
   it('keeps engine production modules off compatibility composition', () => {
     const forbiddenCompositionPaths =
       /^(?:env|systems\/(?:bootstrap|contribution|registry))\.ts$/;
-    const violations = modules
-      .filter(({ relativePath }) => relativePath.startsWith('engine/'))
-      .flatMap(({ relativePath }) => reachableModules(relativePath, graph)
+    const violations = enginePackageModules
+      .flatMap(({ relativePath }) =>
+        reachableModules(relativePath, enginePackageGraph)
         .filter((dependency) => forbiddenCompositionPaths.test(dependency))
         .map((dependency) => `${relativePath} -> ${dependency}`));
 
@@ -307,8 +381,7 @@ describe('architecture boundaries', () => {
   });
 
   it('keeps engine implementation host-neutral', () => {
-    const violations = modules
-      .filter(({ relativePath }) => relativePath.startsWith('engine/'))
+    const violations = enginePackageModules
       .filter(({ contents }) =>
         /createEmployee|updateEmployee|createPerson|loadPerson|updatePersonProjection|createEmployee|loadEmployee|updateEmployeeProjection|system-hr|entity-employee/.test(
           contents,
@@ -316,6 +389,29 @@ describe('architecture boundaries', () => {
       .map(({ relativePath }) => relativePath);
 
     expect(violations).toEqual([]);
+  });
+
+  it('keeps Fastify and Bree as direct Engine-owned dependencies', () => {
+    const engineManifest = JSON.parse(readFileSync(
+      path.join(enginePackageRoot, 'package.json'),
+      'utf8',
+    )) as { dependencies: Readonly<Record<string, string>> };
+    const rootManifest = JSON.parse(readFileSync(
+      path.join(repositoryRoot, 'package.json'),
+      'utf8',
+    )) as { dependencies: Readonly<Record<string, string>> };
+    const rootFrameworkImports = modules
+      .flatMap(({ relativePath, imports }) => imports
+        .filter((specifier) => /^(?:fastify|bree)(?:\/|$)/.test(specifier))
+        .map((specifier) => `${relativePath} -> ${specifier}`));
+
+    expect(engineManifest.dependencies).toEqual(expect.objectContaining({
+      bree: expect.any(String),
+      fastify: expect.any(String),
+    }));
+    expect(rootManifest.dependencies).not.toHaveProperty('bree');
+    expect(rootManifest.dependencies).not.toHaveProperty('fastify');
+    expect(rootFrameworkImports).toEqual([]);
   });
 
   it('keeps System business modules on engine public contracts', () => {

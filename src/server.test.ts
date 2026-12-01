@@ -17,13 +17,13 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac, randomUUID } from 'crypto';
-import { initializeDatabase, DatabaseConnection } from './engine/persistence/database.js';
+import { initializeDatabase, DatabaseConnection } from '../packages/engine/src/persistence/database.js';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { WebhookHandler } from './engine/webhooks/handler.js';
-import { RequestOrchestrator } from './engine/webhooks/request-orchestrator.js';
-import { PayloadValidator } from './engine/webhooks/payload-validator.js';
-import { DeduplicationEngine } from './engine/webhooks/deduplication-engine.js';
-import { TARLogger } from './engine/webhooks/tar-logger.js';
+import { WebhookHandler } from '../packages/engine/src/webhooks/handler.js';
+import { RequestOrchestrator } from '../packages/engine/src/webhooks/request-orchestrator.js';
+import { PayloadValidator } from '../packages/engine/src/webhooks/payload-validator.js';
+import { DeduplicationEngine } from '../packages/engine/src/webhooks/deduplication-engine.js';
+import { TARLogger } from '../packages/engine/src/webhooks/tar-logger.js';
 import {
   createCompatibilityEngineConfiguration,
   createEngine,
@@ -31,7 +31,6 @@ import {
 } from './server.js';
 import {
   defineEngineConfiguration,
-  type EngineConfiguration,
   type EngineConfigurationInput,
 } from './engine/engine-configuration.js';
 import fs from 'fs';
@@ -72,6 +71,30 @@ function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
 function signPayload(payload: unknown, secret: string): string {
   const body = JSON.stringify(payload);
   return createHmac('sha256', secret).update(body).digest('hex');
+}
+
+function configurationInput(
+  connectionString: string,
+): EngineConfigurationInput {
+  return {
+    policy: {
+      role: 'http',
+      processingIntervalSeconds: 5,
+      triggerProcessingMaxAttempts: 3,
+      actionDeliveryMaxAttempts: 3,
+      stuckThresholdSeconds: 300,
+      cleanupIntervalSeconds: 60,
+      retentionDays: 30,
+      syncLogRetentionDays: 7,
+      mockOutbound: true,
+    },
+    appDatabase: {
+      type: 'sqlite',
+      connectionString,
+    },
+    systemConnections: {},
+    integration: {},
+  };
 }
 
 describe('Server Bootstrap', () => {
@@ -593,42 +616,31 @@ describe('Server Bootstrap', () => {
         `.test-data/server-routes-${Date.now()}.db`,
       );
       const routeDb = initializeDatabase(routeDbPath);
-      let receivedConfiguration: unknown;
+      routeDb.close();
+      const configuration = defineEngineConfiguration(
+        configurationInput(routeDbPath),
+      );
       const runtime = await main({
-        bootstrapApplication: async (options) => {
-          receivedConfiguration = (
-            options as { validatedConfiguration?: EngineConfiguration }
-          ).validatedConfiguration;
-          return {
-            config: {
-              registry: {},
-              policies: [],
-              systems: {},
-            },
-            database: routeDb,
-            connections: {},
-            workers: [],
-            scheduler: {
-              async start() {},
-              async stop() {},
-            },
-          };
+        configuration,
+        environment: {
+          APP_CONNECTION_TYPE: 'sqlite',
+          APP_CONNECTION_STRING: routeDbPath,
+          HMAC_VERIFY: 'false',
+          MOCK_OUTBOUND: 'true',
         },
         host: '127.0.0.1',
         port: 0,
         registerSignalHandlers: false,
+        syncSchedules: [],
       });
 
       try {
         expect(runtime).not.toHaveProperty('fastify');
         expect(runtime).not.toHaveProperty('bootstrapContext');
         expect(Object.keys(runtime).sort()).toEqual(['baseUrl', 'close']);
-        expect(receivedConfiguration).toMatchObject({
+        expect(configuration).toMatchObject({
           policy: {
-            role: 'all',
-          },
-          integration: {
-            contributionModule: expect.any(String),
+            role: 'http',
           },
         });
         const routeResponse = await fetch(
@@ -729,24 +741,21 @@ describe('Server Bootstrap', () => {
           2, 'DELIVERY', 'SUCCESS', 0
         );
       `);
+      routeDb.close();
       const runtime = await main({
-        bootstrapApplication: async () => ({
-          config: {
-            registry: {},
-            policies: [],
-            systems: {},
-          },
-          database: routeDb,
-          connections: {},
-          workers: [],
-          scheduler: {
-            async start() {},
-            async stop() {},
-          },
-        }),
+        configuration: defineEngineConfiguration(
+          configurationInput(routeDbPath),
+        ),
+        environment: {
+          APP_CONNECTION_TYPE: 'sqlite',
+          APP_CONNECTION_STRING: routeDbPath,
+          HMAC_VERIFY: 'false',
+          MOCK_OUTBOUND: 'true',
+        },
         host: '127.0.0.1',
         port: 0,
         registerSignalHandlers: false,
+        syncSchedules: [],
       });
 
       try {

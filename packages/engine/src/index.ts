@@ -7,6 +7,15 @@ export {
 export type * from './engine-configuration.js';
 
 export {
+  createEngine,
+  Engine,
+} from './engine-runtime.js';
+export type {
+  CreateEngineOptions,
+  EngineRuntimeRole,
+} from './engine-runtime.js';
+
+export {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
   systemConnectionAvailabilitySchema,

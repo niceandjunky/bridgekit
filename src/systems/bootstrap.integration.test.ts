@@ -5,18 +5,19 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { defineEngineConfiguration } from '@niceandjunky/bridgekit-engine';
 import { main } from '../server.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
-} from '../engine/persistence/database.js';
-import { AppDatabaseClient } from '../engine/webhooks/app-client.js';
-import { DeduplicationEngine } from '../engine/webhooks/deduplication-engine.js';
-import { WebhookHandler } from '../engine/webhooks/handler.js';
-import { PayloadValidator } from '../engine/webhooks/payload-validator.js';
-import { TARLogger } from '../engine/webhooks/tar-logger.js';
-import { TriggerProcessor } from '../engine/webhooks/trigger-processor.js';
-import { bootstrap, type BootstrapContext } from './bootstrap.js';
+} from '../../packages/engine/src/persistence/database.js';
+import { AppDatabaseClient } from '../../packages/engine/src/webhooks/app-client.js';
+import { DeduplicationEngine } from '../../packages/engine/src/webhooks/deduplication-engine.js';
+import { WebhookHandler } from '../../packages/engine/src/webhooks/handler.js';
+import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-validator.js';
+import { TARLogger } from '../../packages/engine/src/webhooks/tar-logger.js';
+import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
+import { bootstrap, type BootstrapContext } from '../../packages/engine/test/support/compatibility-bootstrap.js';
 import type { ContractRegistry } from '../engine/contracts/contract-types.js';
 import {
   createBridgekitProcessReactionRegistry,
@@ -554,31 +555,33 @@ describe('bootstrap integration', () => {
   });
 
   it('bootstraps before the server accepts requests', async () => {
-    const order: string[] = [];
     const runtime = await main({
+      configuration: defineEngineConfiguration({
+        policy: {
+          role: 'http',
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 3,
+          actionDeliveryMaxAttempts: 3,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: true,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {},
+      }),
       host: '127.0.0.1',
       port: 0,
       registerSignalHandlers: false,
-      bootstrapApplication: async ({ startWorkers }) => {
-        order.push('bootstrap');
-        const context = await bootstrap({
-          environment,
-          workerJobs: [],
-          startWorkers,
-          dependencies: {
-            initializeSystemConnection: vi.fn().mockResolvedValue({ connected: true }),
-            createWorkerScheduler: vi.fn().mockReturnValue({
-              start: vi.fn(),
-              stop: vi.fn(),
-            }),
-            logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-          },
-        });
-        return context;
-      },
+      syncSchedules: [],
+      environment,
     });
 
-    expect(order).toEqual(['bootstrap']);
     expect((await fetch(`${runtime.baseUrl}/health`)).status).toBe(200);
 
     await runtime.close();

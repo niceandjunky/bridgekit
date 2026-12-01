@@ -6,33 +6,23 @@ import {
   validateSystemConfigs,
 } from './env.js';
 import {
-  bootstrap,
-} from './systems/bootstrap.js';
-import type { EngineConfiguration } from './engine/engine-configuration.js';
-import { defineEngineConfiguration } from './engine/engine-configuration.js';
-import {
-  createEngineRuntime,
-} from './engine/engine-runtime.js';
+  createEngine,
+  defineEngineConfiguration,
+  type EngineConfiguration,
+} from '@niceandjunky/bridgekit-engine';
 import type {
   SyncScheduleDefinition,
-} from './engine/contracts/sync-schedule.js';
+} from '@niceandjunky/bridgekit-engine';
 import {
-  bridgekitSyncPolicies,
   bridgekitSyncSchedules,
   bridgekitSystemContribution,
   bridgekitSystemRegistry,
 } from './systems/contribution.js';
-import type { SyncPolicy } from './systems/registry.js';
 
 export {
   createEngine,
   type CreateEngineOptions,
-} from './engine/engine-runtime.js';
-
-type CompatibilityBootstrapContext = Pick<
-  Awaited<ReturnType<typeof bootstrap>>,
-  'database' | 'scheduler'
->;
+} from '@niceandjunky/bridgekit-engine';
 
 const modulePath = fileURLToPath(import.meta.url);
 const moduleExtension = path.extname(modulePath);
@@ -95,14 +85,6 @@ export function createCompatibilityEngineConfiguration(
 }
 
 interface MainOptions {
-  bootstrapApplication?: (
-    options: {
-      startWorkers: false;
-      validatedConfiguration: EngineConfiguration;
-      policies: readonly SyncPolicy[];
-      syncSchedules?: readonly SyncScheduleDefinition[];
-    },
-  ) => Promise<CompatibilityBootstrapContext>;
   configuration?: EngineConfiguration;
   environment?: Readonly<Record<string, string | undefined>>;
   host?: string;
@@ -126,43 +108,18 @@ export async function main(
     ...process.env,
     ...options.environment,
   };
-  const compatibilityEnvironment = options.bootstrapApplication !== undefined
-    ? {
-        HMAC_VERIFY: 'false',
-        ...suppliedEnvironment,
-        APP_CONNECTION_TYPE:
-          suppliedEnvironment.APP_CONNECTION_TYPE ?? 'sqlite',
-        APP_CONNECTION_STRING:
-          suppliedEnvironment.APP_CONNECTION_STRING ?? ':memory:',
-      }
-    : suppliedEnvironment;
   const configuration = options.configuration
-    ?? createCompatibilityEngineConfiguration(compatibilityEnvironment);
-  const parsedEnvironment = envSchema.parse(compatibilityEnvironment);
-  const bootstrapOptions = {
-    startWorkers: false as const,
-    validatedConfiguration: configuration,
-    policies: bridgekitSyncPolicies,
-    ...(options.syncSchedules ?? bridgekitSyncSchedules).length > 0
-      ? {
-          syncSchedules:
-            options.syncSchedules ?? bridgekitSyncSchedules,
-        }
-      : {},
-  };
-  const runtime = createEngineRuntime(configuration, {
-    ...options,
+    ?? createCompatibilityEngineConfiguration(suppliedEnvironment);
+  const parsedEnvironment = envSchema.parse(suppliedEnvironment);
+  const engine = createEngine(configuration, {
     port: options.port ?? parsedEnvironment.PORT,
+    host: options.host,
     webhookSecrets: {
       hr: parsedEnvironment.HR_WEBHOOK_SECRET ?? '',
     },
     hmacVerify: parsedEnvironment.HMAC_VERIFY === 'true',
     syncSchedules: options.syncSchedules ?? bridgekitSyncSchedules,
-    initialize: options.bootstrapApplication !== undefined
-      ? () => options.bootstrapApplication!(bootstrapOptions)
-      : () => bootstrap(bootstrapOptions),
   });
-  const engine = runtime.engine;
   let removeSignalHandlers = (): void => {};
 
   const close = async (): Promise<void> => {
@@ -172,7 +129,7 @@ export async function main(
 
   try {
     await engine.start();
-    const httpRuntime = runtime.httpRuntime();
+    const baseUrl = engine.httpBaseUrl();
 
     if (options.registerSignalHandlers !== false) {
       const gracefulShutdown = async (signal: string): Promise<void> => {
@@ -201,7 +158,7 @@ export async function main(
     }
 
     return {
-      baseUrl: httpRuntime.baseUrl,
+      baseUrl,
       close,
     };
   } catch (error) {

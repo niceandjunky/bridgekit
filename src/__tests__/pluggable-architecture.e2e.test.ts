@@ -10,7 +10,7 @@ import Database from 'better-sqlite3';
 import {
   initializeDatabase,
   type DatabaseConnection,
-} from '../engine/persistence/database.js';
+} from '../../packages/engine/src/persistence/database.js';
 import {
   createEngine,
   type Engine,
@@ -19,9 +19,9 @@ import {
   defineEngineConfiguration,
   type ContractRegistry,
 } from '@niceandjunky/bridgekit-engine';
-import { SyncScheduleService } from '../engine/sync/schedule.js';
-import { runCleanupWorker } from '../engine/workers/cleanup-worker.js';
-import { SyncScheduleWorker } from '../engine/workers/sync-schedule-worker.js';
+import { SyncScheduleService } from '../../packages/engine/src/sync/schedule.js';
+import { runCleanupWorker } from '../../packages/engine/src/workers/cleanup-worker.js';
+import { SyncScheduleWorker } from '../../packages/engine/src/workers/sync-schedule-worker.js';
 import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
@@ -32,7 +32,6 @@ import {
   runHrEmployeeSync,
 } from '../systems/learning/processes/hr-employee-sync.js';
 import type { ServerRuntime } from '../server.js';
-import hostContribution from './fixtures/host-process-contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'system-learning';
@@ -942,20 +941,50 @@ describe('pluggable architecture runtime e2e', () => {
     ).href;
 
     vi.resetModules();
-    const [{ main }, { bootstrap }] = await Promise.all([
-      import('../server.js'),
-      import('../systems/bootstrap.js'),
-    ]);
+    const { main } = await import('../server.js');
+    const configuration = defineEngineConfiguration({
+      policy: {
+        role: 'all',
+        processingIntervalSeconds: 1,
+        triggerProcessingMaxAttempts: 3,
+        actionDeliveryMaxAttempts: 3,
+        stuckThresholdSeconds: 300,
+        cleanupIntervalSeconds: 600,
+        retentionDays: 30,
+        syncLogRetentionDays: 7,
+        mockOutbound: false,
+      },
+      appDatabase: {
+        type: 'sqlite',
+        connectionString: databasePath,
+      },
+      systemConnections: {
+        learning: {
+          type: 'api',
+          apiUrl: 'https://learning.example.test/api',
+          apiToken: 'learning-test-token',
+        },
+      },
+      integration: {
+        contributionModule,
+        systems: [{
+          name: 'hr',
+          label: 'HR',
+          role: 'source',
+        }, {
+          name: 'learning',
+          label: 'Learning',
+          role: 'destination',
+        }],
+      },
+    });
     runtime = await main({
+      configuration,
       host: '127.0.0.1',
       port: 0,
       registerSignalHandlers: false,
-      bootstrapApplication: ({ startWorkers }) => bootstrap({
-        contribution: hostContribution,
-        processReactionModule: contributionModule,
-        actionDeliveryDriverModule: contributionModule,
-        startWorkers,
-      }),
+      syncSchedules: [],
+      environment: process.env,
     });
 
     const response = await fetch(
@@ -984,7 +1013,7 @@ describe('pluggable architecture runtime e2e', () => {
         | { status: string; http_status: number }
         | undefined;
       return result?.status === 'SUCCESS' ? result : undefined;
-    });
+    }, 15_000);
     expect(runtimeDatabase().prepare(`
       SELECT target_system, operation, status, delivery_external_id
       FROM actions

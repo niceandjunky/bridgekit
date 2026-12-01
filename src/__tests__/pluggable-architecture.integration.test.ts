@@ -9,7 +9,7 @@ import {
   initializeDatabase as initializeDatabaseWithContribution,
   type AppPersistence,
   type DatabaseConnection,
-} from '../engine/persistence/database.js';
+} from '../../packages/engine/src/persistence/database.js';
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
@@ -23,14 +23,16 @@ import { InMemoryLearningClient } from '../drivers/cornerstone/learning-client.j
 import {
   ActionDeliveryDriverRegistry,
 } from '@niceandjunky/bridgekit-engine';
-import { AppClientError, AppDatabaseClient } from '../engine/webhooks/app-client.js';
-import { DeduplicationEngine } from '../engine/webhooks/deduplication-engine.js';
-import { WebhookHandler } from '../engine/webhooks/handler.js';
-import { PayloadValidator } from '../engine/webhooks/payload-validator.js';
-import { TARLogger } from '../engine/webhooks/tar-logger.js';
-import { TriggerProcessor } from '../engine/webhooks/trigger-processor.js';
-import { ActionDelivery } from '../engine/webhooks/action-delivery.js';
-import { bootstrap } from '../systems/bootstrap.js';
+import { AppClientError, AppDatabaseClient } from '../../packages/engine/src/webhooks/app-client.js';
+import { DeduplicationEngine } from '../../packages/engine/src/webhooks/deduplication-engine.js';
+import { WebhookHandler } from '../../packages/engine/src/webhooks/handler.js';
+import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-validator.js';
+import { TARLogger } from '../../packages/engine/src/webhooks/tar-logger.js';
+import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
+import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
+import {
+  bootstrap,
+} from '../../packages/engine/test/support/compatibility-bootstrap.js';
 import {
   createBridgekitProcessReactionRegistry,
 } from '../systems/contribution.js';
