@@ -5,7 +5,7 @@ import type {
 } from '../../../engine/contracts/reconciliation-persistence.js';
 import {
   defineCanonicalEntity,
-} from '../../contracts/registry.js';
+} from '../../../engine/contracts/contract-factories.js';
 import {
   personEntityDefinition,
 } from './person.js';
@@ -14,7 +14,7 @@ import {
   type CanonicalFieldDefinition,
   type ContractRegistry,
   type NormalisationPolicy,
-} from '../../contracts/types.js';
+} from '../../../engine/contracts/contract-types.js';
 
 export type MatchingAlternative = string[];
 

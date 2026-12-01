@@ -17,7 +17,7 @@ import {
 } from '../engine/persistence/database.js';
 import {
   createContractRegistry as createRegistry,
-} from './contracts/registry.js';
+} from '../engine/contracts/contract-registry.js';
 import {
   defineEngineConfiguration,
   validateEngineConnectionReferences,
@@ -28,7 +28,7 @@ import {
 import type {
   ContractRegistry,
   RegistryConfiguration,
-} from './contracts/types.js';
+} from '../engine/contracts/contract-types.js';
 import {
   getEntityPersistenceContribution,
   validateHostContribution,

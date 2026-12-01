@@ -18,7 +18,7 @@ import {
 } from './migrations/015_canonical_employee_id.js';
 import type {
   ContractRegistry,
-} from '../contracts/types.js';
+} from '../../engine/contracts/contract-types.js';
 import type {
   EmployeeDesiredProjection,
 } from './entities/employee.js';

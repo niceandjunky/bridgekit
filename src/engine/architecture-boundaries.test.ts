@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 const sourceRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
 );
+const repositoryRoot = path.resolve(sourceRoot, '..');
 
 interface SourceModule {
   relativePath: string;
@@ -84,6 +87,49 @@ function reachableModules(
   return [...visited];
 }
 
+function referencesProcessGlobal(
+  filePath: string,
+  program: ts.Program,
+  checker: ts.TypeChecker,
+): boolean {
+  const sourceFile = program.getSourceFile(filePath);
+  if (sourceFile === undefined) {
+    throw new Error(`Missing TypeScript program source: ${filePath}`);
+  }
+  let found = false;
+  function visit(node: ts.Node): void {
+    if (
+      ts.isIdentifier(node)
+      && (node.text === 'process'
+        || node.text === 'global'
+        || node.text === 'globalThis'
+        || node.text === 'require')
+    ) {
+      const symbol = checker.getSymbolAtLocation(node);
+      const isNonSourceDeclaration = symbol?.getDeclarations()?.some(
+        (declaration) =>
+          !path.resolve(declaration.getSourceFile().fileName)
+            .startsWith(`${sourceRoot}${path.sep}`),
+      ) ?? false;
+      if (isNonSourceDeclaration) {
+        found = true;
+        return;
+      }
+    }
+    if (
+      ts.isImportDeclaration(node)
+      && ts.isStringLiteral(node.moduleSpecifier)
+      && node.moduleSpecifier.text === 'node:process'
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  return found;
+}
+
 const modules = collectSourceModules(sourceRoot);
 const moduleByPath = new Map(modules.map((module) => [
   module.relativePath,
@@ -95,15 +141,113 @@ const graph = new Map(modules.map((module) => [
     .map((specifier) => resolveImport(module.relativePath, specifier))
     .filter((resolved): resolved is string => resolved !== undefined),
 ]));
+const typeScriptConfiguration = ts.readConfigFile(
+  path.join(repositoryRoot, 'tsconfig.build.json'),
+  ts.sys.readFile,
+);
+if (typeScriptConfiguration.error !== undefined) {
+  throw new Error(ts.flattenDiagnosticMessageText(
+    typeScriptConfiguration.error.messageText,
+    '\n',
+  ));
+}
+const parsedConfiguration = ts.parseJsonConfigFileContent(
+  typeScriptConfiguration.config,
+  ts.sys,
+  repositoryRoot,
+);
+const typeScriptProgram = ts.createProgram(
+  parsedConfiguration.fileNames,
+  parsedConfiguration.options,
+);
+const typeScriptChecker = typeScriptProgram.getTypeChecker();
+
+beforeAll(() => {
+  execFileSync(
+    process.execPath,
+    [path.join(repositoryRoot, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.build.json'],
+    {
+      cwd: repositoryRoot,
+      stdio: 'pipe',
+    },
+  );
+});
+
+describe('package exports', () => {
+  it('keeps the built runtime root limited to Engine-owned APIs', async () => {
+    const packageRoot = await import('bridgekit');
+    const exportNames = Object.keys(packageRoot);
+    const expectedExportNames = [
+      'ActionDeliveryDriverRegistry',
+      'ActionOperationContractError',
+      'ActionOperationRegistry',
+      'ApiDriver',
+      'EntityPersistenceRegistry',
+      'ProcessReactionRegistry',
+      'SqliteDriver',
+      'classifySqliteFailure',
+      'createActionDeliveryDriverRegistry',
+      'createContractRegistry',
+      'createEngine',
+      'createEntityPersistenceContribution',
+      'defineCanonicalEntity',
+      'defineEngineConfiguration',
+      'defineHostContribution',
+      'defineIntegrationDefinition',
+      'defineMappingTransform',
+      'defineSystem',
+      'defineSystemEntityContract',
+      'extractApiRetryHint',
+      'getEntityPersistenceContribution',
+      'mergeEntityPersistenceContributions',
+      'nextLinkPagination',
+      'oauthAuthentication',
+      'offsetLimitPagination',
+      'pageNumberPagination',
+      'runEntityPersistenceMigrations',
+      'shouldMockApiOutbound',
+      'staticBearerAuthentication',
+      'validateEngineConfiguration',
+      'validateHostContribution',
+      'validateHostDriverContributions',
+    ];
+
+    expect(exportNames.sort()).toEqual(expectedExportNames.sort());
+  });
+
+  it('keeps client-owned and implementation modules out of root declarations', () => {
+    const declarations = readFileSync(
+      path.join(repositoryRoot, 'dist/index.d.ts'),
+      'utf8',
+    );
+
+    expect(declarations).not.toMatch(
+      /systems\/|drivers\/cornerstone|engine\/webhooks|fastify|bree/i,
+    );
+  });
+});
 
 describe('architecture boundaries', () => {
   it('keeps engine-owned modules independent of concrete hosts and vendors', () => {
-    const forbiddenHostPaths = /^(systems\/(?:hr|learning|app)|drivers\/(?:cornerstone|zellis)|adapters\/)/;
+    const forbiddenHostPaths = /^(systems\/(?:contracts|hr|learning|app)|drivers\/(?:cornerstone|zellis)|adapters\/)/;
     const violations = modules
       .filter(({ relativePath }) => relativePath.startsWith('engine/'))
       .flatMap(({ relativePath }) => reachableModules(relativePath, graph)
         .filter((dependency) => forbiddenHostPaths.test(dependency))
         .map((dependency) => `${relativePath} -> ${dependency}`));
+
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps engine production modules off process globals', () => {
+    const violations = modules
+      .filter(({ relativePath }) => relativePath.startsWith('engine/'))
+      .filter(({ relativePath }) => referencesProcessGlobal(
+        path.join(sourceRoot, relativePath),
+        typeScriptProgram,
+        typeScriptChecker,
+      ))
+      .map(({ relativePath }) => relativePath);
 
     expect(violations).toEqual([]);
   });
@@ -195,6 +339,17 @@ describe('architecture boundaries', () => {
       .map(({ relativePath }) => relativePath);
 
     expect(compatibilityModules).toEqual([]);
+  });
+
+  it('removes client-owned contract shims after migration', () => {
+    const compatibilityShims = [
+      'systems/contracts/types.ts',
+      'systems/contracts/registry.ts',
+      'systems/contracts/schemas.ts',
+    ];
+
+    expect(compatibilityShims.filter((shim) => moduleByPath.has(shim)))
+      .toEqual([]);
   });
 
   it('resolves every local production import in the graph', () => {

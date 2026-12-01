@@ -1,40 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-/**
- * Bridgekit: Webhook Ingestion & Local Buffering
- * 
- * Main entry point for the application.
- */
-
-export {
-  initializeAppPersistence,
-  initializeDatabase,
-  AppDatabaseClient,
-} from './systems/app/composition.js';
-export type {
-  AppPersistence,
-  AppPersistenceOptions,
-  DatabaseConnection,
-} from './engine/persistence/database.js';
+export { createEngine, type CreateEngineOptions } from './server.js';
+export type { Engine, EngineRuntimeRole } from './engine/engine-runtime.js';
 export {
   defineEngineConfiguration,
   validateEngineConfiguration,
 } from './engine/engine-configuration.js';
-export { createEngine } from './server.js';
-export type {
-  CreateEngineOptions,
-} from './server.js';
-export type {
-  Engine,
-  EngineRuntimeRole,
-} from './engine/engine-runtime.js';
-export {
-  createEmployeeBootstrapProcess,
-  runEmployeeBootstrap,
-} from './systems/app/processes.js';
-export type {
-  EmployeeBootstrapProcess,
-  RunEmployeeBootstrapOptions,
-} from './systems/app/processes.js';
 export {
   createContractRegistry,
   defineCanonicalEntity,
@@ -51,9 +21,7 @@ export {
   ActionOperationContractError,
   ActionOperationRegistry,
 } from './engine/contracts/action-operation.js';
-export {
-  ProcessReactionRegistry,
-} from './engine/contracts/process-reaction.js';
+export { ProcessReactionRegistry } from './engine/contracts/process-reaction.js';
 export type {
   AppDatabaseConfiguration,
   EngineConfiguration,
@@ -142,22 +110,6 @@ export type {
   ProcessReactionContext,
   ProcessReactionTrigger,
 } from './engine/contracts/process-reaction.js';
-
-// New decomposed classes (Phase 1)
-export { PayloadValidator, ValidationError } from './engine/webhooks/payload-validator.js';
-export { DeduplicationEngine, DeduplicationError } from './engine/webhooks/deduplication-engine.js';
-export { TARLogger, TriggerLogError } from './engine/webhooks/tar-logger.js';
-export { WebhookHandler } from './engine/webhooks/handler.js';
-export type { WebhookHandlerConfig, WebhookResult } from './engine/webhooks/handler.js';
-export { RequestOrchestrator } from './engine/webhooks/request-orchestrator.js';
-export { HealthCheck } from './engine/webhooks/health-check.js';
-export type { HealthStatus } from './engine/webhooks/health-check.js';
-export { MockAppClient } from './engine/webhooks/app-client.js';
-export {
-  HttpLearningClient,
-  InMemoryLearningClient,
-  LearningApiDriver,
-} from './drivers/cornerstone/learning-client.js';
 export {
   ApiDriver,
   extractApiRetryHint,
@@ -177,11 +129,6 @@ export {
   createActionDeliveryDriverRegistry,
 } from './engine/contracts/action-delivery-driver.js';
 export type {
-  AppClient,
-  AppIdentifier,
-  AppMappingFixture,
-} from './engine/webhooks/app-client.js';
-export type {
   ApiDriverOptions,
   ApiRequest,
   ApiResponse,
@@ -200,11 +147,6 @@ export type {
   PaginationContext,
   PaginationPolicy,
 } from './drivers/api/pagination.js';
-export type {
-  LearningClient,
-  LearningDeliveryResponse,
-  HttpLearningClientOptions,
-} from './drivers/cornerstone/learning-client.js';
 export type {
   ActionDeliveryConnectionType,
   ActionDeliveryDriver,

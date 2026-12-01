@@ -9,7 +9,7 @@ import type {
 import {
   defineSystem,
   defineSystemEntityContract,
-} from '../../contracts/registry.js';
+} from '../../../engine/contracts/contract-factories.js';
 import type {
   CanonicalEmployee,
 } from '../../hr/events/employee.js';

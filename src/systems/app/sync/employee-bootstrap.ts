@@ -10,7 +10,7 @@ import type {
   PersistedSyncLog,
   ReconciliationState,
 } from '../../../engine/contracts/reconciliation-persistence.js';
-import type { ContractRegistry } from '../../contracts/types.js';
+import type { ContractRegistry } from '../../../engine/contracts/contract-types.js';
 import {
   pollHrEmployees,
   type HrEmployeeSource,

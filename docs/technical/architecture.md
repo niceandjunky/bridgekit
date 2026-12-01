@@ -178,9 +178,10 @@ and return namespaced operation keys.
 
 The engine consumes a small declarative contribution from the host. That
 contribution and the generic API and SQLite Driver primitives are published
-through the `bridgekit/engine` entry point. The package root retains the current
-composition conveniences for compatibility without making them part of the
-host-neutral import boundary.
+through the `bridgekit/engine` entry point. The package root publishes the
+Engine lifecycle, public contracts, and generic Driver primitives. Current
+HR/Learning composition conveniences remain internal to the compatibility host
+and are not package API.
 
 The contribution supplies:
 

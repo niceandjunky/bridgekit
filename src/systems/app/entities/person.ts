@@ -2,7 +2,7 @@
 import {
   defineCanonicalEntity,
   defineMappingTransform,
-} from '../../contracts/registry.js';
+} from '../../../engine/contracts/contract-factories.js';
 
 export const personEntityDefinition = defineCanonicalEntity({
   name: 'Person',

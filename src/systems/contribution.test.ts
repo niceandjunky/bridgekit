@@ -7,9 +7,11 @@ import { ActionOperationRegistry } from '../engine/contracts/action-operation.js
 import { bridgekitSystemContribution } from './contribution.js';
 import {
   createContractRegistry,
+} from '../engine/contracts/contract-registry.js';
+import {
   defineCanonicalEntity,
   defineSystemEntityContract,
-} from './contracts/registry.js';
+} from '../engine/contracts/contract-factories.js';
 
 const personEmployeeRegistry = createContractRegistry(
   bridgekitSystemContribution,

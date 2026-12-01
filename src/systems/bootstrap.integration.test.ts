@@ -18,7 +18,7 @@ import { PayloadValidator } from '../engine/webhooks/payload-validator.js';
 import { TARLogger } from '../engine/webhooks/tar-logger.js';
 import { TriggerProcessor } from '../engine/webhooks/trigger-processor.js';
 import { bootstrap, type BootstrapContext } from './bootstrap.js';
-import type { ContractRegistry } from './contracts/types.js';
+import type { ContractRegistry } from '../engine/contracts/contract-types.js';
 import {
   createBridgekitProcessReactionRegistry,
 } from './contribution.js';

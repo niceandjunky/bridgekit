@@ -2,12 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   createContractRegistry,
+} from '../../engine/contracts/contract-registry.js';
+import {
   defineCanonicalEntity,
   defineMappingTransform,
   defineSystem,
   defineSystemEntityContract,
-} from './registry.js';
-import type { RegistryConfiguration } from './registry.js';
+} from '../../engine/contracts/contract-factories.js';
+import type { RegistryConfiguration } from '../../engine/contracts/contract-types.js';
 
 describe('contract registry', () => {
   it('constructs validated definitions and resolves them through public lookups', () => {
