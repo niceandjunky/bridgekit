@@ -10,11 +10,17 @@ Bridgekit is organized as a reusable engine plus host-owned integrations. The
 physical package split remains deferred; the dependency direction is enforced
 inside the current package.
 
+The complete, file-by-file classification is the
+[Engine ownership inventory](./engine-ownership-inventory.md). It is the
+Phase 2 handover record and distinguishes deferred extraction work from
+rejected ownership alternatives.
+
 | Area | Owns | Must not own |
 | --- | --- | --- |
-| Engine | Standard HTTP and worker hosting, HTTP durability, TAR persistence, Trigger Processing, Action Delivery, durable retries, workers, cleanup, health, and reusable generic transport capabilities | Concrete Systems, vendor details, project-specific business rules, or publicly exposed framework internals |
-| Systems | Business semantics, Canonical Entity Definitions, System Entity Contracts, source Business Events, target Process Reactions, and System-specific synchronization policy | Worker scheduling, durable TAR orchestration, or generic transport mechanics |
-| Drivers | Vendor-specific wire formats, endpoints, authentication variations, pagination, response envelopes, and external transport behavior | Domain translation, matching policy, durable retries, or TAR persistence |
+| Engine | Standard HTTP and worker hosting, HTTP durability, TAR persistence, Trigger Processing, Action Delivery, durable retries, scheduling, workers, cleanup, health, public contracts, and lifecycle | Concrete Systems, vendor details, project-specific business rules, or publicly exposed framework internals |
+| Engine Baseline | Reusable API and SQLite transport primitives, including authentication, pagination, response and failure classification, and generic execution | Concrete System fields, vendor endpoints, external schemas, or product policy |
+| Client Business | The Integration Definition, business semantics, Canonical Entity Definitions, System Entity Contracts, source events, target Process Reactions, APP repositories/migrations, and System synchronization policy | Worker scheduling, durable TAR orchestration, Fastify/Bree ownership, or generic transport mechanics |
+| Vendor Driver | Vendor-specific wire formats, endpoints, authentication variations, source snapshots, response envelopes, and external transport behavior | Domain translation, matching policy, durable retries, or TAR persistence |
 
 A System is a business domain such as HR or Learning. A vendor implementation
 such as Zellis or Cornerstone satisfies the transport needs of a configured
@@ -48,9 +54,16 @@ execute Trigger Processing, Action Delivery, cleanup, and registered
 schedules. Client Projects contribute declarative Processes, Drivers,
 schedules, and migrations; they do not register raw jobs.
 
-The repository publishes one package and starts HTTP and workers through the
-Engine lifecycle. Runtime policy selects `all`, `http`, or `workers` while the
-same configuration and package ownership remain unchanged.
+The repository is configured and built as one package and starts HTTP and
+workers through the Engine lifecycle. Runtime policy selects `all`, `http`, or
+`workers` while the same configuration and package ownership remain unchanged.
+External package publication remains deferred.
+
+Fastify and Bree are private Engine dependencies. This is the accepted
+hosting decision, not a Phase 2 question. Package publication, compatibility
+composition extraction, and any future package or repository boundary remain
+deferred; those prerequisites are limited to the
+[Phase 2 handover](./engine-ownership-inventory.md#phase-2-handover).
 
 ### Current source layout
 
@@ -155,7 +168,9 @@ HTTP ingestion -> APP Database
 The production import graph is checked by
 `npm run architecture:check`. The check rejects direct and transitive
 engine-to-host dependencies, System business-to-engine implementation
-dependencies, and Driver-to-System business dependencies.
+dependencies, and Driver-to-System business dependencies. Use the ownership
+inventory to verify that every production module remains represented; use the
+architecture check and package-export test to verify the current boundary.
 
 ## Integration vocabulary
 

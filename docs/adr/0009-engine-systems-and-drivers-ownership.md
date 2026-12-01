@@ -3,19 +3,19 @@
 > **Audience:** Maintainers restructuring Bridgekit for host-owned integrations
 > and a future engine package split.
 
-**Status:** Accepted; partially implemented
+**Status:** Accepted; Phase 1 implemented; physical package split deferred
 **Date:** 2026-11-28  
 **Authors:** @niceandjunky, Copilot  
 **Related:** ADR-0001, ADR-0005, ADR-0006, ADR-0007, ADR-0008
 
 ## Context
 
-Bridgekit currently places operational mechanics, HR-to-Learning business
+Before Phase 1, Bridgekit placed operational mechanics, HR-to-Learning business
 rules, canonical entity contracts, and vendor delivery implementation in
-adjacent source areas. Several engine paths also know concrete HR, Learning,
-Employee, or target-operation details. As a result, adding a System or vendor
-requires editing engine-owned registries and types rather than only contributing
-new modules.
+adjacent source areas. Several engine paths knew concrete HR, Learning,
+Employee, or target-operation details. Adding a System or vendor therefore
+required editing engine-owned registries and types rather than only
+contributing new modules.
 
 The project must remain one package for now while preparing for a future in
 which another project imports Bridgekit's engine and supplies its own Systems,
@@ -155,15 +155,41 @@ Automated checks enforce that:
 - vendor Drivers may compose reusable API or SQLite capabilities without
   depending on System business modules.
 
-The current engine and host remain in one package. Publication as separate
-engine and host packages is deferred until these seams and their migrations are
-stable.
+The current Engine and Client Project remain in one repository and package.
+The Phase 1 dependency boundaries and migrations are implemented. Publication
+as separate engine and host packages, including release policy and the physical
+repository or package move, remains deferred. The complete module assignment
+and remaining work are recorded in the
+[Engine ownership inventory](../technical/engine-ownership-inventory.md).
 
 `npm run architecture:check` enforces these rules over direct and transitive
 production imports. The Bridgekit composition root contributes its System,
 Driver, persistence, process, and operation modules through one public host
 contribution module; workers reconstruct the registries from explicit module
 references rather than compatibility defaults.
+
+## Verified Phase 1 state
+
+- The Engine is constructed from validated Engine Configuration through one
+  public start/stop lifecycle.
+- Fastify and Bree are private Engine runtime dependencies; runtime roles
+  support combined, HTTP-only, and worker-only processes.
+- Engine workers receive validated configuration and explicit Client Project
+  contribution module references.
+- Generic contracts, registry mechanics, persistence interfaces, and API and
+  SQLite baseline capabilities are Engine-owned.
+- Current HR/Learning modules provide Client Business contracts, policy,
+  repositories, migrations, and process contributions without becoming Engine
+  dependencies.
+- Vendor Drivers compose the Engine Baseline and return transport-neutral
+  outcomes.
+- Architecture checks enforce direct and transitive import boundaries and the
+  narrowed package export surface.
+- A synthetic Client Project exercises the public Engine boundary without
+  HR/Learning implementation dependencies.
+
+Phase 1 does not claim npm publication, an external-client install experience,
+or a physical package/repository split.
 
 ## Alternatives considered
 
@@ -220,8 +246,9 @@ limiting. Small composable capabilities provide localized overrides.
   contracts must be preserved during reorganization.
 - Host-owned migrations and repositories are part of the public extension
   interface, increasing explicit startup work while preserving schema review.
-- Polling, reconciliation, temporary sync tables, deletion policy, and matching
-  ambiguity remain Planned and require a separate design decision.
+- Generic polling and reconciliation extensions remain Planned under
+  ADR-0010; the concrete HR Employee polling, bootstrap, reconciliation, and
+  delivery process is Current.
 - The reorganization alone does not publish a reusable engine package; it makes
   that future split possible without weakening operational guarantees.
 
