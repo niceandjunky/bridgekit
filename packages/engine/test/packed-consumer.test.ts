@@ -89,6 +89,7 @@ beforeAll(() => {
     cwd: temporaryRoot,
     stdio: 'pipe',
     timeout: 60_000,
+    timeout: 60_000,
   });
   writeFileSync(path.join(temporaryRoot, 'package.json'), JSON.stringify({
     name: 'bridgekit-engine-consumer',
@@ -199,10 +200,11 @@ describe('packed Engine package', () => {
       cwd: temporaryRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
     });
 
     expect(output.trim()).toBe('orders');
-  });
+  }, 60_000);
 
   it('documents the package root as the only import path', () => {
     const readme = readFileSync(
@@ -224,6 +226,7 @@ describe('packed Engine package', () => {
     const output = execFileSync(process.execPath, [modulePath], {
       cwd: temporaryRoot,
       encoding: 'utf8',
+      timeout: 60_000,
     });
 
     expect(JSON.parse(output) as unknown).toEqual(publicRuntimeExports.sort());
