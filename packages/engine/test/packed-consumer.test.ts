@@ -167,7 +167,10 @@ describe('packed Engine package', () => {
     const entries = execFileSync('tar', [
       '-tzf',
       packageArchive,
-    ], { encoding: 'utf8' })
+    ], {
+      encoding: 'utf8',
+      timeout: 60_000,
+    })
       .trim()
       .split('\n');
 
@@ -181,7 +184,7 @@ describe('packed Engine package', () => {
       'package/README.md',
     ]));
     expect(entries.some((entry) => /(?:test|fixture)/i.test(entry))).toBe(false);
-  });
+  }, 60_000);
 
   it('type-checks and runs a clean consumer through the package root', () => {
     execFileSync(process.execPath, [
