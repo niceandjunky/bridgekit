@@ -11,25 +11,39 @@ import {
 } from './entity-persistence.js';
 
 function createDatabase(): EntityPersistenceDatabase {
-  const rows = new Set<string>();
+  const rows = new Map<string, number | undefined>();
   return {
     exec: (sql) => {
-      if (sql.includes('CREATE TABLE IF NOT EXISTS _entity_schema_version')) {
+      if (
+        sql.includes('CREATE TABLE IF NOT EXISTS _entity_schema_version')
+        || sql.includes(
+          'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
+        )
+      ) {
         return undefined;
       }
       throw new Error(`Unexpected exec: ${sql}`);
     },
     prepare: (sql) => ({
-      all: () => [],
-      get: (name?: string) => {
+      all: () => sql.includes('PRAGMA table_info(_entity_schema_version)')
+        ? [{ name: 'name' }, { name: 'version' }]
+        : [],
+      get: (value?: string | number) => {
         if (sql.includes('FROM _entity_schema_version')) {
-          return rows.has(String(name)) ? { name } : undefined;
+          if (typeof value === 'number') {
+            const row = [...rows].find(([, version]) => version === value);
+            return row === undefined ? undefined : { name: row[0] };
+          }
+          return rows.has(String(value)) ? { name: value } : undefined;
         }
         return undefined;
       },
-      run: (name?: string) => {
-        if (name !== undefined) {
-          rows.add(String(name));
+      run: (name?: string, version?: number) => {
+        if (
+          name !== undefined
+          && sql.includes('INSERT INTO _entity_schema_version')
+        ) {
+          rows.set(String(name), version);
         }
         return { changes: 1 };
       },
@@ -65,6 +79,22 @@ describe('entity persistence contribution', () => {
   });
 
   it.each([
+    {
+      name: 'duplicate version',
+      migrations: [
+        {
+          version: 1,
+          name: 'people-v1',
+          apply: () => undefined,
+        },
+        {
+          version: 1,
+          name: 'employees-v1',
+          apply: () => undefined,
+        },
+      ],
+      message: 'Duplicate migration version 1',
+    },
     {
       name: 'missing dependency',
       migrations: [{

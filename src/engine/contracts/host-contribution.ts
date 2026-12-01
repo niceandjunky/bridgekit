@@ -102,6 +102,7 @@ const hostEntityRepositoryContributionSchema = z
 
 const hostMigrationContributionSchema = z
   .object({
+    version: z.number().int().positive().optional(),
     name: nameSchema,
     apply: functionSchema<
       (database: EntityPersistenceDatabase) => unknown
