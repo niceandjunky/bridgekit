@@ -177,9 +177,10 @@ beforeAll(() => {
     {
       cwd: repositoryRoot,
       stdio: 'pipe',
+      timeout: 60_000,
     },
   );
-});
+}, 60_000);
 
 describe('package exports', () => {
   it('publishes the Engine package through its root only', () => {

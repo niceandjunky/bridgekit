@@ -78,7 +78,8 @@ beforeAll(() => {
   ], {
     cwd: repositoryRoot,
     stdio: 'pipe',
-  }, 60_000);
+    timeout: 60_000,
+  });
 
   const consumerRoot = path.join(temporaryRoot, 'consumer');
   execFileSync('npm', [
@@ -87,6 +88,7 @@ beforeAll(() => {
   ], {
     cwd: temporaryRoot,
     stdio: 'pipe',
+    timeout: 60_000,
   });
   writeFileSync(path.join(temporaryRoot, 'package.json'), JSON.stringify({
     name: 'bridgekit-engine-consumer',
@@ -102,6 +104,7 @@ beforeAll(() => {
   ], {
     cwd: temporaryRoot,
     stdio: 'pipe',
+    timeout: 60_000,
   });
 
   writeFileSync(path.join(temporaryRoot, 'consumer.ts'), `
@@ -153,7 +156,7 @@ beforeAll(() => {
     },
     include: ['consumer.ts'],
   }));
-});
+}, 60_000);
 
 afterAll(() => {
   rmSync(temporaryRoot, { force: true, recursive: true });
