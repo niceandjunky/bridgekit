@@ -19,7 +19,7 @@ import {
 import {
   AppDatabaseClient,
   MockAppClient,
-} from '../../../../src/systems/app/client.js';
+} from '../support/person-employee-app-client.js';
 
 function initializeDatabase(dbPath: string): DatabaseConnection {
   return initializeDatabaseWithContribution(

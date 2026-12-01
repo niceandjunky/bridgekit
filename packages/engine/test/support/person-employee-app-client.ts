@@ -4,20 +4,22 @@ import {
   AppClientError,
   AppDatabaseClient as EngineAppDatabaseClient,
   MockAppClient as EngineMockAppClient,
+  type AppMappingFixture,
+} from '../../src/webhooks/app-client.js';
+import type { AppPersistence } from '../../src/persistence/database.js';
+import {
   EntityPersistenceRegistry,
   mergeEntityPersistenceContributions,
-  type AppMappingFixture,
-  type AppPersistence,
   type EntityPersistenceContribution,
   type EntityRepository,
-} from '@niceandjunky/bridgekit-engine';
+} from '../../src/contracts/entity-persistence.js';
 import {
   personEmployeeEntityPersistence,
   type CanonicalEmployee,
   type CanonicalPerson,
   type EmployeeProjection,
   type PersonProjection,
-} from './entity-persistence.js';
+} from '../../../../src/systems/app/entity-persistence.js';
 
 export interface PersonEmployeeAppClient {
   createPerson(projection: PersonProjection): Promise<CanonicalPerson>;

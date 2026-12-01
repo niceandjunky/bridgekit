@@ -1,9 +1,9 @@
 # ADR-0009: Engine, Systems, and Drivers Ownership
 
 > **Audience:** Maintainers restructuring Bridgekit for host-owned integrations
-> and a future engine package split.
+> and the Engine package.
 
-**Status:** Accepted; Phase 1 and Phase 2.2 public-contract extraction implemented; runtime package split deferred
+**Status:** Accepted; Phase 1, Phase 2.2 public-contract extraction, and Phase 2.3 runtime extraction implemented
 **Date:** 2026-11-28  
 **Authors:** @niceandjunky, Copilot  
 **Related:** ADR-0001, ADR-0005, ADR-0006, ADR-0007, ADR-0008
@@ -17,8 +17,7 @@ Employee, or target-operation details. Adding a System or vendor therefore
 required editing engine-owned registries and types rather than only
 contributing new modules.
 
-The project must remain one package for now while preparing for a future in
-which another project imports Bridgekit's engine and supplies its own Systems,
+Another project imports Bridgekit's Engine package and supplies its own Systems,
 business processes, APP entity definitions, and vendor Drivers.
 
 ## Decision
@@ -45,11 +44,16 @@ Bridgekit-owned canonical namespace rather than an external peer System.
 
 ### Target layout
 
-The target direction is:
+The implemented package direction is:
 
 ```text
+packages/engine/src/
+  contracts/
+  persistence/
+  sync/
+  webhooks/
+  workers/
 src/
-  engine/
   drivers/
     api/
     sqlite/
@@ -108,9 +112,9 @@ HTTP routes/plugins to the Engine-owned listener. Alternate HTTP frameworks or
 schedulers are not currently required and do not justify additional hosting
 packages.
 
-This ownership decision is accepted. The public lifecycle API and runtime role
-selection are implemented; the physical publication and extraction of the
-Engine package remain deferred.
+This ownership decision is accepted. The public lifecycle API, runtime role
+selection, and physical extraction into the Engine workspace package are
+implemented.
 
 ### Durable Actions and Drivers
 
@@ -155,11 +159,11 @@ Automated checks enforce that:
 - vendor Drivers may compose reusable API or SQLite capabilities without
   depending on System business modules.
 
-The current Engine and Client Project remain in one repository and package.
-The Phase 1 dependency boundaries and migrations are implemented. Publication
-as separate engine and host packages, including release policy and the physical
-repository or package move, remains deferred. The complete module assignment
-and remaining work are recorded in the
+The Engine and Client Project remain in one repository but are separate
+workspace packages. The Phase 1 dependency boundaries and migrations are
+implemented, as is the Phase 2.3 physical runtime move. Publication policy and
+the future repository boundary remain separate release work. The complete
+module assignment is recorded in the
 [Engine ownership inventory](../technical/engine-ownership-inventory.md).
 
 `npm run architecture:check` enforces these rules over direct and transitive
@@ -188,14 +192,15 @@ references rather than compatibility defaults.
 - A synthetic Client Project exercises the public Engine boundary without
   HR/Learning implementation dependencies.
 
-Phase 1 does not claim npm publication, an external-client install experience,
-or a physical package/repository split.
+Phase 1 did not claim npm publication or an external-client install
+experience.
 
 Phase 2.2 later extracts Engine Configuration and the public contribution
 contracts into the `@niceandjunky/bridgekit-engine` workspace package. The
-package supports clean packed consumers through its root export while the
-Fastify/Bree runtime, Client Project, and registry publication remain in the
-deferred work.
+package supports clean packed consumers through its root export. Phase 2.3
+later moves persistence, TAR processing, webhook hosting, workers, schedules,
+cleanup, Fastify, and Bree into that package while keeping implementation
+objects private.
 
 ## Alternatives considered
 
@@ -255,8 +260,8 @@ limiting. Small composable capabilities provide localized overrides.
 - Generic polling and reconciliation extensions remain Planned under
   ADR-0010; the concrete HR Employee polling, bootstrap, reconciliation, and
   delivery process is Current.
-- The reorganization alone does not publish a reusable engine package; it makes
-  that future split possible without weakening operational guarantees.
+- The Engine runtime is reusable from the packed package; release automation
+  and any future repository split remain separate decisions.
 
 ## Verification
 

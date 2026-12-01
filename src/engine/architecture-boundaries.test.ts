@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -276,6 +277,71 @@ describe('architecture boundaries', () => {
     );
 
     expect(violations).toEqual([]);
+  });
+
+  it('enforces Engine direct and transitive package dependencies', () => {
+    const engineManifest = JSON.parse(readFileSync(
+      path.join(enginePackageRoot, 'package.json'),
+      'utf8',
+    )) as { dependencies: Readonly<Record<string, string>> };
+    const allowedDependencies = [
+      'better-sqlite3',
+      'bree',
+      'fastify',
+      'zod',
+    ];
+    const importedPackages = [...new Set(enginePackageModules
+      .flatMap(({ imports }) => imports)
+      .filter((specifier) => !specifier.startsWith('.'))
+      .filter((specifier) => !isBuiltin(specifier))
+      .map((specifier) => specifier.startsWith('@')
+        ? specifier.split('/').slice(0, 2).join('/')
+        : specifier.split('/')[0]!))];
+    const lock = JSON.parse(readFileSync(
+      path.join(repositoryRoot, 'package-lock.json'),
+      'utf8',
+    )) as {
+      packages: Readonly<Record<string, {
+        dependencies?: Readonly<Record<string, string>>;
+        optionalDependencies?: Readonly<Record<string, string>>;
+      }>>;
+    };
+    const forbiddenPackage =
+      /^(?:bridgekit|@niceandjunky\/bridgekit$|.*(?:client-business|engine-baseline|cornerstone|zellis|hr-system|learning-system))/;
+    const visited = new Set<string>();
+    const pending = Object.keys(engineManifest.dependencies);
+    const transitiveForbidden: string[] = [];
+
+    while (pending.length > 0) {
+      const dependency = pending.pop()!;
+      if (visited.has(dependency)) continue;
+      visited.add(dependency);
+      if (forbiddenPackage.test(dependency)) {
+        transitiveForbidden.push(dependency);
+      }
+      const packageEntry = lock.packages[`node_modules/${dependency}`];
+      pending.push(...Object.keys({
+        ...packageEntry?.dependencies,
+        ...packageEntry?.optionalDependencies,
+      }));
+    }
+
+    expect(Object.keys(engineManifest.dependencies).sort())
+      .toEqual(allowedDependencies);
+    expect(importedPackages.sort()).toEqual(allowedDependencies);
+    expect(transitiveForbidden).toEqual([]);
+  });
+
+  it('resolves every local Engine package production import', () => {
+    const modulesByPath = new Set(
+      enginePackageModules.map(({ relativePath }) => relativePath),
+    );
+    const missing = [...enginePackageGraph.entries()]
+      .flatMap(([importer, dependencies]) => dependencies
+        .filter((dependency) => !modulesByPath.has(dependency))
+        .map((dependency) => `${importer} -> ${dependency}`));
+
+    expect(missing).toEqual([]);
   });
 
   it('keeps engine-owned modules independent of concrete hosts and vendors', () => {

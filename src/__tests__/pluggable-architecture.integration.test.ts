@@ -30,7 +30,9 @@ import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-val
 import { TARLogger } from '../../packages/engine/src/webhooks/tar-logger.js';
 import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
 import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
-import { bootstrap } from '../systems/bootstrap.js';
+import {
+  bootstrap,
+} from '../../packages/engine/test/support/compatibility-bootstrap.js';
 import {
   createBridgekitProcessReactionRegistry,
 } from '../systems/contribution.js';

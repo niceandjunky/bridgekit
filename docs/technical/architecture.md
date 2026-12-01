@@ -7,15 +7,15 @@
 ## Ownership areas
 
 Bridgekit is organized as a reusable engine plus host-owned integrations. The
-Engine Configuration and public contribution contracts are published as the
-`@niceandjunky/bridgekit-engine` workspace package. Runtime hosting remains in
-the root Bridgekit package, and the dependency direction is enforced across
-both packages.
+Engine Configuration, public contribution contracts, and the production runtime
+are published as the `@niceandjunky/bridgekit-engine` workspace package. The
+root Bridgekit package provides the compatibility Client Project composition,
+and the dependency direction is enforced across both packages.
 
 The complete, file-by-file classification is the
-[Engine ownership inventory](./engine-ownership-inventory.md). It is the
-Phase 2 handover record and distinguishes deferred extraction work from
-rejected ownership alternatives.
+[Engine ownership inventory](./engine-ownership-inventory.md). It records the
+completed runtime extraction and separates remaining release/repository work
+from rejected ownership alternatives.
 
 | Area | Owns | Must not own |
 | --- | --- | --- |
@@ -57,15 +57,14 @@ schedules. Client Projects contribute declarative Processes, Drivers,
 schedules, and migrations; they do not register raw jobs.
 
 The repository is configured as an npm workspace and starts HTTP and workers
-through the root Engine lifecycle. Runtime policy selects `all`, `http`, or
-`workers` while the same validated configuration remains in use. The public
-contract package can be packed and consumed independently; registry publication
-and extraction of the private runtime implementation remain deferred.
+through the package-owned Engine lifecycle. Runtime policy selects `all`,
+`http`, or `workers` while the same validated configuration remains in use. The
+Engine package can be packed and consumed independently.
 
 Fastify and Bree are private Engine dependencies. This is the accepted
 hosting decision, not a Phase 2 question. Registry publication, compatibility
-composition extraction, runtime extraction, and any future repository boundary
-remain deferred; those prerequisites are limited to the
+composition extraction, release policy, and any future repository boundary
+remain separate work; those prerequisites are limited to the
 [Phase 2 handover](./engine-ownership-inventory.md#phase-2-handover).
 
 ### Current source layout
@@ -74,9 +73,6 @@ remain deferred; those prerequisites are limited to the
 src/
   engine/
     contracts/
-    persistence/
-    webhooks/
-    workers/
   drivers/
     api/
     sqlite/
@@ -90,6 +86,14 @@ src/
     learning/entities/
     learning/processes/
     learning/sync/
+packages/engine/src/
+  contracts/
+  persistence/
+  sync/
+  webhooks/
+  workers/
+  engine-bootstrap.ts
+  engine-runtime.ts
 ```
 
 This layout contains only implemented capabilities. Empty placeholders are not

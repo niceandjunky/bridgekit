@@ -7,59 +7,65 @@ import {
   validateRegistry,
   type SyncPolicy,
   type SystemRegistryEntry,
-} from './registry.js';
-import type { SystemConfig, SystemConfigs } from '../env.js';
+} from '../../../../src/systems/registry.js';
+import type { SystemConfig, SystemConfigs } from '../../../../src/env.js';
 import {
   checkAppPersistenceHealth,
   initializeDatabase,
-  SyncScheduleService,
-  createEngineScheduler,
-  createEngineWorkerJobs,
   type DatabaseConnection,
+} from '../../src/persistence/database.js';
+import {
+  SyncScheduleService,
+} from '../../src/sync/schedule.js';
+import {
+  createEngineScheduler,
+} from '../../src/engine-bootstrap.js';
+import {
+  createEngineWorkerJobs,
   type EngineWorkerJob,
-} from '@niceandjunky/bridgekit-engine';
+} from '../../src/worker-jobs.js';
 import {
   createContractRegistry as createRegistry,
-} from '../engine/contracts/contract-registry.js';
+} from '../../src/contracts/contract-registry.js';
 import {
   defineEngineConfiguration,
   validateEngineConnectionReferences,
   type EngineConfiguration,
   type EngineConfigurationInput,
-} from '../engine/engine-configuration.js';
+} from '../../src/engine-configuration.js';
 import type {
   ContractRegistry,
   RegistryConfiguration,
-} from '../engine/contracts/contract-types.js';
+} from '../../src/contracts/contract-types.js';
 import {
   getEntityPersistenceContribution,
   validateHostContribution,
   type HostContribution,
   type HostContributionInput,
-} from '../engine/contracts/host-contribution.js';
+} from '../../src/contracts/host-contribution.js';
 import {
   ActionOperationRegistry as RuntimeActionOperationRegistry,
   registerActionOperationContributions,
   type ActionOperationRegistry,
-} from '../engine/contracts/action-operation.js';
+} from '../../src/contracts/action-operation.js';
 import {
   ProcessReactionRegistry as RuntimeProcessReactionRegistry,
   registerProcessReactionContributions,
-} from '../engine/contracts/process-reaction.js';
+} from '../../src/contracts/process-reaction.js';
 import type {
   ProcessReactionRegistry,
-} from '../engine/contracts/process-reaction.js';
+} from '../../src/contracts/process-reaction.js';
 import {
   createActionDeliveryDriverRegistry,
   type ActionDeliveryDriverRegistry,
-} from '../engine/contracts/action-delivery-driver.js';
+} from '../../src/contracts/action-delivery-driver.js';
 import {
   mergeEntityPersistenceContributions,
   type EntityPersistenceContribution,
-} from '../engine/contracts/entity-persistence.js';
+} from '../../src/contracts/entity-persistence.js';
 import type {
   SyncScheduleDefinition,
-} from '../engine/contracts/sync-schedule.js';
+} from '../../src/contracts/sync-schedule.js';
 export interface BootstrapContext {
   config: ValidatedBootstrapConfig;
   engineConfiguration?: EngineConfiguration;
@@ -158,8 +164,16 @@ export interface BootstrapOptions {
 
 const modulePath = fileURLToPath(import.meta.url);
 const workerExtension = path.extname(modulePath);
-const bridgekitContributionModule = path.join(
+const systemModuleRoot = path.resolve(
   path.dirname(modulePath),
+  '../../../../src/systems',
+);
+const bridgekitEnvironmentModule = path.join(
+  path.dirname(systemModuleRoot),
+  `env${workerExtension}`,
+);
+const bridgekitContributionModule = path.join(
+  systemModuleRoot,
   `contribution${workerExtension}`,
 );
 
@@ -231,10 +245,10 @@ export async function bootstrap(
     options.configuration !== undefined
     || options.validatedConfiguration !== undefined;
   const compatibility = !hasExplicitConfiguration
-    ? await import('./contribution.js')
+    ? await import(bridgekitContributionModule)
     : undefined;
   const compatibilityEnvironment = !hasExplicitConfiguration
-    ? await import('../env.js')
+    ? await import(bridgekitEnvironmentModule)
     : undefined;
   let syncSchedules = options.syncSchedules ?? [];
   const policies = options.policies
@@ -661,13 +675,13 @@ export async function bootstrap(
       syncBootstrapProcessModule:
         engineConfiguration?.integration.syncBootstrapProcessModule
         ?? path.join(
-          path.dirname(modulePath),
+          systemModuleRoot,
           `bootstrap-process${workerExtension}`,
         ),
       syncProcessModule:
         engineConfiguration?.integration.syncProcessModule
         ?? path.join(
-          path.dirname(modulePath),
+          systemModuleRoot,
           `learning/processes/hr-employee-sync${workerExtension}`,
         ),
     });
