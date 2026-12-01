@@ -595,7 +595,6 @@ describe('Server Bootstrap', () => {
       const routeDb = initializeDatabase(routeDbPath);
       let receivedConfiguration: unknown;
       const runtime = await main({
-        // @ts-expect-error Route registration only consumes a subset of the bootstrap context.
         bootstrapApplication: async (options) => {
           receivedConfiguration = (
             options as { validatedConfiguration?: EngineConfiguration }
@@ -621,6 +620,9 @@ describe('Server Bootstrap', () => {
       });
 
       try {
+        expect(runtime).not.toHaveProperty('fastify');
+        expect(runtime).not.toHaveProperty('bootstrapContext');
+        expect(Object.keys(runtime).sort()).toEqual(['baseUrl', 'close']);
         expect(receivedConfiguration).toMatchObject({
           policy: {
             role: 'all',
@@ -629,19 +631,26 @@ describe('Server Bootstrap', () => {
             contributionModule: expect.any(String),
           },
         });
-        const routeResponse = await runtime.fastify.inject({
-          method: 'PUT',
-          url: '/actions/example/status',
-          payload: { status: 'FAILED' },
-        });
+        const routeResponse = await fetch(
+          `${runtime.baseUrl}/actions/example/status`,
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ status: 'FAILED' }),
+          },
+        );
 
-        expect(routeResponse.statusCode).toBe(404);
-        expect(runtime.fastify.printRoutes({ commonPrefix: false }))
-          .toContain('/webhooks/:system/:event (POST)');
-        expect(runtime.fastify.printRoutes({ commonPrefix: false }))
-          .toContain('/health (GET');
-        expect(runtime.fastify.printRoutes({ commonPrefix: false }))
-          .not.toContain('/actions/:id/status');
+        expect(routeResponse.status).toBe(404);
+        const webhookResponse = await fetch(
+          `${runtime.baseUrl}/webhooks/hr/example`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+          },
+        );
+        expect(webhookResponse.status).not.toBe(404);
+        expect((await fetch(`${runtime.baseUrl}/health`)).status).toBe(200);
       } finally {
         await runtime.close();
         fs.rmSync(routeDbPath, { force: true });
@@ -721,7 +730,6 @@ describe('Server Bootstrap', () => {
         );
       `);
       const runtime = await main({
-        // @ts-expect-error Health registration consumes a subset of the context.
         bootstrapApplication: async () => ({
           config: {
             registry: {},
@@ -742,12 +750,10 @@ describe('Server Bootstrap', () => {
       });
 
       try {
-        const response = await runtime.fastify.inject({
-          method: 'GET',
-          url: '/health',
-        });
-        const body = response.json();
-        expect(response.statusCode, response.body).toBe(200);
+        const response = await fetch(`${runtime.baseUrl}/health`);
+        const body = await response.json() as { sync: unknown };
+        const responseBody = JSON.stringify(body);
+        expect(response.status, responseBody).toBe(200);
         expect(body.sync).toMatchObject({
           schedules: [{
             processName: 'hr-employees-learning',
@@ -778,8 +784,8 @@ describe('Server Bootstrap', () => {
             createdAt: '2026-11-30T07:31:00.000Z',
           },
         });
-        expect(response.body).not.toContain('Private');
-        expect(response.body).not.toContain('private@example.test');
+        expect(responseBody).not.toContain('Private');
+        expect(responseBody).not.toContain('private@example.test');
       } finally {
         await runtime.close();
         fs.rmSync(routeDbPath, { force: true });

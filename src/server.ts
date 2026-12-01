@@ -1,26 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-import Fastify from 'fastify';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import {
-  config,
   envSchema,
   validateSystemConfigs,
 } from './env.js';
-import { PayloadValidator } from './engine/webhooks/payload-validator.js';
-import { DeduplicationEngine } from './engine/webhooks/deduplication-engine.js';
-import { TARLogger } from './engine/webhooks/tar-logger.js';
-import { WebhookHandler } from './engine/webhooks/handler.js';
-import { RequestOrchestrator } from './engine/webhooks/request-orchestrator.js';
-import { HealthCheck } from './engine/webhooks/health-check.js';
 import {
   bootstrap,
-  type BootstrapContext,
 } from './systems/bootstrap.js';
 import type { EngineConfiguration } from './engine/engine-configuration.js';
 import { defineEngineConfiguration } from './engine/engine-configuration.js';
-import { Engine } from './engine/engine-runtime.js';
+import {
+  createEngineRuntime,
+} from './engine/engine-runtime.js';
 import type {
   SyncScheduleDefinition,
 } from './engine/contracts/sync-schedule.js';
@@ -31,6 +23,16 @@ import {
   bridgekitSystemRegistry,
 } from './systems/contribution.js';
 import type { SyncPolicy } from './systems/registry.js';
+
+export {
+  createEngine,
+  type CreateEngineOptions,
+} from './engine/engine-runtime.js';
+
+type CompatibilityBootstrapContext = Pick<
+  Awaited<ReturnType<typeof bootstrap>>,
+  'database' | 'scheduler'
+>;
 
 const modulePath = fileURLToPath(import.meta.url);
 const moduleExtension = path.extname(modulePath);
@@ -92,7 +94,7 @@ export function createCompatibilityEngineConfiguration(
   });
 }
 
-export interface MainOptions {
+interface MainOptions {
   bootstrapApplication?: (
     options: {
       startWorkers: false;
@@ -100,10 +102,9 @@ export interface MainOptions {
       policies: readonly SyncPolicy[];
       syncSchedules?: readonly SyncScheduleDefinition[];
     },
-  ) => Promise<BootstrapContext>;
+  ) => Promise<CompatibilityBootstrapContext>;
   configuration?: EngineConfiguration;
   environment?: Readonly<Record<string, string | undefined>>;
-  createServer?: () => FastifyInstance;
   host?: string;
   port?: number;
   registerSignalHandlers?: boolean;
@@ -111,210 +112,8 @@ export interface MainOptions {
 }
 
 export interface ServerRuntime {
-  bootstrapContext: BootstrapContext;
-  fastify: FastifyInstance;
+  baseUrl: string;
   close(): Promise<void>;
-}
-
-export interface CreateEngineOptions {
-  bootstrapApplication?: (
-    options: {
-      startWorkers: false;
-      validatedConfiguration: EngineConfiguration;
-      policies: readonly SyncPolicy[];
-      syncSchedules?: readonly SyncScheduleDefinition[];
-    },
-  ) => Promise<BootstrapContext>;
-  policies?: readonly SyncPolicy[];
-  syncSchedules?: readonly SyncScheduleDefinition[];
-  webhookSecrets?: Readonly<Record<string, string>>;
-  hmacVerify?: boolean;
-  host?: string;
-  port?: number;
-}
-
-interface HttpRuntime {
-  fastify: FastifyInstance;
-  close(): Promise<void>;
-}
-
-interface RuntimeHost {
-  lifecycle: {
-    initialize(): Promise<void>;
-    startHttp(): Promise<void>;
-    startWorkers(): Promise<void>;
-    close(): Promise<void>;
-  };
-  bootstrapContext(): BootstrapContext;
-  httpRuntime(): HttpRuntime;
-}
-
-const runtimeHosts = new WeakMap<Engine, RuntimeHost>();
-
-async function startHttpRuntime(
-  bootstrapContext: BootstrapContext,
-  options: Pick<
-    MainOptions,
-    'createServer' | 'host' | 'port'
-  > & Pick<CreateEngineOptions, 'webhookSecrets' | 'hmacVerify'>,
-): Promise<HttpRuntime> {
-  const { database: db } = bootstrapContext;
-  const fastify = (options.createServer ?? (() => Fastify()))();
-  const close = (): Promise<void> => fastify.close();
-
-  try {
-    console.log('[bootstrap] Creating Fastify server...');
-    console.log('[bootstrap] Initializing webhook handler components...');
-
-    const validator = new PayloadValidator();
-    const deduplicationEngine = new DeduplicationEngine();
-    const tarLogger = new TARLogger();
-    const webhookHandler = new WebhookHandler(db, {
-      webhookSecrets: options.webhookSecrets ?? config.webhookSecrets,
-      hmacVerify: options.hmacVerify ?? config.hmacVerify === 'true',
-    }, validator, deduplicationEngine, tarLogger);
-    const orchestrator = new RequestOrchestrator(webhookHandler);
-    const healthCheck = new HealthCheck(db);
-
-    fastify.get('/health', async (
-      _request: FastifyRequest,
-      reply: FastifyReply,
-    ) => {
-      const status = healthCheck.check();
-      const statusCode = status.status === 'healthy' ? 200 : 503;
-      return reply.status(statusCode).send(status);
-    });
-
-    fastify.post(
-      '/webhooks/:system/:event',
-      { bodyLimit: 1048576 },
-      (request: FastifyRequest, reply: FastifyReply) =>
-        orchestrator.handleWebhookRequest(request, reply),
-    );
-
-    const routesList = ['/health', '/webhooks/{system}/{event}'];
-    console.log(`[bootstrap] Routes registered: ${routesList.join(', ')}`);
-
-    const host = options.host ?? '0.0.0.0';
-    const port = options.port ?? config.port;
-    console.log(`[bootstrap] Starting Fastify server on http://${host}:${port}...`);
-    await fastify.listen({ port, host });
-    console.log(`[bootstrap] Fastify server listening on http://${host}:${port}`);
-
-    return { fastify, close };
-  } catch (error) {
-    try {
-      await close();
-    } catch (closeError) {
-      throw new AggregateError(
-        [error, closeError],
-        'HTTP startup failed and cleanup also failed',
-        { cause: closeError },
-      );
-    }
-    throw error;
-  }
-}
-
-function createRuntimeHost(
-  initializeBootstrap: () => Promise<BootstrapContext>,
-  options: Pick<MainOptions, 'createServer' | 'host' | 'port'>,
-): RuntimeHost {
-  let bootstrapContext: BootstrapContext | undefined;
-  let httpRuntime: HttpRuntime | undefined;
-  let workersStarting = false;
-  let closePromise: Promise<void> | undefined;
-
-  const requireBootstrapContext = (): BootstrapContext => {
-    if (bootstrapContext === undefined) {
-      throw new Error('Engine resources must be initialized before startup');
-    }
-    return bootstrapContext;
-  };
-
-  return {
-    lifecycle: {
-      async initialize() {
-        bootstrapContext = await initializeBootstrap();
-      },
-      async startHttp() {
-        httpRuntime = await startHttpRuntime(
-          requireBootstrapContext(),
-          options,
-        );
-      },
-      async startWorkers() {
-        workersStarting = true;
-        await requireBootstrapContext().scheduler.start();
-      },
-      close() {
-        closePromise ??= (async () => {
-          const errors: unknown[] = [];
-          if (httpRuntime !== undefined) {
-            try {
-              await httpRuntime.close();
-            } catch (error) {
-              errors.push(error);
-            }
-          }
-          if (bootstrapContext !== undefined && workersStarting) {
-            try {
-              await bootstrapContext.scheduler.stop();
-            } catch (error) {
-              errors.push(error);
-            }
-          }
-          if (bootstrapContext !== undefined) {
-            try {
-              bootstrapContext.database.close();
-            } catch (error) {
-              errors.push(error);
-            }
-          }
-          if (errors.length === 1) {
-            throw errors[0];
-          }
-          if (errors.length > 1) {
-            throw new AggregateError(
-              errors,
-              'Failed to close all Engine resources',
-            );
-          }
-        })();
-        return closePromise;
-      },
-    },
-    bootstrapContext: requireBootstrapContext,
-    httpRuntime() {
-      if (httpRuntime === undefined) {
-        throw new Error('HTTP resources are unavailable for this Engine role');
-      }
-      return httpRuntime;
-    },
-  };
-}
-
-export function createEngine(
-  configuration: EngineConfiguration,
-  options: CreateEngineOptions = {},
-): Engine {
-  const bootstrapOptions = {
-    startWorkers: false as const,
-    validatedConfiguration: configuration,
-    policies: options.policies ?? [],
-    ...(options.syncSchedules === undefined
-      ? {}
-      : { syncSchedules: options.syncSchedules }),
-  };
-  const runtime = createRuntimeHost(
-    options.bootstrapApplication !== undefined
-      ? () => options.bootstrapApplication!(bootstrapOptions)
-      : () => bootstrap(bootstrapOptions),
-    options,
-  );
-  const engine = new Engine(configuration, runtime.lifecycle);
-  runtimeHosts.set(engine, runtime);
-  return engine;
 }
 
 /**
@@ -340,20 +139,30 @@ export async function main(
   const configuration = options.configuration
     ?? createCompatibilityEngineConfiguration(compatibilityEnvironment);
   const parsedEnvironment = envSchema.parse(compatibilityEnvironment);
-  const engine = createEngine(configuration, {
+  const bootstrapOptions = {
+    startWorkers: false as const,
+    validatedConfiguration: configuration,
+    policies: bridgekitSyncPolicies,
+    ...(options.syncSchedules ?? bridgekitSyncSchedules).length > 0
+      ? {
+          syncSchedules:
+            options.syncSchedules ?? bridgekitSyncSchedules,
+        }
+      : {},
+  };
+  const runtime = createEngineRuntime(configuration, {
     ...options,
     port: options.port ?? parsedEnvironment.PORT,
     webhookSecrets: {
       hr: parsedEnvironment.HR_WEBHOOK_SECRET ?? '',
     },
     hmacVerify: parsedEnvironment.HMAC_VERIFY === 'true',
-    policies: bridgekitSyncPolicies,
     syncSchedules: options.syncSchedules ?? bridgekitSyncSchedules,
+    initialize: options.bootstrapApplication !== undefined
+      ? () => options.bootstrapApplication!(bootstrapOptions)
+      : () => bootstrap(bootstrapOptions),
   });
-  const runtime = runtimeHosts.get(engine);
-  if (runtime === undefined) {
-    throw new Error('Engine runtime host was not registered');
-  }
+  const engine = runtime.engine;
   let removeSignalHandlers = (): void => {};
 
   const close = async (): Promise<void> => {
@@ -363,7 +172,6 @@ export async function main(
 
   try {
     await engine.start();
-    const bootstrapContext = runtime.bootstrapContext();
     const httpRuntime = runtime.httpRuntime();
 
     if (options.registerSignalHandlers !== false) {
@@ -393,8 +201,7 @@ export async function main(
     }
 
     return {
-      bootstrapContext,
-      fastify: httpRuntime.fastify,
+      baseUrl: httpRuntime.baseUrl,
       close,
     };
   } catch (error) {

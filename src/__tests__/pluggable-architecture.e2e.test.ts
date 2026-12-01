@@ -148,11 +148,6 @@ function cloudEvent(
   };
 }
 
-function runtimeUrl(runtime: ServerRuntime): string {
-  const address = runtime.fastify.server.address() as AddressInfo;
-  return `http://127.0.0.1:${address.port}`;
-}
-
 async function waitFor<T>(
   read: () => T | undefined,
   timeoutMs = 10_000,
@@ -212,6 +207,7 @@ describe('pluggable architecture runtime e2e', () => {
   let tempDirectory: string;
   let databasePath: string;
   let runtime: ServerRuntime | undefined;
+  let runtimeDatabaseHandle: DatabaseConnection | undefined;
   let engine: Engine | undefined;
   let servers: TestServer[];
   let savedEnv: Partial<Record<(typeof runtimeEnvKeys)[number], string>>;
@@ -222,6 +218,7 @@ describe('pluggable architecture runtime e2e', () => {
     );
     tempDirectory = await mkdtemp(path.join(tmpdir(), 'bridgekit-e2e-'));
     databasePath = path.join(tempDirectory, 'app.db');
+    runtimeDatabaseHandle = undefined;
     servers = [];
   });
 
@@ -230,6 +227,8 @@ describe('pluggable architecture runtime e2e', () => {
       await runtime.close();
       runtime = undefined;
     }
+    runtimeDatabaseHandle?.close();
+    runtimeDatabaseHandle = undefined;
     if (engine) {
       await engine.stop();
       engine = undefined;
@@ -252,6 +251,15 @@ describe('pluggable architecture runtime e2e', () => {
     }
     vi.resetModules();
   });
+
+  function runtimeDatabase(): DatabaseConnection {
+    runtimeDatabaseHandle ??= initializeDatabase(
+      databasePath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    return runtimeDatabaseHandle;
+  }
 
   const lifecycleManager = {
     id: 701,
@@ -326,10 +334,10 @@ describe('pluggable architecture runtime e2e', () => {
   }
 
   async function activateLifecycle(
-    activeRuntime: ServerRuntime,
+    _activeRuntime: ServerRuntime,
     learning: TestServer,
   ): Promise<DatabaseConnection> {
-    const database = activeRuntime.bootstrapContext.database;
+    const database = runtimeDatabase();
     const bootstrap = await runEmployeeBootstrap({
       appDatabase: database,
       hrEmployeeSource: {
@@ -341,7 +349,7 @@ describe('pluggable architecture runtime e2e', () => {
           return await response.json() as Array<Record<string, unknown>>;
         },
       },
-      contractRegistry: activeRuntime.bootstrapContext.contractRegistry,
+      contractRegistry: getPersonEmployeeRegistry(),
     });
     expect(bootstrap.records.filter(
       (record) => record.outcome !== 'AUTO_MATCH',
@@ -469,17 +477,17 @@ describe('pluggable architecture runtime e2e', () => {
       port: 0,
       registerSignalHandlers: false,
     });
-    runtime.bootstrapContext.database.pragma('busy_timeout = 5000');
+    runtimeDatabase().pragma('busy_timeout = 5000');
     await configureIdentityMappings(
-      runtime.bootstrapContext.database,
+      runtimeDatabase(),
       hr.baseUrl,
       learning.baseUrl,
       manager,
-      runtime.bootstrapContext.contractRegistry,
+      getPersonEmployeeRegistry(),
     );
 
     const ingestion = await fetch(
-      `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
+      `${runtime.baseUrl}/webhooks/hr/new-employee-joins`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -505,7 +513,7 @@ describe('pluggable architecture runtime e2e', () => {
     releaseLearning.resolve();
 
     await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
+      const row = runtimeDatabase().prepare(`
         SELECT status
         FROM triggers
         WHERE id = ?
@@ -529,7 +537,7 @@ describe('pluggable architecture runtime e2e', () => {
       `${ingestionBody.transactionId}#0`,
     );
     await waitFor(() =>
-      runtime?.bootstrapContext.database.prepare(`
+      runtimeDatabase().prepare(`
         SELECT internal_id
         FROM mappings
         WHERE entity_id = ?
@@ -540,7 +548,7 @@ describe('pluggable architecture runtime e2e', () => {
     );
 
     const updateResponse = await fetch(
-      `${runtimeUrl(runtime)}/webhooks/hr/employee-updated`,
+      `${runtime.baseUrl}/webhooks/hr/employee-updated`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -572,7 +580,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(updateRequest.headers['idempotency-key']).toBe(
       `${updateBody.transactionId}#0`,
     );
-    const canonicalEmployee = runtime.bootstrapContext.database.prepare(`
+    const canonicalEmployee = runtimeDatabase().prepare(`
       SELECT internal_id
       FROM mappings
       WHERE entity_id = ?
@@ -580,7 +588,7 @@ describe('pluggable architecture runtime e2e', () => {
         AND system_id = 'system-hr'
         AND state = 'MAPPED'
     `).get(EMPLOYEE_ENTITY_ID) as { internal_id: string };
-    expect(runtime.bootstrapContext.database.prepare(`
+    expect(runtimeDatabase().prepare(`
       SELECT COUNT(*) AS count
       FROM mappings
       WHERE entity_id = ?
@@ -593,7 +601,7 @@ describe('pluggable architecture runtime e2e', () => {
       LEARNING_SYSTEM_ID,
     )).toEqual({ count: 1 });
     const missingManagerResponse = await fetch(
-      `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
+      `${runtime.baseUrl}/webhooks/hr/new-employee-joins`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -615,7 +623,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(missingManagerBody.accepted).toBe(true);
 
     await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
+      const row = runtimeDatabase().prepare(`
         SELECT status, processing_error
         FROM triggers
         WHERE id = ?
@@ -629,7 +637,7 @@ describe('pluggable architecture runtime e2e', () => {
         request.method === 'POST'
         && (request.body as { employeeId?: string }).employeeId === 'employee-without-manager',
     )).toHaveLength(0);
-    const missingManagerResult = runtime.bootstrapContext.database.prepare(`
+    const missingManagerResult = runtimeDatabase().prepare(`
       SELECT status, processing_error
       FROM triggers
       WHERE id = ?
@@ -638,19 +646,19 @@ describe('pluggable architecture runtime e2e', () => {
       status: 'failed',
       processing_error: expect.stringContaining('APP_CLIENT'),
     });
-    expect(runtime.bootstrapContext.database.prepare(`
+    expect(runtimeDatabase().prepare(`
       SELECT COUNT(*) AS count
       FROM actions
       WHERE transaction_id = ?
     `).get(missingManagerBody.transactionId)).toEqual({ count: 0 });
-    expect(runtime.bootstrapContext.database.prepare(`
+    expect(runtimeDatabase().prepare(`
       SELECT COUNT(*) AS count
       FROM results
       WHERE transaction_id = ?
     `).get(missingManagerBody.transactionId)).toEqual({ count: 0 });
 
     const retryLearningResponse = await fetch(
-      `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
+      `${runtime.baseUrl}/webhooks/hr/new-employee-joins`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -672,7 +680,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(retryLearningBody.accepted).toBe(true);
 
     await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
+      const row = runtimeDatabase().prepare(`
         SELECT status
         FROM results
         WHERE transaction_id = ?
@@ -696,7 +704,7 @@ describe('pluggable architecture runtime e2e', () => {
     ]);
 
     const mappingRetryResponse = await fetch(
-      `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
+      `${runtime.baseUrl}/webhooks/hr/new-employee-joins`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -716,7 +724,7 @@ describe('pluggable architecture runtime e2e', () => {
     };
     expect(mappingRetryResponse.status).toBe(202);
     await mappingLearningStarted.promise;
-    runtime.bootstrapContext.database.exec(`
+    runtimeDatabase().exec(`
       ALTER TABLE mappings RENAME TO mappings_available;
       CREATE VIEW mappings AS
       SELECT * FROM mappings_available;
@@ -724,7 +732,7 @@ describe('pluggable architecture runtime e2e', () => {
     releaseMappingLearning.resolve();
 
     await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
+      const row = runtimeDatabase().prepare(`
         SELECT status, message
         FROM results
         WHERE transaction_id = ?
@@ -733,13 +741,13 @@ describe('pluggable architecture runtime e2e', () => {
         | undefined;
       return row?.status === 'RETRY_PENDING' ? row : undefined;
     });
-    runtime.bootstrapContext.database.exec(`
+    runtimeDatabase().exec(`
       DROP VIEW mappings;
       ALTER TABLE mappings_available RENAME TO mappings;
     `);
 
     await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
+      const row = runtimeDatabase().prepare(`
         SELECT status
         FROM results
         WHERE transaction_id = ?
@@ -754,7 +762,7 @@ describe('pluggable architecture runtime e2e', () => {
         && (request.body as { employeeId?: string }).employeeId
           === 'employee-retry-mapping',
     )).toHaveLength(1);
-    const retryEmployee = runtime.bootstrapContext.database.prepare(`
+    const retryEmployee = runtimeDatabase().prepare(`
       SELECT internal_id
       FROM mappings
       WHERE entity_id = ?
@@ -762,7 +770,7 @@ describe('pluggable architecture runtime e2e', () => {
         AND system_id = 'system-hr'
         AND state = 'MAPPED'
     `).get(EMPLOYEE_ENTITY_ID) as { internal_id: string };
-    expect(runtime.bootstrapContext.database.prepare(`
+    expect(runtimeDatabase().prepare(`
       SELECT external_id
       FROM mappings
       WHERE entity_id = ?
@@ -783,7 +791,7 @@ describe('pluggable architecture runtime e2e', () => {
       mappingRetryBody.transactionId,
     ];
     for (const transactionId of completedTransactions) {
-      expect(runtime.bootstrapContext.database.prepare(`
+      expect(runtimeDatabase().prepare(`
         SELECT trigger_log.status AS trigger_status,
                action_log.id AS action_id,
                result_log.id AS result_id
@@ -853,40 +861,17 @@ describe('pluggable architecture runtime e2e', () => {
       registerSignalHandlers: false,
     });
     runtime = startedRuntime;
-    startedRuntime.bootstrapContext.database.pragma('busy_timeout = 5000');
-    expect(startedRuntime.bootstrapContext.workers.map(
-      ({ name }: { name: string }) => name,
-    )).toEqual(
-      expect.arrayContaining(['processing-worker', 'cleanup-worker']),
-    );
-    expect(startedRuntime.bootstrapContext.syncSchedules).toEqual([{
-      processName: 'hr-employees-learning',
-      sourceSystem: 'hr',
-      eventType: 'sync-schedule',
-      recurrence: {
-        type: 'daily',
-        localTime: '01:00',
-      },
-      timeZone: 'UTC',
-    }]);
-    const syncWorker = startedRuntime.bootstrapContext.workers.find(
-      ({ name }) => name === 'sync-schedule-worker',
-    );
-    expect(syncWorker?.worker?.workerData).toMatchObject({
-      syncProcessModule: expect.stringMatching(
-        /learning\/processes\/hr-employee-sync\.(?:js|ts)$/,
-      ),
-    });
+    runtimeDatabase().pragma('busy_timeout = 5000');
     await configureIdentityMappings(
-      startedRuntime.bootstrapContext.database,
+      runtimeDatabase(),
       hr.baseUrl,
       learning.baseUrl,
       manager,
-      startedRuntime.bootstrapContext.contractRegistry,
+      getPersonEmployeeRegistry(),
     );
 
     const response = await fetch(
-      `${runtimeUrl(startedRuntime)}/webhooks/hr/new-employee-joins`,
+      `${startedRuntime.baseUrl}/webhooks/hr/new-employee-joins`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -914,7 +899,7 @@ describe('pluggable architecture runtime e2e', () => {
           === 'employee-local',
     ));
     const localState = await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
+      const row = runtimeDatabase().prepare(`
         SELECT trigger_log.status AS trigger_status,
                result_log.status AS result_status
         FROM triggers AS trigger_log
@@ -972,7 +957,7 @@ describe('pluggable architecture runtime e2e', () => {
     });
 
     const response = await fetch(
-      `${runtimeUrl(runtime)}/webhooks/hr/member-created`,
+      `${runtime.baseUrl}/webhooks/hr/member-created`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -989,7 +974,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(body.accepted).toBe(true);
 
     await waitFor(() => {
-      const result = runtime?.bootstrapContext.database.prepare(`
+      const result = runtimeDatabase().prepare(`
         SELECT status, http_status
         FROM results
         WHERE transaction_id = ?
@@ -998,7 +983,7 @@ describe('pluggable architecture runtime e2e', () => {
         | undefined;
       return result?.status === 'SUCCESS' ? result : undefined;
     });
-    expect(runtime.bootstrapContext.database.prepare(`
+    expect(runtimeDatabase().prepare(`
       SELECT target_system, operation, status, delivery_external_id
       FROM actions
       WHERE transaction_id = ?
@@ -1008,7 +993,7 @@ describe('pluggable architecture runtime e2e', () => {
       status: 'SUCCESS',
       delivery_external_id: 'host-member-1',
     });
-    expect(runtime.bootstrapContext.database.prepare(`
+    expect(runtimeDatabase().prepare(`
       SELECT status, http_status
       FROM results
       WHERE transaction_id = ?
@@ -1199,8 +1184,8 @@ describe('pluggable architecture runtime e2e', () => {
       port: 0,
       registerSignalHandlers: false,
     });
-    runtime.bootstrapContext.database.pragma('busy_timeout = 5000');
-    runtime.bootstrapContext.database.ensurePollingEntities(
+    runtimeDatabase().pragma('busy_timeout = 5000');
+    runtimeDatabase().ensurePollingEntities(
       {
         id: HR_SYSTEM_ID,
         name: 'HR',
@@ -1215,14 +1200,14 @@ describe('pluggable architecture runtime e2e', () => {
         },
       },
     );
-    runtime.bootstrapContext.database.prepare(`
+    runtimeDatabase().prepare(`
       INSERT INTO systems (id, name, type, enabled)
       VALUES (?, 'Learning', 'sqlite', 1)
       ON CONFLICT(id) DO NOTHING
     `).run(LEARNING_SYSTEM_ID);
 
     const response = await fetch(
-      `${runtimeUrl(runtime)}/webhooks/hr/new-employee-joins`,
+      `${runtime.baseUrl}/webhooks/hr/new-employee-joins`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -1243,7 +1228,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(response.status).toBe(202);
     expect(body.accepted).toBe(true);
     const result = await waitFor(() => {
-      const row = runtime?.bootstrapContext.database.prepare(`
+      const row = runtimeDatabase().prepare(`
         SELECT status, message
         FROM results
         WHERE transaction_id = ?
@@ -1271,7 +1256,7 @@ describe('pluggable architecture runtime e2e', () => {
       lastName: 'Employee',
       email: 'sqlite@example.test',
     });
-    expect(runtime.bootstrapContext.database.prepare(`
+    expect(runtimeDatabase().prepare(`
       SELECT result_log.status, result_log.http_status
       FROM results AS result_log
       WHERE result_log.transaction_id = ?
@@ -1333,7 +1318,7 @@ describe('pluggable architecture runtime e2e', () => {
         appDatabase: database,
         hrEmployeeSource: { listEmployees: () => [hr] },
         learningEmployeeSource: { listEmployees: () => [learning] },
-        contractRegistry: runtime?.bootstrapContext.contractRegistry,
+        contractRegistry: getPersonEmployeeRegistry(),
       });
       const automaticMatches = report.records.filter(
         ({ outcome }) => outcome === 'AUTO_MATCH',
@@ -1347,7 +1332,7 @@ describe('pluggable architecture runtime e2e', () => {
   it('recovers and activates an interrupted employee bootstrap', async () => {
     const learning = await startLifecycleServer();
     const initialRuntime = await startLifecycleRuntime();
-    let database = initialRuntime.bootstrapContext.database;
+    let database = runtimeDatabase();
     const bootstrapPollingStarted = deferred();
     const releaseBootstrapPolling = deferred();
     const interruptedBootstrap = runEmployeeBootstrap({
@@ -1367,15 +1352,17 @@ describe('pluggable architecture runtime e2e', () => {
       },
       bootstrapRunId: 'e2e-bootstrap-restart',
       syncRunId: 'e2e-bootstrap-sync-restart',
-      contractRegistry: initialRuntime.bootstrapContext.contractRegistry,
+      contractRegistry: getPersonEmployeeRegistry(),
     });
     await bootstrapPollingStarted.promise;
+    runtimeDatabaseHandle?.close();
+    runtimeDatabaseHandle = undefined;
     await initialRuntime.close();
     runtime = undefined;
     releaseBootstrapPolling.resolve();
     await expect(interruptedBootstrap).rejects.toThrow();
-    const restartedRuntime = await startLifecycleRuntime();
-    database = restartedRuntime.bootstrapContext.database;
+    await startLifecycleRuntime();
+    database = runtimeDatabase();
     const bootstrap = await runEmployeeBootstrap({
       appDatabase: database,
       hrEmployeeSource: {
@@ -1389,7 +1376,7 @@ describe('pluggable architecture runtime e2e', () => {
       },
       bootstrapRunId: 'e2e-bootstrap-restart',
       syncRunId: 'e2e-bootstrap-sync-restart',
-      contractRegistry: restartedRuntime.bootstrapContext.contractRegistry,
+      contractRegistry: getPersonEmployeeRegistry(),
     });
     expect(bootstrap.records.filter(
       (record) => record.outcome !== 'AUTO_MATCH',
@@ -1445,7 +1432,7 @@ describe('pluggable architecture runtime e2e', () => {
       WHERE transaction_id = ?
         AND operation = 'learning.createEmployee'
     `).run(creation.transactionId);
-    const restartedRuntime = await startLifecycleRuntime();
+    await startLifecycleRuntime();
     await waitFor(() => {
       const requests = learning.requests.filter(
         (request) =>
@@ -1456,7 +1443,7 @@ describe('pluggable architecture runtime e2e', () => {
     });
     releaseDelivery.resolve();
     await initialRuntime.close();
-    database = restartedRuntime.bootstrapContext.database;
+    database = runtimeDatabase();
     await waitFor(() => {
       const mapping = database.prepare(`
         SELECT external_id

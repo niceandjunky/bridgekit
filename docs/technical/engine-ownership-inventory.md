@@ -10,7 +10,7 @@ Project remains in this repository.
 
 ## Scope and ownership categories
 
-The inventory covers the 98 production TypeScript modules under `src/`. It
+The inventory covers the 99 production TypeScript modules under `src/`. It
 excludes `*.test.ts`, end-to-end test files, and `src/__tests__/fixtures/`, which
 are test support rather than production modules.
 
@@ -22,15 +22,15 @@ are test support rather than production modules.
 | Vendor Driver | Transport or source adapters coupled to an external vendor or external System representation. |
 
 Assignments describe the module's Phase 2 destination, not only its present
-directory. In particular, `src/server.ts` owns the Engine lifecycle and Fastify
-host but still contains the temporary compatibility composition entry point;
-that mixed file must be divided before physical extraction.
+directory. The Engine lifecycle and Fastify/Bree host now live below
+`src/engine/`. `src/server.ts` is the Client Business compatibility composition
+entry point and supplies environment parsing plus HR/Learning defaults.
 
 ## Engine
 
 - `src/index.ts`
-- `src/server.ts`
 - `src/engine/index.ts`
+- `src/engine/engine-bootstrap.ts`
 - `src/engine/engine-configuration.ts`
 - `src/engine/engine-runtime.ts`
 - `src/engine/error-category.ts`
@@ -101,6 +101,7 @@ Engine package even though their present directory is named `drivers/`.
 ## Client Business
 
 - `src/env.ts`
+- `src/server.ts`
 - `src/systems/bootstrap-process.ts`
 - `src/systems/bootstrap.ts`
 - `src/systems/contribution.ts`
@@ -193,7 +194,7 @@ find src -type f -name '*.ts' \
   | sort
 ```
 
-The current result contains 98 paths. Each path must appear in exactly one
+The current result contains 99 paths. Each path must appear in exactly one
 ownership category above. Then verify the enforced boundaries and published
 surface:
 
@@ -216,7 +217,7 @@ ownership design.
 
 | Phase 2 prerequisite | Required outcome |
 | --- | --- |
-| Split the root lifecycle module from its compatibility host | `createEngine` and the Engine-owned Fastify/Bree lifecycle must be extractable without importing `src/env.ts`, `src/systems/*`, or HR/Learning defaults. |
+| Split the root lifecycle module from its compatibility host | **Complete:** `createEngine` and the Engine-owned Fastify/Bree lifecycle load without importing `src/env.ts`, `src/systems/*`, or HR/Learning defaults. |
 | Select the physical Engine publication boundary | Decide whether the Engine is a package in this repository or moves to a separate repository, and publish only Engine plus Engine Baseline modules through the Engine API. |
 | Extract the Client Project composition | Move Client Business modules and its environment/CLI compatibility entry point without changing the public Engine contribution contract. |
 | Extract vendor packages or a client-owned vendor area | Move Vendor Driver modules while retaining explicit Driver contributions and generic Engine Baseline dependencies. |

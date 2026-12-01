@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-export { createEngine, type CreateEngineOptions } from './server.js';
+export {
+  createEngine,
+  type CreateEngineOptions,
+} from './engine/engine-runtime.js';
 export type { Engine, EngineRuntimeRole } from './engine/engine-runtime.js';
 export {
   defineEngineConfiguration,
