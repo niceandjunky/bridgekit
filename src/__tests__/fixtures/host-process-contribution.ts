@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import type {
   HostContributionInput,
-} from '../../engine/contracts/host-contribution.js';
+} from '../../index.js';
 
 const contribution: HostContributionInput = {
   operations: [{
