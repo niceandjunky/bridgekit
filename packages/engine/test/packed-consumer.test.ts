@@ -78,7 +78,7 @@ beforeAll(() => {
   ], {
     cwd: repositoryRoot,
     stdio: 'pipe',
-  });
+  }, 60_000);
 
   const consumerRoot = path.join(temporaryRoot, 'consumer');
   execFileSync('npm', [

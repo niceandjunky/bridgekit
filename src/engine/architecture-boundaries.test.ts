@@ -20,54 +20,28 @@ interface SourceModule {
   imports: readonly string[];
 }
 
-function collectSourceModules(directory: string): SourceModule[] {
+function collectSourceModules(
+  directory: string,
+  relativeRoot = sourceRoot,
+): SourceModule[] {
   const modules: SourceModule[] = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      modules.push(...collectSourceModules(fullPath));
+      modules.push(...collectSourceModules(fullPath, relativeRoot));
       continue;
     }
-
     if (
       !entry.name.endsWith('.ts')
       || entry.name.endsWith('.test.ts')
-      || entry.name.endsWith('.e2e.test.ts')
-      || relative(fullPath).startsWith('__tests__/fixtures/')
+      || relative(fullPath, relativeRoot).startsWith('__tests__/fixtures/')
     ) {
       continue;
     }
 
     const contents = readFileSync(fullPath, 'utf8');
     modules.push({
-      relativePath: relative(fullPath),
-      contents,
-      imports: extractImports(contents),
-    });
-  }
-  return modules;
-}
-
-function collectEnginePackageModules(directory: string): SourceModule[] {
-  const modules: SourceModule[] = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const fullPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
-      modules.push(...collectEnginePackageModules(fullPath));
-      continue;
-    }
-    if (
-      !entry.name.endsWith('.ts')
-      || entry.name.endsWith('.test.ts')
-    ) {
-      continue;
-    }
-
-    const contents = readFileSync(fullPath, 'utf8');
-    modules.push({
-      relativePath: path.relative(enginePackageSourceRoot, fullPath)
-        .split(path.sep)
-        .join('/'),
+      relativePath: relative(fullPath, relativeRoot),
       contents,
       imports: extractImports(contents),
     });
@@ -88,8 +62,8 @@ function extractImports(contents: string): string[] {
   return [...imports];
 }
 
-function relative(filePath: string): string {
-  return path.relative(sourceRoot, filePath).split(path.sep).join('/');
+function relative(filePath: string, relativeRoot = sourceRoot): string {
+  return path.relative(relativeRoot, filePath).split(path.sep).join('/');
 }
 
 function resolveImport(importer: string, specifier: string): string | undefined {
@@ -161,7 +135,8 @@ function referencesProcessGlobal(
 }
 
 const modules = collectSourceModules(sourceRoot);
-const enginePackageModules = collectEnginePackageModules(
+const enginePackageModules = collectSourceModules(
+  enginePackageSourceRoot,
   enginePackageSourceRoot,
 );
 const moduleByPath = new Map(modules.map((module) => [
