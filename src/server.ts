@@ -127,6 +127,8 @@ export interface CreateEngineOptions {
   ) => Promise<BootstrapContext>;
   policies?: readonly SyncPolicy[];
   syncSchedules?: readonly SyncScheduleDefinition[];
+  webhookSecrets?: Readonly<Record<string, string>>;
+  hmacVerify?: boolean;
   host?: string;
   port?: number;
 }
@@ -151,7 +153,10 @@ const runtimeHosts = new WeakMap<Engine, RuntimeHost>();
 
 async function startHttpRuntime(
   bootstrapContext: BootstrapContext,
-  options: Pick<MainOptions, 'createServer' | 'host' | 'port'>,
+  options: Pick<
+    MainOptions,
+    'createServer' | 'host' | 'port'
+  > & Pick<CreateEngineOptions, 'webhookSecrets' | 'hmacVerify'>,
 ): Promise<HttpRuntime> {
   const { database: db } = bootstrapContext;
   const fastify = (options.createServer ?? (() => Fastify()))();
@@ -165,8 +170,8 @@ async function startHttpRuntime(
     const deduplicationEngine = new DeduplicationEngine();
     const tarLogger = new TARLogger();
     const webhookHandler = new WebhookHandler(db, {
-      webhookSecrets: config.webhookSecrets,
-      hmacVerify: config.hmacVerify === 'true',
+      webhookSecrets: options.webhookSecrets ?? config.webhookSecrets,
+      hmacVerify: options.hmacVerify ?? config.hmacVerify === 'true',
     }, validator, deduplicationEngine, tarLogger);
     const orchestrator = new RequestOrchestrator(webhookHandler);
     const healthCheck = new HealthCheck(db);
@@ -331,11 +336,17 @@ export async function main(
         APP_CONNECTION_STRING:
           suppliedEnvironment.APP_CONNECTION_STRING ?? ':memory:',
       }
-    : options.environment;
+    : suppliedEnvironment;
   const configuration = options.configuration
     ?? createCompatibilityEngineConfiguration(compatibilityEnvironment);
+  const parsedEnvironment = envSchema.parse(compatibilityEnvironment);
   const engine = createEngine(configuration, {
     ...options,
+    port: options.port ?? parsedEnvironment.PORT,
+    webhookSecrets: {
+      hr: parsedEnvironment.HR_WEBHOOK_SECRET ?? '',
+    },
+    hmacVerify: parsedEnvironment.HMAC_VERIFY === 'true',
     policies: bridgekitSyncPolicies,
     syncSchedules: options.syncSchedules ?? bridgekitSyncSchedules,
   });

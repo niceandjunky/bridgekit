@@ -1074,28 +1074,32 @@ function registryConfigurationWithoutLoadedContributions(
   declared: HostContribution,
   loaded: HostContributionInput,
 ): RegistryConfiguration {
-  const loadedSystems = new Set(
-    (loaded.systems ?? []).map(({ name }) => name),
-  );
-  const loadedCanonicalEntities = new Set(
-    (loaded.canonicalEntities ?? []).map(({ name }) => name),
-  );
-  const loadedContracts = new Set(
-    (loaded.contracts ?? []).map(({ name }) => name),
-  );
-  const loadedTransforms = new Set(
-    (loaded.transforms ?? []).map(({ name }) => name),
-  );
   return {
-    systems: declared.systems.filter(({ name }) => !loadedSystems.has(name)),
-    canonicalEntities: declared.canonicalEntities.filter(
-      ({ name }) => !loadedCanonicalEntities.has(name),
+    systems: excludeLoadedContributions(
+      declared.systems,
+      loaded.systems ?? [],
     ),
-    contracts: declared.contracts.filter(
-      ({ name }) => !loadedContracts.has(name),
+    canonicalEntities: excludeLoadedContributions(
+      declared.canonicalEntities,
+      loaded.canonicalEntities ?? [],
     ),
-    transforms: declared.transforms.filter(
-      ({ name }) => !loadedTransforms.has(name),
+    contracts: excludeLoadedContributions(
+      declared.contracts,
+      loaded.contracts ?? [],
+    ),
+    transforms: excludeLoadedContributions(
+      declared.transforms,
+      loaded.transforms ?? [],
     ),
   };
+}
+
+function excludeLoadedContributions<T extends { name: string }>(
+  declared: readonly T[],
+  loaded: readonly { name: string }[],
+): T[] {
+  const loadedKeys = new Set<string>(
+    loaded.map(({ name }) => name),
+  );
+  return declared.filter(({ name }) => !loadedKeys.has(name));
 }
