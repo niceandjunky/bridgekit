@@ -9,7 +9,7 @@
  * - Tables are queryable after migration
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
@@ -1334,6 +1334,85 @@ describe('Database Migrations', () => {
       const columns = db.prepare('PRAGMA table_info(actions)').all() as Array<{ name: string }>;
       expect(columns.map((c) => c.name)).toContain('action_index');
       db.close();
+    });
+
+    it('records independently versioned Client Project migrations', () => {
+      const calls: string[] = [];
+      const contribution = createEntityPersistenceContribution({
+        migrations: [{
+          version: 1,
+          name: 'client-orders',
+          apply: (database) => {
+            expect(database.prepare(`
+              SELECT version FROM _schema_version WHERE version = 21
+            `).get()).toEqual({ version: 21 });
+            database.exec('CREATE TABLE client_orders (id TEXT PRIMARY KEY)');
+            calls.push('apply');
+          },
+          validate: (database) => {
+            expect(database.prepare(`
+              SELECT id FROM client_orders
+            `).all()).toEqual([]);
+            calls.push('validate');
+          },
+        }],
+      });
+
+      initializeDatabase(
+        testDbPath,
+        getPersonEmployeeRegistry(),
+        contribution,
+      ).close();
+      initializeDatabase(
+        testDbPath,
+        getPersonEmployeeRegistry(),
+        contribution,
+      ).close();
+
+      const db = new Database(testDbPath);
+      expect(db.prepare(`
+        SELECT version, name FROM _entity_schema_version
+        WHERE name = 'client-orders'
+      `).get()).toEqual({
+        version: 1,
+        name: 'client-orders',
+      });
+      db.close();
+      expect(calls).toEqual(['apply', 'validate', 'validate']);
+    });
+
+    it('rejects a Client Project migration version changed under the same name', () => {
+      const first = createEntityPersistenceContribution({
+        migrations: [{
+          version: 1,
+          name: 'client-orders',
+          apply: (database) => {
+            database.exec('CREATE TABLE client_orders (id TEXT PRIMARY KEY)');
+          },
+        }],
+      });
+      const changed = createEntityPersistenceContribution({
+        migrations: [{
+          version: 2,
+          name: 'client-orders',
+          apply: vi.fn(),
+        }],
+      });
+
+      initializeDatabase(
+        testDbPath,
+        getPersonEmployeeRegistry(),
+        first,
+      ).close();
+
+      expect(() => initializeDatabase(
+        testDbPath,
+        getPersonEmployeeRegistry(),
+        changed,
+      )).toThrow(
+        'Migration client-orders is already recorded with version 1, not 2',
+      );
+      expect(changed.migrations[0].apply).not.toHaveBeenCalled();
     });
 
     describe('migration #14: canonical Person and Employee identities', () => {

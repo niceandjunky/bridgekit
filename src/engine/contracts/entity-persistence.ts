@@ -12,6 +12,7 @@ export interface EntityPersistenceDatabase {
 }
 
 export interface EntityMigration {
+  readonly version?: number;
   readonly name: string;
   readonly dependsOn: readonly string[];
   readonly adoptedEngineVersion?: number;
@@ -20,6 +21,7 @@ export interface EntityMigration {
 }
 
 export interface EntityMigrationInput {
+  readonly version?: number;
   readonly name: string;
   readonly dependsOn?: readonly string[];
   readonly adoptedEngineVersion?: number;
@@ -168,16 +170,59 @@ export function runEntityPersistenceMigrations(
   database.exec(`
     CREATE TABLE IF NOT EXISTS _entity_schema_version (
       name TEXT PRIMARY KEY,
+      version INTEGER UNIQUE,
       applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
   `);
+  const versionColumns = database.prepare(
+    'PRAGMA table_info(_entity_schema_version)',
+  ).all() as Array<{ name: string }>;
+  if (!versionColumns.some(({ name }) => name === 'version')) {
+    database.exec(
+      'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
+    );
+  }
 
   for (const migration of contribution.migrations) {
-    const applied = database.prepare(`
-      SELECT name FROM _entity_schema_version WHERE name = ?
-    `).get(migration.name);
-    if (applied !== undefined) {
+    const appliedByName = database.prepare(`
+      SELECT name, version FROM _entity_schema_version WHERE name = ?
+    `).get(migration.name) as
+      | { name: string; version: number | null }
+      | undefined;
+    if (appliedByName !== undefined) {
+      if (migration.version !== undefined) {
+        if (
+          appliedByName.version !== null
+          && appliedByName.version !== undefined
+          && appliedByName.version !== migration.version
+        ) {
+          throw new Error(
+            `Migration ${migration.name} is already recorded with version ${
+              appliedByName.version
+            }, not ${migration.version}`,
+          );
+        }
+        if (appliedByName.version === null) {
+          database.prepare(`
+            UPDATE _entity_schema_version
+            SET version = ?
+            WHERE name = ? AND version IS NULL
+          `).run(migration.version, migration.name);
+        }
+      }
       continue;
+    }
+    if (migration.version !== undefined) {
+      const appliedByVersion = database.prepare(`
+        SELECT name FROM _entity_schema_version WHERE version = ?
+      `).get(migration.version);
+      if (appliedByVersion !== undefined) {
+        throw new Error(
+          `Migration version ${migration.version} is already recorded for ${
+            String((appliedByVersion as { name?: unknown }).name)
+          }`,
+        );
+      }
     }
     const adopted = migration.adoptedEngineVersion === undefined
       ? undefined
@@ -188,9 +233,15 @@ export function runEntityPersistenceMigrations(
       if (adopted === undefined) {
         migration.apply(database);
       }
-      database.prepare(`
-        INSERT INTO _entity_schema_version (name) VALUES (?)
-      `).run(migration.name);
+      if (migration.version === undefined) {
+        database.prepare(`
+          INSERT INTO _entity_schema_version (name) VALUES (?)
+        `).run(migration.name);
+      } else {
+        database.prepare(`
+          INSERT INTO _entity_schema_version (name, version) VALUES (?, ?)
+        `).run(migration.name, migration.version);
+      }
     })();
   }
 
@@ -307,9 +358,21 @@ function validateMigrationDependencies(
   migrations: readonly EntityMigration[],
 ): void {
   validateUniqueNames(migrations, 'migration');
+  const versions = new Set<number>();
   const registered = new Set(migrations.map(({ name }) => name));
   const declared = new Set<string>();
   for (const migration of migrations) {
+    if (migration.version !== undefined) {
+      if (!Number.isInteger(migration.version) || migration.version < 1) {
+        throw new Error(
+          `Migration ${migration.name} has invalid version ${migration.version}`,
+        );
+      }
+      if (versions.has(migration.version)) {
+        throw new Error(`Duplicate migration version ${migration.version}`);
+      }
+      versions.add(migration.version);
+    }
     for (const dependency of migration.dependsOn) {
       if (!registered.has(dependency)) {
         throw new Error(

@@ -585,6 +585,11 @@ describe('bootstrap', () => {
       canonicalEntities: [],
       contracts: [],
       transforms: [],
+      migrations: [{
+        version: 7,
+        name: 'host-members',
+        apply: vi.fn(),
+      }],
     } as const;
 
     const context = await bootstrap({
@@ -644,7 +649,12 @@ describe('bootstrap', () => {
       ':memory:',
       contractRegistry,
       expect.objectContaining({
-        migrations: expect.any(Array),
+        migrations: expect.arrayContaining([
+          expect.objectContaining({
+            version: 7,
+            name: 'host-members',
+          }),
+        ]),
         repositories: expect.any(Array),
         materializers: expect.any(Array),
       }),
@@ -1164,7 +1174,10 @@ describe('bootstrap', () => {
       root: expect.any(String),
     });
     expect(start).toHaveBeenCalledOnce();
-    expect(context.scheduler).toEqual(expect.objectContaining({ start }));
+    expect(context.scheduler).toEqual(expect.objectContaining({
+      start: expect.any(Function),
+      stop: expect.any(Function),
+    }));
     expect(context.workers).toEqual(workers);
     expect(info).toHaveBeenCalledWith(
       '[bootstrap] Enabled systems: app, hr, learning',
@@ -1327,5 +1340,94 @@ describe('bootstrap', () => {
     );
 
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('closes initialized System Connections when worker initialization fails', async () => {
+    const connectionClose = vi.fn();
+    const database = {
+      checkHealth: vi.fn(),
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+      close: vi.fn(),
+    } as unknown as DatabaseConnection;
+
+    await expect(bootstrap({
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        HR_CONNECTION_TYPE: 'api',
+        HR_API_URL: 'https://hr.example.test/api',
+        HR_API_TOKEN: 'hr-token',
+      },
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        initializeSystemConnection: vi.fn().mockResolvedValue({
+          client: 'hr',
+          close: connectionClose,
+        }),
+        createWorkerScheduler: () => {
+          throw new Error('Bree unavailable');
+        },
+      },
+    })).rejects.toThrow('Bree unavailable');
+
+    expect(connectionClose).toHaveBeenCalledOnce();
+  });
+
+  it('closes initialized System Connections during normal shutdown', async () => {
+    const connectionClose = vi.fn();
+    const database = {
+      checkHealth: vi.fn(),
+      prepare: vi.fn().mockReturnValue({ get: vi.fn() }),
+    } as unknown as DatabaseConnection;
+    const scheduler = {
+      start: vi.fn(),
+      stop: vi.fn(function stopWorker(
+        this: typeof scheduler,
+        name?: string,
+      ): Promise<void> {
+        if (name === undefined) {
+          return this.stop('processing-worker');
+        }
+        return Promise.resolve();
+      }),
+    };
+
+    const context = await bootstrap({
+      environment: {
+        APP_CONNECTION_TYPE: 'sqlite',
+        APP_CONNECTION_STRING: ':memory:',
+        HR_CONNECTION_TYPE: 'api',
+        HR_API_URL: 'https://hr.example.test/api',
+        HR_API_TOKEN: 'hr-token',
+      },
+      startWorkers: false,
+      dependencies: {
+        initializeDatabase: vi.fn().mockReturnValue(database),
+        initializeSystemConnection: vi.fn().mockResolvedValue({
+          close: connectionClose,
+          client: { live: true },
+        }),
+        createWorkerScheduler: vi.fn().mockReturnValue(scheduler),
+      },
+    });
+
+    expect(JSON.parse(JSON.stringify(context.config.systems))).toEqual({
+      app: {
+        type: 'sqlite',
+        connectionString: ':memory:',
+      },
+      hr: {
+        type: 'api',
+        apiUrl: 'https://hr.example.test/api',
+        apiToken: 'hr-token',
+      },
+    });
+
+    await context.scheduler.stop();
+
+    expect(scheduler.stop).toHaveBeenCalledTimes(2);
+    expect(scheduler.stop).toHaveBeenNthCalledWith(1);
+    expect(scheduler.stop).toHaveBeenNthCalledWith(2, 'processing-worker');
+    expect(connectionClose).toHaveBeenCalledOnce();
   });
 });

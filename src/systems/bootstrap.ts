@@ -702,6 +702,7 @@ export async function bootstrap(
   }
 
   const connections: Record<string, SystemConnectionState> = {};
+  const closedConnections = new Set<unknown>();
   if (engineConfiguration !== undefined) {
     for (const system of engineConfiguration.integration.systems) {
       if (
@@ -791,7 +792,12 @@ export async function bootstrap(
     try {
       syncScheduleService.register(definition);
     } catch (error) {
-      database.close();
+      await cleanupFailedBootstrap(
+        database,
+        connections,
+        dependencies.logger,
+        closedConnections,
+      );
       throw bootstrapError(4, 'schedule registration', error);
     }
   }
@@ -815,18 +821,48 @@ export async function bootstrap(
         );
       }
     }
-    database.close();
+    await cleanupFailedBootstrap(
+      database,
+      connections,
+      dependencies.logger,
+      closedConnections,
+    );
     throw bootstrapError(5, 'worker initialization', error);
   }
 
   if (scheduler === undefined) {
-    database.close();
+    await cleanupFailedBootstrap(
+      database,
+      connections,
+      dependencies.logger,
+      closedConnections,
+    );
     throw bootstrapError(
       5,
       'worker initialization',
       new Error('Worker scheduler was not created'),
     );
   }
+  const schedulerStart = scheduler.start.bind(scheduler);
+  const schedulerStop = scheduler.stop.bind(scheduler);
+  let schedulerStopPromise: Promise<void> | undefined;
+  const runtimeScheduler: WorkerScheduler = {
+    start: schedulerStart,
+    stop: () => {
+      schedulerStopPromise ??= (async () => {
+        try {
+          await schedulerStop();
+        } finally {
+          await closeSystemConnections(
+            connections,
+            dependencies.logger,
+            closedConnections,
+          );
+        }
+      })();
+      return schedulerStopPromise;
+    },
+  };
 
   const enabledSystems = Object.entries(registry)
     .filter(([, system]) => system.enabled)
@@ -866,7 +902,7 @@ export async function bootstrap(
     database,
     connections,
     workers,
-    scheduler,
+    scheduler: runtimeScheduler,
     contractRegistry,
     operationRegistry,
     processReactionRegistry,
@@ -876,6 +912,44 @@ export async function bootstrap(
     syncScheduleService,
     ...(contribution === undefined ? {} : { contribution }),
   };
+}
+
+async function cleanupFailedBootstrap(
+  database: DatabaseConnection,
+  connections: Readonly<Record<string, SystemConnectionState>>,
+  logger: BootstrapLogger,
+  closedConnections: Set<unknown>,
+): Promise<void> {
+  await closeSystemConnections(connections, logger, closedConnections);
+  database.close();
+}
+
+async function closeSystemConnections(
+  connections: Readonly<Record<string, SystemConnectionState>>,
+  logger: BootstrapLogger,
+  closedConnections: Set<unknown>,
+): Promise<void> {
+  for (const [name, state] of Object.entries(connections)) {
+    if (state.status !== 'connected') continue;
+    const close = (
+      state.connection as { close?: () => unknown } | null | undefined
+    )?.close;
+    if (
+      typeof close !== 'function'
+      || closedConnections.has(state.connection)
+    ) {
+      continue;
+    }
+    closedConnections.add(state.connection);
+    try {
+      await close.call(state.connection);
+    } catch (error) {
+      logger.error(
+        `[bootstrap] Failed to close System ${name} connection:`,
+        error,
+      );
+    }
+  }
 }
 
 function contributionRequiresProcessingModule(
