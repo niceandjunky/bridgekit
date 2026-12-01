@@ -87,43 +87,34 @@ function reachableModules(
   return [...visited];
 }
 
-function referencesProcessGlobal(contents: string): boolean {
-  const processGlobalMembers = new Set([
-    'argv',
-    'chdir',
-    'cwd',
-    'env',
-    'exit',
-    'exitCode',
-    'kill',
-    'nextTick',
-    'pid',
-    'platform',
-    'ppid',
-    'stderr',
-    'stdin',
-    'stdout',
-    'title',
-    'uptime',
-    'versions',
-  ]);
-  const sourceFile = ts.createSourceFile(
-    'module.ts',
-    contents,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
+function referencesProcessGlobal(
+  filePath: string,
+  program: ts.Program,
+  checker: ts.TypeChecker,
+): boolean {
+  const sourceFile = program.getSourceFile(filePath);
+  if (sourceFile === undefined) {
+    throw new Error(`Missing TypeScript program source: ${filePath}`);
+  }
   let found = false;
   function visit(node: ts.Node): void {
     if (
-      ts.isPropertyAccessExpression(node)
-      && ts.isIdentifier(node.expression)
-      && node.expression.text === 'process'
-      && processGlobalMembers.has(node.name.text)
+      ts.isIdentifier(node)
+      && (node.text === 'process'
+        || node.text === 'global'
+        || node.text === 'globalThis'
+        || node.text === 'require')
     ) {
-      found = true;
-      return;
+      const symbol = checker.getSymbolAtLocation(node);
+      const isNonSourceDeclaration = symbol?.getDeclarations()?.some(
+        (declaration) =>
+          !path.resolve(declaration.getSourceFile().fileName)
+            .startsWith(`${sourceRoot}${path.sep}`),
+      ) ?? false;
+      if (isNonSourceDeclaration) {
+        found = true;
+        return;
+      }
     }
     if (
       ts.isImportDeclaration(node)
@@ -150,6 +141,26 @@ const graph = new Map(modules.map((module) => [
     .map((specifier) => resolveImport(module.relativePath, specifier))
     .filter((resolved): resolved is string => resolved !== undefined),
 ]));
+const typeScriptConfiguration = ts.readConfigFile(
+  path.join(repositoryRoot, 'tsconfig.build.json'),
+  ts.sys.readFile,
+);
+if (typeScriptConfiguration.error !== undefined) {
+  throw new Error(ts.flattenDiagnosticMessageText(
+    typeScriptConfiguration.error.messageText,
+    '\n',
+  ));
+}
+const parsedConfiguration = ts.parseJsonConfigFileContent(
+  typeScriptConfiguration.config,
+  ts.sys,
+  repositoryRoot,
+);
+const typeScriptProgram = ts.createProgram(
+  parsedConfiguration.fileNames,
+  parsedConfiguration.options,
+);
+const typeScriptChecker = typeScriptProgram.getTypeChecker();
 
 beforeAll(() => {
   execFileSync(
@@ -166,19 +177,42 @@ describe('package exports', () => {
   it('keeps the built runtime root limited to Engine-owned APIs', async () => {
     const packageRoot = await import('bridgekit');
     const exportNames = Object.keys(packageRoot);
-
-    expect(exportNames).toEqual(expect.arrayContaining([
-      'createEngine',
-      'createContractRegistry',
+    const expectedExportNames = [
+      'ActionDeliveryDriverRegistry',
+      'ActionOperationContractError',
+      'ActionOperationRegistry',
       'ApiDriver',
+      'EntityPersistenceRegistry',
+      'ProcessReactionRegistry',
       'SqliteDriver',
-    ]));
-    expect(exportNames.filter((name) =>
-      /Fastify|Bree|HR|Employee|Learning|Cornerstone/.test(name),
-    )).toEqual([]);
-    expect(exportNames.filter((name) =>
-      /^(?:PayloadValidator|DeduplicationEngine|TARLogger|WebhookHandler|RequestOrchestrator|HealthCheck|MockAppClient)$/.test(name),
-    )).toEqual([]);
+      'classifySqliteFailure',
+      'createActionDeliveryDriverRegistry',
+      'createContractRegistry',
+      'createEngine',
+      'createEntityPersistenceContribution',
+      'defineCanonicalEntity',
+      'defineEngineConfiguration',
+      'defineHostContribution',
+      'defineIntegrationDefinition',
+      'defineMappingTransform',
+      'defineSystem',
+      'defineSystemEntityContract',
+      'extractApiRetryHint',
+      'getEntityPersistenceContribution',
+      'mergeEntityPersistenceContributions',
+      'nextLinkPagination',
+      'oauthAuthentication',
+      'offsetLimitPagination',
+      'pageNumberPagination',
+      'runEntityPersistenceMigrations',
+      'shouldMockApiOutbound',
+      'staticBearerAuthentication',
+      'validateEngineConfiguration',
+      'validateHostContribution',
+      'validateHostDriverContributions',
+    ];
+
+    expect(exportNames.sort()).toEqual(expectedExportNames.sort());
   });
 
   it('keeps client-owned and implementation modules out of root declarations', () => {
@@ -208,7 +242,11 @@ describe('architecture boundaries', () => {
   it('keeps engine production modules off process globals', () => {
     const violations = modules
       .filter(({ relativePath }) => relativePath.startsWith('engine/'))
-      .filter(({ contents }) => referencesProcessGlobal(contents))
+      .filter(({ relativePath }) => referencesProcessGlobal(
+        path.join(sourceRoot, relativePath),
+        typeScriptProgram,
+        typeScriptChecker,
+      ))
       .map(({ relativePath }) => relativePath);
 
     expect(violations).toEqual([]);
