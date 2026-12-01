@@ -11,8 +11,6 @@
  * All errors are caught and logged; worker never crashes the parent.
  */
 
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
@@ -21,8 +19,6 @@ import {
   type AppPersistence,
 } from '../persistence/database.js';
 import { errorCategory } from '../error-category.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface WorkerData {
   dbPath: string;
@@ -43,30 +39,23 @@ const cleanupWorkerDataSchema = z.object({
  * 
  * This function is called on each interval and deletes aged records.
  */
-async function runCleanupWorker(configData?: WorkerData): Promise<void> {
+async function runCleanupWorker(configData: WorkerData): Promise<void> {
   let db: AppPersistence | undefined;
   try {
     console.log('[cleanup-worker] Starting cleanup worker');
 
-    // Use provided config or fallback to environment config
-    const retentionDays = configData?.retentionDays
-      ?? (await import('../../env.js')).config.retentionDays;
-    const dbPath = configData?.dbPath
-      || path.join(__dirname, '../../../.data/app.db');
-
-    // Open database connection
     const database = initializeAppPersistence({
-      connection: dbPath,
-      driver: configData?.driver ?? 'sqlite',
+      connection: configData.dbPath,
+      driver: configData.driver ?? 'sqlite',
     });
     db = database;
 
-    const syncRetentionDays =
-      configData?.syncRetentionDays
-      ?? (await import('../../env.js')).config.syncLogRetentionDays;
+    const syncRetentionDays = configData.syncRetentionDays
+      ?? configData.retentionDays;
     const syncRowsDeleted =
       database.deleteExpiredSyncRecords(syncRetentionDays);
-    const tarRowsDeleted = database.deleteExpiredRecords(retentionDays);
+    const tarRowsDeleted =
+      database.deleteExpiredRecords(configData.retentionDays);
 
     console.log(
       `[cleanup-worker] Cleanup completed: deleted ${tarRowsDeleted} TAR ` +

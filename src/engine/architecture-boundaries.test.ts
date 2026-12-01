@@ -108,6 +108,18 @@ describe('architecture boundaries', () => {
     expect(violations).toEqual([]);
   });
 
+  it('keeps engine production modules off compatibility composition', () => {
+    const forbiddenCompositionPaths =
+      /^(?:env|systems\/(?:bootstrap|contribution|registry))\.ts$/;
+    const violations = modules
+      .filter(({ relativePath }) => relativePath.startsWith('engine/'))
+      .flatMap(({ relativePath }) => reachableModules(relativePath, graph)
+        .filter((dependency) => forbiddenCompositionPaths.test(dependency))
+        .map((dependency) => `${relativePath} -> ${dependency}`));
+
+    expect(violations).toEqual([]);
+  });
+
   it('keeps engine implementation host-neutral', () => {
     const violations = modules
       .filter(({ relativePath }) => relativePath.startsWith('engine/'))

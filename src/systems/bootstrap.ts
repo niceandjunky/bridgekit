@@ -445,6 +445,11 @@ export async function bootstrap(
         const contributionModule = await import(
           declaredContribution.contributionModule
         ) as { default: HostContributionInput };
+        workerRegistryConfiguration =
+          registryConfigurationWithoutLoadedContributions(
+            declaredContribution,
+            contributionModule.default,
+          );
         contribution = dependencies.validateHostContribution(
           mergeHostContributionInputs(
             declaredContribution,
@@ -464,7 +469,7 @@ export async function bootstrap(
         workerRegistryConfiguration =
           registryConfigurationFromContribution(contribution);
       }
-      syncSchedules = contribution.syncSchedules ?? [];
+      syncSchedules = options.syncSchedules ?? contribution.syncSchedules ?? [];
       if (syncSchedules.length > 0) {
         const syncBootstrapProcessModule =
           contribution.syncBootstrapProcessModule;
@@ -970,32 +975,64 @@ function mergeHostContributionInputs(
 ): HostContributionInput {
   return {
     ...declared,
-    systems: [...declared.systems, ...(loaded.systems ?? [])],
-    canonicalEntities: [
-      ...declared.canonicalEntities,
-      ...(loaded.canonicalEntities ?? []),
-    ],
-    contracts: [...declared.contracts, ...(loaded.contracts ?? [])],
-    transforms: [...declared.transforms, ...(loaded.transforms ?? [])],
-    operations: [...declared.operations, ...(loaded.operations ?? [])],
-    processes: [...declared.processes, ...(loaded.processes ?? [])],
-    drivers: [...declared.drivers, ...(loaded.drivers ?? [])],
-    entityRepositories: [
-      ...declared.entityRepositories,
-      ...(loaded.entityRepositories ?? []),
-    ],
-    migrations: [...declared.migrations, ...(loaded.migrations ?? [])],
-    materializers: [
-      ...declared.materializers,
-      ...(loaded.materializers ?? []),
-    ],
-    syncSchedules: [
-      ...(declared.syncSchedules ?? []),
-      ...(loaded.syncSchedules ?? []),
-    ],
+    systems: mergeUniqueContributions(
+      declared.systems,
+      loaded.systems ?? [],
+      ({ name }) => name,
+    ),
+    canonicalEntities: mergeUniqueContributions(
+      declared.canonicalEntities,
+      loaded.canonicalEntities ?? [],
+      ({ name }) => name,
+    ),
+    contracts: mergeUniqueContributions(
+      declared.contracts,
+      loaded.contracts ?? [],
+      ({ name }) => name,
+    ),
+    transforms: mergeUniqueContributions(
+      declared.transforms,
+      loaded.transforms ?? [],
+      ({ name }) => name,
+    ),
+    operations: mergeUniqueContributions(
+      declared.operations,
+      loaded.operations ?? [],
+      ({ operation }) => operation,
+    ),
+    processes: mergeUniqueContributions(
+      declared.processes,
+      loaded.processes ?? [],
+      ({ name }) => name,
+    ),
+    drivers: mergeUniqueContributions(
+      declared.drivers,
+      loaded.drivers ?? [],
+      ({ name }) => name,
+    ),
+    entityRepositories: mergeUniqueContributions(
+      declared.entityRepositories,
+      loaded.entityRepositories ?? [],
+      ({ name }) => name,
+    ),
+    migrations: mergeUniqueContributions(
+      declared.migrations,
+      loaded.migrations ?? [],
+      ({ name }) => name,
+    ),
+    materializers: mergeUniqueContributions(
+      declared.materializers,
+      loaded.materializers ?? [],
+      ({ name }) => name,
+    ),
+    syncSchedules: mergeUniqueContributions(
+      declared.syncSchedules ?? [],
+      loaded.syncSchedules ?? [],
+      ({ processName }) => processName,
+    ),
     mappingSystemIds: {
-      ...declared.mappingSystemIds,
       ...(loaded.mappingSystemIds ?? {}),
+      ...declared.mappingSystemIds,
     },
     contributionModule: declared.contributionModule,
     syncBootstrapProcessModule:
@@ -1007,6 +1044,21 @@ function mergeHostContributionInputs(
   };
 }
 
+function mergeUniqueContributions<T>(
+  declared: readonly T[],
+  loaded: readonly T[],
+  key: (contribution: T) => string,
+): T[] {
+  const merged = new Map<string, T>();
+  for (const contribution of loaded) {
+    merged.set(key(contribution), contribution);
+  }
+  for (const contribution of declared) {
+    merged.set(key(contribution), contribution);
+  }
+  return [...merged.values()];
+}
+
 function registryConfigurationFromContribution(
   contribution: HostContribution,
 ): RegistryConfiguration {
@@ -1015,5 +1067,35 @@ function registryConfigurationFromContribution(
     canonicalEntities: [...contribution.canonicalEntities],
     contracts: [...contribution.contracts],
     transforms: [...contribution.transforms],
+  };
+}
+
+function registryConfigurationWithoutLoadedContributions(
+  declared: HostContribution,
+  loaded: HostContributionInput,
+): RegistryConfiguration {
+  const loadedSystems = new Set(
+    (loaded.systems ?? []).map(({ name }) => name),
+  );
+  const loadedCanonicalEntities = new Set(
+    (loaded.canonicalEntities ?? []).map(({ name }) => name),
+  );
+  const loadedContracts = new Set(
+    (loaded.contracts ?? []).map(({ name }) => name),
+  );
+  const loadedTransforms = new Set(
+    (loaded.transforms ?? []).map(({ name }) => name),
+  );
+  return {
+    systems: declared.systems.filter(({ name }) => !loadedSystems.has(name)),
+    canonicalEntities: declared.canonicalEntities.filter(
+      ({ name }) => !loadedCanonicalEntities.has(name),
+    ),
+    contracts: declared.contracts.filter(
+      ({ name }) => !loadedContracts.has(name),
+    ),
+    transforms: declared.transforms.filter(
+      ({ name }) => !loadedTransforms.has(name),
+    ),
   };
 }
