@@ -32,6 +32,55 @@ function configuration(): EngineConfigurationInput {
 }
 
 describe('Engine lifecycle', () => {
+  it('loads the public Engine lifecycle without compatibility modules', async () => {
+    vi.resetModules();
+    vi.doMock('../env.js', () => {
+      throw new Error('compatibility environment was loaded');
+    });
+    vi.doMock('../systems/contribution.js', () => {
+      throw new Error('compatibility contribution was loaded');
+    });
+    vi.doMock('../systems/bootstrap.js', () => {
+      throw new Error('compatibility bootstrap was loaded');
+    });
+
+    try {
+      const engineModule = await import('../index.js');
+      const configuration = engineModule.defineEngineConfiguration({
+        policy: {
+          role: 'http',
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 3,
+          actionDeliveryMaxAttempts: 3,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: true,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {},
+      });
+      const engine = engineModule.createEngine(configuration, {
+        host: '127.0.0.1',
+        port: 0,
+      });
+
+      expect(engineModule.createEngine).toBeTypeOf('function');
+      await engine.start();
+      await engine.stop();
+    } finally {
+      vi.doUnmock('../env.js');
+      vi.doUnmock('../systems/contribution.js');
+      vi.doUnmock('../systems/bootstrap.js');
+      vi.resetModules();
+    }
+  });
+
   it('starts only the HTTP component in the HTTP role', async () => {
     const lifecycle: EngineRuntimeHost = {
       initialize: vi.fn(),
