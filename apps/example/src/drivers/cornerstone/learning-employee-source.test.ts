@@ -79,6 +79,33 @@ describe('HttpLearningEmployeeSource', () => {
     );
   });
 
+  it('normalizes nullable optional Employee fields as absent', async () => {
+    const source = new HttpLearningEmployeeSource({
+      baseUrl: 'https://learning.example.test',
+      token: 'secret',
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(
+        JSON.stringify({
+          employees: [{
+            id: 'learning-1',
+            employeeId: null,
+            email: null,
+            firstName: null,
+            lastName: null,
+            department: null,
+            startDate: null,
+            managerId: null,
+          }],
+          nextPage: null,
+        }),
+        { status: 200 },
+      )),
+    });
+
+    await expect(source.listEmployees()).resolves.toEqual([
+      { id: 'learning-1' },
+    ]);
+  });
+
   it('returns a complete empty page in mock outbound mode', async () => {
     const source = new HttpLearningEmployeeSource({
       baseUrl: 'https://learning.example.test',
