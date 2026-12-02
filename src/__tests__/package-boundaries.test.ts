@@ -152,25 +152,30 @@ describe('coordinated release manifests', () => {
     const engineManifest = packageManifest('packages/engine');
     const baselineManifest = packageManifest('packages/baseline');
     const clientManifest = packageManifest('apps/hr-learning');
+    const releaseVersion = rootManifest.version;
 
+    expect(releaseVersion).toBe('0.2.0');
     expect([
-      rootManifest.version,
       engineManifest.version,
       baselineManifest.version,
       clientManifest.version,
-    ]).toEqual(['0.2.0', '0.2.0', '0.2.0', '0.2.0']);
+    ]).toEqual([
+      releaseVersion,
+      releaseVersion,
+      releaseVersion,
+    ]);
     expect(rootManifest.dependencies)
       .toMatchObject({
-        '@niceandjunky/bridgekit-baseline': '0.2.0',
-        '@niceandjunky/bridgekit-engine': '0.2.0',
-        '@niceandjunky/bridgekit-hr-learning': '0.2.0',
+        '@niceandjunky/bridgekit-baseline': releaseVersion,
+        '@niceandjunky/bridgekit-engine': releaseVersion,
+        '@niceandjunky/bridgekit-hr-learning': releaseVersion,
       });
     expect(baselineManifest.dependencies)
-      .toHaveProperty('@niceandjunky/bridgekit-engine', '0.2.0');
+      .toHaveProperty('@niceandjunky/bridgekit-engine', releaseVersion);
     expect(clientManifest.dependencies)
       .toMatchObject({
-        '@niceandjunky/bridgekit-baseline': '0.2.0',
-        '@niceandjunky/bridgekit-engine': '0.2.0',
+        '@niceandjunky/bridgekit-baseline': releaseVersion,
+        '@niceandjunky/bridgekit-engine': releaseVersion,
       });
   });
 });
