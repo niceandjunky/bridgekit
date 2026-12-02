@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Fastify from 'fastify';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AddressInfo } from 'node:net';
 import type { EngineConfiguration } from './engine-configuration.js';
 import type {
@@ -115,26 +115,15 @@ interface HttpRuntime {
   close(): Promise<void>;
 }
 
-export interface EngineRuntimeHandle {
-  engine: Engine;
-  bootstrapContext(): EngineBootstrapContext;
-  httpRuntime(): HttpRuntime;
-}
-
-export interface CreateEngineRuntimeOptions extends CreateEngineOptions {
-  initialize?: () => Promise<EngineBootstrapContext>;
-  createServer?: () => FastifyInstance;
-}
-
 async function startHttpRuntime(
   bootstrapContext: EngineBootstrapContext,
   options: Pick<
-    CreateEngineRuntimeOptions,
-    'createServer' | 'host' | 'port' | 'webhookSecrets' | 'hmacVerify'
+    CreateEngineOptions,
+    'host' | 'port' | 'webhookSecrets' | 'hmacVerify'
   >,
 ): Promise<HttpRuntime> {
   const { database: db } = bootstrapContext;
-  const fastify = (options.createServer ?? (() => Fastify()))();
+  const fastify = Fastify();
   const close = (): Promise<void> => fastify.close();
 
   try {
@@ -213,14 +202,10 @@ async function startHttpRuntime(
 function createRuntimeHost(
   initializeBootstrap: () => Promise<EngineBootstrapContext>,
   options: Pick<
-    CreateEngineRuntimeOptions,
-    'createServer' | 'host' | 'port' | 'webhookSecrets' | 'hmacVerify'
+    CreateEngineOptions,
+    'host' | 'port' | 'webhookSecrets' | 'hmacVerify'
   >,
-): {
-  lifecycle: EngineRuntimeHost;
-  bootstrapContext(): EngineBootstrapContext;
-  httpRuntime(): HttpRuntime;
-} {
+): EngineRuntimeHost {
   let bootstrapContext: EngineBootstrapContext | undefined;
   let httpRuntime: HttpRuntime | undefined;
   let closePromise: Promise<void> | undefined;
@@ -233,84 +218,60 @@ function createRuntimeHost(
   };
 
   return {
-    lifecycle: {
-      async initialize() {
-        bootstrapContext = await initializeBootstrap();
-      },
-      async startHttp() {
-        httpRuntime = await startHttpRuntime(
-          requireBootstrapContext(),
-          options,
-        );
-      },
-      async startWorkers() {
-        await requireBootstrapContext().scheduler.start();
-      },
-      httpBaseUrl() {
-        return httpRuntime?.baseUrl
-          ?? (() => {
-            throw new Error('HTTP resources are unavailable for this Engine role');
-          })();
-      },
-      close() {
-        closePromise ??= (async () => {
-          const errors: unknown[] = [];
-          if (httpRuntime !== undefined) {
-            try {
-              await httpRuntime.close();
-            } catch (error) {
-              errors.push(error);
-            }
-          }
-          if (bootstrapContext !== undefined) {
-            try {
-              await bootstrapContext.scheduler.stop();
-            } catch (error) {
-              errors.push(error);
-            }
-          }
-          if (bootstrapContext !== undefined) {
-            try {
-              bootstrapContext.database.close();
-            } catch (error) {
-              errors.push(error);
-            }
-          }
-          if (errors.length === 1) {
-            throw errors[0];
-          }
-          if (errors.length > 1) {
-            throw new AggregateError(
-              errors,
-              'Failed to close all Engine resources',
-            );
-          }
+    async initialize() {
+      bootstrapContext = await initializeBootstrap();
+    },
+    async startHttp() {
+      httpRuntime = await startHttpRuntime(
+        requireBootstrapContext(),
+        options,
+      );
+    },
+    async startWorkers() {
+      await requireBootstrapContext().scheduler.start();
+    },
+    httpBaseUrl() {
+      return httpRuntime?.baseUrl
+        ?? (() => {
+          throw new Error('HTTP resources are unavailable for this Engine role');
         })();
-        return closePromise;
-      },
     },
-    bootstrapContext: requireBootstrapContext,
-    httpRuntime() {
-      if (httpRuntime === undefined) {
-        throw new Error('HTTP resources are unavailable for this Engine role');
-      }
-      return httpRuntime;
+    close() {
+      closePromise ??= (async () => {
+        const errors: unknown[] = [];
+        if (httpRuntime !== undefined) {
+          try {
+            await httpRuntime.close();
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        if (bootstrapContext !== undefined) {
+          try {
+            await bootstrapContext.scheduler.stop();
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        if (bootstrapContext !== undefined) {
+          try {
+            bootstrapContext.database.close();
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        if (errors.length === 1) {
+          throw errors[0];
+        }
+        if (errors.length > 1) {
+          throw new AggregateError(
+            errors,
+            'Failed to close all Engine resources',
+          );
+        }
+      })();
+      return closePromise;
     },
-  };
-}
-
-function createEngineRuntime(
-  configuration: EngineConfiguration,
-  options: CreateEngineRuntimeOptions = {},
-): EngineRuntimeHandle {
-  const initialize = options.initialize
-    ?? (() => bootstrapEngine(configuration, options.syncSchedules));
-  const runtime = createRuntimeHost(initialize, options);
-  const engine = new Engine(configuration, runtime.lifecycle);
-  return {
-    engine,
-    bootstrapContext: runtime.bootstrapContext,
-    httpRuntime: runtime.httpRuntime,
   };
 }
 
@@ -318,5 +279,9 @@ export function createEngine(
   configuration: EngineConfiguration,
   options: CreateEngineOptions = {},
 ): Engine {
-  return createEngineRuntime(configuration, options).engine;
+  const runtimeHost = createRuntimeHost(
+    () => bootstrapEngine(configuration, options.syncSchedules),
+    options,
+  );
+  return new Engine(configuration, runtimeHost);
 }
