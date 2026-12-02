@@ -3,7 +3,7 @@
 > **Audience:** Maintainers restructuring Bridgekit for host-owned integrations
 > and the Engine package.
 
-**Status:** Accepted; Phase 1, Phase 2.2 public-contract extraction, Phase 2.3 runtime extraction, and Phase 2.5 Client Project extraction implemented
+**Status:** Accepted; Phase 1, Phase 2.2 public-contract extraction, Phase 2.3 runtime extraction, Phase 2.5 Client Project extraction, and Phase 2.7 coordinated package publication implemented
 **Date:** 2026-11-28  
 **Authors:** @niceandjunky, Copilot  
 **Related:** ADR-0001, ADR-0005, ADR-0006, ADR-0007, ADR-0008
@@ -170,9 +170,9 @@ Automated checks enforce that:
 
 The Engine and Client Project remain in one repository but are separate
 workspace packages. The Phase 1 dependency boundaries and migrations are
-implemented, as are the Phase 2.3 physical runtime move and Phase 2.5 Client
-Project and Vendor Driver move. Publication policy and the future repository
-boundary remain separate release work. The complete
+implemented, as are the Phase 2.3 physical runtime move, Phase 2.5 Client
+Project and Vendor Driver move, and Phase 2.7 package publication. The future
+repository boundary remains independent. The complete
 module assignment is recorded in the
 [Engine ownership inventory](../technical/engine-ownership-inventory.md).
 
@@ -214,6 +214,15 @@ cleanup, Fastify, and Bree into that package while keeping implementation
 objects private. Phase 2.5 moves the existing HR/Learning Client Business and
 Vendor Drivers into a private Client Project workspace and leaves the root
 application as a compatibility facade.
+
+Phase 2.7 coordinates the `0.2.0` publication of Engine, Baseline, and the root
+compatibility facade. A reviewed GitHub Release is the publication gate.
+Publication uses npm provenance, public access for scoped packages, strict
+Engine-before-Baseline dependency order, registry availability checks, and a
+clean published-package install. Manual workflow dispatch is always a dry run.
+The HR/Learning workspace remains private and is bundled only by the
+compatibility facade. See the [package release
+guide](../technical/package-release.md).
 
 ## Alternatives considered
 
@@ -273,8 +282,10 @@ limiting. Small composable capabilities provide localized overrides.
 - Generic polling and reconciliation extensions remain Planned under
   ADR-0010; the concrete HR Employee polling, bootstrap, reconciliation, and
   delivery process is Current.
-- The Engine runtime is reusable from the packed package; release automation
-  and any future repository split remain separate decisions.
+- The Engine runtime is reusable from its published package. The compatibility
+  root package is retained for a documented migration window, while new Client
+  Projects use the Engine and Baseline package roots. Any future repository
+  split remains a separate decision.
 
 ## Verification
 

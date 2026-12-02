@@ -17,8 +17,8 @@ and lifecycle facade. Dependency direction is enforced across all workspaces.
 
 The complete, file-by-file classification is the
 [Engine ownership inventory](./engine-ownership-inventory.md). It records the
-completed runtime extraction and separates remaining release/repository work
-from rejected ownership alternatives.
+completed runtime extraction, publication policy, and any remaining repository
+work separately from rejected ownership alternatives.
 
 | Area | Owns | Must not own |
 | --- | --- | --- |
@@ -62,14 +62,14 @@ schedules, and migrations; they do not register raw jobs.
 The repository is configured as an npm workspace and starts HTTP and workers
 through the package-owned Engine lifecycle. Runtime policy selects `all`,
 `http`, or `workers` while the same validated configuration remains in use. The
-Engine package can be packed and consumed independently.
+Engine, Baseline, and compatibility facade are coordinated package releases.
+Engine and Baseline can be packed and consumed independently.
 
 Fastify and Bree are private Engine dependencies. This is the accepted
 hosting decision, not a Phase 2 question. Compatibility composition now lives
-in the private HR/Learning Client Project. Registry publication, release
-policy, and any future repository boundary remain separate work; those
-prerequisites are limited to the
-[Phase 2 handover](./engine-ownership-inventory.md#phase-2-handover).
+in the private HR/Learning Client Project. Registry publication is governed by
+the [package release guide](./package-release.md); any future repository
+boundary is independent of the completed package ownership split.
 
 ### Current source layout
 
@@ -199,6 +199,14 @@ while tests, fixtures, Client Project code, and package-private implementation
 modules are absent. Pull-request package validation runs this proof on Node 20 and the
 active LTS and performs no npm publication.
 
+Release publication is a separate reviewed-release workflow. It validates and
+packs all three public artifacts, publishes the scoped Engine first, waits for
+registry availability, publishes the exact matching Baseline, proves a clean
+registry install, and finally publishes the legacy compatibility facade.
+`@niceandjunky/*` publication uses npm provenance and public access. The
+private HR/Learning workspace is bundled only by the compatibility package and
+is never published separately.
+
 ## Integration vocabulary
 
 | Term | Responsibility |
@@ -218,12 +226,13 @@ and return namespaced operation keys.
 
 ## Public extension seam
 
-The engine consumes a small declarative contribution from the host. That
-contribution and the generic API and SQLite Driver primitives are published
-through the `bridgekit/engine` entry point. The package root publishes the
-Engine lifecycle, public contracts, and generic Driver primitives. Current
-HR/Learning composition conveniences remain internal to the compatibility host
-and are not package API.
+The Engine consumes a small declarative contribution from the host. New Client
+Projects install `@niceandjunky/bridgekit-engine` for lifecycle and public
+contracts and `@niceandjunky/bridgekit-baseline` for generic transport
+primitives. Each package supports only its root export. The `bridgekit` and
+`bridgekit/engine` entry points are legacy compatibility facade exports with a
+documented removal window. Current HR/Learning composition conveniences remain
+private to the compatibility host and are not new scoped-package API.
 
 The contribution supplies:
 

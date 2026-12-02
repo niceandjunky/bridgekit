@@ -15,6 +15,9 @@ Shared domain terminology belongs in the root [`GLOSSARY.md`](../GLOSSARY.md); i
 
 Human contributors should start with the root [`CONTRIBUTING.md`](../CONTRIBUTING.md) for setup, repository conventions, verification, and licensing requirements.
 
+Package maintainers and consumers moving from combined imports should use the
+[package release and compatibility guide](./technical/package-release.md).
+
 ## Ownership rules
 
 - Keep product definition, the status-label vocabulary, navigation, and installation choice in the root [`README.md`](../README.md). Business documents apply that vocabulary to capabilities in their audience's context.

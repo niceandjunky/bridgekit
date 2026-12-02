@@ -19,13 +19,25 @@ const repositoryRoot = path.resolve(packageRoot, '../..');
 const temporaryRoot = mkdtempSync(
   path.join(tmpdir(), 'bridgekit-baseline-consumer-'),
 );
+const engineVersion = (
+  JSON.parse(readFileSync(
+    path.join(repositoryRoot, 'packages/engine/package.json'),
+    'utf8',
+  )) as { version: string }
+).version;
+const baselineVersion = (
+  JSON.parse(readFileSync(
+    path.join(packageRoot, 'package.json'),
+    'utf8',
+  )) as { version: string }
+).version;
 const baselineArchive = path.join(
   temporaryRoot,
-  'niceandjunky-bridgekit-baseline-0.1.0.tgz',
+  `niceandjunky-bridgekit-baseline-${baselineVersion}.tgz`,
 );
 const engineArchive = path.join(
   temporaryRoot,
-  'niceandjunky-bridgekit-engine-0.1.0.tgz',
+  `niceandjunky-bridgekit-engine-${engineVersion}.tgz`,
 );
 const publicRuntimeExports = [
   'ApiDriver',
@@ -56,6 +68,10 @@ beforeAll(() => {
       '--json',
     ], {
       cwd: repositoryRoot,
+      env: {
+        ...process.env,
+        npm_config_dry_run: 'false',
+      },
       stdio: 'pipe',
       timeout: 60_000,
     });
@@ -79,6 +95,10 @@ beforeAll(() => {
     '--no-fund',
   ], {
     cwd: temporaryRoot,
+    env: {
+      ...process.env,
+      npm_config_dry_run: 'false',
+    },
     stdio: 'pipe',
     timeout: 180_000,
   });
@@ -133,7 +153,7 @@ describe('packed Baseline package', () => {
 
     expect(Object.keys(manifest.exports)).toEqual(['.']);
     expect(manifest.dependencies['@niceandjunky/bridgekit-engine'])
-      .toBe('0.1.0');
+      .toBe(engineVersion);
     expect(entries).toEqual(expect.arrayContaining([
       'package/dist/index.js',
       'package/dist/index.d.ts',

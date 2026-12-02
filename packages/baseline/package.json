@@ -1,6 +1,6 @@
 {
   "name": "@niceandjunky/bridgekit-baseline",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Generic API and SQLite transport primitives for Bridgekit integrations",
   "type": "module",
   "main": "./dist/index.js",
@@ -28,7 +28,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@niceandjunky/bridgekit-engine": "0.1.0",
+    "@niceandjunky/bridgekit-engine": "0.2.0",
     "better-sqlite3": "^12.11.1"
   }
 }

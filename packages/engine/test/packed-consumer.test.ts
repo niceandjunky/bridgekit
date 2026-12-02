@@ -19,9 +19,15 @@ const repositoryRoot = path.resolve(packageRoot, '../..');
 const temporaryRoot = mkdtempSync(
   path.join(tmpdir(), 'bridgekit-engine-consumer-'),
 );
+const packageVersion = (
+  JSON.parse(readFileSync(
+    path.join(packageRoot, 'package.json'),
+    'utf8',
+  )) as { version: string }
+).version;
 const packageArchive = path.join(
   temporaryRoot,
-  'niceandjunky-bridgekit-engine-0.1.0.tgz',
+  `niceandjunky-bridgekit-engine-${packageVersion}.tgz`,
 );
 const publicRuntimeExports = [
   'ActionDeliveryDriverRegistry',
@@ -79,6 +85,10 @@ beforeAll(() => {
     '--json',
   ], {
     cwd: repositoryRoot,
+    env: {
+      ...process.env,
+      npm_config_dry_run: 'false',
+    },
     stdio: 'pipe',
     timeout: 60_000,
   });
@@ -104,6 +114,10 @@ beforeAll(() => {
     '--no-fund',
   ], {
     cwd: temporaryRoot,
+    env: {
+      ...process.env,
+      npm_config_dry_run: 'false',
+    },
     stdio: 'pipe',
     timeout: 180_000,
   });

@@ -146,6 +146,81 @@ describe('external consumer imports', () => {
   });
 });
 
+describe('coordinated release manifests', () => {
+  it('pins every release artifact to the same public version', () => {
+    const rootManifest = packageManifest('.');
+    const engineManifest = packageManifest('packages/engine');
+    const baselineManifest = packageManifest('packages/baseline');
+    const clientManifest = packageManifest('apps/hr-learning');
+
+    expect([
+      rootManifest.version,
+      engineManifest.version,
+      baselineManifest.version,
+      clientManifest.version,
+    ]).toEqual(['0.2.0', '0.2.0', '0.2.0', '0.2.0']);
+    expect(rootManifest.dependencies)
+      .toMatchObject({
+        '@niceandjunky/bridgekit-baseline': '0.2.0',
+        '@niceandjunky/bridgekit-engine': '0.2.0',
+        '@niceandjunky/bridgekit-hr-learning': '0.2.0',
+      });
+    expect(baselineManifest.dependencies)
+      .toHaveProperty('@niceandjunky/bridgekit-engine', '0.2.0');
+    expect(clientManifest.dependencies)
+      .toMatchObject({
+        '@niceandjunky/bridgekit-baseline': '0.2.0',
+        '@niceandjunky/bridgekit-engine': '0.2.0',
+      });
+  });
+});
+
+describe('package release policy', () => {
+  it('publishes only reviewed releases in dependency order', () => {
+    const workflow = readFileSync(
+      path.join(repositoryRoot, '.github/workflows/package-release.yml'),
+      'utf8',
+    );
+
+    expect(workflow).toContain('types: [published]');
+    expect(workflow).toContain('workflow_dispatch:');
+    expect(workflow).toContain('id-token: write');
+    expect(workflow).not.toMatch(/^\s+pull_request:/m);
+    expect(workflow).toMatch(/npm run package:smoke/);
+    expect(workflow).toMatch(
+      /npm publish --workspace @niceandjunky\/bridgekit-engine --provenance --access public/,
+    );
+    expect(workflow).toMatch(
+      /npm publish --workspace @niceandjunky\/bridgekit-baseline --provenance --access public/,
+    );
+    expect(workflow).toMatch(
+      /npm publish --provenance --access public --tag compatibility/,
+    );
+
+    const enginePublish = workflow.indexOf(
+      'npm publish --workspace @niceandjunky/bridgekit-engine --provenance --access public',
+    );
+    const engineAvailability = workflow.indexOf(
+      'wait-for-package @niceandjunky/bridgekit-engine',
+    );
+    const baselinePublish = workflow.indexOf(
+      'npm publish --workspace @niceandjunky/bridgekit-baseline --provenance --access public',
+    );
+    const baselineAvailability = workflow.indexOf(
+      'wait-for-package @niceandjunky/bridgekit-baseline',
+    );
+    const facadePublish = workflow.lastIndexOf(
+      'npm publish --provenance --access public',
+    );
+
+    expect(enginePublish).toBeGreaterThan(-1);
+    expect(engineAvailability).toBeGreaterThan(enginePublish);
+    expect(baselinePublish).toBeGreaterThan(engineAvailability);
+    expect(baselineAvailability).toBeGreaterThan(baselinePublish);
+    expect(facadePublish).toBeGreaterThan(baselineAvailability);
+  });
+});
+
 function packageManifest(
   directory: string,
 ): {

@@ -1,6 +1,6 @@
 {
   "name": "bridgekit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Webhook ingestion and event buffering middleware for multi-system integration",
   "workspaces": [
     "apps/hr-learning",
@@ -72,9 +72,9 @@
     "vitest": "^5.1.1"
   },
   "dependencies": {
-    "@niceandjunky/bridgekit-baseline": "0.1.0",
-    "@niceandjunky/bridgekit-engine": "0.1.0",
-    "@niceandjunky/bridgekit-hr-learning": "0.1.0",
+    "@niceandjunky/bridgekit-baseline": "0.2.0",
+    "@niceandjunky/bridgekit-engine": "0.2.0",
+    "@niceandjunky/bridgekit-hr-learning": "0.2.0",
     "better-sqlite3": "^12.11.1",
     "dotenv": "^18.0.10",
     "zod": "^4.6.7"
