@@ -25,12 +25,12 @@ import { SyncScheduleWorker } from '../../packages/engine/src/workers/sync-sched
 import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
-} from '../../apps/hr-learning/src/systems/app/sync/employee-bootstrap.js';
-import { getPersonEmployeeRegistry } from '../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
-import { personEmployeeEntityPersistence } from '../../apps/hr-learning/src/systems/app/entity-persistence.js';
+} from '../../apps/example/src/systems/app/sync/employee-bootstrap.js';
+import { getPersonEmployeeRegistry } from '../../apps/example/src/systems/contracts/person-employee.registry.js';
+import { personEmployeeEntityPersistence } from '../../apps/example/src/systems/app/entity-persistence.js';
 import {
   runHrEmployeeSync,
-} from '../../apps/hr-learning/src/systems/learning/processes/hr-employee-sync.js';
+} from '../../apps/example/src/systems/learning/processes/hr-employee-sync.js';
 import type { ServerRuntime } from '../server.js';
 
 const HR_SYSTEM_ID = 'system-hr';

@@ -7,7 +7,7 @@ import {
 } from '../engine/contracts/process-reaction.js';
 import {
   createBridgekitProcessReactionRegistry,
-} from '../../apps/hr-learning/src/systems/contribution.js';
+} from '../../apps/example/src/systems/contribution.js';
 import {
   initializeDatabase,
   type DatabaseConnection,
@@ -21,7 +21,7 @@ import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-pro
 import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
-} from '../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
+} from '../../apps/example/src/systems/contracts/person-employee.registry.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 const SOURCE_SYSTEM = 'integration-local';

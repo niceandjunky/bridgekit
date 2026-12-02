@@ -13,13 +13,13 @@ import {
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
-} from '../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
-import { EmployeeMatchingRules } from '../../apps/hr-learning/src/systems/app/entities/employee.js';
+} from '../../apps/example/src/systems/contracts/person-employee.registry.js';
+import { EmployeeMatchingRules } from '../../apps/example/src/systems/app/entities/employee.js';
 import {
   pollHrEmployees,
   reconcileEmployeeRecords,
-} from '../../apps/hr-learning/src/systems/app/processes.js';
-import { InMemoryLearningClient } from '../../apps/hr-learning/src/drivers/cornerstone/learning-client.js';
+} from '../../apps/example/src/systems/app/processes.js';
+import { InMemoryLearningClient } from '../../apps/example/src/drivers/cornerstone/learning-client.js';
 import {
   ActionDeliveryDriverRegistry,
 } from '@niceandjunky/bridgekit-engine';
@@ -32,15 +32,15 @@ import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-pro
 import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
 import {
   bootstrap,
-} from '../../apps/hr-learning/test/support/compatibility-bootstrap.js';
+} from '../../apps/example/test/support/compatibility-bootstrap.js';
 import {
   createBridgekitProcessReactionRegistry,
-} from '../../apps/hr-learning/src/systems/contribution.js';
+} from '../../apps/example/src/systems/contribution.js';
 import hostProcessContribution from './fixtures/host-process-contribution.js';
 import syntheticClientContribution from './fixtures/synthetic-client-contribution.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../apps/hr-learning/src/systems/app/entity-persistence.js';
+} from '../../apps/example/src/systems/app/entity-persistence.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'system-learning';

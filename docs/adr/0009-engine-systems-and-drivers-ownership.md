@@ -59,7 +59,7 @@ packages/engine/src/
 packages/baseline/src/
   api/
   sqlite/
-apps/hr-learning/src/
+apps/example/src/
   env.ts
   drivers/
     cornerstone/

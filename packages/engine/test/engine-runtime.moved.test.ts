@@ -37,10 +37,10 @@ describe('Engine lifecycle', () => {
     vi.doMock('../../../src/env.js', () => {
       throw new Error('compatibility environment was loaded');
     });
-    vi.doMock('../../../../apps/hr-learning/src/systems/contribution.js', () => {
+    vi.doMock('../../../../apps/example/src/systems/contribution.js', () => {
       throw new Error('compatibility contribution was loaded');
     });
-    vi.doMock('../../../../apps/hr-learning/src/systems/bootstrap.js', () => {
+    vi.doMock('../../../../apps/example/src/systems/bootstrap.js', () => {
       throw new Error('compatibility bootstrap was loaded');
     });
 
@@ -75,8 +75,8 @@ describe('Engine lifecycle', () => {
       await engine.stop();
     } finally {
       vi.doUnmock('../../../src/env.js');
-      vi.doUnmock('../../../../apps/hr-learning/src/systems/contribution.js');
-      vi.doUnmock('../../../../apps/hr-learning/src/systems/bootstrap.js');
+      vi.doUnmock('../../../../apps/example/src/systems/contribution.js');
+      vi.doUnmock('../../../../apps/example/src/systems/bootstrap.js');
       vi.resetModules();
     }
   });

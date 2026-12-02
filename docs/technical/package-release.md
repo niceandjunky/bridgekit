@@ -13,7 +13,7 @@ The `0.2.0` release coordinates three public packages:
 | `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives | `@niceandjunky/bridgekit-baseline` |
 | `bridgekit` | Compatibility facade for legacy combined imports and the current HR/Learning runtime | `bridgekit` and legacy `bridgekit/engine` |
 
-The `@niceandjunky/bridgekit-hr-learning` workspace is private. It supplies the
+The `@niceandjunky/bridgekit-example` workspace is private. It supplies the
 concrete HR/Learning Client Project but is not independently installable from
 npm. The compatibility package bundles that private workspace.
 

@@ -43,7 +43,7 @@ contains:
 | `@niceandjunky/bridgekit-engine` | Runtime lifecycle, configuration, persistence, contribution contracts, and registries from the package root | Reusable Engine |
 | `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives from the package root | Reusable Baseline |
 | `bridgekit` | Legacy compatibility facade for the old combined root imports; the HR/Learning Client Project is bundled privately | Compatibility host |
-| `@niceandjunky/bridgekit-hr-learning` | Private workspace; not published | HR/Learning Client Project |
+| `@niceandjunky/bridgekit-example` | Private workspace; not published | HR/Learning Client Project |
 
 The dependency direction is:
 

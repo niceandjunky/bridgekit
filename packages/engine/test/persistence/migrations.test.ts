@@ -25,14 +25,14 @@ import {
   getPersonEmployeeRegistry,
   employeeEntityDefinition,
   personEntityDefinition,
-} from '../../../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
+} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
 import {
   createEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
 } from '../../src/contracts/entity-persistence.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../../../apps/hr-learning/src/systems/app/entity-persistence.js';
+} from '../../../../apps/example/src/systems/app/entity-persistence.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

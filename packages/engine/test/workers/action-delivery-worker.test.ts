@@ -12,7 +12,7 @@ import {
 } from '../../src/workers/action-delivery-worker.js';
 import {
   createPersonEmployeeActionOperationRegistry,
-} from '../../../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
+} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
 import hostContribution from '../../../../src/__tests__/fixtures/host-process-contribution.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,7 +21,7 @@ const testDbPath = path.join(
   '../../../../.test-data/action-delivery-worker.db',
 );
 const learningActionDeliveryDriverModule = new URL(
-  '../../../../apps/hr-learning/src/drivers/cornerstone/action-delivery-drivers.ts',
+  '../../../../apps/example/src/drivers/cornerstone/action-delivery-drivers.ts',
   import.meta.url,
 ).href;
 

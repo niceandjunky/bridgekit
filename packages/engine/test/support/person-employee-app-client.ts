@@ -19,7 +19,7 @@ import {
   type CanonicalPerson,
   type EmployeeProjection,
   type PersonProjection,
-} from '../../../../apps/hr-learning/src/systems/app/entity-persistence.js';
+} from '../../../../apps/example/src/systems/app/entity-persistence.js';
 
 export interface PersonEmployeeAppClient {
   createPerson(projection: PersonProjection): Promise<CanonicalPerson>;

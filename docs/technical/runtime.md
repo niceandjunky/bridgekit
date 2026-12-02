@@ -29,7 +29,7 @@ for the accepted ownership model.
 Phase 2.3 physically moved the production Engine runtime into
 `@niceandjunky/bridgekit-engine`. Phase 2.5 then moved the HR/Learning Client
 Project and Vendor Drivers into the private
-`@niceandjunky/bridgekit-hr-learning` workspace and generic transport
+`@niceandjunky/bridgekit-example` workspace and generic transport
 primitives into `@niceandjunky/bridgekit-baseline`. The production Engine
 imports are host-neutral, and the package roots enforce the composition
 boundary. The coordinated public release is described in the

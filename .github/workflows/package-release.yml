@@ -52,7 +52,7 @@ jobs:
           version=$(npm pkg get version | tr -d '"')
           engine_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-engine | tr -d '"')
           baseline_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-baseline | tr -d '"')
-          client_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-hr-learning | tr -d '"')
+          client_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-example | tr -d '"')
 
           for package_version in "$engine_version" "$baseline_version" "$client_version"; do
             if [[ "$package_version" != "$version" ]]; then

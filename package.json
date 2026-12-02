@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "Webhook ingestion and event buffering middleware for multi-system integration",
   "workspaces": [
-    "apps/hr-learning",
+    "apps/example",
     "packages/engine",
     "packages/baseline"
   ],
@@ -24,7 +24,7 @@
     "NOTICE"
   ],
   "bundleDependencies": [
-    "@niceandjunky/bridgekit-hr-learning"
+    "@niceandjunky/bridgekit-example"
   ],
   "type": "module",
   "engines": {
@@ -34,7 +34,7 @@
     "clean": "node --input-type=module --eval \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
     "build:engine": "npm run build --workspace @niceandjunky/bridgekit-engine",
     "build:baseline": "npm run build --workspace @niceandjunky/bridgekit-baseline",
-    "build:client": "npm run build --workspace @niceandjunky/bridgekit-hr-learning",
+    "build:client": "npm run build --workspace @niceandjunky/bridgekit-example",
     "build": "npm run clean && npm run build:engine && npm run build:baseline && npm run build:client && tsc -p tsconfig.build.json",
     "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
@@ -46,7 +46,7 @@
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
     "architecture:check": "npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/engine/architecture-boundaries.test.ts",
-    "lint": "eslint src scripts/package-smoke.ts apps/hr-learning/src apps/hr-learning/test packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
+    "lint": "eslint src scripts/package-smoke.ts apps/example/src apps/example/test packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
     "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && tsc --noEmit && tsc -p tsconfig.scripts.json",
     "prepack": "npm run build",
     "prepublishOnly": "npm run lint && npm run type-check && MOCK_OUTBOUND=true npm run test:run && npm run license:check && npm run build"
@@ -74,7 +74,7 @@
   "dependencies": {
     "@niceandjunky/bridgekit-baseline": "0.2.0",
     "@niceandjunky/bridgekit-engine": "0.2.0",
-    "@niceandjunky/bridgekit-hr-learning": "0.2.0",
+    "@niceandjunky/bridgekit-example": "0.2.0",
     "better-sqlite3": "^12.11.1",
     "dotenv": "^18.0.10",
     "zod": "^4.6.7"
