@@ -248,9 +248,8 @@ describe('package exports', () => {
     );
 
     expect(rootManifest.scripts['package:smoke'])
-      .toBe('tsx scripts/package-smoke.ts');
-    expect(workflow).toContain('20');
-    expect(workflow).toContain('lts/*');
+      .toBe('node scripts/package-smoke.ts');
+    expect(workflow).toContain("node-version: ['22', '24', '26']");
     expect(workflow).toContain('actions/checkout@v5');
     expect(workflow).toContain('actions/setup-node@v5');
     expect(workflow).toContain('npm run package:smoke');

@@ -6,7 +6,14 @@
 
 ## Startup
 
-`npm start` runs the compiled server. Environment and system configuration are validated before the APP Database is opened and migrated. APP Database initialization failure stops startup.
+`npm start` runs the compiled server. Environment and system configuration are
+validated before the APP Database is opened and migrated. APP Database
+initialization failure stops startup.
+
+For local development, `npm run dev` uses Node's watch mode and loads `.env`
+when present with `--env-file-if-exists`. `npm start` reads the process
+environment; production deployments should provide configuration through their
+runtime environment.
 
 Bootstrap validates the system registry, synchronization policies, System Connections, and host entity-persistence contribution. It runs engine migrations first, then applies host entity migrations in declared dependency order, and validates registry-to-schema compatibility before external connections or workers initialize. External HR and Learning connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available.
 
@@ -37,7 +44,7 @@ boundary. The coordinated public release is described in the
 ownership record and any independent future repository work are in the
 [Engine ownership inventory](./engine-ownership-inventory.md).
 
-External Client Projects require Node.js 20 or newer and install the scoped
+External Client Projects require Node.js 22.18.0 or newer and install the scoped
 Engine and Baseline package roots. The legacy root `bridgekit` package is a
 compatibility window, not the preferred extension interface. It retains the
 current private HR/Learning composition while new Client Projects install the
@@ -236,7 +243,7 @@ curl http://localhost:3000/health
 
 ## Deployment
 
-**Current:** run Bridgekit as a long-lived Node.js 20+ process:
+**Current:** run Bridgekit as a long-lived Node.js 22.18.0+ process:
 
 1. Install production dependencies.
 2. Provide the validated environment and system connection configuration.

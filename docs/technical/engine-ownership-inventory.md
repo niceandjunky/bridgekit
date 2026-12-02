@@ -186,7 +186,7 @@ implemented Phase 2 ownership design.
 | Extract the private Engine runtime | **Complete:** Persistence, migrations, TAR processing, HTTP hosting, workers, schedules, cleanup, Fastify, and Bree live in the Engine package; root startup delegates to `createEngine`. |
 | Extract the Client Project composition | **Complete:** Client Business, APP ownership, environment composition, and Integration Definition live in the private `apps/example` workspace; root startup is a compatibility facade. |
 | Extract vendor packages or a client-owned vendor area | **Complete:** Vendor Drivers live in the private Client Project and compose public Engine and Baseline package-root APIs. |
-| Prove the packed external Client Project boundary | **Complete:** Node 20 and active-LTS PR validation pack both scoped packages, install their tarballs outside the workspace, validate ESM/declarations and lifecycle startup, and inspect publication contents without publishing to npm. |
+| Prove the packed external Client Project boundary | **Complete:** Node 22, 24, and 26 PR validation pack both scoped packages, install their tarballs outside the workspace, validate ESM/declarations and lifecycle startup, and inspect publication contents without publishing to npm. |
 | Define package release policy | **Complete:** `0.2.0` publishes Engine, verifies availability, publishes Baseline, verifies a clean install, and publishes the compatibility facade only from a reviewed GitHub Release. Scoped publication uses npm provenance and public access. |
 
 The following are **not** unresolved Phase 2 prerequisites:

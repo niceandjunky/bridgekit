@@ -196,8 +196,8 @@ compiled implementation tree. `src/__tests__/package-boundaries.test.ts`
 verifies the exact package allowlists: bundled runtime JavaScript, root
 declarations, source maps, README, license, and notice assets are present,
 while tests, fixtures, Client Project code, and package-private implementation
-modules are absent. Pull-request package validation runs this proof on Node 20 and the
-active LTS and performs no npm publication.
+modules are absent. Pull-request package validation runs this proof on Node 22,
+24, and 26 and performs no npm publication.
 
 Release publication is a separate reviewed-release workflow. It validates and
 packs all three public artifacts, publishes the scoped Engine first, waits for

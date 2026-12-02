@@ -5,7 +5,8 @@ Vendor Drivers.
 
 ## Install
 
-Bridgekit Baseline 0.2.0 requires Node.js 20 or newer and the matching Engine:
+Bridgekit Baseline 0.2.0 requires Node.js 22.18.0 or newer and the matching
+Engine:
 
 ```bash
 npm install @niceandjunky/bridgekit-engine@0.2.0 \

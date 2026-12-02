@@ -24,7 +24,7 @@
     "prepack": "npm run build"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.18.0"
   },
   "repository": {
     "type": "git",
@@ -38,6 +38,6 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@niceandjunky/bridgekit-engine": "0.2.0",
-    "better-sqlite3": "^12.11.1"
+    "better-sqlite3": "^13.2.0"
   }
 }

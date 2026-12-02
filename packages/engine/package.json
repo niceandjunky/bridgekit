@@ -32,7 +32,7 @@
     "prepack": "npm run build"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.18.0"
   },
   "repository": {
     "type": "git",
@@ -44,8 +44,11 @@
     "url": "https://github.com/niceandjunky/bridgekit/issues"
   },
   "license": "Apache-2.0",
+  "devDependencies": {
+    "tsx": "^4.6.2"
+  },
   "dependencies": {
-    "better-sqlite3": "^12.11.1",
+    "better-sqlite3": "^13.2.0",
     "bree": "^9.2.9",
     "fastify": "^5.12.8",
     "zod": "^4.6.7"

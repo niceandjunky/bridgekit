@@ -5,7 +5,7 @@ Client Projects.
 
 ## Install
 
-Bridgekit Engine 0.2.0 requires Node.js 20 or newer:
+Bridgekit Engine 0.2.0 requires Node.js 22.18.0 or newer:
 
 ```bash
 npm install @niceandjunky/bridgekit-engine@0.2.0
