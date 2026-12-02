@@ -22,19 +22,6 @@ import {
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
 
-export interface PollingProcess {
-  name: string;
-  intervalMs: number;
-  run(): Promise<void>;
-}
-
-export type PollingProcessRegistry = Map<
-  string,
-  PollingProcess
->;
-
-export type PollingWorkerInterface = PollingProcess;
-
 export interface HrEmployeeSource {
   listEmployees():
     | readonly Record<string, unknown>[]
@@ -54,14 +41,6 @@ export interface PollHrEmployeesResult {
   pollingRunId: string;
   recordCount: number;
   status: 'SUCCESS';
-}
-
-export interface HrEmployeePollingDependencies {
-  appDatabase: PollingPersistence;
-  hrEmployeeSource: HrEmployeeSource;
-  syncRunId?: string;
-  allowEmptySnapshot?: boolean;
-  preserveMappings?: boolean;
 }
 
 const HR_SYSTEM_ID = 'system-hr';
@@ -179,41 +158,4 @@ export async function pollHrEmployees(
     recordCount: snapshot.recordCount,
     status: 'SUCCESS',
   };
-}
-
-export const hrEmployeePollingProcess: Omit<PollingProcess, 'intervalMs'> = {
-  name: 'hr-employees',
-  run: async () => {
-    throw new Error('Configure hrEmployeePollingProcess via createHrEmployeePollingProcess');
-  },
-};
-
-export function createHrEmployeePollingProcess(
-  dependencies: HrEmployeePollingDependencies,
-  intervalMs = 21600000,
-): PollingProcess {
-  return {
-    name: 'hr-employees',
-    intervalMs,
-    run: async () => {
-      await pollHrEmployees(dependencies);
-    },
-  };
-}
-
-export function registerPollingProcess(
-  registry: PollingProcessRegistry,
-  process: Omit<PollingProcess, 'intervalMs'>,
-  intervalMs: number,
-): PollingProcess {
-  if (!Number.isInteger(intervalMs) || intervalMs <= 0) {
-    throw new Error('Polling interval must be a positive integer');
-  }
-
-  const registered: PollingProcess = {
-    ...process,
-    intervalMs,
-  };
-  registry.set(process.name, registered);
-  return registered;
 }
