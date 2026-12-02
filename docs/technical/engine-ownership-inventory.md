@@ -9,13 +9,13 @@ public contribution contracts live in the
 `@niceandjunky/bridgekit-engine` workspace package. Runtime hosting lives in
 that package, generic transport primitives live in
 `@niceandjunky/bridgekit-baseline`, and the private HR/Learning Client Project
-lives in `@niceandjunky/bridgekit-hr-learning`. The root `bridgekit` package is
+lives in `@niceandjunky/bridgekit-example`. The root `bridgekit` package is
 the legacy compatibility facade.
 
 ## Scope and ownership categories
 
 The inventory covers production TypeScript modules under `src/`,
-`apps/hr-learning/src/`, `packages/engine/src/`, and `packages/baseline/src/`.
+`apps/example/src/`, `packages/engine/src/`, and `packages/baseline/src/`.
 It excludes tests and fixtures, which are support rather than production
 modules.
 
@@ -64,30 +64,30 @@ concrete business Systems and Vendors.
 
 - `src/env.ts` (compatibility re-export)
 - `src/server.ts` (compatibility CLI/lifecycle facade)
-- `apps/hr-learning/src/index.ts`
-- `apps/hr-learning/src/env.ts`
-- `apps/hr-learning/src/systems/bootstrap-process.ts`
-- `apps/hr-learning/src/systems/contribution.ts`
-- `apps/hr-learning/src/systems/registry.ts`
-- `apps/hr-learning/src/systems/contracts/person-employee.registry.ts`
-- `apps/hr-learning/src/systems/app/entity-persistence.ts`
-- `apps/hr-learning/src/systems/app/processes.ts`
-- `apps/hr-learning/src/systems/app/entities/`
-- `apps/hr-learning/src/systems/app/migrations/`
-- `apps/hr-learning/src/systems/app/sync/`
-- `apps/hr-learning/src/systems/hr/`
-- `apps/hr-learning/src/systems/learning/`
+- `apps/example/src/index.ts`
+- `apps/example/src/env.ts`
+- `apps/example/src/systems/bootstrap-process.ts`
+- `apps/example/src/systems/contribution.ts`
+- `apps/example/src/systems/registry.ts`
+- `apps/example/src/systems/contracts/person-employee.registry.ts`
+- `apps/example/src/systems/app/entity-persistence.ts`
+- `apps/example/src/systems/app/processes.ts`
+- `apps/example/src/systems/app/entities/`
+- `apps/example/src/systems/app/migrations/`
+- `apps/example/src/systems/app/sync/`
+- `apps/example/src/systems/hr/`
+- `apps/example/src/systems/learning/`
 
 ## Vendor Driver
 
-- `apps/hr-learning/src/drivers/cornerstone/action-delivery-drivers.ts`
-- `apps/hr-learning/src/drivers/cornerstone/learning-client.ts`
-- `apps/hr-learning/src/drivers/cornerstone/learning-employee-source.ts`
-- `apps/hr-learning/src/drivers/cornerstone/learning-operation.ts`
-- `apps/hr-learning/src/drivers/cornerstone/learning-sqlite-driver.ts`
-- `apps/hr-learning/src/drivers/sqlite/hr-employee-snapshot-source.ts`
-- `apps/hr-learning/src/drivers/sqlite/hr-employee-source.ts`
-- `apps/hr-learning/src/drivers/sqlite/learning-employee-snapshot-source.ts`
+- `apps/example/src/drivers/cornerstone/action-delivery-drivers.ts`
+- `apps/example/src/drivers/cornerstone/learning-client.ts`
+- `apps/example/src/drivers/cornerstone/learning-employee-source.ts`
+- `apps/example/src/drivers/cornerstone/learning-operation.ts`
+- `apps/example/src/drivers/cornerstone/learning-sqlite-driver.ts`
+- `apps/example/src/drivers/sqlite/hr-employee-snapshot-source.ts`
+- `apps/example/src/drivers/sqlite/hr-employee-source.ts`
+- `apps/example/src/drivers/sqlite/learning-employee-snapshot-source.ts`
 
 The three system-named SQLite sources live outside the current Cornerstone
 directory but are still vendor-facing drivers: each assumes a concrete
@@ -141,7 +141,7 @@ find src -type f -name '*.ts' \
   ! -name '*.test.ts' \
   ! -path '*/__tests__/*' -print \
   | sort
-find apps/hr-learning/src -type f -name '*.ts' \
+find apps/example/src -type f -name '*.ts' \
   ! -name '*.test.ts' -print \
   | sort
 find packages/engine/src -type f -name '*.ts' \
@@ -184,7 +184,7 @@ implemented Phase 2 ownership design.
 | Split the root lifecycle module from its compatibility host | **Complete:** `createEngine` and the Engine-owned Fastify/Bree lifecycle load without importing `src/env.ts`, `src/systems/*`, or HR/Learning defaults. |
 | Select the physical Engine public-contract boundary | **Complete:** Engine Configuration, public contribution/configuration contracts, and the complete private runtime publish from the `@niceandjunky/bridgekit-engine` workspace package through its package root. |
 | Extract the private Engine runtime | **Complete:** Persistence, migrations, TAR processing, HTTP hosting, workers, schedules, cleanup, Fastify, and Bree live in the Engine package; root startup delegates to `createEngine`. |
-| Extract the Client Project composition | **Complete:** Client Business, APP ownership, environment composition, and Integration Definition live in the private `apps/hr-learning` workspace; root startup is a compatibility facade. |
+| Extract the Client Project composition | **Complete:** Client Business, APP ownership, environment composition, and Integration Definition live in the private `apps/example` workspace; root startup is a compatibility facade. |
 | Extract vendor packages or a client-owned vendor area | **Complete:** Vendor Drivers live in the private Client Project and compose public Engine and Baseline package-root APIs. |
 | Prove the packed external Client Project boundary | **Complete:** Node 20 and active-LTS PR validation pack both scoped packages, install their tarballs outside the workspace, validate ESM/declarations and lifecycle startup, and inspect publication contents without publishing to npm. |
 | Define package release policy | **Complete:** `0.2.0` publishes Engine, verifies availability, publishes Baseline, verifies a clean install, and publishes the compatibility facade only from a reviewed GitHub Release. Scoped publication uses npm provenance and public access. |

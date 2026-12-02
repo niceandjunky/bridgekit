@@ -11,7 +11,7 @@ Engine Configuration, public contribution contracts, and the production runtime
 are published as the `@niceandjunky/bridgekit-engine` workspace package.
 Generic transport capabilities are published as
 `@niceandjunky/bridgekit-baseline`. The private
-`@niceandjunky/bridgekit-hr-learning` workspace owns the current Client
+`@niceandjunky/bridgekit-example` workspace owns the current Client
 composition, while the root Bridgekit package exposes the compatibility CLI
 and lifecycle facade. Dependency direction is enforced across all workspaces.
 
@@ -76,7 +76,7 @@ boundary is independent of the completed package ownership split.
 ```text
 src/
   server.ts
-apps/hr-learning/src/
+apps/example/src/
   env.ts
   drivers/
     cornerstone/

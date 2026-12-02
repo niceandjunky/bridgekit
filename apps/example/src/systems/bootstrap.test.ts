@@ -1145,8 +1145,8 @@ describe('bootstrap', () => {
     const workers = [
       { name: 'poll-hr', path: '/workers/poll-hr.ts', interval: 1000 },
       {
-        name: 'reconcile-hr-learning',
-        path: '/workers/reconcile-hr-learning.ts',
+        name: 'reconcile-example',
+        path: '/workers/reconcile-example.ts',
         interval: 2000,
       },
     ];
@@ -1188,7 +1188,7 @@ describe('bootstrap', () => {
       '[bootstrap] Sync policies: hr -> learning (Employee)',
     );
     expect(info).toHaveBeenCalledWith(
-      '[bootstrap] Workers: poll-hr (1000ms), reconcile-hr-learning (2000ms)',
+      '[bootstrap] Workers: poll-hr (1000ms), reconcile-example (2000ms)',
     );
   });
 

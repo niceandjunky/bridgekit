@@ -12,10 +12,10 @@ import {
 } from '../../src/contracts/entity-persistence.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../../../apps/hr-learning/src/systems/app/entity-persistence.js';
+} from '../../../../apps/example/src/systems/app/entity-persistence.js';
 import {
   getPersonEmployeeRegistry,
-} from '../../../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
+} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
 import {
   AppDatabaseClient,
   MockAppClient,

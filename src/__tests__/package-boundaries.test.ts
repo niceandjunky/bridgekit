@@ -151,7 +151,7 @@ describe('coordinated release manifests', () => {
     const rootManifest = packageManifest('.');
     const engineManifest = packageManifest('packages/engine');
     const baselineManifest = packageManifest('packages/baseline');
-    const clientManifest = packageManifest('apps/hr-learning');
+    const clientManifest = packageManifest('apps/example');
     const releaseVersion = rootManifest.version;
 
     expect(releaseVersion).toBe('0.2.0');
@@ -168,7 +168,7 @@ describe('coordinated release manifests', () => {
       .toMatchObject({
         '@niceandjunky/bridgekit-baseline': releaseVersion,
         '@niceandjunky/bridgekit-engine': releaseVersion,
-        '@niceandjunky/bridgekit-hr-learning': releaseVersion,
+        '@niceandjunky/bridgekit-example': releaseVersion,
       });
     expect(baselineManifest.dependencies)
       .toHaveProperty('@niceandjunky/bridgekit-engine', releaseVersion);

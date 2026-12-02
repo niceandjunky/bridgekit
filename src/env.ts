@@ -4,10 +4,10 @@ export {
   envSchema,
   formatValidationError,
   validateSystemConfigs,
-} from '@niceandjunky/bridgekit-hr-learning';
+} from '@niceandjunky/bridgekit-example';
 export type {
   ApiSystemConfig,
   SqliteSystemConfig,
   SystemConfig,
   SystemConfigs,
-} from '@niceandjunky/bridgekit-hr-learning';
+} from '@niceandjunky/bridgekit-example';

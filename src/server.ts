@@ -5,7 +5,7 @@ import {
   envSchema,
   bridgekitSyncSchedules,
   createCompatibilityEngineConfiguration,
-} from '@niceandjunky/bridgekit-hr-learning';
+} from '@niceandjunky/bridgekit-example';
 import {
   createEngine,
   type EngineConfiguration,
@@ -20,7 +20,7 @@ export {
 } from '@niceandjunky/bridgekit-engine';
 export {
   createCompatibilityEngineConfiguration,
-} from '@niceandjunky/bridgekit-hr-learning';
+} from '@niceandjunky/bridgekit-example';
 
 const modulePath = fileURLToPath(import.meta.url);
 

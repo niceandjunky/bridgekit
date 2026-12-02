@@ -11,8 +11,8 @@ export default tseslint.config(
     {
         files: [
             'src/**/*.ts',
-            'apps/hr-learning/src/**/*.ts',
-            'apps/hr-learning/test/**/*.ts',
+            'apps/example/src/**/*.ts',
+            'apps/example/test/**/*.ts',
         ],
         rules: {
             '@typescript-eslint/no-unused-vars': [
@@ -25,8 +25,8 @@ export default tseslint.config(
     {
         files: [
             'src/**/*.test.ts',
-            'apps/hr-learning/src/**/*.test.ts',
-            'apps/hr-learning/test/**/*.test.ts',
+            'apps/example/src/**/*.test.ts',
+            'apps/example/test/**/*.test.ts',
         ],
         rules: {
             '@typescript-eslint/no-explicit-any': 'off',

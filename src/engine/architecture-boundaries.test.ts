@@ -16,7 +16,7 @@ const enginePackageRoot = path.join(repositoryRoot, 'packages/engine');
 const enginePackageSourceRoot = path.join(enginePackageRoot, 'src');
 const baselinePackageRoot = path.join(repositoryRoot, 'packages/baseline');
 const baselinePackageSourceRoot = path.join(baselinePackageRoot, 'src');
-const clientPackageRoot = path.join(repositoryRoot, 'apps/hr-learning');
+const clientPackageRoot = path.join(repositoryRoot, 'apps/example');
 const clientPackageSourceRoot = path.join(clientPackageRoot, 'src');
 
 interface SourceModule {
@@ -276,10 +276,10 @@ describe('package exports', () => {
       ?? [];
 
     expect(manifest.bundleDependencies).toContain(
-      '@niceandjunky/bridgekit-hr-learning',
+      '@niceandjunky/bridgekit-example',
     );
     expect(files).toContain(
-      'node_modules/@niceandjunky/bridgekit-hr-learning/dist/index.js',
+      'node_modules/@niceandjunky/bridgekit-example/dist/index.js',
     );
   }, 30_000);
 
@@ -364,7 +364,7 @@ describe('architecture boundaries', () => {
 
   it('keeps Baseline independent of Client Business and Vendor Drivers', () => {
     const forbiddenBareImport =
-      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$|-hr-learning(?:\/|$))|src\/(?:systems|drivers|adapters)|(?:systems|drivers|adapters)\/)/;
+      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$|-example(?:\/|$))|src\/(?:systems|drivers|adapters)|(?:systems|drivers|adapters)\/)/;
     const vendorPattern =
       /Cornerstone|Zellis|Learning|HR|employeeId|learning\.|hr\.|systems\//;
     const violations = baselinePackageModules.flatMap(
@@ -429,7 +429,7 @@ describe('architecture boundaries', () => {
 
   it('keeps Client Business and Vendors on Engine and Baseline package roots', () => {
     const forbiddenBareImports =
-      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$|-hr-learning(?:\/|$)|-(?:engine|baseline)\/)|src\/(?:systems|drivers)|(?:systems|drivers)\/|(?:packages|apps)\/)/;
+      /^(?:bridgekit(?:\/|$)|@niceandjunky\/bridgekit(?:\/|$|-example(?:\/|$)|-(?:engine|baseline)\/)|src\/(?:systems|drivers)|(?:systems|drivers)\/|(?:packages|apps)\/)/;
     const violations = clientPackageModules.flatMap(
       ({ relativePath, imports }) => imports.flatMap((specifier) => {
         if (!specifier.startsWith('.')) {

@@ -170,7 +170,7 @@ try {
 
   expectInvalidImport('@niceandjunky/bridgekit-undeclared');
   expectInvalidImport('@niceandjunky/bridgekit-engine/dist/engine-runtime.js');
-  expectInvalidImport('@niceandjunky/bridgekit-hr-learning');
+  expectInvalidImport('@niceandjunky/bridgekit-example');
 
   process.stdout.write('Bridgekit package smoke passed.\n');
 } finally {

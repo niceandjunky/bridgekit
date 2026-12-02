@@ -22,7 +22,7 @@ import {
 } from '../../src/contracts/process-reaction.js';
 import {
   createBridgekitProcessReactionRegistry,
-} from '../../../../apps/hr-learning/src/systems/contribution.js';
+} from '../../../../apps/example/src/systems/contribution.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
@@ -31,10 +31,10 @@ import { ActionDelivery } from '../../src/webhooks/action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
-} from '../../../../apps/hr-learning/src/systems/contracts/person-employee.registry.js';
+} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
 import {
   personEmployeeEntityPersistence,
-} from '../../../../apps/hr-learning/src/systems/app/entity-persistence.js';
+} from '../../../../apps/example/src/systems/app/entity-persistence.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 const registeredAdapters: Array<{
