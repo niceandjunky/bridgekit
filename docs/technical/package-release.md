@@ -17,7 +17,7 @@ The `@niceandjunky/bridgekit-example` workspace is private. It supplies the
 concrete HR/Learning Client Project but is not independently installable from
 npm. The compatibility package bundles that private workspace.
 
-All packages require Node.js 20 or newer. Public packages share one release
+All packages require Node.js 22.18.0 or newer. Public packages share one release
 version, and internal exact-version dependencies preserve that relationship:
 
 ```text

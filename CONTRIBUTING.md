@@ -4,7 +4,7 @@ Bridgekit welcomes contributions that improve its runtime, documentation, and op
 
 ## Prerequisites and setup
 
-- Use Node.js 20 or newer and npm.
+- Use Node.js 22.18.0 or newer and npm.
 - Install dependencies with `npm ci`.
 - Copy `.env.example` when local runtime configuration is needed and keep secrets out of Git.
 

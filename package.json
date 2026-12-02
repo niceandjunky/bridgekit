@@ -28,7 +28,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.18.0"
   },
   "scripts": {
     "clean": "node --input-type=module --eval \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
@@ -36,12 +36,12 @@
     "build:baseline": "npm run build --workspace @niceandjunky/bridgekit-baseline",
     "build:client": "npm run build --workspace @niceandjunky/bridgekit-example",
     "build": "npm run clean && npm run build:engine && npm run build:baseline && npm run build:client && tsc -p tsconfig.build.json",
-    "dev": "tsx watch src/server.ts",
+    "dev": "node --watch --env-file-if-exists=.env src/server.ts",
     "start": "node dist/server.js",
     "test": "npm run build:engine && npm run build:baseline && npm run build:client && vitest --exclude 'src/**/*.e2e.test.ts'",
     "test:run": "npm run build:engine && npm run build:baseline && npm run build:client && vitest run --exclude 'src/**/*.e2e.test.ts'",
     "test:e2e": "npm run build:engine && npm run build:baseline && MOCK_OUTBOUND=true vitest run src/__tests__/pluggable-architecture.e2e.test.ts",
-    "package:smoke": "tsx scripts/package-smoke.ts",
+    "package:smoke": "node scripts/package-smoke.ts",
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
@@ -65,8 +65,7 @@
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "^5.1.1",
     "eslint": "^10.15.0",
-    "tsup": "^8.5.1",
-    "tsx": "^4.6.2",
+    "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.73.0",
     "vitest": "^5.1.1"
@@ -75,13 +74,7 @@
     "@niceandjunky/bridgekit-baseline": "0.2.0",
     "@niceandjunky/bridgekit-engine": "0.2.0",
     "@niceandjunky/bridgekit-example": "0.2.0",
-    "better-sqlite3": "^12.11.1",
-    "dotenv": "^18.0.10",
+    "better-sqlite3": "^13.2.0",
     "zod": "^4.6.7"
-  },
-  "overrides": {
-    "tsup": {
-      "esbuild": "^0.28.2"
-    }
   }
 }

@@ -35,7 +35,7 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 
 ## Packages and ownership
 
-Bridgekit requires Node.js 20 or newer. The coordinated `0.2.0` release
+Bridgekit requires Node.js 22.18.0 or newer. The coordinated `0.2.0` release
 contains:
 
 | Package | Public API | Owner |

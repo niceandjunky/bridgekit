@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import dotenv from 'dotenv';
 import path from 'node:path';
 import { z } from 'zod';
 import type {
@@ -12,12 +11,6 @@ import {
   validateRegistry,
   type SystemRegistryEntry,
 } from './systems/registry.js';
-
-// Load environment variables from .env file if it exists and not in test mode
-// In test mode, dotenv will not override environment variables set by vitest
-if (process.env.NODE_ENV !== 'test') {
-  dotenv.config();
-}
 
 function positiveIntegerEnvironmentValue(
   defaultValue: string,
