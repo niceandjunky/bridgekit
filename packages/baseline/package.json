@@ -20,7 +20,7 @@
     "dist/index.js.map"
   ],
   "scripts": {
-    "build": "tsup src/index.ts --format esm --platform node --target node20 --dts --sourcemap --clean --out-dir dist",
+    "build": "tsup src/index.ts --format esm --platform node --target node22 --dts --sourcemap --clean --out-dir dist",
     "prepack": "npm run build"
   },
   "engines": {

@@ -23,7 +23,7 @@
 4. **Outstanding Issues:** Exact file paths, line numbers, and actionable details for anything left unresolved so a future session can pick up immediately without re-running `/code-review`.
 
 ## Tech Stack & Architecture
-- **Runtime:** Node.js (`>=22.18.0`) with strict TypeScript (`strict: true`, `module: "ESNext"`, `moduleResolution: "node"`) running as **ES Modules (`"type": "module"`)**. Always use `import`/`export` syntax with extensionless relative imports; **NEVER** use CommonJS `require()` or `module.exports`.
+- **Runtime:** Node.js (`>=22.18.0`) with strict TypeScript (`target: "ES2024"`, `strict: true`, `module: "NodeNext"`, `moduleResolution: "NodeNext"`) running as **ES Modules (`"type": "module"`)**. Always use `import`/`export` syntax with `.js` extensions on relative imports; **NEVER** use CommonJS `require()` or `module.exports`.
 - **HTTP Server:** Fastify v5 for webhook ingestion.
 - **Task Runner:** Bree (using isolated Worker Threads) for polling and retries.
 - **Validation:** Zod v4 for all incoming payloads, transformations, and environment variables.
