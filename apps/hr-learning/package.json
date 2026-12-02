@@ -27,7 +27,7 @@
   "dependencies": {
     "@niceandjunky/bridgekit-baseline": "0.1.0",
     "@niceandjunky/bridgekit-engine": "0.1.0",
-    "better-sqlite3": "^11.1.0",
+    "better-sqlite3": "^12.11.1",
     "dotenv": "^18.0.10",
     "zod": "^4.6.7"
   }

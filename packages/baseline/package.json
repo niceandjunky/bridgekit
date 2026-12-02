@@ -12,13 +12,15 @@
     }
   },
   "files": [
-    "dist",
     "LICENSE",
     "NOTICE",
-    "README.md"
+    "README.md",
+    "dist/index.d.ts",
+    "dist/index.js",
+    "dist/index.js.map"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsup src/index.ts --format esm --platform node --target node20 --dts --sourcemap --clean --out-dir dist",
     "prepack": "npm run build"
   },
   "engines": {
@@ -27,6 +29,6 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@niceandjunky/bridgekit-engine": "0.1.0",
-    "better-sqlite3": "^11.1.0"
+    "better-sqlite3": "^12.11.1"
   }
 }

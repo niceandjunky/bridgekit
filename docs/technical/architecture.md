@@ -186,6 +186,19 @@ dependencies, and Driver-to-System business dependencies. Use the ownership
 inventory to verify that every production module remains represented; use the
 architecture check and package-export test to verify the current boundary.
 
+The packed package boundary is additionally checked by
+`npm run package:smoke`. It packs Engine and Baseline, installs only those
+tarballs into a clean non-workspace consumer, resolves declarations and ESM
+through package-root exports, and starts and stops an Engine under Mock Outbound
+Mode. Engine and Baseline are bundled with tsup, so each tarball ships only the
+package-root entry (plus the Engine's Bree worker entry bundles) instead of the
+compiled implementation tree. `src/__tests__/package-boundaries.test.ts`
+verifies the exact package allowlists: bundled runtime JavaScript, root
+declarations, source maps, README, license, and notice assets are present,
+while tests, fixtures, Client Project code, and package-private implementation
+modules are absent. Pull-request package validation runs this proof on Node 20 and the
+active LTS and performs no npm publication.
+
 ## Integration vocabulary
 
 | Term | Responsibility |

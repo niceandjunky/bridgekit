@@ -12,13 +12,23 @@
     }
   },
   "files": [
-    "dist",
     "LICENSE",
     "NOTICE",
-    "README.md"
+    "README.md",
+    "dist/index.d.ts",
+    "dist/index.js",
+    "dist/index.js.map",
+    "dist/workers/action-delivery-worker.js",
+    "dist/workers/action-delivery-worker.js.map",
+    "dist/workers/cleanup-worker.js",
+    "dist/workers/cleanup-worker.js.map",
+    "dist/workers/processing-worker.js",
+    "dist/workers/processing-worker.js.map",
+    "dist/workers/sync-schedule-worker.js",
+    "dist/workers/sync-schedule-worker.js.map"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsup src/index.ts --format esm --platform node --target node20 --dts --sourcemap --clean --out-dir dist && tsup src/workers/action-delivery-worker.ts src/workers/cleanup-worker.ts src/workers/processing-worker.ts src/workers/sync-schedule-worker.ts --format esm --platform node --target node20 --sourcemap --splitting false --out-dir dist/workers",
     "prepack": "npm run build"
   },
   "engines": {
@@ -26,7 +36,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "better-sqlite3": "^11.1.0",
+    "better-sqlite3": "^12.11.1",
     "bree": "^9.2.9",
     "fastify": "^5.12.8",
     "zod": "^4.6.7"

@@ -41,12 +41,13 @@
     "test": "npm run build:engine && npm run build:baseline && npm run build:client && vitest --exclude 'src/**/*.e2e.test.ts'",
     "test:run": "npm run build:engine && npm run build:baseline && npm run build:client && vitest run --exclude 'src/**/*.e2e.test.ts'",
     "test:e2e": "npm run build:engine && npm run build:baseline && MOCK_OUTBOUND=true vitest run src/__tests__/pluggable-architecture.e2e.test.ts",
+    "package:smoke": "tsx scripts/package-smoke.ts",
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
     "architecture:check": "npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/engine/architecture-boundaries.test.ts",
-    "lint": "eslint src apps/hr-learning/src apps/hr-learning/test packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
-    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && tsc --noEmit",
+    "lint": "eslint src scripts/package-smoke.ts apps/hr-learning/src apps/hr-learning/test packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
+    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && tsc --noEmit && tsc -p tsconfig.scripts.json",
     "prepack": "npm run build",
     "prepublishOnly": "npm run lint && npm run type-check && MOCK_OUTBOUND=true npm run test:run && npm run license:check && npm run build"
   },
@@ -64,17 +65,23 @@
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "^5.1.1",
     "eslint": "^10.15.0",
+    "tsup": "^8.5.1",
     "tsx": "^4.6.2",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.73.0",
     "vitest": "^5.1.1"
   },
   "dependencies": {
-    "@niceandjunky/bridgekit-hr-learning": "0.1.0",
     "@niceandjunky/bridgekit-baseline": "0.1.0",
     "@niceandjunky/bridgekit-engine": "0.1.0",
-    "better-sqlite3": "^11.1.0",
+    "@niceandjunky/bridgekit-hr-learning": "0.1.0",
+    "better-sqlite3": "^12.11.1",
     "dotenv": "^18.0.10",
     "zod": "^4.6.7"
+  },
+  "overrides": {
+    "tsup": {
+      "esbuild": "^0.28.2"
+    }
   }
 }

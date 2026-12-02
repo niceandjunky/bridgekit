@@ -234,6 +234,29 @@ describe('package exports', () => {
     expect(Object.keys(manifest.exports)).toEqual(['.']);
   });
 
+  it('wires packed package validation without publishing', () => {
+    const rootManifest = JSON.parse(readFileSync(
+      path.join(repositoryRoot, 'package.json'),
+      'utf8',
+    )) as { scripts: Readonly<Record<string, string>> };
+    const workflow = readFileSync(
+      path.join(
+        repositoryRoot,
+        '.github/workflows/package-validation.yml',
+      ),
+      'utf8',
+    );
+
+    expect(rootManifest.scripts['package:smoke'])
+      .toBe('tsx scripts/package-smoke.ts');
+    expect(workflow).toContain('20');
+    expect(workflow).toContain('lts/*');
+    expect(workflow).toContain('actions/checkout@v5');
+    expect(workflow).toContain('actions/setup-node@v5');
+    expect(workflow).toContain('npm run package:smoke');
+    expect(workflow).not.toMatch(/npm\s+(?:publish|dist-tag)/);
+  });
+
   it('bundles the private Client Project for the compatibility CLI', () => {
     const manifest = JSON.parse(readFileSync(
       path.join(repositoryRoot, 'package.json'),

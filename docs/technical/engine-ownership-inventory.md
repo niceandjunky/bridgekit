@@ -3,7 +3,7 @@
 > **Audience:** Maintainers verifying Engine, Baseline, and Client Project
 > ownership boundaries.
 
-**Status:** Phase 2.5 Client Project extraction implemented. The production
+**Status:** Phase 2.6 packed external-consumer validation implemented. The production
 import graph and public exports are host-neutral. Engine Configuration and
 public contribution contracts live in the
 `@niceandjunky/bridgekit-engine` workspace package. Runtime hosting lives in
@@ -157,13 +157,20 @@ enforced boundaries and published surface:
 MOCK_OUTBOUND=true npx vitest run src/engine/architecture-boundaries.test.ts
 npm run type-check
 npm run lint
+npm run package:smoke
+MOCK_OUTBOUND=true npx vitest run \
+  src/__tests__/package-install.e2e.test.ts \
+  src/__tests__/package-boundaries.test.ts
 ```
 
 The architecture test verifies production import resolution, direct and
 transitive Engine isolation, public package exports, Client Business dependence
 on public Engine contracts, and Driver independence from System business
-modules. It intentionally checks architectural behavior rather than parsing
-this document.
+modules. The package smoke packs Engine and Baseline, installs both tarballs in a
+clean non-workspace directory, type-checks a minimal external Client Project,
+and starts and stops the Engine lifecycle. The package-boundary tests verify the
+published file allowlist and package-root-only dependency direction. It
+intentionally checks architectural behavior rather than parsing this document.
 
 ## Phase 2 handover
 
@@ -177,7 +184,8 @@ composition packaging, not a new runtime ownership design.
 | Extract the private Engine runtime | **Complete:** Persistence, migrations, TAR processing, HTTP hosting, workers, schedules, cleanup, Fastify, and Bree live in the Engine package; root startup delegates to `createEngine`. |
 | Extract the Client Project composition | **Complete:** Client Business, APP ownership, environment composition, and Integration Definition live in the private `apps/hr-learning` workspace; root startup is a compatibility facade. |
 | Extract vendor packages or a client-owned vendor area | **Complete:** Vendor Drivers live in the private Client Project and compose public Engine and Baseline package-root APIs. |
-| Define package release and validation policy | Choose package names, versioning, release automation, dependency publication order, and an external-client install smoke test. |
+| Prove the packed external Client Project boundary | **Complete:** Node 20 and active-LTS PR validation pack both scoped packages, install their tarballs outside the workspace, validate ESM/declarations and lifecycle startup, and inspect publication contents without publishing to npm. |
+| Define package release policy | Choose package versioning, release automation, and dependency publication order after the package-consumer proof. |
 
 The following are **not** unresolved Phase 2 prerequisites:
 
