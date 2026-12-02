@@ -13,3 +13,8 @@ The workspace participates in the coordinated `0.2.0` build but remains
 private. The root `bridgekit` compatibility package bundles this workspace so
 existing HR/Learning runtime consumers continue to work. Other Client Projects
 must install and compose the public Engine and Baseline packages directly.
+
+## Documentation
+
+For full architectural guides, schemas, worker mechanics, and starter templates,
+see the [Bridgekit Documentation](https://github.com/niceandjunky/bridgekit).

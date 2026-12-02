@@ -47,6 +47,11 @@ Baseline depends on the exact matching
 `@niceandjunky/bridgekit-engine` version so transport primitives and Engine
 contracts stay compatible across a Bridgekit release.
 
+## Documentation
+
+For full architectural guides, schemas, worker mechanics, and starter templates,
+see the [Bridgekit Documentation](https://github.com/niceandjunky/bridgekit).
+
 ## License
 
 Apache-2.0. See `LICENSE` and `NOTICE` in the published package.

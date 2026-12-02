@@ -26,6 +26,15 @@
   "engines": {
     "node": ">=20.0.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/niceandjunky/bridgekit.git",
+    "directory": "packages/baseline"
+  },
+  "homepage": "https://github.com/niceandjunky/bridgekit",
+  "bugs": {
+    "url": "https://github.com/niceandjunky/bridgekit/issues"
+  },
   "license": "Apache-2.0",
   "dependencies": {
     "@niceandjunky/bridgekit-engine": "0.2.0",
