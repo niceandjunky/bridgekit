@@ -23,6 +23,12 @@ never mutates or creates a database. The service functions behind it
 [`src/cli/bootstrap.ts`](./src/cli/bootstrap.ts)) form the boundary a future
 frontend can reuse.
 
+> **Known ADR-0002 deviation:** the CLI entry point opens the APP Database
+> file directly with the SQLite driver (read-only, `fileMustExist`) because
+> the engine exposes no read-only inspection boundary. The service functions
+> accept any `prepare()`-capable handle, so they migrate unchanged once an
+> engine-provided boundary exists. Remove this deviation with the CLI.
+
 Build the workspace, then point the CLI at the engine's APP Database:
 
 ```sh

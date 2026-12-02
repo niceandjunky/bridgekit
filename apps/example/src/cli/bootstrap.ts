@@ -123,6 +123,31 @@ const jsonText = (description: string) => z.string()
     }
   });
 
+function formatZodIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+    .join('; ');
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function parseMalformable<Schema extends z.ZodType>(
+  schema: Schema,
+  row: unknown,
+  description: string,
+): z.output<Schema> {
+  const parsed = schema.safeParse(row);
+  if (!parsed.success) {
+    throw new BootstrapInspectionError(
+      `${description} in the APP Database is malformed: ` +
+        formatZodIssues(parsed.error),
+    );
+  }
+  return parsed.data;
+}
+
 const reviewCaseRowSchema = z.object({
   id: z.string().min(1),
   bootstrap_run_id: z.string().min(1),
@@ -133,7 +158,7 @@ const reviewCaseRowSchema = z.object({
   state: z.enum(['OPEN', 'RESOLVED']),
   candidate_ids: jsonText('candidate_ids')
     .pipe(z.array(z.string())),
-  snapshot_status: z.string().min(1),
+  snapshot_status: z.enum(['CURRENT', 'STALE']),
   proposal: jsonText('proposal')
     .pipe(z.object({ kind: z.string().min(1) }).loose()),
 });
@@ -145,16 +170,7 @@ const RUN_COLUMNS = `
 `;
 
 function parseBootstrapRunRow(row: unknown): BootstrapRunRow {
-  const parsed = bootstrapRunRowSchema.safeParse(row);
-  if (!parsed.success) {
-    throw new BootstrapInspectionError(
-      'Bootstrap run data in the APP Database is malformed: ' +
-        parsed.error.issues
-          .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-          .join('; '),
-    );
-  }
-  return parsed.data;
+  return parseMalformable(bootstrapRunRowSchema, row, 'Bootstrap run data');
 }
 
 function selectBootstrapRun(
@@ -193,6 +209,18 @@ function selectBootstrapRun(
   return parseBootstrapRunRow(row);
 }
 
+/**
+ * Resolves the Bootstrap run the inspection commands operate on: the
+ * explicit run when provided, otherwise the latest hr-employees-learning
+ * run by started_at, then row order.
+ */
+export function resolveBootstrapRunId(
+  database: BootstrapInspectionDatabase,
+  options: BootstrapInspectionOptions = {},
+): string {
+  return selectBootstrapRun(database, options.bootstrapRunId).id;
+}
+
 export function getBootstrapStatus(
   database: BootstrapInspectionDatabase,
   options: BootstrapInspectionOptions = {},
@@ -206,9 +234,15 @@ export function getBootstrapStatus(
       COALESCE(SUM(CASE WHEN state = 'RESOLVED' THEN 1 ELSE 0 END), 0)
         AS resolved
     FROM sync_bootstrap_review_cases
-    WHERE bootstrap_run_id = ? AND required_for_activation = 1
+    WHERE bootstrap_run_id = ?
+      AND required_for_activation = 1
+      AND snapshot_status = 'CURRENT'
   `).get(run.id);
-  const counts = reviewCountsRowSchema.parse(countsRow);
+  const counts = parseMalformable(
+    reviewCountsRowSchema,
+    countsRow,
+    'Review case count data',
+  );
 
   const scheduleRow = database.prepare(`
     SELECT enabled, next_due_at
@@ -217,7 +251,11 @@ export function getBootstrapStatus(
   `).get(run.process_name);
   const schedule = scheduleRow === undefined
     ? undefined
-    : scheduleRowSchema.parse(scheduleRow);
+    : parseMalformable(
+        scheduleRowSchema,
+        scheduleRow,
+        `Schedule data for process ${run.process_name}`,
+      );
 
   return {
     bootstrapRunId: run.id,
@@ -255,7 +293,9 @@ export function listBootstrapReviewCases(
     SELECT id, bootstrap_run_id, system_id, external_id, reason,
            outcome, state, candidate_ids, snapshot_status, proposal
     FROM sync_bootstrap_review_cases
-    WHERE bootstrap_run_id = ? AND required_for_activation = 1
+    WHERE bootstrap_run_id = ?
+      AND required_for_activation = 1
+      AND snapshot_status = 'CURRENT'
     ORDER BY created_at ASC, rowid ASC
   `).all(run.id);
 
@@ -267,9 +307,7 @@ export function listBootstrapReviewCases(
     if (!parsed.success) {
       throw new BootstrapInspectionError(
         `Review case ${caseId} in the APP Database is malformed: ` +
-          parsed.error.issues
-            .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-            .join('; '),
+          formatZodIssues(parsed.error),
       );
     }
     return {
@@ -341,6 +379,11 @@ function resolveAppDatabasePath(
 }
 
 function openInspectionDatabase(databasePath: string): Database.Database {
+  // Deliberate, surfaced deviation from ADR-0002's AppPersistence boundary:
+  // this temporary operator CLI opens the APP Database file directly in
+  // read-only mode because the engine exposes no read-only inspection
+  // boundary. Remove once a frontend consumes the services above through
+  // an engine-provided boundary.
   try {
     return new Database(databasePath, {
       readonly: true,
@@ -349,7 +392,7 @@ function openInspectionDatabase(databasePath: string): Database.Database {
   } catch (error) {
     throw new BootstrapInspectionError(
       `Unable to open the APP Database at ${databasePath}: ` +
-        `${error instanceof Error ? error.message : String(error)}`,
+        errorMessage(error),
     );
   }
 }
@@ -452,19 +495,18 @@ export function runBootstrapCli(
     database = openInspectionDatabase(resolveAppDatabasePath(environment));
     const options: BootstrapInspectionOptions =
       bootstrapRunId === undefined ? {} : { bootstrapRunId };
-    const status = getBootstrapStatus(database, options);
     if (command === 'status') {
-      io.out(formatBootstrapStatus(status));
+      io.out(formatBootstrapStatus(getBootstrapStatus(database, options)));
     } else {
+      const runId = resolveBootstrapRunId(database, options);
       const cases = listBootstrapReviewCases(database, {
-        bootstrapRunId: status.bootstrapRunId,
+        bootstrapRunId: runId,
       });
-      io.out(formatBootstrapCases(status.bootstrapRunId, cases));
+      io.out(formatBootstrapCases(runId, cases));
     }
     return 0;
   } catch (error) {
-    io.error(`bootstrap ${command} failed: ` +
-      `${error instanceof Error ? error.message : String(error)}`);
+    io.error(`bootstrap ${command} failed: ${errorMessage(error)}`);
     return 1;
   } finally {
     database?.close();
