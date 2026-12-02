@@ -54,15 +54,21 @@ const targetEmployeeSchema = z.object({
   email: z.email(),
 });
 
+const optionalLearningString = z.string().nullish()
+  .transform((value) => value ?? undefined);
 const learningEmployeeSnapshotSchema = z.object({
   id: z.union([z.string().trim().min(1), z.number().int()]),
-  employeeId: z.union([z.string(), z.number()]).transform(String).optional(),
-  email: z.email().optional(),
-  firstName: z.string().optional(),
-  lastName: z.string().optional(),
-  department: z.string().optional(),
-  startDate: z.string().optional(),
-  managerId: z.union([z.string(), z.number()]).optional(),
+  employeeId: z.union([z.string(), z.number()]).nullish()
+    .transform((value) => value === null || value === undefined
+      ? undefined
+      : String(value)),
+  email: z.email().nullish().transform((value) => value ?? undefined),
+  firstName: optionalLearningString,
+  lastName: optionalLearningString,
+  department: optionalLearningString,
+  startDate: optionalLearningString,
+  managerId: z.union([z.string(), z.number()]).nullish()
+    .transform((value) => value ?? undefined),
 }).passthrough();
 
 export interface RunEmployeeBootstrapOptions {

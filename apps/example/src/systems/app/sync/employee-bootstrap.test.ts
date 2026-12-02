@@ -220,6 +220,52 @@ describe('employee Sync Bootstrap', () => {
     ).get()).toEqual({ count: 0 });
   });
 
+  it('normalizes nullable optional fields from a Learning snapshot', async () => {
+    const database = createDatabase();
+
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-nullable',
+          employeeId: null,
+          email: 'nullable@example.com',
+          firstName: 'Nullable',
+          lastName: 'Employee',
+          department: null,
+          startDate: null,
+          managerId: null,
+        }],
+      },
+      allowEmptySnapshot: true,
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(report.records).toContainEqual({
+      systemId: 'system-learning',
+      externalId: 'learning-nullable',
+      outcome: 'UNMANAGED',
+      reason: 'TARGET_ONLY',
+      candidateIds: [],
+    });
+    const targetLog = database.prepare(`
+      SELECT transfer_projection
+      FROM sync_logs
+      WHERE polling_run_id = ?
+        AND system_id = 'system-learning'
+    `).get(report.targetPollingRunId) as {
+      transfer_projection: string;
+    };
+    expect(JSON.parse(targetLog.transfer_projection)).toEqual({
+      email: 'nullable@example.com',
+      firstName: 'Nullable',
+      lastName: 'Employee',
+    });
+  });
+
   it('persists generated record evidence and proposals for operator review', async () => {
     const database = createDatabase();
 

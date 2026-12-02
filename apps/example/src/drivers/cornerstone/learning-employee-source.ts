@@ -6,15 +6,22 @@ import {
   type PaginationPolicy,
 } from '@niceandjunky/bridgekit-baseline';
 
+const optionalEmployeeString = z.string().nullish()
+  .transform((value) => value ?? undefined);
 const learningEmployeeRecordSchema = z.object({
   id: z.union([z.string().trim().min(1), z.number().int()]),
-  employeeId: z.union([z.string(), z.number()]).transform(String).optional(),
-  email: z.string().email().optional(),
-  firstName: z.string().optional(),
-  lastName: z.string().optional(),
-  department: z.string().optional(),
-  startDate: z.string().optional(),
-  managerId: z.union([z.string(), z.number()]).optional(),
+  employeeId: z.union([z.string(), z.number()]).nullish()
+    .transform((value) => value === null || value === undefined
+      ? undefined
+      : String(value)),
+  email: z.string().email().nullish()
+    .transform((value) => value ?? undefined),
+  firstName: optionalEmployeeString,
+  lastName: optionalEmployeeString,
+  department: optionalEmployeeString,
+  startDate: optionalEmployeeString,
+  managerId: z.union([z.string(), z.number()]).nullish()
+    .transform((value) => value ?? undefined),
 }).passthrough();
 
 const learningEmployeePageSchema = z.object({
@@ -108,7 +115,11 @@ export class HttpLearningEmployeeSource implements LearningEmployeeSource {
       if (pageRecords === undefined) {
         throw new Error('Learning Employee snapshot page is missing records');
       }
-      records.push(...pageRecords);
+      records.push(...pageRecords.map((record) =>
+        Object.fromEntries(
+          Object.entries(record).filter(([, value]) => value !== undefined),
+        ),
+      ));
     }
     return records;
   }
