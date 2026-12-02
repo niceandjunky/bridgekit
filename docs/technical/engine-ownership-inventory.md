@@ -3,13 +3,14 @@
 > **Audience:** Maintainers verifying Engine, Baseline, and Client Project
 > ownership boundaries.
 
-**Status:** Phase 2.6 packed external-consumer validation implemented. The production
-import graph and public exports are host-neutral. Engine Configuration and
+**Status:** Phase 2.7 coordinated `0.2.0` package publication implemented. The
+production import graph and public exports are host-neutral. Engine Configuration and
 public contribution contracts live in the
 `@niceandjunky/bridgekit-engine` workspace package. Runtime hosting lives in
 that package, generic transport primitives live in
 `@niceandjunky/bridgekit-baseline`, and the private HR/Learning Client Project
-lives in `@niceandjunky/bridgekit-hr-learning`.
+lives in `@niceandjunky/bridgekit-hr-learning`. The root `bridgekit` package is
+the legacy compatibility facade.
 
 ## Scope and ownership categories
 
@@ -174,8 +175,9 @@ intentionally checks architectural behavior rather than parsing this document.
 
 ## Phase 2 handover
 
-The runtime extraction is complete. Remaining work is release and host/vendor
-composition packaging, not a new runtime ownership design.
+The runtime extraction and coordinated package publication are complete.
+Any future host/vendor package or repository split is independent of the
+implemented Phase 2 ownership design.
 
 | Phase 2 prerequisite | Required outcome |
 | --- | --- |
@@ -185,7 +187,7 @@ composition packaging, not a new runtime ownership design.
 | Extract the Client Project composition | **Complete:** Client Business, APP ownership, environment composition, and Integration Definition live in the private `apps/hr-learning` workspace; root startup is a compatibility facade. |
 | Extract vendor packages or a client-owned vendor area | **Complete:** Vendor Drivers live in the private Client Project and compose public Engine and Baseline package-root APIs. |
 | Prove the packed external Client Project boundary | **Complete:** Node 20 and active-LTS PR validation pack both scoped packages, install their tarballs outside the workspace, validate ESM/declarations and lifecycle startup, and inspect publication contents without publishing to npm. |
-| Define package release policy | Choose package versioning, release automation, and dependency publication order after the package-consumer proof. |
+| Define package release policy | **Complete:** `0.2.0` publishes Engine, verifies availability, publishes Baseline, verifies a clean install, and publishes the compatibility facade only from a reviewed GitHub Release. Scoped publication uses npm provenance and public access. |
 
 The following are **not** unresolved Phase 2 prerequisites:
 
@@ -209,6 +211,5 @@ The following are **not** unresolved Phase 2 prerequisites:
   public extension objects.
 - Root exports expose the lifecycle, public contracts, and generic Driver
   primitives only.
-- Phase 2 documentation distinguishes the completed Engine workspace from
-  deferred registry publication, release policy, and any future repository
-  split.
+- Phase 2 documentation distinguishes completed package publication from any
+  independent future repository split.

@@ -38,6 +38,36 @@ npm run lint
 
 For broader changes, run `MOCK_OUTBOUND=true npm run test:run` as well. Before submitting documentation changes, check links in tracked Markdown files with the repository's Markdown link checker.
 
+## Package release
+
+The root `bridgekit`, `@niceandjunky/bridgekit-engine`, and
+`@niceandjunky/bridgekit-baseline` versions must match exactly. Baseline pins
+the matching Engine version, and the private HR/Learning workspace pins both
+scoped packages. Do not use a workspace or package-rename fallback to bypass a
+scope, ownership, or authorization error.
+
+Run the package-specific proof before proposing a release:
+
+```bash
+MOCK_OUTBOUND=true npx vitest run \
+  src/__tests__/package-install.e2e.test.ts \
+  src/__tests__/package-boundaries.test.ts
+npm run architecture:check
+npm run type-check
+npm run lint
+npm run license:check
+npm run build
+npm run package:smoke
+```
+
+The `Package Release` workflow can be dispatched manually only as a
+non-publishing dry run. Publication is triggered only by publishing a reviewed
+GitHub Release whose tag exactly matches `v<package version>`. It publishes
+Engine, verifies registry availability, publishes Baseline, repeats the
+availability and clean-install checks, and then publishes the compatibility
+facade with npm provenance under the explicit `compatibility` dist-tag.
+Pull-request package validation never publishes.
+
 ## SPDX header policy
 
 Applicable first-party source files must begin with a valid leading comment containing:

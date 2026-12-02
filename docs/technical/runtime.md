@@ -32,9 +32,16 @@ Project and Vendor Drivers into the private
 `@niceandjunky/bridgekit-hr-learning` workspace and generic transport
 primitives into `@niceandjunky/bridgekit-baseline`. The production Engine
 imports are host-neutral, and the package roots enforce the composition
-boundary. The current file-by-file ownership record and remaining
-release/repository work are in the
+boundary. The coordinated public release is described in the
+[package release guide](./package-release.md). The current file-by-file
+ownership record and any independent future repository work are in the
 [Engine ownership inventory](./engine-ownership-inventory.md).
+
+External Client Projects require Node.js 20 or newer and install the scoped
+Engine and Baseline package roots. The legacy root `bridgekit` package is a
+compatibility window, not the preferred extension interface. It retains the
+current private HR/Learning composition while new Client Projects install the
+public packages directly.
 
 Fastify and Bree are owned by the Engine. Client Projects do not install them,
 receive framework-owned runtime objects, attach unrelated HTTP routes, or

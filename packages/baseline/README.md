@@ -3,6 +3,15 @@
 Generic API and SQLite transport primitives for Bridgekit Client Projects and
 Vendor Drivers.
 
+## Install
+
+Bridgekit Baseline 0.2.0 requires Node.js 20 or newer and the matching Engine:
+
+```bash
+npm install @niceandjunky/bridgekit-engine@0.2.0 \
+  @niceandjunky/bridgekit-baseline@0.2.0
+```
+
 ## Supported import
 
 Import the supported API from the package root:

@@ -3,6 +3,18 @@
 Public Engine Configuration and Host Contribution contracts for Bridgekit
 Client Projects.
 
+## Install
+
+Bridgekit Engine 0.2.0 requires Node.js 20 or newer:
+
+```bash
+npm install @niceandjunky/bridgekit-engine@0.2.0
+```
+
+`@niceandjunky/bridgekit-engine` is the first package in each coordinated
+Bridgekit release. The matching Baseline package is published only after this
+Engine version is available on npm.
+
 ## Supported import
 
 Import the supported API from the package root:
