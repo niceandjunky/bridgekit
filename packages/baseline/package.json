@@ -12,10 +12,33 @@
     }
   },
   "files": [
-    "dist",
     "LICENSE",
     "NOTICE",
-    "README.md"
+    "README.md",
+    "dist/api/api-driver.d.ts",
+    "dist/api/api-driver.d.ts.map",
+    "dist/api/api-driver.js",
+    "dist/api/api-driver.js.map",
+    "dist/api/authentication.d.ts",
+    "dist/api/authentication.d.ts.map",
+    "dist/api/authentication.js",
+    "dist/api/authentication.js.map",
+    "dist/api/http-status.d.ts",
+    "dist/api/http-status.d.ts.map",
+    "dist/api/http-status.js",
+    "dist/api/http-status.js.map",
+    "dist/api/pagination.d.ts",
+    "dist/api/pagination.d.ts.map",
+    "dist/api/pagination.js",
+    "dist/api/pagination.js.map",
+    "dist/index.d.ts",
+    "dist/index.d.ts.map",
+    "dist/index.js",
+    "dist/index.js.map",
+    "dist/sqlite/sqlite-driver.d.ts",
+    "dist/sqlite/sqlite-driver.d.ts.map",
+    "dist/sqlite/sqlite-driver.js",
+    "dist/sqlite/sqlite-driver.js.map"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -27,6 +50,6 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@niceandjunky/bridgekit-engine": "0.1.0",
-    "better-sqlite3": "^11.1.0"
+    "better-sqlite3": "^12.11.1"
   }
 }

@@ -13,27 +13,77 @@ const packageWorkspaces = [
   {
     name: '@niceandjunky/bridgekit-engine',
     directory: 'packages/engine',
-    runtimeFiles: [
-      'dist/index.js',
-      'dist/index.d.ts',
-      'dist/index.js.map',
-      'dist/index.d.ts.map',
-      'dist/engine-runtime.js',
-      'dist/engine-runtime.d.ts',
-      'dist/persistence/database.js',
+    runtimeModules: [
+      'contracts/action-delivery-driver',
+      'contracts/action-dependency',
+      'contracts/action-operation',
+      'contracts/app-client',
+      'contracts/contract-factories',
+      'contracts/contract-registry',
+      'contracts/contract-schemas',
+      'contracts/contract-types',
+      'contracts/desire-generation',
+      'contracts/entity-persistence',
+      'contracts/host-contribution',
+      'contracts/polling-persistence',
+      'contracts/process-reaction',
+      'contracts/reconciliation-persistence',
+      'contracts/schema-helpers',
+      'contracts/sync-persistence',
+      'contracts/sync-schedule',
+      'engine-bootstrap',
+      'engine-configuration',
+      'engine-runtime',
+      'error-category',
+      'index',
+      'persistence/database',
+      'persistence/migrations/006_add_actions_status',
+      'persistence/migrations/007_add_actions_updated_at',
+      'persistence/migrations/008_add_pluggable_architecture_tables',
+      'persistence/migrations/009_enforce_mapped_identity_uniqueness',
+      'persistence/migrations/010_canonical_tar_action_results',
+      'persistence/migrations/011_trigger_processing_claim',
+      'persistence/migrations/012_remove_shipping_metadata',
+      'persistence/migrations/013_separate_processing_and_delivery',
+      'persistence/migrations/014_poll_and_sync',
+      'persistence/migrations/015_sync_schedules',
+      'persistence/migrations/016_sync_bootstrap',
+      'persistence/migrations/017_sync_bootstrap_review',
+      'persistence/migrations/019_sync_bootstrap_delivery',
+      'persistence/migrations/020_action_dependencies',
+      'persistence/migrations/021_sync_generations',
+      'persistence/sqlite-tar-repository',
+      'sync/schedule',
+      'webhooks/action-delivery',
+      'webhooks/app-client',
+      'webhooks/deduplication-engine',
+      'webhooks/deduplication',
+      'webhooks/handler',
+      'webhooks/health-check',
+      'webhooks/hmac',
+      'webhooks/payload-validator',
+      'webhooks/request-orchestrator',
+      'webhooks/schemas',
+      'webhooks/tar-logger',
+      'webhooks/trigger-processor',
+      'worker-jobs',
+      'workers/action-delivery-worker',
+      'workers/cleanup-worker',
+      'workers/processing-worker',
+      'workers/sync-schedule-worker',
+      'workers/worker-failure',
     ],
   },
   {
     name: '@niceandjunky/bridgekit-baseline',
     directory: 'packages/baseline',
-    runtimeFiles: [
-      'dist/index.js',
-      'dist/index.d.ts',
-      'dist/index.js.map',
-      'dist/index.d.ts.map',
-      'dist/api/api-driver.js',
-      'dist/api/api-driver.d.ts',
-      'dist/sqlite/sqlite-driver.js',
+    runtimeModules: [
+      'api/api-driver',
+      'api/authentication',
+      'api/http-status',
+      'api/pagination',
+      'index',
+      'sqlite/sqlite-driver',
     ],
   },
 ] as const;
@@ -94,34 +144,33 @@ describe.each(packageWorkspaces)('$name package boundary', (workspace) => {
 
   it('publishes only its package root', () => {
     expect(Object.keys(manifest.exports)).toEqual(['.']);
-    expect(manifest.files).toEqual(expect.arrayContaining([
-      'dist',
+    expect([...manifest.files].sort()).toEqual([
       'LICENSE',
       'NOTICE',
       'README.md',
-    ]));
+      ...expectedRuntimeFiles(workspace.runtimeModules),
+    ].sort());
   });
 
-  it('contains runtime, declarations, maps, and package assets only', () => {
-    expect(packedPaths).toEqual(expect.arrayContaining([
+  it('contains exactly the reviewed runtime, declaration, map, and asset files', () => {
+    expect([...packedPaths].sort()).toEqual([
       'package.json',
       'LICENSE',
       'NOTICE',
       'README.md',
-      ...workspace.runtimeFiles,
-    ]));
-    expect(packedPaths.filter((filePath) =>
-      !filePath.startsWith('dist/')
-      && !['package.json', 'LICENSE', 'NOTICE', 'README.md'].includes(filePath)
-    )).toEqual([]);
-    expect(packedPaths.some((filePath) =>
-      /(?:^|\/)(?:tests?|fixtures?|apps?|src)(?:\/|$)/i.test(filePath)
-    )).toBe(false);
-    expect(packedPaths.some((filePath) =>
-      /hr-learning|cornerstone|zellis/i.test(filePath)
-    )).toBe(false);
+      ...expectedRuntimeFiles(workspace.runtimeModules),
+    ].sort());
   });
 });
+
+function expectedRuntimeFiles(runtimeModules: readonly string[]): string[] {
+  return runtimeModules.flatMap((modulePath) => [
+    `dist/${modulePath}.js`,
+    `dist/${modulePath}.js.map`,
+    `dist/${modulePath}.d.ts`,
+    `dist/${modulePath}.d.ts.map`,
+  ]);
+}
 
 describe('external consumer imports', () => {
   it('uses only declared package-root dependencies', () => {

@@ -251,6 +251,8 @@ describe('package exports', () => {
       .toBe('tsx scripts/package-smoke.ts');
     expect(workflow).toContain('20');
     expect(workflow).toContain('lts/*');
+    expect(workflow).toContain('actions/checkout@v5');
+    expect(workflow).toContain('actions/setup-node@v5');
     expect(workflow).toContain('npm run package:smoke');
     expect(workflow).not.toMatch(/npm\s+(?:publish|dist-tag)/);
   });
