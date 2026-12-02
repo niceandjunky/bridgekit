@@ -13,77 +13,27 @@ const packageWorkspaces = [
   {
     name: '@niceandjunky/bridgekit-engine',
     directory: 'packages/engine',
-    runtimeModules: [
-      'contracts/action-delivery-driver',
-      'contracts/action-dependency',
-      'contracts/action-operation',
-      'contracts/app-client',
-      'contracts/contract-factories',
-      'contracts/contract-registry',
-      'contracts/contract-schemas',
-      'contracts/contract-types',
-      'contracts/desire-generation',
-      'contracts/entity-persistence',
-      'contracts/host-contribution',
-      'contracts/polling-persistence',
-      'contracts/process-reaction',
-      'contracts/reconciliation-persistence',
-      'contracts/schema-helpers',
-      'contracts/sync-persistence',
-      'contracts/sync-schedule',
-      'engine-bootstrap',
-      'engine-configuration',
-      'engine-runtime',
-      'error-category',
-      'index',
-      'persistence/database',
-      'persistence/migrations/006_add_actions_status',
-      'persistence/migrations/007_add_actions_updated_at',
-      'persistence/migrations/008_add_pluggable_architecture_tables',
-      'persistence/migrations/009_enforce_mapped_identity_uniqueness',
-      'persistence/migrations/010_canonical_tar_action_results',
-      'persistence/migrations/011_trigger_processing_claim',
-      'persistence/migrations/012_remove_shipping_metadata',
-      'persistence/migrations/013_separate_processing_and_delivery',
-      'persistence/migrations/014_poll_and_sync',
-      'persistence/migrations/015_sync_schedules',
-      'persistence/migrations/016_sync_bootstrap',
-      'persistence/migrations/017_sync_bootstrap_review',
-      'persistence/migrations/019_sync_bootstrap_delivery',
-      'persistence/migrations/020_action_dependencies',
-      'persistence/migrations/021_sync_generations',
-      'persistence/sqlite-tar-repository',
-      'sync/schedule',
-      'webhooks/action-delivery',
-      'webhooks/app-client',
-      'webhooks/deduplication-engine',
-      'webhooks/deduplication',
-      'webhooks/handler',
-      'webhooks/health-check',
-      'webhooks/hmac',
-      'webhooks/payload-validator',
-      'webhooks/request-orchestrator',
-      'webhooks/schemas',
-      'webhooks/tar-logger',
-      'webhooks/trigger-processor',
-      'worker-jobs',
-      'workers/action-delivery-worker',
-      'workers/cleanup-worker',
-      'workers/processing-worker',
-      'workers/sync-schedule-worker',
-      'workers/worker-failure',
+    runtimeFiles: [
+      'dist/index.js',
+      'dist/index.js.map',
+      'dist/index.d.ts',
+      'dist/workers/action-delivery-worker.js',
+      'dist/workers/action-delivery-worker.js.map',
+      'dist/workers/cleanup-worker.js',
+      'dist/workers/cleanup-worker.js.map',
+      'dist/workers/processing-worker.js',
+      'dist/workers/processing-worker.js.map',
+      'dist/workers/sync-schedule-worker.js',
+      'dist/workers/sync-schedule-worker.js.map',
     ],
   },
   {
     name: '@niceandjunky/bridgekit-baseline',
     directory: 'packages/baseline',
-    runtimeModules: [
-      'api/api-driver',
-      'api/authentication',
-      'api/http-status',
-      'api/pagination',
-      'index',
-      'sqlite/sqlite-driver',
+    runtimeFiles: [
+      'dist/index.js',
+      'dist/index.js.map',
+      'dist/index.d.ts',
     ],
   },
 ] as const;
@@ -148,7 +98,7 @@ describe.each(packageWorkspaces)('$name package boundary', (workspace) => {
       'LICENSE',
       'NOTICE',
       'README.md',
-      ...expectedRuntimeFiles(workspace.runtimeModules),
+      ...workspace.runtimeFiles,
     ].sort());
   });
 
@@ -158,19 +108,10 @@ describe.each(packageWorkspaces)('$name package boundary', (workspace) => {
       'LICENSE',
       'NOTICE',
       'README.md',
-      ...expectedRuntimeFiles(workspace.runtimeModules),
+      ...workspace.runtimeFiles,
     ].sort());
   });
 });
-
-function expectedRuntimeFiles(runtimeModules: readonly string[]): string[] {
-  return runtimeModules.flatMap((modulePath) => [
-    `dist/${modulePath}.js`,
-    `dist/${modulePath}.js.map`,
-    `dist/${modulePath}.d.ts`,
-    `dist/${modulePath}.d.ts.map`,
-  ]);
-}
 
 describe('external consumer imports', () => {
   it('uses only declared package-root dependencies', () => {

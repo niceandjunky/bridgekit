@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -11,14 +12,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-interface PackMetadata {
-  filename?: string;
-}
-
 interface RunOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   timeout?: number;
+}
+
+interface CommandFailure extends Error {
+  stdout?: Buffer | string;
+  stderr?: Buffer | string;
 }
 
 const repositoryRoot = path.resolve(
@@ -44,20 +46,25 @@ function run(
   });
 }
 
+// prepack build logs share stdout with `npm pack --json`, so locate the
+// archive on disk instead of parsing pack output.
 function packPackage(workspace: string): string {
-  const output = run('npm', [
+  const destination = mkdtempSync(path.join(temporaryRoot, 'pack-'));
+  run('npm', [
     'pack',
     '--workspace',
     workspace,
     '--pack-destination',
-    temporaryRoot,
-    '--json',
+    destination,
   ]);
-  const [metadata] = parseJson<PackMetadata[]>(output);
-  if (!metadata?.filename) {
-    throw new Error(`npm pack did not return an archive for ${workspace}`);
+  const archives = readdirSync(destination)
+    .filter((entry) => entry.endsWith('.tgz'));
+  if (archives.length !== 1) {
+    throw new Error(
+      `npm pack produced ${archives.length} archives for ${workspace}`,
+    );
   }
-  return path.join(temporaryRoot, metadata.filename);
+  return path.join(destination, archives[0]);
 }
 
 function parseJson<T>(value: string): T {
@@ -66,11 +73,12 @@ function parseJson<T>(value: string): T {
 
 function expectInvalidImport(specifier: string): void {
   const invalidSource = path.join(consumerRoot, 'src/invalid-import.ts');
-  writeFileSync(invalidSource, `import '${specifier}';\n`);
+  writeFileSync(invalidSource, `import * as invalid from '${specifier}';\nvoid invalid;\n`);
   try {
     run(process.execPath, [
       path.join(repositoryRoot, 'node_modules/typescript/bin/tsc'),
       '--noEmit',
+      '--ignoreConfig',
       '--strict',
       '--module',
       'NodeNext',
@@ -83,8 +91,21 @@ function expectInvalidImport(specifier: string): void {
       cwd: consumerRoot,
     });
   } catch (error) {
-    if (!(error instanceof Error) || error.message.length === 0) {
+    if (!(error instanceof Error)) {
       throw error;
+    }
+    const { stdout, stderr } = error as CommandFailure;
+    const diagnostic = [stdout, stderr]
+      .map((stream) => (Buffer.isBuffer(stream)
+        ? stream.toString('utf8')
+        : stream ?? ''))
+      .join('\n');
+    if (!diagnostic.includes('TS2307')
+      || !diagnostic.includes(`Cannot find module '${specifier}'`)) {
+      throw new Error(
+        `Consumer failed for ${specifier} with an unexpected diagnostic:\n${diagnostic}`,
+        { cause: error },
+      );
     }
     return;
   }

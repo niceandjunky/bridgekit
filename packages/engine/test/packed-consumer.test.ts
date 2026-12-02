@@ -188,7 +188,6 @@ describe('packed Engine package', () => {
       'package/dist/index.js',
       'package/dist/index.d.ts',
       'package/dist/index.js.map',
-      'package/dist/index.d.ts.map',
       'package/LICENSE',
       'package/NOTICE',
       'package/README.md',
