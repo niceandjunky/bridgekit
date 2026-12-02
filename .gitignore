@@ -19,6 +19,7 @@ dist/
 
 # AI agents & tooling
 .agents/
+.copilot/
 
 # Editor & IDE
 .vscode/
