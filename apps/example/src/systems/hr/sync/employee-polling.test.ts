@@ -12,10 +12,6 @@ import {
 import {
   EmployeeSchema,
   pollHrEmployees,
-  registerPollingProcess,
-  hrEmployeePollingProcess,
-  createHrEmployeePollingProcess,
-  type PollingProcessRegistry,
 } from './employee-polling.js';
 import {
   personEmployeeEntityPersistence,
@@ -41,44 +37,6 @@ describe('polling processes', () => {
 
   afterEach(() => {
     appDb.close();
-  });
-
-  it('registers a polling process with a configurable interval', () => {
-    const registry: PollingProcessRegistry = new Map();
-
-    registerPollingProcess(
-      registry,
-      hrEmployeePollingProcess,
-      1234,
-    );
-
-    expect(registry.get('hr-employees')?.intervalMs).toBe(1234);
-  });
-
-  it('creates an executable HR polling worker with interval and dependencies', async () => {
-    const hrDatabase = {
-      prepare: (_sql: string) => ({
-        all: () => [{
-          id: 1,
-          email: 'jane@example.com',
-          first_name: 'Jane',
-          last_name: 'Doe',
-        }],
-      }),
-    };
-    const process = createHrEmployeePollingProcess({
-      appDatabase: appDb,
-      hrEmployeeSource: {
-        listEmployees: hrDatabase.prepare('SELECT * FROM employees').all,
-      },
-    }, 5000);
-
-    await process.run();
-
-    expect(process.intervalMs).toBe(5000);
-    expect(appDb.prepare(
-      'SELECT COUNT(*) AS count FROM sync_logs',
-    ).get()).toEqual({ count: 1 });
   });
 
   it('validates employee identifier fields', () => {

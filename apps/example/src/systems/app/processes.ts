@@ -3,9 +3,7 @@ import {
   SqliteHrEmployeeSource,
 } from '../../drivers/sqlite/hr-employee-source.js';
 import {
-  createHrEmployeePollingProcess as createHrEmployeePollingProcessFromSource,
   pollHrEmployees as pollHrEmployeesFromSource,
-  type HrEmployeePollingDependencies as SourceDependencies,
   type PollHrEmployeesOptions as SourcePollOptions,
 } from '../hr/sync/employee-polling.js';
 
@@ -21,22 +19,11 @@ export type PollHrEmployeesOptions =
     hrDatabase: HrDatabase;
   });
 
-export type HrEmployeePollingDependencies =
-  | SourceDependencies
-  | (Omit<SourceDependencies, 'hrEmployeeSource'> & {
-    hrDatabase: HrDatabase;
-  });
-
 export {
   EmployeeSchema,
-  hrEmployeePollingProcess,
-  registerPollingProcess,
   type Employee,
   type HrEmployeeSource,
   type PollHrEmployeesResult,
-  type PollingProcess,
-  type PollingProcessRegistry,
-  type PollingWorkerInterface,
 } from '../hr/sync/employee-polling.js';
 export {
   createReconciliationProcess,
@@ -65,21 +52,4 @@ export async function pollHrEmployees(options: PollHrEmployeesOptions) {
     ...dependencies,
     hrEmployeeSource: new SqliteHrEmployeeSource(hrDatabase),
   });
-}
-
-export function createHrEmployeePollingProcess(
-  dependencies: HrEmployeePollingDependencies,
-  intervalMs = 21600000,
-) {
-  if ('hrEmployeeSource' in dependencies) {
-    return createHrEmployeePollingProcessFromSource(
-      dependencies,
-      intervalMs,
-    );
-  }
-  const { hrDatabase, ...sourceDependencies } = dependencies;
-  return createHrEmployeePollingProcessFromSource({
-    ...sourceDependencies,
-    hrEmployeeSource: new SqliteHrEmployeeSource(hrDatabase),
-  }, intervalMs);
 }
