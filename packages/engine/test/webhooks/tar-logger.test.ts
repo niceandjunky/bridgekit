@@ -30,7 +30,7 @@ describe('TARLogger', () => {
     logger.logTrigger(
       db,
       transactionId,
-      'hr',
+      'source',
       'created',
       transactionId,
       {},
@@ -47,12 +47,12 @@ describe('TARLogger', () => {
         id: randomUUID(),
       };
 
-      logger.logTrigger(db, transactionId, 'hr', 'new-employee', 'emp-123', payload);
+      logger.logTrigger(db, transactionId, 'source', 'new-record', 'emp-123', payload);
 
       const row = db.prepare('SELECT * FROM triggers WHERE id = ?').get<SqliteRow>(transactionId)!;
       expect(row).toBeDefined();
-      expect(row.source_system).toBe('hr');
-      expect(row.event_type).toBe('new-employee');
+      expect(row.source_system).toBe('source');
+      expect(row.event_type).toBe('new-record');
       expect(row.source_id).toBe('emp-123');
       expect(row.status).toBe('pending');
       expect(row.idempotency_key).toBe(`${transactionId}#trigger`);
@@ -62,7 +62,7 @@ describe('TARLogger', () => {
       const transactionId = randomUUID();
       const payload = { data: 'test' };
 
-      logger.logTrigger(db, transactionId, 'hr', 'event', 'id', payload);
+      logger.logTrigger(db, transactionId, 'source', 'event', 'id', payload);
 
       const row = db.prepare('SELECT * FROM triggers WHERE id = ?').get<SqliteRow>(transactionId)!;
       expect(JSON.parse(String(row.raw_payload))).toEqual(payload);
@@ -73,7 +73,7 @@ describe('TARLogger', () => {
       closedDb.close();
 
       expect(() =>
-        logger.logTrigger(closedDb, randomUUID(), 'hr', 'event', 'id', {})
+        logger.logTrigger(closedDb, randomUUID(), 'source', 'event', 'id', {})
       ).toThrow(TriggerLogError);
     });
   });
@@ -84,14 +84,14 @@ describe('TARLogger', () => {
       const payload = { action: 'transform' };
       logTrigger(transactionId);
 
-      const actionId = logger.logAction(db, transactionId, 0, 'cornerstone', payload);
+      const actionId = logger.logAction(db, transactionId, 0, 'destination-vendor', payload);
 
       expect(actionId).toBeDefined();
       const row = db.prepare('SELECT * FROM actions WHERE id = ?').get<SqliteRow>(actionId)!;
       expect(row).toBeDefined();
       expect(row.transaction_id).toBe(transactionId);
       expect(row.action_index).toBe(0);
-      expect(row.target_system).toBe('cornerstone');
+      expect(row.target_system).toBe('destination-vendor');
       expect(row.status).toBe('PENDING');
       expect(row.idempotency_key).toBe(`${transactionId}#0#action`);
     });
@@ -111,8 +111,8 @@ describe('TARLogger', () => {
       const transactionId = randomUUID();
       logTrigger(transactionId);
 
-      const first = logger.logAction(db, transactionId, 1, 'cornerstone', { a: 1 });
-      const second = logger.logAction(db, transactionId, 1, 'cornerstone', { a: 1 });
+      const first = logger.logAction(db, transactionId, 1, 'destination-vendor', { a: 1 });
+      const second = logger.logAction(db, transactionId, 1, 'destination-vendor', { a: 1 });
 
       expect(second).toBe(first);
       const count = db.prepare('SELECT COUNT(*) AS n FROM actions WHERE transaction_id = ?').get<SqliteRow>(transactionId)!;
@@ -151,7 +151,7 @@ describe('TARLogger', () => {
   describe('claimTrigger()', () => {
     it('lets only one caller claim a pending trigger', () => {
       const transactionId = randomUUID();
-      logger.logTrigger(db, transactionId, 'hr', 'new-employee-joins', 'src', {});
+      logger.logTrigger(db, transactionId, 'source', 'new-record-joins', 'src', {});
 
       expect(logger.claimTrigger(db, transactionId)).toBe(true);
       expect(logger.claimTrigger(db, transactionId)).toBe(false);
@@ -161,7 +161,7 @@ describe('TARLogger', () => {
 
     it('reclaims a processing claim that started before the stale cutoff', () => {
       const transactionId = randomUUID();
-      logger.logTrigger(db, transactionId, 'hr', 'new-employee-joins', 'src', {});
+      logger.logTrigger(db, transactionId, 'source', 'new-record-joins', 'src', {});
       logger.claimTrigger(db, transactionId);
       db.prepare("UPDATE triggers SET processing_started_at = '2000-01-01 00:00:00' WHERE id = ?")
         .run(transactionId);
@@ -171,7 +171,7 @@ describe('TARLogger', () => {
 
     it('does not reclaim a fresh processing claim', () => {
       const transactionId = randomUUID();
-      logger.logTrigger(db, transactionId, 'hr', 'new-employee-joins', 'src', {});
+      logger.logTrigger(db, transactionId, 'source', 'new-record-joins', 'src', {});
       logger.claimTrigger(db, transactionId);
 
       expect(logger.claimTrigger(db, transactionId, '2000-01-01 00:00:00')).toBe(false);
@@ -183,7 +183,7 @@ describe('TARLogger', () => {
       const transactionId = randomUUID();
       const responsePayload = { status: 'ok' };
       logTrigger(transactionId);
-      logger.logAction(db, transactionId, 0, 'learning', {});
+      logger.logAction(db, transactionId, 0, 'target', {});
 
       logger.logResult(db, transactionId, 0, 200, responsePayload, 'SUCCESS');
 
@@ -200,7 +200,7 @@ describe('TARLogger', () => {
       const transactionId = randomUUID();
       const responsePayload = { error: 'invalid' };
       logTrigger(transactionId);
-      logger.logAction(db, transactionId, 0, 'learning', {});
+      logger.logAction(db, transactionId, 0, 'target', {});
 
       logger.logResult(db, transactionId, 0, 400, responsePayload, 'FAILED');
 
@@ -211,7 +211,7 @@ describe('TARLogger', () => {
     it('overwrites the current-state Result for the same action index', () => {
       const transactionId = randomUUID();
       logTrigger(transactionId);
-      logger.logAction(db, transactionId, 0, 'learning', {});
+      logger.logAction(db, transactionId, 0, 'target', {});
 
       logger.logResult(db, transactionId, 0, null, null, 'RETRY_PENDING', 'mapping failed');
       logger.logResult(db, transactionId, 0, 200, { externalId: 'LEARN-42' }, 'SUCCESS');
@@ -226,7 +226,7 @@ describe('TARLogger', () => {
     it('stores a null response payload as SQL NULL', () => {
       const transactionId = randomUUID();
       logTrigger(transactionId);
-      logger.logAction(db, transactionId, 0, 'learning', {});
+      logger.logAction(db, transactionId, 0, 'target', {});
 
       logger.logResult(db, transactionId, 0, null, null, 'FAILED', 'transform failed');
 
@@ -248,7 +248,7 @@ describe('TARLogger', () => {
   describe('updateTriggerStatus()', () => {
     it('updates trigger status', () => {
       const transactionId = randomUUID();
-      logger.logTrigger(db, transactionId, 'hr', 'event', 'id', {});
+      logger.logTrigger(db, transactionId, 'source', 'event', 'id', {});
 
       logger.updateTriggerStatus(db, transactionId, 'processing');
 

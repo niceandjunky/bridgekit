@@ -10,8 +10,8 @@ import { PayloadValidator, ValidationError } from '../../src/webhooks/payload-va
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.hr.employee.joined',
-    source: 'https://example.com/hr',
+    type: 'com.source.record.joined',
+    source: 'https://example.com/source',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
@@ -97,13 +97,13 @@ describe('PayloadValidator', () => {
     });
 
     it('accepts valid event type', () => {
-      const result = validator.validateEventType('com.hr.employee.joined');
-      expect(result).toBe('com.hr.employee.joined');
+      const result = validator.validateEventType('com.source.record.joined');
+      expect(result).toBe('com.source.record.joined');
     });
 
     it('accepts event type with hyphens', () => {
-      const result = validator.validateEventType('new-employee-joins');
-      expect(result).toBe('new-employee-joins');
+      const result = validator.validateEventType('new-record-joins');
+      expect(result).toBe('new-record-joins');
     });
 
     it('accepts event type with dots', () => {

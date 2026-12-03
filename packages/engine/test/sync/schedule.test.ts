@@ -41,8 +41,8 @@ function recordBootstrapRun(
     INSERT INTO sync_bootstrap_runs (
       id, process_name, source_system_id, target_system_id,
       entity_id, sync_run_id, status
-    ) VALUES (?, ?, 'system-hr', 'system-learning',
-      'entity-employee', ?, ?)
+    ) VALUES (?, ?, 'system-source', 'system-target',
+      'entity-record', ?, ?)
   `).run(id, processName, `sync-${id}`, status);
 }
 
@@ -50,7 +50,7 @@ describe('SyncScheduleService', () => {
   it('rejects unsupported Bootstrap Policies', () => {
     expect(() => syncScheduleDefinitionSchema.parse({
       processName: 'policy-validation',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       bootstrapPolicy: 'eventually',
       recurrence: { type: 'hourly', minute: 0 },
       timeZone: 'UTC',
@@ -62,7 +62,7 @@ describe('SyncScheduleService', () => {
 
     const schedule = service.register({
       processName: 'generic-bootstrap-process',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       bootstrapPolicy: 'required-once',
       recurrence: { type: 'daily', localTime: '01:00' },
       timeZone: 'UTC',
@@ -84,7 +84,7 @@ describe('SyncScheduleService', () => {
     const service = new SyncScheduleService(database);
     const definition = {
       processName: 'successful-bootstrap',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       bootstrapPolicy: 'required-once' as const,
       recurrence: { type: 'daily' as const, localTime: '01:00' },
       timeZone: 'UTC',
@@ -111,7 +111,7 @@ describe('SyncScheduleService', () => {
     const service = new SyncScheduleService(database);
     const definition = {
       processName: 'failed-bootstrap',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       bootstrapPolicy: 'required-once' as const,
       recurrence: { type: 'hourly' as const, minute: 0 },
       timeZone: 'UTC',
@@ -135,7 +135,7 @@ describe('SyncScheduleService', () => {
     const service = createService();
     const required = service.register({
       processName: 'policy-removal',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       bootstrapPolicy: 'required-once',
       recurrence: { type: 'hourly', minute: 15 },
       timeZone: 'UTC',
@@ -143,7 +143,7 @@ describe('SyncScheduleService', () => {
 
     const reconciled = service.register({
       processName: 'policy-removal',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       bootstrapPolicy: 'none',
       recurrence: { type: 'hourly', minute: 15 },
       timeZone: 'UTC',
@@ -163,7 +163,7 @@ describe('SyncScheduleService', () => {
     const service = new SyncScheduleService(database);
     const definition = {
       processName: 'operator-disabled-bootstrap',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       bootstrapPolicy: 'required-once' as const,
       recurrence: { type: 'hourly' as const, minute: 0 },
       timeZone: 'UTC',
@@ -196,7 +196,7 @@ describe('SyncScheduleService', () => {
     const databasePath = path.join(directory, 'app.db');
     const definition = {
       processName: 'restart-policy',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       bootstrapPolicy: 'required-once' as const,
       recurrence: { type: 'hourly' as const, minute: 0 },
       timeZone: 'UTC',
@@ -232,7 +232,7 @@ describe('SyncScheduleService', () => {
     const service = new SyncScheduleService(database);
     service.register({
       processName: 'bootstrap-gate',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: { type: 'daily', localTime: '01:00' },
       timeZone: 'UTC',
     }, new Date('2026-01-10T00:00:00.000Z'));
@@ -240,8 +240,8 @@ describe('SyncScheduleService', () => {
       INSERT INTO sync_bootstrap_runs (
         id, process_name, source_system_id, target_system_id,
         entity_id, sync_run_id, status
-      ) VALUES (?, 'bootstrap-gate', 'system-hr', 'system-learning',
-        'entity-employee', ?, ?)
+      ) VALUES (?, 'bootstrap-gate', 'system-source', 'system-target',
+        'entity-record', ?, ?)
     `);
 
     for (const status of [
@@ -266,8 +266,8 @@ describe('SyncScheduleService', () => {
     const service = createService();
 
     const schedule = service.register({
-      processName: 'hr-employees-learning',
-      sourceSystem: 'hr',
+      processName: 'source-employees-target',
+      sourceSystem: 'source',
       recurrence: {
         type: 'daily',
         localTime: '01:00',
@@ -276,7 +276,7 @@ describe('SyncScheduleService', () => {
     }, new Date('2026-01-10T00:30:00.000Z'));
 
     expect(schedule).toMatchObject({
-      processName: 'hr-employees-learning',
+      processName: 'source-employees-target',
       bootstrapPolicy: 'none',
       enabled: true,
       nextDueAt: '2026-01-10T01:00:00.000Z',
@@ -288,7 +288,7 @@ describe('SyncScheduleService', () => {
 
     const schedule = service.register({
       processName: 'spring-forward',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: {
         type: 'daily',
         localTime: '02:30',
@@ -304,7 +304,7 @@ describe('SyncScheduleService', () => {
 
     const schedule = service.register({
       processName: 'fall-back',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: {
         type: 'daily',
         localTime: '01:30',
@@ -320,7 +320,7 @@ describe('SyncScheduleService', () => {
 
     const schedule = service.register({
       processName: 'hourly-spring-forward',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: {
         type: 'hourly',
         minute: 30,
@@ -336,7 +336,7 @@ describe('SyncScheduleService', () => {
 
     const schedule = service.register({
       processName: 'hourly-fall-back',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: {
         type: 'hourly',
         minute: 30,
@@ -351,7 +351,7 @@ describe('SyncScheduleService', () => {
     const service = createService();
     service.register({
       processName: 'hourly-employees',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: {
         type: 'hourly',
         minute: 15,
@@ -387,7 +387,7 @@ describe('SyncScheduleService', () => {
     const service = createService();
     service.register({
       processName: 'lease-recovery',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: {
         type: 'hourly',
         minute: 0,
@@ -418,7 +418,7 @@ describe('SyncScheduleService', () => {
     const service = createService();
     service.register({
       processName: 'operator-controls',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: {
         type: 'daily',
         localTime: '01:00',
@@ -463,7 +463,7 @@ describe('SyncScheduleService', () => {
     const service = createService();
     service.register({
       processName: 'manual-owner',
-      sourceSystem: 'hr',
+      sourceSystem: 'source',
       recurrence: {
         type: 'daily',
         localTime: '01:00',

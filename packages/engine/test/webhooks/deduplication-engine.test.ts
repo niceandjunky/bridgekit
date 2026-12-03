@@ -26,17 +26,17 @@ describe('DeduplicationEngine', () => {
 
   describe('checkDup()', () => {
     it('returns isDuplicate: false for new event', () => {
-      const result = engine.checkDup(db, 'hr', 'event-123');
+      const result = engine.checkDup(db, 'source', 'event-123');
       expect(result).toEqual({
         isDuplicate: false,
-        sourceSystem: 'hr',
+        sourceSystem: 'source',
         sourceId: 'event-123',
       });
     });
 
     it('returns isDuplicate: true for cached event', () => {
-      engine.addToCache(db, 'hr', 'event-123');
-      const result = engine.checkDup(db, 'hr', 'event-123');
+      engine.addToCache(db, 'source', 'event-123');
+      const result = engine.checkDup(db, 'source', 'event-123');
       expect(result.isDuplicate).toBe(true);
     });
 
@@ -46,20 +46,20 @@ describe('DeduplicationEngine', () => {
       db.prepare(`
         INSERT INTO dedup_cache (source_system, source_id, seen_at)
         VALUES (?, ?, ?)
-      `).run('hr', 'event-123', pastTime);
+      `).run('source', 'event-123', pastTime);
 
-      const result = engine.checkDup(db, 'hr', 'event-123');
+      const result = engine.checkDup(db, 'source', 'event-123');
       expect(result.isDuplicate).toBe(false);
     });
 
     it('does not collide between different source IDs', () => {
-      engine.addToCache(db, 'hr', 'event-123');
-      const result = engine.checkDup(db, 'hr', 'event-456');
+      engine.addToCache(db, 'source', 'event-123');
+      const result = engine.checkDup(db, 'source', 'event-456');
       expect(result.isDuplicate).toBe(false);
     });
 
     it('does not collide between different source systems', () => {
-      engine.addToCache(db, 'hr', 'event-123');
+      engine.addToCache(db, 'source', 'event-123');
       const result = engine.checkDup(db, 'payroll', 'event-123');
       expect(result.isDuplicate).toBe(false);
     });
@@ -67,19 +67,19 @@ describe('DeduplicationEngine', () => {
 
   describe('addToCache()', () => {
     it('adds entry to cache', () => {
-      engine.addToCache(db, 'hr', 'event-123');
-      const result = engine.checkDup(db, 'hr', 'event-123');
+      engine.addToCache(db, 'source', 'event-123');
+      const result = engine.checkDup(db, 'source', 'event-123');
       expect(result.isDuplicate).toBe(true);
     });
 
     it('replaces existing cache entry', () => {
-      engine.addToCache(db, 'hr', 'event-123');
-      const firstCheck = engine.checkDup(db, 'hr', 'event-123');
+      engine.addToCache(db, 'source', 'event-123');
+      const firstCheck = engine.checkDup(db, 'source', 'event-123');
       expect(firstCheck.isDuplicate).toBe(true);
 
       // Add again (should replace)
-      engine.addToCache(db, 'hr', 'event-123');
-      const secondCheck = engine.checkDup(db, 'hr', 'event-123');
+      engine.addToCache(db, 'source', 'event-123');
+      const secondCheck = engine.checkDup(db, 'source', 'event-123');
       expect(secondCheck.isDuplicate).toBe(true);
     });
   });
@@ -89,7 +89,7 @@ describe('DeduplicationEngine', () => {
       const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
-      expect(() => engine.checkDup(closedDb, 'hr', 'event-123')).toThrow(
+      expect(() => engine.checkDup(closedDb, 'source', 'event-123')).toThrow(
         DeduplicationError
       );
     });

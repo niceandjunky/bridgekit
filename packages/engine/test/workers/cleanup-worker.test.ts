@@ -36,16 +36,16 @@ describe('cleanup worker', () => {
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, created_at
       ) VALUES
-        ('expired', 'hr', 'employee-updated', 'expired-source', '{}',
+        ('expired', 'source', 'record-updated', 'expired-source', '{}',
          datetime('now', '-40 days')),
-        ('retained', 'hr', 'employee-updated', 'retained-source', '{}',
+        ('retained', 'source', 'record-updated', 'retained-source', '{}',
          datetime('now', '-1 day'));
       INSERT INTO actions (
         id, transaction_id, action_index, target_system, transformed_payload,
         status
       ) VALUES
-        ('expired-action', 'expired', 0, 'learning', '{}', 'SUCCESS'),
-        ('retained-action', 'retained', 0, 'learning', '{}', 'SUCCESS');
+        ('expired-action', 'expired', 0, 'target', '{}', 'SUCCESS'),
+        ('retained-action', 'retained', 0, 'target', '{}', 'SUCCESS');
       INSERT INTO results (
         id, transaction_id, action_index, status
       ) VALUES
@@ -85,7 +85,7 @@ describe('cleanup worker', () => {
     database.prepare(`
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, created_at
-      ) VALUES (?, 'hr', 'employee-created', 'source', '{}', CURRENT_TIMESTAMP)
+      ) VALUES (?, 'source', 'record-created', 'source', '{}', CURRENT_TIMESTAMP)
     `).run('recent-trigger');
     database.close();
 
@@ -106,28 +106,28 @@ describe('cleanup worker', () => {
     database.exec(`
       INSERT INTO systems (id, name, type)
       VALUES
-        ('system-hr', 'HR', 'api'),
-        ('system-learning', 'Learning', 'api');
+        ('system-source', 'source', 'api'),
+        ('system-target', 'target', 'api');
       INSERT INTO entities (id, name, zod_schema)
-      VALUES ('entity-employee', 'Employee', '{}');
+      VALUES ('entity-record', 'record', '{}');
       INSERT INTO sync_schedules (
         process_name, source_system, event_type, recurrence, time_zone,
         next_due_at
       ) VALUES (
-        'hr-employees-learning', 'hr', 'sync-schedule', '{}', 'UTC',
+        'source-employees-target', 'source', 'sync-schedule', '{}', 'UTC',
         datetime('now', '+1 day')
       );
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, created_at
       ) VALUES (
-        'terminal-trigger', 'hr', 'sync-schedule', 'terminal-run', '{}',
+        'terminal-trigger', 'source', 'sync-schedule', 'terminal-run', '{}',
         datetime('now', '-40 days')
       );
       INSERT INTO sync_runs (
         id, process_name, scheduled_occurrence_at, trigger_id,
         completed_at
       ) VALUES (
-        'terminal-run', 'hr-employees-learning',
+        'terminal-run', 'source-employees-target',
         datetime('now', '-10 days'), 'terminal-trigger',
         datetime('now', '-10 days')
       );
@@ -135,11 +135,11 @@ describe('cleanup worker', () => {
         id, system_id, entity_id, sync_run_id, started_at, completed_at,
         record_count, status
       ) VALUES (
-        'expired-snapshot', 'system-hr', 'entity-employee', 'terminal-run',
+        'expired-snapshot', 'system-source', 'entity-record', 'terminal-run',
         datetime('now', '-10 days'), datetime('now', '-10 days'),
         1, 'SUCCESS'
       ), (
-        'latest-snapshot', 'system-hr', 'entity-employee', NULL,
+        'latest-snapshot', 'system-source', 'entity-record', NULL,
         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 'SUCCESS'
       );
       INSERT INTO sync_logs (
@@ -147,14 +147,14 @@ describe('cleanup worker', () => {
         transfer_projection, source_representation, sync_run_id,
         polling_run_id, created_at
       ) VALUES (
-        'expired-log', 'system-hr', 'entity-employee', 'employee-1',
+        'expired-log', 'system-source', 'entity-record', 'record-1',
         '{}', '{}', '{}', 'sync-run-1', 'expired-snapshot',
         datetime('now', '-10 days')
       );
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, created_at
       ) VALUES (
-        'recent-trigger', 'hr', 'employee-updated', 'recent-source',
+        'recent-trigger', 'source', 'record-updated', 'recent-source',
         '{}', datetime('now', '-1 day')
       );
     `);
@@ -187,27 +187,27 @@ describe('cleanup worker', () => {
     database.exec(`
       INSERT INTO systems (id, name, type)
       VALUES
-        ('system-hr', 'HR', 'api'),
-        ('system-learning', 'Learning', 'api');
+        ('system-source', 'source', 'api'),
+        ('system-target', 'target', 'api');
       INSERT INTO entities (id, name, zod_schema)
-      VALUES ('entity-employee', 'Employee', '{}');
+      VALUES ('entity-record', 'record', '{}');
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, created_at
       ) VALUES (
-        'pending-trigger', 'hr', 'sync-schedule', 'pending', '{}',
+        'pending-trigger', 'source', 'sync-schedule', 'pending', '{}',
         datetime('now', '-40 days')
       );
       INSERT INTO sync_schedules (
         process_name, source_system, event_type, recurrence, time_zone,
         next_due_at
       ) VALUES (
-        'hr-employees-learning', 'hr', 'sync-schedule', '{}', 'UTC',
+        'source-employees-target', 'source', 'sync-schedule', '{}', 'UTC',
         datetime('now', '+1 day')
       );
       INSERT INTO sync_runs (
         id, process_name, scheduled_occurrence_at, trigger_id
       ) VALUES (
-        'pending-run', 'hr-employees-learning',
+        'pending-run', 'source-employees-target',
         datetime('now', '-10 days'), 'pending-trigger'
       );
       INSERT INTO polling_runs (
@@ -215,36 +215,36 @@ describe('cleanup worker', () => {
         record_count, status
       ) VALUES
         (
-          'pending-snapshot', 'system-hr', 'entity-employee', 'pending-run',
+          'pending-snapshot', 'system-source', 'entity-record', 'pending-run',
           datetime('now', '-10 days'), datetime('now', '-10 days'),
           1, 'SUCCESS'
         ),
         (
-          'review-snapshot', 'system-hr', 'entity-employee', NULL,
+          'review-snapshot', 'system-source', 'entity-record', NULL,
           datetime('now', '-9 days'), datetime('now', '-9 days'),
           1, 'SUCCESS'
         ),
         (
-          'latest-snapshot', 'system-hr', 'entity-employee', NULL,
+          'latest-snapshot', 'system-source', 'entity-record', NULL,
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 'SUCCESS'
         ),
         (
-          'desired-snapshot', 'system-hr', 'entity-employee', NULL,
+          'desired-snapshot', 'system-source', 'entity-record', NULL,
           datetime('now', '-8 days'), datetime('now', '-8 days'),
           1, 'SUCCESS'
         ),
         (
-          'activation-snapshot', 'system-hr', 'entity-employee', NULL,
+          'activation-snapshot', 'system-source', 'entity-record', NULL,
           datetime('now', '-7 days'), datetime('now', '-7 days'),
           1, 'SUCCESS'
         ),
         (
-          'successful-snapshot', 'system-learning', 'entity-employee', NULL,
+          'successful-snapshot', 'system-target', 'entity-record', NULL,
           datetime('now', '-8 days'), datetime('now', '-8 days'),
           1, 'SUCCESS'
         ),
         (
-          'latest-learning-snapshot', 'system-learning', 'entity-employee',
+          'latest-target-snapshot', 'system-target', 'entity-record',
           NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 'SUCCESS'
         );
       INSERT INTO sync_logs (
@@ -253,19 +253,19 @@ describe('cleanup worker', () => {
         polling_run_id, reconciliation_state, created_at
       ) VALUES
         (
-          'pending-log', 'system-hr', 'entity-employee', 'employee-1',
+          'pending-log', 'system-source', 'entity-record', 'record-1',
           '{}', '{}', '{}', 'pending-run', 'pending-snapshot', 'MAPPED',
           datetime('now', '-10 days')
         ),
         (
-          'review-log', 'system-hr', 'entity-employee', 'employee-2',
+          'review-log', 'system-source', 'entity-record', 'record-2',
           '{}', '{}', '{}', 'review-run', 'review-snapshot',
           'PENDING_MANUAL_REVIEW', datetime('now', '-9 days')
         );
       INSERT INTO actions (
         id, transaction_id, action_index, target_system, transformed_payload
       ) VALUES (
-        'pending-action', 'pending-trigger', 0, 'learning', '{}'
+        'pending-action', 'pending-trigger', 0, 'target', '{}'
       );
       CREATE TABLE desired_projections (
         entity_id TEXT NOT NULL,
@@ -281,20 +281,20 @@ describe('cleanup worker', () => {
         entity_id, internal_id, source_system_id, source_external_id,
         target_system_id, projection, source_present, polling_run_id
       ) VALUES (
-        'entity-employee', 'canonical-1', 'system-hr', 'employee-1',
-        'system-learning', '{}', 1, 'desired-snapshot'
+        'entity-record', 'canonical-1', 'system-source', 'record-1',
+        'system-target', '{}', 1, 'desired-snapshot'
       );
       INSERT INTO sync_bootstrap_runs (
         id, process_name, source_system_id, target_system_id, entity_id,
         sync_run_id, source_polling_run_id, target_polling_run_id, status
       ) VALUES (
-        'activation-ready-bootstrap', 'hr-employees-learning',
-        'system-hr', 'system-learning', 'entity-employee',
+        'activation-ready-bootstrap', 'source-employees-target',
+        'system-source', 'system-target', 'entity-record',
         'activation-bootstrap-run', 'activation-snapshot',
         'latest-snapshot', 'AWAITING_ACTIVATION'
       ), (
-        'activated-bootstrap', 'hr-employees-learning',
-        'system-hr', 'system-learning', 'entity-employee',
+        'activated-bootstrap', 'source-employees-target',
+        'system-source', 'system-target', 'entity-record',
         'activated-bootstrap-run', 'latest-snapshot',
         'successful-snapshot', 'SUCCESS'
       );
@@ -313,8 +313,8 @@ describe('cleanup worker', () => {
     ).all()).toEqual([
       { id: 'activation-snapshot' },
       { id: 'desired-snapshot' },
-      { id: 'latest-learning-snapshot' },
       { id: 'latest-snapshot' },
+      { id: 'latest-target-snapshot' },
       { id: 'pending-snapshot' },
       { id: 'review-snapshot' },
       { id: 'successful-snapshot' },

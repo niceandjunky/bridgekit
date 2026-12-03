@@ -14,6 +14,7 @@
 - [ADR-0007](./0007-system-connections-and-delivery-drivers.md): System Connections, Action Delivery Drivers, and the Direct-SQL boundary.
 - [ADR-0008](./0008-canonical-entity-contract-registry.md): canonical entity definitions, APP identity projections, system contracts, and mapping boundaries.
 - [ADR-0009](./0009-engine-systems-and-drivers-ownership.md): accepted Engine, Engine Baseline, Client Business, and Vendor Driver ownership, including coordinated package publication.
+- [ADR-0011](./0011-reusable-package-genericity.md): enforceable genericity of reusable Engine and Baseline package trees.
 
 ## Planned design
 

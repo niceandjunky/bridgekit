@@ -29,7 +29,7 @@ function createContext(): {
 
 const definition = {
   processName: 'worker-schedule',
-  sourceSystem: 'hr',
+  sourceSystem: 'source',
   recurrence: {
     type: 'hourly' as const,
     minute: 0,
@@ -66,7 +66,7 @@ describe('SyncScheduleWorker', () => {
         entity_id, sync_run_id, status
       ) VALUES (
         'worker-bootstrap', 'worker-required-bootstrap',
-        'system-hr', 'system-learning', 'entity-employee',
+        'system-source', 'system-target', 'entity-record',
         'worker-bootstrap-sync', 'SUCCESS'
       )
     `).run();
@@ -183,7 +183,7 @@ describe('SyncScheduleWorker', () => {
     expect(processAborted).toBe(true);
   });
 
-  it('does not emit Employee payload values in normal failure logs', async () => {
+  it('does not emit record payload values in normal failure logs', async () => {
     const { service } = createContext();
     service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
     const logger = {
