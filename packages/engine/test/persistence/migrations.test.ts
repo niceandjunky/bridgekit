@@ -22,8 +22,8 @@ import { separateProcessingAndDelivery } from '../../src/persistence/migrations/
 import { migratePollAndSync } from '../../src/persistence/migrations/014_poll_and_sync.js';
 import Database from 'better-sqlite3';
 import {
-  fixtureEmployeeEntity as employeeEntityDefinition,
-  fixturePersonEntity as personEntityDefinition,
+  fixtureProfileEntity as profileEntityDefinition,
+  fixtureIdentityEntity as identityEntityDefinition,
   getFixtureRegistry,
 } from '../support/fixture-contracts.js';
 import {
@@ -158,8 +158,8 @@ describe('Database Migrations', () => {
       );
       insert.run(
         transactionId,
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'zellis-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
@@ -172,8 +172,8 @@ describe('Database Migrations', () => {
 
       expect(result).toBeDefined();
       expect(result.id).toBe(transactionId);
-      expect(result.source_system).toBe('hr');
-      expect(result.event_type).toBe('new-employee-joins');
+      expect(result.source_system).toBe('origin');
+      expect(result.event_type).toBe('record-created');
       expect(result.source_id).toBe('zellis-event-123');
       expect(result.status).toBe('pending');
 
@@ -190,8 +190,8 @@ describe('Database Migrations', () => {
 
       insert.run(
         transactionId,
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'zellis-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
@@ -202,8 +202,8 @@ describe('Database Migrations', () => {
       expect(() => {
         insert.run(
           transactionId,
-          'hr',
-          'new-employee-joins',
+          'origin',
+          'record-created',
           'zellis-event-456',
           JSON.stringify({ name: 'Jane Doe' }),
           `${transactionId}#trigger-2`,
@@ -224,8 +224,8 @@ describe('Database Migrations', () => {
 
       insert.run(
         '323e4567-e89b-12d3-a456-426614174000',
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'zellis-event-123',
         JSON.stringify({ name: 'John Doe' }),
         idempotencyKey,
@@ -236,8 +236,8 @@ describe('Database Migrations', () => {
       expect(() => {
         insert.run(
           '423e4567-e89b-12d3-a456-426614174000',
-          'hr',
-          'new-employee-joins',
+          'origin',
+          'record-created',
           'zellis-event-456',
           JSON.stringify({ name: 'Jane Doe' }),
           idempotencyKey,
@@ -298,14 +298,14 @@ describe('Database Migrations', () => {
       const insert = db.prepare(
         'INSERT INTO dedup_cache (source_system, source_id, seen_at) VALUES (?, ?, ?)'
       );
-      insert.run('hr', 'zellis-event-123', new Date().toISOString());
+      insert.run('origin', 'zellis-event-123', new Date().toISOString());
 
       const result = db
         .prepare('SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?')
-        .get('hr', 'zellis-event-123') as Record<string, unknown>;
+        .get('origin', 'zellis-event-123') as Record<string, unknown>;
 
       expect(result).toBeDefined();
-      expect(result.source_system).toBe('hr');
+      expect(result.source_system).toBe('origin');
       expect(result.source_id).toBe('zellis-event-123');
 
       db.close();
@@ -319,11 +319,11 @@ describe('Database Migrations', () => {
       );
       const now = new Date().toISOString();
 
-      insert.run('hr', 'zellis-event-123', now);
+      insert.run('origin', 'zellis-event-123', now);
 
       // Attempting to insert duplicate (source_system, source_id) should fail
       expect(() => {
-        insert.run('hr', 'zellis-event-123', now);
+        insert.run('origin', 'zellis-event-123', now);
       }).toThrow();
 
       db.close();
@@ -371,8 +371,8 @@ describe('Database Migrations', () => {
       );
       insert.run(
         transactionId,
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'zellis-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
@@ -415,7 +415,7 @@ describe('Database Migrations', () => {
         'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload) VALUES (?, ?, ?, ?, ?)'
       ).run(
         'legacy-status-trigger',
-        'hr',
+        'origin',
         'legacy-event',
         'legacy-source',
         '{}'
@@ -453,15 +453,15 @@ describe('Database Migrations', () => {
         'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload) VALUES (?, ?, ?, ?, ?)'
       ).run(
         transactionId,
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'status-event',
         JSON.stringify({ name: 'Status Test' })
       );
 
       db.prepare(
         'INSERT INTO actions (id, transaction_id, target_system) VALUES (?, ?, ?)'
-      ).run('status-action', transactionId, 'hr');
+      ).run('status-action', transactionId, 'origin');
 
       const action = db
         .prepare('SELECT status FROM actions WHERE id = ?')
@@ -541,8 +541,8 @@ describe('Database Migrations', () => {
         'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(
         transactionId,
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'zellis-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
@@ -555,7 +555,7 @@ describe('Database Migrations', () => {
       insert.run(
         actionId,
         transactionId,
-        'learning',
+        'destination',
         'PENDING',
         JSON.stringify({ bufferType: 'mock' })
       );
@@ -565,7 +565,7 @@ describe('Database Migrations', () => {
         .get(transactionId) as Record<string, unknown>;
 
       expect(result).toBeDefined();
-      expect(result.target_system).toBe('learning');
+      expect(result.target_system).toBe('destination');
       expect(result.status).toBe('PENDING');
 
       db.close();
@@ -581,8 +581,8 @@ describe('Database Migrations', () => {
         'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(
         transactionId,
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'zellis-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
@@ -597,7 +597,7 @@ describe('Database Migrations', () => {
         '923e4567-e89b-12d3-a456-426614174000',
         transactionId,
         0,
-        'learning',
+        'destination',
         'PENDING'
       );
 
@@ -606,7 +606,7 @@ describe('Database Migrations', () => {
           'a23e4567-e89b-12d3-a456-426614174000',
           transactionId,
           0,
-          'learning',
+          'destination',
           'PENDING'
         );
       }).toThrow();
@@ -677,8 +677,8 @@ describe('Database Migrations', () => {
         'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(
         transactionId,
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'zellis-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
@@ -691,7 +691,7 @@ describe('Database Migrations', () => {
         actionId,
         transactionId,
         0,
-        'learning',
+        'destination',
         'PENDING'
       );
 
@@ -728,8 +728,8 @@ describe('Database Migrations', () => {
         'INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(
         transactionId,
-        'hr',
-        'new-employee-joins',
+        'origin',
+        'record-created',
         'zellis-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
@@ -743,7 +743,7 @@ describe('Database Migrations', () => {
         actionId1,
         transactionId,
         0,
-        'learning',
+        'destination',
         'PENDING'
       );
       
@@ -807,23 +807,23 @@ describe('Database Migrations', () => {
       logger.logTrigger(
         db,
         transactionId,
-        'hr',
-        'new-employee-joins',
-        'employee-42',
+        'origin',
+        'record-created',
+        'profile-42',
         {},
       );
       logger.logAction(
         db,
         transactionId,
         0,
-        'learning',
-        { employeeId: 'employee-42' },
-        'learning.createEmployee',
+        'destination',
+        { recordKey: 'profile-42' },
+        'destination.createProfile',
         undefined,
         {
-          entityId: 'entity-employee',
-          internalId: 'employee-1',
-          targetSystem: 'learning',
+          entityId: 'entity-profile',
+          internalId: 'profile-1',
+          targetSystem: 'destination',
         },
       );
       logger.updateTriggerStatus(db, transactionId, 'processed');
@@ -838,20 +838,20 @@ describe('Database Migrations', () => {
         phase: 'MAPPING_PERSISTENCE',
         status: 'FAILED',
         httpStatus: 201,
-        responsePayload: { id: 'learning-1' },
+        responsePayload: { id: 'destination-1' },
         message:
           'MAPPING_PERSISTENCE: AppClient replaceMapping failed (CONSTRAINT_VIOLATION): FOREIGN KEY constraint failed',
         nextActionStatus: 'FAILED',
         deliveryCompleted: {
           at: '2026-11-29 18:00:00',
           httpStatus: 201,
-          responsePayload: { id: 'learning-1' },
-          externalId: 'learning-1',
+          responsePayload: { id: 'destination-1' },
+          externalId: 'destination-1',
         },
       });
       db.prepare(`
         DELETE FROM _entity_schema_version
-        WHERE name = 'canonical-person-employee-system-registry'
+        WHERE name = 'canonical-identity-profile-system-registry'
       `).run();
       db.close();
 
@@ -864,7 +864,7 @@ describe('Database Migrations', () => {
       `).get(transactionId)).toEqual({
         status: 'PENDING',
         delivery_phase: 'MAPPING_PERSISTENCE',
-        delivery_external_id: 'learning-1',
+        delivery_external_id: 'destination-1',
       });
       expect(migrated.prepare(`
         SELECT status, message
@@ -915,7 +915,7 @@ describe('Database Migrations', () => {
 
       try {
         expect(calls).toEqual(['apply', 'validate']);
-        expect(db.prepare('PRAGMA table_info(people)').all()).toHaveLength(7);
+        expect(db.prepare('PRAGMA table_info(identities)').all()).toHaveLength(7);
       } finally {
         db.close();
       }
@@ -942,18 +942,18 @@ describe('Database Migrations', () => {
         expect(tableNames.map((table) => table.name)).toContain(tableName);
       }
 
-      const systemId = 'system-hr';
+      const systemId = 'system-origin';
       rerunDb
         .prepare(
           'INSERT OR IGNORE INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
         )
-        .run(systemId, 'HR', 'postgres', 1);
+        .run(systemId, 'Origin', 'postgres', 1);
 
       rerunDb
         .prepare(
           'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)'
         )
-        .run('entity-employee', 'Employee', JSON.stringify({
+        .run('entity-profile', 'Profile', JSON.stringify({
           type: 'object',
           properties: { email: { type: 'string' } },
         }));
@@ -964,10 +964,10 @@ describe('Database Migrations', () => {
         )
         .run(
           'mapping-1',
-          'entity-employee',
+          'entity-profile',
           systemId,
-          'hr-5',
-          'learning-42',
+          'origin-5',
+          'destination-42',
           'jane@example.com',
           'MAPPED'
         );
@@ -978,21 +978,21 @@ describe('Database Migrations', () => {
         )
         .run(
           'mapping-duplicate',
-          'entity-employee',
+          'entity-profile',
           systemId,
-          'hr-5',
-          'learning-42'
+          'origin-5',
+          'destination-42'
         );
       expect(rerunDb.prepare(`
         SELECT COUNT(*) AS count FROM mappings
         WHERE entity_id = ? AND system_id = ? AND state = 'MAPPED'
-      `).get('entity-employee', systemId)).toEqual({ count: 1 });
+      `).get('entity-profile', systemId)).toEqual({ count: 1 });
 
       rerunDb
         .prepare(
           'INSERT INTO polling_runs (id, system_id, entity_id, record_count, status) VALUES (?, ?, ?, ?, ?)'
         )
-        .run('poll-1', systemId, 'entity-employee', 1, 'SUCCESS');
+        .run('poll-1', systemId, 'entity-profile', 1, 'SUCCESS');
 
       rerunDb
         .prepare(
@@ -1006,8 +1006,8 @@ describe('Database Migrations', () => {
         .run(
           'sync-1',
           systemId,
-          'entity-employee',
-          'hr-5',
+          'entity-profile',
+          'origin-5',
           'jane@example.com',
           JSON.stringify({ email: 'jane@example.com' }),
           JSON.stringify({ email: 'jane@example.com' }),
@@ -1031,8 +1031,8 @@ describe('Database Migrations', () => {
           .run(
             'sync-duplicate',
             systemId,
-            'entity-employee',
-            'hr-5',
+            'entity-profile',
+            'origin-5',
             '{}',
             '{}',
             '{}',
@@ -1046,7 +1046,7 @@ describe('Database Migrations', () => {
         .prepare(
           'INSERT OR IGNORE INTO systems (id, name, type, enabled) VALUES (?, ?, ?, ?)'
         )
-        .run('system-learning', 'Learning', 'mysql', 1);
+        .run('system-destination', 'Destination', 'mysql', 1);
 
       rerunDb
         .prepare(
@@ -1055,8 +1055,8 @@ describe('Database Migrations', () => {
         .run(
           'reconcile-1',
           systemId,
-          'system-learning',
-          'entity-employee',
+          'system-destination',
+          'entity-profile',
           1,
           0,
           0,
@@ -1170,15 +1170,15 @@ describe('Database Migrations', () => {
       const db = initializeDatabase(testDbPath);
       db.prepare(
         'INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)',
-      ).run('system-hr', 'HR', 'postgres');
+      ).run('system-origin', 'Origin', 'postgres');
       db.prepare(
         'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
-      ).run('entity-employee', 'Employee', '{}');
+      ).run('entity-profile', 'Profile', '{}');
 
       const insert = db.prepare(`
         INSERT INTO mappings (
           id, entity_id, system_id, internal_id, external_id, state
-        ) VALUES (?, 'entity-employee', 'system-hr', ?, 'hr-1', ?)
+        ) VALUES (?, 'entity-profile', 'system-origin', ?, 'origin-1', ?)
       `);
 
       insert.run('pending-1', 'canonical-1', 'PENDING_MANUAL_REVIEW');
@@ -1198,10 +1198,10 @@ describe('Database Migrations', () => {
           id, entity_id, system_id, internal_id, external_id, state
         ) VALUES (
           'pending-other-external',
-          'entity-employee',
-          'system-hr',
+          'entity-profile',
+          'system-origin',
           'canonical-1',
-          'hr-2',
+          'origin-2',
           'PENDING_MANUAL_REVIEW'
         )
       `).run();
@@ -1250,7 +1250,7 @@ describe('Database Migrations', () => {
       const db = initializeDatabase(testDbPath);
       const transactionId = 'f23e4567-e89b-12d3-a456-426614174000';
       db.prepare(
-        "INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, 'hr', 'new-employee-joins', 'src-1', '{}', ?, 'pending')"
+        "INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload, idempotency_key, status) VALUES (?, 'origin', 'record-created', 'src-1', '{}', ?, 'pending')"
       ).run(transactionId, `${transactionId}#trigger`);
 
       db.exec('DROP TABLE results');
@@ -1279,13 +1279,13 @@ describe('Database Migrations', () => {
 
       upgraded
         .prepare(
-          "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('second-action', ?, 1, 'learning', '{}', 'PENDING')"
+          "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('second-action', ?, 1, 'destination', '{}', 'PENDING')"
         )
         .run(transactionId);
       expect(() =>
         upgraded
           .prepare(
-            "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('dup-action', ?, 1, 'learning', '{}', 'PENDING')"
+            "INSERT INTO actions (id, transaction_id, action_index, target_system, transformed_payload, status) VALUES ('dup-action', ?, 1, 'destination', '{}', 'PENDING')"
           )
           .run(transactionId)
       ).toThrow();
@@ -1415,18 +1415,18 @@ describe('Database Migrations', () => {
       expect(changed.migrations[0].apply).not.toHaveBeenCalled();
     });
 
-    describe('migration #14: canonical Person and Employee identities', () => {
+    describe('migration #14: canonical Identity and Profile identities', () => {
       it('materialises separate registry-owned identity tables', () => {
         const db = initializeDatabase(testDbPath);
 
-        const personColumns = db.prepare('PRAGMA table_info(people)')
+        const identityColumns = db.prepare('PRAGMA table_info(identities)')
           .all() as Array<{ name: string }>;
-        const employeeColumns = db.prepare('PRAGMA table_info(employees)')
+        const profileColumns = db.prepare('PRAGMA table_info(profiles)')
           .all() as Array<{ name: string }>;
-        const employeeForeignKeys = db.prepare('PRAGMA foreign_key_list(employees)')
+        const profileForeignKeys = db.prepare('PRAGMA foreign_key_list(profiles)')
           .all() as Array<{ table: string; from: string; to: string }>;
 
-        expect(personColumns.map(({ name }) => name)).toEqual([
+        expect(identityColumns.map(({ name }) => name)).toEqual([
           'id',
           'first_name',
           'last_name',
@@ -1435,33 +1435,33 @@ describe('Database Migrations', () => {
           'updated_at',
           'deleted_at',
         ]);
-        expect(employeeColumns.map(({ name }) => name)).toEqual([
+        expect(profileColumns.map(({ name }) => name)).toEqual([
           'id',
-          'employee_id',
-          'person_id',
-          'manager_employee_id',
+          'profile_id',
+          'identity_id',
+          'manager_profile_id',
           'created_at',
           'updated_at',
           'deleted_at',
         ]);
-        expect(personEntityDefinition.fields
+        expect(identityEntityDefinition.fields
           .filter(({ persistence }) => persistence === 'persistent')
           .map(({ columnName, name }) => columnName ?? name))
           .toEqual(['first_name', 'last_name', 'email']);
-        expect(employeeEntityDefinition.relationships
+        expect(profileEntityDefinition.relationships
           .filter(({ persistence }) => persistence === 'persistent')
           .map(({ columnName, name }) => columnName ?? name))
-          .toEqual(['person_id', 'manager_employee_id']);
-        expect(employeeForeignKeys).toEqual(
+          .toEqual(['identity_id', 'manager_profile_id']);
+        expect(profileForeignKeys).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
-              table: 'people',
-              from: 'person_id',
+              table: 'identities',
+              from: 'identity_id',
               to: 'id',
             }),
             expect.objectContaining({
-              table: 'employees',
-              from: 'manager_employee_id',
+              table: 'profiles',
+              from: 'manager_profile_id',
               to: 'id',
             }),
           ]),
@@ -1473,11 +1473,11 @@ describe('Database Migrations', () => {
       it('fails startup when identity schema drifts from the registry', () => {
         initializeDatabase(testDbPath).close();
         const raw = new Database(testDbPath);
-        raw.exec('ALTER TABLE people ADD COLUMN unexpected TEXT');
+        raw.exec('ALTER TABLE identities ADD COLUMN unexpected TEXT');
         raw.close();
 
         expect(() => initializeDatabase(testDbPath)).toThrow(
-          'APP schema drift for people',
+          'APP schema drift for identities',
         );
       });
 
@@ -1485,26 +1485,26 @@ describe('Database Migrations', () => {
         const db = initializeDatabase(testDbPath);
         db.prepare(
           'INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)',
-        ).run('system-hr', 'HR', 'postgres');
+        ).run('system-origin', 'Origin', 'postgres');
         db.prepare(
           'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
-        ).run('entity-employee', 'Employee', '{}');
+        ).run('entity-profile', 'Profile', '{}');
         db.prepare(`
           INSERT INTO mappings (
             id, entity_id, system_id, internal_id, external_id, state, archived_at
           ) VALUES (?, ?, ?, ?, ?, 'ARCHIVED', ?)
         `).run(
           'mapping-legacy-archived',
-          'entity-employee',
-          'system-hr',
-          'employee-1',
-          'hr-1',
+          'entity-profile',
+          'system-origin',
+          'profile-1',
+          'origin-1',
           '2026-01-02 03:04:05',
         );
         db.prepare('DELETE FROM _schema_version WHERE version = 14').run();
         db.prepare(`
           DELETE FROM _entity_schema_version
-          WHERE name = 'canonical-person-employee'
+          WHERE name = 'canonical-identity-profile'
         `).run();
         db.close();
 
@@ -1524,10 +1524,10 @@ describe('Database Migrations', () => {
         const db = initializeDatabase(testDbPath);
         db.prepare(
           'INSERT OR IGNORE INTO systems (id, name, type) VALUES (?, ?, ?)',
-        ).run('system-hr', 'HR', 'postgres');
+        ).run('system-origin', 'Origin', 'postgres');
         db.prepare(
           'INSERT OR IGNORE INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
-        ).run('entity-employee', 'Employee', '{}');
+        ).run('entity-profile', 'Profile', '{}');
         const insert = db.prepare(`
           INSERT INTO mappings (
             id, entity_id, system_id, internal_id, external_id, state, archived_at
@@ -1536,38 +1536,38 @@ describe('Database Migrations', () => {
 
         insert.run(
           'mapping-archived',
-          'entity-employee',
-          'system-hr',
+          'entity-profile',
+          'system-origin',
           'canonical-1',
-          'hr-1',
+          'origin-1',
           'ARCHIVED',
           '2026-01-01 00:00:00',
         );
         insert.run(
           'mapping-active',
-          'entity-employee',
-          'system-hr',
+          'entity-profile',
+          'system-origin',
           'canonical-1',
-          'hr-1',
+          'origin-1',
           'MAPPED',
           null,
         );
 
         expect(() => insert.run(
           'mapping-duplicate-external',
-          'entity-employee',
-          'system-hr',
+          'entity-profile',
+          'system-origin',
           'canonical-2',
-          'hr-1',
+          'origin-1',
           'MAPPED',
           null,
         )).toThrow();
         expect(() => insert.run(
           'mapping-duplicate-canonical',
-          'entity-employee',
-          'system-hr',
+          'entity-profile',
+          'system-origin',
           'canonical-1',
-          'hr-2',
+          'origin-2',
           'MAPPED',
           null,
         )).toThrow();
@@ -1651,7 +1651,7 @@ describe('Database Migrations', () => {
           id, source_system, event_type, source_id, raw_payload,
           logged_to_core_at, shipped_to_core_at, status
         ) VALUES (
-          'legacy-trigger', 'hr', 'employee-created', 'source-1', '{"employeeId":"1"}',
+          'legacy-trigger', 'origin', 'profile-created', 'source-1', '{"recordKey":"1"}',
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'processed'
         )
       `).run();
@@ -1660,7 +1660,7 @@ describe('Database Migrations', () => {
           id, transaction_id, action_index, target_system, transformed_payload,
           status, logged_to_core_at
         ) VALUES (
-          'legacy-action', 'legacy-trigger', 0, 'learning', '{"employeeId":"1"}',
+          'legacy-action', 'legacy-trigger', 0, 'destination', '{"recordKey":"1"}',
           'SHIPPED', CURRENT_TIMESTAMP
         )
       `).run();
@@ -1669,13 +1669,13 @@ describe('Database Migrations', () => {
           id, transaction_id, action_index, http_status, response_payload,
           status, logged_to_core_at
         ) VALUES (
-          'legacy-result', 'legacy-trigger', 0, 200, '{"id":"learning-1"}',
+          'legacy-result', 'legacy-trigger', 0, 200, '{"id":"destination-1"}',
           'SUCCESS', CURRENT_TIMESTAMP
         )
       `).run();
       legacy.prepare(`
         INSERT INTO mappings (id, internal_id, external_id)
-        VALUES ('legacy-mapping', 'employee-1', 'learning-1')
+        VALUES ('legacy-mapping', 'profile-1', 'destination-1')
       `).run();
       legacy.close();
 
@@ -1691,24 +1691,24 @@ describe('Database Migrations', () => {
         'SELECT id, transformed_payload, status FROM actions WHERE id = ?',
       ).get('legacy-action')).toEqual({
         id: 'legacy-action',
-        transformed_payload: '{"employeeId":"1"}',
+        transformed_payload: '{"recordKey":"1"}',
         status: 'PENDING',
       });
       expect(migrated.prepare(
         'SELECT id, response_payload, status FROM results WHERE id = ?',
       ).get('legacy-result')).toEqual({
         id: 'legacy-result',
-        response_payload: '{"id":"learning-1"}',
+        response_payload: '{"id":"destination-1"}',
         status: 'SUCCESS',
       });
       expect(migrated.prepare(
         'SELECT * FROM mappings WHERE id = ?',
       ).get('legacy-mapping')).toMatchObject({
         id: 'legacy-mapping',
-        internal_id: 'employee-1',
-        external_id: 'learning-1',
-        entity_id: 'entity-employee',
-        system_id: 'system-learning',
+        internal_id: 'profile-1',
+        external_id: 'destination-1',
+        entity_id: 'entity-profile',
+        system_id: 'system-destination',
         state: 'MAPPED',
       });
       for (const table of ['triggers', 'actions', 'results']) {
@@ -1763,13 +1763,13 @@ describe('Database Migrations', () => {
         reconciled_at TIMESTAMP,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
-      INSERT INTO systems (id, name, type) VALUES ('system-hr', 'HR', 'postgres');
+      INSERT INTO systems (id, name, type) VALUES ('system-origin', 'Origin', 'postgres');
       INSERT INTO entities (id, name, zod_schema)
-      VALUES ('entity-employee', 'Employee', '{}');
+      VALUES ('entity-profile', 'Profile', '{}');
       INSERT INTO sync_logs (
         id, system_id, entity_id, external_id, payload, sync_run_id
       ) VALUES (
-        'legacy-log', 'system-hr', 'entity-employee', '1', '{}', 'legacy-run'
+        'legacy-log', 'system-origin', 'entity-profile', '1', '{}', 'legacy-run'
       );
     `);
 
@@ -1833,12 +1833,12 @@ describe('Database Migrations', () => {
       db.exec(`
         INSERT INTO triggers (
           id, source_system, event_type, source_id, raw_payload
-        ) VALUES ('processing-trigger', 'hr', 'created', 'source', '{}');
+        ) VALUES ('processing-trigger', 'origin', 'created', 'source', '{}');
         INSERT INTO actions (
           id, transaction_id, action_index, target_system, status,
           delivery_started_at, updated_at
         ) VALUES (
-          'processing-action', 'processing-trigger', 0, 'learning',
+          'processing-action', 'processing-trigger', 0, 'destination',
           'PROCESSING', NULL, '2026-01-01 00:00:00'
         );
       `);

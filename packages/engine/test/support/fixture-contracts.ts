@@ -14,13 +14,13 @@ import {
   registerProcessReactionContributions,
 } from '../../src/contracts/process-reaction.js';
 
-export const fixturePersonEntity = defineCanonicalEntity({
-  name: 'Person',
+export const fixtureIdentityEntity = defineCanonicalEntity({
+  name: 'Identity',
   version: '0.1.0',
-  label: 'Person',
+  label: 'Identity',
   labelPlural: 'People',
   identityStrategy: 'app-uuid',
-  tableName: 'people',
+  tableName: 'identities',
   fields: [
     {
       name: 'firstName',
@@ -30,7 +30,7 @@ export const fixturePersonEntity = defineCanonicalEntity({
       matchingRole: 'full',
       matchingGroup: 'name',
       normalisation: 'trim-lowercase',
-      authoritativeSystems: ['hr'],
+      authoritativeSystems: ['origin'],
     },
     {
       name: 'lastName',
@@ -40,7 +40,7 @@ export const fixturePersonEntity = defineCanonicalEntity({
       matchingRole: 'full',
       matchingGroup: 'name',
       normalisation: 'trim-lowercase',
-      authoritativeSystems: ['hr'],
+      authoritativeSystems: ['origin'],
     },
     {
       name: 'email',
@@ -49,7 +49,7 @@ export const fixturePersonEntity = defineCanonicalEntity({
       matchingRole: 'full',
       matchingGroup: 'email',
       normalisation: 'trim-lowercase',
-      authoritativeSystems: ['hr'],
+      authoritativeSystems: ['origin'],
     },
     {
       name: 'displayName',
@@ -60,24 +60,24 @@ export const fixturePersonEntity = defineCanonicalEntity({
   relationships: [],
 });
 
-export const fixtureEmployeeEntity = defineCanonicalEntity({
-  name: 'Employee',
+export const fixtureProfileEntity = defineCanonicalEntity({
+  name: 'Profile',
   version: '0.1.0',
-  label: 'Employee',
-  labelPlural: 'Employees',
+  label: 'Profile',
+  labelPlural: 'Profiles',
   identityStrategy: 'app-uuid',
-  parentEntity: 'Person',
-  tableName: 'employees',
+  parentEntity: 'Identity',
+  tableName: 'profiles',
   fields: [
     {
-      name: 'employeeId',
+      name: 'recordKey',
       type: 'string',
       persistence: 'persistent',
-      columnName: 'employee_id',
+      columnName: 'profile_id',
       matchingRole: 'full',
-      matchingGroup: 'employeeId',
+      matchingGroup: 'recordKey',
       normalisation: 'trim-lowercase',
-      authoritativeSystems: ['hr'],
+      authoritativeSystems: ['origin'],
     },
     {
       name: 'department',
@@ -92,42 +92,42 @@ export const fixtureEmployeeEntity = defineCanonicalEntity({
   ],
   relationships: [
     {
-      name: 'person',
-      targetEntity: 'Person',
+      name: 'identity',
+      targetEntity: 'Identity',
       cardinality: 'many-to-one',
       resolution: 'identity',
       persistence: 'persistent',
-      columnName: 'person_id',
+      columnName: 'identity_id',
     },
     {
       name: 'manager',
-      targetEntity: 'Employee',
+      targetEntity: 'Profile',
       cardinality: 'many-to-one',
       resolution: 'identity',
       persistence: 'persistent',
-      columnName: 'manager_employee_id',
+      columnName: 'manager_profile_id',
     },
   ],
 });
 
 const namesToDisplayName = defineMappingTransform({
-  name: 'person-names-to-display-name',
+  name: 'identity-names-to-display-name',
   cardinality: 'many-to-one',
-  inputPaths: ['Person.firstName', 'Person.lastName'],
-  outputPaths: ['Person.displayName'],
+  inputPaths: ['Identity.firstName', 'Identity.lastName'],
+  outputPaths: ['Identity.displayName'],
   lossless: false,
-  inverseName: 'person-display-name-to-names',
+  inverseName: 'identity-display-name-to-names',
   apply: (inputs: readonly unknown[]) =>
     inputs.map(String).join(' ').trim(),
 });
 
 const displayNameToNames = defineMappingTransform({
-  name: 'person-display-name-to-names',
+  name: 'identity-display-name-to-names',
   cardinality: 'one-to-many',
-  inputPaths: ['Person.displayName'],
-  outputPaths: ['Person.firstName', 'Person.lastName'],
+  inputPaths: ['Identity.displayName'],
+  outputPaths: ['Identity.firstName', 'Identity.lastName'],
   lossless: false,
-  inverseOf: 'person-names-to-display-name',
+  inverseOf: 'identity-names-to-display-name',
   apply: (input: unknown) => {
     const [firstName, ...lastNameParts] = String(input).trim().split(/\s+/);
     return [firstName ?? '', lastNameParts.join(' ')];
@@ -135,23 +135,23 @@ const displayNameToNames = defineMappingTransform({
 });
 
 const fixtureSourceSystem = defineSystem({
-  name: 'hr',
+  name: 'origin',
   label: 'Fixture source',
   role: 'source',
 });
 
 const fixtureTargetSystem = defineSystem({
-  name: 'learning',
+  name: 'destination',
   label: 'Fixture target',
   role: 'destination',
 });
 
 const fixtureSourceContract = defineSystemEntityContract({
-  name: 'fixture-source-employee',
+  name: 'fixture-source-profile',
   version: '0.1.0',
-  system: 'hr',
-  entity: 'Employee',
-  physicalName: 'employees',
+  system: 'origin',
+  entity: 'Profile',
+  physicalName: 'profiles',
   fields: [
     {
       name: 'systemRecordId',
@@ -162,9 +162,9 @@ const fixtureSourceContract = defineSystemEntityContract({
       ignoreReason: 'The System Record ID is retained in mappings',
     },
     {
-      name: 'employeeId',
-      localPath: 'data.employeeId',
-      canonicalPath: 'Employee.employeeId',
+      name: 'recordKey',
+      localPath: 'data.recordKey',
+      canonicalPath: 'Profile.recordKey',
       direction: 'inbound',
       required: false,
       correspondence: 'direct',
@@ -172,7 +172,7 @@ const fixtureSourceContract = defineSystemEntityContract({
     {
       name: 'firstName',
       localPath: 'data.firstName',
-      canonicalPath: 'Person.firstName',
+      canonicalPath: 'Identity.firstName',
       direction: 'inbound',
       required: false,
       correspondence: 'direct',
@@ -180,7 +180,7 @@ const fixtureSourceContract = defineSystemEntityContract({
     {
       name: 'lastName',
       localPath: 'data.lastName',
-      canonicalPath: 'Person.lastName',
+      canonicalPath: 'Identity.lastName',
       direction: 'inbound',
       required: false,
       correspondence: 'direct',
@@ -188,7 +188,7 @@ const fixtureSourceContract = defineSystemEntityContract({
     {
       name: 'email',
       localPath: 'data.email',
-      canonicalPath: 'Person.email',
+      canonicalPath: 'Identity.email',
       direction: 'inbound',
       required: false,
       correspondence: 'direct',
@@ -198,16 +198,16 @@ const fixtureSourceContract = defineSystemEntityContract({
 });
 
 const fixtureTargetContract = defineSystemEntityContract({
-  name: 'fixture-target-employee',
+  name: 'fixture-target-profile',
   version: '0.1.0',
-  system: 'learning',
-  entity: 'Employee',
-  physicalName: 'employees',
+  system: 'destination',
+  entity: 'Profile',
+  physicalName: 'profiles',
   fields: [
     {
-      name: 'employeeId',
-      localPath: 'employeeId',
-      canonicalPath: 'Employee.employeeId',
+      name: 'recordKey',
+      localPath: 'recordKey',
+      canonicalPath: 'Profile.recordKey',
       direction: 'outbound',
       required: false,
       correspondence: 'direct',
@@ -215,7 +215,7 @@ const fixtureTargetContract = defineSystemEntityContract({
     {
       name: 'firstName',
       localPath: 'firstName',
-      canonicalPath: 'Person.firstName',
+      canonicalPath: 'Identity.firstName',
       direction: 'outbound',
       required: true,
       correspondence: 'direct',
@@ -223,7 +223,7 @@ const fixtureTargetContract = defineSystemEntityContract({
     {
       name: 'lastName',
       localPath: 'lastName',
-      canonicalPath: 'Person.lastName',
+      canonicalPath: 'Identity.lastName',
       direction: 'outbound',
       required: true,
       correspondence: 'direct',
@@ -231,7 +231,7 @@ const fixtureTargetContract = defineSystemEntityContract({
     {
       name: 'email',
       localPath: 'email',
-      canonicalPath: 'Person.email',
+      canonicalPath: 'Identity.email',
       direction: 'outbound',
       required: true,
       correspondence: 'direct',
@@ -242,7 +242,7 @@ const fixtureTargetContract = defineSystemEntityContract({
 
 export const fixtureRegistryConfiguration = {
   systems: [fixtureSourceSystem, fixtureTargetSystem],
-  canonicalEntities: [fixturePersonEntity, fixtureEmployeeEntity],
+  canonicalEntities: [fixtureIdentityEntity, fixtureProfileEntity],
   contracts: [fixtureSourceContract, fixtureTargetContract],
   transforms: [namesToDisplayName, displayNameToNames],
 } as const;
@@ -255,9 +255,9 @@ export function getFixtureRegistry(): ContractRegistry {
 }
 
 const createSchema = z.object({
-  operation: z.literal('learning.createEmployee'),
+  operation: z.literal('destination.createProfile'),
   payload: z.object({
-    employeeId: z.string().min(1).optional(),
+    recordKey: z.string().min(1).optional(),
     firstName: z.string().min(1),
     lastName: z.string().min(1),
     email: z.email(),
@@ -269,10 +269,10 @@ const createSchema = z.object({
 }).passthrough();
 
 const updateSchema = z.object({
-  operation: z.literal('learning.updateEmployee'),
+  operation: z.literal('destination.updateProfile'),
   targetId: z.string().min(1),
   payload: z.object({
-    employeeId: z.string().min(1).optional(),
+    recordKey: z.string().min(1).optional(),
     firstName: z.string().min(1).optional(),
     lastName: z.string().min(1).optional(),
     email: z.email().optional(),
@@ -286,7 +286,7 @@ const updateSchema = z.object({
 }).passthrough();
 
 const deactivateSchema = z.object({
-  operation: z.literal('learning.deactivateEmployee'),
+  operation: z.literal('destination.deactivateProfile'),
   targetId: z.string().min(1),
   payload: z.object({}).passthrough(),
 }).passthrough();
@@ -298,30 +298,30 @@ const deliveryBase = z.object({
 
 export const fixtureActionOperations = [
   {
-    operation: 'learning.createEmployee',
+    operation: 'destination.createProfile',
     processOutputSchema: z.toJSONSchema(createSchema),
     driverInputSchema: z.toJSONSchema(deliveryBase.extend({
-      operation: z.literal('learning.createEmployee'),
+      operation: z.literal('destination.createProfile'),
       payload: createSchema.shape.payload,
       targetId: z.never().optional(),
     }).passthrough()),
   },
   {
-    operation: 'learning.updateEmployee',
+    operation: 'destination.updateProfile',
     processOutputSchema: requireNonEmptyPayload(z.toJSONSchema(updateSchema)),
     driverInputSchema: requireNonEmptyPayload(z.toJSONSchema(
       deliveryBase.extend({
-        operation: z.literal('learning.updateEmployee'),
+        operation: z.literal('destination.updateProfile'),
         targetId: z.string().min(1),
         payload: updateSchema.shape.payload,
       }).passthrough(),
     )),
   },
   {
-    operation: 'learning.deactivateEmployee',
+    operation: 'destination.deactivateProfile',
     processOutputSchema: z.toJSONSchema(deactivateSchema),
     driverInputSchema: z.toJSONSchema(deliveryBase.extend({
-      operation: z.literal('learning.deactivateEmployee'),
+      operation: z.literal('destination.deactivateProfile'),
       targetId: z.string().min(1),
       payload: deactivateSchema.shape.payload,
     }).passthrough()),
@@ -342,15 +342,15 @@ export function createFixtureProcessReactionRegistry(
 ): ProcessReactionRegistry {
   registerProcessReactionContributions(registry, [{
     name: 'fixture-source-created',
-    sourceSystem: 'hr',
-    event: 'new-employee-joins',
-    targetSystem: 'learning',
+    sourceSystem: 'origin',
+    event: 'record-created',
+    targetSystem: 'destination',
     process: {
       prepare: async (trigger, context) => {
         const payload = parseFixtureEvent(trigger.payload);
         const existing = await context.appClient.resolveCanonicalIdentity(
-          'entity-employee',
-          'hr',
+          'entity-profile',
+          'origin',
           String(payload.id),
         );
         return { payload, existing };
@@ -361,25 +361,25 @@ export function createFixtureProcessReactionRegistry(
           existing: string | null;
         };
         const mappingIntent = {
-          entityId: 'entity-employee',
-          targetSystem: 'learning',
-          sourceSystem: 'hr',
+          entityId: 'entity-profile',
+          targetSystem: 'destination',
+          sourceSystem: 'origin',
           sourceExternalId: String(payload.id),
         };
         const operation = {
-          operation: 'learning.createEmployee' as const,
+          operation: 'destination.createProfile' as const,
           payload: {
-            ...(payload.employeeId === undefined
+            ...(payload.recordKey === undefined
               ? {}
-              : { employeeId: payload.employeeId }),
+              : { recordKey: payload.recordKey }),
             firstName: payload.firstName,
             lastName: payload.lastName,
             email: payload.email,
           },
           desireIntent: {
-            entityId: 'entity-employee',
+            entityId: 'entity-profile',
             ...(existing === null ? {} : { internalId: existing }),
-            sourceSystem: 'hr',
+            sourceSystem: 'origin',
             sourceExternalId: String(payload.id),
           },
         };
@@ -388,11 +388,11 @@ export function createFixtureProcessReactionRegistry(
               ...operation,
               mappingIntent,
               materializationIntent: {
-                entityId: 'entity-employee',
-                sourceSystem: 'hr',
+                entityId: 'entity-profile',
+                sourceSystem: 'origin',
                 sourceExternalId: String(payload.id),
-                employeeId: payload.employeeId,
-                person: {
+                recordKey: payload.recordKey,
+                identity: {
                   firstName: payload.firstName,
                   lastName: payload.lastName,
                   email: payload.email,
@@ -411,7 +411,7 @@ export function createFixtureProcessReactionRegistry(
 
 interface FixtureEvent {
   id: number;
-  employeeId?: string;
+  recordKey?: string;
   firstName: string;
   lastName: string;
   email: string;
@@ -421,7 +421,7 @@ function parseFixtureEvent(input: unknown): FixtureEvent {
   const parsed = z.object({
     data: z.object({
       id: z.number(),
-      employeeId: z.string().optional(),
+      recordKey: z.string().optional(),
       firstName: z.string(),
       lastName: z.string(),
       email: z.email(),

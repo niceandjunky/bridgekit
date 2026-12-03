@@ -15,10 +15,10 @@ import {
 } from '../../src/contracts/entity-persistence.js';
 import {
   fixtureEntityPersistence,
-  type CanonicalEmployee,
-  type CanonicalPerson,
-  type EmployeeProjection,
-  type PersonProjection,
+  type CanonicalProfile,
+  type CanonicalIdentity,
+  type ProfileProjection,
+  type IdentityProjection,
 } from './fixture-persistence.js';
 
 export class FixtureAppDatabaseClient
@@ -43,54 +43,54 @@ export class FixtureAppDatabaseClient
 
   private readonly database: AppPersistence;
 
-  public async createPerson(
-    projection: PersonProjection,
-  ): Promise<CanonicalPerson> {
-    return this.run('createPerson', () =>
-      this.personRepository.create(this.database, projection));
+  public async createIdentity(
+    projection: IdentityProjection,
+  ): Promise<CanonicalIdentity> {
+    return this.run('createIdentity', () =>
+      this.identityRepository.create(this.database, projection));
   }
 
-  public async loadPerson(id: string): Promise<CanonicalPerson | null> {
-    return this.run('loadPerson', () =>
-      this.personRepository.load(this.database, id));
+  public async loadIdentity(id: string): Promise<CanonicalIdentity | null> {
+    return this.run('loadIdentity', () =>
+      this.identityRepository.load(this.database, id));
   }
 
-  public async updatePersonProjection(
+  public async updateIdentityProjection(
     id: string,
-    projection: PersonProjection,
+    projection: IdentityProjection,
   ): Promise<void> {
-    await this.run('updatePersonProjection', () =>
-      this.personRepository.update(this.database, id, projection));
+    await this.run('updateIdentityProjection', () =>
+      this.identityRepository.update(this.database, id, projection));
   }
 
-  public async createEmployee(
-    projection: EmployeeProjection,
-  ): Promise<CanonicalEmployee> {
-    return this.run('createEmployee', () =>
-      this.employeeRepository.create(this.database, projection));
+  public async createProfile(
+    projection: ProfileProjection,
+  ): Promise<CanonicalProfile> {
+    return this.run('createProfile', () =>
+      this.profileRepository.create(this.database, projection));
   }
 
-  public async loadEmployee(id: string): Promise<CanonicalEmployee | null> {
-    return this.run('loadEmployee', () =>
-      this.employeeRepository.load(this.database, id));
+  public async loadProfile(id: string): Promise<CanonicalProfile | null> {
+    return this.run('loadProfile', () =>
+      this.profileRepository.load(this.database, id));
   }
 
-  public async updateEmployeeProjection(
+  public async updateProfileProjection(
     id: string,
-    projection: Partial<EmployeeProjection>,
+    projection: Partial<ProfileProjection>,
   ): Promise<void> {
-    await this.run('updateEmployeeProjection', () =>
-      this.employeeRepository.update(this.database, id, projection));
+    await this.run('updateProfileProjection', () =>
+      this.profileRepository.update(this.database, id, projection));
   }
 
-  public async softDeletePerson(id: string): Promise<void> {
-    await this.run('softDeletePerson', () =>
-      this.personRepository.softDelete(this.database, id));
+  public async softDeleteIdentity(id: string): Promise<void> {
+    await this.run('softDeleteIdentity', () =>
+      this.identityRepository.softDelete(this.database, id));
   }
 
-  public async softDeleteEmployee(id: string): Promise<void> {
-    await this.run('softDeleteEmployee', () =>
-      this.employeeRepository.softDelete(this.database, id));
+  public async softDeleteProfile(id: string): Promise<void> {
+    await this.run('softDeleteProfile', () =>
+      this.profileRepository.softDelete(this.database, id));
   }
 
   private async run<T>(operation: string, action: () => T): Promise<T> {
@@ -109,35 +109,35 @@ export class FixtureAppDatabaseClient
     }
   }
 
-  private get personRepository(): EntityRepository<
-    CanonicalPerson,
-    PersonProjection
+  private get identityRepository(): EntityRepository<
+    CanonicalIdentity,
+    IdentityProjection
   > {
-    return this.fixtureRepositories.getRepositoryForEntity('Person');
+    return this.fixtureRepositories.getRepositoryForEntity('Identity');
   }
 
-  private get employeeRepository(): EntityRepository<
-    CanonicalEmployee,
-    EmployeeProjection,
-    Partial<EmployeeProjection>
+  private get profileRepository(): EntityRepository<
+    CanonicalProfile,
+    ProfileProjection,
+    Partial<ProfileProjection>
   > {
-    return this.fixtureRepositories.getRepositoryForEntity('Employee');
+    return this.fixtureRepositories.getRepositoryForEntity('Profile');
   }
 }
 
 export class FixtureMockAppClient extends EngineMockAppClient {
-  private readonly people = new Map<string, CanonicalPerson>();
-  private readonly employees = new Map<string, CanonicalEmployee>();
+  private readonly identities = new Map<string, CanonicalIdentity>();
+  private readonly profiles = new Map<string, CanonicalProfile>();
 
   public constructor(fixtures: readonly AppMappingFixture[] = []) {
     super(fixtures);
   }
 
-  public async createPerson(
-    projection: PersonProjection,
-  ): Promise<CanonicalPerson> {
+  public async createIdentity(
+    projection: IdentityProjection,
+  ): Promise<CanonicalIdentity> {
     const now = new Date().toISOString();
-    const person: CanonicalPerson = {
+    const identity: CanonicalIdentity = {
       id: randomUUID(),
       firstName: projection.firstName ?? null,
       lastName: projection.lastName ?? null,
@@ -146,147 +146,147 @@ export class FixtureMockAppClient extends EngineMockAppClient {
       updatedAt: now,
       deletedAt: null,
     };
-    this.people.set(person.id, person);
-    return person;
+    this.identities.set(identity.id, identity);
+    return identity;
   }
 
-  public async loadPerson(id: string): Promise<CanonicalPerson | null> {
-    return this.people.get(id) ?? null;
+  public async loadIdentity(id: string): Promise<CanonicalIdentity | null> {
+    return this.identities.get(id) ?? null;
   }
 
-  public async updatePersonProjection(
+  public async updateIdentityProjection(
     id: string,
-    projection: PersonProjection,
+    projection: IdentityProjection,
   ): Promise<void> {
-    const person = this.people.get(id);
-    if (person === undefined) {
-      throw new Error(`Active Person ${id} was not found`);
+    const identity = this.identities.get(id);
+    if (identity === undefined) {
+      throw new Error(`Active Identity ${id} was not found`);
     }
-    this.people.set(id, {
-      ...person,
+    this.identities.set(id, {
+      ...identity,
       ...projection,
       updatedAt: new Date().toISOString(),
     });
   }
 
-  public async createEmployee(
-    projection: EmployeeProjection,
-  ): Promise<CanonicalEmployee> {
-    if (!this.hasActivePerson(projection.personId)) {
-      throw new Error(`Active Person ${projection.personId} was not found`);
+  public async createProfile(
+    projection: ProfileProjection,
+  ): Promise<CanonicalProfile> {
+    if (!this.hasActiveIdentity(projection.identityId)) {
+      throw new Error(`Active Identity ${projection.identityId} was not found`);
     }
     if (
-      projection.managerEmployeeId !== undefined &&
-      projection.managerEmployeeId !== null &&
-      !this.hasActiveEmployee(projection.managerEmployeeId)
+      projection.managerProfileId !== undefined &&
+      projection.managerProfileId !== null &&
+      !this.hasActiveProfile(projection.managerProfileId)
     ) {
       throw new Error(
-        `Active Employee ${projection.managerEmployeeId} was not found`,
+        `Active Profile ${projection.managerProfileId} was not found`,
       );
     }
     const now = new Date().toISOString();
-    const employee: CanonicalEmployee = {
+    const profile: CanonicalProfile = {
       id: randomUUID(),
-      employeeId: projection.employeeId?.trim().toLowerCase() ?? null,
-      personId: projection.personId,
-      managerEmployeeId: projection.managerEmployeeId ?? null,
+      recordKey: projection.recordKey?.trim().toLowerCase() ?? null,
+      identityId: projection.identityId,
+      managerProfileId: projection.managerProfileId ?? null,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,
     };
-    this.employees.set(employee.id, employee);
-    return employee;
+    this.profiles.set(profile.id, profile);
+    return profile;
   }
 
-  public async loadEmployee(id: string): Promise<CanonicalEmployee | null> {
-    return this.employees.get(id) ?? null;
+  public async loadProfile(id: string): Promise<CanonicalProfile | null> {
+    return this.profiles.get(id) ?? null;
   }
 
-  public async updateEmployeeProjection(
+  public async updateProfileProjection(
     id: string,
-    projection: Partial<EmployeeProjection>,
+    projection: Partial<ProfileProjection>,
   ): Promise<void> {
-    const employee = this.employees.get(id);
-    if (employee === undefined || employee.deletedAt !== null) {
-      throw new Error(`Active Employee ${id} was not found`);
+    const profile = this.profiles.get(id);
+    if (profile === undefined || profile.deletedAt !== null) {
+      throw new Error(`Active Profile ${id} was not found`);
     }
     if (
-      projection.personId !== undefined &&
-      !this.hasActivePerson(projection.personId)
+      projection.identityId !== undefined &&
+      !this.hasActiveIdentity(projection.identityId)
     ) {
-      throw new Error(`Active Person ${projection.personId} was not found`);
+      throw new Error(`Active Identity ${projection.identityId} was not found`);
     }
     if (
-      projection.managerEmployeeId !== undefined &&
-      projection.managerEmployeeId !== null &&
-      !this.hasActiveEmployee(projection.managerEmployeeId)
+      projection.managerProfileId !== undefined &&
+      projection.managerProfileId !== null &&
+      !this.hasActiveProfile(projection.managerProfileId)
     ) {
       throw new Error(
-        `Active Employee ${projection.managerEmployeeId} was not found`,
+        `Active Profile ${projection.managerProfileId} was not found`,
       );
     }
-    this.employees.set(id, {
-      ...employee,
+    this.profiles.set(id, {
+      ...profile,
       ...projection,
-      ...(projection.employeeId === undefined
+      ...(projection.recordKey === undefined
         ? {}
         : {
-            employeeId: projection.employeeId?.trim().toLowerCase() ?? null,
+            recordKey: projection.recordKey?.trim().toLowerCase() ?? null,
           }),
       updatedAt: new Date().toISOString(),
     });
   }
 
-  public async softDeletePerson(id: string): Promise<void> {
-    const person = this.people.get(id);
-    if (person === undefined || person.deletedAt !== null) {
-      throw new Error(`Active Person ${id} was not found`);
+  public async softDeleteIdentity(id: string): Promise<void> {
+    const identity = this.identities.get(id);
+    if (identity === undefined || identity.deletedAt !== null) {
+      throw new Error(`Active Identity ${id} was not found`);
     }
-    const hasRole = [...this.employees.values()].some(
-      (employee) => employee.personId === id && employee.deletedAt === null,
+    const hasRole = [...this.profiles.values()].some(
+      (profile) => profile.identityId === id && profile.deletedAt === null,
     );
-    if (hasRole || this.hasActiveMapping('entity-person', id)) {
+    if (hasRole || this.hasActiveMapping('entity-identity', id)) {
       throw new AppClientError(
-        'softDeletePerson',
+        'softDeleteIdentity',
         'CONSTRAINT_VIOLATION',
-        new Error(`Person ${id} still has an active role or System Mapping`),
+        new Error(`Identity ${id} still has an active role or System Mapping`),
       );
     }
-    this.people.set(id, {
-      ...person,
+    this.identities.set(id, {
+      ...identity,
       deletedAt: new Date().toISOString(),
     });
   }
 
-  public async softDeleteEmployee(id: string): Promise<void> {
-    const employee = this.employees.get(id);
-    if (employee === undefined || employee.deletedAt !== null) {
-      throw new Error(`Active Employee ${id} was not found`);
+  public async softDeleteProfile(id: string): Promise<void> {
+    const profile = this.profiles.get(id);
+    if (profile === undefined || profile.deletedAt !== null) {
+      throw new Error(`Active Profile ${id} was not found`);
     }
-    const hasRole = [...this.employees.values()].some(
+    const hasRole = [...this.profiles.values()].some(
       (candidate) =>
-        candidate.managerEmployeeId === id && candidate.deletedAt === null,
+        candidate.managerProfileId === id && candidate.deletedAt === null,
     );
-    if (hasRole || this.hasActiveMapping('entity-employee', id)) {
+    if (hasRole || this.hasActiveMapping('entity-profile', id)) {
       throw new AppClientError(
-        'softDeleteEmployee',
+        'softDeleteProfile',
         'CONSTRAINT_VIOLATION',
-        new Error(`Employee ${id} still has an active role or System Mapping`),
+        new Error(`Profile ${id} still has an active role or System Mapping`),
       );
     }
-    this.employees.set(id, {
-      ...employee,
+    this.profiles.set(id, {
+      ...profile,
       deletedAt: new Date().toISOString(),
     });
   }
 
-  private hasActivePerson(id: string): boolean {
-    const person = this.people.get(id);
-    return person !== undefined && person.deletedAt === null;
+  private hasActiveIdentity(id: string): boolean {
+    const identity = this.identities.get(id);
+    return identity !== undefined && identity.deletedAt === null;
   }
 
-  private hasActiveEmployee(id: string): boolean {
-    const employee = this.employees.get(id);
-    return employee !== undefined && employee.deletedAt === null;
+  private hasActiveProfile(id: string): boolean {
+    const profile = this.profiles.get(id);
+    return profile !== undefined && profile.deletedAt === null;
   }
 }

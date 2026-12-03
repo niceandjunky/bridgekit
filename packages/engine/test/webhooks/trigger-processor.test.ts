@@ -80,9 +80,9 @@ function adapter(
     },
     transform() {
       return {
-        operation: 'learning.createEmployee',
+        operation: 'destination.createProfile',
         payload: {
-          employeeId: 'employee-1',
+          recordKey: 'profile-1',
           firstName: 'Avery',
           lastName: 'Stone',
           email: 'avery@example.test',
@@ -134,7 +134,7 @@ describe('TriggerProcessor', () => {
 
   it('atomically records the complete Action set without delivering', async () => {
     const system = uniqueSystem();
-    registerAdapter(system, 'created', adapter('learning'));
+    registerAdapter(system, 'created', adapter('destination'));
     registerAdapter(system, 'created', adapter('payroll'));
     const id = insertTrigger(system, 'created');
 
@@ -156,16 +156,16 @@ describe('TriggerProcessor', () => {
     `).all(id)).toEqual([
       {
         action_index: 0,
-        target_system: 'learning',
-        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
-        operation: 'learning.createEmployee',
+        target_system: 'destination',
+        transformed_payload: '{"recordKey":"profile-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
+        operation: 'destination.createProfile',
         status: 'PENDING',
       },
       {
         action_index: 1,
         target_system: 'payroll',
-        transformed_payload: '{"employeeId":"employee-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
-        operation: 'learning.createEmployee',
+        transformed_payload: '{"recordKey":"profile-1","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
+        operation: 'destination.createProfile',
         status: 'PENDING',
       },
     ]);
@@ -173,11 +173,11 @@ describe('TriggerProcessor', () => {
       .toEqual([]);
   });
 
-  it('supersedes only obsolete pending Actions for a newer HR event', async () => {
+  it('supersedes only obsolete pending Actions for a newer Origin event', async () => {
     const event = uniqueSystem();
-    registerAdapter('hr', event, {
+    registerAdapter('origin', event, {
       name: `${event}-adapter`,
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       prepare(trigger) {
         return trigger.payload;
       },
@@ -186,12 +186,12 @@ describe('TriggerProcessor', () => {
           data: { id: number; email: string };
         };
         return {
-          operation: 'learning.updateEmployee',
-          targetId: 'learning-401',
+          operation: 'destination.updateProfile',
+          targetId: 'destination-401',
           desireIntent: {
-            entityId: 'entity-employee',
-            internalId: 'employee-401',
-            sourceSystem: 'hr',
+            entityId: 'entity-profile',
+            internalId: 'profile-401',
+            sourceSystem: 'origin',
             sourceExternalId: String(payload.data.id),
             sourceVersion: {
               kind: 'timestamp',
@@ -202,16 +202,16 @@ describe('TriggerProcessor', () => {
           },
           payload: { email: payload.data.email },
           mappingIntent: {
-            entityId: 'entity-employee',
-            internalId: 'employee-401',
-            targetSystem: 'learning',
-            sourceSystem: 'hr',
+            entityId: 'entity-profile',
+            internalId: 'profile-401',
+            targetSystem: 'destination',
+            sourceSystem: 'origin',
             sourceExternalId: String(payload.data.id),
           },
         };
       },
     });
-    const first = insertTrigger('hr', event, {
+    const first = insertTrigger('origin', event, {
       data: {
         id: 401,
         email: 'first@example.com',
@@ -227,7 +227,7 @@ describe('TriggerProcessor', () => {
     });
 
     await processor.processPending();
-    const second = insertTrigger('hr', event, {
+    const second = insertTrigger('origin', event, {
       data: {
         id: 401,
         email: 'second@example.com',
@@ -235,7 +235,7 @@ describe('TriggerProcessor', () => {
       },
     });
     await processor.processPending();
-    const stale = insertTrigger('hr', event, {
+    const stale = insertTrigger('origin', event, {
       data: {
         id: 401,
         email: 'stale@example.com',
@@ -274,39 +274,39 @@ describe('TriggerProcessor', () => {
 
   it('rejects a versionless event behind a complete snapshot', async () => {
     const event = uniqueSystem();
-    registerAdapter('hr', event, {
+    registerAdapter('origin', event, {
       name: `${event}-adapter`,
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       prepare(trigger) {
         return trigger.payload;
       },
       transform() {
         return {
-          operation: 'learning.updateEmployee',
-          targetId: 'learning-402',
+          operation: 'destination.updateProfile',
+          targetId: 'destination-402',
           payload: { email: 'webhook@example.com' },
           desireIntent: {
-            entityId: 'entity-employee',
-            internalId: 'employee-402',
-            sourceSystem: 'hr',
+            entityId: 'entity-profile',
+            internalId: 'profile-402',
+            sourceSystem: 'origin',
             sourceExternalId: '402',
           },
         };
       },
     });
     db.recordDesireObservation({
-      entityId: 'entity-employee',
-      internalId: 'employee-402',
-      sourceSystemId: 'hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-402',
+      sourceSystemId: 'origin',
       sourceExternalId: '402',
-      targetSystemId: 'learning',
+      targetSystemId: 'destination',
       observedAt: '2026-11-30T06:00:00.000Z',
       completeSnapshot: true,
       desiredSignature: JSON.stringify({
         email: 'snapshot@example.com',
       }),
     });
-    const transactionId = insertTrigger('hr', event, {
+    const transactionId = insertTrigger('origin', event, {
       data: { id: 402, email: 'webhook@example.com' },
     });
 
@@ -327,11 +327,11 @@ describe('TriggerProcessor', () => {
 
   it('rejects an incomparable version-kind change for one source record', () => {
     expect(db.recordDesireObservation({
-      entityId: 'entity-employee',
-      internalId: 'employee-409',
-      sourceSystemId: 'hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-409',
+      sourceSystemId: 'origin',
       sourceExternalId: '409',
-      targetSystemId: 'learning',
+      targetSystemId: 'destination',
       sourceVersion: { kind: 'integer', value: '5' },
       observedAt: '2026-11-29T06:00:00.000Z',
       completeSnapshot: false,
@@ -339,11 +339,11 @@ describe('TriggerProcessor', () => {
     }).accepted).toBe(true);
 
     expect(db.recordDesireObservation({
-      entityId: 'entity-employee',
-      internalId: 'employee-409',
-      sourceSystemId: 'hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-409',
+      sourceSystemId: 'origin',
       sourceExternalId: '409',
-      targetSystemId: 'learning',
+      targetSystemId: 'destination',
       sourceVersion: {
         kind: 'timestamp',
         value: '2026-11-30T06:00:00.000Z',
@@ -364,17 +364,17 @@ describe('TriggerProcessor', () => {
 
   it('keeps all Actions from one observation on the same generation', async () => {
     const event = uniqueSystem();
-    registerAdapter('hr', event, {
+    registerAdapter('origin', event, {
       name: `${event}-batch`,
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       prepare(trigger) {
         return trigger.payload;
       },
       transform() {
         const desireIntent = {
-          entityId: 'entity-employee',
-          internalId: 'employee-403',
-          sourceSystem: 'hr',
+          entityId: 'entity-profile',
+          internalId: 'profile-403',
+          sourceSystem: 'origin',
           sourceExternalId: '403',
           sourceVersion: {
             kind: 'timestamp',
@@ -383,21 +383,21 @@ describe('TriggerProcessor', () => {
         };
         return [
           {
-            operation: 'learning.updateEmployee',
-            targetId: 'learning-403',
+            operation: 'destination.updateProfile',
+            targetId: 'destination-403',
             payload: { email: 'new@example.com' },
             desireIntent,
           },
           {
-            operation: 'learning.updateEmployee',
-            targetId: 'learning-403',
+            operation: 'destination.updateProfile',
+            targetId: 'destination-403',
             payload: { department: 'Research' },
             desireIntent,
           },
         ];
       },
     });
-    const transactionId = insertTrigger('hr', event, {
+    const transactionId = insertTrigger('origin', event, {
       data: { id: 403, email: 'new@example.com', department: 'Research' },
     });
 
@@ -423,25 +423,25 @@ describe('TriggerProcessor', () => {
   it('persists a Process Reaction batch as one complete Action set', async () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', {
-      name: 'learning-batch',
-      targetSystem: 'learning',
+      name: 'destination-batch',
+      targetSystem: 'destination',
       async prepare(trigger) {
         return trigger.payload;
       },
       transform() {
         return [
           {
-            operation: 'learning.createEmployee',
+            operation: 'destination.createProfile',
             payload: {
-              employeeId: 'employee-1',
+              recordKey: 'profile-1',
               firstName: 'Avery',
               lastName: 'Stone',
               email: 'avery@example.test',
             },
           },
           {
-            operation: 'learning.updateEmployee',
-            targetId: 'learning-2',
+            operation: 'destination.updateProfile',
+            targetId: 'destination-2',
             payload: {
               email: 'jordan.updated@example.test',
             },
@@ -467,13 +467,13 @@ describe('TriggerProcessor', () => {
     `).all(id)).toEqual([
       {
         action_index: 0,
-        operation: 'learning.createEmployee',
+        operation: 'destination.createProfile',
         target_id: null,
       },
       {
         action_index: 1,
-        operation: 'learning.updateEmployee',
-        target_id: 'learning-2',
+        operation: 'destination.updateProfile',
+        target_id: 'destination-2',
       },
     ]);
   });
@@ -484,7 +484,7 @@ describe('TriggerProcessor', () => {
     processReactionRegistry.register({
       sourceSystem: system,
       event: 'created',
-    }, adapter('learning'));
+    }, adapter('destination'));
     const id = insertTrigger(system, 'created');
 
     const processor = new TriggerProcessor(db, {
@@ -500,8 +500,8 @@ describe('TriggerProcessor', () => {
       WHERE transaction_id = ?
     `).all(id)).toEqual([{
       action_index: 0,
-      target_system: 'learning',
-      operation: 'learning.createEmployee',
+      target_system: 'destination',
+      operation: 'destination.createProfile',
     }]);
   });
 
@@ -520,7 +520,7 @@ describe('TriggerProcessor', () => {
     });
     registerAdapter(system, 'created', {
       name: 'host-provision-member',
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       async prepare() {
         return {};
       },
@@ -556,7 +556,7 @@ describe('TriggerProcessor', () => {
     `).get(id)).toEqual({ count: 0 });
   });
 
-  it('persists a valid registered non-Employee operation', async () => {
+  it('persists a valid registered non-Profile operation', async () => {
     const system = uniqueSystem();
     const operationRegistry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
@@ -571,14 +571,14 @@ describe('TriggerProcessor', () => {
     });
     registerAdapter(system, 'created', {
       name: 'host-provision-member',
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       async prepare() {
         return {};
       },
       transform() {
         return {
           operation: 'host.provisionMember',
-          targetId: 'learning-member-42',
+          targetId: 'destination-member-42',
           payload: { memberId: 'member-42' },
         };
       },
@@ -599,26 +599,26 @@ describe('TriggerProcessor', () => {
       WHERE transaction_id = ?
     `).get(id)).toEqual({
       operation: 'host.provisionMember',
-      target_id: 'learning-member-42',
+      target_id: 'destination-member-42',
       transformed_payload: '{"memberId":"member-42"}',
       status: 'PENDING',
     });
   });
 
-  it('rejects a target identifier on legacy createEmployee output', async () => {
+  it('rejects a target identifier on legacy createProfile output', async () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', {
       name: 'invalid-create-target',
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       async prepare() {
         return {};
       },
       transform() {
         return {
-          operation: 'learning.createEmployee',
+          operation: 'destination.createProfile',
           targetId: 'unexpected-target',
           payload: {
-            employeeId: 'employee-1',
+            recordKey: 'profile-1',
             firstName: 'Avery',
             lastName: 'Stone',
             email: 'avery@example.test',
@@ -644,7 +644,7 @@ describe('TriggerProcessor', () => {
 
   it('does not commit a partial Action set when one Adapter fails', async () => {
     const system = uniqueSystem();
-    registerAdapter(system, 'created', adapter('a-learning'));
+    registerAdapter(system, 'created', adapter('a-destination'));
     registerAdapter(system, 'created', {
       name: 'broken',
       targetSystem: 'b-payroll',
@@ -652,7 +652,7 @@ describe('TriggerProcessor', () => {
         throw new Error('temporarily unavailable');
       },
       transform() {
-        return { operation: 'learning.createEmployee', payload: {} };
+        return { operation: 'destination.createProfile', payload: {} };
       },
     });
     const id = insertTrigger(system, 'created');
@@ -678,10 +678,10 @@ describe('TriggerProcessor', () => {
   });
 
   it('rolls back canonical materialization when Action persistence fails', async () => {
-    const id = insertTrigger('hr', 'new-employee-joins', {
+    const id = insertTrigger('origin', 'record-created', {
       data: {
         id: 42,
-        employeeId: 'employee-42',
+        recordKey: 'profile-42',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -703,14 +703,14 @@ describe('TriggerProcessor', () => {
       entityPersistence: fixtureEntityPersistence,
     }).processPending();
 
-    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+    expect(db.prepare('SELECT COUNT(*) AS count FROM identities').get())
       .toEqual({ count: 0 });
-    expect(db.prepare('SELECT COUNT(*) AS count FROM employees').get())
+    expect(db.prepare('SELECT COUNT(*) AS count FROM profiles').get())
       .toEqual({ count: 0 });
     expect(db.prepare(`
       SELECT COUNT(*) AS count
       FROM mappings
-      WHERE entity_id = 'entity-employee' AND external_id = '42'
+      WHERE entity_id = 'entity-profile' AND external_id = '42'
     `).get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM actions').get())
       .toEqual({ count: 0 });
@@ -724,15 +724,15 @@ describe('TriggerProcessor', () => {
       entityPersistence: fixtureEntityPersistence,
     }).processPending();
 
-    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+    expect(db.prepare('SELECT COUNT(*) AS count FROM identities').get())
       .toEqual({ count: 1 });
-    expect(db.prepare('SELECT COUNT(*) AS count FROM employees').get())
+    expect(db.prepare('SELECT COUNT(*) AS count FROM profiles').get())
       .toEqual({ count: 1 });
     expect(db.prepare(`
       SELECT internal_id, external_id
       FROM mappings
-      WHERE entity_id = 'entity-employee'
-        AND system_id = 'system-hr'
+      WHERE entity_id = 'entity-profile'
+        AND system_id = 'system-origin'
         AND external_id = '42'
         AND state = 'MAPPED'
     `).all()).toHaveLength(1);
@@ -748,30 +748,30 @@ describe('TriggerProcessor', () => {
   it('uses a host-supplied materializer through the public persistence seam', async () => {
     db.prepare(`
       INSERT OR IGNORE INTO systems (id, name, type)
-      VALUES ('system-hr', 'HR', 'postgres')
+      VALUES ('system-origin', 'Origin', 'postgres')
     `).run();
     db.prepare(`
       INSERT OR IGNORE INTO entities (id, name, zod_schema)
-      VALUES ('entity-employee', 'Employee', '{}')
+      VALUES ('entity-profile', 'Profile', '{}')
     `).run();
     const materialize = vi.fn(() => ({
-      internalId: 'host-employee-42',
+      internalId: 'host-profile-42',
     }));
     const entityPersistence = createEntityPersistenceContribution({
       mappingSystemIds: {
-        hr: 'system-hr',
+        origin: 'system-origin',
       },
       materializers: [{
-        name: 'HostEmployeeMaterializer',
-        entity: 'Employee',
-        entityId: 'entity-employee',
+        name: 'HostProfileMaterializer',
+        entity: 'Profile',
+        entityId: 'entity-profile',
         materialize,
       }],
     });
-    const id = insertTrigger('hr', 'new-employee-joins', {
+    const id = insertTrigger('origin', 'record-created', {
       data: {
         id: 42,
-        employeeId: 'employee-42',
+        recordKey: 'profile-42',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -790,7 +790,7 @@ describe('TriggerProcessor', () => {
     expect(materialize).toHaveBeenCalledOnce();
     expect(materialize).toHaveBeenCalledWith(
       expect.objectContaining({
-        entityId: 'entity-employee',
+        entityId: 'entity-profile',
         sourceExternalId: '42',
       }),
       expect.objectContaining({
@@ -800,13 +800,13 @@ describe('TriggerProcessor', () => {
     expect(db.prepare(`
       SELECT internal_id, external_id
       FROM mappings
-      WHERE entity_id = 'entity-employee'
-        AND system_id = 'system-hr'
+      WHERE entity_id = 'entity-profile'
+        AND system_id = 'system-origin'
     `).get()).toEqual({
-      internal_id: 'host-employee-42',
+      internal_id: 'host-profile-42',
       external_id: '42',
     });
-    expect(db.prepare('SELECT COUNT(*) AS count FROM people').get())
+    expect(db.prepare('SELECT COUNT(*) AS count FROM identities').get())
       .toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?')
       .get(id)).toEqual({ count: 1 });
@@ -816,7 +816,7 @@ describe('TriggerProcessor', () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', {
       name: 'eventually-ready',
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       async prepare() {
         if (prepared === false) {
           prepared = true;
@@ -830,9 +830,9 @@ describe('TriggerProcessor', () => {
       },
       transform() {
         return {
-          operation: 'learning.createEmployee',
+          operation: 'destination.createProfile',
           payload: {
-            employeeId: 'employee-1',
+            recordKey: 'profile-1',
             firstName: 'Avery',
             lastName: 'Stone',
             email: 'avery@example.test',
@@ -863,7 +863,7 @@ describe('TriggerProcessor', () => {
     const terminal = uniqueSystem();
     registerAdapter(terminal, 'created', {
       name: 'invalid',
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       async prepare() {
         throw new AppClientError(
           'resolveMapping',
@@ -872,7 +872,7 @@ describe('TriggerProcessor', () => {
         );
       },
       transform() {
-        return { operation: 'learning.createEmployee', payload: {} };
+        return { operation: 'destination.createProfile', payload: {} };
       },
     });
     const invalid = insertTrigger(terminal, 'created');
@@ -880,7 +880,7 @@ describe('TriggerProcessor', () => {
     const transform = uniqueSystem();
     registerAdapter(transform, 'created', {
       name: 'transform-fails',
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       async prepare() {
         return {};
       },
@@ -913,12 +913,12 @@ describe('TriggerProcessor', () => {
     const system = uniqueSystem();
     registerAdapter(system, 'created', {
       name: 'unavailable',
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       async prepare() {
         throw new Error('database unavailable');
       },
       transform() {
-        return { operation: 'learning.createEmployee', payload: {} };
+        return { operation: 'destination.createProfile', payload: {} };
       },
     });
     const id = insertTrigger(system, 'created');
@@ -965,7 +965,7 @@ describe('TriggerProcessor', () => {
 
   it('continues the batch after invalid Trigger JSON and records it terminally failed', async () => {
     const system = uniqueSystem();
-    registerAdapter(system, 'created', adapter('learning'));
+    registerAdapter(system, 'created', adapter('destination'));
     const bad = insertTrigger(system, 'created', undefined, 'not-json');
     const good = insertTrigger(system, 'created');
 
@@ -986,7 +986,7 @@ describe('TriggerProcessor', () => {
 
   it('reclaims stale processing claims but leaves fresh claims alone', async () => {
     const system = uniqueSystem();
-    registerAdapter(system, 'created', adapter('learning'));
+    registerAdapter(system, 'created', adapter('destination'));
     const stale = insertTrigger(system, 'created');
     const fresh = insertTrigger(system, 'created');
     db.prepare(`

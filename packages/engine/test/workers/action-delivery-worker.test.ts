@@ -45,28 +45,28 @@ function workerData(
   };
 }
 
-function seedPendingLearningAction(): void {
+function seedPendingDestinationAction(): void {
   const db = initializeDatabase(testDbPath);
   const logger = new TARLogger();
-  logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+  logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
   logger.logAction(
     db,
     'transaction-1',
     0,
-    'learning',
+    'destination',
     {
-      employeeId: 'employee-1',
+      recordKey: 'profile-1',
       firstName: 'Avery',
       lastName: 'Stone',
       email: 'avery@example.test',
     },
-    'learning.createEmployee',
+    'destination.createProfile',
   );
   logger.updateTriggerStatus(db, 'transaction-1', 'processed');
   db.close();
 }
 
-function expectLearningActionUnclaimed(): void {
+function expectDestinationActionUnclaimed(): void {
   const db = initializeDatabase(testDbPath);
   expect(db.prepare(`
     SELECT status, delivery_attempts
@@ -175,16 +175,16 @@ describe('runActionDeliveryWorker', () => {
   });
 
   it('rejects missing Driver contribution data before claiming an Action', async () => {
-    seedPendingLearningAction();
+    seedPendingDestinationAction();
 
     await expect(runActionDeliveryWorker({
       dbPath: testDbPath,
       driver: 'sqlite',
       systemConnections: {
-        learning: {
+        destination: {
           type: 'api',
-          apiUrl: 'https://learning.example.test/api',
-          apiToken: 'learning-token',
+          apiUrl: 'https://destination.example.test/api',
+          apiToken: 'destination-token',
         },
       },
       // @ts-expect-error Exercise validation of incomplete worker data.
@@ -194,25 +194,25 @@ describe('runActionDeliveryWorker', () => {
       actionDeliveryMaxAttempts: 3,
       stuckThresholdSeconds: 300,
       systemConnectionAvailability: {
-        learning: { status: 'connected' },
+        destination: { status: 'connected' },
       },
       mappingSystemIds: {},
       operationContracts:
         createFixtureActionOperationRegistry().serialize(),
     })).rejects.toThrow();
 
-    expectLearningActionUnclaimed();
+    expectDestinationActionUnclaimed();
   });
 
   it('reconstructs contributed Drivers and delivers a durable custom Action', async () => {
     const db = initializeDatabase(testDbPath);
     const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
     logger.logAction(
       db,
       'transaction-1',
       0,
-      'learning',
+      'destination',
       { memberId: 'member-42' },
       'host.provisionMember',
     );
@@ -230,16 +230,16 @@ describe('runActionDeliveryWorker', () => {
 
     expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
-        learning: {
+        destination: {
           type: 'api',
-          apiUrl: 'https://learning.example.test/api',
-          apiToken: 'learning-token',
+          apiUrl: 'https://destination.example.test/api',
+          apiToken: 'destination-token',
         },
       },
       actionDeliveryDriverModules: [contributionModule],
       mockOutbound: false,
       systemConnectionAvailability: {
-        learning: { status: 'connected' },
+        destination: { status: 'connected' },
       },
       operationContracts: operationRegistry.serialize(),
     }))).toBe(1);
@@ -267,33 +267,33 @@ describe('runActionDeliveryWorker', () => {
   it('delivers durable Actions independently of Trigger Processing', async () => {
     const db = initializeDatabase(testDbPath);
     const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
     logger.logAction(
       db,
       'transaction-1',
       0,
-      'learning',
+      'destination',
       {
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      'learning.createEmployee',
+      'destination.createProfile',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
 
     expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
-        learning: {
+        destination: {
           type: 'api',
-          apiUrl: 'https://learning.example.test/api',
+          apiUrl: 'https://destination.example.test/api',
           apiToken: 'secret',
         },
       },
       systemConnectionAvailability: {
-        learning: { status: 'connected' },
+        destination: { status: 'connected' },
       },
     }))).toBe(1);
 
@@ -317,19 +317,19 @@ describe('runActionDeliveryWorker', () => {
   it('records one durable attempt without hiding a retryable write retry', async () => {
     const db = initializeDatabase(testDbPath);
     const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
     logger.logAction(
       db,
       'transaction-1',
       0,
-      'learning',
+      'destination',
       {
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      'learning.createEmployee',
+      'destination.createProfile',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
@@ -342,15 +342,15 @@ describe('runActionDeliveryWorker', () => {
 
     expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
-        learning: {
+        destination: {
           type: 'api',
-          apiUrl: 'https://learning.example.test/api',
+          apiUrl: 'https://destination.example.test/api',
           apiToken: 'secret',
         },
       },
       mockOutbound: false,
       systemConnectionAvailability: {
-        learning: { status: 'connected' },
+        destination: { status: 'connected' },
       },
     }))).toBe(1);
 
@@ -380,24 +380,24 @@ describe('runActionDeliveryWorker', () => {
   it('constructs OAuth drivers without credentials in worker data', async () => {
     const db = initializeDatabase(testDbPath);
     const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
     logger.logAction(
       db,
       'transaction-1',
       0,
-      'learning',
+      'destination',
       {
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      'learning.createEmployee',
+      'destination.createProfile',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
     const fetchRequest = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ id: 'learning-1' }), { status: 201 }),
+      new Response(JSON.stringify({ id: 'destination-1' }), { status: 201 }),
     );
     const oauthDriverModule = new URL(
       '../support/fixture-oauth-driver.ts',
@@ -406,22 +406,22 @@ describe('runActionDeliveryWorker', () => {
 
     expect(await runActionDeliveryWorker(workerData({
       systemConnections: {
-        learning: {
+        destination: {
           type: 'api',
-          apiUrl: 'https://learning.example.test/api',
-          apiToken: 'learning-token',
+          apiUrl: 'https://destination.example.test/api',
+          apiToken: 'destination-token',
         },
       },
       actionDeliveryDriverModules: [oauthDriverModule],
       mockOutbound: false,
       systemConnectionAvailability: {
-        learning: { status: 'connected' },
+        destination: { status: 'connected' },
       },
     }))).toBe(1);
 
     expect(fetchRequest).toHaveBeenCalledOnce();
     expect(fetchRequest).toHaveBeenCalledWith(
-      'https://learning.example.test/api/employees',
+      'https://destination.example.test/api/profiles',
       expect.objectContaining({
         headers: expect.objectContaining({
           Authorization: 'Bearer worker-access-token',
@@ -456,13 +456,13 @@ describe('runActionDeliveryWorker', () => {
   });
 
   it('rejects malformed Driver contribution data before claiming an Action', async () => {
-    seedPendingLearningAction();
+    seedPendingDestinationAction();
     const malformedContributionModule = `data:text/javascript,${
       encodeURIComponent(`
         export default {
           drivers: [{
-            name: 'malformed-learning',
-            system: 'learning',
+            name: 'malformed-destination',
+            system: 'destination',
             connectionType: 'api',
             requiredRuntimeConfiguration: [],
             factory: 'not-a-function'
@@ -473,42 +473,42 @@ describe('runActionDeliveryWorker', () => {
 
     await expect(runActionDeliveryWorker(workerData({
       systemConnections: {
-        learning: {
+        destination: {
           type: 'api',
-          apiUrl: 'https://learning.example.test/api',
-          apiToken: 'learning-token',
+          apiUrl: 'https://destination.example.test/api',
+          apiToken: 'destination-token',
         },
       },
       actionDeliveryDriverModules: [malformedContributionModule],
       systemConnectionAvailability: {
-        learning: { status: 'connected' },
+        destination: { status: 'connected' },
       },
     }))).rejects.toThrow('must be a function');
 
-    expectLearningActionUnclaimed();
+    expectDestinationActionUnclaimed();
   });
 
   it('rejects a Driver contribution with no Drivers before claiming an Action', async () => {
-    seedPendingLearningAction();
+    seedPendingDestinationAction();
     const emptyContributionModule = `data:text/javascript,${
       encodeURIComponent('export default { drivers: [] };')
     }`;
 
     await expect(runActionDeliveryWorker(workerData({
       systemConnections: {
-        learning: {
+        destination: {
           type: 'api',
-          apiUrl: 'https://learning.example.test/api',
-          apiToken: 'learning-token',
+          apiUrl: 'https://destination.example.test/api',
+          apiToken: 'destination-token',
         },
       },
       actionDeliveryDriverModules: [emptyContributionModule],
       systemConnectionAvailability: {
-        learning: { status: 'connected' },
+        destination: { status: 'connected' },
       },
     }))).rejects.toThrow('must declare at least one Driver');
 
-    expectLearningActionUnclaimed();
+    expectDestinationActionUnclaimed();
   });
 
   it('rejects missing worker configuration without opening persistence', async () => {
@@ -522,19 +522,19 @@ describe('runActionDeliveryWorker', () => {
   it('records an explicit failure for an unsupported configured capability', async () => {
     const db = initializeDatabase(testDbPath);
     const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'hr', 'created', 'source-1', {});
+    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
     logger.logAction(
       db,
       'transaction-1',
       0,
       'booking',
       {
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      'learning.createEmployee',
+      'destination.createProfile',
     );
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();

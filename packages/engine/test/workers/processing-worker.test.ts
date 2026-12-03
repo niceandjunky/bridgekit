@@ -136,7 +136,7 @@ describe('runProcessingWorker', () => {
     });
   });
 
-  it('processes a production HR trigger into a durable Action without delivery', async () => {
+  it('processes a production Origin trigger into a durable Action without delivery', async () => {
     const db = initializeDatabase(
       testDbPath,
       getFixtureRegistry(),
@@ -146,13 +146,13 @@ describe('runProcessingWorker', () => {
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, idempotency_key
       ) VALUES (
-        'transaction-1', 'hr', 'new-employee-joins', 'event-1', ?, 'transaction-1#trigger'
+        'transaction-1', 'origin', 'record-created', 'event-1', ?, 'transaction-1#trigger'
       )
     `).run(JSON.stringify({
       specversion: '1.0',
       data: {
         id: 1,
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -201,10 +201,10 @@ describe('runProcessingWorker', () => {
     expect(trigger.status).toBe('processed');
     expect(action).toMatchObject({
       status: 'PENDING',
-      operation: 'learning.createEmployee',
+      operation: 'destination.createProfile',
     });
     expect(JSON.parse(action.transformed_payload)).toMatchObject({
-      employeeId: 'employee-1',
+      recordKey: 'profile-1',
     });
   });
 

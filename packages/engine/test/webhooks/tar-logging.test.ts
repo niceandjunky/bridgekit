@@ -96,9 +96,9 @@ const testAdapter: ProcessReaction = {
   },
   transform() {
     return {
-      operation: 'learning.createEmployee',
+      operation: 'destination.createProfile',
       payload: {
-        employeeId: 'emp-123',
+        recordKey: 'emp-123',
         firstName: 'Jane',
         lastName: 'Doe',
         email: 'jane.doe@example.com',
@@ -110,14 +110,14 @@ const testAdapter: ProcessReaction = {
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.hr.employee.joined',
-    source: 'https://example.com/hr',
+    type: 'com.origin.profile.joined',
+    source: 'https://example.com/origin',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
     data: {
       id: 123,
-      employeeId: 'emp-123',
+      recordKey: 'emp-123',
       firstName: 'Jane',
       lastName: 'Doe',
       email: 'jane.doe@example.com',
@@ -137,7 +137,7 @@ describe('TAR Logging', () => {
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeAll(() => {
-    registerAdapter('hr', 'new-employee-joins', testAdapter);
+    registerAdapter('origin', 'record-created', testAdapter);
   });
 
   beforeEach(() => {
@@ -147,7 +147,7 @@ describe('TAR Logging', () => {
 
     const config: WebhookHandlerConfig = {
       webhookSecrets: {
-        hr: TEST_SECRET,
+        origin: TEST_SECRET,
       },
     };
 
@@ -168,8 +168,8 @@ describe('TAR Logging', () => {
   async function ingest(event: Record<string, unknown>) {
     const signature = signPayload(event, TEST_SECRET);
     return handler.handleWebhook(
-      'hr',
-      'new-employee-joins',
+      'origin',
+      'record-created',
       event,
       JSON.stringify(event),
       signature,
@@ -208,8 +208,8 @@ describe('TAR Logging', () => {
         .prepare('SELECT * FROM triggers WHERE id = ?')
         .get(transactionId) as TriggerRow | undefined;
       expect(trigger).toBeDefined();
-      expect(trigger!.source_system).toBe('hr');
-      expect(trigger!.event_type).toBe('new-employee-joins');
+      expect(trigger!.source_system).toBe('origin');
+      expect(trigger!.event_type).toBe('record-created');
       expect(trigger!.status).toBe('pending');
 
       // Action and Result are produced by the TriggerProcessor

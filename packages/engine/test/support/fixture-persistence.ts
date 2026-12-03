@@ -12,36 +12,36 @@ import {
   type EntityRepository,
 } from '../../src/contracts/entity-persistence.js';
 
-export interface PersonProjection {
+export interface IdentityProjection {
   readonly firstName?: string | null;
   readonly lastName?: string | null;
   readonly email?: string | null;
 }
 
-export interface CanonicalPerson extends Required<PersonProjection> {
+export interface CanonicalIdentity extends Required<IdentityProjection> {
   readonly id: string;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly deletedAt: string | null;
 }
 
-export interface EmployeeProjection {
-  readonly employeeId?: string | null;
-  readonly personId: string;
-  readonly managerEmployeeId?: string | null;
+export interface ProfileProjection {
+  readonly recordKey?: string | null;
+  readonly identityId: string;
+  readonly managerProfileId?: string | null;
 }
 
-export interface CanonicalEmployee {
+export interface CanonicalProfile {
   readonly id: string;
-  readonly employeeId: string | null;
-  readonly personId: string;
-  readonly managerEmployeeId: string | null;
+  readonly recordKey: string | null;
+  readonly identityId: string;
+  readonly managerProfileId: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly deletedAt: string | null;
 }
 
-interface PersonRow {
+interface IdentityRow {
   id: string;
   first_name: string | null;
   last_name: string | null;
@@ -51,25 +51,25 @@ interface PersonRow {
   deleted_at: string | null;
 }
 
-interface EmployeeRow {
+interface ProfileRow {
   id: string;
-  employee_id: string | null;
-  person_id: string;
-  manager_employee_id: string | null;
+  profile_id: string | null;
+  identity_id: string;
+  manager_profile_id: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
 }
 
-const personRepository: EntityRepository<
-  CanonicalPerson,
-  PersonProjection
+const identityRepository: EntityRepository<
+  CanonicalIdentity,
+  IdentityProjection
 > = {
   create(database, projection) {
     const sqlite = fixtureDatabase(database);
     const id = randomUUID();
     sqlite.prepare(`
-      INSERT INTO people (id, first_name, last_name, email)
+      INSERT INTO identities (id, first_name, last_name, email)
       VALUES (?, ?, ?, ?)
     `).run(
       id,
@@ -77,8 +77,8 @@ const personRepository: EntityRepository<
       projection.lastName ?? null,
       projection.email ?? null,
     );
-    const record = personRepository.load(database, id);
-    if (record === null) throw new Error(`Created Person ${id} could not be loaded`);
+    const record = identityRepository.load(database, id);
+    if (record === null) throw new Error(`Created Identity ${id} could not be loaded`);
     return record;
   },
   load(database, id) {
@@ -86,9 +86,9 @@ const personRepository: EntityRepository<
       SELECT
         id, first_name, last_name, email,
         created_at, updated_at, deleted_at
-      FROM people
+      FROM identities
       WHERE id = ?
-    `).get(id) as PersonRow | undefined;
+    `).get(id) as IdentityRow | undefined;
     return row === undefined ? null : {
       id: row.id,
       firstName: row.first_name,
@@ -101,7 +101,7 @@ const personRepository: EntityRepository<
   },
   update(database, id, projection) {
     const updated = fixtureDatabase(database).prepare(`
-      UPDATE people
+      UPDATE identities
       SET
         first_name = CASE WHEN ? = 1 THEN ? ELSE first_name END,
         last_name = CASE WHEN ? = 1 THEN ? ELSE last_name END,
@@ -118,7 +118,7 @@ const personRepository: EntityRepository<
       id,
     ) as { changes: number };
     if (updated.changes === 0) {
-      throw new Error(`Active Person ${id} was not found`);
+      throw new Error(`Active Identity ${id} was not found`);
     }
   },
   softDelete(database, id) {
@@ -127,36 +127,36 @@ const personRepository: EntityRepository<
       const referenced = sqlite.prepare(`
         SELECT 1
         WHERE EXISTS (
-          SELECT 1 FROM employees
-          WHERE person_id = ? AND deleted_at IS NULL
+          SELECT 1 FROM profiles
+          WHERE identity_id = ? AND deleted_at IS NULL
         ) OR EXISTS (
           SELECT 1 FROM mappings
-          WHERE entity_id = 'entity-person'
+          WHERE entity_id = 'entity-identity'
             AND internal_id = ? AND state = 'MAPPED'
         )
         LIMIT 1
       `).get(id, id);
       if (referenced !== undefined) {
         throw identityConstraintViolation(
-          `Person ${id} still has an active role or System Mapping`,
+          `Identity ${id} still has an active role or System Mapping`,
         );
       }
       const deleted = sqlite.prepare(`
-        UPDATE people
+        UPDATE identities
         SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
         WHERE id = ? AND deleted_at IS NULL
       `).run(id) as { changes: number };
       if (deleted.changes === 0) {
-        throw new Error(`Active Person ${id} was not found`);
+        throw new Error(`Active Identity ${id} was not found`);
       }
     })();
   },
 };
 
-const employeeRepository: EntityRepository<
-  CanonicalEmployee,
-  EmployeeProjection,
-  Partial<EmployeeProjection>
+const profileRepository: EntityRepository<
+  CanonicalProfile,
+  ProfileProjection,
+  Partial<ProfileProjection>
 > & {
   persistDeliveryState(
     database: unknown,
@@ -165,43 +165,43 @@ const employeeRepository: EntityRepository<
 } = {
   create(database, projection) {
     const sqlite = fixtureDatabase(database);
-    assertActivePerson(sqlite, projection.personId);
+    assertActiveIdentity(sqlite, projection.identityId);
     if (
-      projection.managerEmployeeId !== undefined &&
-      projection.managerEmployeeId !== null
+      projection.managerProfileId !== undefined &&
+      projection.managerProfileId !== null
     ) {
-      assertActiveEmployee(sqlite, projection.managerEmployeeId);
+      assertActiveProfile(sqlite, projection.managerProfileId);
     }
     const id = randomUUID();
     sqlite.prepare(`
-      INSERT INTO employees (
-        id, employee_id, person_id, manager_employee_id
+      INSERT INTO profiles (
+        id, profile_id, identity_id, manager_profile_id
       ) VALUES (?, ?, ?, ?)
     `).run(
       id,
-      normaliseEmployeeId(projection.employeeId),
-      projection.personId,
-      projection.managerEmployeeId ?? null,
+      normaliseProfileId(projection.recordKey),
+      projection.identityId,
+      projection.managerProfileId ?? null,
     );
-    const record = employeeRepository.load(database, id);
+    const record = profileRepository.load(database, id);
     if (record === null) {
-      throw new Error(`Created Employee ${id} could not be loaded`);
+      throw new Error(`Created Profile ${id} could not be loaded`);
     }
     return record;
   },
   load(database, id) {
     const row = fixtureDatabase(database).prepare(`
       SELECT
-        id, employee_id, person_id, manager_employee_id,
+        id, profile_id, identity_id, manager_profile_id,
         created_at, updated_at, deleted_at
-      FROM employees
+      FROM profiles
       WHERE id = ?
-    `).get(id) as EmployeeRow | undefined;
+    `).get(id) as ProfileRow | undefined;
     return row === undefined ? null : {
       id: row.id,
-      employeeId: row.employee_id,
-      personId: row.person_id,
-      managerEmployeeId: row.manager_employee_id,
+      recordKey: row.profile_id,
+      identityId: row.identity_id,
+      managerProfileId: row.manager_profile_id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       deletedAt: row.deleted_at,
@@ -209,35 +209,35 @@ const employeeRepository: EntityRepository<
   },
   update(database, id, projection) {
     const sqlite = fixtureDatabase(database);
-    if (projection.personId !== undefined) {
-      assertActivePerson(sqlite, projection.personId);
+    if (projection.identityId !== undefined) {
+      assertActiveIdentity(sqlite, projection.identityId);
     }
     if (
-      projection.managerEmployeeId !== undefined &&
-      projection.managerEmployeeId !== null
+      projection.managerProfileId !== undefined &&
+      projection.managerProfileId !== null
     ) {
-      assertActiveEmployee(sqlite, projection.managerEmployeeId);
+      assertActiveProfile(sqlite, projection.managerProfileId);
     }
     const updated = sqlite.prepare(`
-      UPDATE employees
+      UPDATE profiles
       SET
-        employee_id = CASE WHEN ? = 1 THEN ? ELSE employee_id END,
-        person_id = CASE WHEN ? = 1 THEN ? ELSE person_id END,
-        manager_employee_id = CASE WHEN ? = 1 THEN ?
-          ELSE manager_employee_id END,
+        profile_id = CASE WHEN ? = 1 THEN ? ELSE profile_id END,
+        identity_id = CASE WHEN ? = 1 THEN ? ELSE identity_id END,
+        manager_profile_id = CASE WHEN ? = 1 THEN ?
+          ELSE manager_profile_id END,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND deleted_at IS NULL
     `).run(
-      'employeeId' in projection ? 1 : 0,
-      normaliseEmployeeId(projection.employeeId),
-      'personId' in projection ? 1 : 0,
-      projection.personId ?? null,
-      'managerEmployeeId' in projection ? 1 : 0,
-      projection.managerEmployeeId ?? null,
+      'recordKey' in projection ? 1 : 0,
+      normaliseProfileId(projection.recordKey),
+      'identityId' in projection ? 1 : 0,
+      projection.identityId ?? null,
+      'managerProfileId' in projection ? 1 : 0,
+      projection.managerProfileId ?? null,
       id,
     ) as { changes: number };
     if (updated.changes === 0) {
-      throw new Error(`Active Employee ${id} was not found`);
+      throw new Error(`Active Profile ${id} was not found`);
     }
   },
   softDelete(database, id) {
@@ -246,32 +246,32 @@ const employeeRepository: EntityRepository<
       const referenced = sqlite.prepare(`
         SELECT 1
         WHERE EXISTS (
-          SELECT 1 FROM employees
-          WHERE manager_employee_id = ? AND deleted_at IS NULL
+          SELECT 1 FROM profiles
+          WHERE manager_profile_id = ? AND deleted_at IS NULL
         ) OR EXISTS (
           SELECT 1 FROM mappings
-          WHERE entity_id = 'entity-employee'
+          WHERE entity_id = 'entity-profile'
             AND internal_id = ? AND state = 'MAPPED'
         )
         LIMIT 1
       `).get(id, id);
       if (referenced !== undefined) {
         throw identityConstraintViolation(
-          `Employee ${id} still has an active role or System Mapping`,
+          `Profile ${id} still has an active role or System Mapping`,
         );
       }
       const deleted = sqlite.prepare(`
-        UPDATE employees
+        UPDATE profiles
         SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
         WHERE id = ? AND deleted_at IS NULL
       `).run(id) as { changes: number };
       if (deleted.changes === 0) {
-        throw new Error(`Active Employee ${id} was not found`);
+        throw new Error(`Active Profile ${id} was not found`);
       }
     })();
   },
   persistDeliveryState(database, input) {
-    if (input.operation !== 'learning.deactivateEmployee') return false;
+    if (input.operation !== 'destination.deactivateProfile') return false;
     if (
       input.sourceSystem === undefined ||
       input.sourceExternalId === undefined
@@ -280,7 +280,7 @@ const employeeRepository: EntityRepository<
         'APP_CLIENT: Deactivation requires source mapping identity',
       );
     }
-    finalizeEmployeeAbsence(fixtureDatabase(database), {
+    finalizeProfileAbsence(fixtureDatabase(database), {
       internalId: input.internalId,
       sourceExternalId: input.sourceExternalId,
       targetExternalId: input.externalId,
@@ -293,23 +293,23 @@ export const fixtureEntityPersistence =
   createEntityPersistenceContribution({
     repositories: [
       {
-        name: 'PersonRepository',
-        entity: 'Person',
-        repository: personRepository,
+        name: 'IdentityRepository',
+        entity: 'Identity',
+        repository: identityRepository,
       },
       {
-        name: 'EmployeeRepository',
-        entity: 'Employee',
-        repository: employeeRepository,
+        name: 'ProfileRepository',
+        entity: 'Profile',
+        repository: profileRepository,
       },
     ],
     mappingSystemIds: {
-      hr: 'system-hr',
-      learning: 'system-learning',
+      origin: 'system-origin',
+      destination: 'system-destination',
     },
     migrations: [
       {
-        name: 'canonical-person-employee',
+        name: 'canonical-identity-profile',
         adoptedEngineVersion: 14,
         apply: materialiseIdentityTables,
         validate: (database, registry) => {
@@ -320,49 +320,49 @@ export const fixtureEntityPersistence =
         },
       },
       {
-        name: 'canonical-employee-id',
-        dependsOn: ['canonical-person-employee'],
-        apply: addEmployeeId,
+        name: 'canonical-profile-id',
+        dependsOn: ['canonical-identity-profile'],
+        apply: addProfileId,
       },
       {
-        name: 'canonical-person-employee-system-registry',
-        dependsOn: ['canonical-person-employee'],
+        name: 'canonical-identity-profile-system-registry',
+        dependsOn: ['canonical-identity-profile'],
         apply: seedFixtureRegistry,
       },
       {
-        name: 'canonical-employee-desired-projections',
+        name: 'canonical-profile-desired-projections',
         dependsOn: [
-          'canonical-person-employee',
-          'canonical-employee-id',
+          'canonical-identity-profile',
+          'canonical-profile-id',
         ],
         apply: createDesiredProjections,
       },
       {
-        name: 'canonical-employee-delivered-projections',
-        dependsOn: ['canonical-employee-desired-projections'],
+        name: 'canonical-profile-delivered-projections',
+        dependsOn: ['canonical-profile-desired-projections'],
         apply: addDeliveredProjections,
       },
     ],
     materializers: [
       {
-        name: 'FixtureEmployeeMaterializer',
-        entity: 'Employee',
-        entityId: 'entity-employee',
-        materialize: materializeEmployee,
+        name: 'FixtureProfileMaterializer',
+        entity: 'Profile',
+        entityId: 'entity-profile',
+        materialize: materializeProfile,
       },
     ],
   });
 
-export function updateCanonicalEmployeeProjection(
+export function updateCanonicalProfileProjection(
   database: EntityPersistenceDatabase,
   internalId: string,
   projection: Readonly<Record<string, unknown>>,
 ): void {
-  const employee = employeeRepository.load(database, internalId);
-  if (employee === null) {
-    throw new Error(`Active Employee ${internalId} was not found`);
+  const profile = profileRepository.load(database, internalId);
+  if (profile === null) {
+    throw new Error(`Active Profile ${internalId} was not found`);
   }
-  personRepository.update(database, employee.personId, {
+  identityRepository.update(database, profile.identityId, {
     ...(typeof projection.firstName === 'string'
       ? { firstName: projection.firstName }
       : {}),
@@ -373,9 +373,9 @@ export function updateCanonicalEmployeeProjection(
       ? { email: projection.email }
       : {}),
   });
-  employeeRepository.update(database, internalId, {
-    ...(typeof projection.employeeId === 'string'
-      ? { employeeId: projection.employeeId }
+  profileRepository.update(database, internalId, {
+    ...(typeof projection.recordKey === 'string'
+      ? { recordKey: projection.recordKey }
       : {}),
   });
 }
@@ -385,7 +385,7 @@ function materialiseIdentityTables(
 ): void {
   rebuildMappings(database);
   database.exec(`
-    CREATE TABLE IF NOT EXISTS people (
+    CREATE TABLE IF NOT EXISTS identities (
       id TEXT PRIMARY KEY,
       first_name TEXT,
       last_name TEXT,
@@ -394,66 +394,66 @@ function materialiseIdentityTables(
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       deleted_at TIMESTAMP
     );
-    CREATE TABLE IF NOT EXISTS employees (
+    CREATE TABLE IF NOT EXISTS profiles (
       id TEXT PRIMARY KEY,
-      employee_id TEXT,
-      person_id TEXT NOT NULL,
-      manager_employee_id TEXT,
+      profile_id TEXT,
+      identity_id TEXT NOT NULL,
+      manager_profile_id TEXT,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       deleted_at TIMESTAMP,
-      FOREIGN KEY (person_id) REFERENCES people(id),
-      FOREIGN KEY (manager_employee_id) REFERENCES employees(id)
+      FOREIGN KEY (identity_id) REFERENCES identities(id),
+      FOREIGN KEY (manager_profile_id) REFERENCES profiles(id)
     );
-    CREATE INDEX IF NOT EXISTS idx_people_email
-      ON people(email) WHERE deleted_at IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_employees_person
-      ON employees(person_id) WHERE deleted_at IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_employees_manager
-      ON employees(manager_employee_id) WHERE deleted_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_identities_email
+      ON identities(email) WHERE deleted_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_profiles_identity
+      ON profiles(identity_id) WHERE deleted_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_profiles_manager
+      ON profiles(manager_profile_id) WHERE deleted_at IS NULL;
   `);
 }
 
-function addEmployeeId(database: EntityPersistenceDatabase): void {
-  const columns = database.prepare('PRAGMA table_info(employees)').all() as
+function addProfileId(database: EntityPersistenceDatabase): void {
+  const columns = database.prepare('PRAGMA table_info(profiles)').all() as
     Array<{ name: string }>;
-  if (columns.some(({ name }) => name === 'employee_id')) return;
+  if (columns.some(({ name }) => name === 'profile_id')) return;
   database.exec(`
-    ALTER TABLE employees RENAME TO employees_before_employee_id;
-    CREATE TABLE employees (
+    ALTER TABLE profiles RENAME TO profiles_before_profile_id;
+    CREATE TABLE profiles (
       id TEXT PRIMARY KEY,
-      employee_id TEXT,
-      person_id TEXT NOT NULL,
-      manager_employee_id TEXT,
+      profile_id TEXT,
+      identity_id TEXT NOT NULL,
+      manager_profile_id TEXT,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       deleted_at TIMESTAMP,
-      FOREIGN KEY (person_id) REFERENCES people(id),
-      FOREIGN KEY (manager_employee_id) REFERENCES employees(id)
+      FOREIGN KEY (identity_id) REFERENCES identities(id),
+      FOREIGN KEY (manager_profile_id) REFERENCES profiles(id)
     );
-    INSERT INTO employees (
-      id, person_id, manager_employee_id, created_at, updated_at, deleted_at
+    INSERT INTO profiles (
+      id, identity_id, manager_profile_id, created_at, updated_at, deleted_at
     )
     SELECT
-      id, person_id, manager_employee_id, created_at, updated_at, deleted_at
-    FROM employees_before_employee_id;
-    DROP TABLE employees_before_employee_id;
+      id, identity_id, manager_profile_id, created_at, updated_at, deleted_at
+    FROM profiles_before_profile_id;
+    DROP TABLE profiles_before_profile_id;
   `);
 }
 
 function seedFixtureRegistry(database: EntityPersistenceDatabase): void {
   database.exec(`
     INSERT INTO systems (id, name, type, enabled)
-    VALUES ('system-hr', 'Fixture Source', 'postgres', 1)
+    VALUES ('system-origin', 'Fixture Source', 'postgres', 1)
     ON CONFLICT(id) DO NOTHING;
     INSERT INTO systems (id, name, type, enabled)
-    VALUES ('system-learning', 'Fixture Target', 'mysql', 1)
+    VALUES ('system-destination', 'Fixture Target', 'mysql', 1)
     ON CONFLICT(id) DO NOTHING;
     INSERT INTO entities (id, name, zod_schema)
-    VALUES ('entity-person', 'Person', '{}')
+    VALUES ('entity-identity', 'Identity', '{}')
     ON CONFLICT(id) DO NOTHING;
     INSERT INTO entities (id, name, zod_schema)
-    VALUES ('entity-employee', 'Employee', '{}')
+    VALUES ('entity-profile', 'Profile', '{}')
     ON CONFLICT(id) DO NOTHING;
 
     UPDATE results
@@ -527,10 +527,10 @@ function rebuildMappings(database: EntityPersistenceDatabase): void {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
       INSERT INTO entities (id, name, zod_schema)
-      VALUES ('entity-employee', 'Employee', '{}')
+      VALUES ('entity-profile', 'Profile', '{}')
       ON CONFLICT(id) DO NOTHING;
       INSERT INTO systems (id, name, type)
-      VALUES ('system-learning', 'Fixture Target', 'legacy')
+      VALUES ('system-destination', 'Fixture Target', 'legacy')
       ON CONFLICT(id) DO NOTHING;
     `);
   }
@@ -564,8 +564,8 @@ function rebuildMappings(database: EntityPersistenceDatabase): void {
     )
     SELECT
       id,
-      ${fallback('entity_id', "'entity-employee'")},
-      ${fallback('system_id', "'system-learning'")},
+      ${fallback('entity_id', "'entity-profile'")},
+      ${fallback('system_id', "'system-destination'")},
       internal_id,
       external_id,
       ${fallback('identifier', 'NULL')},
@@ -653,25 +653,25 @@ function validateIdentitySchema(
 ): void {
   validateTable(
     database,
-    registry.getCanonicalEntity('Person').tableName,
+    registry.getCanonicalEntity('Identity').tableName,
     ['id', 'first_name', 'last_name', 'email', 'created_at', 'updated_at', 'deleted_at'],
     [],
   );
   validateTable(
     database,
-    registry.getCanonicalEntity('Employee').tableName,
+    registry.getCanonicalEntity('Profile').tableName,
     [
       'id',
-      'employee_id',
-      'person_id',
-      'manager_employee_id',
+      'profile_id',
+      'identity_id',
+      'manager_profile_id',
       'created_at',
       'updated_at',
       'deleted_at',
     ],
     [
-      { from: 'person_id', table: 'people' },
-      { from: 'manager_employee_id', table: 'employees' },
+      { from: 'identity_id', table: 'identities' },
+      { from: 'manager_profile_id', table: 'profiles' },
     ],
   );
 }
@@ -721,40 +721,40 @@ function validateTable(
   }
 }
 
-function materializeEmployee(
+function materializeProfile(
   intent: EntityMaterializationIntent,
   context: EntityMaterializationContext,
 ): { internalId: string } {
-  const person = context.repositoriesByEntity.get('Person') as
-    | typeof personRepository
+  const identity = context.repositoriesByEntity.get('Identity') as
+    | typeof identityRepository
     | undefined;
-  const employee = context.repositoriesByEntity.get('Employee') as
-    | typeof employeeRepository
+  const profile = context.repositoriesByEntity.get('Profile') as
+    | typeof profileRepository
     | undefined;
-  if (person === undefined || employee === undefined) {
+  if (identity === undefined || profile === undefined) {
     throw new Error(
-      'Person and Employee repositories are required for materialization',
+      'Identity and Profile repositories are required for materialization',
     );
   }
-  if (!isPersonProjection(intent.person)) {
-    throw new Error('Employee materialization requires a Person projection');
+  if (!isIdentityProjection(intent.identity)) {
+    throw new Error('Profile materialization requires a Identity projection');
   }
   const database = fixtureDatabase(context.database);
   seedFixtureRegistry(database);
-  const createdPerson = person.create(database, intent.person);
-  const createdEmployee = employee.create(database, {
-    employeeId: typeof intent.employeeId === 'string'
-      ? intent.employeeId
+  const createdIdentity = identity.create(database, intent.identity);
+  const createdProfile = profile.create(database, {
+    recordKey: typeof intent.recordKey === 'string'
+      ? intent.recordKey
       : undefined,
-    personId: createdPerson.id,
-    managerEmployeeId: typeof intent.managerEmployeeId === 'string'
-      ? intent.managerEmployeeId
+    identityId: createdIdentity.id,
+    managerProfileId: typeof intent.managerProfileId === 'string'
+      ? intent.managerProfileId
       : undefined,
   });
-  return { internalId: createdEmployee.id };
+  return { internalId: createdProfile.id };
 }
 
-function finalizeEmployeeAbsence(
+function finalizeProfileAbsence(
   database: EntityPersistenceDatabase,
   input: {
     internalId: string;
@@ -766,16 +766,16 @@ function finalizeEmployeeAbsence(
     const desired = database.prepare(`
       SELECT 1
       FROM desired_projections
-      WHERE entity_id = 'entity-employee'
+      WHERE entity_id = 'entity-profile'
         AND internal_id = ?
-        AND source_system_id = 'system-hr'
+        AND source_system_id = 'system-origin'
         AND source_external_id = ?
-        AND target_system_id = 'system-learning'
+        AND target_system_id = 'system-destination'
         AND source_present = 0
     `).get(input.internalId, input.sourceExternalId);
     if (desired === undefined) {
       throw new Error(
-        `Employee ${input.internalId} is not in a delivered-absence state`,
+        `Profile ${input.internalId} is not in a delivered-absence state`,
       );
     }
     const archive = database.prepare(`
@@ -783,16 +783,16 @@ function finalizeEmployeeAbsence(
       SET state = 'ARCHIVED',
           archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
           updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = 'entity-employee'
+      WHERE entity_id = 'entity-profile'
         AND internal_id = ?
         AND system_id = ?
         AND external_id = ?
         AND state = 'MAPPED'
     `);
-    archive.run(input.internalId, 'system-hr', input.sourceExternalId);
+    archive.run(input.internalId, 'system-origin', input.sourceExternalId);
     archive.run(
       input.internalId,
-      'system-learning',
+      'system-destination',
       input.targetExternalId,
     );
     database.prepare(`
@@ -800,74 +800,74 @@ function finalizeEmployeeAbsence(
       SET delivered_projection = NULL,
           delivered_at = CURRENT_TIMESTAMP,
           updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = 'entity-employee'
+      WHERE entity_id = 'entity-profile'
         AND internal_id = ?
-        AND source_system_id = 'system-hr'
+        AND source_system_id = 'system-origin'
         AND source_external_id = ?
-        AND target_system_id = 'system-learning'
+        AND target_system_id = 'system-destination'
         AND source_present = 0
     `).run(input.internalId, input.sourceExternalId);
     const remaining = database.prepare(`
       SELECT 1
       FROM mappings
-      WHERE entity_id = 'entity-employee'
+      WHERE entity_id = 'entity-profile'
         AND internal_id = ?
         AND state = 'MAPPED'
       UNION ALL
       SELECT 1
-      FROM employees
-      WHERE manager_employee_id = ? AND deleted_at IS NULL
+      FROM profiles
+      WHERE manager_profile_id = ? AND deleted_at IS NULL
       LIMIT 1
     `).get(input.internalId, input.internalId);
     if (remaining !== undefined) return;
-    const employee = database.prepare(`
-      SELECT person_id
-      FROM employees
+    const profile = database.prepare(`
+      SELECT identity_id
+      FROM profiles
       WHERE id = ? AND deleted_at IS NULL
-    `).get(input.internalId) as { person_id: string } | undefined;
-    if (employee === undefined) return;
+    `).get(input.internalId) as { identity_id: string } | undefined;
+    if (profile === undefined) return;
     database.prepare(`
-      UPDATE employees
+      UPDATE profiles
       SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND deleted_at IS NULL
     `).run(input.internalId);
     database.prepare(`
-      UPDATE people
+      UPDATE identities
       SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
         AND deleted_at IS NULL
         AND NOT EXISTS (
           SELECT 1
-          FROM employees
-          WHERE person_id = people.id AND deleted_at IS NULL
+          FROM profiles
+          WHERE identity_id = identities.id AND deleted_at IS NULL
         )
-    `).run(employee.person_id);
+    `).run(profile.identity_id);
   })();
 }
 
-function assertActivePerson(
+function assertActiveIdentity(
   database: EntityPersistenceDatabase,
   id: string,
 ): void {
   if (database.prepare(`
-    SELECT 1 FROM people WHERE id = ? AND deleted_at IS NULL
+    SELECT 1 FROM identities WHERE id = ? AND deleted_at IS NULL
   `).get(id) === undefined) {
-    throw identityConstraintViolation(`Active Person ${id} was not found`);
+    throw identityConstraintViolation(`Active Identity ${id} was not found`);
   }
 }
 
-function assertActiveEmployee(
+function assertActiveProfile(
   database: EntityPersistenceDatabase,
   id: string,
 ): void {
   if (database.prepare(`
-    SELECT 1 FROM employees WHERE id = ? AND deleted_at IS NULL
+    SELECT 1 FROM profiles WHERE id = ? AND deleted_at IS NULL
   `).get(id) === undefined) {
-    throw identityConstraintViolation(`Active Employee ${id} was not found`);
+    throw identityConstraintViolation(`Active Profile ${id} was not found`);
   }
 }
 
-function isPersonProjection(value: unknown): value is PersonProjection {
+function isIdentityProjection(value: unknown): value is IdentityProjection {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }
@@ -879,14 +879,14 @@ function isPersonProjection(value: unknown): value is PersonProjection {
   );
 }
 
-function normaliseEmployeeId(value: unknown): string | null {
+function normaliseProfileId(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') {
-    throw new Error('Employee employeeId must be a string');
+    throw new Error('Profile recordKey must be a string');
   }
   const normalised = value.trim().toLowerCase();
   if (normalised.length === 0) {
-    throw new Error('Employee employeeId must not be empty');
+    throw new Error('Profile recordKey must not be empty');
   }
   return normalised;
 }

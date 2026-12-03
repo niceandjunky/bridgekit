@@ -25,7 +25,7 @@ export class FixtureApiDriver implements ActionDeliveryDriver {
     const operationFailure = unsupportedOperation(request.operation);
     if (operationFailure !== undefined) return operationFailure;
     if (
-      request.operation !== 'learning.createEmployee' &&
+      request.operation !== 'destination.createProfile' &&
       request.targetId === undefined
     ) {
       return {
@@ -36,12 +36,12 @@ export class FixtureApiDriver implements ActionDeliveryDriver {
     if (this.options.mockOutbound === true) {
       return {
         status: 'success',
-        ...(request.operation === 'learning.createEmployee'
+        ...(request.operation === 'destination.createProfile'
           ? { externalId: `mock-${request.idempotencyKey}` }
           : {}),
         transportMetadata: {
           body: {
-            id: request.operation === 'learning.createEmployee'
+            id: request.operation === 'destination.createProfile'
               ? `mock-${request.idempotencyKey}`
               : request.targetId,
             mock: true,
@@ -49,11 +49,11 @@ export class FixtureApiDriver implements ActionDeliveryDriver {
         },
       };
     }
-    const path = request.operation === 'learning.createEmployee'
-      ? '/employees'
-      : `/employees/${encodeURIComponent(request.targetId ?? '')}`;
+    const path = request.operation === 'destination.createProfile'
+      ? '/profiles'
+      : `/profiles/${encodeURIComponent(request.targetId ?? '')}`;
     const init: RequestInit = {
-      method: request.operation === 'learning.createEmployee'
+      method: request.operation === 'destination.createProfile'
         ? 'POST'
         : 'PATCH',
       headers: {
@@ -64,7 +64,7 @@ export class FixtureApiDriver implements ActionDeliveryDriver {
           : { Authorization: `Bearer ${this.options.token}` }),
       },
       body: JSON.stringify(
-        request.operation === 'learning.deactivateEmployee'
+        request.operation === 'destination.deactivateProfile'
           ? { active: false }
           : request.payload,
       ),
@@ -90,7 +90,7 @@ export class FixtureApiDriver implements ActionDeliveryDriver {
       };
       if (
         response.ok ||
-        (request.operation === 'learning.deactivateEmployee' &&
+        (request.operation === 'destination.deactivateProfile' &&
           response.status === 404)
       ) {
         const externalId = readExternalId(body);
@@ -134,7 +134,7 @@ class FixtureSqliteDriver implements ActionDeliveryDriver {
     const unsupported = unsupportedOperation(request.operation);
     if (unsupported !== undefined) return unsupported;
     if (
-      request.operation !== 'learning.createEmployee' &&
+      request.operation !== 'destination.createProfile' &&
       request.targetId === undefined
     ) {
       return {
@@ -144,9 +144,9 @@ class FixtureSqliteDriver implements ActionDeliveryDriver {
     }
     const database = new Database(this.connectionString);
     try {
-      if (request.operation === 'learning.createEmployee') {
+      if (request.operation === 'destination.createProfile') {
         const payload = request.payload as {
-          employeeId?: string;
+          recordKey?: string;
           firstName: string;
           lastName: string;
           email: string;
@@ -155,15 +155,15 @@ class FixtureSqliteDriver implements ActionDeliveryDriver {
           managerId?: string;
         };
         const result = database.prepare(`
-          INSERT INTO employees (
-            employeeId, firstName, lastName, email,
+          INSERT INTO profiles (
+            recordKey, firstName, lastName, email,
             department, startDate, managerId
           ) VALUES (
-            @employeeId, @firstName, @lastName, @email,
+            @recordKey, @firstName, @lastName, @email,
             @department, @startDate, @managerId
           )
         `).run({
-          employeeId: payload.employeeId ?? null,
+          recordKey: payload.recordKey ?? null,
           firstName: payload.firstName,
           lastName: payload.lastName,
           email: payload.email,
@@ -180,9 +180,9 @@ class FixtureSqliteDriver implements ActionDeliveryDriver {
           },
         };
       }
-      if (request.operation === 'learning.deactivateEmployee') {
+      if (request.operation === 'destination.deactivateProfile') {
         const result = database.prepare(`
-          UPDATE employees SET active = 0 WHERE id = ?
+          UPDATE profiles SET active = 0 WHERE id = ?
         `).run(request.targetId);
         return {
           status: 'success',
@@ -197,7 +197,7 @@ class FixtureSqliteDriver implements ActionDeliveryDriver {
         .filter(([, value]) => value !== undefined)
         .map(([column]) => `${column} = @${column}`);
       const result = database.prepare(`
-        UPDATE employees
+        UPDATE profiles
         SET ${assignments.join(', ')}
         WHERE id = @targetId
       `).run({ ...payload, targetId: request.targetId });
@@ -228,7 +228,7 @@ export const fixtureDriverContributions =
   [
     {
       name: 'fixture-api',
-      system: 'learning',
+      system: 'destination',
       connectionType: 'api',
       requiredRuntimeConfiguration: ['apiUrl', 'apiToken'],
       factory: ({ connection, mockOutbound }) => {
@@ -244,7 +244,7 @@ export const fixtureDriverContributions =
     },
     {
       name: 'fixture-sqlite',
-      system: 'learning',
+      system: 'destination',
       connectionType: 'sqlite',
       requiredRuntimeConfiguration: ['connectionString'],
       factory: ({ connection }) => {
@@ -264,9 +264,9 @@ export default contribution;
 
 function unsupportedOperation(operation: string): DeliveryOutcome | undefined {
   if (
-    operation === 'learning.createEmployee' ||
-    operation === 'learning.updateEmployee' ||
-    operation === 'learning.deactivateEmployee'
+    operation === 'destination.createProfile' ||
+    operation === 'destination.updateProfile' ||
+    operation === 'destination.deactivateProfile'
   ) {
     return undefined;
   }

@@ -5,7 +5,7 @@ import { FixtureApiDriver } from './fixture-drivers.js';
 const contribution = {
   drivers: [{
     name: 'fixture-oauth',
-    system: 'learning',
+    system: 'destination',
     connectionType: 'api',
     requiredRuntimeConfiguration: ['apiUrl'],
     factory: ({ connection, mockOutbound }) => {

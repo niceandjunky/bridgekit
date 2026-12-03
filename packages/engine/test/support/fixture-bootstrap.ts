@@ -13,7 +13,7 @@ import { fixtureEntityPersistence } from './fixture-persistence.js';
 
 interface FixtureSnapshotRecord {
   id: string | number;
-  employeeId?: string;
+  recordKey?: string;
   firstName: string;
   lastName: string;
   email: string;
@@ -22,19 +22,18 @@ interface FixtureSnapshotRecord {
 }
 
 interface FixtureSnapshotSource {
-  listEmployees(): readonly FixtureSnapshotRecord[] |
+  listRecords(): readonly FixtureSnapshotRecord[] |
     Promise<readonly FixtureSnapshotRecord[]>;
 }
 
 export interface RunFixtureBootstrapOptions {
   appDatabase: DatabaseConnection;
-  hrEmployeeSource: FixtureSnapshotSource;
-  learningEmployeeSource: FixtureSnapshotSource;
+  sourceSnapshot: FixtureSnapshotSource;
+  targetSnapshot: FixtureSnapshotSource;
   allowEmptySnapshot?: boolean;
-  contractRegistry?: unknown;
 }
 
-export async function runEmployeeBootstrap(
+export async function runFixtureBootstrap(
   options: RunFixtureBootstrapOptions,
 ): Promise<SyncBootstrapReport> {
   const database = options.appDatabase;
@@ -42,8 +41,8 @@ export async function runEmployeeBootstrap(
   const syncRunId = randomUUID();
   const sourcePollingRunId = randomUUID();
   const targetPollingRunId = randomUUID();
-  const sourceRecords = [...await options.hrEmployeeSource.listEmployees()];
-  const targetRecords = [...await options.learningEmployeeSource.listEmployees()];
+  const sourceRecords = [...await options.sourceSnapshot.listRecords()];
+  const targetRecords = [...await options.targetSnapshot.listRecords()];
   if (
     sourceRecords.length === 0 ||
     (targetRecords.length === 0 && options.allowEmptySnapshot !== true)
@@ -54,27 +53,27 @@ export async function runEmployeeBootstrap(
     bootstrapRunId,
     syncRunId,
     processName: 'fixture-source-target',
-    sourceSystemId: 'system-hr',
-    targetSystemId: 'system-learning',
-    entityId: 'entity-employee',
+    sourceSystemId: 'system-origin',
+    targetSystemId: 'system-destination',
+    entityId: 'entity-profile',
   });
   insertPollingRun(
     database,
     sourcePollingRunId,
-    'system-hr',
+    'system-origin',
     sourceRecords.length,
   );
   insertPollingRun(
     database,
     targetPollingRunId,
-    'system-learning',
+    'system-destination',
     targetRecords.length,
   );
   for (const record of sourceRecords) {
     insertSnapshotLog(
       database,
       sourcePollingRunId,
-      'system-hr',
+      'system-origin',
       record,
     );
   }
@@ -82,7 +81,7 @@ export async function runEmployeeBootstrap(
     insertSnapshotLog(
       database,
       targetPollingRunId,
-      'system-learning',
+      'system-destination',
       record,
     );
   }
@@ -96,7 +95,7 @@ export async function runEmployeeBootstrap(
     ...sourceRecords.map((record) => {
       const target = targetByIdentity.get(record.email.trim().toLowerCase());
       return {
-        systemId: 'system-hr',
+        systemId: 'system-origin',
         externalId: String(record.id),
         outcome: target === undefined
           ? 'PLANNED_CREATE' as const
@@ -108,7 +107,7 @@ export async function runEmployeeBootstrap(
       };
     }),
     ...targetRecords.map((record) => ({
-      systemId: 'system-learning',
+      systemId: 'system-destination',
       externalId: String(record.id),
       outcome: 'AUTO_MATCH' as const,
       reason: 'UNIQUE_FULL_MATCH' as const,
@@ -124,8 +123,8 @@ export async function runEmployeeBootstrap(
     bootstrapRunId,
     syncRunId,
     processName: 'fixture-source-target',
-    sourceSystemId: 'system-hr',
-    targetSystemId: 'system-learning',
+    sourceSystemId: 'system-origin',
+    targetSystemId: 'system-destination',
     sourcePollingRunId,
     targetPollingRunId,
     status: 'SUCCESS',
@@ -146,7 +145,7 @@ export async function runEmployeeBootstrap(
   return report;
 }
 
-export function activateEmployeeBootstrap(
+export function activateFixtureBootstrap(
   database: DatabaseConnection,
   input: ActivateBootstrapReviewInput,
 ): SyncBootstrapActivationResult {
@@ -165,10 +164,10 @@ export function activateEmployeeBootstrap(
     );
     const internalId = existing ?? persistence.materialize(database, {
       entityId: plan.entityId,
-      sourceSystem: 'hr',
+      sourceSystem: 'origin',
       sourceExternalId: record.sourceSystemRecordId,
-      employeeId: source.employeeId?.trim().toLowerCase(),
-      person: {
+      recordKey: source.recordKey?.trim().toLowerCase(),
+      identity: {
         firstName: source.firstName,
         lastName: source.lastName,
         email: source.email,
@@ -220,22 +219,22 @@ export function activateEmployeeBootstrap(
     }
     return [{
       actionIndex: 0,
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       transformedPayload: record.desiredProjection,
       operation: record.targetSystemRecordId === undefined
-        ? 'learning.createEmployee'
-        : 'learning.updateEmployee',
+        ? 'destination.createProfile'
+        : 'destination.updateProfile',
       ...(record.targetSystemRecordId === undefined
         ? {}
         : { targetId: record.targetSystemRecordId }),
       mappingIntent: {
         entityId: plan.entityId,
         internalId,
-        targetSystem: 'learning',
+        targetSystem: 'destination',
         ...(record.targetSystemRecordId === undefined
           ? {}
           : { externalId: record.targetSystemRecordId }),
-        sourceSystem: 'hr',
+        sourceSystem: 'origin',
         sourceExternalId: record.sourceSystemRecordId,
         deliveredProjection: record.desiredProjection,
       },
@@ -246,7 +245,7 @@ export function activateEmployeeBootstrap(
   }
   const record = database.recordSyncBootstrapActivation({
     transactionId: input.bootstrapRunId,
-    sourceSystem: 'hr',
+    sourceSystem: 'origin',
     eventType: 'fixture-bootstrap-activated',
     sourceId: input.bootstrapRunId,
     payload: {
@@ -270,7 +269,7 @@ function insertPollingRun(
   database.prepare(`
     INSERT INTO polling_runs (
       id, system_id, entity_id, completed_at, record_count, status
-    ) VALUES (?, ?, 'entity-employee', CURRENT_TIMESTAMP, ?, 'SUCCESS')
+    ) VALUES (?, ?, 'entity-profile', CURRENT_TIMESTAMP, ?, 'SUCCESS')
   `).run(id, systemId, recordCount);
 }
 
@@ -281,12 +280,12 @@ function insertSnapshotLog(
   record: FixtureSnapshotRecord,
 ): void {
   const projection = {
-    ...(record.employeeId === undefined
+    ...(record.recordKey === undefined
       ? {}
       : {
-          employeeId: systemId === 'system-hr'
-            ? record.employeeId.trim().toLowerCase()
-            : record.employeeId,
+          recordKey: systemId === 'system-origin'
+            ? record.recordKey.trim().toLowerCase()
+            : record.recordKey,
         }),
     email: record.email,
     firstName: record.firstName,
@@ -304,7 +303,7 @@ function insertSnapshotLog(
       identity_projection, transfer_projection, source_representation,
       observation_metadata, sync_run_id, polling_run_id,
       reconciliation_state
-    ) VALUES (?, ?, 'entity-employee', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNMAPPED')
+    ) VALUES (?, ?, 'entity-profile', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNMAPPED')
   `).run(
     randomUUID(),
     systemId,
@@ -331,7 +330,7 @@ function projectionsEqual(
         Object.entries(projection)
           .map(([key, value]) => [
             key,
-            key === 'employeeId' && typeof value === 'string'
+            key === 'recordKey' && typeof value === 'string'
               ? value.trim().toLowerCase()
               : value,
           ])

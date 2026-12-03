@@ -14,9 +14,9 @@ const contribution = {
   operations: fixtureActionOperations,
   processes: [{
     name: 'fixture-source-created',
-    sourceSystem: 'hr',
-    event: 'new-employee-joins',
-    targetSystem: 'learning',
+    sourceSystem: 'origin',
+    event: 'record-created',
+    targetSystem: 'destination',
     process: {
       prepare: (trigger) => trigger.payload,
       transform: (_trigger, prepared) => {
@@ -24,7 +24,7 @@ const contribution = {
           prepared as {
             data: {
               id: number;
-              employeeId?: string;
+              recordKey?: string;
               firstName: string;
               lastName: string;
               email: string;
@@ -32,11 +32,11 @@ const contribution = {
           }
         ).data;
         return {
-          operation: 'learning.createEmployee',
+          operation: 'destination.createProfile',
           payload: {
-            ...(data.employeeId === undefined
+            ...(data.recordKey === undefined
               ? {}
-              : { employeeId: data.employeeId }),
+              : { recordKey: data.recordKey }),
             firstName: data.firstName,
             lastName: data.lastName,
             email: data.email,
