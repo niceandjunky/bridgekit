@@ -1112,14 +1112,14 @@ export function openSyncBootstrapOperatorPersistence(
 ): SyncBootstrapOperatorPersistence {
   const inspection = openReadOnlySyncBootstrapInspection(options);
   try {
-    const syncContributions: SyncPersistenceContributions = {};
+    const deferredSyncContributions: SyncPersistenceContributions = {};
     const operator = initializeDatabase(
       options.connection,
       contractRegistry,
       entityPersistence,
-      syncContributions,
+      deferredSyncContributions,
     );
-    Object.assign(syncContributions, contributions(operator));
+    Object.assign(deferredSyncContributions, contributions(operator));
     let closed = false;
     return {
       inspection,

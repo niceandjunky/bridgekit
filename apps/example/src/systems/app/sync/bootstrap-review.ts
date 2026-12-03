@@ -28,52 +28,68 @@ interface BootstrapCommandDatabase {
 export function approveBootstrapMapping(
   database: BootstrapCommandDatabase,
   input: ApproveBootstrapMappingInput,
+  expectedRevision?: string,
 ): BootstrapMappingDecisionResult {
   const { bootstrapRunId, ...intent } = input;
   return new SyncBootstrapOperatorService(database.sync)
     .approvePairing(
       PROCESS_NAME,
       intent,
-      { bootstrapRunId },
+      {
+        bootstrapRunId,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      },
     );
 }
 
 export function rejectBootstrapPairing(
   database: BootstrapCommandDatabase,
   input: ApproveBootstrapMappingInput,
+  expectedRevision?: string,
 ): BootstrapMappingDecisionResult {
   const { bootstrapRunId, ...intent } = input;
   return new SyncBootstrapOperatorService(database.sync)
     .rejectPairing(
       PROCESS_NAME,
       intent,
-      { bootstrapRunId },
+      {
+        bootstrapRunId,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      },
     );
 }
 
 export function classifyBootstrapTargetOnly(
   database: BootstrapCommandDatabase,
   input: ClassifyBootstrapTargetOnlyInput,
+  expectedRevision?: string,
 ): void {
   const { bootstrapRunId, ...intent } = input;
   new SyncBootstrapOperatorService(database.sync)
     .classifyTargetOnly(
       PROCESS_NAME,
       intent,
-      { bootstrapRunId },
+      {
+        bootstrapRunId,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      },
     );
 }
 
 export function activateBootstrapReview(
   database: BootstrapCommandDatabase,
   input: ActivateBootstrapReviewInput,
+  expectedRevision?: string,
 ): ActivatedBootstrapReview {
   const { bootstrapRunId, ...intent } = input;
   const result = new SyncBootstrapOperatorService(database.sync)
     .activate(
       PROCESS_NAME,
       intent,
-      { bootstrapRunId },
+      {
+        bootstrapRunId,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      },
     );
   return {
     bootstrapRunId: result.bootstrapRunId,

@@ -34,6 +34,7 @@ import {
 const PROCESS_NAME = 'hr-employees-learning';
 const selectedRunOptionsSchema = z.object({
   bootstrapRunId: z.string().trim().min(1).optional(),
+  revision: z.string().trim().min(1).optional(),
 });
 const reviewCliFields = {
   expectedSourcePollingRunId: z.string().trim().min(1),
@@ -82,16 +83,20 @@ const USAGE = [
   '       bootstrap apply --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --maximum-snapshot-age-ms <ms> ' +
     '--reviewer <identity> --reason <text> --confirm ' +
+    '[--revision <revision>] ' +
     '[--bootstrap-run-id <id>]',
   '       bootstrap approve --source-system-record-id <id> ' +
     '--target-system-record-id <id> --source-snapshot-id <id> ' +
-    '--target-snapshot-id <id> --reviewer <identity> --reason <text>',
+    '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
+    '[--revision <revision>]',
   '       bootstrap reject --source-system-record-id <id> ' +
     '--target-system-record-id <id> --source-snapshot-id <id> ' +
-    '--target-snapshot-id <id> --reviewer <identity> --reason <text>',
+    '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
+    '[--revision <revision>]',
   '       bootstrap classify --target-system-record-id <id> ' +
     '--classification UNMANAGED --source-snapshot-id <id> ' +
-    '--target-snapshot-id <id> --reviewer <identity> --reason <text>',
+    '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
+    '[--revision <revision>]',
   '',
   'Commands:',
   '  status  Show the selected Sync Bootstrap run',
@@ -132,6 +137,7 @@ function resolveAppDatabaseOptions(
 function formatBootstrapStatus(status: SyncBootstrapStatus): string {
   const lines = [
     `Bootstrap run ${status.bootstrapRunId}`,
+    `  Revision:         ${status.revision}`,
     `  Process:          ${status.processName}`,
     `  Phase:            ${status.phase}`,
     `  Sync run:         ${status.syncRunId}`,
@@ -170,11 +176,15 @@ function formatBootstrapStatus(status: SyncBootstrapStatus): string {
 
 function formatBootstrapCases(result: SyncBootstrapCases): string {
   if (result.cases.length === 0) {
-    return `No current review cases for Bootstrap run ${result.bootstrapRunId}`;
+    return [
+      `No current review cases for Bootstrap run ${result.bootstrapRunId}`,
+      `  Revision:         ${result.revision}`,
+    ].join('\n');
   }
   const lines = [
     `Review cases for Bootstrap run ${result.bootstrapRunId} ` +
       `(${result.cases.length} current)`,
+    `  Revision:         ${result.revision}`,
   ];
   for (const reviewCase of result.cases) {
     lines.push(
@@ -253,6 +263,7 @@ export async function runBootstrapCli(
 ): Promise<number> {
   let command: string | undefined;
   let bootstrapRunId: string | undefined;
+  let revision: string | undefined;
   let refreshSource: boolean;
   let refreshTarget: boolean;
   let sourceSystemRecordId: string | undefined;
@@ -269,6 +280,7 @@ export async function runBootstrapCli(
       args: [...argv],
       options: {
         'bootstrap-run-id': { type: 'string' },
+        revision: { type: 'string' },
         source: { type: 'boolean' },
         target: { type: 'boolean' },
         'source-system-record-id': { type: 'string' },
@@ -285,6 +297,7 @@ export async function runBootstrapCli(
     });
     command = parsed.positionals[0];
     bootstrapRunId = parsed.values['bootstrap-run-id'];
+    revision = parsed.values.revision;
     refreshSource = parsed.values.source === true;
     refreshTarget = parsed.values.target === true;
     sourceSystemRecordId = parsed.values['source-system-record-id'];
@@ -327,10 +340,19 @@ export async function runBootstrapCli(
 
   try {
     const appDatabaseOptions = resolveAppDatabaseOptions(environment);
-    const selectedRun = selectedRunOptionsSchema.parse({ bootstrapRunId });
+    const selectedRun = selectedRunOptionsSchema.parse({
+      bootstrapRunId,
+      revision,
+    });
     const selectedRunOptions = selectedRun.bootstrapRunId === undefined
       ? {}
       : { bootstrapRunId: selectedRun.bootstrapRunId };
+    const selectedCommandOptions = {
+      ...selectedRunOptions,
+      ...(selectedRun.revision === undefined
+        ? {}
+        : { expectedRevision: selectedRun.revision }),
+    };
     if (command === 'apply') {
       const input = activationCliSchema.parse({
         expectedSourcePollingRunId: sourceSnapshotId,
@@ -353,7 +375,7 @@ export async function runBootstrapCli(
           persistence.operator.sync,
         );
         io.out(formatBootstrapActivation(
-          service.activate(PROCESS_NAME, input, selectedRunOptions),
+          service.activate(PROCESS_NAME, input, selectedCommandOptions),
         ));
         return 0;
       } finally {
@@ -401,7 +423,7 @@ export async function runBootstrapCli(
           service.classifyTargetOnly(
             PROCESS_NAME,
             input,
-            selectedRunOptions,
+            selectedCommandOptions,
           );
           const status = service.getStatus(PROCESS_NAME, selectedRunOptions);
           bootstrapRunIdAfterReview = status.bootstrapRunId;
@@ -415,12 +437,12 @@ export async function runBootstrapCli(
             ? service.approvePairing(
                 PROCESS_NAME,
                 input,
-                selectedRunOptions,
+                selectedCommandOptions,
               )
             : service.rejectPairing(
                 PROCESS_NAME,
                 input,
-                selectedRunOptions,
+                selectedCommandOptions,
               );
           bootstrapRunIdAfterReview = service.getStatus(
             PROCESS_NAME,

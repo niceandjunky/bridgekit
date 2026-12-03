@@ -20,6 +20,11 @@ export interface SyncBootstrapInspectionOptions {
   bootstrapRunId?: string;
 }
 
+export interface SyncBootstrapCommandOptions
+  extends SyncBootstrapInspectionOptions {
+  expectedRevision?: string;
+}
+
 export interface SyncBootstrapStatus {
   revision: string;
   bootstrapRunId: string;
@@ -92,7 +97,7 @@ export class SyncBootstrapOperatorService {
   public approvePairing(
     processName: string,
     input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
-    options: SyncBootstrapInspectionOptions = {},
+    options: SyncBootstrapCommandOptions = {},
   ): BootstrapMappingDecisionResult {
     return this.resolvePairing(
       processName,
@@ -105,7 +110,7 @@ export class SyncBootstrapOperatorService {
   public rejectPairing(
     processName: string,
     input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
-    options: SyncBootstrapInspectionOptions = {},
+    options: SyncBootstrapCommandOptions = {},
   ): BootstrapMappingDecisionResult {
     return this.resolvePairing(
       processName,
@@ -118,7 +123,7 @@ export class SyncBootstrapOperatorService {
   public classifyTargetOnly(
     processName: string,
     input: Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>,
-    options: SyncBootstrapInspectionOptions = {},
+    options: SyncBootstrapCommandOptions = {},
   ): void {
     const inspection = this.inspect(processName, options);
     this.executeOperatorCommand(inspection, () =>
@@ -126,7 +131,8 @@ export class SyncBootstrapOperatorService {
         kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
         processName,
         bootstrapRunId: inspection.bootstrapRunId,
-        expectedRevision: inspection.revision,
+        expectedRevision:
+          options.expectedRevision ?? inspection.revision,
         ...input,
       }));
   }
@@ -134,7 +140,7 @@ export class SyncBootstrapOperatorService {
   public activate(
     processName: string,
     input: Omit<ActivateBootstrapReviewInput, 'bootstrapRunId'>,
-    options: SyncBootstrapInspectionOptions = {},
+    options: SyncBootstrapCommandOptions = {},
   ): SyncBootstrapOperatorActivation {
     const inspection = this.inspect(processName, options);
     const result = this.executeOperatorCommand(inspection, () =>
@@ -142,7 +148,8 @@ export class SyncBootstrapOperatorService {
         kind: 'ACTIVATE_BOOTSTRAP',
         processName,
         bootstrapRunId: inspection.bootstrapRunId,
-        expectedRevision: inspection.revision,
+        expectedRevision:
+          options.expectedRevision ?? inspection.revision,
         ...input,
       }));
     if (
@@ -205,7 +212,7 @@ export class SyncBootstrapOperatorService {
     processName: string,
     input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
     kind: 'APPROVE_BOOTSTRAP_PAIRING' | 'REJECT_BOOTSTRAP_PAIRING',
-    options: SyncBootstrapInspectionOptions,
+    options: SyncBootstrapCommandOptions,
   ): BootstrapMappingDecisionResult {
     const before = this.inspect(processName, options);
     const after = this.executeOperatorCommand(before, () =>
@@ -213,7 +220,8 @@ export class SyncBootstrapOperatorService {
       kind,
       processName,
       bootstrapRunId: before.bootstrapRunId,
-      expectedRevision: before.revision,
+      expectedRevision:
+        options.expectedRevision ?? before.revision,
       ...input,
       }));
     const casesById = new Map(after.cases.map((reviewCase) => [
