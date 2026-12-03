@@ -91,6 +91,10 @@ export type * from './contracts/sync-persistence.js';
 
 export {
   openReadOnlySyncBootstrapInspection,
+  openSyncBootstrapOperatorPersistence,
+} from './persistence/database.js';
+export type {
+  SyncBootstrapOperatorPersistence,
 } from './persistence/database.js';
 
 export {

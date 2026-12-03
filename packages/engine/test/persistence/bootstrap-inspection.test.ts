@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import type {
   SyncBootstrapInspectionPersistence,
+  SyncBootstrapRefreshProcess,
 } from '../../src/contracts/sync-persistence.js';
 import {
   initializeDatabase,
@@ -122,6 +123,165 @@ describe('SyncBootstrapOperatorService', () => {
       'Bootstrap run run-other belongs to inventory-to-warehouse, ' +
         'not orders-to-fulfillment',
     );
+  });
+
+  it('refreshes the latest active Bootstrap through a process contribution', async () => {
+    const originalRun = {
+      id: 'run-current',
+      processName: 'orders-to-fulfillment',
+      status: 'AWAITING_REVIEW' as const,
+      syncRunId: 'sync-current',
+      startedAt: '2026-01-10 01:00:00',
+      completedAt: undefined,
+      errorMessage: undefined,
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      sourceSnapshotId: 'source-before',
+      targetSnapshotId: 'target-before',
+      scheduleWasEnabled: true,
+    };
+    const refreshedRun = {
+      ...originalRun,
+      status: 'AWAITING_ACTIVATION' as const,
+      sourceSnapshotId: 'source-after',
+    };
+    let refreshed = false;
+    const persistence: SyncBootstrapInspectionPersistence = {
+      getBootstrapRun: (bootstrapRunId) =>
+        bootstrapRunId === originalRun.id
+          ? (refreshed ? refreshedRun : originalRun)
+          : undefined,
+      getLatestBootstrapRun: () =>
+        refreshed ? refreshedRun : originalRun,
+      getBootstrapReviewCounts: () => ({
+        current: 1,
+        open: 0,
+        resolved: 1,
+      }),
+      listCurrentBootstrapReviewCases: () => [{
+        caseId: 'case-current',
+        bootstrapRunId: originalRun.id,
+        systemId: 'orders',
+        externalId: 'order-1',
+        reason: 'EXACT_MATCH',
+        outcome: 'AUTO_MATCH',
+        state: 'RESOLVED',
+        candidateRecordIds: ['fulfillment-1'],
+        snapshotStatus: 'CURRENT',
+        proposalKind: 'APPROVE_MAPPING',
+      }],
+      getSyncSchedule: () => undefined,
+      close: () => undefined,
+    };
+    const process: SyncBootstrapRefreshProcess = {
+      processName: originalRun.processName,
+      refresh: async (input) => {
+        expect(input).toEqual({
+          bootstrapRunId: originalRun.id,
+          snapshot: 'source',
+        });
+        refreshed = true;
+        return {
+          bootstrapRunId: originalRun.id,
+          processName: originalRun.processName,
+          sourceSystemId: originalRun.sourceSystemId,
+          targetSystemId: originalRun.targetSystemId,
+          syncRunId: 'sync-refresh',
+          sourcePollingRunId: 'source-after',
+          targetPollingRunId: 'target-before',
+          status: 'SUCCESS',
+          records: [],
+          counts: {
+            total: 1,
+            autoMatches: 1,
+            plannedCreates: 0,
+            unmanaged: 0,
+            pendingManualReview: 0,
+          },
+        };
+      },
+    };
+    const service = new SyncBootstrapOperatorService(persistence, process);
+
+    const result = await service.refresh(originalRun.processName, 'source');
+
+    expect(result).toMatchObject({
+      bootstrapRunId: originalRun.id,
+      snapshot: 'source',
+      before: {
+        sourceSnapshotId: 'source-before',
+        targetSnapshotId: 'target-before',
+      },
+      after: {
+        phase: 'AWAITING_ACTIVATION',
+        sourceSnapshotId: 'source-after',
+        targetSnapshotId: 'target-before',
+      },
+      outcomes: {
+        total: 1,
+        autoMatches: 1,
+        pendingManualReview: 0,
+      },
+      cases: {
+        bootstrapRunId: originalRun.id,
+      },
+    });
+  });
+
+  it('rejects refresh for historical and activated Bootstrap runs', async () => {
+    const latest = {
+      id: 'run-latest',
+      processName: 'orders-to-fulfillment',
+      status: 'AWAITING_REVIEW' as const,
+      syncRunId: 'sync-latest',
+      startedAt: '2026-01-10 01:00:00',
+      completedAt: undefined,
+      errorMessage: undefined,
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      sourceSnapshotId: 'source-new',
+      targetSnapshotId: 'target-new',
+      scheduleWasEnabled: true,
+    };
+    const historical = {
+      ...latest,
+      id: 'run-old',
+      status: 'AWAITING_REVIEW' as const,
+      syncRunId: 'sync-old',
+      startedAt: '2026-01-09 01:00:00',
+    };
+    const process: SyncBootstrapRefreshProcess = {
+      processName: latest.processName,
+      refresh: async () => {
+        throw new Error('historical runs must not reach the process');
+      },
+    };
+    const persistence: SyncBootstrapInspectionPersistence = {
+      getBootstrapRun: (id) => id === latest.id ? latest : historical,
+      getLatestBootstrapRun: () => latest,
+      getBootstrapReviewCounts: () => ({ current: 0, open: 0, resolved: 0 }),
+      listCurrentBootstrapReviewCases: () => [],
+      getSyncSchedule: () => undefined,
+      close: () => undefined,
+    };
+    const service = new SyncBootstrapOperatorService(persistence, process);
+
+    await expect(service.refresh(latest.processName, 'source', {
+      bootstrapRunId: historical.id,
+    })).rejects.toThrow(/not the latest/);
+
+    const activated = {
+      ...latest,
+      status: 'SUCCESS' as const,
+      completedAt: '2026-01-11 01:00:00',
+    };
+    const activatedService = new SyncBootstrapOperatorService({
+      ...persistence,
+      getBootstrapRun: () => activated,
+      getLatestBootstrapRun: () => activated,
+    }, process);
+    await expect(activatedService.refresh(latest.processName, 'target'))
+      .rejects.toThrow(/SUCCESS.*cannot be refreshed/);
   });
 });
 

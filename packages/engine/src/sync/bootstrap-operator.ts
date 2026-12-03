@@ -3,6 +3,7 @@ import type {
   SyncBootstrapInspectionPersistence,
   SyncBootstrapInspectionReviewCase,
   SyncBootstrapInspectionRun,
+  SyncBootstrapRefreshProcess,
 } from '../contracts/sync-persistence.js';
 import {
   SyncBootstrapInspectionError,
@@ -44,9 +45,28 @@ export interface SyncBootstrapCases {
   cases: SyncBootstrapInspectionReviewCase[];
 }
 
+export interface SyncBootstrapRefresh {
+  bootstrapRunId: string;
+  snapshot: 'source' | 'target';
+  before: Pick<
+    SyncBootstrapStatus,
+    'phase' | 'sourceSnapshotId' | 'targetSnapshotId'
+  >;
+  after: SyncBootstrapStatus;
+  outcomes: {
+    total: number;
+    autoMatches: number;
+    plannedCreates: number;
+    unmanaged: number;
+    pendingManualReview: number;
+  };
+  cases: SyncBootstrapCases;
+}
+
 export class SyncBootstrapOperatorService {
   public constructor(
     private readonly persistence: SyncBootstrapInspectionPersistence,
+    private readonly refreshProcess?: SyncBootstrapRefreshProcess,
   ) {}
 
   public getStatus(
@@ -87,6 +107,82 @@ export class SyncBootstrapOperatorService {
     return {
       bootstrapRunId: run.id,
       cases: this.persistence.listCurrentBootstrapReviewCases(run.id),
+    };
+  }
+
+  public async refresh(
+    processName: string,
+    snapshot: 'source' | 'target',
+    options: SyncBootstrapInspectionOptions = {},
+  ): Promise<SyncBootstrapRefresh> {
+    const run = this.resolveRun(processName, options.bootstrapRunId);
+    const latest = this.persistence.getLatestBootstrapRun(processName);
+    if (latest?.id !== run.id) {
+      throw new SyncBootstrapInspectionError(
+        `Bootstrap run ${run.id} is not the latest ` +
+          `${processName} Bootstrap run and cannot be refreshed`,
+      );
+    }
+    if (run.status !== 'AWAITING_REVIEW' &&
+        run.status !== 'AWAITING_ACTIVATION') {
+      throw new SyncBootstrapInspectionError(
+        `Bootstrap run ${run.id} has phase ${run.status} and cannot be refreshed; ` +
+          'only the latest review or activation run can be refreshed',
+      );
+    }
+    if (this.refreshProcess === undefined) {
+      throw new SyncBootstrapInspectionError(
+        `No refresh process is configured for ${processName}`,
+      );
+    }
+    if (this.refreshProcess.processName !== processName) {
+      throw new SyncBootstrapInspectionError(
+        `Configured refresh process ${this.refreshProcess.processName} ` +
+          `does not own ${processName}`,
+      );
+    }
+
+    const report = await this.refreshProcess.refresh({
+      bootstrapRunId: run.id,
+      snapshot,
+    });
+    if (report.bootstrapRunId !== run.id ||
+        report.processName !== processName) {
+      throw new SyncBootstrapInspectionError(
+        `Refresh process returned a report for Bootstrap run/process ` +
+          `${report.bootstrapRunId}/${report.processName} instead of ` +
+          `${run.id}/${processName}`,
+      );
+    }
+    const retainedSnapshot = snapshot === 'source'
+      ? {
+          field: 'target',
+          before: run.targetSnapshotId,
+          after: report.targetPollingRunId,
+        }
+      : {
+          field: 'source',
+          before: run.sourceSnapshotId,
+          after: report.sourcePollingRunId,
+        };
+    if (retainedSnapshot.before !== retainedSnapshot.after) {
+      throw new SyncBootstrapInspectionError(
+        `Refresh process changed the retained ${retainedSnapshot.field} ` +
+          `snapshot for Bootstrap run ${run.id}`,
+      );
+    }
+
+    return {
+      bootstrapRunId: run.id,
+      snapshot,
+      before: {
+        phase: run.status,
+        sourceSnapshotId: run.sourceSnapshotId,
+        targetSnapshotId: run.targetSnapshotId,
+      },
+      after: this.getStatus(processName, { bootstrapRunId: run.id }),
+      outcomes: report.counts,
+      cases: this.listCases(processName, { bootstrapRunId: run.id }),
     };
   }
 

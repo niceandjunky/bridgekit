@@ -590,6 +590,12 @@ export interface AppPersistenceOptions {
   connection: string;
   entityPersistence?: EntityPersistenceContribution;
 }
+
+export interface SyncBootstrapOperatorPersistence {
+  readonly inspection: SyncBootstrapInspectionPersistence;
+  readonly refresh: SyncBootstrapPersistence;
+  close(): void;
+}
 export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
 
 export interface ActionRecord {
@@ -1041,6 +1047,36 @@ export function openReadOnlySyncBootstrapInspection(
       `Unable to open the APP Database at ${options.connection}: ` +
         inspectionErrorMessage(error),
     );
+  }
+}
+
+export function openSyncBootstrapOperatorPersistence(
+  options: Pick<AppPersistenceOptions, 'driver' | 'connection'>,
+  contractRegistry?: ContractRegistry,
+  entityPersistence: EntityPersistenceContribution =
+    emptyEntityPersistenceContribution,
+): SyncBootstrapOperatorPersistence {
+  const inspection = openReadOnlySyncBootstrapInspection(options);
+  try {
+    const refresh = initializeDatabase(
+      options.connection,
+      contractRegistry,
+      entityPersistence,
+    );
+    let closed = false;
+    return {
+      inspection,
+      refresh,
+      close: () => {
+        if (closed) return;
+        closed = true;
+        if (refresh.open) refresh.close();
+        inspection.close();
+      },
+    };
+  } catch (error) {
+    inspection.close();
+    throw error;
   }
 }
 
