@@ -29,7 +29,7 @@ function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
     data: {
-      employeeId: 'emp-123',
+      recordId: 'rec-123',
       firstName: 'Jane',
       lastName: 'Doe',
       email: 'jane.doe@example.com',

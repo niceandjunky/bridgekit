@@ -114,7 +114,7 @@ describe('cleanup worker', () => {
         process_name, source_system, event_type, recurrence, time_zone,
         next_due_at
       ) VALUES (
-        'source-employees-target', 'source', 'sync-schedule', '{}', 'UTC',
+        'source-records-target', 'source', 'sync-schedule', '{}', 'UTC',
         datetime('now', '+1 day')
       );
       INSERT INTO triggers (
@@ -127,7 +127,7 @@ describe('cleanup worker', () => {
         id, process_name, scheduled_occurrence_at, trigger_id,
         completed_at
       ) VALUES (
-        'terminal-run', 'source-employees-target',
+        'terminal-run', 'source-records-target',
         datetime('now', '-10 days'), 'terminal-trigger',
         datetime('now', '-10 days')
       );
@@ -201,13 +201,13 @@ describe('cleanup worker', () => {
         process_name, source_system, event_type, recurrence, time_zone,
         next_due_at
       ) VALUES (
-        'source-employees-target', 'source', 'sync-schedule', '{}', 'UTC',
+        'source-records-target', 'source', 'sync-schedule', '{}', 'UTC',
         datetime('now', '+1 day')
       );
       INSERT INTO sync_runs (
         id, process_name, scheduled_occurrence_at, trigger_id
       ) VALUES (
-        'pending-run', 'source-employees-target',
+        'pending-run', 'source-records-target',
         datetime('now', '-10 days'), 'pending-trigger'
       );
       INSERT INTO polling_runs (
@@ -288,12 +288,12 @@ describe('cleanup worker', () => {
         id, process_name, source_system_id, target_system_id, entity_id,
         sync_run_id, source_polling_run_id, target_polling_run_id, status
       ) VALUES (
-        'activation-ready-bootstrap', 'source-employees-target',
+        'activation-ready-bootstrap', 'source-records-target',
         'system-source', 'system-target', 'entity-record',
         'activation-bootstrap-run', 'activation-snapshot',
         'latest-snapshot', 'AWAITING_ACTIVATION'
       ), (
-        'activated-bootstrap', 'source-employees-target',
+        'activated-bootstrap', 'source-records-target',
         'system-source', 'system-target', 'entity-record',
         'activated-bootstrap-run', 'latest-snapshot',
         'successful-snapshot', 'SUCCESS'

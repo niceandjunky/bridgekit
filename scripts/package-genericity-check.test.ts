@@ -29,6 +29,15 @@ function createFixture(files: Record<string, string>): string {
   return directory;
 }
 
+function runGenericityScript(
+  directory: string,
+): ReturnType<typeof spawnSync> {
+  return spawnSync(process.execPath, [scriptPath], {
+    cwd: directory,
+    encoding: 'utf8',
+  });
+}
+
 afterEach(() => {
   for (const directory of fixtureDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
@@ -43,7 +52,7 @@ describe('package genericity matcher', () => {
     ]);
   });
 
-  it.each(['throws', 'thread', 'employeeId', 'personalization'])(
+  it.each(['throws', 'thread', 'personalization'])(
     'allows incidental substring %s',
     value => {
       expect(findForbiddenTerms(value)).toEqual([]);
@@ -60,10 +69,7 @@ describe('package genericity CLI', () => {
       'apps/example/src/example.ts': "export const vendor = 'zellis';\n",
     });
 
-    const result = spawnSync(process.execPath, [scriptPath], {
-      cwd: directory,
-      encoding: 'utf8',
-    });
+    const result = runGenericityScript(directory);
     const output = `${result.stdout}${result.stderr}`;
 
     expect(result.status).toBe(1);
@@ -75,14 +81,11 @@ describe('package genericity CLI', () => {
   it('passes when package content contains only allowed substrings', () => {
     const directory = createFixture({
       'packages/engine/src/example.ts':
-        "export const messages = ['throws', 'thread', 'employeeId'];\n",
+        "export const messages = ['throws', 'thread'];\n",
       'packages/baseline/docs/example.md': 'Personalization is supported.\n',
     });
 
-    const result = spawnSync(process.execPath, [scriptPath], {
-      cwd: directory,
-      encoding: 'utf8',
-    });
+    const result = runGenericityScript(directory);
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe('');

@@ -266,7 +266,7 @@ describe('SyncScheduleService', () => {
     const service = createService();
 
     const schedule = service.register({
-      processName: 'source-employees-target',
+      processName: 'source-records-target',
       sourceSystem: 'source',
       recurrence: {
         type: 'daily',
@@ -276,7 +276,7 @@ describe('SyncScheduleService', () => {
     }, new Date('2026-01-10T00:30:00.000Z'));
 
     expect(schedule).toMatchObject({
-      processName: 'source-employees-target',
+      processName: 'source-records-target',
       bootstrapPolicy: 'none',
       enabled: true,
       nextDueAt: '2026-01-10T01:00:00.000Z',
@@ -350,7 +350,7 @@ describe('SyncScheduleService', () => {
   it('atomically coalesces missed hourly slots and prevents a second owner claiming them', () => {
     const service = createService();
     service.register({
-      processName: 'hourly-employees',
+      processName: 'hourly-records',
       sourceSystem: 'source',
       recurrence: {
         type: 'hourly',
@@ -359,24 +359,24 @@ describe('SyncScheduleService', () => {
       timeZone: 'UTC',
     }, new Date('2026-01-10T10:00:00.000Z'));
 
-    const first = service.claimDue('hourly-employees', {
+    const first = service.claimDue('hourly-records', {
       owner: 'worker-a',
       now: new Date('2026-01-10T13:20:00.000Z'),
     });
-    const second = service.claimDue('hourly-employees', {
+    const second = service.claimDue('hourly-records', {
       owner: 'worker-b',
       now: new Date('2026-01-10T13:20:00.000Z'),
     });
 
     expect(first).toMatchObject({
-      processName: 'hourly-employees',
+      processName: 'hourly-records',
       scheduledOccurrenceAt: '2026-01-10T13:15:00.000Z',
       phase: 'PENDING_POLL',
       attempts: 1,
       leaseOwner: 'worker-a',
     });
     expect(second).toBeUndefined();
-    expect(service.getSchedule('hourly-employees')).toMatchObject({
+    expect(service.getSchedule('hourly-records')).toMatchObject({
       lastOccurrenceAt: '2026-01-10T13:15:00.000Z',
       nextDueAt: '2026-01-10T14:15:00.000Z',
       activeRunId: first?.id,

@@ -21,7 +21,7 @@ function createValidCloudEvent(overrides: Record<string, unknown> = {}): CloudEv
     source: 'https://origin-vendor.example.com/source',
     id: 'event-id-123',
     data: {
-      employeeId: 'emp-123',
+      recordId: 'rec-123',
       firstName: 'Jane',
       lastName: 'Doe',
     },
