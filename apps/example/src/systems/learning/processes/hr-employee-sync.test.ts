@@ -241,6 +241,8 @@ describe('HR Employee bootstrap activation', () => {
     expect(result).toMatchObject({
       bootstrapRunId: report.bootstrapRunId,
       status: 'SUCCESS',
+      triggerId: report.bootstrapRunId,
+      actionCount: 1,
     });
     expect(database.prepare(`
       SELECT operation, target_id, transformed_payload, status
@@ -284,10 +286,11 @@ describe('HR Employee bootstrap activation', () => {
       }),
     });
     expect(database.prepare(`
-      SELECT source_system, event_type, status FROM triggers
+      SELECT source_system, event_type, source_id, status FROM triggers
     `).get()).toEqual({
       source_system: 'hr',
       event_type: 'employee-bootstrap-activated',
+      source_id: report.bootstrapRunId,
       status: 'processed',
     });
   });

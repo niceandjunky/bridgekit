@@ -46,6 +46,8 @@ import {
 } from '../../learning/processes/hr-employee-sync.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
+const ACTIVATION_SOURCE_SYSTEM = 'hr';
+const ACTIVATION_EVENT_TYPE = 'employee-bootstrap-activated';
 const SOURCE_SYSTEM_ID = 'system-hr';
 const TARGET_SYSTEM_ID = 'system-learning';
 const ENTITY_ID = 'entity-employee';
@@ -211,6 +213,9 @@ export function activateEmployeeBootstrap(
     }
     const activationRecord = database.recordSyncBootstrapActivation({
       transactionId: input.bootstrapRunId,
+      sourceSystem: ACTIVATION_SOURCE_SYSTEM,
+      eventType: ACTIVATION_EVENT_TYPE,
+      sourceId: input.bootstrapRunId,
       actions: createHrEmployeeSyncActions(plan.records, internalIds)
         .map(({ action }) => action),
       payload: {

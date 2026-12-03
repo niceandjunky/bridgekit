@@ -2749,7 +2749,8 @@ class SqliteAppPersistence implements AppPersistence {
           targetLog === undefined
         ) {
           throw new Error(
-            `Approved Learning record ${targetSystemRecordId} was not found`,
+            `Approved Target System Record ${targetSystemRecordId} ` +
+              'was not found in the Canonical Entity snapshot',
           );
         }
         return [{
@@ -2781,9 +2782,9 @@ class SqliteAppPersistence implements AppPersistence {
   ): SyncBootstrapActivationRecordResult {
     this.tar.logTrigger(
       input.transactionId,
-      'hr',
-      'employee-bootstrap-activated',
-      input.transactionId,
+      input.sourceSystem,
+      input.eventType,
+      input.sourceId,
       input.payload,
     );
     this.tar.logActionSet(

@@ -118,7 +118,13 @@ export interface SyncBootstrapActivationAction {
   dependencyActionIndexes?: readonly number[];
 }
 
-export interface RecordSyncBootstrapActivationInput {
+export interface TriggerProvenance {
+  sourceSystem: string;
+  eventType: string;
+  sourceId: string;
+}
+
+export interface RecordSyncBootstrapActivationInput extends TriggerProvenance {
   transactionId: string;
   actions: readonly SyncBootstrapActivationAction[];
   payload: unknown;
@@ -282,11 +288,8 @@ export interface SyncBootstrapPersistence
   ): SyncBootstrapActivationRecordResult;
 }
 
-export interface RecordSyncProcessInput {
+export interface RecordSyncProcessInput extends TriggerProvenance {
   transactionId: string;
-  sourceSystem: string;
-  eventType: string;
-  sourceId: string;
   payload: unknown;
   createTrigger: boolean;
 }
