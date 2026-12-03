@@ -37,13 +37,13 @@ describe('SqliteDriver', () => {
     const outcome = driver.execute((database) => {
       const result = database.prepare(
         'INSERT INTO records (value) VALUES (?)',
-      ).run('employee-1');
+      ).run('record-1');
       return Number(result.lastInsertRowid);
     });
 
     expect(outcome).toEqual({ ok: true, value: 1 });
     expect(fixture.prepare('SELECT value FROM records').all()).toEqual([
-      { value: 'employee-1' },
+      { value: 'record-1' },
     ]);
   });
 
@@ -53,7 +53,7 @@ describe('SqliteDriver', () => {
     const outcome = driver.execute((database) => {
       database.prepare(
         'INSERT INTO records (value) VALUES (?)',
-      ).run('employee-1');
+      ).run('record-1');
       throw new Error('operation rejected');
     });
 
@@ -86,7 +86,7 @@ describe('SqliteDriver', () => {
 
     const outcome = driver.execute((database) => {
       database.prepare('INSERT INTO missing_records (value) VALUES (?)')
-        .run('employee-1');
+        .run('record-1');
     });
 
     expect(outcome).toEqual({
@@ -99,13 +99,13 @@ describe('SqliteDriver', () => {
   });
 
   it('exposes constraint metadata for System-specific classification', () => {
-    fixture.prepare('INSERT INTO records (value) VALUES (?)').run('employee-1');
+    fixture.prepare('INSERT INTO records (value) VALUES (?)').run('record-1');
     fixture.exec('CREATE UNIQUE INDEX records_value ON records (value)');
     const driver = new SqliteDriver({ connectionString });
 
     const outcome = driver.execute((database) => {
       database.prepare('INSERT INTO records (value) VALUES (?)')
-        .run('employee-1');
+        .run('record-1');
     });
 
     expect(outcome).toEqual({
@@ -126,7 +126,7 @@ describe('SqliteDriver', () => {
 
     const outcome = driver.execute((database) => {
       database.prepare('INSERT INTO records (value) VALUES (?)')
-        .run('employee-1');
+        .run('record-1');
     });
     fixture.exec('ROLLBACK');
 
