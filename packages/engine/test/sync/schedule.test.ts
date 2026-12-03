@@ -181,11 +181,16 @@ describe('SyncScheduleService', () => {
       definition,
       new Date('2026-01-10T11:00:00.000Z'),
     );
+    const policyRemoved = service.register({
+      ...definition,
+      bootstrapPolicy: 'none',
+    }, new Date('2026-01-10T12:00:00.000Z'));
 
     expect(reconciled.enabled).toBe(false);
+    expect(policyRemoved.enabled).toBe(false);
   });
 
-  it('persists policy and reconciles it after reopening the database', () => {
+  it('adopts policy for an existing schedule after reopening the database', () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-schedule-'));
     directories.push(directory);
     const databasePath = path.join(directory, 'app.db');
@@ -198,21 +203,26 @@ describe('SyncScheduleService', () => {
     };
     const first = initializeDatabase(databasePath);
     databases.push(first);
-    new SyncScheduleService(first).register(
-      definition,
+    const initial = new SyncScheduleService(first).register(
+      {
+        ...definition,
+        bootstrapPolicy: 'none',
+      },
       new Date('2026-01-10T10:00:00.000Z'),
     );
     first.close();
 
     const second = initializeDatabase(databasePath);
     databases.push(second);
-    const restarted = new SyncScheduleService(second).getSchedule(
-      definition.processName,
+    const restarted = new SyncScheduleService(second).register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
     );
 
     expect(restarted).toMatchObject({
       bootstrapPolicy: 'required-once',
       enabled: false,
+      nextDueAt: initial.nextDueAt,
     });
   });
 
