@@ -19,7 +19,7 @@ export interface DeduplicationResult {
  * 
  * The source_id is derived from the CloudEvent 'id' field.
  * 
- * @param sourceSystem - The source system (e.g., 'hr')
+ * @param sourceSystem - The source system (e.g., 'source-system')
  * @param cloudEvent - The CloudEvent payload
  * @returns The (source_system, source_id) tuple
  */
@@ -35,7 +35,7 @@ export function extractDedupKey(sourceSystem: string, cloudEvent: CloudEvent): {
  * Also cleans up stale cache entries (older than 24 hours).
  * 
  * @param db - Database connection
- * @param sourceSystem - The source system (e.g., 'hr')
+ * @param sourceSystem - The source system (e.g., 'source-system')
  * @param sourceId - The source event ID (from CloudEvent 'id' field)
  * @returns DeduplicationResult with isDuplicate flag and wasCached indicator
  */
@@ -60,7 +60,7 @@ export function checkDeduplication(
  * Add an event to the dedup cache.
  * 
  * @param db - Database connection
- * @param sourceSystem - The source system (e.g., 'hr')
+ * @param sourceSystem - The source system (e.g., 'source-system')
  * @param sourceId - The source event ID
  */
 export function addToDeduplicationCache(

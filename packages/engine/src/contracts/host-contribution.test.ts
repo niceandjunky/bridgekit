@@ -111,14 +111,14 @@ describe('defineHostContribution', () => {
 
   it('preserves host operation contracts', () => {
     const operation = {
-      operation: 'host.provisionMember',
+      operation: 'host.provisionRecord',
       processOutputSchema: z.toJSONSchema(z.object({
-        operation: z.literal('host.provisionMember'),
-        payload: z.object({ memberId: z.string().min(1) }),
+        operation: z.literal('host.provisionRecord'),
+        payload: z.object({ recordId: z.string().min(1) }),
       })),
       driverInputSchema: z.toJSONSchema(z.object({
-        operation: z.literal('host.provisionMember'),
-        payload: z.object({ memberId: z.string().min(1) }),
+        operation: z.literal('host.provisionRecord'),
+        payload: z.object({ recordId: z.string().min(1) }),
       })),
     };
 
@@ -306,18 +306,18 @@ describe('defineHostContribution', () => {
       name: 'missing migration',
       migrations: [
         {
-          name: 'employees',
+          name: 'records',
           dependsOn: ['missing'],
           apply: () => undefined,
         },
       ],
-      message: 'Migration employees references unknown dependency missing',
+      message: 'Migration records references unknown dependency missing',
     },
     {
       name: 'later migration',
       migrations: [
         {
-          name: 'employees',
+          name: 'records',
           dependsOn: ['base'],
           apply: () => undefined,
         },
@@ -326,7 +326,7 @@ describe('defineHostContribution', () => {
           apply: () => undefined,
         },
       ],
-      message: 'Migration employees references dependency base before it is declared',
+      message: 'Migration records references dependency base before it is declared',
     },
   ])('rejects $name dependencies', ({ migrations, message }) => {
     expect(() => defineHostContribution({

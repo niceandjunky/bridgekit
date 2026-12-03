@@ -17,7 +17,7 @@ function reaction(
     },
     transform(_trigger, prepared) {
       return {
-        operation: 'host.provisionMember',
+        operation: 'host.provisionRecord',
         payload: prepared,
       };
     },
@@ -28,14 +28,14 @@ describe('ProcessReactionRegistry', () => {
   it('selects every applicable reaction in deterministic order', () => {
     const registry = new ProcessReactionRegistry();
     const event = {
-      sourceSystem: 'recruitment',
-      event: 'candidate-created',
+      sourceSystem: 'source',
+      event: 'record-created',
     } as const;
 
     registry
-      .register(event, reaction('send-to-payroll', 'payroll'))
-      .register(event, reaction('send-to-learning', 'learning'))
-      .register(event, reaction('send-to-app', 'app'));
+      .register(event, reaction('send-to-reporting', 'reporting'))
+      .register(event, reaction('send-to-destination', 'destination'))
+      .register(event, reaction('send-to-archive', 'archive'));
 
     expect(
       registry.find(event).map(({ reaction: selected, actionIndex }) => ({
@@ -45,18 +45,18 @@ describe('ProcessReactionRegistry', () => {
       })),
     ).toEqual([
       {
-        name: 'send-to-app',
-        targetSystem: 'app',
+        name: 'send-to-archive',
+        targetSystem: 'archive',
         actionIndex: 0,
       },
       {
-        name: 'send-to-learning',
-        targetSystem: 'learning',
+        name: 'send-to-destination',
+        targetSystem: 'destination',
         actionIndex: 1,
       },
       {
-        name: 'send-to-payroll',
-        targetSystem: 'payroll',
+        name: 'send-to-reporting',
+        targetSystem: 'reporting',
         actionIndex: 2,
       },
     ]);
@@ -66,24 +66,24 @@ describe('ProcessReactionRegistry', () => {
     const registry = new ProcessReactionRegistry();
 
     expect(registry.find({
-      sourceSystem: 'recruitment',
-      event: 'candidate-created',
+      sourceSystem: 'source',
+      event: 'record-created',
     })).toEqual([]);
   });
 
   it('rejects duplicate reaction contributions for one Business Event', () => {
     const registry = new ProcessReactionRegistry();
     const event = {
-      sourceSystem: 'recruitment',
-      event: 'candidate-created',
+      sourceSystem: 'source',
+      event: 'record-created',
     } as const;
 
-    registry.register(event, reaction('provision-member', 'learning'));
+    registry.register(event, reaction('provision-record', 'destination'));
 
     expect(() => {
-      registry.register(event, reaction('provision-member', 'learning'));
+      registry.register(event, reaction('provision-record', 'destination'));
     }).toThrow(
-      'Duplicate Process Reaction provision-member for recruitment/candidate-created',
+      'Duplicate Process Reaction provision-record for source/record-created',
     );
   });
 });

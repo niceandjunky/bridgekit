@@ -151,8 +151,8 @@ export class SqliteTarRepository {
    * 
    * @param db - Database connection
    * @param transactionId - Unique transaction ID
-   * @param sourceSystem - The source system (e.g., 'hr')
-   * @param eventType - The event type (e.g., 'new-employee-joins')
+   * @param sourceSystem - The source system (e.g., 'source-system')
+   * @param eventType - The event type (e.g., 'record-created')
    * @param sourceId - The source event ID
    * @param rawPayload - The raw CloudEvent payload
    * @throws TriggerLogError on database errors

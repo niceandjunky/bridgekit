@@ -84,12 +84,12 @@ describe('entity persistence contribution', () => {
       migrations: [
         {
           version: 1,
-          name: 'people-v1',
+          name: 'records-v1',
           apply: () => undefined,
         },
         {
           version: 1,
-          name: 'employees-v1',
+          name: 'projections-v1',
           apply: () => undefined,
         },
       ],
@@ -108,17 +108,17 @@ describe('entity persistence contribution', () => {
       name: 'dependency cycle',
       migrations: [
         {
-          name: 'people',
-          dependsOn: ['employees'],
+          name: 'records',
+          dependsOn: ['projections'],
           apply: () => undefined,
         },
         {
-          name: 'employees',
-          dependsOn: ['people'],
+          name: 'projections',
+          dependsOn: ['records'],
           apply: () => undefined,
         },
       ],
-      message: 'Migration people references dependency employees before it is declared',
+      message: 'Migration records references dependency projections before it is declared',
     },
   ])('rejects a $name', ({ migrations, message }) => {
     expect(() => createEntityPersistenceContribution({ migrations }))
@@ -127,23 +127,23 @@ describe('entity persistence contribution', () => {
 
   it('invokes a focused host materializer with its declared repository', () => {
     const repository = {
-      create: () => ({ id: 'employee-1' }),
+      create: () => ({ id: 'record-1' }),
     };
     const contribution = createEntityPersistenceContribution({
       repositories: [{
-        name: 'EmployeeRepository',
-        entity: 'Employee',
+        name: 'RecordRepository',
+        entity: 'Record',
         repository,
       }],
       materializers: [{
-        name: 'EmployeeMaterializer',
-        entity: 'Employee',
-        entityId: 'entity-employee',
+        name: 'RecordMaterializer',
+        entity: 'Record',
+        entityId: 'entity-record',
         materialize: (intent, context) => {
-          expect(intent).toEqual({ entityId: 'entity-employee', value: 42 });
-          expect(context.repositories.get('EmployeeRepository'))
+          expect(intent).toEqual({ entityId: 'entity-record', value: 42 });
+          expect(context.repositories.get('RecordRepository'))
             .toBe(repository);
-          return { internalId: 'employee-42' };
+          return { internalId: 'record-42' };
         },
       }],
     });
@@ -151,8 +151,8 @@ describe('entity persistence contribution', () => {
 
     expect(registry.materialize(
       createDatabase(),
-      { entityId: 'entity-employee', value: 42 },
-    )).toEqual({ internalId: 'employee-42' });
+      { entityId: 'entity-record', value: 42 },
+    )).toEqual({ internalId: 'record-42' });
   });
 
   it('lets host repositories and materializers replace compatibility entries', () => {
@@ -160,13 +160,13 @@ describe('entity persistence contribution', () => {
     const hostRepository = { load: () => ({ id: 'host-entity' }) };
     const compatibilityMaterializer = {
       name: 'CompatibilityMaterializer',
-      entity: 'Employee',
-      entityId: 'entity-employee',
+      entity: 'Record',
+      entityId: 'entity-record',
       materialize: (
         _intent: EntityMaterializationIntent,
         context: EntityMaterializationContext,
       ) => ({
-        internalId: context.repositoriesByEntity.get('Employee') ===
+        internalId: context.repositoriesByEntity.get('Record') ===
           hostRepository
           ? 'host'
           : 'compatibility',
@@ -176,16 +176,16 @@ describe('entity persistence contribution', () => {
     const merged = mergeEntityPersistenceContributions(
       createEntityPersistenceContribution({
         repositories: [{
-          name: 'EmployeeRepository',
-          entity: 'Employee',
+          name: 'RecordRepository',
+          entity: 'Record',
           repository: compatibilityRepository,
         }],
         materializers: [compatibilityMaterializer],
       }),
       createEntityPersistenceContribution({
         repositories: [{
-          name: 'HostEmployeeRepository',
-          entity: 'Employee',
+          name: 'HostRecordRepository',
+          entity: 'Record',
           repository: hostRepository,
         }],
         materializers: [],
@@ -193,9 +193,9 @@ describe('entity persistence contribution', () => {
     );
     const registry = new EntityPersistenceRegistry(merged);
 
-    expect(registry.getRepositoryForEntity('Employee')).toBe(hostRepository);
+    expect(registry.getRepositoryForEntity('Record')).toBe(hostRepository);
     expect(registry.materialize(createDatabase(), {
-      entityId: 'entity-employee',
+      entityId: 'entity-record',
     })).toEqual({ internalId: 'host' });
   });
 });

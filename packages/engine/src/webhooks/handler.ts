@@ -44,8 +44,8 @@ export class WebhookHandler {
    * Handle an incoming webhook. Validates, dedupes, and logs the Trigger; adapter
    * dispatch happens later in the TriggerProcessor.
    *
-   * @param system - The source system (e.g., 'hr')
-   * @param event - The event type (e.g., 'new-employee-joins')
+   * @param system - The source system (e.g., 'source-system')
+   * @param event - The event type (e.g., 'record-created')
    * @param payload - The CloudEvents payload
    * @param rawBody - The raw request body (for HMAC verification)
    * @param hmacSignature - The HMAC signature from request header
