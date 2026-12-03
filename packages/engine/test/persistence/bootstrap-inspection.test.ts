@@ -87,6 +87,42 @@ describe('SyncBootstrapOperatorService', () => {
       },
     });
   });
+
+  it('rejects an explicit run owned by a different process', () => {
+    const persistence: SyncBootstrapInspectionPersistence = {
+      getBootstrapRun: () => ({
+        id: 'run-other',
+        processName: 'inventory-to-warehouse',
+        status: 'AWAITING_REVIEW',
+        syncRunId: 'sync-other',
+        startedAt: '2026-01-09 01:00:00',
+        completedAt: undefined,
+        errorMessage: undefined,
+        sourceSystemId: 'inventory',
+        targetSystemId: 'warehouse',
+        sourceSnapshotId: undefined,
+        targetSnapshotId: undefined,
+        scheduleWasEnabled: undefined,
+      }),
+      getLatestBootstrapRun: () => undefined,
+      getBootstrapReviewCounts: () => ({
+        current: 0,
+        open: 0,
+        resolved: 0,
+      }),
+      listCurrentBootstrapReviewCases: () => [],
+      getSyncSchedule: () => undefined,
+      close: () => undefined,
+    };
+    const service = new SyncBootstrapOperatorService(persistence);
+
+    expect(() => service.getStatus('orders-to-fulfillment', {
+      bootstrapRunId: 'run-other',
+    })).toThrow(
+      'Bootstrap run run-other belongs to inventory-to-warehouse, ' +
+        'not orders-to-fulfillment',
+    );
+  });
 });
 
 describe('SQLite Sync Bootstrap inspection persistence', () => {

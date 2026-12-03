@@ -98,6 +98,12 @@ export class SyncBootstrapOperatorService {
       ? this.persistence.getLatestBootstrapRun(processName)
       : this.persistence.getBootstrapRun(bootstrapRunId);
     if (run !== undefined) {
+      if (run.processName !== processName) {
+        throw new SyncBootstrapInspectionError(
+          `Bootstrap run ${run.id} belongs to ${run.processName}, ` +
+            `not ${processName}`,
+        );
+      }
       return run;
     }
     if (bootstrapRunId !== undefined) {

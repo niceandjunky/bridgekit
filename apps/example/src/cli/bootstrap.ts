@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { realpathSync } from 'node:fs';
-import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
   openReadOnlySyncBootstrapInspection,
-  SyncBootstrapInspectionError,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
   type SyncBootstrapStatus,
 } from '@niceandjunky/bridgekit-engine';
+import { validateAppSqliteConnection } from '../env.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
 
@@ -39,40 +38,16 @@ function resolveAppDatabaseOptions(
   driver: 'sqlite';
   connection: string;
 } {
-  const connectionType = environment.APP_CONNECTION_TYPE;
-  if (connectionType === undefined || connectionType.trim() === '') {
-    throw new SyncBootstrapInspectionError('APP_CONNECTION_TYPE is required');
-  }
-  if (connectionType !== 'sqlite') {
-    throw new SyncBootstrapInspectionError(
-      'APP_CONNECTION_TYPE must be sqlite; ' +
-        'APP api connections are not supported',
-    );
-  }
-  for (const variable of ['APP_API_URL', 'APP_API_TOKEN'] as const) {
-    const value = environment[variable];
-    if (value !== undefined && value.trim() !== '') {
-      throw new SyncBootstrapInspectionError(
-        `${variable} must be empty for the sqlite APP connection; ` +
-          'remove it to disambiguate the connection',
-      );
-    }
-  }
-  const connectionString = environment.APP_CONNECTION_STRING;
-  if (connectionString === undefined || connectionString.trim() === '') {
-    throw new SyncBootstrapInspectionError(
-      'APP_CONNECTION_STRING is required for the sqlite APP connection',
-    );
-  }
-  if (connectionString.trim() === ':memory:') {
-    throw new SyncBootstrapInspectionError(
+  const connection = validateAppSqliteConnection(environment);
+  if (connection.connectionString === ':memory:') {
+    throw new Error(
       'APP_CONNECTION_STRING points at an in-memory database, which ' +
         'cannot be inspected; use the SQLite file the engine writes to',
     );
   }
   return {
     driver: 'sqlite',
-    connection: path.resolve(process.cwd(), connectionString.trim()),
+    connection: connection.connectionString,
   };
 }
 
