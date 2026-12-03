@@ -160,7 +160,7 @@ describe('Database Migrations', () => {
         transactionId,
         'origin',
         'record-created',
-        'zellis-event-123',
+        'source-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
         'pending'
@@ -174,7 +174,7 @@ describe('Database Migrations', () => {
       expect(result.id).toBe(transactionId);
       expect(result.source_system).toBe('origin');
       expect(result.event_type).toBe('record-created');
-      expect(result.source_id).toBe('zellis-event-123');
+      expect(result.source_id).toBe('source-event-123');
       expect(result.status).toBe('pending');
 
       db.close();
@@ -192,7 +192,7 @@ describe('Database Migrations', () => {
         transactionId,
         'origin',
         'record-created',
-        'zellis-event-123',
+        'source-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
         'pending'
@@ -204,7 +204,7 @@ describe('Database Migrations', () => {
           transactionId,
           'origin',
           'record-created',
-          'zellis-event-456',
+          'source-event-456',
           JSON.stringify({ name: 'Jane Doe' }),
           `${transactionId}#trigger-2`,
           'pending'
@@ -226,7 +226,7 @@ describe('Database Migrations', () => {
         '323e4567-e89b-12d3-a456-426614174000',
         'origin',
         'record-created',
-        'zellis-event-123',
+        'source-event-123',
         JSON.stringify({ name: 'John Doe' }),
         idempotencyKey,
         'pending'
@@ -238,7 +238,7 @@ describe('Database Migrations', () => {
           '423e4567-e89b-12d3-a456-426614174000',
           'origin',
           'record-created',
-          'zellis-event-456',
+          'source-event-456',
           JSON.stringify({ name: 'Jane Doe' }),
           idempotencyKey,
           'pending'
@@ -298,15 +298,15 @@ describe('Database Migrations', () => {
       const insert = db.prepare(
         'INSERT INTO dedup_cache (source_system, source_id, seen_at) VALUES (?, ?, ?)'
       );
-      insert.run('origin', 'zellis-event-123', new Date().toISOString());
+      insert.run('origin', 'source-event-123', new Date().toISOString());
 
       const result = db
         .prepare('SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?')
-        .get('origin', 'zellis-event-123') as Record<string, unknown>;
+        .get('origin', 'source-event-123') as Record<string, unknown>;
 
       expect(result).toBeDefined();
       expect(result.source_system).toBe('origin');
-      expect(result.source_id).toBe('zellis-event-123');
+      expect(result.source_id).toBe('source-event-123');
 
       db.close();
     });
@@ -319,11 +319,11 @@ describe('Database Migrations', () => {
       );
       const now = new Date().toISOString();
 
-      insert.run('origin', 'zellis-event-123', now);
+      insert.run('origin', 'source-event-123', now);
 
       // Attempting to insert duplicate (source_system, source_id) should fail
       expect(() => {
-        insert.run('origin', 'zellis-event-123', now);
+        insert.run('origin', 'source-event-123', now);
       }).toThrow();
 
       db.close();
@@ -373,7 +373,7 @@ describe('Database Migrations', () => {
         transactionId,
         'origin',
         'record-created',
-        'zellis-event-123',
+        'source-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
         'pending'
@@ -543,7 +543,7 @@ describe('Database Migrations', () => {
         transactionId,
         'origin',
         'record-created',
-        'zellis-event-123',
+        'source-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
         'pending'
@@ -583,7 +583,7 @@ describe('Database Migrations', () => {
         transactionId,
         'origin',
         'record-created',
-        'zellis-event-123',
+        'source-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
         'pending'
@@ -679,7 +679,7 @@ describe('Database Migrations', () => {
         transactionId,
         'origin',
         'record-created',
-        'zellis-event-123',
+        'source-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
         'pending'
@@ -730,7 +730,7 @@ describe('Database Migrations', () => {
         transactionId,
         'origin',
         'record-created',
-        'zellis-event-123',
+        'source-event-123',
         JSON.stringify({ name: 'John Doe' }),
         `${transactionId}#trigger`,
         'pending'
@@ -1258,7 +1258,7 @@ describe('Database Migrations', () => {
       db.exec(legacyActionsDdl);
       db.exec(legacyResultsDdl);
       db.prepare(
-        "INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES ('legacy-action', ?, 'buffer_to_cornerstone', 'SHIPPED', '{}')"
+        "INSERT INTO actions (id, transaction_id, action_type, status, raw_payload) VALUES ('legacy-action', ?, 'buffer_to_destination', 'SHIPPED', '{}')"
       ).run(transactionId);
       db.prepare(
         "INSERT INTO results (id, transaction_id, action_id, status) VALUES ('legacy-result', ?, 'legacy-action', 'SUCCESS')"

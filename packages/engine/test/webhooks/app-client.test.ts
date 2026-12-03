@@ -52,7 +52,7 @@ describe('MockAppClient', () => {
       entity_id: 'entity-profile',
       internal_id: 'profile-123',
       target_system: 'destination',
-      external_id: 'LEARN-42',
+      external_id: 'DEST-42',
     }]);
 
     await expect(
@@ -61,7 +61,7 @@ describe('MockAppClient', () => {
         'profile-123',
         'destination',
       ),
-    ).resolves.toBe('LEARN-42');
+    ).resolves.toBe('DEST-42');
   });
 
   it('creates a mapping idempotently', async () => {
@@ -71,13 +71,13 @@ describe('MockAppClient', () => {
       'entity-profile',
       'profile-123',
       'destination',
-      'LEARN-42',
+      'DEST-42',
     );
     await client.replaceMapping(
       'entity-profile',
       'profile-123',
       'destination',
-      'LEARN-42',
+      'DEST-42',
     );
 
     await expect(
@@ -86,7 +86,7 @@ describe('MockAppClient', () => {
         'profile-123',
         'destination',
       ),
-    ).resolves.toBe('LEARN-42');
+    ).resolves.toBe('DEST-42');
   });
 
   it('archives a mock mapping by external identifier', async () => {
@@ -94,13 +94,13 @@ describe('MockAppClient', () => {
       entity_id: 'entity-profile',
       internal_id: 'profile-123',
       target_system: 'destination',
-      external_id: 'LEARN-42',
+      external_id: 'DEST-42',
     }]);
 
     await client.archiveMappingByExternalId(
       'entity-profile',
       'destination',
-      'LEARN-42',
+      'DEST-42',
     );
 
     await expect(client.resolveMapping(
@@ -140,7 +140,7 @@ describe('AppDatabaseClient errors', () => {
       const client = new AppDatabaseClient(database);
 
       const error = await client
-        .replaceMapping('entity-profile', 'profile-123', 'unknown-system', 'LEARN-42')
+        .replaceMapping('entity-profile', 'profile-123', 'unknown-system', 'DEST-42')
         .catch((caught: unknown) => caught);
 
       expect(error).toBeInstanceOf(AppClientError);
@@ -386,7 +386,7 @@ describe('AppDatabaseClient', () => {
         'entity-profile',
         'system-destination',
         'profile-123',
-        'LEARN-42',
+        'DEST-42',
         'PENDING_MANUAL_REVIEW',
       );
       const client = new AppDatabaseClient(database);
@@ -417,7 +417,7 @@ describe('AppDatabaseClient', () => {
         'entity-profile',
         'system-destination',
         'profile-123',
-        'LEARN-42',
+        'DEST-42',
         'MAPPED',
       );
       const client = new AppDatabaseClient(database);
@@ -428,7 +428,7 @@ describe('AppDatabaseClient', () => {
           'profile-123',
           'destination',
         ),
-      ).resolves.toBe('LEARN-42');
+      ).resolves.toBe('DEST-42');
     } finally {
       database.close();
     }
@@ -445,13 +445,13 @@ describe('AppDatabaseClient', () => {
         'entity-profile',
         'profile-123',
         'destination',
-        'LEARN-42',
+        'DEST-42',
       );
       await client.replaceMapping(
         'entity-profile',
         'profile-123',
         'destination',
-        'LEARN-42',
+        'DEST-42',
       );
 
       await expect(
@@ -460,7 +460,7 @@ describe('AppDatabaseClient', () => {
           'profile-123',
           'destination',
         ),
-      ).resolves.toBe('LEARN-42');
+      ).resolves.toBe('DEST-42');
     } finally {
       database.close();
     }
@@ -478,19 +478,19 @@ describe('AppDatabaseClient', () => {
         'entity-profile',
         'profile-123',
         externalSystem,
-        'LEARN-41',
+        'DEST-41',
       );
       await client.replaceMapping(
         'entity-profile',
         'profile-123',
         externalSystem,
-        'LEARN-42',
+        'DEST-42',
       );
       await expect(client.resolveMapping(
         'entity-profile',
         'profile-123',
         externalSystem,
-      )).resolves.toBe('LEARN-42');
+      )).resolves.toBe('DEST-42');
 
       const beforeArchive = database.prepare(`
         SELECT external_id, state, archived_at
@@ -498,14 +498,14 @@ describe('AppDatabaseClient', () => {
         ORDER BY external_id
       `).all();
       expect(beforeArchive).toEqual([
-        { external_id: 'LEARN-41', state: 'ARCHIVED', archived_at: expect.any(String) },
-        { external_id: 'LEARN-42', state: 'MAPPED', archived_at: null },
+        { external_id: 'DEST-41', state: 'ARCHIVED', archived_at: expect.any(String) },
+        { external_id: 'DEST-42', state: 'MAPPED', archived_at: null },
       ]);
 
       await client.archiveMappingByExternalId(
         'entity-profile',
         externalSystem,
-        'LEARN-42',
+        'DEST-42',
       );
       await expect(client.resolveMapping(
         'entity-profile',
@@ -517,8 +517,8 @@ describe('AppDatabaseClient', () => {
         FROM mappings
         ORDER BY external_id
       `).all()).toEqual([
-        { external_id: 'LEARN-41', state: 'ARCHIVED', archived_at: expect.any(String) },
-        { external_id: 'LEARN-42', state: 'ARCHIVED', archived_at: expect.any(String) },
+        { external_id: 'DEST-41', state: 'ARCHIVED', archived_at: expect.any(String) },
+        { external_id: 'DEST-42', state: 'ARCHIVED', archived_at: expect.any(String) },
       ]);
     } finally {
       database.close();
@@ -547,13 +547,13 @@ describe('AppDatabaseClient', () => {
           'entity-profile',
           'profile-1',
           'destination',
-          'LEARN-42',
+          'DEST-42',
         );
         await client.replaceMapping(
           'entity-profile',
           'profile-2',
           'destination',
-          'LEARN-42',
+          'DEST-42',
         );
 
         await expect(client.resolveMapping(
@@ -565,7 +565,7 @@ describe('AppDatabaseClient', () => {
           'entity-profile',
           'profile-2',
           'destination',
-        )).resolves.toBe('LEARN-42');
+        )).resolves.toBe('DEST-42');
         if (database !== undefined) {
           expect(database.prepare(`
             SELECT internal_id, state FROM mappings
@@ -617,7 +617,7 @@ describe('AppDatabaseClient', () => {
         'entity-identity',
         profile.id,
         'destination',
-        'PERSON-1',
+        'IDENTITY-1',
       );
 
       await client.softDeleteProfile(profile.id);
@@ -646,7 +646,7 @@ describe('AppDatabaseClient', () => {
         'entity-profile',
         manager.id,
         'destination',
-        'LEARN-1',
+        'DEST-1',
       );
 
       await expect(client.softDeleteProfile(manager.id)).rejects.toMatchObject({
@@ -688,13 +688,13 @@ describe('AppDatabaseClient', () => {
         'entity-profile',
         'profile-123',
         'destination',
-        'LEARN-41',
+        'DEST-41',
       );
       await client.replaceMapping(
         'entity-profile',
         'profile-123',
         'destination',
-        'LEARN-42',
+        'DEST-42',
       );
 
       await expect(
@@ -703,7 +703,7 @@ describe('AppDatabaseClient', () => {
           'profile-123',
           'destination',
         ),
-      ).resolves.toBe('LEARN-42');
+      ).resolves.toBe('DEST-42');
     } finally {
       database.close();
     }

@@ -90,7 +90,7 @@ interface ResultRow {
 
 const testAdapter: ProcessReaction = {
   name: 'tar-logging-test-adapter',
-  targetSystem: 'cornerstone',
+  targetSystem: 'archive',
   async prepare(trigger) {
     return trigger.payload;
   },
@@ -224,7 +224,7 @@ describe('TAR Logging', () => {
         .prepare('SELECT * FROM actions WHERE transaction_id = ?')
         .get(transactionId) as ActionRow | undefined;
       expect(action).toBeDefined();
-      expect(action!.target_system).toBe('cornerstone');
+      expect(action!.target_system).toBe('archive');
       expect(action!.action_index).toBe(0);
 
       const result = db
@@ -287,10 +287,10 @@ describe('TAR Logging', () => {
       expect(actions.length).toBe(2);
 
       const action = actions.find(
-        (candidate) => (candidate as { target_system: string }).target_system === 'cornerstone',
+        (candidate) => (candidate as { target_system: string }).target_system === 'archive',
       ) as ActionRow | undefined;
       expect(action).toBeDefined();
-      expect(action!.target_system).toBe('cornerstone');
+      expect(action!.target_system).toBe('archive');
       expect(action!.created_at).toBeDefined();
     });
 
