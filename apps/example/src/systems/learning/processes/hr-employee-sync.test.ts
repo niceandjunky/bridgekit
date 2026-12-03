@@ -28,7 +28,7 @@ import {
 } from '../../contribution.js';
 import {
   approveBootstrapMapping,
-  classifyBootstrapLearningOnly,
+  classifyBootstrapTargetOnly,
 } from '../../app/sync/bootstrap-review.js';
 import {
   createPersonEmployeeActionOperationRegistry,
@@ -528,6 +528,8 @@ describe('HR Employee bootstrap activation', () => {
     });
     approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       sourceSystemRecordId: '91',
       targetSystemRecordId: 'learning-generated-91',
       reviewer: 'identity-operator',
@@ -1061,8 +1063,10 @@ describe('HR Employee bootstrap activation', () => {
       },
       allowEmptySnapshot: true,
     });
-    classifyBootstrapLearningOnly(database, {
+    classifyBootstrapTargetOnly(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       targetSystemRecordId: 'retained-learning-202',
       classification: 'UNMANAGED',
       reviewer: 'release-operator',
@@ -1133,8 +1137,10 @@ describe('HR Employee bootstrap activation', () => {
       },
       allowEmptySnapshot: true,
     });
-    classifyBootstrapLearningOnly(database, {
+    classifyBootstrapTargetOnly(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       targetSystemRecordId: 'retained-learning-205',
       classification: 'UNMANAGED',
       reviewer: 'release-operator',

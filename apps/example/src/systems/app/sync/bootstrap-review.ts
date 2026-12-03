@@ -4,7 +4,7 @@ import type {
   ActivatedBootstrapReview,
   ApproveBootstrapMappingInput,
   BootstrapMappingDecisionResult,
-  ClassifyBootstrapLearningOnlyInput,
+  ClassifyBootstrapTargetOnlyInput,
   SyncBootstrapPersistence,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -13,7 +13,7 @@ export type {
   ActivatedBootstrapReview,
   ApproveBootstrapMappingInput,
   BootstrapMappingDecisionResult,
-  ClassifyBootstrapLearningOnlyInput,
+  ClassifyBootstrapTargetOnlyInput,
 } from '@niceandjunky/bridgekit-engine';
 
 export function approveBootstrapMapping(
@@ -30,11 +30,11 @@ export function rejectBootstrapPairing(
   return database.resolveSyncBootstrapPairing(input, 'REJECT_PAIRING');
 }
 
-export function classifyBootstrapLearningOnly(
+export function classifyBootstrapTargetOnly(
   database: SyncBootstrapPersistence,
-  input: ClassifyBootstrapLearningOnlyInput,
+  input: ClassifyBootstrapTargetOnlyInput,
 ): void {
-  database.classifySyncBootstrapLearningOnly(input);
+  database.classifySyncBootstrapTargetOnly(input);
 }
 
 export function activateBootstrapReview(

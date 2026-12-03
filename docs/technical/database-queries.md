@@ -421,7 +421,7 @@ To classify a Learning-only row, update only its exact `UNMANAGED` case:
 BEGIN IMMEDIATE;
 UPDATE sync_bootstrap_review_cases
 SET state = 'RESOLVED',
-    decision = 'CLASSIFY_LEARNING_ONLY',
+    decision = 'CLASSIFY_TARGET_ONLY',
     reviewer = 'operator-name-here',
     decision_reason = 'no exclusive ownership reason here',
     decided_at = CURRENT_TIMESTAMP,

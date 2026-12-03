@@ -26,6 +26,11 @@ import {
 import {
   createSyncBootstrapRefreshProcess,
 } from '../systems/bootstrap-process.js';
+import {
+  approveBootstrapMapping,
+  classifyBootstrapTargetOnly,
+  rejectBootstrapPairing,
+} from '../systems/app/sync/bootstrap-review.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
 
@@ -38,11 +43,23 @@ const USAGE = [
   'Usage: bootstrap <command> [--bootstrap-run-id <id>]',
   '       bootstrap refresh (--source | --target) ' +
     '[--bootstrap-run-id <id>]',
+  '       bootstrap approve --source-system-record-id <id> ' +
+    '--target-system-record-id <id> --source-snapshot-id <id> ' +
+    '--target-snapshot-id <id> --reviewer <identity> --reason <text>',
+  '       bootstrap reject --source-system-record-id <id> ' +
+    '--target-system-record-id <id> --source-snapshot-id <id> ' +
+    '--target-snapshot-id <id> --reviewer <identity> --reason <text>',
+  '       bootstrap classify --target-system-record-id <id> ' +
+    '--classification UNMANAGED --source-snapshot-id <id> ' +
+    '--target-snapshot-id <id> --reviewer <identity> --reason <text>',
   '',
   'Commands:',
   '  status  Show the selected Sync Bootstrap run',
   '  cases   List the selected run\'s current review cases',
   '  refresh Repoll one snapshot and recalculate the selected run',
+  '  approve Approve an exact source-to-target pairing',
+  '  reject  Reject an exact source-to-target pairing',
+  '  classify Mark a target-only record as UNMANAGED',
   '',
   'Without --bootstrap-run-id the latest hr-employees-learning run',
   '(by started_at, then row order) is selected.',
@@ -177,6 +194,13 @@ export async function runBootstrapCli(
   let bootstrapRunId: string | undefined;
   let refreshSource: boolean;
   let refreshTarget: boolean;
+  let sourceSystemRecordId: string | undefined;
+  let targetSystemRecordId: string | undefined;
+  let reviewer: string | undefined;
+  let reason: string | undefined;
+  let classification: string | undefined;
+  let sourceSnapshotId: string | undefined;
+  let targetSnapshotId: string | undefined;
   try {
     const parsed = parseArgs({
       args: [...argv],
@@ -184,6 +208,13 @@ export async function runBootstrapCli(
         'bootstrap-run-id': { type: 'string' },
         source: { type: 'boolean' },
         target: { type: 'boolean' },
+        'source-system-record-id': { type: 'string' },
+        'target-system-record-id': { type: 'string' },
+        'source-snapshot-id': { type: 'string' },
+        'target-snapshot-id': { type: 'string' },
+        reviewer: { type: 'string' },
+        reason: { type: 'string' },
+        classification: { type: 'string' },
       },
       allowPositionals: true,
     });
@@ -191,6 +222,13 @@ export async function runBootstrapCli(
     bootstrapRunId = parsed.values['bootstrap-run-id'];
     refreshSource = parsed.values.source === true;
     refreshTarget = parsed.values.target === true;
+    sourceSystemRecordId = parsed.values['source-system-record-id'];
+    targetSystemRecordId = parsed.values['target-system-record-id'];
+    sourceSnapshotId = parsed.values['source-snapshot-id'];
+    targetSnapshotId = parsed.values['target-snapshot-id'];
+    reviewer = parsed.values.reviewer;
+    reason = parsed.values.reason;
+    classification = parsed.values.classification;
   } catch (error) {
     io.error(errorMessage(error));
     io.error(USAGE);
@@ -198,7 +236,10 @@ export async function runBootstrapCli(
   }
   if (command !== 'status' &&
       command !== 'cases' &&
-      command !== 'refresh') {
+      command !== 'refresh' &&
+      command !== 'approve' &&
+      command !== 'reject' &&
+      command !== 'classify') {
     io.error(command === undefined
       ? 'A command is required'
       : `Unknown command: ${command}`);
@@ -213,6 +254,99 @@ export async function runBootstrapCli(
 
   try {
     const appDatabaseOptions = resolveAppDatabaseOptions(environment);
+    if (command === 'classify') {
+      const persistence = openSyncBootstrapOperatorPersistence(
+        appDatabaseOptions,
+        getPersonEmployeeRegistry(),
+        personEmployeeEntityPersistence,
+      );
+      try {
+        const service = new SyncBootstrapOperatorService(persistence.inspection);
+        const status = service.getStatus(PROCESS_NAME, bootstrapRunId === undefined
+          ? {}
+          : { bootstrapRunId });
+        if (classification !== 'UNMANAGED') {
+          throw new Error(
+            'bootstrap classify requires --classification UNMANAGED',
+          );
+        }
+        classifyBootstrapTargetOnly(persistence.refresh, {
+          bootstrapRunId: status.bootstrapRunId,
+          expectedSourcePollingRunId: sourceSnapshotId ?? '',
+          expectedTargetPollingRunId: targetSnapshotId ?? '',
+          targetSystemRecordId: targetSystemRecordId ?? '',
+          classification,
+          reviewer: reviewer ?? '',
+          reason: reason ?? '',
+        });
+        io.out(
+          `Classified target-only record ${targetSystemRecordId ?? ''} ` +
+            'as UNMANAGED',
+        );
+        io.out(formatBootstrapStatus(
+          service.getStatus(PROCESS_NAME, {
+            bootstrapRunId: status.bootstrapRunId,
+          }),
+        ));
+        io.out(formatBootstrapCases(
+          service.listCases(PROCESS_NAME, {
+            bootstrapRunId: status.bootstrapRunId,
+          }),
+        ));
+        return 0;
+      } finally {
+        persistence.close();
+      }
+    }
+    if (command === 'approve' || command === 'reject') {
+      const persistence = openSyncBootstrapOperatorPersistence(
+        appDatabaseOptions,
+        getPersonEmployeeRegistry(),
+        personEmployeeEntityPersistence,
+      );
+      try {
+        const service = new SyncBootstrapOperatorService(persistence.inspection);
+        const status = service.getStatus(PROCESS_NAME, bootstrapRunId === undefined
+          ? {}
+          : { bootstrapRunId });
+        const input = {
+          bootstrapRunId: status.bootstrapRunId,
+          expectedSourcePollingRunId: sourceSnapshotId ?? '',
+          expectedTargetPollingRunId: targetSnapshotId ?? '',
+          sourceSystemRecordId: sourceSystemRecordId ?? '',
+          targetSystemRecordId: targetSystemRecordId ?? '',
+          reviewer: reviewer ?? '',
+          reason: reason ?? '',
+        };
+        const result = command === 'approve'
+          ? approveBootstrapMapping(persistence.refresh, input)
+          : rejectBootstrapPairing(persistence.refresh, input);
+        io.out(
+          `${command === 'approve' ? 'Approved' : 'Rejected'} pairing ` +
+            `${result.sourceSystemRecordId} -> ` +
+            result.targetSystemRecordId,
+        );
+        for (const pairing of result.remainingPairings) {
+          io.out(
+            `Pairing decision required: ${pairing.sourceSystemRecordId} -> ` +
+              pairing.targetSystemRecordId,
+          );
+        }
+        io.out(formatBootstrapStatus(
+          service.getStatus(PROCESS_NAME, {
+            bootstrapRunId: status.bootstrapRunId,
+          }),
+        ));
+        io.out(formatBootstrapCases(
+          service.listCases(PROCESS_NAME, {
+            bootstrapRunId: status.bootstrapRunId,
+          }),
+        ));
+        return 0;
+      } finally {
+        persistence.close();
+      }
+    }
     if (command === 'refresh') {
       const snapshot = refreshSource ? 'source' : 'target';
       const persistence = openSyncBootstrapOperatorPersistence(

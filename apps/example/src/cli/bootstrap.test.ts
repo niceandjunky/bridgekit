@@ -18,7 +18,7 @@ import {
 } from '../systems/app/sync/employee-bootstrap.js';
 import {
   approveBootstrapMapping,
-  classifyBootstrapLearningOnly,
+  classifyBootstrapTargetOnly,
 } from '../systems/app/sync/bootstrap-review.js';
 import {
   personEmployeeEntityPersistence,
@@ -239,6 +239,383 @@ describe('Bootstrap CLI', () => {
     expect(output).not.toContain('ada@example.com');
   });
 
+  it('approves an exact pairing and reports activation readiness', async () => {
+    const { databasePath, database } = createFileDatabase(true);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: 'cli-review-approval',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 21,
+          employeeId: 'EMP-21',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-generated-21',
+          employeeId: 'EMP-21',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'different@example.com',
+        }],
+      },
+    });
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    const exitCode = await runBootstrapCli([
+      'approve',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--source-system-record-id',
+      '21',
+      '--target-system-record-id',
+      'learning-generated-21',
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+      '--reviewer',
+      'identity-operator',
+      '--reason',
+      'Matched the generated record IDs in both systems.',
+    ], cliEnv(databasePath), io);
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toEqual([]);
+    expect(stdout.join('\n')).toContain(
+      'Approved pairing 21 -> learning-generated-21',
+    );
+    const statusIo = createIo();
+    expect(await runBootstrapCli(
+      ['status', '--bootstrap-run-id', report.bootstrapRunId],
+      cliEnv(databasePath),
+      statusIo.io,
+    )).toBe(0);
+    expect(statusIo.stdout.join('\n')).toContain('AWAITING_ACTIVATION');
+  });
+
+  it('rejects one pairing and reports every candidate decision still required', async () => {
+    const { databasePath, database } = createFileDatabase(true);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: 'cli-review-rejection',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 22,
+          employeeId: 'EMP-22',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 'learning-generated-22-a',
+            employeeId: 'EMP-22',
+            firstName: 'Grace',
+            lastName: 'Hopper',
+            email: 'target-a@example.com',
+          },
+          {
+            id: 'learning-generated-22-b',
+            employeeId: 'EMP-22',
+            firstName: 'Grace',
+            lastName: 'Hopper',
+            email: 'target-b@example.com',
+          },
+        ],
+      },
+    });
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    const exitCode = await runBootstrapCli([
+      'reject',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--source-system-record-id',
+      '22',
+      '--target-system-record-id',
+      'learning-generated-22-a',
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+      '--reviewer',
+      'identity-operator',
+      '--reason',
+      'Candidate A belongs to a different person.',
+    ], cliEnv(databasePath), io);
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toEqual([]);
+    const output = stdout.join('\n');
+    expect(output).toContain(
+      'Rejected pairing 22 -> learning-generated-22-a',
+    );
+    expect(output).toContain(
+      'Pairing decision required: 22 -> learning-generated-22-b',
+    );
+    expect(output).not.toContain(
+      'Pairing decision required: 22 -> learning-generated-22-a',
+    );
+  });
+
+  it('classifies a target-only record as unmanaged', async () => {
+    const { databasePath, database } = createFileDatabase(true);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: 'cli-review-classification',
+      allowEmptySnapshot: true,
+      hrEmployeeSource: {
+        listEmployees: () => [],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-only-23',
+          employeeId: 'EMP-23',
+          firstName: 'Target',
+          lastName: 'Only',
+          email: 'target-only@example.com',
+        }],
+      },
+    });
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    const exitCode = await runBootstrapCli([
+      'classify',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--target-system-record-id',
+      'learning-only-23',
+      '--classification',
+      'UNMANAGED',
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+      '--reviewer',
+      'ownership-operator',
+      '--reason',
+      'The target-only record is not owned by this process.',
+    ], cliEnv(databasePath), io);
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toEqual([]);
+    const output = stdout.join('\n');
+    expect(output).toContain(
+      'Classified target-only record learning-only-23 as UNMANAGED',
+    );
+    expect(output).toContain('AWAITING_ACTIVATION');
+  });
+
+  it('rejects a review decision made against stale snapshots', async () => {
+    const { databasePath, database } = createFileDatabase(true);
+    const initial = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: 'cli-review-stale',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 24,
+          employeeId: 'EMP-24',
+          firstName: 'Stale',
+          lastName: 'Review',
+          email: 'source@example.com',
+          department: 'Sales',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-generated-24',
+          employeeId: 'EMP-24',
+          firstName: 'Stale',
+          lastName: 'Review',
+          email: 'different@example.com',
+        }],
+      },
+    });
+    const refreshed = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: initial.bootstrapRunId,
+      syncRunId: 'cli-review-stale-refresh',
+      refreshSnapshot: 'source',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 24,
+          employeeId: 'EMP-24',
+          firstName: 'Stale',
+          lastName: 'Review',
+          email: 'source@example.com',
+          department: 'Engineering',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('target should not be repolled');
+        },
+      },
+    });
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    const exitCode = await runBootstrapCli([
+      'approve',
+      '--bootstrap-run-id',
+      initial.bootstrapRunId,
+      '--source-system-record-id',
+      '24',
+      '--target-system-record-id',
+      'learning-generated-24',
+      '--source-snapshot-id',
+      initial.sourcePollingRunId,
+      '--target-snapshot-id',
+      initial.targetPollingRunId,
+      '--reviewer',
+      'identity-operator',
+      '--reason',
+      'Approved the previously displayed snapshots.',
+    ], cliEnv(databasePath), io);
+
+    expect(refreshed.sourcePollingRunId).not.toBe(initial.sourcePollingRunId);
+    expect(exitCode).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr.join('\n')).toContain('snapshot versions do not match');
+  });
+
+  it('rejects blank review identity or reasons before persistence', async () => {
+    const { databasePath, database } = createFileDatabase(true);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: 'cli-review-required-fields',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 25,
+          employeeId: 'EMP-25',
+          firstName: 'Required',
+          lastName: 'Review',
+          email: 'source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-generated-25',
+          employeeId: 'EMP-25',
+          firstName: 'Required',
+          lastName: 'Review',
+          email: 'different@example.com',
+        }],
+      },
+    });
+    database.close();
+    const common = [
+      'approve',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--source-system-record-id',
+      '25',
+      '--target-system-record-id',
+      'learning-generated-25',
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+    ];
+
+    const missingReviewer = createIo();
+    expect(await runBootstrapCli([
+      ...common,
+      '--reviewer',
+      '   ',
+      '--reason',
+      'Identity was checked.',
+    ], cliEnv(databasePath), missingReviewer.io)).toBe(1);
+    expect(missingReviewer.stderr.join('\n'))
+      .toContain('requires a reviewer and reason');
+
+    const missingReason = createIo();
+    expect(await runBootstrapCli([
+      ...common,
+      '--reviewer',
+      'identity-operator',
+      '--reason',
+      '   ',
+    ], cliEnv(databasePath), missingReason.io)).toBe(1);
+    expect(missingReason.stderr.join('\n'))
+      .toContain('requires a reviewer and reason');
+
+    const status = createIo();
+    expect(await runBootstrapCli(
+      ['status', '--bootstrap-run-id', report.bootstrapRunId],
+      cliEnv(databasePath),
+      status.io,
+    )).toBe(0);
+    expect(status.stdout.join('\n')).toContain('AWAITING_REVIEW');
+  });
+
+  it('rejects a pairing that is not a current review candidate', async () => {
+    const { databasePath, database } = createFileDatabase(true);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: 'cli-review-invalid-pairing',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 26,
+          employeeId: 'EMP-26',
+          firstName: 'Invalid',
+          lastName: 'Pairing',
+          email: 'source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-generated-26',
+          employeeId: 'EMP-26',
+          firstName: 'Invalid',
+          lastName: 'Pairing',
+          email: 'different@example.com',
+        }],
+      },
+    });
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    const exitCode = await runBootstrapCli([
+      'approve',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--source-system-record-id',
+      '26',
+      '--target-system-record-id',
+      'not-a-current-candidate',
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+      '--reviewer',
+      'identity-operator',
+      '--reason',
+      'The supplied target is not valid.',
+    ], cliEnv(databasePath), io);
+
+    expect(exitCode).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr.join('\n'))
+      .toContain('is not a current review pairing');
+  });
+
   it('refreshes source and target snapshots with retained opposites', async () => {
     const { databasePath, database } = createFileDatabase(true);
     insertBootstrapRun(database, {
@@ -304,13 +681,17 @@ describe('Bootstrap CLI', () => {
     });
     approveBootstrapMapping(database, {
       bootstrapRunId: initial.bootstrapRunId,
+      expectedSourcePollingRunId: initial.sourcePollingRunId,
+      expectedTargetPollingRunId: initial.targetPollingRunId,
       sourceSystemRecordId: '9',
       targetSystemRecordId: 'learning-generated-9',
       reviewer: 'operator',
       reason: 'Identity verified.',
     });
-    classifyBootstrapLearningOnly(database, {
+    classifyBootstrapTargetOnly(database, {
       bootstrapRunId: initial.bootstrapRunId,
+      expectedSourcePollingRunId: initial.sourcePollingRunId,
+      expectedTargetPollingRunId: initial.targetPollingRunId,
       targetSystemRecordId: 'learning-only',
       classification: 'UNMANAGED',
       reviewer: 'ownership-operator',

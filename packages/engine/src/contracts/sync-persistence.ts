@@ -38,18 +38,22 @@ export interface SyncBootstrapCounts {
 export type SyncBootstrapReviewDecision =
   | 'APPROVE_MAPPING'
   | 'REJECT_PAIRING'
-  | 'CLASSIFY_LEARNING_ONLY';
+  | 'CLASSIFY_TARGET_ONLY';
 
 export interface ApproveBootstrapMappingInput {
   bootstrapRunId: string;
+  expectedSourcePollingRunId: string;
+  expectedTargetPollingRunId: string;
   sourceSystemRecordId: string;
   targetSystemRecordId: string;
   reviewer: string;
   reason: string;
 }
 
-export interface ClassifyBootstrapLearningOnlyInput {
+export interface ClassifyBootstrapTargetOnlyInput {
   bootstrapRunId: string;
+  expectedSourcePollingRunId: string;
+  expectedTargetPollingRunId: string;
   targetSystemRecordId: string;
   classification: 'UNMANAGED';
   reviewer: string;
@@ -249,8 +253,8 @@ export interface SyncBootstrapPersistence
     input: ApproveBootstrapMappingInput,
     decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
   ): BootstrapMappingDecisionResult;
-  classifySyncBootstrapLearningOnly(
-    input: ClassifyBootstrapLearningOnlyInput,
+  classifySyncBootstrapTargetOnly(
+    input: ClassifyBootstrapTargetOnlyInput,
   ): void;
   activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
@@ -301,4 +305,8 @@ export interface BootstrapMappingDecisionResult {
   resolvedCaseCount: number;
   sourceSystemRecordId: string;
   targetSystemRecordId: string;
+  remainingPairings: Array<{
+    sourceSystemRecordId: string;
+    targetSystemRecordId: string;
+  }>;
 }
