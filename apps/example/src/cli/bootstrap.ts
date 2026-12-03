@@ -319,7 +319,7 @@ export async function runBootstrapCli(
         const service = new SyncBootstrapOperatorService(
           persistence.inspection,
           undefined,
-          persistence.refresh,
+          persistence.operator,
         );
         let bootstrapRunIdAfterReview: string;
         if (parsedReview.kind === 'classification') {
@@ -395,7 +395,7 @@ export async function runBootstrapCli(
         const service = new SyncBootstrapOperatorService(
           persistence.inspection,
           createSyncBootstrapRefreshProcess(
-            persistence.refresh,
+            persistence.operator,
             connections,
           ),
         );

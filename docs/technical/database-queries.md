@@ -234,86 +234,11 @@ FROM sync_bootstrap_runs
 WHERE id = 'bootstrap-run-id-here';
 ```
 
-Before final activation, use a transaction and verify every guard. The final
-`SELECT` must show `SUCCESS` only for the exact poll versions entered by the
-reviewer:
-
-```sql
-BEGIN IMMEDIATE;
-UPDATE sync_bootstrap_runs
-SET status = 'SUCCESS',
-    activated_by = 'operator-name-here',
-    activation_reason = 'approved bootstrap delta reason here',
-    activated_source_polling_run_id = source_polling_run_id,
-    activated_target_polling_run_id = target_polling_run_id,
-    maximum_snapshot_age_ms = 86400000,
-    activated_at = CURRENT_TIMESTAMP,
-    completed_at = CURRENT_TIMESTAMP
-WHERE id = 'bootstrap-run-id-here'
-  AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-  AND source_polling_run_id = 'source-polling-run-id-here'
-  AND target_polling_run_id = 'target-polling-run-id-here'
-  AND (
-    SELECT COUNT(*)
-    FROM polling_runs
-    WHERE id IN (
-      'source-polling-run-id-here',
-      'target-polling-run-id-here'
-    )
-      AND status = 'SUCCESS'
-      AND completed_at IS NOT NULL
-  ) = 2
-  AND NOT EXISTS (
-    SELECT 1
-    FROM sync_bootstrap_review_cases
-    WHERE bootstrap_run_id = sync_bootstrap_runs.id
-      AND required_for_activation = 1
-      AND snapshot_status = 'CURRENT'
-      AND (
-        state <> 'RESOLVED'
-        OR approval_valid <> 1
-        OR approved_target_polling_run_id <>
-          sync_bootstrap_runs.target_polling_run_id
-        OR (
-          outcome <> 'UNMANAGED'
-          AND approved_source_polling_run_id <>
-            sync_bootstrap_runs.source_polling_run_id
-        )
-      )
-  )
-  AND NOT EXISTS (
-    SELECT 1
-    FROM polling_runs
-    WHERE id IN (
-      'source-polling-run-id-here',
-      'target-polling-run-id-here'
-    )
-      AND (
-        status <> 'SUCCESS'
-        OR completed_at IS NULL
-        OR julianday('now') - julianday(completed_at) > 1.0
-      )
-  );
-UPDATE sync_schedules
-SET enabled = 1, updated_at = CURRENT_TIMESTAMP
-WHERE process_name = (
-    SELECT process_name
-    FROM sync_bootstrap_runs
-    WHERE id = 'bootstrap-run-id-here'
-  )
-  AND EXISTS (
-    SELECT 1
-    FROM sync_bootstrap_runs
-    WHERE id = 'bootstrap-run-id-here'
-      AND status = 'SUCCESS'
-      AND schedule_was_enabled = 1
-  );
-SELECT status, activated_source_polling_run_id,
-       activated_target_polling_run_id, activated_by, activated_at
-FROM sync_bootstrap_runs
-WHERE id = 'bootstrap-run-id-here';
--- COMMIT only when the final SELECT shows SUCCESS and exact IDs; otherwise ROLLBACK.
-```
+Final activation must use the supported `activateBootstrapReview` operation or
+its public Engine equivalent. That operation verifies all current review
+cases, the current run and exact snapshot IDs, completed snapshot freshness,
+and schedule re-enable policy in one transaction. Do not hand-edit the
+Bootstrap run or schedule tables.
 
 Inspect the latest complete snapshot:
 

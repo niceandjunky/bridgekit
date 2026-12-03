@@ -236,6 +236,44 @@ describe('bootstrap review', () => {
       staleLabel: 'LAST_OBSERVED_CANDIDATE_EVIDENCE',
       approvedClassification: 'UNMANAGED',
     });
+
+    database.prepare(`
+      UPDATE sync_bootstrap_review_cases
+      SET decision = 'CLASSIFY_LEARNING_ONLY'
+      WHERE id = (
+        SELECT id
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+          AND external_id = 'learning-only-3'
+      )
+    `).run(report.bootstrapRunId);
+    await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: report.bootstrapRunId,
+      syncRunId: report.syncRunId,
+      hrEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('completed source snapshot should be reused');
+        },
+      },
+      learningEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('completed target snapshot should be reused');
+        },
+      },
+      allowEmptySnapshot: true,
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(JSON.parse((database.prepare(`
+      SELECT proposal
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND external_id = 'learning-only-3'
+    `).get(report.bootstrapRunId) as { proposal: string }).proposal))
+      .toMatchObject({
+        approvedClassification: 'UNMANAGED',
+      });
   });
 
   it('refreshes HR independently and invalidates only the snapshot approval', async () => {

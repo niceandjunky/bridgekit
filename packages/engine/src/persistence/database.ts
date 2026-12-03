@@ -620,7 +620,7 @@ export interface AppPersistenceOptions {
 
 export interface SyncBootstrapOperatorPersistence {
   readonly inspection: SyncBootstrapInspectionPersistence;
-  readonly refresh: SyncBootstrapPersistence;
+  readonly operator: SyncBootstrapPersistence;
   close(): void;
 }
 export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
@@ -1085,7 +1085,7 @@ export function openSyncBootstrapOperatorPersistence(
 ): SyncBootstrapOperatorPersistence {
   const inspection = openReadOnlySyncBootstrapInspection(options);
   try {
-    const refresh = initializeDatabase(
+    const operator = initializeDatabase(
       options.connection,
       contractRegistry,
       entityPersistence,
@@ -1093,11 +1093,11 @@ export function openSyncBootstrapOperatorPersistence(
     let closed = false;
     return {
       inspection,
-      refresh,
+      operator,
       close: () => {
         if (closed) return;
         closed = true;
-        if (refresh.open) refresh.close();
+        if (operator.open) operator.close();
         inspection.close();
       },
     };
@@ -2048,7 +2048,17 @@ class SqliteAppPersistence implements AppPersistence {
                   '$.rejectedTargetSystemRecordId'
                 )
               )
-              WHEN 'CLASSIFY_TARGET_ONLY' THEN json_set(
+              WHEN 'CLASSIFY_TARGET_ONLY'
+                THEN json_set(
+                excluded.proposal,
+                '$.approvedClassification',
+                json_extract(
+                  sync_bootstrap_review_cases.proposal,
+                  '$.approvedClassification'
+                )
+              )
+              WHEN 'CLASSIFY_LEARNING_ONLY'
+                THEN json_set(
                 excluded.proposal,
                 '$.approvedClassification',
                 json_extract(
