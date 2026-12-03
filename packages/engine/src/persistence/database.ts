@@ -62,7 +62,6 @@ import type {
   SyncBootstrapInspectionReviewCounts,
   SyncBootstrapInspectionRun,
   SyncBootstrapInspectionSchedule,
-  SyncBootstrapActivationContribution,
   SyncBootstrapActivationRecordResult,
   SyncBootstrapPairing,
   InspectSyncBootstrapInput,
@@ -629,6 +628,10 @@ export interface DatabaseConnection extends AppPersistence {
   pragma(statement: string, options?: { simple?: boolean }): unknown;
 }
 
+export type SyncPersistenceContributionsProvider =
+  | SyncPersistenceContributions
+  | ((database: DatabaseConnection) => SyncPersistenceContributions);
+
 export interface AppPersistenceOptions {
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   connection: string;
@@ -746,7 +749,7 @@ export function initializeDatabase(
   contractRegistry?: ContractRegistry,
   entityPersistence: EntityPersistenceContribution =
     emptyEntityPersistenceContribution,
-  syncContributions: SyncPersistenceContributions = {},
+  syncContributions: SyncPersistenceContributionsProvider = {},
 ): DatabaseConnection {
   const finalPath = dbPath || path.join(__dirname, '../../../.data/app.db');
   
@@ -1145,7 +1148,7 @@ export function checkAppPersistenceHealth(
 }
 
 class SqliteSyncPersistenceModule implements SyncPersistenceModule {
-  private contributions: SyncPersistenceContributions;
+  private readonly contributions: SyncPersistenceContributions;
 
   public constructor(
     private readonly database: Database.Database,
@@ -1153,15 +1156,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     contributions: SyncPersistenceContributions,
   ) {
     this.contributions = contributions;
-  }
-
-  public registerBootstrapActivation(
-    contribution: SyncBootstrapActivationContribution,
-  ): void {
-    this.contributions = {
-      ...this.contributions,
-      bootstrapActivation: contribution,
-    };
   }
 
   public inspectBootstrap(
@@ -1350,6 +1344,34 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     | SyncPersistenceOccurrenceResult
     | Promise<SyncPersistenceBootstrapInspection> {
     if (command.kind === 'BEGIN_BOOTSTRAP') {
+      const latest = this.persistence.getLatestSyncBootstrapRun(
+        command.processName,
+      );
+      if (
+        latest !== undefined &&
+        latest.id === command.bootstrapRunId &&
+        (
+          latest.status === 'AWAITING_REVIEW' ||
+          latest.status === 'AWAITING_ACTIVATION' ||
+          latest.status === 'SUCCESS'
+        )
+      ) {
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      }
+      if (
+        latest !== undefined &&
+        latest.id !== command.bootstrapRunId &&
+        latest.status === 'BOOTSTRAPPING'
+      ) {
+        throw new SyncPersistenceCommandError(
+          'INVALID_PHASE',
+          `Sync Bootstrap run ${latest.id} has phase ${latest.status} ` +
+            'and cannot be replaced',
+        );
+      }
       this.persistence.beginSyncBootstrap({
         bootstrapRunId: command.bootstrapRunId,
         processName: command.processName,
@@ -1404,10 +1426,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           bootstrapRunId: command.bootstrapRunId,
         });
         this.assertRevision(inspection, command.expectedRevision);
-        if (
-          inspection.phase === 'SUCCESS' ||
-          inspection.phase === 'FAILED'
-        ) {
+        if (inspection.phase !== 'BOOTSTRAPPING') {
           throw new SyncPersistenceCommandError(
             'INVALID_PHASE',
             `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
@@ -2018,7 +2037,7 @@ class SqliteAppPersistence implements AppPersistence {
 
   public constructor(
     private readonly database: Database.Database,
-    syncContributions: SyncPersistenceContributions = {},
+    syncContributions: SyncPersistenceContributionsProvider = {},
   ) {
     const repository = new SqliteTarRepository();
     this.tar = {
@@ -2109,7 +2128,9 @@ class SqliteAppPersistence implements AppPersistence {
     this.sync = new SqliteSyncPersistenceModule(
       database,
       this,
-      syncContributions,
+      typeof syncContributions === 'function'
+        ? syncContributions(this)
+        : syncContributions,
     );
   }
 

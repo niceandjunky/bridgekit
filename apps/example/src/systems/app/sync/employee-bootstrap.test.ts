@@ -13,6 +13,7 @@ import {
 } from '../../contracts/person-employee.registry.js';
 import {
   activateEmployeeBootstrap,
+  createEmployeeBootstrapActivationContribution,
   runEmployeeBootstrap,
 } from './employee-bootstrap.js';
 import { processSyncBootstrap } from '../../bootstrap-process.js';
@@ -35,6 +36,10 @@ describe('employee Sync Bootstrap', () => {
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
+      (database) => ({
+        bootstrapActivation:
+          createEmployeeBootstrapActivationContribution(database),
+      }),
     );
     databases.push(database);
     return database;

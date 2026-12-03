@@ -6,6 +6,7 @@ import { getPersonEmployeeRegistry } from '../../contracts/person-employee.regis
 import { personEmployeeEntityPersistence } from '../entity-persistence.js';
 import {
   activateEmployeeBootstrap,
+  createEmployeeBootstrapActivationContribution,
   runEmployeeBootstrap,
 } from './employee-bootstrap.js';
 import {
@@ -26,6 +27,10 @@ describe('Employee absence planning', () => {
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
+      (database) => ({
+        bootstrapActivation:
+          createEmployeeBootstrapActivationContribution(database),
+      }),
     );
     databases.push(database);
     const report = await runEmployeeBootstrap({
@@ -100,6 +105,10 @@ describe('Employee absence planning', () => {
         ':memory:',
         getPersonEmployeeRegistry(),
         personEmployeeEntityPersistence,
+        (database) => ({
+          bootstrapActivation:
+            createEmployeeBootstrapActivationContribution(database),
+        }),
       );
       databases.push(database);
       const report = await runEmployeeBootstrap({

@@ -2,8 +2,8 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
+  SyncBootstrapCommandPersistence,
   SyncBootstrapPersistence,
-  SyncPersistenceModule,
   SyncBootstrapRecordOutcome,
   SyncBootstrapReport,
 } from '@niceandjunky/bridgekit-engine';
@@ -79,9 +79,7 @@ const learningEmployeeSnapshotSchema = z.object({
 }).passthrough();
 
 interface RunEmployeeBootstrapBaseOptions {
-  appDatabase: SyncBootstrapPersistence & {
-    readonly sync: SyncPersistenceModule;
-  };
+  appDatabase: SyncBootstrapCommandPersistence;
   deferBootstrapLifecycle?: boolean;
   contractRegistry?: ContractRegistry;
   processName?: string;
@@ -115,10 +113,7 @@ export interface EmployeeBootstrapProcess {
 }
 
 export function createEmployeeBootstrapActivationProcess(
-  database: SyncBootstrapPersistence &
-    EntityPersistenceDatabase & {
-      readonly sync: SyncPersistenceModule;
-    },
+  database: SyncBootstrapCommandPersistence & EntityPersistenceDatabase,
 ): SyncBootstrapActivationProcess {
   return {
     processName: PROCESS_NAME,
@@ -143,15 +138,9 @@ export function createEmployeeBootstrapActivationContribution(
 }
 
 export function activateEmployeeBootstrap(
-  database: SyncBootstrapPersistence &
-    EntityPersistenceDatabase & {
-      readonly sync: SyncPersistenceModule;
-    },
+  database: SyncBootstrapCommandPersistence & EntityPersistenceDatabase,
   input: ActivateBootstrapReviewInput,
 ): SyncBootstrapActivationResult {
-  database.sync.registerBootstrapActivation(
-    createEmployeeBootstrapActivationContribution(database),
-  );
   const inspection = database.sync.inspectBootstrap({
     processName: PROCESS_NAME,
     bootstrapRunId: input.bootstrapRunId,

@@ -5,11 +5,12 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
-import { initializeDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
+import { initializeDatabase as initializeEngineDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
 import { getPersonEmployeeRegistry } from '../../contracts/person-employee.registry.js';
 import { personEmployeeEntityPersistence } from '../../app/entity-persistence.js';
 import {
   activateEmployeeBootstrap,
+  createEmployeeBootstrapActivationContribution,
   runEmployeeBootstrap,
 } from '../../app/sync/employee-bootstrap.js';
 import {
@@ -43,6 +44,21 @@ import {
 import {
   TriggerProcessor,
 } from '../../../../../../packages/engine/src/webhooks/trigger-processor.js';
+
+function initializeDatabase(
+  ...args: Parameters<typeof initializeEngineDatabase>
+): DatabaseConnection {
+  const [databasePath, contractRegistry, entityPersistence] = args;
+  return initializeEngineDatabase(
+    databasePath,
+    contractRegistry,
+    entityPersistence,
+    (database) => ({
+      bootstrapActivation:
+        createEmployeeBootstrapActivationContribution(database),
+    }),
+  );
+}
 
 async function processPendingTriggers(
   database: DatabaseConnection,

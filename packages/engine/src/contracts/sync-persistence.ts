@@ -296,6 +296,11 @@ export interface SyncBootstrapPersistence
   ): SyncBootstrapActivationRecordResult;
 }
 
+export interface SyncBootstrapCommandPersistence
+  extends SyncBootstrapPersistence {
+  readonly sync: SyncPersistenceModule;
+}
+
 export interface RecordSyncProcessInput extends TriggerProvenance {
   transactionId: string;
   payload: unknown;
@@ -591,9 +596,6 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
-  registerBootstrapActivation(
-    contribution: SyncBootstrapActivationContribution,
-  ): void;
   inspectBootstrap(
     input: InspectSyncBootstrapInput,
   ): SyncPersistenceBootstrapInspection;
