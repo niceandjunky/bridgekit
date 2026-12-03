@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
+  ApproveBootstrapMappingInput,
+  BootstrapMappingDecisionResult,
+  ClassifyBootstrapTargetOnlyInput,
   SyncBootstrapInspectionPersistence,
   SyncBootstrapInspectionReviewCase,
   SyncBootstrapInspectionRun,
+  SyncBootstrapPersistence,
   SyncBootstrapRefreshProcess,
 } from '../contracts/sync-persistence.js';
 import {
@@ -67,6 +71,11 @@ export class SyncBootstrapOperatorService {
   public constructor(
     private readonly persistence: SyncBootstrapInspectionPersistence,
     private readonly refreshProcess?: SyncBootstrapRefreshProcess,
+    private readonly reviewPersistence?: Pick<
+      SyncBootstrapPersistence,
+      | 'resolveSyncBootstrapPairing'
+      | 'classifySyncBootstrapTargetOnly'
+    >,
   ) {}
 
   public getStatus(
@@ -108,6 +117,35 @@ export class SyncBootstrapOperatorService {
       bootstrapRunId: run.id,
       cases: this.persistence.listCurrentBootstrapReviewCases(run.id),
     };
+  }
+
+  public approvePairing(
+    processName: string,
+    input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
+    options: SyncBootstrapInspectionOptions = {},
+  ): BootstrapMappingDecisionResult {
+    return this.resolvePairing(processName, input, 'APPROVE_MAPPING', options);
+  }
+
+  public rejectPairing(
+    processName: string,
+    input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
+    options: SyncBootstrapInspectionOptions = {},
+  ): BootstrapMappingDecisionResult {
+    return this.resolvePairing(processName, input, 'REJECT_PAIRING', options);
+  }
+
+  public classifyTargetOnly(
+    processName: string,
+    input: Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>,
+    options: SyncBootstrapInspectionOptions = {},
+  ): void {
+    const reviewPersistence = this.requireReviewPersistence(processName);
+    const run = this.resolveRun(processName, options.bootstrapRunId);
+    reviewPersistence.classifySyncBootstrapTargetOnly({
+      ...input,
+      bootstrapRunId: run.id,
+    });
   }
 
   public async refresh(
@@ -184,6 +222,33 @@ export class SyncBootstrapOperatorService {
       outcomes: report.counts,
       cases: this.listCases(processName, { bootstrapRunId: run.id }),
     };
+  }
+
+  private resolvePairing(
+    processName: string,
+    input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
+    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
+    options: SyncBootstrapInspectionOptions,
+  ): BootstrapMappingDecisionResult {
+    const reviewPersistence = this.requireReviewPersistence(processName);
+    const run = this.resolveRun(processName, options.bootstrapRunId);
+    return reviewPersistence.resolveSyncBootstrapPairing({
+      ...input,
+      bootstrapRunId: run.id,
+    }, decision);
+  }
+
+  private requireReviewPersistence(processName: string): Pick<
+    SyncBootstrapPersistence,
+    | 'resolveSyncBootstrapPairing'
+    | 'classifySyncBootstrapTargetOnly'
+  > {
+    if (this.reviewPersistence === undefined) {
+      throw new SyncBootstrapInspectionError(
+        `No review persistence is configured for ${processName}`,
+      );
+    }
+    return this.reviewPersistence;
   }
 
   private resolveRun(

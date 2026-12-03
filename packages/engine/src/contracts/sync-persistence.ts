@@ -40,24 +40,24 @@ export type SyncBootstrapReviewDecision =
   | 'REJECT_PAIRING'
   | 'CLASSIFY_TARGET_ONLY';
 
-export interface ApproveBootstrapMappingInput {
+export interface SyncBootstrapReviewContext {
   bootstrapRunId: string;
   expectedSourcePollingRunId: string;
   expectedTargetPollingRunId: string;
-  sourceSystemRecordId: string;
-  targetSystemRecordId: string;
   reviewer: string;
   reason: string;
 }
 
-export interface ClassifyBootstrapTargetOnlyInput {
-  bootstrapRunId: string;
-  expectedSourcePollingRunId: string;
-  expectedTargetPollingRunId: string;
+export interface ApproveBootstrapMappingInput
+  extends SyncBootstrapReviewContext {
+  sourceSystemRecordId: string;
+  targetSystemRecordId: string;
+}
+
+export interface ClassifyBootstrapTargetOnlyInput
+  extends SyncBootstrapReviewContext {
   targetSystemRecordId: string;
   classification: 'UNMANAGED';
-  reviewer: string;
-  reason: string;
 }
 
 export interface ActivateBootstrapReviewInput {

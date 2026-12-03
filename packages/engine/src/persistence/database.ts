@@ -2242,7 +2242,7 @@ class SqliteAppPersistence implements AppPersistence {
           AND required_for_activation = 1
           AND snapshot_status = 'CURRENT'
       `).all(input.bootstrapRunId) as BootstrapPairingReviewCase[];
-      const selected = cases.filter((reviewCase) => {
+      const selectedPairingCases = cases.filter((reviewCase) => {
         const candidates = JSON.parse(reviewCase.candidate_ids) as string[];
         return (
           reviewCase.system_id === run.source_system_id &&
@@ -2254,14 +2254,14 @@ class SqliteAppPersistence implements AppPersistence {
           candidates.includes(input.sourceSystemRecordId)
         );
       });
-      if (selected.length !== 2) {
+      if (selectedPairingCases.length !== 2) {
         throw new Error(
           `Bootstrap mapping ${input.sourceSystemRecordId} -> ` +
             `${input.targetSystemRecordId} is not a current review pairing`,
         );
       }
 
-      for (const reviewCase of selected) {
+      for (const reviewCase of selectedPairingCases) {
         const proposal = addBootstrapPairingDecision(
           reviewCase,
           {
@@ -2393,7 +2393,7 @@ class SqliteAppPersistence implements AppPersistence {
         }
       }
       return {
-        resolvedCaseCount: selected.length,
+        resolvedCaseCount: selectedPairingCases.length,
         sourceSystemRecordId: input.sourceSystemRecordId,
         targetSystemRecordId: input.targetSystemRecordId,
         remainingPairings: [...remainingPairings.values()],
@@ -2408,6 +2408,11 @@ class SqliteAppPersistence implements AppPersistence {
     const reason = input.reason.trim();
     if (reviewer.length === 0 || reason.length === 0) {
       throw new Error('Bootstrap review requires a reviewer and reason');
+    }
+    if (input.classification !== 'UNMANAGED') {
+      throw new Error(
+        'Bootstrap target-only classification requires UNMANAGED',
+      );
     }
 
     this.database.transaction(() => {
@@ -2520,6 +2525,10 @@ class SqliteAppPersistence implements AppPersistence {
         run.target_polling_run_id !== input.expectedTargetPollingRunId
       ) {
         throw new Error('Bootstrap activation snapshot versions do not match');
+      }
+      const latest = this.getLatestSyncBootstrapRun(run.process_name);
+      if (latest?.id !== input.bootstrapRunId) {
+        throw new Error('Bootstrap activation run is not the current run');
       }
       if (this.syncBootstrapNeedsReview(
         input.bootstrapRunId,
@@ -2994,21 +3003,24 @@ class SqliteAppPersistence implements AppPersistence {
     if (
       run === undefined ||
       run.source_polling_run_id === null ||
-      run.target_polling_run_id === null ||
-      this.syncBootstrapNeedsReview(
-        bootstrapRunId,
-        run.source_polling_run_id,
-        run.target_polling_run_id,
-      )
+      run.target_polling_run_id === null
     ) {
       return;
     }
+    const needsReview = this.syncBootstrapNeedsReview(
+      bootstrapRunId,
+      run.source_polling_run_id,
+      run.target_polling_run_id,
+    );
     this.database.prepare(`
       UPDATE sync_bootstrap_runs
-      SET status = 'AWAITING_ACTIVATION'
+      SET status = ?
       WHERE id = ?
-        AND status = 'AWAITING_REVIEW'
-    `).run(bootstrapRunId);
+        AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
+    `).run(
+      needsReview ? 'AWAITING_REVIEW' : 'AWAITING_ACTIVATION',
+      bootstrapRunId,
+    );
   }
 
   public listLatestSyncLogs(
