@@ -48,11 +48,13 @@ export interface SyncBootstrapReviewContext {
   reason: string;
 }
 
-export interface ApproveBootstrapMappingInput
-  extends SyncBootstrapReviewContext {
+export interface SyncBootstrapPairing {
   sourceSystemRecordId: string;
   targetSystemRecordId: string;
 }
+
+export interface ApproveBootstrapMappingInput
+  extends SyncBootstrapReviewContext, SyncBootstrapPairing {}
 
 export interface ClassifyBootstrapTargetOnlyInput
   extends SyncBootstrapReviewContext {
@@ -301,12 +303,8 @@ export interface SyncProcessPersistence
   completeSyncProcess(input: CompleteSyncProcessInput): void;
 }
 
-export interface BootstrapMappingDecisionResult {
+export interface BootstrapMappingDecisionResult
+  extends SyncBootstrapPairing {
   resolvedCaseCount: number;
-  sourceSystemRecordId: string;
-  targetSystemRecordId: string;
-  remainingPairings: Array<{
-    sourceSystemRecordId: string;
-    targetSystemRecordId: string;
-  }>;
+  remainingPairings: SyncBootstrapPairing[];
 }

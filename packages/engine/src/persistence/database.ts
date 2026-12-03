@@ -59,6 +59,7 @@ import type {
   SyncBootstrapInspectionReviewCounts,
   SyncBootstrapInspectionRun,
   SyncBootstrapInspectionSchedule,
+  SyncBootstrapPairing,
 } from '../contracts/sync-persistence.js';
 import {
   SyncBootstrapInspectionError,
@@ -396,6 +397,22 @@ interface BootstrapPairingDecision {
   reviewedAt: string;
 }
 
+function pairingForCandidate(
+  reviewCase: BootstrapPairingReviewCase,
+  candidateRecordId: string,
+  run: ReviewableBootstrapRun,
+): SyncBootstrapPairing {
+  return reviewCase.system_id === run.source_system_id
+    ? {
+        sourceSystemRecordId: reviewCase.external_id,
+        targetSystemRecordId: candidateRecordId,
+      }
+    : {
+        sourceSystemRecordId: candidateRecordId,
+        targetSystemRecordId: reviewCase.external_id,
+      };
+}
+
 function currentBootstrapPairingDecisions(
   proposal: Record<string, unknown>,
   run: ReviewableBootstrapRun,
@@ -443,14 +460,13 @@ function addBootstrapPairingDecision(
     decision,
   ];
   const candidateIds = JSON.parse(reviewCase.candidate_ids) as string[];
-  const decisionForCandidate = (candidateId: string) =>
-    decisions.find((entry) =>
-      reviewCase.system_id === run.source_system_id
-        ? entry.sourceSystemRecordId === reviewCase.external_id &&
-          entry.targetSystemRecordId === candidateId
-        : entry.targetSystemRecordId === reviewCase.external_id &&
-          entry.sourceSystemRecordId === candidateId
+  const decisionForCandidate = (candidateId: string) => {
+    const pairing = pairingForCandidate(reviewCase, candidateId, run);
+    return decisions.find((entry) =>
+      entry.sourceSystemRecordId === pairing.sourceSystemRecordId &&
+      entry.targetSystemRecordId === pairing.targetSystemRecordId
     );
+  };
   const allCandidatesResolved = candidateIds.length > 0 &&
     candidateIds.every((candidateId) =>
       decisionForCandidate(candidateId) !== undefined
@@ -2399,15 +2415,7 @@ class SqliteAppPersistence implements AppPersistence {
         const decisions = currentBootstrapPairingDecisions(proposal, run);
         for (const candidateId of
           JSON.parse(reviewCase.candidate_ids) as string[]) {
-          const pairing = reviewCase.system_id === run.source_system_id
-            ? {
-                sourceSystemRecordId: reviewCase.external_id,
-                targetSystemRecordId: candidateId,
-              }
-            : {
-                sourceSystemRecordId: candidateId,
-                targetSystemRecordId: reviewCase.external_id,
-              };
+          const pairing = pairingForCandidate(reviewCase, candidateId, run);
           const decided = decisions.some((entry) =>
             entry.sourceSystemRecordId === pairing.sourceSystemRecordId &&
             entry.targetSystemRecordId === pairing.targetSystemRecordId
