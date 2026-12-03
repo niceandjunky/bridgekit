@@ -5,7 +5,10 @@ import type {
   ApproveBootstrapMappingInput,
   BootstrapMappingDecisionResult,
   ClassifyBootstrapTargetOnlyInput,
-  SyncBootstrapPersistence,
+  SyncPersistenceModule,
+} from '@niceandjunky/bridgekit-engine';
+import {
+  SyncBootstrapOperatorService,
 } from '@niceandjunky/bridgekit-engine';
 
 export type {
@@ -16,30 +19,82 @@ export type {
   ClassifyBootstrapTargetOnlyInput,
 } from '@niceandjunky/bridgekit-engine';
 
+const PROCESS_NAME = 'hr-employees-learning';
+
+interface BootstrapCommandDatabase {
+  readonly sync: SyncPersistenceModule;
+}
+
 export function approveBootstrapMapping(
-  database: SyncBootstrapPersistence,
+  database: BootstrapCommandDatabase,
   input: ApproveBootstrapMappingInput,
+  expectedRevision?: string,
 ): BootstrapMappingDecisionResult {
-  return database.resolveSyncBootstrapPairing(input, 'APPROVE_MAPPING');
+  const { bootstrapRunId, ...intent } = input;
+  return new SyncBootstrapOperatorService(database.sync)
+    .approvePairing(
+      PROCESS_NAME,
+      intent,
+      {
+        bootstrapRunId,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      },
+    );
 }
 
 export function rejectBootstrapPairing(
-  database: SyncBootstrapPersistence,
+  database: BootstrapCommandDatabase,
   input: ApproveBootstrapMappingInput,
+  expectedRevision?: string,
 ): BootstrapMappingDecisionResult {
-  return database.resolveSyncBootstrapPairing(input, 'REJECT_PAIRING');
+  const { bootstrapRunId, ...intent } = input;
+  return new SyncBootstrapOperatorService(database.sync)
+    .rejectPairing(
+      PROCESS_NAME,
+      intent,
+      {
+        bootstrapRunId,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      },
+    );
 }
 
 export function classifyBootstrapTargetOnly(
-  database: SyncBootstrapPersistence,
+  database: BootstrapCommandDatabase,
   input: ClassifyBootstrapTargetOnlyInput,
+  expectedRevision?: string,
 ): void {
-  database.classifySyncBootstrapTargetOnly(input);
+  const { bootstrapRunId, ...intent } = input;
+  new SyncBootstrapOperatorService(database.sync)
+    .classifyTargetOnly(
+      PROCESS_NAME,
+      intent,
+      {
+        bootstrapRunId,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      },
+    );
 }
 
 export function activateBootstrapReview(
-  database: SyncBootstrapPersistence,
+  database: BootstrapCommandDatabase,
   input: ActivateBootstrapReviewInput,
+  expectedRevision?: string,
 ): ActivatedBootstrapReview {
-  return database.activateSyncBootstrapReview(input);
+  const { bootstrapRunId, ...intent } = input;
+  const result = new SyncBootstrapOperatorService(database.sync)
+    .activate(
+      PROCESS_NAME,
+      intent,
+      {
+        bootstrapRunId,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      },
+    );
+  return {
+    bootstrapRunId: result.bootstrapRunId,
+    status: result.status,
+    sourcePollingRunId: result.sourcePollingRunId,
+    targetPollingRunId: result.targetPollingRunId,
+  };
 }

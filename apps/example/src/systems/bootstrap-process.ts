@@ -2,6 +2,7 @@
 import type {
   SyncBootstrapPersistence,
   SyncBootstrapRefreshProcess,
+  SyncPersistenceModule,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
@@ -59,7 +60,9 @@ export async function processSyncBootstrap(
 }
 
 export function createSyncBootstrapRefreshProcess(
-  database: SyncBootstrapPersistence,
+  database: SyncBootstrapPersistence & {
+    readonly sync: SyncPersistenceModule;
+  },
   connections: SystemConnections,
 ): SyncBootstrapRefreshProcess {
   return {
@@ -74,14 +77,23 @@ export function createSyncBootstrapRefreshProcess(
             refreshSnapshot: 'target' as const,
             learningEmployeeSource: createLearningEmployeeSource(connections),
           };
-      return runEmployeeBootstrap({
+      const inspection = database.sync.inspectBootstrap({
+        processName: PROCESS_NAME,
+        bootstrapRunId: input.bootstrapRunId,
+      });
+      const report = await runEmployeeBootstrap({
         appDatabase: database,
         contractRegistry: getPersonEmployeeRegistry(),
         processName: PROCESS_NAME,
         bootstrapRunId: input.bootstrapRunId,
+        deferBootstrapLifecycle: true,
         allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
         ...snapshotSources,
       });
+      return {
+        ...report,
+        syncRunId: inspection.syncRunId,
+      };
     },
   };
 }

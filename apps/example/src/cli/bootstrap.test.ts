@@ -685,6 +685,99 @@ describe('Bootstrap CLI', () => {
     expect(stderr.join('\n')).toContain('snapshot versions do not match');
   });
 
+  it('rejects review work submitted from a stale inspection revision', async () => {
+    const { databasePath, database } = createFileDatabase(true);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: 'cli-review-stale-revision',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 25,
+          employeeId: 'EMP-25',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-generated-25',
+          employeeId: 'EMP-25',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'different@example.com',
+        }],
+      },
+    });
+    database.close();
+
+    const inspection = createIo();
+    expect(await runBootstrapCli([
+      'status',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+    ], cliEnv(databasePath), inspection.io)).toBe(0);
+    const revision = inspection.stdout.join('\n')
+      .match(/Revision:\s+(\S+)/)?.[1];
+    expect(revision).toEqual(expect.any(String));
+
+    const command = [
+      'approve',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--source-system-record-id',
+      '25',
+      '--target-system-record-id',
+      'learning-generated-25',
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+      '--reviewer',
+      'identity-operator',
+      '--reason',
+      'Matched the generated record IDs.',
+      '--revision',
+      revision!,
+    ];
+    const first = createIo();
+    expect(await runBootstrapCli(
+      command,
+      cliEnv(databasePath),
+      first.io,
+    )).toBe(0);
+
+    const stale = createIo();
+    expect(await runBootstrapCli(
+      command,
+      cliEnv(databasePath),
+      stale.io,
+    )).toBe(1);
+    expect(stale.stderr.join('\n')).toContain('stale revision');
+
+    const staleApply = createIo();
+    expect(await runBootstrapCli([
+      'apply',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+      '--maximum-snapshot-age-ms',
+      '60000',
+      '--reviewer',
+      'release-operator',
+      '--reason',
+      'Apply the inspected review state.',
+      '--revision',
+      revision!,
+      '--confirm',
+    ], cliEnv(databasePath), staleApply.io)).toBe(1);
+    expect(staleApply.stderr.join('\n')).toContain('stale revision');
+  });
+
   it('rejects blank review identity or reasons before persistence', async () => {
     const { databasePath, database } = createFileDatabase(true);
     const report = await runEmployeeBootstrap({

@@ -29,6 +29,9 @@ import {
 import type {
   ActivateBootstrapReviewInput,
   ActivatedBootstrapReview,
+  SyncBootstrapActivationContribution,
+  SyncBootstrapActivationContributionEffects,
+  SyncBootstrapActivationPlan,
   SyncBootstrapActivationProcess,
   SyncBootstrapActivationResult,
 } from '@niceandjunky/bridgekit-engine';
@@ -77,6 +80,7 @@ const learningEmployeeSnapshotSchema = z.object({
 
 interface RunEmployeeBootstrapBaseOptions {
   appDatabase: SyncBootstrapPersistence;
+  deferBootstrapLifecycle?: boolean;
   contractRegistry?: ContractRegistry;
   processName?: string;
   bootstrapRunId?: string;
@@ -117,14 +121,27 @@ export function createEmployeeBootstrapActivationProcess(
   };
 }
 
+export function createEmployeeBootstrapActivationContribution(
+  database: SyncBootstrapPersistence & EntityPersistenceDatabase,
+): SyncBootstrapActivationContribution {
+  return {
+    processName: PROCESS_NAME,
+    contribute: (plan, context) =>
+      createEmployeeBootstrapActivationEffects(
+        database,
+        plan,
+        context.bootstrapRunId,
+        context.sourcePollingRunId,
+        context.targetPollingRunId,
+      ),
+  };
+}
+
 export function activateEmployeeBootstrap(
   database: SyncBootstrapPersistence &
     EntityPersistenceDatabase,
   input: ActivateBootstrapReviewInput,
 ): SyncBootstrapActivationResult {
-  const entityPersistence = new EntityPersistenceRegistry(
-    personEmployeeEntityPersistence,
-  );
   let activationResult: SyncBootstrapActivationResult | undefined;
 
   database.transaction(() => {
@@ -133,98 +150,16 @@ export function activateEmployeeBootstrap(
     const plan = database.getSyncBootstrapActivationPlan(
       input.bootstrapRunId,
     );
-    const internalIds = new Map<string, string>();
-    for (const record of plan.records) {
-      const source = parseHrEmployeeSyncSource(record.sourcePayload);
-      let internalId = database.resolveCanonicalIdentity(
-        plan.entityId,
-        plan.sourceSystemId,
-        record.sourceSystemRecordId,
-      );
-      if (internalId === undefined) {
-        internalId = entityPersistence.materialize(database, {
-          entityId: plan.entityId,
-          sourceSystem: 'hr',
-          sourceExternalId: record.sourceSystemRecordId,
-          employeeId: source.employeeId,
-          person: {
-            firstName: source.firstName,
-            lastName: source.lastName,
-            email: source.email,
-          },
-        }).internalId;
-      }
-      updateCanonicalEmployeeProjection(
-        database,
-        internalId,
-        record.desiredProjection,
-      );
-      database.replaceMapping(
-        plan.entityId,
-        internalId,
-        plan.sourceSystemId,
-        record.sourceSystemRecordId,
-      );
-      if (record.targetSystemRecordId !== undefined) {
-        database.replaceMapping(
-          plan.entityId,
-          internalId,
-          plan.targetSystemId,
-          record.targetSystemRecordId,
-        );
-      }
-      database.upsertDesiredProjection(plan.entityId, {
-        log: {
-          id: `${input.bootstrapRunId}:${record.sourceSystemRecordId}`,
-          system_id: plan.sourceSystemId,
-          external_id: record.sourceSystemRecordId,
-          identifier: source.email ?? null,
-          payload: JSON.stringify(record.sourcePayload),
-          transfer_projection: JSON.stringify(record.desiredProjection),
-          polling_run_id: record.sourcePollingRunId,
-        },
-        internalId,
-        targetSystemId: plan.targetSystemId,
-        projection: record.desiredProjection,
-        ...(record.deliveredProjection === undefined
-          ? {}
-          : { deliveredProjection: record.deliveredProjection }),
-        sourcePresent: true,
-      });
-      internalIds.set(record.sourceSystemRecordId, internalId);
-    }
-    for (const record of plan.records) {
-      const managerSourceId = record.desiredProjection.managerId;
-      if (managerSourceId === undefined) continue;
-      const internalId = internalIds.get(record.sourceSystemRecordId);
-      const managerInternalId = internalIds.get(String(managerSourceId));
-      if (internalId === undefined || managerInternalId === undefined) {
-        throw new Error(
-          `No canonical manager identity resolved for HR record ` +
-            record.sourceSystemRecordId,
-        );
-      }
-      entityPersistence.updateProjection(
-        database,
-        'Employee',
-        internalId,
-        { managerEmployeeId: managerInternalId },
-      );
-    }
+    const effects = createEmployeeBootstrapActivationEffects(
+      database,
+      plan,
+      input.bootstrapRunId,
+      activation.sourcePollingRunId,
+      activation.targetPollingRunId,
+    );
     const activationRecord = database.recordSyncBootstrapActivation({
       transactionId: input.bootstrapRunId,
-      sourceSystem: ACTIVATION_SOURCE_SYSTEM,
-      eventType: ACTIVATION_EVENT_TYPE,
-      sourceId: input.bootstrapRunId,
-      actions: createHrEmployeeSyncActions(plan.records, internalIds)
-        .map(({ action }) => action),
-      payload: {
-        bootstrapRunId: input.bootstrapRunId,
-        sourcePollingRunId: activation.sourcePollingRunId,
-        targetPollingRunId: activation.targetPollingRunId,
-        records: plan.records,
-        internalIds: Object.fromEntries(internalIds),
-      },
+      ...effects,
     });
     activationResult = {
       ...activation,
@@ -235,6 +170,110 @@ export function activateEmployeeBootstrap(
     throw new Error('Employee Sync Bootstrap activation did not complete');
   }
   return activationResult;
+}
+
+function createEmployeeBootstrapActivationEffects(
+  database: SyncBootstrapPersistence & EntityPersistenceDatabase,
+  plan: SyncBootstrapActivationPlan,
+  bootstrapRunId: string,
+  sourcePollingRunId: string,
+  targetPollingRunId: string,
+): SyncBootstrapActivationContributionEffects {
+  const entityPersistence = new EntityPersistenceRegistry(
+    personEmployeeEntityPersistence,
+  );
+  const internalIds = new Map<string, string>();
+  for (const record of plan.records) {
+    const source = parseHrEmployeeSyncSource(record.sourcePayload);
+    let internalId = database.resolveCanonicalIdentity(
+      plan.entityId,
+      plan.sourceSystemId,
+      record.sourceSystemRecordId,
+    );
+    if (internalId === undefined) {
+      internalId = entityPersistence.materialize(database, {
+        entityId: plan.entityId,
+        sourceSystem: 'hr',
+        sourceExternalId: record.sourceSystemRecordId,
+        employeeId: source.employeeId,
+        person: {
+          firstName: source.firstName,
+          lastName: source.lastName,
+          email: source.email,
+        },
+      }).internalId;
+    }
+    updateCanonicalEmployeeProjection(
+      database,
+      internalId,
+      record.desiredProjection,
+    );
+    database.replaceMapping(
+      plan.entityId,
+      internalId,
+      plan.sourceSystemId,
+      record.sourceSystemRecordId,
+    );
+    if (record.targetSystemRecordId !== undefined) {
+      database.replaceMapping(
+        plan.entityId,
+        internalId,
+        plan.targetSystemId,
+        record.targetSystemRecordId,
+      );
+    }
+    database.upsertDesiredProjection(plan.entityId, {
+      log: {
+        id: `${bootstrapRunId}:${record.sourceSystemRecordId}`,
+        system_id: plan.sourceSystemId,
+        external_id: record.sourceSystemRecordId,
+        identifier: source.email ?? null,
+        payload: JSON.stringify(record.sourcePayload),
+        transfer_projection: JSON.stringify(record.desiredProjection),
+        polling_run_id: record.sourcePollingRunId,
+      },
+      internalId,
+      targetSystemId: plan.targetSystemId,
+      projection: record.desiredProjection,
+      ...(record.deliveredProjection === undefined
+        ? {}
+        : { deliveredProjection: record.deliveredProjection }),
+      sourcePresent: true,
+    });
+    internalIds.set(record.sourceSystemRecordId, internalId);
+  }
+  for (const record of plan.records) {
+    const managerSourceId = record.desiredProjection.managerId;
+    if (managerSourceId === undefined) continue;
+    const internalId = internalIds.get(record.sourceSystemRecordId);
+    const managerInternalId = internalIds.get(String(managerSourceId));
+    if (internalId === undefined || managerInternalId === undefined) {
+      throw new Error(
+        `No canonical manager identity resolved for HR record ` +
+          record.sourceSystemRecordId,
+      );
+    }
+    entityPersistence.updateProjection(
+      database,
+      'Employee',
+      internalId,
+      { managerEmployeeId: managerInternalId },
+    );
+  }
+  return {
+    sourceSystem: ACTIVATION_SOURCE_SYSTEM,
+    eventType: ACTIVATION_EVENT_TYPE,
+    sourceId: bootstrapRunId,
+    actions: createHrEmployeeSyncActions(plan.records, internalIds)
+      .map(({ action }) => action),
+    payload: {
+      bootstrapRunId,
+      sourcePollingRunId,
+      targetPollingRunId,
+      records: plan.records,
+      internalIds: Object.fromEntries(internalIds),
+    },
+  };
 }
 
 export function createEmployeeBootstrapProcess(
@@ -265,14 +304,17 @@ export async function runEmployeeBootstrap(
     );
   }
 
-  database.beginSyncBootstrap({
-    bootstrapRunId,
-    processName,
-    sourceSystemId: SOURCE_SYSTEM_ID,
-    targetSystemId: TARGET_SYSTEM_ID,
-    entityId: ENTITY_ID,
-    syncRunId,
-  });
+  const ownsLifecycle = options.deferBootstrapLifecycle !== true;
+  if (ownsLifecycle) {
+    database.beginSyncBootstrap({
+      bootstrapRunId,
+      processName,
+      sourceSystemId: SOURCE_SYSTEM_ID,
+      targetSystemId: TARGET_SYSTEM_ID,
+      entityId: ENTITY_ID,
+      syncRunId,
+    });
+  }
 
   try {
     const hrEmployeeSource = options.hrEmployeeSource;
@@ -420,11 +462,13 @@ export async function runEmployeeBootstrap(
       records,
       counts,
     };
-    database.completeSyncBootstrap(report);
+    if (ownsLifecycle) {
+      database.completeSyncBootstrap(report);
+    }
     return report;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (database.open) {
+    if (ownsLifecycle && database.open) {
       database.failSyncBootstrap(bootstrapRunId, message);
     }
     throw new Error(`Employee Sync Bootstrap failed: ${message}`, {

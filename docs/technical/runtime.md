@@ -126,6 +126,12 @@ operator CLI is a presentation adapter over those supported services, not a
 permanent architectural boundary. A future UI must preserve the same service
 contracts and safety checks.
 
+Inspection and mutation share one revision-bearing Sync persistence state
+owner. Operator services inspect authoritative state, then submit explicit
+review, refresh, or activation intent with that revision and the exact Poll Run
+evidence identities; stale operator work is rejected rather than reconciled by
+the presentation layer.
+
 ### Select the run and snapshots
 
 Use an explicit Bootstrap Run ID when the evidence to be reviewed is already

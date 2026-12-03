@@ -566,7 +566,14 @@ export interface SyncBootstrapActivationContribution {
   processName: string;
   contribute(
     plan: SyncBootstrapActivationPlan,
+    context: SyncBootstrapActivationContributionContext,
   ): SyncBootstrapActivationContributionEffects;
+}
+
+export interface SyncBootstrapActivationContributionContext {
+  bootstrapRunId: string;
+  sourcePollingRunId: string;
+  targetPollingRunId: string;
 }
 
 export interface SyncPersistenceContributions {
@@ -586,5 +593,13 @@ export interface SyncPersistenceModule {
   ): SyncPersistenceOccurrenceResult;
   execute(
     command: RefreshSyncBootstrapCommand,
-  ): Promise<SyncPersistenceBootstrapInspection>;
+  ): Promise<SyncPersistenceBootstrapRefreshInspection>;
+}
+
+export interface SyncPersistenceBootstrapRefreshInspection
+  extends SyncPersistenceBootstrapInspection {
+  refresh: {
+    snapshot: 'source' | 'target';
+    counts: SyncBootstrapReport['counts'];
+  };
 }
