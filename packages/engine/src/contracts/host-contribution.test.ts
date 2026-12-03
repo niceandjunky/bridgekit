@@ -111,14 +111,14 @@ describe('defineHostContribution', () => {
 
   it('preserves host operation contracts', () => {
     const operation = {
-      operation: 'host.provisionMember',
+      operation: 'host.provisionRecord',
       processOutputSchema: z.toJSONSchema(z.object({
-        operation: z.literal('host.provisionMember'),
-        payload: z.object({ memberId: z.string().min(1) }),
+        operation: z.literal('host.provisionRecord'),
+        payload: z.object({ recordId: z.string().min(1) }),
       })),
       driverInputSchema: z.toJSONSchema(z.object({
-        operation: z.literal('host.provisionMember'),
-        payload: z.object({ memberId: z.string().min(1) }),
+        operation: z.literal('host.provisionRecord'),
+        payload: z.object({ recordId: z.string().min(1) }),
       })),
     };
 

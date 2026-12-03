@@ -17,7 +17,7 @@ function reaction(
     },
     transform(_trigger, prepared) {
       return {
-        operation: 'host.provisionMember',
+        operation: 'host.provisionRecord',
         payload: prepared,
       };
     },
