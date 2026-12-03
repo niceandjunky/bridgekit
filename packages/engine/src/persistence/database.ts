@@ -468,7 +468,7 @@ function addBootstrapPairingDecision(
   return {
     proposal,
     state,
-    decision: state === 'RESOLVED' && approved.length === 0
+    decision: approved.length === 0
       ? 'REJECT_PAIRING'
       : 'APPROVE_MAPPING',
     approvalValid: state === 'RESOLVED',

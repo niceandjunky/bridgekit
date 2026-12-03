@@ -619,6 +619,26 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
+    rejectBootstrapPairing(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-b',
+      reviewer: 'mapping-operator',
+      reason: 'B is a different person.',
+    });
+    expect(database.prepare(`
+      SELECT state, decision, approval_valid
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND system_id = 'system-hr'
+        AND external_id = '13'
+    `).get(report.bootstrapRunId)).toEqual({
+      state: 'OPEN',
+      decision: 'REJECT_PAIRING',
+      approval_valid: 0,
+    });
     approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
@@ -637,15 +657,6 @@ describe('bootstrap review', () => {
       reviewer: 'mapping-operator',
       reason: 'B is also a possible generated target record.',
     })).toThrow('already has a different approved generated-ID mapping');
-    rejectBootstrapPairing(database, {
-      bootstrapRunId: report.bootstrapRunId,
-      expectedSourcePollingRunId: report.sourcePollingRunId,
-      expectedTargetPollingRunId: report.targetPollingRunId,
-      sourceSystemRecordId: '13',
-      targetSystemRecordId: 'learning-generated-13-b',
-      reviewer: 'mapping-operator',
-      reason: 'B is a different person.',
-    });
 
     const sourceCase = database.prepare(`
       SELECT state, decision, approval_valid, proposal
@@ -670,13 +681,13 @@ describe('bootstrap review', () => {
       pairingDecisions: [
         {
           sourceSystemRecordId: '13',
-          targetSystemRecordId: 'learning-generated-13-a',
-          decision: 'APPROVE_MAPPING',
+          targetSystemRecordId: 'learning-generated-13-b',
+          decision: 'REJECT_PAIRING',
         },
         {
           sourceSystemRecordId: '13',
-          targetSystemRecordId: 'learning-generated-13-b',
-          decision: 'REJECT_PAIRING',
+          targetSystemRecordId: 'learning-generated-13-a',
+          decision: 'APPROVE_MAPPING',
         },
       ],
     });
