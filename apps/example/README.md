@@ -14,12 +14,12 @@ private. The root `bridgekit` compatibility package bundles this workspace so
 existing HR/Learning runtime consumers continue to work. Other Client Projects
 must install and compose the public Engine and Baseline packages directly.
 
-## Temporary Bootstrap inspection CLI
+## Bootstrap operator CLI
 
-A thin, temporary CLI inspects the `hr-employees-learning` Sync Bootstrap
-lifecycle stored in the APP Database. The CLI is only a presentation adapter:
-it parses arguments and APP connection configuration, formats operator output,
-and converts failures into exit codes.
+The CLI inspects and refreshes the `hr-employees-learning` Sync Bootstrap
+lifecycle stored in the APP Database. It is a thin presentation adapter: it
+parses operator input, composes the concrete HR/Learning process contribution,
+formats safe summaries, and converts failures into exit codes.
 
 The reusable boundary is Engine-owned:
 
@@ -46,13 +46,33 @@ npm run bootstrap --workspace @niceandjunky/bridgekit-example -- status
 APP_CONNECTION_TYPE=sqlite \
 APP_CONNECTION_STRING=.data/app.db \
 npm run bootstrap --workspace @niceandjunky/bridgekit-example -- cases
+
+HR_CONNECTION_TYPE=sqlite \
+HR_CONNECTION_STRING=.data/hr.db \
+APP_CONNECTION_TYPE=sqlite \
+APP_CONNECTION_STRING=.data/app.db \
+npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
+  refresh --source
+
+LEARNING_CONNECTION_TYPE=api \
+LEARNING_API_URL=https://learning.example.com \
+LEARNING_API_TOKEN=replace-me \
+APP_CONNECTION_TYPE=sqlite \
+APP_CONNECTION_STRING=.data/app.db \
+npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
+  refresh --target
 ```
 
-Both commands accept `--bootstrap-run-id <id>` to inspect a specific run:
+Inspection commands accept `--bootstrap-run-id <id>` to inspect a specific run.
+Refresh accepts the same selector, but rejects a run that is not the latest
+`hr-employees-learning` run:
 
 ```sh
 npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
   status --bootstrap-run-id 1a2b3c
+
+npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
+  refresh --source --bootstrap-run-id 1a2b3c
 ```
 
 Run selection: with `--bootstrap-run-id` the CLI resolves exactly that run and
@@ -67,6 +87,18 @@ cases (reason, outcome, state, candidate record IDs, snapshot status, and
 proposal kind). Raw Employee payloads are never printed. Misconfigured APP
 connections, missing runs, and malformed Bootstrap data exit non-zero with an
 actionable message.
+
+`bootstrap refresh --source` repolls HR while retaining the Learning snapshot
+ID. `bootstrap refresh --target` repolls Learning while retaining the HR
+snapshot ID. Both commands recalculate outcomes and current review proposals,
+preserve prior approvals only when the persisted evidence and proposals remain
+unchanged, and report a concise before/after snapshot and review summary.
+
+Refresh is intentionally limited to the latest run in `AWAITING_REVIEW` or
+`AWAITING_ACTIVATION`. Historical runs, activated `SUCCESS` runs, failed runs,
+and an in-progress Bootstrap cannot be refreshed. Configure only the external
+system connection for the selected side; the opposite snapshot is read from the
+APP Database and is not repolled.
 
 ## Documentation
 

@@ -4,11 +4,28 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
   openReadOnlySyncBootstrapInspection,
+  openSyncBootstrapOperatorPersistence,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
+  type SyncBootstrapRefresh,
   type SyncBootstrapStatus,
 } from '@niceandjunky/bridgekit-engine';
-import { validateAppSqliteConnection } from '../env.js';
+import {
+  validateAppSqliteConnection,
+  validateSystemConfigs,
+} from '../env.js';
+import {
+  bridgekitSystemRegistry,
+} from '../systems/contribution.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../systems/app/entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../systems/contracts/person-employee.registry.js';
+import {
+  createSyncBootstrapRefreshProcess,
+} from '../systems/bootstrap-process.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
 
@@ -19,10 +36,13 @@ export interface BootstrapCliIo {
 
 const USAGE = [
   'Usage: bootstrap <command> [--bootstrap-run-id <id>]',
+  '       bootstrap refresh (--source | --target) ' +
+    '[--bootstrap-run-id <id>]',
   '',
   'Commands:',
   '  status  Show the selected Sync Bootstrap run',
   '  cases   List the selected run\'s current review cases',
+  '  refresh Repoll one snapshot and recalculate the selected run',
   '',
   'Without --bootstrap-run-id the latest hr-employees-learning run',
   '(by started_at, then row order) is selected.',
@@ -111,39 +131,106 @@ function formatBootstrapCases(result: SyncBootstrapCases): string {
   return lines.join('\n');
 }
 
-export function runBootstrapCli(
+function formatBootstrapRefresh(result: SyncBootstrapRefresh): string {
+  const sourceArrow =
+    `${result.before.sourceSnapshotId ?? '(none)'} -> ` +
+    `${result.after.sourceSnapshotId ?? '(none)'}`;
+  const targetArrow =
+    `${result.before.targetSnapshotId ?? '(none)'} -> ` +
+    `${result.after.targetSnapshotId ?? '(none)'}`;
+  return [
+    `Bootstrap refresh ${result.snapshot} for ${result.bootstrapRunId}`,
+    `  Phase:            ${result.before.phase} -> ${result.after.phase}`,
+    `  Source snapshot:  ${sourceArrow}`,
+    `  Target snapshot:  ${targetArrow}`,
+    '  Outcomes:',
+    `    Total: ${result.outcomes.total}`,
+    `    Auto matches: ${result.outcomes.autoMatches}`,
+    `    Planned creates: ${result.outcomes.plannedCreates}`,
+    `    Unmanaged: ${result.outcomes.unmanaged}`,
+    `    Pending review: ${result.outcomes.pendingManualReview}`,
+    formatBootstrapCases(result.cases),
+  ].join('\n');
+}
+
+export async function runBootstrapCli(
   argv: readonly string[],
   environment: Readonly<Record<string, string | undefined>>,
   io: BootstrapCliIo,
-): number {
+): Promise<number> {
   let command: string | undefined;
   let bootstrapRunId: string | undefined;
+  let refreshSource: boolean;
+  let refreshTarget: boolean;
   try {
     const parsed = parseArgs({
       args: [...argv],
       options: {
         'bootstrap-run-id': { type: 'string' },
+        source: { type: 'boolean' },
+        target: { type: 'boolean' },
       },
       allowPositionals: true,
     });
     command = parsed.positionals[0];
     bootstrapRunId = parsed.values['bootstrap-run-id'];
+    refreshSource = parsed.values.source === true;
+    refreshTarget = parsed.values.target === true;
   } catch (error) {
     io.error(errorMessage(error));
     io.error(USAGE);
     return 1;
   }
-  if (command !== 'status' && command !== 'cases') {
+  if (command !== 'status' &&
+      command !== 'cases' &&
+      command !== 'refresh') {
     io.error(command === undefined
       ? 'A command is required'
       : `Unknown command: ${command}`);
     io.error(USAGE);
     return 1;
   }
+  if (command === 'refresh' && refreshSource === refreshTarget) {
+    io.error('bootstrap refresh requires exactly one of --source or --target');
+    io.error(USAGE);
+    return 1;
+  }
 
   try {
+    const appDatabaseOptions = resolveAppDatabaseOptions(environment);
+    if (command === 'refresh') {
+      const persistence = openSyncBootstrapOperatorPersistence(
+        appDatabaseOptions,
+        getPersonEmployeeRegistry(),
+        personEmployeeEntityPersistence,
+      );
+      try {
+        const connections = validateSystemConfigs(
+          environment,
+          bridgekitSystemRegistry,
+        );
+        const service = new SyncBootstrapOperatorService(
+          persistence.inspection,
+          createSyncBootstrapRefreshProcess(
+            persistence.refresh,
+            connections,
+          ),
+        );
+        const options = bootstrapRunId === undefined
+          ? {}
+          : { bootstrapRunId };
+        io.out(formatBootstrapRefresh(await service.refresh(
+          PROCESS_NAME,
+          refreshSource ? 'source' : 'target',
+          options,
+        )));
+        return 0;
+      } finally {
+        persistence.close();
+      }
+    }
     const persistence = openReadOnlySyncBootstrapInspection(
-      resolveAppDatabaseOptions(environment),
+      appDatabaseOptions,
     );
     try {
       const service = new SyncBootstrapOperatorService(persistence);
@@ -168,8 +255,10 @@ export function runBootstrapCli(
 const executedScript = process.argv[1];
 if (executedScript !== undefined &&
     import.meta.url === pathToFileURL(realpathSync(executedScript)).href) {
-  process.exitCode = runBootstrapCli(process.argv.slice(2), process.env, {
+  void runBootstrapCli(process.argv.slice(2), process.env, {
     out: (text) => process.stdout.write(`${text}\n`),
     error: (text) => process.stderr.write(`${text}\n`),
+  }).then((exitCode) => {
+    process.exitCode = exitCode;
   });
 }

@@ -60,6 +60,7 @@ const publicRuntimeExports = [
   'mergeEntityPersistenceContributions',
   'normalisationPolicies',
   'openReadOnlySyncBootstrapInspection',
+  'openSyncBootstrapOperatorPersistence',
   'parseObservationMetadata',
   'registerActionOperationContributions',
   'registerProcessReactionContributions',

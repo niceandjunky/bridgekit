@@ -119,6 +119,16 @@ export interface SyncBootstrapReport {
   counts: SyncBootstrapCounts;
 }
 
+export interface SyncBootstrapRefreshInput {
+  bootstrapRunId: string;
+  snapshot: 'source' | 'target';
+}
+
+export interface SyncBootstrapRefreshProcess {
+  processName: string;
+  refresh(input: SyncBootstrapRefreshInput): Promise<SyncBootstrapReport>;
+}
+
 export interface PersistedSyncBootstrapRun {
   id: string;
   syncRunId: string;
