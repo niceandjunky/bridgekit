@@ -279,6 +279,17 @@ reconciliation, and Action aggregate phases remain Planned.
 
 **Status: Current for HR Employee sync; Planned generically.** One comparison of complete snapshots or current identity evidence that classifies records, proposes mappings, and creates the desired Action plan for a Sync Run.
 
+### Bootstrap Policy
+
+The client-declared lifecycle rule governing whether a Sync Schedule must
+complete Sync Bootstrap before normal scheduled occurrences may run.
+
+- `none`: Sync Bootstrap is not required by the schedule.
+- `required-once`: at least one Sync Bootstrap Run must reach `SUCCESS` before
+  normal scheduled occurrences may run. An active bootstrap continues to pause
+  the schedule until it succeeds or its lifecycle restores the prior schedule
+  state.
+
 ### Sync Bootstrap
 
 **Status: Current for HR Employee sync; Planned generically.** The gated
