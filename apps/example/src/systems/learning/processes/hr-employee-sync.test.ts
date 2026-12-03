@@ -85,6 +85,83 @@ describe('HR Employee bootstrap activation', () => {
     }
   });
 
+  it('persists Sync Process lifecycle through the Sync command module', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const legacyMethods = new Set<PropertyKey>([
+      'setSyncProcessPhase',
+      'recordDesireObservation',
+      'upsertDesiredProjection',
+      'recordSyncProcess',
+      'linkActionToDesire',
+      'linkActionToCurrentDesire',
+      'completeSyncProcess',
+      'getMappedTargetState',
+      'replaceMapping',
+      'replaceReconciliationMapping',
+      'upsertReconciliationMapping',
+      'markSyncLogsState',
+    ]);
+    const commandOnlyDatabase = new Proxy(database, {
+      get(target, property) {
+        if (legacyMethods.has(property)) {
+          throw new Error(
+            `Legacy Sync Process persistence method ${String(property)} was used`,
+          );
+        }
+        const value = Reflect.get(target, property);
+        if (property === 'tar' && typeof value === 'object' && value !== null) {
+          return new Proxy(value, {
+            get(tar, tarProperty) {
+              if (tarProperty === 'logActionSet') {
+                throw new Error('Legacy Action persistence method was used');
+              }
+              const tarValue = Reflect.get(tar, tarProperty);
+              return typeof tarValue === 'function'
+                ? tarValue.bind(tar)
+                : tarValue;
+            },
+          });
+        }
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const result = await runHrEmployeeSync({
+      appDatabase: commandOnlyDatabase,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          employeeId: 'EMP-COMMAND',
+          firstName: 'Command',
+          lastName: 'Employee',
+          email: 'command@example.com',
+        }],
+      },
+      syncRunId: 'sync-command',
+    });
+    await processPendingTriggers(commandOnlyDatabase);
+
+    expect(database.prepare(`
+      SELECT status, source_system, source_id
+      FROM triggers
+      WHERE id = ?
+    `).get(result.transactionId)).toEqual({
+      status: 'processed',
+      source_system: 'hr',
+      source_id: 'sync-command',
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM desired_projections
+      WHERE source_present = 1
+    `).get()).toEqual({ count: 1 });
+  });
+
   it('rejects an older HR observation without regressing desired state', async () => {
     const database = initializeDatabase(
       ':memory:',

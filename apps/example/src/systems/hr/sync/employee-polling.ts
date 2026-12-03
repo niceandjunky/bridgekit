@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'crypto';
-import type {
-  PollingPersistence,
-} from '@niceandjunky/bridgekit-engine';
 import {
   hrEmployeeRecordSchema,
   type HrEmployeeRecord,
@@ -17,6 +14,7 @@ import {
 } from '../../contracts/person-employee.registry.js';
 import {
   pollEmployeeSnapshot,
+  type EmployeeSnapshotPersistence,
 } from '../../app/sync/employee-snapshot.js';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
@@ -29,7 +27,7 @@ export interface HrEmployeeSource {
 }
 
 export interface PollHrEmployeesOptions {
-  appDatabase: PollingPersistence;
+  appDatabase: EmployeeSnapshotPersistence;
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;

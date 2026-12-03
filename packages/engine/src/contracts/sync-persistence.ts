@@ -6,12 +6,16 @@ import type {
 import type {
   PersistedSyncLog,
   ReconciliationDesiredProjection,
+  ReconciliationMappingUpdate,
   ReconciliationPersistence,
+  ReconciliationState,
 } from './reconciliation-persistence.js';
 import type { MappingIntent } from './process-reaction.js';
+import type { ActionOperation } from './action-operation.js';
 import type {
   DesireActionIdentity,
   DesireObservation,
+  DesireObservationResult,
   DesireGenerationPersistence,
 } from './desire-generation.js';
 
@@ -455,6 +459,25 @@ export interface UpsertDesiredProjectionCommand {
   desired: ReconciliationDesiredProjection;
 }
 
+export interface MarkDesiredProjectionsAbsentCommand {
+  kind: 'MARK_DESIRED_PROJECTIONS_ABSENT';
+  entityId: string;
+  sourceSystemId: string;
+  targetSystemId: string;
+  pollingRunId: string;
+  presentExternalIds: readonly string[];
+}
+
+export interface FinalizeDesiredAbsenceCommand {
+  kind: 'FINALIZE_DESIRED_ABSENCE';
+  entityId: string;
+  internalId: string;
+  sourceSystemId: string;
+  sourceExternalId: string;
+  targetSystemId: string;
+  targetExternalId: string;
+}
+
 export interface RecordDesireObservationCommand {
   kind: 'RECORD_DESIRE_OBSERVATION';
   observation: DesireObservation;
@@ -463,6 +486,67 @@ export interface RecordDesireObservationCommand {
 export interface LinkActionToDesireCommand {
   kind: 'LINK_ACTION_TO_DESIRE';
   identity: DesireActionIdentity;
+}
+
+export interface LinkActionToCurrentDesireCommand {
+  kind: 'LINK_ACTION_TO_CURRENT_DESIRE';
+  transactionId: string;
+  actionIndex: number;
+  entityId: string;
+  internalId: string;
+  targetSystemId: string;
+}
+
+export interface UpsertReconciliationMappingCommand {
+  kind: 'UPSERT_RECONCILIATION_MAPPING';
+  entityId: string;
+  mapping: ReconciliationMappingUpdate;
+}
+
+export interface ReplaceReconciliationMappingCommand {
+  kind: 'REPLACE_RECONCILIATION_MAPPING';
+  entityId: string;
+  log: PersistedSyncLog;
+  internalId: string;
+}
+
+export interface ArchiveSupersededReconciliationMappingsCommand {
+  kind: 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS';
+  entityId: string;
+  logs: readonly PersistedSyncLog[];
+  desiredMappings: ReadonlyMap<
+    string,
+    readonly ReconciliationMappingUpdate[]
+  >;
+  outcomes: ReadonlyMap<string, ReconciliationState>;
+}
+
+export interface MarkSyncLogsStateCommand {
+  kind: 'MARK_SYNC_LOGS_STATE';
+  logs: readonly PersistedSyncLog[];
+  state: ReconciliationState;
+}
+
+export interface ReplaceMappingCommand {
+  kind: 'REPLACE_MAPPING';
+  entityId: string;
+  internalId: string;
+  systemId: string;
+  externalId: string;
+}
+
+export interface RecordSyncActionSetCommand {
+  kind: 'RECORD_SYNC_ACTION_SET';
+  transactionId: string;
+  actions: readonly {
+    actionIndex: number;
+    targetSystem: string;
+    transformedPayload: unknown;
+    operation: ActionOperation;
+    targetId?: string;
+    mappingIntent?: MappingIntent;
+    dependencyActionIndexes?: readonly number[];
+  }[];
 }
 
 export type SyncPersistenceBootstrapCommand =
@@ -485,8 +569,17 @@ export type SyncPersistenceLifecycleCommand =
   | RecordSyncProcessCommand
   | CompleteSyncProcessCommand
   | UpsertDesiredProjectionCommand
+  | MarkDesiredProjectionsAbsentCommand
+  | FinalizeDesiredAbsenceCommand
   | RecordDesireObservationCommand
-  | LinkActionToDesireCommand;
+  | LinkActionToDesireCommand
+  | LinkActionToCurrentDesireCommand
+  | UpsertReconciliationMappingCommand
+  | ReplaceReconciliationMappingCommand
+  | ArchiveSupersededReconciliationMappingsCommand
+  | MarkSyncLogsStateCommand
+  | ReplaceMappingCommand
+  | RecordSyncActionSetCommand;
 
 export type SyncPersistenceCommand =
   | SyncPersistenceBootstrapCommand
@@ -562,10 +655,44 @@ export interface SyncPersistenceOccurrenceResult {
     | 'SYNC_PROCESS'
     | 'DESIRED_PROJECTION'
     | 'DESIRE_OBSERVATION'
-    | 'ACTION_DESIRE';
+    | 'ACTION_DESIRE'
+    | 'RECONCILIATION_MAPPING'
+    | 'SYNC_LOG'
+    | 'MAPPING'
+    | 'ACTION_SET';
   occurrenceId: string;
   state: string;
   revision: string;
+}
+
+export interface SyncPersistenceDesireObservationResult
+  extends SyncPersistenceOccurrenceResult {
+  kind: 'RECORD_DESIRE_OBSERVATION';
+  desireObservation: DesireObservationResult;
+}
+
+export interface SyncPersistencePollingResult
+  extends SyncPersistenceOccurrenceResult {
+  occurrenceType: 'POLLING_RUN';
+  recordCount: number;
+}
+
+export interface SyncPersistenceAbsentProjection {
+  internalId: string;
+  sourceExternalId: string;
+  targetExternalId: string | undefined;
+}
+
+export interface SyncPersistenceAbsentProjectionsResult
+  extends SyncPersistenceOccurrenceResult {
+  kind: 'MARK_DESIRED_PROJECTIONS_ABSENT';
+  absences: SyncPersistenceAbsentProjection[];
+}
+
+export interface SyncPersistenceFinalizedAbsenceResult
+  extends SyncPersistenceOccurrenceResult {
+  kind: 'FINALIZE_DESIRED_ABSENCE';
+  hasActiveMappings: boolean;
 }
 
 export interface SyncBootstrapActivationContributionEffects {
@@ -596,6 +723,15 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
+  executeAtomically<Result>(operation: () => Result): Result;
+  getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): {
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined;
   inspectBootstrap(
     input: InspectSyncBootstrapInput,
   ): SyncPersistenceBootstrapInspection;
@@ -603,7 +739,25 @@ export interface SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   execute(
-    command: SyncPersistenceLifecycleCommand,
+    command: CompletePollingCommand,
+  ): SyncPersistencePollingResult;
+  execute(
+    command: MarkDesiredProjectionsAbsentCommand,
+  ): SyncPersistenceAbsentProjectionsResult;
+  execute(
+    command: FinalizeDesiredAbsenceCommand,
+  ): SyncPersistenceFinalizedAbsenceResult;
+  execute(
+    command: RecordDesireObservationCommand,
+  ): SyncPersistenceDesireObservationResult;
+  execute(
+    command: Exclude<
+      SyncPersistenceLifecycleCommand,
+      | CompletePollingCommand
+      | MarkDesiredProjectionsAbsentCommand
+      | FinalizeDesiredAbsenceCommand
+      | RecordDesireObservationCommand
+    >,
   ): SyncPersistenceOccurrenceResult;
   execute(
     command: RefreshSyncBootstrapCommand,

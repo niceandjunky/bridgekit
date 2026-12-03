@@ -222,21 +222,25 @@ export class TriggerProcessor {
         if (desire?.accepted === false) return [];
 
         for (const intent of mappingRekeyIntents ?? []) {
-          this.db.replaceMapping(
-            String(intent.entityId),
-            String(intent.internalId),
-            this.entityPersistence.mappingSystemId(intent.system),
-            String(intent.externalId),
-          );
+          this.db.sync.execute({
+            kind: 'REPLACE_MAPPING',
+            entityId: String(intent.entityId),
+            internalId: String(intent.internalId),
+            systemId: this.entityPersistence.mappingSystemId(intent.system),
+            externalId: String(intent.externalId),
+          });
         }
         if (persistableOperation.materializationIntent && internalId) {
           const intent = persistableOperation.materializationIntent;
-          this.db.replaceMapping(
-            intent.entityId,
+          this.db.sync.execute({
+            kind: 'REPLACE_MAPPING',
+            entityId: intent.entityId,
             internalId,
-            this.entityPersistence.mappingSystemId(intent.sourceSystem),
-            intent.sourceExternalId,
-          );
+            systemId: this.entityPersistence.mappingSystemId(
+              intent.sourceSystem,
+            ),
+            externalId: intent.sourceExternalId,
+          });
         }
         if (projectionIntent !== undefined) {
           this.entityPersistence.updateProjection(
@@ -285,19 +289,23 @@ export class TriggerProcessor {
       for (const action of persistedActions) {
         if (action.desire === undefined) continue;
         if (action.desire.observed) {
-          this.db.linkActionToDesire({
-            transactionId: trigger.transactionId,
-            actionIndex: action.actionIndex,
-            ...action.desire,
+          this.db.sync.execute({
+            kind: 'LINK_ACTION_TO_DESIRE',
+            identity: {
+              transactionId: trigger.transactionId,
+              actionIndex: action.actionIndex,
+              ...action.desire,
+            },
           });
         } else {
-          this.db.linkActionToCurrentDesire(
-            trigger.transactionId,
-            action.actionIndex,
-            action.desire.entityId,
-            action.desire.internalId,
-            action.desire.targetSystemId,
-          );
+          this.db.sync.execute({
+            kind: 'LINK_ACTION_TO_CURRENT_DESIRE',
+            transactionId: trigger.transactionId,
+            actionIndex: action.actionIndex,
+            entityId: action.desire.entityId,
+            internalId: action.desire.internalId,
+            targetSystemId: action.desire.targetSystemId,
+          });
         }
       }
       this.tarLogger.updateTriggerStatus(
@@ -305,7 +313,8 @@ export class TriggerProcessor {
         trigger.transactionId,
         'processed',
       );
-      this.db.completeSyncProcess({
+      this.db.sync.execute({
+        kind: 'COMPLETE_SYNC_PROCESS',
         transactionId: trigger.transactionId,
       });
     })();
@@ -363,18 +372,21 @@ export class TriggerProcessor {
     }
     const targetSystemId =
       this.entityPersistence.mappingSystemId(action.targetSystem);
-    const observed = this.db.recordDesireObservation({
-      entityId,
-      internalId,
-      sourceSystemId,
-      sourceExternalId,
-      targetSystemId,
-      ...(desireIntent.sourceVersion === undefined
-        ? {}
-        : { sourceVersion: desireIntent.sourceVersion }),
-      observedAt: new Date().toISOString(),
-      completeSnapshot: false,
-      desiredSignature: JSON.stringify(trigger.payload),
+    const { desireObservation: observed } = this.db.sync.execute({
+      kind: 'RECORD_DESIRE_OBSERVATION',
+      observation: {
+        entityId,
+        internalId,
+        sourceSystemId,
+        sourceExternalId,
+        targetSystemId,
+        ...(desireIntent.sourceVersion === undefined
+          ? {}
+          : { sourceVersion: desireIntent.sourceVersion }),
+        observedAt: new Date().toISOString(),
+        completeSnapshot: false,
+        desiredSignature: JSON.stringify(trigger.payload),
+      },
     });
     return {
       ...observed,

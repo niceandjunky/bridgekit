@@ -73,6 +73,14 @@ import type {
   RefreshSyncBootstrapCommand,
   SyncPersistenceLifecycleCommand,
   SyncPersistenceOccurrenceResult,
+  SyncPersistenceDesireObservationResult,
+  SyncPersistencePollingResult,
+  SyncPersistenceAbsentProjectionsResult,
+  SyncPersistenceFinalizedAbsenceResult,
+  CompletePollingCommand,
+  MarkDesiredProjectionsAbsentCommand,
+  FinalizeDesiredAbsenceCommand,
+  RecordDesireObservationCommand,
   ImmediateSyncBootstrapCommand,
 } from '../contracts/sync-persistence.js';
 import {
@@ -1156,6 +1164,25 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     this.contributions = contributions;
   }
 
+  public getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): {
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined {
+    return this.persistence.getMappedTargetState(
+      entityId,
+      internalId,
+      targetSystemId,
+    );
+  }
+
+  public executeAtomically<Result>(operation: () => Result): Result {
+    return this.persistence.transaction(operation)();
+  }
+
   public inspectBootstrap(
     input: InspectSyncBootstrapInput,
   ): SyncPersistenceBootstrapInspection {
@@ -1330,7 +1357,25 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   public execute(
-    command: SyncPersistenceLifecycleCommand,
+    command: CompletePollingCommand,
+  ): SyncPersistencePollingResult;
+  public execute(
+    command: MarkDesiredProjectionsAbsentCommand,
+  ): SyncPersistenceAbsentProjectionsResult;
+  public execute(
+    command: FinalizeDesiredAbsenceCommand,
+  ): SyncPersistenceFinalizedAbsenceResult;
+  public execute(
+    command: RecordDesireObservationCommand,
+  ): SyncPersistenceDesireObservationResult;
+  public execute(
+    command: Exclude<
+      SyncPersistenceLifecycleCommand,
+      | CompletePollingCommand
+      | MarkDesiredProjectionsAbsentCommand
+      | FinalizeDesiredAbsenceCommand
+      | RecordDesireObservationCommand
+    >,
   ): SyncPersistenceOccurrenceResult;
   public execute(
     command: RefreshSyncBootstrapCommand,
@@ -1340,6 +1385,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ):
     | SyncPersistenceBootstrapInspection
     | SyncPersistenceOccurrenceResult
+    | SyncPersistenceDesireObservationResult
     | Promise<SyncPersistenceBootstrapInspection> {
     if (command.kind === 'BEGIN_BOOTSTRAP') {
       const latest = this.persistence.getLatestSyncBootstrapRun(
@@ -1614,7 +1660,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       return this.pollingResult(command.kind, command.pollingRunId);
     }
     if (command.kind === 'COMPLETE_POLLING') {
-      this.persistence.completePollingRun(
+      const pollingRunId = this.persistence.completePollingRun(
         command.pollingRunId,
         command.systemId,
         command.entityId,
@@ -1622,7 +1668,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         command.records,
         command.options,
       );
-      return this.pollingResult(command.kind, command.pollingRunId);
+      return this.pollingResult(command.kind, pollingRunId);
     }
     if (command.kind === 'BEGIN_RECONCILIATION') {
       this.persistence.beginReconciliationRun(
@@ -1711,21 +1757,172 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         changed ? 'UPDATED' : 'UNCHANGED',
       );
     }
+    if (command.kind === 'MARK_DESIRED_PROJECTIONS_ABSENT') {
+      this.persistence.markDesiredProjectionsAbsent(
+        command.entityId,
+        command.sourceSystemId,
+        command.targetSystemId,
+        command.pollingRunId,
+        command.presentExternalIds,
+      );
+      const absences = this.database.prepare(`
+        SELECT
+          desired.internal_id,
+          desired.source_external_id,
+          target.external_id AS target_external_id
+        FROM desired_projections AS desired
+        INNER JOIN mappings AS source
+          ON source.entity_id = desired.entity_id
+         AND source.internal_id = desired.internal_id
+         AND source.system_id = desired.source_system_id
+         AND source.external_id = desired.source_external_id
+         AND source.state = 'MAPPED'
+        LEFT JOIN mappings AS target
+          ON target.entity_id = desired.entity_id
+         AND target.internal_id = desired.internal_id
+         AND target.system_id = desired.target_system_id
+         AND target.state = 'MAPPED'
+        WHERE desired.entity_id = ?
+          AND desired.source_system_id = ?
+          AND desired.target_system_id = ?
+          AND desired.source_present = 0
+          AND desired.polling_run_id = ?
+      `).all(
+        command.entityId,
+        command.sourceSystemId,
+        command.targetSystemId,
+        command.pollingRunId,
+      ) as Array<{
+        internal_id: string;
+        source_external_id: string;
+        target_external_id: string | null;
+      }>;
+      const authoritativeAbsences = absences.map((absence) => ({
+        internalId: absence.internal_id,
+        sourceExternalId: absence.source_external_id,
+        ...(absence.target_external_id === null
+          ? {}
+          : { targetExternalId: absence.target_external_id }),
+      }));
+      return {
+        ...this.genericResult(
+          command.kind,
+          'DESIRED_PROJECTION',
+          `${command.entityId}:${command.pollingRunId}`,
+          'ABSENCES_RECORDED',
+          authoritativeAbsences,
+        ),
+        kind: command.kind,
+        absences: authoritativeAbsences,
+      };
+    }
+    if (command.kind === 'FINALIZE_DESIRED_ABSENCE') {
+      const desired = this.database.prepare(`
+        SELECT 1
+        FROM desired_projections
+        WHERE entity_id = ?
+          AND internal_id = ?
+          AND source_system_id = ?
+          AND source_external_id = ?
+          AND target_system_id = ?
+          AND source_present = 0
+      `).get(
+        command.entityId,
+        command.internalId,
+        command.sourceSystemId,
+        command.sourceExternalId,
+        command.targetSystemId,
+      );
+      if (desired === undefined) {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Entity ${command.internalId} is not in a delivered-absence state`,
+        );
+      }
+      const archive = this.database.prepare(`
+        UPDATE mappings
+        SET
+          state = 'ARCHIVED',
+          archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = ?
+          AND internal_id = ?
+          AND system_id = ?
+          AND external_id = ?
+          AND state = 'MAPPED'
+      `);
+      archive.run(
+        command.entityId,
+        command.internalId,
+        command.sourceSystemId,
+        command.sourceExternalId,
+      );
+      archive.run(
+        command.entityId,
+        command.internalId,
+        command.targetSystemId,
+        command.targetExternalId,
+      );
+      this.database.prepare(`
+        UPDATE desired_projections
+        SET
+          delivered_projection = NULL,
+          delivered_at = CURRENT_TIMESTAMP,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = ?
+          AND internal_id = ?
+          AND source_system_id = ?
+          AND source_external_id = ?
+          AND target_system_id = ?
+          AND source_present = 0
+      `).run(
+        command.entityId,
+        command.internalId,
+        command.sourceSystemId,
+        command.sourceExternalId,
+        command.targetSystemId,
+      );
+      const remaining = this.database.prepare(`
+        SELECT 1
+        FROM mappings
+        WHERE entity_id = ?
+          AND internal_id = ?
+          AND state = 'MAPPED'
+        LIMIT 1
+      `).get(command.entityId, command.internalId);
+      const hasActiveMappings = remaining !== undefined;
+      return {
+        ...this.genericResult(
+          command.kind,
+          'DESIRED_PROJECTION',
+          `${command.entityId}:${command.internalId}:` +
+            command.targetSystemId,
+          'ABSENCE_FINALIZED',
+          { hasActiveMappings },
+        ),
+        kind: command.kind,
+        hasActiveMappings,
+      };
+    }
     if (command.kind === 'RECORD_DESIRE_OBSERVATION') {
       const result = this.persistence.recordDesireObservation(
         command.observation,
       );
-      return this.genericResult(
-        command.kind,
-        'DESIRE_OBSERVATION',
-        `${command.observation.entityId}:` +
-          `${command.observation.internalId ?? ''}:` +
-          `${command.observation.targetSystemId}`,
-        result.accepted
-          ? `GENERATION_${result.generation}`
-          : `REJECTED_${result.generation}`,
-        result,
-      );
+      return {
+        ...this.genericResult(
+          command.kind,
+          'DESIRE_OBSERVATION',
+          `${command.observation.entityId}:` +
+            `${command.observation.internalId ?? ''}:` +
+            `${command.observation.targetSystemId}`,
+          result.accepted
+            ? `GENERATION_${result.generation}`
+            : `REJECTED_${result.generation}`,
+          result,
+        ),
+        kind: command.kind,
+        desireObservation: result,
+      };
     }
     if (command.kind === 'LINK_ACTION_TO_DESIRE') {
       this.persistence.linkActionToDesire(command.identity);
@@ -1734,6 +1931,97 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         'ACTION_DESIRE',
         `${command.identity.transactionId}:${command.identity.actionIndex}`,
         `GENERATION_${command.identity.generation}`,
+      );
+    }
+    if (command.kind === 'LINK_ACTION_TO_CURRENT_DESIRE') {
+      this.persistence.linkActionToCurrentDesire(
+        command.transactionId,
+        command.actionIndex,
+        command.entityId,
+        command.internalId,
+        command.targetSystemId,
+      );
+      return this.genericResult(
+        command.kind,
+        'ACTION_DESIRE',
+        `${command.transactionId}:${command.actionIndex}`,
+        'CURRENT_GENERATION',
+      );
+    }
+    if (command.kind === 'UPSERT_RECONCILIATION_MAPPING') {
+      this.persistence.upsertReconciliationMapping(
+        command.entityId,
+        command.mapping,
+      );
+      return this.genericResult(
+        command.kind,
+        'RECONCILIATION_MAPPING',
+        `${command.entityId}:${command.mapping.log.id}`,
+        command.mapping.state,
+      );
+    }
+    if (command.kind === 'REPLACE_RECONCILIATION_MAPPING') {
+      this.persistence.replaceReconciliationMapping(
+        command.entityId,
+        command.log,
+        command.internalId,
+      );
+      return this.genericResult(
+        command.kind,
+        'RECONCILIATION_MAPPING',
+        `${command.entityId}:${command.log.id}`,
+        'MAPPED',
+      );
+    }
+    if (
+      command.kind === 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS'
+    ) {
+      this.persistence.archiveSupersededReconciliationMappings(
+        command.entityId,
+        command.logs,
+        command.desiredMappings,
+        command.outcomes,
+      );
+      return this.genericResult(
+        command.kind,
+        'RECONCILIATION_MAPPING',
+        `${command.entityId}:${command.logs.length}`,
+        'ARCHIVED',
+      );
+    }
+    if (command.kind === 'MARK_SYNC_LOGS_STATE') {
+      this.persistence.markSyncLogsState(command.logs, command.state);
+      return this.genericResult(
+        command.kind,
+        'SYNC_LOG',
+        command.logs.map(({ id }) => id).join(','),
+        command.state,
+      );
+    }
+    if (command.kind === 'REPLACE_MAPPING') {
+      this.persistence.replaceMapping(
+        command.entityId,
+        command.internalId,
+        command.systemId,
+        command.externalId,
+      );
+      return this.genericResult(
+        command.kind,
+        'MAPPING',
+        `${command.entityId}:${command.systemId}:${command.externalId}`,
+        'MAPPED',
+      );
+    }
+    if (command.kind === 'RECORD_SYNC_ACTION_SET') {
+      this.persistence.tar.logActionSet(
+        command.transactionId,
+        command.actions,
+      );
+      return this.genericResult(
+        command.kind,
+        'ACTION_SET',
+        command.transactionId,
+        `RECORDED_${command.actions.length}`,
       );
     }
     throw new Error(`Unsupported Sync persistence command ${command.kind}`);
@@ -1907,7 +2195,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   private pollingResult(
     kind: SyncPersistenceLifecycleCommand['kind'],
     pollingRunId: string,
-  ): SyncPersistenceOccurrenceResult {
+  ): SyncPersistencePollingResult {
     const row = this.database.prepare(`
       SELECT id, status, completed_at, record_count, error_message
       FROM polling_runs
@@ -1932,6 +2220,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       occurrenceType: 'POLLING_RUN',
       occurrenceId: row.id,
       state: row.status,
+      recordCount: row.record_count,
       revision: createHash('sha256')
         .update(JSON.stringify(row))
         .digest('hex'),

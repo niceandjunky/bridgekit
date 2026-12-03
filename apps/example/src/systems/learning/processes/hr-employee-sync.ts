@@ -18,15 +18,18 @@ import {
   toLearningEmployeeUpdatePayload,
 } from '../entities/employee.js';
 import type {
-  SyncProcessPersistence,
-} from '@niceandjunky/bridgekit-engine';
-import type {
   PersistedSyncLog,
 } from '@niceandjunky/bridgekit-engine';
 import {
   pollHrEmployees,
   type HrEmployeeSource,
 } from '../../hr/sync/employee-polling.js';
+import type {
+  EmployeeSnapshotPersistence,
+} from '../../app/sync/employee-snapshot.js';
+import type {
+  EmployeeReconciliationEvidence,
+} from '../../app/entities/employee-reconciliation.js';
 import {
   EntityPersistenceRegistry,
   type EntityPersistenceDatabase,
@@ -85,12 +88,24 @@ export interface HrEmployeeSyncAction {
 }
 
 export interface RunHrEmployeeSyncOptions {
-  appDatabase: SyncProcessPersistence;
+  appDatabase: EmployeeSyncPersistence;
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   triggerId?: string;
   syncLeaseOwner?: string;
   allowEmptySnapshot?: boolean;
+}
+
+export interface EmployeeSyncPersistence
+  extends
+    EmployeeSnapshotPersistence,
+    EntityPersistenceDatabase,
+    EmployeeReconciliationEvidence {
+  listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[];
 }
 
 export interface HrEmployeeSyncResult {
@@ -102,7 +117,7 @@ export interface HrEmployeeSyncResult {
 }
 
 export async function processSyncClaim(
-  database: SyncProcessPersistence,
+  database: EmployeeSyncPersistence,
   connections: SystemConnections,
   claim: SyncRunClaim,
   signal: AbortSignal,
@@ -141,7 +156,8 @@ export async function runHrEmployeeSync(
     phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
   ): void => {
     if (options.syncLeaseOwner === undefined) return;
-    database.setSyncProcessPhase({
+    database.sync.execute({
+      kind: 'SET_SYNC_PROCESS_PHASE',
       syncRunId,
       leaseOwner: options.syncLeaseOwner,
       phase,
@@ -202,7 +218,7 @@ export async function runHrEmployeeSync(
     matchingRules,
   );
 
-  database.transaction(() => {
+  database.sync.executeAtomically(() => {
     const records: Array<
       SyncBootstrapActivationRecord & {
         sourcePresent?: boolean;
@@ -218,21 +234,24 @@ export async function runHrEmployeeSync(
         sourceLog.observation_metadata,
       );
       const sourceVersion = sourceVersionFromObservation(observationMetadata);
-      const observation = database.recordDesireObservation({
-        entityId: 'entity-employee',
-        sourceSystemId: 'system-hr',
-        sourceExternalId: sourceLog.external_id,
-        targetSystemId: 'system-learning',
-        ...(sourceVersion === undefined ? {} : { sourceVersion }),
-        observedAt:
-          typeof observationMetadata?.observedAt === 'string'
-            ? observationMetadata.observedAt
-            : new Date().toISOString(),
-        completeSnapshot: true,
-        desiredSignature: JSON.stringify({
-          sourcePresent: true,
-          projection: sourcePayloadProjection,
-        }),
+      const { desireObservation: observation } = database.sync.execute({
+        kind: 'RECORD_DESIRE_OBSERVATION',
+        observation: {
+          entityId: 'entity-employee',
+          sourceSystemId: 'system-hr',
+          sourceExternalId: sourceLog.external_id,
+          targetSystemId: 'system-learning',
+          ...(sourceVersion === undefined ? {} : { sourceVersion }),
+          observedAt:
+            typeof observationMetadata?.observedAt === 'string'
+              ? observationMetadata.observedAt
+              : new Date().toISOString(),
+          completeSnapshot: true,
+          desiredSignature: JSON.stringify({
+            sourcePresent: true,
+            projection: sourcePayloadProjection,
+          }),
+        },
       });
       if (!observation.accepted) continue;
       acceptedDesireGenerations.set(
@@ -260,7 +279,8 @@ export async function runHrEmployeeSync(
           sourcePayload,
           [],
         );
-        database.markSyncLogsState(
+        markSyncLogsState(
+          database,
           [sourceLog],
           'PENDING_MANUAL_REVIEW',
         );
@@ -286,7 +306,8 @@ export async function runHrEmployeeSync(
             sourcePayload,
             [],
           );
-          database.markSyncLogsState(
+          markSyncLogsState(
+            database,
             [sourceLog],
             'PENDING_MANUAL_REVIEW',
           );
@@ -309,11 +330,12 @@ export async function runHrEmployeeSync(
             database,
             archivedIdentity,
           );
-          database.replaceReconciliationMapping(
-            'entity-employee',
-            sourceLog,
-            archivedIdentity,
-          );
+          database.sync.execute({
+            kind: 'REPLACE_RECONCILIATION_MAPPING',
+            entityId: 'entity-employee',
+            log: sourceLog,
+            internalId: archivedIdentity,
+          });
           sourceIdentity = archivedIdentity;
         }
       }
@@ -347,20 +369,22 @@ export async function runHrEmployeeSync(
             ) === internalId,
           );
           if (archivedTarget !== undefined) {
-            database.replaceReconciliationMapping(
-              'entity-employee',
-              archivedTarget,
+            database.sync.execute({
+              kind: 'REPLACE_RECONCILIATION_MAPPING',
+              entityId: 'entity-employee',
+              log: archivedTarget,
               internalId,
-            );
+            });
             targetLog = archivedTarget;
-            database.markSyncLogsState(
+            markSyncLogsState(
+              database,
               [sourceLog, archivedTarget],
               'MAPPED',
             );
             targetNeedsActivation = true;
           }
         }
-        const mappedTargetState = database.getMappedTargetState(
+        const mappedTargetState = database.sync.getMappedTargetState(
           'entity-employee',
           internalId,
           'system-learning',
@@ -379,7 +403,8 @@ export async function runHrEmployeeSync(
               sourcePayload,
               competingMatches.map(({ log }) => log),
             );
-            database.markSyncLogsState(
+            markSyncLogsState(
+              database,
               competingMatches.map(({ log }) => log),
               'PENDING_MANUAL_REVIEW',
             );
@@ -397,12 +422,13 @@ export async function runHrEmployeeSync(
             );
             if (candidateIdentity === undefined) {
               targetLog = matches[0].log;
-              database.replaceMapping(
-                'entity-employee',
+              database.sync.execute({
+                kind: 'REPLACE_MAPPING',
+                entityId: 'entity-employee',
                 internalId,
-                'system-learning',
-                targetLog.external_id,
-              );
+                systemId: 'system-learning',
+                externalId: targetLog.external_id,
+              });
             }
           }
           if (targetLog === undefined) {
@@ -418,7 +444,8 @@ export async function runHrEmployeeSync(
                 sourcePayload,
                 [],
               );
-              database.markSyncLogsState(
+              markSyncLogsState(
+                database,
                 [sourceLog],
                 'PENDING_MANUAL_REVIEW',
               );
@@ -433,7 +460,8 @@ export async function runHrEmployeeSync(
                 sourcePayload,
                 matches.map(({ log }) => log),
               );
-              database.markSyncLogsState(
+              markSyncLogsState(
+                database,
                 [sourceLog, ...matches.map(({ log }) => log)],
                 'PENDING_MANUAL_REVIEW',
               );
@@ -456,7 +484,8 @@ export async function runHrEmployeeSync(
           sourcePayload,
           matches.map(({ log }) => log),
         );
-        database.markSyncLogsState(
+        markSyncLogsState(
+          database,
           [sourceLog, ...matches.map(({ log }) => log)],
           'PENDING_MANUAL_REVIEW',
         );
@@ -481,19 +510,22 @@ export async function runHrEmployeeSync(
             },
           },
         ).internalId;
-        database.replaceMapping(
-          'entity-employee',
+        database.sync.execute({
+          kind: 'REPLACE_MAPPING',
+          entityId: 'entity-employee',
           internalId,
-          'system-learning',
-          targetLog.external_id,
-        );
-        database.replaceMapping(
-          'entity-employee',
+          systemId: 'system-learning',
+          externalId: targetLog.external_id,
+        });
+        database.sync.execute({
+          kind: 'REPLACE_MAPPING',
+          entityId: 'entity-employee',
           internalId,
-          'system-hr',
-          sourceLog.external_id,
-        );
-        database.markSyncLogsState(
+          systemId: 'system-hr',
+          externalId: sourceLog.external_id,
+        });
+        markSyncLogsState(
+          database,
           [sourceLog, targetLog],
           'MAPPED',
         );
@@ -512,13 +544,14 @@ export async function runHrEmployeeSync(
             },
           },
         ).internalId;
-        database.replaceMapping(
-          'entity-employee',
+        database.sync.execute({
+          kind: 'REPLACE_MAPPING',
+          entityId: 'entity-employee',
           internalId,
-          'system-hr',
-          sourceLog.external_id,
-        );
-        database.markSyncLogsState([sourceLog], 'MAPPED');
+          systemId: 'system-hr',
+          externalId: sourceLog.external_id,
+        });
+        markSyncLogsState(database, [sourceLog], 'MAPPED');
       }
       if (internalId === undefined) continue;
       if (
@@ -532,7 +565,8 @@ export async function runHrEmployeeSync(
           sourcePayload,
           targetLog === undefined ? [] : [targetLog],
         );
-        database.markSyncLogsState(
+        markSyncLogsState(
+          database,
           targetLog === undefined ? [sourceLog] : [sourceLog, targetLog],
           'PENDING_MANUAL_REVIEW',
         );
@@ -545,7 +579,7 @@ export async function runHrEmployeeSync(
       );
       internalIds.set(sourceLog.external_id, internalId);
       actionSourceLogs.set(sourceLog.external_id, sourceLog);
-      const mappedTargetState = database.getMappedTargetState(
+      const mappedTargetState = database.sync.getMappedTargetState(
         'entity-employee',
         internalId,
         'system-learning',
@@ -579,35 +613,53 @@ export async function runHrEmployeeSync(
       if (internalId === undefined) continue;
       const sourceLog = actionSourceLogs.get(record.sourceSystemRecordId);
       if (sourceLog === undefined) continue;
-      database.upsertDesiredProjection('entity-employee', {
-        log: sourceLog,
-        internalId,
-        targetSystemId: 'system-learning',
-        projection: record.desiredProjection,
-        deliveredProjection: record.deliveredProjection,
-        sourcePresent: true,
-        desireGeneration: acceptedDesireGenerations.get(
-          record.sourceSystemRecordId,
-        ),
+      database.sync.execute({
+        kind: 'UPSERT_DESIRED_PROJECTION',
+        entityId: 'entity-employee',
+        desired: {
+          log: sourceLog,
+          internalId,
+          targetSystemId: 'system-learning',
+          projection: record.desiredProjection,
+          deliveredProjection: record.deliveredProjection,
+          sourcePresent: true,
+          desireGeneration: acceptedDesireGenerations.get(
+            record.sourceSystemRecordId,
+          ),
+        },
       });
     }
-    for (const absence of employeeRepository.planEmployeeAbsences(
-      database,
-      polling.pollingRunId,
-      sourceLogs.map(({ external_id }) => external_id),
-    )) {
-      const observation = database.recordDesireObservation({
-        entityId: 'entity-employee',
-        internalId: absence.internalId,
-        sourceSystemId: 'system-hr',
-        sourceExternalId: absence.sourceExternalId,
-        targetSystemId: 'system-learning',
-        observedAt: new Date().toISOString(),
-        completeSnapshot: true,
-        desiredSignature: JSON.stringify({
-          sourcePresent: false,
-          projection: {},
-        }),
+    const { absences } = database.sync.execute({
+      kind: 'MARK_DESIRED_PROJECTIONS_ABSENT',
+      entityId: 'entity-employee',
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      pollingRunId: polling.pollingRunId,
+      presentExternalIds: sourceLogs.map(({ external_id }) => external_id),
+    });
+    for (const absence of absences) {
+      if (absence.targetExternalId === undefined) {
+        employeeRepository.finalizeEmployeeAbsence(database, {
+          ...absence,
+          targetExternalId: '',
+        });
+        continue;
+      }
+      const { desireObservation: observation } = database.sync.execute({
+        kind: 'RECORD_DESIRE_OBSERVATION',
+        observation: {
+          entityId: 'entity-employee',
+          internalId: absence.internalId,
+          sourceSystemId: 'system-hr',
+          sourceExternalId: absence.sourceExternalId,
+          targetSystemId: 'system-learning',
+          observedAt: new Date().toISOString(),
+          completeSnapshot: true,
+          desiredSignature: JSON.stringify({
+            sourcePresent: false,
+            projection: {},
+          }),
+        },
       });
       if (!observation.accepted) continue;
       internalIds.set(absence.sourceExternalId, absence.internalId);
@@ -624,7 +676,8 @@ export async function runHrEmployeeSync(
     }
 
     setPhase('ACTIONS_READY');
-    database.recordSyncProcess({
+    database.sync.execute({
+      kind: 'RECORD_SYNC_PROCESS',
       transactionId,
       sourceSystem: 'hr',
       eventType: 'sync-schedule',
@@ -637,7 +690,7 @@ export async function runHrEmployeeSync(
       },
       createTrigger: options.triggerId === undefined,
     });
-  })();
+  });
 
   return {
     syncRunId,
@@ -682,7 +735,7 @@ function findDuplicateSyncLogIds(
 }
 
 function materializeReviewIdentity(
-  database: SyncProcessPersistence,
+  database: EmployeeSyncPersistence,
   persistence: EntityPersistenceRegistry,
   sourceLog: PersistedSyncLog,
   sourcePayload: Record<string, unknown>,
@@ -717,19 +770,39 @@ function materializeReviewIdentity(
       },
     },
   ).internalId;
-  database.upsertReconciliationMapping('entity-employee', {
-    log: sourceLog,
-    internalId,
-    state: 'PENDING_MANUAL_REVIEW',
-  });
-  for (const targetLog of targetLogs) {
-    database.upsertReconciliationMapping('entity-employee', {
-      log: targetLog,
+  database.sync.execute({
+    kind: 'UPSERT_RECONCILIATION_MAPPING',
+    entityId: 'entity-employee',
+    mapping: {
+      log: sourceLog,
       internalId,
       state: 'PENDING_MANUAL_REVIEW',
+    },
+  });
+  for (const targetLog of targetLogs) {
+    database.sync.execute({
+      kind: 'UPSERT_RECONCILIATION_MAPPING',
+      entityId: 'entity-employee',
+      mapping: {
+        log: targetLog,
+        internalId,
+        state: 'PENDING_MANUAL_REVIEW',
+      },
     });
   }
   return internalId;
+}
+
+function markSyncLogsState(
+  database: EmployeeSyncPersistence,
+  logs: readonly PersistedSyncLog[],
+  state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
+): void {
+  database.sync.execute({
+    kind: 'MARK_SYNC_LOGS_STATE',
+    logs,
+    state,
+  });
 }
 
 const activationRecordSchema = z.object({

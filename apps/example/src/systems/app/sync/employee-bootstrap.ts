@@ -3,12 +3,12 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
   SyncBootstrapCommandPersistence,
-  SyncBootstrapPersistence,
   SyncBootstrapRecordOutcome,
   SyncBootstrapReport,
 } from '@niceandjunky/bridgekit-engine';
 import type {
   PersistedSyncLog,
+  ReconciliationEvidencePersistence,
   ReconciliationState,
 } from '@niceandjunky/bridgekit-engine';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
@@ -125,7 +125,7 @@ export function createEmployeeBootstrapActivationProcess(
 }
 
 export function createEmployeeBootstrapActivationContribution(
-  database: SyncBootstrapPersistence & EntityPersistenceDatabase,
+  database: SyncBootstrapCommandPersistence & EntityPersistenceDatabase,
 ): SyncBootstrapActivationContribution {
   return {
     processName: PROCESS_NAME,
@@ -185,7 +185,7 @@ export function activateEmployeeBootstrap(
 }
 
 function createEmployeeBootstrapActivationEffects(
-  database: SyncBootstrapPersistence & EntityPersistenceDatabase,
+  database: SyncBootstrapCommandPersistence & EntityPersistenceDatabase,
   plan: SyncBootstrapActivationPlan,
   bootstrapRunId: string,
   sourcePollingRunId: string,
@@ -220,37 +220,43 @@ function createEmployeeBootstrapActivationEffects(
       internalId,
       record.desiredProjection,
     );
-    database.replaceMapping(
-      plan.entityId,
+    database.sync.execute({
+      kind: 'REPLACE_MAPPING',
+      entityId: plan.entityId,
       internalId,
-      plan.sourceSystemId,
-      record.sourceSystemRecordId,
-    );
+      systemId: plan.sourceSystemId,
+      externalId: record.sourceSystemRecordId,
+    });
     if (record.targetSystemRecordId !== undefined) {
-      database.replaceMapping(
-        plan.entityId,
+      database.sync.execute({
+        kind: 'REPLACE_MAPPING',
+        entityId: plan.entityId,
         internalId,
-        plan.targetSystemId,
-        record.targetSystemRecordId,
-      );
+        systemId: plan.targetSystemId,
+        externalId: record.targetSystemRecordId,
+      });
     }
-    database.upsertDesiredProjection(plan.entityId, {
-      log: {
-        id: `${bootstrapRunId}:${record.sourceSystemRecordId}`,
-        system_id: plan.sourceSystemId,
-        external_id: record.sourceSystemRecordId,
-        identifier: source.email ?? null,
-        payload: JSON.stringify(record.sourcePayload),
-        transfer_projection: JSON.stringify(record.desiredProjection),
-        polling_run_id: record.sourcePollingRunId,
+    database.sync.execute({
+      kind: 'UPSERT_DESIRED_PROJECTION',
+      entityId: plan.entityId,
+      desired: {
+        log: {
+          id: `${bootstrapRunId}:${record.sourceSystemRecordId}`,
+          system_id: plan.sourceSystemId,
+          external_id: record.sourceSystemRecordId,
+          identifier: source.email ?? null,
+          payload: JSON.stringify(record.sourcePayload),
+          transfer_projection: JSON.stringify(record.desiredProjection),
+          polling_run_id: record.sourcePollingRunId,
+        },
+        internalId,
+        targetSystemId: plan.targetSystemId,
+        projection: record.desiredProjection,
+        ...(record.deliveredProjection === undefined
+          ? {}
+          : { deliveredProjection: record.deliveredProjection }),
+        sourcePresent: true,
       },
-      internalId,
-      targetSystemId: plan.targetSystemId,
-      projection: record.desiredProjection,
-      ...(record.deliveredProjection === undefined
-        ? {}
-        : { deliveredProjection: record.deliveredProjection }),
-      sourcePresent: true,
     });
     internalIds.set(record.sourceSystemRecordId, internalId);
   }
@@ -383,7 +389,7 @@ export async function runEmployeeBootstrap(
 
     async function pollLearningEmployeeSnapshot(
       options: {
-        appDatabase: SyncBootstrapPersistence;
+        appDatabase: SyncBootstrapCommandPersistence;
         learningEmployeeSource: EmployeeSnapshotSource;
         allowEmptySnapshot?: boolean;
         syncRunId: string;
@@ -533,8 +539,11 @@ function throwMissingRefreshSource(system: 'HR' | 'Learning'): never {
   throw new Error(`${system} snapshot source is required for this Bootstrap`);
 }
 
+type BootstrapReconciliationDatabase =
+  ReconciliationEvidencePersistence;
+
 function buildBootstrapRecords(
-  database: SyncBootstrapPersistence,
+  database: BootstrapReconciliationDatabase,
   sourceLogs: readonly PersistedSyncLog[],
   targetLogs: readonly PersistedSyncLog[],
   contractRegistry?: ContractRegistry,
@@ -794,7 +803,7 @@ function hasPartialIdentityEvidence(
 }
 
 function hasMappingConflict(
-  database: SyncBootstrapPersistence,
+  database: BootstrapReconciliationDatabase,
   sourceLog: PersistedSyncLog,
   targetLog: PersistedSyncLog,
   state: ReconciliationState,

@@ -132,6 +132,13 @@ review, refresh, or activation intent with that revision and the exact Poll Run
 evidence identities; stale operator work is rejected rather than reconciled by
 the presentation layer.
 
+Normal Sync Processes use the same state owner for Poll Run,
+Reconciliation Run, desired projection, Action-desire linkage, Trigger
+recording, phase, and completion intent. Client Project code retains concrete
+identity and mapping semantics and submits their required lifecycle intent
+through explicit Sync commands. It does not coordinate inherited persistence
+lifecycle primitives for those operations.
+
 ### Select the run and snapshots
 
 Use an explicit Bootstrap Run ID when the evidence to be reviewed is already

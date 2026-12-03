@@ -237,6 +237,58 @@ describe('employee reconciliation process', () => {
     ).get()).toEqual({ count: 0 });
   });
 
+  it('persists reconciliation lifecycle through the Sync command module', async () => {
+    publishHrSnapshot(appDb, 'snapshot-command', [{
+      externalId: 'hr-record-command',
+      payload: {
+        id: 1,
+        employeeId: 'EMP-COMMAND',
+        firstName: 'Command',
+        lastName: 'Employee',
+        email: 'command@example.com',
+      },
+    }]);
+    const legacyMethods = new Set<PropertyKey>([
+      'beginReconciliationRun',
+      'completeReconciliationRun',
+      'failReconciliationRun',
+      'upsertDesiredProjection',
+      'markDesiredProjectionsAbsent',
+      'upsertReconciliationMapping',
+      'replaceReconciliationMapping',
+      'archiveSupersededReconciliationMappings',
+      'markSyncLogsState',
+    ]);
+    const commandOnlyDatabase = new Proxy(appDb, {
+      get(target, property) {
+        if (legacyMethods.has(property)) {
+          throw new Error(
+            `Legacy reconciliation persistence method ${String(property)} was used`,
+          );
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const result = await reconcileEmployeeRecords({
+      appDatabase: commandOnlyDatabase,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+
+    expect(appDb.prepare(`
+      SELECT status, matched_count, policy_satisfied
+      FROM reconciliation_runs
+      WHERE id = ?
+    `).get(result.runId)).toEqual({
+      status: 'SUCCESS',
+      matched_count: 1,
+      policy_satisfied: 1,
+    });
+  });
+
   it('updates desired state for the same HR external ID', async () => {
     publishHrSnapshot(appDb, 'snapshot-initial', [{
       externalId: 'hr-stable-id',
