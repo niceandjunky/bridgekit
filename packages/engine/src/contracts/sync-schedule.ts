@@ -21,6 +21,7 @@ export const syncScheduleDefinitionSchema = z.object({
   processName: z.string().min(1),
   sourceSystem: z.string().min(1),
   eventType: z.string().min(1).default('sync-schedule'),
+  bootstrapPolicy: z.enum(['none', 'required-once']).default('none'),
   recurrence: syncRecurrenceSchema,
   timeZone: z.string().min(1),
   enabled: z.boolean().default(true),
@@ -35,6 +36,7 @@ export interface SyncScheduleRegistration {
   processName: string;
   sourceSystem: string;
   eventType: string;
+  bootstrapPolicy: 'none' | 'required-once';
   recurrence: SyncRecurrence;
   timeZone: string;
   enabled: boolean;

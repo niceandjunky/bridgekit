@@ -1,16 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { initializeDatabase } from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
+import {
+  syncScheduleDefinitionSchema,
+} from '../../src/contracts/sync-schedule.js';
 
 const databases: DatabaseConnection[] = [];
+const directories: string[] = [];
 
 afterEach(() => {
   for (const database of databases.splice(0)) {
     if (database.open) {
       database.close();
     }
+  }
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -20,8 +30,193 @@ function createService(): SyncScheduleService {
   return new SyncScheduleService(database);
 }
 
+function recordBootstrapRun(
+  database: DatabaseConnection,
+  processName: string,
+  status: 'BOOTSTRAPPING' | 'AWAITING_REVIEW' | 'AWAITING_ACTIVATION'
+    | 'SUCCESS' | 'FAILED',
+  id: string,
+): void {
+  database.prepare(`
+    INSERT INTO sync_bootstrap_runs (
+      id, process_name, source_system_id, target_system_id,
+      entity_id, sync_run_id, status
+    ) VALUES (?, ?, 'system-hr', 'system-learning',
+      'entity-employee', ?, ?)
+  `).run(id, processName, `sync-${id}`, status);
+}
+
 describe('SyncScheduleService', () => {
-  it('blocks manual runs while Sync Bootstrap is active', () => {
+  it('rejects unsupported Bootstrap Policies', () => {
+    expect(() => syncScheduleDefinitionSchema.parse({
+      processName: 'policy-validation',
+      sourceSystem: 'hr',
+      bootstrapPolicy: 'eventually',
+      recurrence: { type: 'hourly', minute: 0 },
+      timeZone: 'UTC',
+    })).toThrow();
+  });
+
+  it('blocks a required-once schedule before bootstrap succeeds', () => {
+    const service = createService();
+
+    const schedule = service.register({
+      processName: 'generic-bootstrap-process',
+      sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once',
+      recurrence: { type: 'daily', localTime: '01:00' },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+
+    expect(schedule).toMatchObject({
+      bootstrapPolicy: 'required-once',
+      enabled: false,
+    });
+    expect(service.claimDue('generic-bootstrap-process', {
+      owner: 'worker',
+      now: new Date('2026-01-10T02:00:00.000Z'),
+    })).toBeUndefined();
+  });
+
+  it('unblocks a required-once schedule after prior bootstrap success', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'successful-bootstrap',
+      sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'daily' as const, localTime: '01:00' },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T00:00:00.000Z'));
+    recordBootstrapRun(database, definition.processName, 'FAILED', 'failed');
+    recordBootstrapRun(database, definition.processName, 'SUCCESS', 'success');
+
+    const restarted = new SyncScheduleService(database).register(
+      definition,
+      new Date('2026-01-10T00:30:00.000Z'),
+    );
+
+    expect(restarted.enabled).toBe(true);
+    expect(new SyncScheduleService(database).claimDue(definition.processName, {
+      owner: 'worker',
+      now: new Date('2026-01-10T02:00:00.000Z'),
+    })).toBeDefined();
+  });
+
+  it('continues blocking when required-once history has only failures', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'failed-bootstrap',
+      sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T00:00:00.000Z'));
+    recordBootstrapRun(database, definition.processName, 'FAILED', 'failure');
+
+    const restarted = new SyncScheduleService(database).register(
+      definition,
+      new Date('2026-01-10T00:30:00.000Z'),
+    );
+
+    expect(restarted.enabled).toBe(false);
+    expect(new SyncScheduleService(database).claimDue(definition.processName, {
+      owner: 'worker',
+      now: new Date('2026-01-10T02:00:00.000Z'),
+    })).toBeUndefined();
+  });
+
+  it('restores saved enablement when required-once is removed', () => {
+    const service = createService();
+    const required = service.register({
+      processName: 'policy-removal',
+      sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once',
+      recurrence: { type: 'hourly', minute: 15 },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T10:00:00.000Z'));
+
+    const reconciled = service.register({
+      processName: 'policy-removal',
+      sourceSystem: 'hr',
+      bootstrapPolicy: 'none',
+      recurrence: { type: 'hourly', minute: 15 },
+      timeZone: 'UTC',
+    }, new Date('2026-01-11T10:00:00.000Z'));
+
+    expect(required.enabled).toBe(false);
+    expect(reconciled).toMatchObject({
+      bootstrapPolicy: 'none',
+      enabled: true,
+      nextDueAt: required.nextDueAt,
+    });
+  });
+
+  it('preserves an operator disable through bootstrap success', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'operator-disabled-bootstrap',
+      sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T10:00:00.000Z'));
+    service.disable(definition.processName);
+    recordBootstrapRun(
+      database,
+      definition.processName,
+      'SUCCESS',
+      'operator-success',
+    );
+
+    const reconciled = service.register(
+      definition,
+      new Date('2026-01-10T11:00:00.000Z'),
+    );
+
+    expect(reconciled.enabled).toBe(false);
+  });
+
+  it('persists policy and reconciles it after reopening the database', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-schedule-'));
+    directories.push(directory);
+    const databasePath = path.join(directory, 'app.db');
+    const definition = {
+      processName: 'restart-policy',
+      sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    const first = initializeDatabase(databasePath);
+    databases.push(first);
+    new SyncScheduleService(first).register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    first.close();
+
+    const second = initializeDatabase(databasePath);
+    databases.push(second);
+    const restarted = new SyncScheduleService(second).getSchedule(
+      definition.processName,
+    );
+
+    expect(restarted).toMatchObject({
+      bootstrapPolicy: 'required-once',
+      enabled: false,
+    });
+  });
+
+  it('blocks manual runs for every active Sync Bootstrap state', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
     const service = new SyncScheduleService(database);
@@ -39,7 +234,11 @@ describe('SyncScheduleService', () => {
         'entity-employee', ?, ?)
     `);
 
-    for (const status of ['BOOTSTRAPPING', 'AWAITING_REVIEW'] as const) {
+    for (const status of [
+      'BOOTSTRAPPING',
+      'AWAITING_REVIEW',
+      'AWAITING_ACTIVATION',
+    ] as const) {
       database.prepare(
         'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',
       ).run('bootstrap-gate');
@@ -68,7 +267,8 @@ describe('SyncScheduleService', () => {
 
     expect(schedule).toMatchObject({
       processName: 'hr-employees-learning',
-      enabled: false,
+      bootstrapPolicy: 'none',
+      enabled: true,
       nextDueAt: '2026-01-10T01:00:00.000Z',
     });
   });

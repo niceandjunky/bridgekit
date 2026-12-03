@@ -8,6 +8,7 @@ export function migrateSyncSchedules(db: Database.Database): void {
         process_name TEXT PRIMARY KEY,
         source_system TEXT NOT NULL,
         event_type TEXT NOT NULL,
+        bootstrap_policy TEXT NOT NULL DEFAULT 'none',
         recurrence JSON NOT NULL,
         time_zone TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1,
@@ -19,6 +20,7 @@ export function migrateSyncSchedules(db: Database.Database): void {
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         CHECK (enabled IN (0, 1)),
+        CHECK (bootstrap_policy IN ('none', 'required-once')),
         CHECK (next_due_at > '')
       );
 

@@ -6,6 +6,7 @@ import {
 } from './registry.js';
 import { getPersonEmployeeRegistry } from './contracts/person-employee.registry.js';
 import {
+  bridgekitSyncSchedules,
   bridgekitSyncPolicies,
   bridgekitSystemRegistry,
 } from './contribution.js';
@@ -56,6 +57,13 @@ describe('system registry', () => {
       fullCoverage: true,
       exclusive: true,
     });
+  });
+
+  it('requires bootstrap once for the Employee sync schedule', () => {
+    expect(bridgekitSyncSchedules).toContainEqual(expect.objectContaining({
+      processName: 'hr-employees-learning',
+      bootstrapPolicy: 'required-once',
+    }));
   });
 
   it('validates policies and rejects unknown systems', () => {

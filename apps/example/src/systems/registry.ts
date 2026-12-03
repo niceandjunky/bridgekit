@@ -20,6 +20,7 @@ export const bridgekitSyncSchedules: readonly SyncScheduleDefinition[] = [{
   processName: 'hr-employees-learning',
   sourceSystem: 'hr',
   eventType: 'sync-schedule',
+  bootstrapPolicy: 'required-once',
   recurrence: {
     type: 'daily',
     localTime: '01:00',

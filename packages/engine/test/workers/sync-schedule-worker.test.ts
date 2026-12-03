@@ -38,6 +38,53 @@ const definition = {
 };
 
 describe('SyncScheduleWorker', () => {
+  it('claims a required-once schedule only after bootstrap succeeds', async () => {
+    const { database, service } = createContext();
+    const requiredDefinition = {
+      ...definition,
+      bootstrapPolicy: 'required-once' as const,
+      processName: 'worker-required-bootstrap',
+    };
+    service.register(
+      requiredDefinition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+    const processClaim = vi.fn().mockResolvedValue(undefined);
+
+    const blocked = await new SyncScheduleWorker(
+      service,
+      [requiredDefinition],
+      {
+        owner: 'worker-a',
+        now: new Date('2026-01-10T11:01:00.000Z'),
+        processClaim,
+      },
+    ).run();
+    database.prepare(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id,
+        entity_id, sync_run_id, status
+      ) VALUES (
+        'worker-bootstrap', 'worker-required-bootstrap',
+        'system-hr', 'system-learning', 'entity-employee',
+        'worker-bootstrap-sync', 'SUCCESS'
+      )
+    `).run();
+    const activated = await new SyncScheduleWorker(
+      service,
+      [requiredDefinition],
+      {
+        owner: 'worker-b',
+        now: new Date('2026-01-10T11:01:00.000Z'),
+        processClaim,
+      },
+    ).run();
+
+    expect(blocked).toBe(0);
+    expect(activated).toBe(1);
+    expect(processClaim).toHaveBeenCalledOnce();
+  });
+
   it('isolates a worker failure and retries the same durable occurrence', async () => {
     const { service } = createContext();
     service.register(definition, new Date('2026-01-10T10:30:00.000Z'));

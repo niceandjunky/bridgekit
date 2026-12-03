@@ -11,7 +11,10 @@ import { personEmployeeEntityPersistence } from '../entity-persistence.js';
 import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
-import { runEmployeeBootstrap } from './employee-bootstrap.js';
+import {
+  activateEmployeeBootstrap,
+  runEmployeeBootstrap,
+} from './employee-bootstrap.js';
 import { processSyncBootstrap } from '../../bootstrap-process.js';
 
 describe('employee Sync Bootstrap', () => {
@@ -43,6 +46,7 @@ describe('employee Sync Bootstrap', () => {
     schedules.register({
       processName: 'hr-employees-learning',
       sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once',
       recurrence: { type: 'daily', localTime: '01:00' },
       timeZone: 'UTC',
     }, new Date('2026-01-10T00:00:00.000Z'));
@@ -775,6 +779,7 @@ describe('employee Sync Bootstrap', () => {
     schedules.register({
       processName: 'hr-employees-learning',
       sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once',
       recurrence: { type: 'hourly', minute: 0 },
       timeZone: 'UTC',
     }, new Date('2026-01-10T10:30:00.000Z'));
@@ -794,6 +799,7 @@ describe('employee Sync Bootstrap', () => {
     schedules.register({
       processName: 'hr-employees-learning',
       sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once',
       recurrence: { type: 'hourly', minute: 0 },
       timeZone: 'UTC',
     }, new Date('2026-01-10T10:30:00.000Z'));
@@ -831,6 +837,7 @@ describe('employee Sync Bootstrap', () => {
     schedules.register({
       processName: 'hr-employees-learning',
       sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once',
       recurrence: { type: 'hourly', minute: 0 },
       timeZone: 'UTC',
     }, new Date('2026-01-10T10:30:00.000Z'));
@@ -862,7 +869,15 @@ describe('employee Sync Bootstrap', () => {
       lastName: 'Lovelace',
       email: 'ada@example.com',
     }]);
-    await bootstrap;
+    const report = await bootstrap;
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'schedule-operator',
+      reason: 'Preserve the disable made during bootstrap.',
+    });
 
     expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
       false,
@@ -982,6 +997,7 @@ describe('employee Sync Bootstrap', () => {
     schedules.register({
       processName: 'hr-employees-learning',
       sourceSystem: 'hr',
+      bootstrapPolicy: 'required-once',
       recurrence: { type: 'hourly', minute: 0 },
       timeZone: 'UTC',
     }, new Date('2026-01-10T10:30:00.000Z'));
