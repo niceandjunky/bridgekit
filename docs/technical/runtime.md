@@ -261,9 +261,14 @@ slots and creates at most one scheduled Trigger and Sync Run per process and
 occurrence. Claims use renewable owner leases: failures release the occurrence
 for retry, and expired leases resume the same durable run. Enable, disable, and
 run-now operations never create a second active occurrence. Schedule claims are
-Current. The concrete HR Employee process consumes its claim with an HR-only
-snapshot; duplicate-safe reconciliation completes a run as `COMPLETE` or
-`PARTIAL` according to planned Actions and manual-review outcomes.
+Current. A schedule may declare `bootstrapPolicy: none | required-once`;
+omitted policy defaults to `none`. `required-once` blocks claims until a
+successful Sync Bootstrap exists, while active Bootstrap Runs block claims
+regardless of policy. Registration reconciles persisted policy idempotently and
+preserves operator enablement intent across policy and Bootstrap transitions.
+The concrete HR Employee process declares `required-once` and consumes its claim
+with an HR-only snapshot; duplicate-safe reconciliation completes a run as
+`COMPLETE` or `PARTIAL` according to planned Actions and manual-review outcomes.
 
 ### Trigger Processing
 

@@ -33,6 +33,9 @@ import { migrateSyncBootstrapDelivery } from './migrations/019_sync_bootstrap_de
 import { addActionDependencies } from './migrations/020_action_dependencies.js';
 import { migrateSyncGenerations } from './migrations/021_sync_generations.js';
 import {
+  migrateSyncScheduleBootstrapPolicy,
+} from './migrations/022_sync_schedule_bootstrap_policy.js';
+import {
   compareSourceVersions,
   parseObservationMetadata,
   sourceVersionFromObservation,
@@ -2266,15 +2269,20 @@ class SqliteAppPersistence implements AppPersistence {
       SELECT 1
       FROM sync_bootstrap_runs
       WHERE process_name = ?
-        AND status IN ('BOOTSTRAPPING', 'AWAITING_REVIEW')
-        OR (
-          process_name = ?
-          AND status = 'AWAITING_ACTIVATION'
+        AND status IN (
+          'BOOTSTRAPPING',
+          'AWAITING_REVIEW',
+          'AWAITING_ACTIVATION'
         )
       LIMIT 1
-    `).get(processName, processName);
+    `).get(processName);
     if (active !== undefined) return true;
-    if (processName !== 'hr-employees-learning') return false;
+    const schedule = this.database.prepare(`
+      SELECT bootstrap_policy
+      FROM sync_schedules
+      WHERE process_name = ?
+    `).get(processName) as { bootstrap_policy: string } | undefined;
+    if (schedule?.bootstrap_policy !== 'required-once') return false;
     return this.database.prepare(`
       SELECT 1
       FROM sync_bootstrap_runs
@@ -2636,15 +2644,19 @@ class SqliteAppPersistence implements AppPersistence {
       }
       this.database.prepare(`
         UPDATE sync_schedules
-        SET enabled = 1, updated_at = CURRENT_TIMESTAMP
+        SET enabled = COALESCE(
+              bootstrap_was_enabled,
+              (
+                SELECT sync_bootstrap_runs.schedule_was_enabled
+                FROM sync_bootstrap_runs
+                WHERE sync_bootstrap_runs.id = ?
+              ),
+              enabled
+            ),
+            bootstrap_was_enabled = NULL,
+            updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
-          AND EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            WHERE sync_bootstrap_runs.id = ?
-              AND sync_bootstrap_runs.schedule_was_enabled = 1
-          )
-      `).run(run.process_name, input.bootstrapRunId);
+      `).run(input.bootstrapRunId, run.process_name);
 
       return {
         bootstrapRunId: input.bootstrapRunId,
@@ -4050,6 +4062,11 @@ function runMigrations(
       version: 21,
       name: 'Persist Desired State generations',
       fn: migrateSyncGenerations,
+    },
+    {
+      version: 22,
+      name: 'Persist Sync Schedule Bootstrap Policy',
+      fn: migrateSyncScheduleBootstrapPolicy,
     },
   ];
 

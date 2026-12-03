@@ -13,6 +13,7 @@ interface ScheduleRow {
   process_name: string;
   source_system: string;
   event_type: string;
+  bootstrap_policy: SyncScheduleRegistration['bootstrapPolicy'];
   recurrence: string;
   time_zone: string;
   enabled: number;
@@ -53,40 +54,55 @@ export class SyncScheduleService {
       now,
     );
 
-    this.database.prepare(`
-      INSERT INTO sync_schedules (
-        process_name,
-        source_system,
-        event_type,
-        recurrence,
-        time_zone,
-        enabled,
-        next_due_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(process_name) DO NOTHING
-    `).run(
-      definition.processName,
-      definition.sourceSystem,
-      definition.eventType,
-      JSON.stringify(definition.recurrence),
-      definition.timeZone,
-      definition.enabled ? 1 : 0,
-      nextDueAt.toISOString(),
-    );
-    if (this.requiresBootstrap(definition.processName)) {
+    const schedule = this.database.transaction(() => {
+      this.database.prepare(`
+        INSERT INTO sync_schedules (
+          process_name,
+          source_system,
+          event_type,
+          bootstrap_policy,
+          recurrence,
+          time_zone,
+          enabled,
+          next_due_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(process_name) DO NOTHING
+      `).run(
+        definition.processName,
+        definition.sourceSystem,
+        definition.eventType,
+        definition.bootstrapPolicy,
+        JSON.stringify(definition.recurrence),
+        definition.timeZone,
+        definition.enabled ? 1 : 0,
+        nextDueAt.toISOString(),
+      );
       this.database.prepare(`
         UPDATE sync_schedules
-        SET bootstrap_was_enabled = COALESCE(
-              bootstrap_was_enabled,
-              enabled
-            ),
-            enabled = 0,
+        SET bootstrap_policy = ?,
             updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
-      `).run(definition.processName);
-    }
-
-    const schedule = this.loadSchedule(definition.processName);
+      `).run(definition.bootstrapPolicy, definition.processName);
+      const bootstrapRequired = this.requiresBootstrap(definition.processName);
+      this.database.prepare(`
+        UPDATE sync_schedules
+        SET bootstrap_was_enabled = CASE
+              WHEN ? THEN COALESCE(bootstrap_was_enabled, enabled)
+              ELSE NULL
+            END,
+            enabled = CASE
+              WHEN ? THEN 0
+              ELSE COALESCE(bootstrap_was_enabled, enabled)
+            END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ?
+      `).run(
+        bootstrapRequired ? 1 : 0,
+        bootstrapRequired ? 1 : 0,
+        definition.processName,
+      );
+      return this.loadSchedule(definition.processName);
+    })();
     if (schedule === undefined) {
       throw new Error(
         `Failed to persist schedule ${definition.processName}`,
@@ -318,7 +334,8 @@ export class SyncScheduleService {
   private loadSchedule(processName: string): SyncScheduleRegistration | undefined {
     const row = this.database.prepare(`
       SELECT process_name, source_system, event_type, recurrence, time_zone,
-             enabled, next_due_at, last_occurrence_at, active_run_id
+             bootstrap_policy, enabled, next_due_at, last_occurrence_at,
+             active_run_id
       FROM sync_schedules
       WHERE process_name = ?
     `).get<ScheduleRow>(processName);
@@ -366,6 +383,7 @@ export class SyncScheduleService {
       processName: row.process_name,
       sourceSystem: row.source_system,
       eventType: row.event_type,
+      bootstrapPolicy: row.bootstrap_policy,
       recurrence: JSON.parse(row.recurrence) as SyncRecurrence,
       timeZone: row.time_zone,
       enabled: row.enabled === 1,
