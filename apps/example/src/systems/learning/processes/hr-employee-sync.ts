@@ -19,7 +19,6 @@ import {
 } from '../entities/employee.js';
 import type {
   PersistedSyncLog,
-  SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
   pollHrEmployees,
@@ -102,7 +101,6 @@ export interface EmployeeSyncPersistence
     EmployeeSnapshotPersistence,
     EntityPersistenceDatabase,
     EmployeeReconciliationEvidence {
-  readonly sync: SyncPersistenceModule;
   listSyncLogsForPollingRun(
     pollingRunId: string,
     systemId: string,
@@ -631,11 +629,22 @@ export async function runHrEmployeeSync(
         },
       });
     }
-    for (const absence of employeeRepository.planEmployeeAbsences(
-      database,
-      polling.pollingRunId,
-      sourceLogs.map(({ external_id }) => external_id),
-    )) {
+    const { absences } = database.sync.execute({
+      kind: 'MARK_DESIRED_PROJECTIONS_ABSENT',
+      entityId: 'entity-employee',
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      pollingRunId: polling.pollingRunId,
+      presentExternalIds: sourceLogs.map(({ external_id }) => external_id),
+    });
+    for (const absence of absences) {
+      if (absence.targetExternalId === undefined) {
+        employeeRepository.finalizeEmployeeAbsence(database, {
+          ...absence,
+          targetExternalId: '',
+        });
+        continue;
+      }
       const { desireObservation: observation } = database.sync.execute({
         kind: 'RECORD_DESIRE_OBSERVATION',
         observation: {

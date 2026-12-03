@@ -38,6 +38,11 @@ export interface ReconciliationEvidencePersistence {
     log: PersistedSyncLog,
     state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
   ): string | undefined;
+  hasOtherMappedExternalRecord(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): boolean;
 }
 
 export interface ReconciliationPersistence

@@ -468,6 +468,16 @@ export interface MarkDesiredProjectionsAbsentCommand {
   presentExternalIds: readonly string[];
 }
 
+export interface FinalizeDesiredAbsenceCommand {
+  kind: 'FINALIZE_DESIRED_ABSENCE';
+  entityId: string;
+  internalId: string;
+  sourceSystemId: string;
+  sourceExternalId: string;
+  targetSystemId: string;
+  targetExternalId: string;
+}
+
 export interface RecordDesireObservationCommand {
   kind: 'RECORD_DESIRE_OBSERVATION';
   observation: DesireObservation;
@@ -560,6 +570,7 @@ export type SyncPersistenceLifecycleCommand =
   | CompleteSyncProcessCommand
   | UpsertDesiredProjectionCommand
   | MarkDesiredProjectionsAbsentCommand
+  | FinalizeDesiredAbsenceCommand
   | RecordDesireObservationCommand
   | LinkActionToDesireCommand
   | LinkActionToCurrentDesireCommand
@@ -666,6 +677,24 @@ export interface SyncPersistencePollingResult
   recordCount: number;
 }
 
+export interface SyncPersistenceAbsentProjection {
+  internalId: string;
+  sourceExternalId: string;
+  targetExternalId: string | undefined;
+}
+
+export interface SyncPersistenceAbsentProjectionsResult
+  extends SyncPersistenceOccurrenceResult {
+  kind: 'MARK_DESIRED_PROJECTIONS_ABSENT';
+  absences: SyncPersistenceAbsentProjection[];
+}
+
+export interface SyncPersistenceFinalizedAbsenceResult
+  extends SyncPersistenceOccurrenceResult {
+  kind: 'FINALIZE_DESIRED_ABSENCE';
+  hasActiveMappings: boolean;
+}
+
 export interface SyncBootstrapActivationContributionEffects {
   sourceSystem: string;
   eventType: string;
@@ -712,12 +741,21 @@ export interface SyncPersistenceModule {
     command: CompletePollingCommand,
   ): SyncPersistencePollingResult;
   execute(
+    command: MarkDesiredProjectionsAbsentCommand,
+  ): SyncPersistenceAbsentProjectionsResult;
+  execute(
+    command: FinalizeDesiredAbsenceCommand,
+  ): SyncPersistenceFinalizedAbsenceResult;
+  execute(
     command: RecordDesireObservationCommand,
   ): SyncPersistenceDesireObservationResult;
   execute(
     command: Exclude<
       SyncPersistenceLifecycleCommand,
-      CompletePollingCommand | RecordDesireObservationCommand
+      | CompletePollingCommand
+      | MarkDesiredProjectionsAbsentCommand
+      | FinalizeDesiredAbsenceCommand
+      | RecordDesireObservationCommand
     >,
   ): SyncPersistenceOccurrenceResult;
   execute(

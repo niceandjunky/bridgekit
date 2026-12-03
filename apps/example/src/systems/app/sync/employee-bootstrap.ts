@@ -539,14 +539,8 @@ function throwMissingRefreshSource(system: 'HR' | 'Learning'): never {
   throw new Error(`${system} snapshot source is required for this Bootstrap`);
 }
 
-interface BootstrapReconciliationDatabase
-  extends ReconciliationEvidencePersistence {
-  hasOtherMappedExternalRecord(
-    entityId: string,
-    log: PersistedSyncLog,
-    internalId: string,
-  ): boolean;
-}
+type BootstrapReconciliationDatabase =
+  ReconciliationEvidencePersistence;
 
 function buildBootstrapRecords(
   database: BootstrapReconciliationDatabase,

@@ -83,11 +83,6 @@ export interface EmployeeReconciliationDatabase
   extends EntityPersistenceDatabase, EmployeeReconciliationEvidence {
   readonly sync: SyncPersistenceModule;
   countExclusiveMappingViolations(entityId: string): number;
-  hasOtherMappedExternalRecord(
-    entityId: string,
-    log: PersistedSyncLog,
-    internalId: string,
-  ): boolean;
   getLatestCompletePollingRunId(
     systemId: string,
     entityId: string,

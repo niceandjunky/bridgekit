@@ -7,6 +7,7 @@ import {
   type EntityDeliveryStateRepository,
   type EntityRepository,
   type EntityPersistenceDatabase,
+  type SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
   materialiseCanonicalPersonEmployee,
@@ -64,11 +65,10 @@ export interface EmployeeRepository extends EntityRepository<
   EmployeeProjection,
   Partial<EmployeeProjection>
 >, EntityDeliveryStateRepository {
-  planEmployeeAbsences(
+  finalizeEmployeeAbsence(
     database: unknown,
-    pollingRunId: string,
-    presentExternalIds: readonly string[],
-  ): EmployeeAbsence[];
+    absence: EmployeeAbsence,
+  ): void;
   reactivateEmployeeIdentity(database: unknown, internalId: string): void;
 }
 
@@ -90,6 +90,10 @@ interface EmployeeRow {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+interface EmployeeSyncDatabase extends EntityPersistenceDatabase {
+  sync: SyncPersistenceModule;
 }
 
 function materialiseDesiredProjections(
@@ -354,67 +358,8 @@ const employeeRepository: EmployeeRepository = {
       }
     })();
   },
-  planEmployeeAbsences(database, pollingRunId, presentExternalIds) {
-    const sqlite = sqliteDatabase(database);
-    return sqlite.transaction(() => {
-      const placeholders = presentExternalIds.map(() => '?').join(', ');
-      const presenceFilter = placeholders.length === 0
-        ? ''
-        : `AND source_external_id NOT IN (${placeholders})`;
-      sqlite.prepare(`
-        UPDATE desired_projections
-        SET
-          source_present = 0,
-          polling_run_id = ?,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = 'entity-employee'
-          AND source_system_id = 'system-hr'
-          AND target_system_id = 'system-learning'
-          ${presenceFilter}
-      `).run(pollingRunId, ...presentExternalIds);
-      const rows = sqlite.prepare(`
-        SELECT
-          desired.internal_id,
-          desired.source_external_id,
-          target.external_id AS target_external_id
-        FROM desired_projections AS desired
-        INNER JOIN mappings AS source
-          ON source.entity_id = desired.entity_id
-         AND source.internal_id = desired.internal_id
-         AND source.system_id = desired.source_system_id
-         AND source.external_id = desired.source_external_id
-         AND source.state = 'MAPPED'
-        LEFT JOIN mappings AS target
-          ON target.entity_id = desired.entity_id
-         AND target.internal_id = desired.internal_id
-         AND target.system_id = desired.target_system_id
-         AND target.state = 'MAPPED'
-        WHERE desired.entity_id = 'entity-employee'
-          AND desired.source_system_id = 'system-hr'
-          AND desired.target_system_id = 'system-learning'
-          AND desired.source_present = 0
-          AND desired.polling_run_id = ?
-      `).all(pollingRunId) as Array<{
-        internal_id: string;
-        source_external_id: string;
-        target_external_id: string | null;
-      }>;
-      return rows.flatMap((row) => {
-        if (row.target_external_id === null) {
-          finalizeEmployeeAbsence(sqlite, {
-            internalId: row.internal_id,
-            sourceExternalId: row.source_external_id,
-            targetExternalId: '',
-          });
-          return [];
-        }
-        return [{
-          internalId: row.internal_id,
-          sourceExternalId: row.source_external_id,
-          targetExternalId: row.target_external_id,
-        }];
-      });
-    })();
+  finalizeEmployeeAbsence(database, absence) {
+    finalizeEmployeeAbsence(sqliteDatabase(database), absence);
   },
   reactivateEmployeeIdentity(database, internalId) {
     const sqlite = sqliteDatabase(database);
@@ -629,65 +574,24 @@ function finalizeEmployeeAbsence(
   },
 ): void {
   database.transaction(() => {
-    const desired = database.prepare(`
-      SELECT 1
-      FROM desired_projections
-      WHERE entity_id = 'entity-employee'
-        AND internal_id = ?
-        AND source_system_id = 'system-hr'
-        AND source_external_id = ?
-        AND target_system_id = 'system-learning'
-        AND source_present = 0
-    `).get(input.internalId, input.sourceExternalId);
-    if (desired === undefined) {
-      throw new Error(
-        `Employee ${input.internalId} is not in a delivered-absence state`,
-      );
-    }
-    const archive = database.prepare(`
-      UPDATE mappings
-      SET
-        state = 'ARCHIVED',
-        archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
-        updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = 'entity-employee'
-        AND internal_id = ?
-        AND system_id = ?
-        AND external_id = ?
-        AND state = 'MAPPED'
-    `);
-    archive.run(input.internalId, 'system-hr', input.sourceExternalId);
-    archive.run(
-      input.internalId,
-      'system-learning',
-      input.targetExternalId,
-    );
-    database.prepare(`
-      UPDATE desired_projections
-      SET
-        delivered_projection = NULL,
-        delivered_at = CURRENT_TIMESTAMP,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = 'entity-employee'
-        AND internal_id = ?
-        AND source_system_id = 'system-hr'
-        AND source_external_id = ?
-        AND target_system_id = 'system-learning'
-        AND source_present = 0
-    `).run(input.internalId, input.sourceExternalId);
+    const { hasActiveMappings } = (
+      database as EmployeeSyncDatabase
+    ).sync.execute({
+      kind: 'FINALIZE_DESIRED_ABSENCE',
+      entityId: 'entity-employee',
+      internalId: input.internalId,
+      sourceSystemId: 'system-hr',
+      sourceExternalId: input.sourceExternalId,
+      targetSystemId: 'system-learning',
+      targetExternalId: input.targetExternalId,
+    });
     const remainingRole = database.prepare(`
-      SELECT 1
-      FROM mappings
-      WHERE entity_id = 'entity-employee'
-        AND internal_id = ?
-        AND state = 'MAPPED'
-      UNION ALL
       SELECT 1
       FROM employees
       WHERE manager_employee_id = ? AND deleted_at IS NULL
       LIMIT 1
-    `).get(input.internalId, input.internalId);
-    if (remainingRole !== undefined) return;
+    `).get(input.internalId);
+    if (hasActiveMappings || remainingRole !== undefined) return;
     const employee = database.prepare(`
       SELECT person_id
       FROM employees
