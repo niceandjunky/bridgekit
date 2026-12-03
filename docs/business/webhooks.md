@@ -1,33 +1,53 @@
-# HR Webhook Integration
+# Webhook Business Outcomes
 
-> **Audience:** Product owners, HR and Learning stakeholders, and operators who need the business outcome without implementation details.
+> **Audience:** Product owners, integration stakeholders, and operators.
 
-## Current scenario: new employee
+## What a webhook acknowledgement means
 
-When HR reports that a new employee has joined, Bridgekit acknowledges the event and, for the registered Current integration, prepares a Learning employee-creation outcome. The result is durable and independently trackable so Learning availability does not force HR to retry immediately.
+Bridgekit acknowledges a webhook only after it has validated the request and
+durably recorded the accepted occurrence. The acknowledgement tells the
+source that Bridgekit accepted responsibility for traceable processing; it
+does not mean that every destination operation has already succeeded.
 
-Bridgekit protects this flow by:
+The distinction protects the source from destination outages and keeps
+downstream work visible without requiring the source to wait for each
+integration.
 
-- validating that the source event is well formed;
-- suppressing duplicate delivery of the same source event;
-- recording the accepted event before acknowledging it;
-- separating destination delivery from source acknowledgement;
-- retaining failures for operator investigation.
+## Business lifecycle
 
-No CMS integration is registered.
+1. **Validate:** Reject malformed requests or requests that cannot be trusted.
+2. **Deduplicate:** Recognize repeated delivery of the same source occurrence
+   without creating duplicate business work.
+3. **Record:** Persist the Trigger before returning a successful
+   acknowledgement.
+4. **Prepare:** Determine which registered destinations apply and create the
+   required Actions.
+5. **Deliver:** Run each Action independently and record its Result.
+6. **Retry or escalate:** Retry eligible failures according to policy; retain
+   terminal, exhausted, and ambiguous failures for operator review.
 
-## Current scenario: employee update
+## Outcomes and limitations
 
-When HR reports an employee update, the registered Current integration prepares a Learning update. It requires an existing identity mapping; if the mapping is absent, the update cannot safely target a Learning record.
+- A successful acknowledgement and a successful destination delivery are
+  separate outcomes.
+- One failed destination does not erase another destination's successful
+  result.
+- An accepted event with no registered integration is a validly recorded
+  occurrence but does not produce a completed business outcome.
+- A destination operation that depends on an unresolved identity mapping cannot
+  safely proceed until that mapping is corrected or established.
+- Where delivery is ambiguous, Bridgekit records the uncertainty and retries
+  safely only when the operation has an appropriate idempotency boundary.
 
-## Business result and escalation
+## Operational visibility
 
-A source receives an acknowledgement only after Bridgekit has durably accepted the event. Destination failure does not erase that record. Transient failures may be retried within configured operational limits; terminal or exhausted failures require operator review.
+Operators can distinguish the accepted input, each destination Action, its
+delivery attempts, and its latest Result. That audit trail supports escalation
+without asking the source to reconstruct or resend the original business
+event.
 
-An accepted event with no registered integration is **not** a completed business outcome. It is accepted for processing and can finish with no destination action.
-
-## Planned scope
-
-Recruitment, CRM, booking, polling, reconciliation, and other destination flows are **Planned** until registered implementations and verification establish Current support.
-
-For request payloads, routes, retry limits, configuration, database queries, and troubleshooting, use the canonical [technical webhook guide](../technical/webhooks.md).
+For request payloads, routes, retry limits, configuration, database queries,
+and troubleshooting, use the canonical
+[technical webhook guide](../technical/webhooks.md). For concrete outcomes
+demonstrated by the example application, see
+[the example business scenarios](./examples.md).
