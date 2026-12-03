@@ -66,6 +66,7 @@ import type {
   SyncBootstrapPairing,
   InspectSyncBootstrapInput,
   SyncPersistenceBootstrapInspection,
+  SyncPersistenceBootstrapRefreshInspection,
   SyncPersistenceCommand,
   SyncPersistenceContributions,
   SyncPersistenceModule,
@@ -90,7 +91,6 @@ import type {
 import {
   emptyEntityPersistenceContribution,
   runEntityPersistenceMigrations,
-  type EntityPersistenceDatabase,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
@@ -637,7 +637,7 @@ export interface AppPersistenceOptions {
 
 export interface SyncBootstrapOperatorPersistence {
   readonly inspection: SyncBootstrapInspectionPersistence;
-  readonly operator: SyncBootstrapPersistence & EntityPersistenceDatabase;
+  readonly operator: DatabaseConnection;
   close(): void;
 }
 export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
@@ -1106,14 +1106,20 @@ export function openSyncBootstrapOperatorPersistence(
   contractRegistry?: ContractRegistry,
   entityPersistence: EntityPersistenceContribution =
     emptyEntityPersistenceContribution,
+  contributions: (
+    operator: DatabaseConnection,
+  ) => SyncPersistenceContributions = () => ({}),
 ): SyncBootstrapOperatorPersistence {
   const inspection = openReadOnlySyncBootstrapInspection(options);
   try {
+    const syncContributions: SyncPersistenceContributions = {};
     const operator = initializeDatabase(
       options.connection,
       contractRegistry,
       entityPersistence,
+      syncContributions,
     );
+    Object.assign(syncContributions, contributions(operator));
     let closed = false;
     return {
       inspection,
@@ -1145,7 +1151,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     private readonly persistence: AppPersistence,
     contributions: SyncPersistenceContributions,
   ) {
-    this.contributions = { ...contributions };
+    this.contributions = contributions;
   }
 
   public inspectBootstrap(
@@ -1326,7 +1332,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ): SyncPersistenceOccurrenceResult;
   public execute(
     command: RefreshSyncBootstrapCommand,
-  ): Promise<SyncPersistenceBootstrapInspection>;
+  ): Promise<SyncPersistenceBootstrapRefreshInspection>;
   public execute(
     command: SyncPersistenceCommand,
   ):
@@ -1512,7 +1518,11 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         );
         let effects: ReturnType<typeof contribution.contribute>;
         try {
-          effects = contribution.contribute(plan);
+          effects = contribution.contribute(plan, {
+            bootstrapRunId: command.bootstrapRunId,
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          });
         } catch (error) {
           throw new SyncPersistenceCommandError(
             'CONTRIBUTION_FAILED',
@@ -1768,10 +1778,17 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         );
       }
       this.persistence.completeSyncBootstrap(report);
-      return this.inspectBootstrap({
+      const inspection = this.inspectBootstrap({
         processName: command.processName,
         bootstrapRunId: command.bootstrapRunId,
       });
+      return {
+        ...inspection,
+        refresh: {
+          snapshot: command.snapshot,
+          counts: report.counts,
+        },
+      };
     })();
   }
 

@@ -4,7 +4,6 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
-  openReadOnlySyncBootstrapInspection,
   openSyncBootstrapOperatorPersistence,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
@@ -29,7 +28,7 @@ import {
   createSyncBootstrapRefreshProcess,
 } from '../systems/bootstrap-process.js';
 import {
-  createEmployeeBootstrapActivationProcess,
+  createEmployeeBootstrapActivationContribution,
 } from '../systems/app/sync/employee-bootstrap.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
@@ -344,13 +343,14 @@ export async function runBootstrapCli(
         appDatabaseOptions,
         getPersonEmployeeRegistry(),
         personEmployeeEntityPersistence,
+        (operator) => ({
+          bootstrapActivation:
+            createEmployeeBootstrapActivationContribution(operator),
+        }),
       );
       try {
         const service = new SyncBootstrapOperatorService(
-          persistence.inspection,
-          undefined,
-          undefined,
-          createEmployeeBootstrapActivationProcess(persistence.operator),
+          persistence.operator.sync,
         );
         io.out(formatBootstrapActivation(
           service.activate(PROCESS_NAME, input, selectedRunOptions),
@@ -393,9 +393,7 @@ export async function runBootstrapCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(
-          persistence.inspection,
-          undefined,
-          persistence.operator,
+          persistence.operator.sync,
         );
         let bootstrapRunIdAfterReview: string;
         if (parsedReview.kind === 'classification') {
@@ -458,22 +456,24 @@ export async function runBootstrapCli(
     }
     if (command === 'refresh') {
       const snapshot = refreshSource ? 'source' : 'target';
+      const connections = validateSystemConfigs(
+        environment,
+        refreshSystemRegistry(snapshot),
+      );
       const persistence = openSyncBootstrapOperatorPersistence(
         appDatabaseOptions,
         getPersonEmployeeRegistry(),
         personEmployeeEntityPersistence,
-      );
-      try {
-        const connections = validateSystemConfigs(
-          environment,
-          refreshSystemRegistry(snapshot),
-        );
-        const service = new SyncBootstrapOperatorService(
-          persistence.inspection,
-          createSyncBootstrapRefreshProcess(
-            persistence.operator,
+        (operator) => ({
+          bootstrapRefresh: createSyncBootstrapRefreshProcess(
+            operator,
             connections,
           ),
+        }),
+      );
+      try {
+        const service = new SyncBootstrapOperatorService(
+          persistence.operator.sync,
         );
         io.out(formatBootstrapRefresh(await service.refresh(
           PROCESS_NAME,
@@ -485,11 +485,15 @@ export async function runBootstrapCli(
         persistence.close();
       }
     }
-    const persistence = openReadOnlySyncBootstrapInspection(
+    const persistence = openSyncBootstrapOperatorPersistence(
       appDatabaseOptions,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
     );
     try {
-      const service = new SyncBootstrapOperatorService(persistence);
+      const service = new SyncBootstrapOperatorService(
+        persistence.operator.sync,
+      );
       if (command === 'status') {
         io.out(formatBootstrapStatus(
           service.getStatus(PROCESS_NAME, selectedRunOptions),

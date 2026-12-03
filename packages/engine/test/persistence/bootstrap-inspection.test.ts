@@ -4,10 +4,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import type {
-  SyncBootstrapInspectionPersistence,
-  SyncBootstrapRefreshProcess,
-} from '../../src/contracts/sync-persistence.js';
 import {
   initializeDatabase,
   openReadOnlySyncBootstrapInspection,
@@ -210,44 +206,32 @@ describe('SyncBootstrapOperatorService', () => {
   });
 
   it('composes status for an explicitly selected Bootstrap run', () => {
-    const run = {
-      id: 'run-old',
-      processName: 'orders-to-fulfillment',
-      status: 'AWAITING_REVIEW' as const,
-      syncRunId: 'sync-run-old',
-      startedAt: '2026-01-09 01:00:00',
-      completedAt: undefined,
-      errorMessage: undefined,
-      sourceSystemId: 'orders',
-      targetSystemId: 'fulfillment',
-      sourceSnapshotId: 'source-1',
-      targetSnapshotId: 'target-1',
-      scheduleWasEnabled: true,
-    };
-    const persistence: SyncBootstrapInspectionPersistence = {
-      getBootstrapRun: (bootstrapRunId) =>
-        bootstrapRunId === run.id ? run : undefined,
-      getLatestBootstrapRun: () => {
-        throw new Error('latest run should not be queried for explicit selection');
-      },
-      getBootstrapReviewCounts: () => ({
-        current: 2,
-        open: 1,
-        resolved: 1,
-      }),
-      listCurrentBootstrapReviewCases: () => [],
-      getSyncSchedule: () => ({
-        enabled: false,
-        nextDueAt: '2026-01-10 01:00:00',
-      }),
-      close: () => undefined,
-    };
-
-    const service = new SyncBootstrapOperatorService(persistence);
-
-    expect(service.getStatus('orders-to-fulfillment', {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status, started_at, source_polling_run_id,
+        target_polling_run_id, schedule_was_enabled
+      ) VALUES (
+        'run-old', 'orders-to-fulfillment', 'orders', 'fulfillment', 'order',
+        'sync-run-old', 'AWAITING_REVIEW', '2026-01-09 01:00:00',
+        'source-1', 'target-1', 1
+      );
+      INSERT INTO sync_schedules (
+        process_name, source_system, event_type, recurrence, time_zone,
+        enabled, next_due_at
+      ) VALUES (
+        'orders-to-fulfillment', 'orders', 'orders-sync',
+        '{"type":"daily","localTime":"01:00"}', 'UTC', 0,
+        '2026-01-10 01:00:00'
+      );
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
+    const status = service.getStatus('orders-to-fulfillment', {
       bootstrapRunId: 'run-old',
-    })).toEqual({
+    });
+
+    expect(status).toMatchObject({
       bootstrapRunId: 'run-old',
       processName: 'orders-to-fulfillment',
       phase: 'AWAITING_REVIEW',
@@ -260,9 +244,9 @@ describe('SyncBootstrapOperatorService', () => {
       sourceSnapshotId: 'source-1',
       targetSnapshotId: 'target-1',
       reviewCounts: {
-        current: 2,
-        open: 1,
-        resolved: 1,
+        current: 0,
+        open: 0,
+        resolved: 0,
       },
       schedule: {
         registered: true,
@@ -271,35 +255,22 @@ describe('SyncBootstrapOperatorService', () => {
         wasEnabledBeforeBootstrap: true,
       },
     });
+    expect(status.revision).toEqual(expect.any(String));
+    database.close();
   });
 
   it('rejects an explicit run owned by a different process', () => {
-    const persistence: SyncBootstrapInspectionPersistence = {
-      getBootstrapRun: () => ({
-        id: 'run-other',
-        processName: 'inventory-to-warehouse',
-        status: 'AWAITING_REVIEW',
-        syncRunId: 'sync-other',
-        startedAt: '2026-01-09 01:00:00',
-        completedAt: undefined,
-        errorMessage: undefined,
-        sourceSystemId: 'inventory',
-        targetSystemId: 'warehouse',
-        sourceSnapshotId: undefined,
-        targetSnapshotId: undefined,
-        scheduleWasEnabled: undefined,
-      }),
-      getLatestBootstrapRun: () => undefined,
-      getBootstrapReviewCounts: () => ({
-        current: 0,
-        open: 0,
-        resolved: 0,
-      }),
-      listCurrentBootstrapReviewCases: () => [],
-      getSyncSchedule: () => undefined,
-      close: () => undefined,
-    };
-    const service = new SyncBootstrapOperatorService(persistence);
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status
+      ) VALUES (
+        'run-other', 'inventory-to-warehouse', 'inventory', 'warehouse',
+        'item', 'sync-other', 'AWAITING_REVIEW'
+      );
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
 
     expect(() => service.getStatus('orders-to-fulfillment', {
       bootstrapRunId: 'run-other',
@@ -307,90 +278,57 @@ describe('SyncBootstrapOperatorService', () => {
       'Bootstrap run run-other belongs to inventory-to-warehouse, ' +
         'not orders-to-fulfillment',
     );
+    database.close();
   });
 
   it('refreshes the latest active Bootstrap through a process contribution', async () => {
-    const originalRun = {
-      id: 'run-current',
-      processName: 'orders-to-fulfillment',
-      status: 'AWAITING_REVIEW' as const,
-      syncRunId: 'sync-current',
-      startedAt: '2026-01-10 01:00:00',
-      completedAt: undefined,
-      errorMessage: undefined,
-      sourceSystemId: 'orders',
-      targetSystemId: 'fulfillment',
-      sourceSnapshotId: 'source-before',
-      targetSnapshotId: 'target-before',
-      scheduleWasEnabled: true,
-    };
-    const refreshedRun = {
-      ...originalRun,
-      status: 'AWAITING_ACTIVATION' as const,
-      sourceSnapshotId: 'source-after',
-    };
-    let refreshed = false;
-    const persistence: SyncBootstrapInspectionPersistence = {
-      getBootstrapRun: (bootstrapRunId) =>
-        bootstrapRunId === originalRun.id
-          ? (refreshed ? refreshedRun : originalRun)
-          : undefined,
-      getLatestBootstrapRun: () =>
-        refreshed ? refreshedRun : originalRun,
-      getBootstrapReviewCounts: () => ({
-        current: 1,
-        open: 0,
-        resolved: 1,
-      }),
-      listCurrentBootstrapReviewCases: () => [{
-        caseId: 'case-current',
-        bootstrapRunId: originalRun.id,
-        systemId: 'orders',
-        externalId: 'order-1',
-        reason: 'EXACT_MATCH',
-        outcome: 'AUTO_MATCH',
-        state: 'RESOLVED',
-        candidateRecordIds: ['fulfillment-1'],
-        snapshotStatus: 'CURRENT',
-        proposalKind: 'APPROVE_MAPPING',
-      }],
-      getSyncSchedule: () => undefined,
-      close: () => undefined,
-    };
-    const process: SyncBootstrapRefreshProcess = {
-      processName: originalRun.processName,
-      refresh: async (input) => {
-        expect(input).toEqual({
-          bootstrapRunId: originalRun.id,
-          snapshot: 'source',
-        });
-        refreshed = true;
-        return {
-          bootstrapRunId: originalRun.id,
-          processName: originalRun.processName,
-          sourceSystemId: originalRun.sourceSystemId,
-          targetSystemId: originalRun.targetSystemId,
-          syncRunId: 'sync-refresh',
-          sourcePollingRunId: 'source-after',
-          targetPollingRunId: 'target-before',
-          status: 'SUCCESS',
-          records: [],
-          counts: {
-            total: 1,
-            autoMatches: 1,
-            plannedCreates: 0,
-            unmanaged: 0,
-            pendingManualReview: 0,
-          },
-        };
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapRefresh: {
+          processName: 'orders-to-fulfillment',
+          refresh: async (input) => ({
+            bootstrapRunId: input.bootstrapRunId,
+            processName: 'orders-to-fulfillment',
+            sourceSystemId: 'orders',
+            targetSystemId: 'fulfillment',
+            syncRunId: 'sync-current',
+            sourcePollingRunId: 'source-after',
+            targetPollingRunId: 'target-before',
+            status: 'SUCCESS',
+            records: [],
+            counts: {
+              total: 1,
+              autoMatches: 1,
+              plannedCreates: 0,
+              unmanaged: 0,
+              pendingManualReview: 0,
+            },
+          }),
+        },
       },
-    };
-    const service = new SyncBootstrapOperatorService(persistence, process);
+    );
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id, status
+      ) VALUES (
+        'run-current', 'orders-to-fulfillment', 'orders', 'fulfillment',
+        'order', 'sync-current', 'source-before', 'target-before',
+        'AWAITING_REVIEW'
+      );
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
 
-    const result = await service.refresh(originalRun.processName, 'source');
+    const result = await service.refresh(
+      'orders-to-fulfillment',
+      'source',
+    );
 
     expect(result).toMatchObject({
-      bootstrapRunId: originalRun.id,
+      bootstrapRunId: 'run-current',
       snapshot: 'source',
       before: {
         sourceSnapshotId: 'source-before',
@@ -407,65 +345,53 @@ describe('SyncBootstrapOperatorService', () => {
         pendingManualReview: 0,
       },
       cases: {
-        bootstrapRunId: originalRun.id,
+        bootstrapRunId: 'run-current',
       },
     });
+    database.close();
   });
 
   it('rejects refresh for historical and activated Bootstrap runs', async () => {
-    const latest = {
-      id: 'run-latest',
-      processName: 'orders-to-fulfillment',
-      status: 'AWAITING_REVIEW' as const,
-      syncRunId: 'sync-latest',
-      startedAt: '2026-01-10 01:00:00',
-      completedAt: undefined,
-      errorMessage: undefined,
-      sourceSystemId: 'orders',
-      targetSystemId: 'fulfillment',
-      sourceSnapshotId: 'source-new',
-      targetSnapshotId: 'target-new',
-      scheduleWasEnabled: true,
-    };
-    const historical = {
-      ...latest,
-      id: 'run-old',
-      status: 'AWAITING_REVIEW' as const,
-      syncRunId: 'sync-old',
-      startedAt: '2026-01-09 01:00:00',
-    };
-    const process: SyncBootstrapRefreshProcess = {
-      processName: latest.processName,
-      refresh: async () => {
-        throw new Error('historical runs must not reach the process');
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapRefresh: {
+          processName: 'orders-to-fulfillment',
+          refresh: async () => {
+            throw new Error('historical runs must not reach the process');
+          },
+        },
       },
-    };
-    const persistence: SyncBootstrapInspectionPersistence = {
-      getBootstrapRun: (id) => id === latest.id ? latest : historical,
-      getLatestBootstrapRun: () => latest,
-      getBootstrapReviewCounts: () => ({ current: 0, open: 0, resolved: 0 }),
-      listCurrentBootstrapReviewCases: () => [],
-      getSyncSchedule: () => undefined,
-      close: () => undefined,
-    };
-    const service = new SyncBootstrapOperatorService(persistence, process);
+    );
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id,
+        status, started_at
+      ) VALUES
+        ('run-old', 'orders-to-fulfillment', 'orders', 'fulfillment', 'order',
+         'sync-old', 'source-old', 'target-old', 'AWAITING_REVIEW',
+         '2026-01-09 01:00:00'),
+        ('run-latest', 'orders-to-fulfillment', 'orders', 'fulfillment',
+         'order', 'sync-latest', 'source-new', 'target-new',
+         'AWAITING_REVIEW', '2026-01-10 01:00:00');
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
 
-    await expect(service.refresh(latest.processName, 'source', {
-      bootstrapRunId: historical.id,
+    await expect(service.refresh('orders-to-fulfillment', 'source', {
+      bootstrapRunId: 'run-old',
     })).rejects.toThrow(/not the latest/);
 
-    const activated = {
-      ...latest,
-      status: 'SUCCESS' as const,
-      completedAt: '2026-01-11 01:00:00',
-    };
-    const activatedService = new SyncBootstrapOperatorService({
-      ...persistence,
-      getBootstrapRun: () => activated,
-      getLatestBootstrapRun: () => activated,
-    }, process);
-    await expect(activatedService.refresh(latest.processName, 'target'))
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'SUCCESS'
+      WHERE id = 'run-latest'
+    `).run();
+    await expect(service.refresh('orders-to-fulfillment', 'target'))
       .rejects.toThrow(/SUCCESS.*cannot be refreshed/);
+    database.close();
   });
 });
 
@@ -514,11 +440,8 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     `).run();
     database.close();
 
-    const persistence = openReadOnlySyncBootstrapInspection({
-      driver: 'sqlite',
-      connection: databasePath,
-    });
-    const service = new SyncBootstrapOperatorService(persistence);
+    const persistence = initializeDatabase(databasePath);
+    const service = new SyncBootstrapOperatorService(persistence.sync);
 
     const status = service.getStatus('orders-to-fulfillment');
     const cases = service.listCases('orders-to-fulfillment');
@@ -537,7 +460,7 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       open: 1,
       resolved: 0,
     });
-    expect(cases).toEqual({
+    expect(cases).toMatchObject({
       bootstrapRunId: 'run-latest',
       cases: [{
         caseId: 'case-current',
@@ -553,8 +476,10 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       }],
     });
     expect(JSON.stringify(cases)).not.toContain('redact-me');
-    expect(() => persistence.getLatestBootstrapRun('orders-to-fulfillment'))
-      .toThrow(/closed/);
+    expect(() => persistence.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    }))
+      .toThrow(/not open/);
   });
 
   it('fails actionably when the APP Database file does not exist', () => {
@@ -595,11 +520,8 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
         '[]', 'OPEN', 1, 'CURRENT', 'not-json')
     `).run();
     database.close();
-    const persistence = openReadOnlySyncBootstrapInspection({
-      driver: 'sqlite',
-      connection: databasePath,
-    });
-    const service = new SyncBootstrapOperatorService(persistence);
+    const persistence = initializeDatabase(databasePath);
+    const service = new SyncBootstrapOperatorService(persistence.sync);
 
     expect(() => service.listCases('orders-to-fulfillment'))
       .toThrow(/Review case case-bad.*malformed/);

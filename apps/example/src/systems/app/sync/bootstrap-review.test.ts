@@ -12,7 +12,10 @@ import {
   classifyBootstrapTargetOnly,
   rejectBootstrapPairing,
 } from './bootstrap-review.js';
-import { runEmployeeBootstrap } from './employee-bootstrap.js';
+import {
+  createEmployeeBootstrapActivationContribution,
+  runEmployeeBootstrap,
+} from './employee-bootstrap.js';
 
 describe('bootstrap review', () => {
   const databases: DatabaseConnection[] = [];
@@ -24,11 +27,17 @@ describe('bootstrap review', () => {
   });
 
   function createDatabase(): DatabaseConnection {
+    const contributions = {};
     const database = initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
+      contributions,
     );
+    Object.assign(contributions, {
+      bootstrapActivation:
+        createEmployeeBootstrapActivationContribution(database),
+    });
     databases.push(database);
     return database;
   }

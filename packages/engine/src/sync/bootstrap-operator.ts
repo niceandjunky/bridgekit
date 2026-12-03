@@ -4,16 +4,14 @@ import type {
   ApproveBootstrapMappingInput,
   BootstrapMappingDecisionResult,
   ClassifyBootstrapTargetOnlyInput,
-  SyncBootstrapActivationProcess,
   SyncBootstrapActivationResult,
-  SyncBootstrapInspectionPersistence,
   SyncBootstrapInspectionReviewCase,
-  SyncBootstrapInspectionRun,
-  SyncBootstrapPersistence,
-  SyncBootstrapRefreshProcess,
+  SyncPersistenceBootstrapInspection,
+  SyncPersistenceModule,
 } from '../contracts/sync-persistence.js';
 import {
   SyncBootstrapInspectionError,
+  SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';
 
 export { SyncBootstrapInspectionError } from '../contracts/sync-persistence.js';
@@ -23,9 +21,10 @@ export interface SyncBootstrapInspectionOptions {
 }
 
 export interface SyncBootstrapStatus {
+  revision: string;
   bootstrapRunId: string;
   processName: string;
-  phase: SyncBootstrapInspectionRun['status'];
+  phase: SyncPersistenceBootstrapInspection['phase'];
   syncRunId: string;
   startedAt: string;
   completedAt: string | undefined;
@@ -35,20 +34,12 @@ export interface SyncBootstrapStatus {
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
   deliveryStatus?: SyncBootstrapActivationResult['deliveryStatus'];
-  reviewCounts: {
-    current: number;
-    open: number;
-    resolved: number;
-  };
-  schedule: {
-    registered: boolean;
-    enabled: boolean | undefined;
-    nextDueAt: string | undefined;
-    wasEnabledBeforeBootstrap: boolean | undefined;
-  };
+  reviewCounts: SyncPersistenceBootstrapInspection['reviewCounts'];
+  schedule: SyncPersistenceBootstrapInspection['schedule'];
 }
 
 export interface SyncBootstrapCases {
+  revision: string;
   bootstrapRunId: string;
   cases: SyncBootstrapInspectionReviewCase[];
 }
@@ -77,58 +68,24 @@ export interface SyncBootstrapOperatorActivation
 }
 
 export class SyncBootstrapOperatorService {
-  public constructor(
-    private readonly persistence: SyncBootstrapInspectionPersistence,
-    private readonly refreshProcess?: SyncBootstrapRefreshProcess,
-    private readonly reviewPersistence?: Pick<
-      SyncBootstrapPersistence,
-      | 'resolveSyncBootstrapPairing'
-      | 'classifySyncBootstrapTargetOnly'
-    >,
-    private readonly activationProcess?: SyncBootstrapActivationProcess,
-  ) {}
+  public constructor(private readonly persistence: SyncPersistenceModule) {}
 
   public getStatus(
     processName: string,
     options: SyncBootstrapInspectionOptions = {},
   ): SyncBootstrapStatus {
-    const run = this.resolveRun(processName, options.bootstrapRunId);
-    const reviewCounts = this.persistence.getBootstrapReviewCounts(run.id);
-    const schedule = this.persistence.getSyncSchedule(run.processName);
-
-    return {
-      bootstrapRunId: run.id,
-      processName: run.processName,
-      phase: run.status,
-      syncRunId: run.syncRunId,
-      startedAt: run.startedAt,
-      completedAt: run.completedAt,
-      errorMessage: run.errorMessage,
-      sourceSystemId: run.sourceSystemId,
-      targetSystemId: run.targetSystemId,
-      sourceSnapshotId: run.sourceSnapshotId,
-      targetSnapshotId: run.targetSnapshotId,
-      ...(run.deliveryStatus === undefined
-        ? {}
-        : { deliveryStatus: run.deliveryStatus }),
-      reviewCounts,
-      schedule: {
-        registered: schedule !== undefined,
-        enabled: schedule?.enabled,
-        nextDueAt: schedule?.nextDueAt,
-        wasEnabledBeforeBootstrap: run.scheduleWasEnabled,
-      },
-    };
+    return this.toStatus(this.inspect(processName, options));
   }
 
   public listCases(
     processName: string,
     options: SyncBootstrapInspectionOptions = {},
   ): SyncBootstrapCases {
-    const run = this.resolveRun(processName, options.bootstrapRunId);
+    const inspection = this.inspect(processName, options);
     return {
-      bootstrapRunId: run.id,
-      cases: this.persistence.listCurrentBootstrapReviewCases(run.id),
+      revision: inspection.revision,
+      bootstrapRunId: inspection.bootstrapRunId,
+      cases: inspection.cases,
     };
   }
 
@@ -137,7 +94,12 @@ export class SyncBootstrapOperatorService {
     input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
     options: SyncBootstrapInspectionOptions = {},
   ): BootstrapMappingDecisionResult {
-    return this.resolvePairing(processName, input, 'APPROVE_MAPPING', options);
+    return this.resolvePairing(
+      processName,
+      input,
+      'APPROVE_BOOTSTRAP_PAIRING',
+      options,
+    );
   }
 
   public rejectPairing(
@@ -145,7 +107,12 @@ export class SyncBootstrapOperatorService {
     input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
     options: SyncBootstrapInspectionOptions = {},
   ): BootstrapMappingDecisionResult {
-    return this.resolvePairing(processName, input, 'REJECT_PAIRING', options);
+    return this.resolvePairing(
+      processName,
+      input,
+      'REJECT_BOOTSTRAP_PAIRING',
+      options,
+    );
   }
 
   public classifyTargetOnly(
@@ -153,12 +120,15 @@ export class SyncBootstrapOperatorService {
     input: Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>,
     options: SyncBootstrapInspectionOptions = {},
   ): void {
-    const reviewPersistence = this.requireReviewPersistence(processName);
-    const run = this.resolveRun(processName, options.bootstrapRunId);
-    reviewPersistence.classifySyncBootstrapTargetOnly({
-      ...input,
-      bootstrapRunId: run.id,
-    });
+    const inspection = this.inspect(processName, options);
+    this.executeOperatorCommand(inspection, () =>
+      this.persistence.execute({
+        kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
+        processName,
+        bootstrapRunId: inspection.bootstrapRunId,
+        expectedRevision: inspection.revision,
+        ...input,
+      }));
   }
 
   public activate(
@@ -166,59 +136,37 @@ export class SyncBootstrapOperatorService {
     input: Omit<ActivateBootstrapReviewInput, 'bootstrapRunId'>,
     options: SyncBootstrapInspectionOptions = {},
   ): SyncBootstrapOperatorActivation {
-    if (this.activationProcess === undefined) {
-      throw new SyncBootstrapInspectionError(
-        `No activation process is configured for ${processName}`,
-      );
-    }
-    if (this.activationProcess.processName !== processName) {
-      throw new SyncBootstrapInspectionError(
-        `Configured activation process ${this.activationProcess.processName} ` +
-          `does not own ${processName}`,
-      );
-    }
-    const run = this.resolveRun(processName, options.bootstrapRunId);
+    const inspection = this.inspect(processName, options);
+    const result = this.executeOperatorCommand(inspection, () =>
+      this.persistence.execute({
+        kind: 'ACTIVATE_BOOTSTRAP',
+        processName,
+        bootstrapRunId: inspection.bootstrapRunId,
+        expectedRevision: inspection.revision,
+        ...input,
+      }));
     if (
-      run.status !== 'AWAITING_REVIEW' &&
-      run.status !== 'AWAITING_ACTIVATION'
+      result.phase !== 'SUCCESS' ||
+      result.triggerId === undefined ||
+      result.actionCount === undefined ||
+      result.deliveryStatus === undefined ||
+      result.sourceSnapshotId === undefined ||
+      result.targetSnapshotId === undefined
     ) {
-      throw new SyncBootstrapInspectionError(
-        `Bootstrap run ${run.id} has phase ${run.status} and cannot be activated`,
-      );
-    }
-    if (
-      run.sourceSnapshotId !== input.expectedSourcePollingRunId ||
-      run.targetSnapshotId !== input.expectedTargetPollingRunId
-    ) {
-      throw new SyncBootstrapInspectionError(
-        `Bootstrap activation snapshot versions do not match run ${run.id}`,
-      );
-    }
-
-    const result = this.activationProcess.activate({
-      ...input,
-      bootstrapRunId: run.id,
-    });
-    if (
-      result.bootstrapRunId !== run.id ||
-      result.status !== 'SUCCESS' ||
-      result.sourcePollingRunId !== input.expectedSourcePollingRunId ||
-      result.targetPollingRunId !== input.expectedTargetPollingRunId
-    ) {
-      throw new SyncBootstrapInspectionError(
-        `Activation process returned an unexpected result for Bootstrap run ${run.id}`,
-      );
-    }
-    const status = this.getStatus(processName, { bootstrapRunId: run.id });
-    if (status.phase !== 'SUCCESS') {
-      throw new SyncBootstrapInspectionError(
-        `Bootstrap run ${run.id} did not reach SUCCESS after activation`,
+      throw new Error(
+        `Bootstrap activation returned incomplete state for ` +
+          inspection.bootstrapRunId,
       );
     }
     return {
-      ...result,
-      deliveryStatus: status.deliveryStatus ?? result.deliveryStatus,
-      schedule: status.schedule,
+      bootstrapRunId: result.bootstrapRunId,
+      status: 'SUCCESS',
+      sourcePollingRunId: result.sourceSnapshotId,
+      targetPollingRunId: result.targetSnapshotId,
+      triggerId: result.triggerId,
+      actionCount: result.actionCount,
+      deliveryStatus: result.deliveryStatus,
+      schedule: result.schedule,
     };
   }
 
@@ -227,130 +175,172 @@ export class SyncBootstrapOperatorService {
     snapshot: 'source' | 'target',
     options: SyncBootstrapInspectionOptions = {},
   ): Promise<SyncBootstrapRefresh> {
-    const run = this.resolveRun(processName, options.bootstrapRunId);
-    const latest = this.persistence.getLatestBootstrapRun(processName);
-    if (latest?.id !== run.id) {
-      throw new SyncBootstrapInspectionError(
-        `Bootstrap run ${run.id} is not the latest ` +
-          `${processName} Bootstrap run and cannot be refreshed`,
-      );
-    }
-    if (run.status !== 'AWAITING_REVIEW' &&
-        run.status !== 'AWAITING_ACTIVATION') {
-      throw new SyncBootstrapInspectionError(
-        `Bootstrap run ${run.id} has phase ${run.status} and cannot be refreshed; ` +
-          'only the latest review or activation run can be refreshed',
-      );
-    }
-    if (this.refreshProcess === undefined) {
-      throw new SyncBootstrapInspectionError(
-        `No refresh process is configured for ${processName}`,
-      );
-    }
-    if (this.refreshProcess.processName !== processName) {
-      throw new SyncBootstrapInspectionError(
-        `Configured refresh process ${this.refreshProcess.processName} ` +
-          `does not own ${processName}`,
-      );
-    }
-
-    const report = await this.refreshProcess.refresh({
-      bootstrapRunId: run.id,
+    const before = this.inspect(processName, options);
+    const after = await this.persistence.execute({
+      kind: 'REFRESH_BOOTSTRAP',
+      processName,
+      bootstrapRunId: before.bootstrapRunId,
+      expectedRevision: before.revision,
       snapshot,
     });
-    if (report.bootstrapRunId !== run.id ||
-        report.processName !== processName) {
-      throw new SyncBootstrapInspectionError(
-        `Refresh process returned a report for Bootstrap run/process ` +
-          `${report.bootstrapRunId}/${report.processName} instead of ` +
-          `${run.id}/${processName}`,
-      );
-    }
-    const retainedSnapshot = snapshot === 'source'
-      ? {
-          field: 'target',
-          before: run.targetSnapshotId,
-          after: report.targetPollingRunId,
-        }
-      : {
-          field: 'source',
-          before: run.sourceSnapshotId,
-          after: report.sourcePollingRunId,
-        };
-    if (retainedSnapshot.before !== retainedSnapshot.after) {
-      throw new SyncBootstrapInspectionError(
-        `Refresh process changed the retained ${retainedSnapshot.field} ` +
-          `snapshot for Bootstrap run ${run.id}`,
-      );
-    }
-
     return {
-      bootstrapRunId: run.id,
+      bootstrapRunId: after.bootstrapRunId,
       snapshot,
       before: {
-        phase: run.status,
-        sourceSnapshotId: run.sourceSnapshotId,
-        targetSnapshotId: run.targetSnapshotId,
+        phase: before.phase,
+        sourceSnapshotId: before.sourceSnapshotId,
+        targetSnapshotId: before.targetSnapshotId,
       },
-      after: this.getStatus(processName, { bootstrapRunId: run.id }),
-      outcomes: report.counts,
-      cases: this.listCases(processName, { bootstrapRunId: run.id }),
+      after: this.toStatus(after),
+      outcomes: after.refresh.counts,
+      cases: {
+        revision: after.revision,
+        bootstrapRunId: after.bootstrapRunId,
+        cases: after.cases,
+      },
     };
   }
 
   private resolvePairing(
     processName: string,
     input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
-    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
+    kind: 'APPROVE_BOOTSTRAP_PAIRING' | 'REJECT_BOOTSTRAP_PAIRING',
     options: SyncBootstrapInspectionOptions,
   ): BootstrapMappingDecisionResult {
-    const reviewPersistence = this.requireReviewPersistence(processName);
-    const run = this.resolveRun(processName, options.bootstrapRunId);
-    return reviewPersistence.resolveSyncBootstrapPairing({
+    const before = this.inspect(processName, options);
+    const after = this.executeOperatorCommand(before, () =>
+      this.persistence.execute({
+      kind,
+      processName,
+      bootstrapRunId: before.bootstrapRunId,
+      expectedRevision: before.revision,
       ...input,
-      bootstrapRunId: run.id,
-    }, decision);
+      }));
+    const casesById = new Map(after.cases.map((reviewCase) => [
+      reviewCase.caseId,
+      reviewCase,
+    ]));
+    const resolvedCaseCount = before.cases.filter(
+      (reviewCase) =>
+        reviewCase.state === 'OPEN' &&
+        casesById.get(reviewCase.caseId)?.state === 'RESOLVED',
+    ).length;
+    return {
+      sourceSystemRecordId: input.sourceSystemRecordId,
+      targetSystemRecordId: input.targetSystemRecordId,
+      resolvedCaseCount,
+      remainingPairings: after.cases
+        .filter(
+          (reviewCase) =>
+            reviewCase.state === 'OPEN' &&
+            reviewCase.systemId === after.sourceSystemId,
+        )
+        .flatMap((reviewCase) =>
+          reviewCase.candidateRecordIds
+            .filter(
+              (targetSystemRecordId) =>
+                kind !== 'REJECT_BOOTSTRAP_PAIRING' ||
+                reviewCase.externalId !== input.sourceSystemRecordId ||
+                targetSystemRecordId !== input.targetSystemRecordId,
+            )
+            .map((targetSystemRecordId) => ({
+              sourceSystemRecordId: reviewCase.externalId,
+              targetSystemRecordId,
+            })),
+        ),
+    };
   }
 
-  private requireReviewPersistence(processName: string): Pick<
-    SyncBootstrapPersistence,
-    | 'resolveSyncBootstrapPairing'
-    | 'classifySyncBootstrapTargetOnly'
-  > {
-    if (this.reviewPersistence === undefined) {
-      throw new SyncBootstrapInspectionError(
-        `No review persistence is configured for ${processName}`,
-      );
-    }
-    return this.reviewPersistence;
-  }
-
-  private resolveRun(
+  private inspect(
     processName: string,
-    bootstrapRunId: string | undefined,
-  ): SyncBootstrapInspectionRun {
-    const run = bootstrapRunId === undefined
-      ? this.persistence.getLatestBootstrapRun(processName)
-      : this.persistence.getBootstrapRun(bootstrapRunId);
-    if (run !== undefined) {
-      if (run.processName !== processName) {
+    options: SyncBootstrapInspectionOptions,
+  ): SyncPersistenceBootstrapInspection {
+    try {
+      return this.persistence.inspectBootstrap({
+        processName,
+        ...(options.bootstrapRunId === undefined
+          ? {}
+          : { bootstrapRunId: options.bootstrapRunId }),
+      });
+    } catch (error) {
+      if (error instanceof Error) {
+        if (
+          error.message ===
+            `No ${processName} Sync Bootstrap run exists`
+        ) {
+          throw new SyncBootstrapInspectionError(
+            `No ${processName} Bootstrap run exists yet; ` +
+              'start the engine so the Sync Bootstrap can record one',
+          );
+        }
         throw new SyncBootstrapInspectionError(
-          `Bootstrap run ${run.id} belongs to ${run.processName}, ` +
-            `not ${processName}`,
+          error.message
+            .replace('Sync Bootstrap review case', 'Review case')
+            .replace('Sync Bootstrap run', 'Bootstrap run'),
+          { cause: error },
         );
       }
-      return run;
+      throw error;
     }
-    if (bootstrapRunId !== undefined) {
-      throw new SyncBootstrapInspectionError(
-        `Bootstrap run ${bootstrapRunId} was not found; ` +
-          'run "bootstrap status" without --bootstrap-run-id to inspect ' +
-          'the latest run',
-      );
+  }
+
+  private executeOperatorCommand(
+    inspection: SyncPersistenceBootstrapInspection,
+    operation: () => SyncPersistenceBootstrapInspection,
+  ): SyncPersistenceBootstrapInspection {
+    try {
+      return operation();
+    } catch (error) {
+      if (
+        error instanceof SyncPersistenceCommandError &&
+        error.code === 'UNRESOLVED_REVIEW'
+      ) {
+        throw new SyncBootstrapInspectionError(
+          `Bootstrap run ${inspection.bootstrapRunId} has unresolved ` +
+            'bootstrap review cases',
+          { cause: error },
+        );
+      }
+      if (
+        error instanceof SyncPersistenceCommandError &&
+        error.code === 'STALE_EVIDENCE'
+      ) {
+        if (error.message.includes('snapshot maximum age')) {
+          throw new SyncBootstrapInspectionError(error.message, {
+            cause: error,
+          });
+        }
+        throw new SyncBootstrapInspectionError(
+          `Bootstrap run ${inspection.bootstrapRunId} snapshot versions ` +
+            'do not match current evidence',
+          { cause: error },
+        );
+      }
+      throw error;
     }
-    throw new SyncBootstrapInspectionError(
-      `No ${processName} Bootstrap run exists yet; ` +
-        'start the engine so the Sync Bootstrap can record one',
-    );
+  }
+
+  private toStatus(
+    inspection: SyncPersistenceBootstrapInspection,
+  ): SyncBootstrapStatus {
+    return {
+      revision: inspection.revision,
+      bootstrapRunId: inspection.bootstrapRunId,
+      processName: inspection.processName,
+      phase: inspection.phase,
+      syncRunId: inspection.syncRunId,
+      startedAt: inspection.startedAt,
+      completedAt: inspection.completedAt,
+      errorMessage: inspection.errorMessage,
+      sourceSystemId: inspection.sourceSystemId,
+      targetSystemId: inspection.targetSystemId,
+      sourceSnapshotId: inspection.sourceSnapshotId,
+      targetSnapshotId: inspection.targetSnapshotId,
+      ...(inspection.deliveryStatus === undefined
+        ? {}
+        : { deliveryStatus: inspection.deliveryStatus }),
+      reviewCounts: inspection.reviewCounts,
+      schedule: inspection.schedule,
+    };
   }
 }
