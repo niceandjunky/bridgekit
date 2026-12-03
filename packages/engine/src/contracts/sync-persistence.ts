@@ -9,6 +9,10 @@ import type {
   DesireGenerationPersistence,
 } from './desire-generation.js';
 
+export class SyncBootstrapInspectionError extends Error {
+  public override readonly name = 'SyncBootstrapInspectionError';
+}
+
 export type SyncBootstrapOutcome =
   | 'AUTO_MATCH'
   | 'PLANNED_CREATE'
@@ -129,6 +133,69 @@ export interface PersistedSyncBootstrapRun {
 export interface PersistedSyncBootstrapSnapshots {
   sourcePollingRunId: string;
   targetPollingRunId: string;
+}
+
+export interface SyncBootstrapInspectionRun {
+  id: string;
+  processName: string;
+  status:
+    | 'BOOTSTRAPPING'
+    | 'AWAITING_REVIEW'
+    | 'AWAITING_ACTIVATION'
+    | 'SUCCESS'
+    | 'FAILED';
+  syncRunId: string;
+  startedAt: string;
+  completedAt: string | undefined;
+  errorMessage: string | undefined;
+  sourceSystemId: string;
+  targetSystemId: string;
+  sourceSnapshotId: string | undefined;
+  targetSnapshotId: string | undefined;
+  scheduleWasEnabled: boolean | undefined;
+}
+
+export interface SyncBootstrapInspectionReviewCounts {
+  current: number;
+  open: number;
+  resolved: number;
+}
+
+export interface SyncBootstrapInspectionReviewCase {
+  caseId: string;
+  bootstrapRunId: string;
+  systemId: string;
+  externalId: string;
+  reason: string;
+  outcome: string | undefined;
+  state: 'OPEN' | 'RESOLVED';
+  candidateRecordIds: string[];
+  snapshotStatus: 'CURRENT';
+  proposalKind: string;
+}
+
+export interface SyncBootstrapInspectionSchedule {
+  enabled: boolean;
+  nextDueAt: string;
+}
+
+export interface SyncBootstrapInspectionPersistence {
+  getBootstrapRun(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionRun | undefined;
+  getLatestBootstrapRun(
+    processName: string,
+  ): SyncBootstrapInspectionRun | undefined;
+  getBootstrapReviewCounts(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionReviewCounts;
+  listCurrentBootstrapReviewCases(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionReviewCase[];
+  getSyncSchedule(
+    processName: string,
+  ): SyncBootstrapInspectionSchedule | undefined;
+  close(): void;
 }
 
 export interface BeginSyncBootstrapInput {

@@ -86,7 +86,17 @@ export {
 } from './contracts/process-reaction.js';
 export type * from './contracts/process-reaction.js';
 export type * from './contracts/reconciliation-persistence.js';
+export { SyncBootstrapInspectionError } from './contracts/sync-persistence.js';
 export type * from './contracts/sync-persistence.js';
+
+export {
+  openReadOnlySyncBootstrapInspection,
+} from './persistence/database.js';
+
+export {
+  SyncBootstrapOperatorService,
+} from './sync/bootstrap-operator.js';
+export type * from './sync/bootstrap-operator.js';
 
 export {
   syncRecurrenceSchema,

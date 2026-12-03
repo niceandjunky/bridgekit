@@ -136,6 +136,66 @@ function resolveSqlitePath(connectionString: string): string {
     : path.resolve(process.cwd(), connectionString);
 }
 
+const appSqliteConnectionEnvironmentSchema = z.object({
+  APP_CONNECTION_TYPE: z.string().trim().optional(),
+  APP_CONNECTION_STRING: z.string().trim().optional(),
+  APP_API_URL: z.string().optional(),
+  APP_API_TOKEN: z.string().optional(),
+}).superRefine((environment, context) => {
+  if (!environment.APP_CONNECTION_TYPE) {
+    context.addIssue({
+      code: 'custom',
+      message: 'APP_CONNECTION_TYPE is required',
+      path: ['APP_CONNECTION_TYPE'],
+    });
+  } else if (environment.APP_CONNECTION_TYPE !== 'sqlite') {
+    context.addIssue({
+      code: 'custom',
+      message:
+        'APP_CONNECTION_TYPE must be sqlite; ' +
+          'APP api connections are not supported',
+      path: ['APP_CONNECTION_TYPE'],
+    });
+  }
+  if (!environment.APP_CONNECTION_STRING) {
+    context.addIssue({
+      code: 'custom',
+      message:
+        'APP_CONNECTION_STRING is required for sqlite system app',
+      path: ['APP_CONNECTION_STRING'],
+    });
+  }
+  for (const variable of ['APP_API_URL', 'APP_API_TOKEN'] as const) {
+    const value = environment[variable];
+    if (value !== undefined && value.trim() !== '') {
+      context.addIssue({
+        code: 'custom',
+        message:
+          `${variable} must be empty for the sqlite APP connection; ` +
+            'remove it to disambiguate the connection',
+        path: [variable],
+      });
+    }
+  }
+});
+
+export function validateAppSqliteConnection(
+  environment: Readonly<Record<string, string | undefined>>,
+): SqliteSystemConfig {
+  const parsed = appSqliteConnectionEnvironmentSchema.safeParse(environment);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message ?? 'Invalid APP connection');
+  }
+  const connectionString = parsed.data.APP_CONNECTION_STRING;
+  if (connectionString === undefined) {
+    throw new Error('APP_CONNECTION_STRING is required for sqlite system app');
+  }
+  return {
+    type: 'sqlite',
+    connectionString: resolveSqlitePath(connectionString),
+  };
+}
+
 function requireEmptyBranchVariable(
   environment: Readonly<Record<string, string | undefined>>,
   variable: string,
@@ -163,16 +223,16 @@ export function validateSystemConfigs(
   for (const [name, system] of Object.entries(registry)) {
     if (!system.enabled) continue;
 
+    if (name === 'app') {
+      systems[name] = validateAppSqliteConnection(environment);
+      continue;
+    }
+
     const prefix = name.toUpperCase();
     const typeVar = `${prefix}_CONNECTION_TYPE`;
-    const configuredType = name === 'app'
-      ? environment.APP_CONNECTION_TYPE
-      : environment[typeVar];
+    const configuredType = environment[typeVar];
 
-    if (name === 'app' && !configuredType) {
-      throw new Error('APP_CONNECTION_TYPE is required');
-    }
-    if (name !== 'app' && !configuredType) {
+    if (!configuredType) {
       continue;
     }
     if (configuredType !== 'sqlite' && configuredType !== 'api') {
@@ -180,12 +240,6 @@ export function validateSystemConfigs(
         `${typeVar} must be one of sqlite or api; received ${configuredType}`,
       );
     }
-    if (name === 'app' && configuredType !== 'sqlite') {
-      throw new Error(
-        'APP_CONNECTION_TYPE must be sqlite; APP api connections are not supported',
-      );
-    }
-
     if (configuredType === 'sqlite') {
       const connectionVar = `${prefix}_CONNECTION_STRING`;
       requireEmptyBranchVariable(
