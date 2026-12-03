@@ -14,63 +14,45 @@ import {
   type EntityRepository,
 } from '../../src/contracts/entity-persistence.js';
 import {
-  personEmployeeEntityPersistence,
+  fixtureEntityPersistence,
   type CanonicalEmployee,
   type CanonicalPerson,
   type EmployeeProjection,
   type PersonProjection,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
+} from './fixture-persistence.js';
 
-export interface PersonEmployeeAppClient {
-  createPerson(projection: PersonProjection): Promise<CanonicalPerson>;
-  loadPerson(id: string): Promise<CanonicalPerson | null>;
-  updatePersonProjection(
-    id: string,
-    projection: PersonProjection,
-  ): Promise<void>;
-  createEmployee(projection: EmployeeProjection): Promise<CanonicalEmployee>;
-  loadEmployee(id: string): Promise<CanonicalEmployee | null>;
-  updateEmployeeProjection(
-    id: string,
-    projection: Partial<EmployeeProjection>,
-  ): Promise<void>;
-  softDeletePerson(id: string): Promise<void>;
-  softDeleteEmployee(id: string): Promise<void>;
-}
-
-export class AppDatabaseClient
+export class FixtureAppDatabaseClient
   extends EngineAppDatabaseClient
-  implements PersonEmployeeAppClient {
-  private readonly repositories: EntityPersistenceRegistry;
+{
+  private readonly fixtureRepositories: EntityPersistenceRegistry;
 
   public constructor(
     database: AppPersistence,
-    contribution: EntityPersistenceContribution =
-      personEmployeeEntityPersistence,
+    contribution: EntityPersistenceContribution = fixtureEntityPersistence,
   ) {
-    const hostContribution = contribution === personEmployeeEntityPersistence
+    const hostContribution = contribution === fixtureEntityPersistence
       ? contribution
       : mergeEntityPersistenceContributions(
-        personEmployeeEntityPersistence,
+        fixtureEntityPersistence,
         contribution,
       );
     super(database, hostContribution);
-    this.repositories = new EntityPersistenceRegistry(hostContribution);
-    this.hostDatabase = database;
+    this.fixtureRepositories = new EntityPersistenceRegistry(hostContribution);
+    this.database = database;
   }
 
-  private readonly hostDatabase: AppPersistence;
+  private readonly database: AppPersistence;
 
   public async createPerson(
     projection: PersonProjection,
   ): Promise<CanonicalPerson> {
     return this.run('createPerson', () =>
-      this.personRepository.create(this.hostDatabase, projection));
+      this.personRepository.create(this.database, projection));
   }
 
   public async loadPerson(id: string): Promise<CanonicalPerson | null> {
     return this.run('loadPerson', () =>
-      this.personRepository.load(this.hostDatabase, id));
+      this.personRepository.load(this.database, id));
   }
 
   public async updatePersonProjection(
@@ -78,19 +60,19 @@ export class AppDatabaseClient
     projection: PersonProjection,
   ): Promise<void> {
     await this.run('updatePersonProjection', () =>
-      this.personRepository.update(this.hostDatabase, id, projection));
+      this.personRepository.update(this.database, id, projection));
   }
 
   public async createEmployee(
     projection: EmployeeProjection,
   ): Promise<CanonicalEmployee> {
     return this.run('createEmployee', () =>
-      this.employeeRepository.create(this.hostDatabase, projection));
+      this.employeeRepository.create(this.database, projection));
   }
 
   public async loadEmployee(id: string): Promise<CanonicalEmployee | null> {
     return this.run('loadEmployee', () =>
-      this.employeeRepository.load(this.hostDatabase, id));
+      this.employeeRepository.load(this.database, id));
   }
 
   public async updateEmployeeProjection(
@@ -98,17 +80,17 @@ export class AppDatabaseClient
     projection: Partial<EmployeeProjection>,
   ): Promise<void> {
     await this.run('updateEmployeeProjection', () =>
-      this.employeeRepository.update(this.hostDatabase, id, projection));
+      this.employeeRepository.update(this.database, id, projection));
   }
 
   public async softDeletePerson(id: string): Promise<void> {
     await this.run('softDeletePerson', () =>
-      this.personRepository.softDelete(this.hostDatabase, id));
+      this.personRepository.softDelete(this.database, id));
   }
 
   public async softDeleteEmployee(id: string): Promise<void> {
     await this.run('softDeleteEmployee', () =>
-      this.employeeRepository.softDelete(this.hostDatabase, id));
+      this.employeeRepository.softDelete(this.database, id));
   }
 
   private async run<T>(operation: string, action: () => T): Promise<T> {
@@ -131,7 +113,7 @@ export class AppDatabaseClient
     CanonicalPerson,
     PersonProjection
   > {
-    return this.repositories.getRepositoryForEntity('Person');
+    return this.fixtureRepositories.getRepositoryForEntity('Person');
   }
 
   private get employeeRepository(): EntityRepository<
@@ -139,13 +121,11 @@ export class AppDatabaseClient
     EmployeeProjection,
     Partial<EmployeeProjection>
   > {
-    return this.repositories.getRepositoryForEntity('Employee');
+    return this.fixtureRepositories.getRepositoryForEntity('Employee');
   }
 }
 
-export class MockAppClient
-  extends EngineMockAppClient
-  implements PersonEmployeeAppClient {
+export class FixtureMockAppClient extends EngineMockAppClient {
   private readonly people = new Map<string, CanonicalPerson>();
   private readonly employees = new Map<string, CanonicalEmployee>();
 
@@ -196,9 +176,9 @@ export class MockAppClient
       throw new Error(`Active Person ${projection.personId} was not found`);
     }
     if (
-      projection.managerEmployeeId !== undefined
-      && projection.managerEmployeeId !== null
-      && !this.hasActiveEmployee(projection.managerEmployeeId)
+      projection.managerEmployeeId !== undefined &&
+      projection.managerEmployeeId !== null &&
+      !this.hasActiveEmployee(projection.managerEmployeeId)
     ) {
       throw new Error(
         `Active Employee ${projection.managerEmployeeId} was not found`,
@@ -231,15 +211,15 @@ export class MockAppClient
       throw new Error(`Active Employee ${id} was not found`);
     }
     if (
-      projection.personId !== undefined
-      && !this.hasActivePerson(projection.personId)
+      projection.personId !== undefined &&
+      !this.hasActivePerson(projection.personId)
     ) {
       throw new Error(`Active Person ${projection.personId} was not found`);
     }
     if (
-      projection.managerEmployeeId !== undefined
-      && projection.managerEmployeeId !== null
-      && !this.hasActiveEmployee(projection.managerEmployeeId)
+      projection.managerEmployeeId !== undefined &&
+      projection.managerEmployeeId !== null &&
+      !this.hasActiveEmployee(projection.managerEmployeeId)
     ) {
       throw new Error(
         `Active Employee ${projection.managerEmployeeId} was not found`,

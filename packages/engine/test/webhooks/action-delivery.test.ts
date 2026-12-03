@@ -16,12 +16,13 @@ import {
   createActionDeliveryDriverRegistry,
 } from '../../src/contracts/action-delivery-driver.js';
 import {
-  learningActionDeliveryDriverContributions,
-} from '../../../../apps/example/src/drivers/cornerstone/action-delivery-drivers.js';
-import { LearningApiDriver } from '../../../../apps/example/src/drivers/cornerstone/learning-client.js';
+  fixtureDriverContributions as learningActionDeliveryDriverContributions,
+  FixtureApiDriver,
+} from '../support/fixture-drivers.js';
 import {
-  createPersonEmployeeActionOperationRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
+  createFixtureActionOperationRegistry,
+  getFixtureRegistry,
+} from '../support/fixture-contracts.js';
 import {
   AppDatabaseClient,
   AppClientError,
@@ -35,15 +36,12 @@ import {
 } from '../../src/webhooks/action-delivery.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
-  getPersonEmployeeRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
-import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
+  fixtureEntityPersistence,
+} from '../support/fixture-persistence.js';
 import {
   activateEmployeeBootstrap,
   runEmployeeBootstrap,
-} from '../../../../apps/example/src/systems/app/sync/employee-bootstrap.js';
+} from '../support/fixture-bootstrap.js';
 
 describe('ActionDelivery', () => {
   let db: DatabaseConnection;
@@ -51,7 +49,7 @@ describe('ActionDelivery', () => {
 
   beforeEach(() => {
     db = initializeDatabase(':memory:');
-    operationRegistry = createPersonEmployeeActionOperationRegistry();
+    operationRegistry = createFixtureActionOperationRegistry();
   });
 
   afterEach(() => {
@@ -816,7 +814,7 @@ describe('ActionDelivery', () => {
     const driverRegistry = new ActionDeliveryDriverRegistry().register(
       'learning',
       'api',
-      new LearningApiDriver({
+      new FixtureApiDriver({
         baseUrl: 'https://learning.example.test/api',
         token: 'secret',
         mockOutbound: true,
@@ -856,7 +854,7 @@ describe('ActionDelivery', () => {
     const driverRegistry = new ActionDeliveryDriverRegistry().register(
       'learning',
       'api',
-      new LearningApiDriver({
+      new FixtureApiDriver({
         baseUrl: 'https://learning.example.test/api',
         token: 'secret',
         mockOutbound: true,
@@ -896,8 +894,8 @@ describe('ActionDelivery', () => {
     db.close();
     db = initializeDatabase(
       ':memory:',
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
     const report = await runEmployeeBootstrap({
       appDatabase: db,
@@ -955,7 +953,7 @@ describe('ActionDelivery', () => {
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(
         db,
-        personEmployeeEntityPersistence,
+        fixtureEntityPersistence,
       ),
       operationRegistry,
       deliver: async () => {
@@ -1081,8 +1079,8 @@ describe('ActionDelivery', () => {
     db.close();
     db = initializeDatabase(
       ':memory:',
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
     const report = await runEmployeeBootstrap({
       appDatabase: db,
@@ -1099,7 +1097,7 @@ describe('ActionDelivery', () => {
         listEmployees: () => [],
       },
       allowEmptySnapshot: true,
-      contractRegistry: getPersonEmployeeRegistry(),
+      contractRegistry: getFixtureRegistry(),
     });
     activateEmployeeBootstrap(db, {
       bootstrapRunId: report.bootstrapRunId,
@@ -1117,7 +1115,7 @@ describe('ActionDelivery', () => {
     await new ActionDelivery(db, {
       appClient: new AppDatabaseClient(
         db,
-        personEmployeeEntityPersistence,
+        fixtureEntityPersistence,
       ),
       operationRegistry,
       deliver: async () => ({
@@ -1161,8 +1159,8 @@ describe('ActionDelivery', () => {
     db.close();
     db = initializeDatabase(
       ':memory:',
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
     const report = await runEmployeeBootstrap({
       appDatabase: db,
@@ -1186,7 +1184,7 @@ describe('ActionDelivery', () => {
           department: 'Operations',
         }],
       },
-      contractRegistry: getPersonEmployeeRegistry(),
+      contractRegistry: getFixtureRegistry(),
     });
     activateEmployeeBootstrap(db, {
       bootstrapRunId: report.bootstrapRunId,
@@ -1200,7 +1198,7 @@ describe('ActionDelivery', () => {
     await new ActionDelivery(db, {
       appClient: new AppDatabaseClient(
         db,
-        personEmployeeEntityPersistence,
+        fixtureEntityPersistence,
       ),
       operationRegistry,
       deliver: async () => ({

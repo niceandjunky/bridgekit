@@ -11,17 +11,17 @@ import {
   type ActionDeliveryWorkerData,
 } from '../../src/workers/action-delivery-worker.js';
 import {
-  createPersonEmployeeActionOperationRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
-import hostContribution from '../../../../src/__tests__/fixtures/host-process-contribution.js';
+  createFixtureActionOperationRegistry,
+} from '../support/fixture-contracts.js';
+import hostContribution from '../support/host-process-contribution.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
   __dirname,
   '../../../../.test-data/action-delivery-worker.db',
 );
-const learningActionDeliveryDriverModule = new URL(
-  '../../../../apps/example/src/drivers/cornerstone/action-delivery-drivers.ts',
+const fixtureActionDeliveryDriverModule = new URL(
+  '../support/fixture-drivers.ts',
   import.meta.url,
 ).href;
 
@@ -32,7 +32,7 @@ function workerData(
     dbPath: testDbPath,
     driver: 'sqlite',
     systemConnections: {},
-    actionDeliveryDriverModules: [learningActionDeliveryDriverModule],
+    actionDeliveryDriverModules: [fixtureActionDeliveryDriverModule],
     hostContributionModules: [],
     mockOutbound: true,
     actionDeliveryMaxAttempts: 3,
@@ -40,7 +40,7 @@ function workerData(
     systemConnectionAvailability: {},
     mappingSystemIds: {},
     operationContracts:
-      createPersonEmployeeActionOperationRegistry().serialize(),
+      createFixtureActionOperationRegistry().serialize(),
     ...overrides,
   };
 }
@@ -198,7 +198,7 @@ describe('runActionDeliveryWorker', () => {
       },
       mappingSystemIds: {},
       operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
+        createFixtureActionOperationRegistry().serialize(),
     })).rejects.toThrow();
 
     expectLearningActionUnclaimed();
@@ -219,12 +219,12 @@ describe('runActionDeliveryWorker', () => {
     logger.updateTriggerStatus(db, 'transaction-1', 'processed');
     db.close();
 
-    const operationRegistry = createPersonEmployeeActionOperationRegistry();
+    const operationRegistry = createFixtureActionOperationRegistry();
     for (const operation of hostContribution.operations ?? []) {
       operationRegistry.register(operation);
     }
     const contributionModule = new URL(
-      '../../../../src/__tests__/fixtures/host-process-contribution.ts',
+      '../support/host-process-contribution.ts',
       import.meta.url,
     ).href;
 
@@ -400,7 +400,7 @@ describe('runActionDeliveryWorker', () => {
       new Response(JSON.stringify({ id: 'learning-1' }), { status: 201 }),
     );
     const oauthDriverModule = new URL(
-      '../../../../src/__tests__/fixtures/oauth-learning-driver.ts',
+      '../support/fixture-oauth-driver.ts',
       import.meta.url,
     ).href;
 

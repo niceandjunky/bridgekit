@@ -21,20 +21,18 @@ import {
   type ProcessReaction,
 } from '../../src/contracts/process-reaction.js';
 import {
-  createBridgekitProcessReactionRegistry,
-} from '../../../../apps/example/src/systems/contribution.js';
+  createFixtureActionOperationRegistry,
+  createFixtureProcessReactionRegistry,
+  getFixtureRegistry,
+} from '../support/fixture-contracts.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
 import { ActionDelivery } from '../../src/webhooks/action-delivery.js';
 import {
-  createPersonEmployeeActionOperationRegistry,
-  getPersonEmployeeRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
-import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
+  fixtureEntityPersistence,
+} from '../support/fixture-persistence.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 const registeredAdapters: Array<{
@@ -62,8 +60,8 @@ function createProcessReactionRegistry(): ProcessReactionRegistry {
 function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
-    getPersonEmployeeRegistry(),
-    personEmployeeEntityPersistence,
+    getFixtureRegistry(),
+    fixtureEntityPersistence,
   );
 }
 
@@ -181,13 +179,15 @@ describe('TAR Logging', () => {
   async function processTriggers() {
     const processed = await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
-      operationRegistry: createPersonEmployeeActionOperationRegistry(),
-      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
-      entityPersistence: personEmployeeEntityPersistence,
+      operationRegistry: createFixtureActionOperationRegistry(),
+      processReactionRegistry: createFixtureProcessReactionRegistry(
+        createProcessReactionRegistry(),
+      ),
+      entityPersistence: fixtureEntityPersistence,
     }).processPending();
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
-      operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      operationRegistry: createFixtureActionOperationRegistry(),
       deliver: async () => ({
         status: 'success',
         transportMetadata: { httpStatus: 200, body: {} },

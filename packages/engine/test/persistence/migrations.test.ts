@@ -22,17 +22,17 @@ import { separateProcessingAndDelivery } from '../../src/persistence/migrations/
 import { migratePollAndSync } from '../../src/persistence/migrations/014_poll_and_sync.js';
 import Database from 'better-sqlite3';
 import {
-  getPersonEmployeeRegistry,
-  employeeEntityDefinition,
-  personEntityDefinition,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
+  fixtureEmployeeEntity as employeeEntityDefinition,
+  fixturePersonEntity as personEntityDefinition,
+  getFixtureRegistry,
+} from '../support/fixture-contracts.js';
 import {
   createEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
 } from '../../src/contracts/entity-persistence.js';
 import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
+  fixtureEntityPersistence,
+} from '../support/fixture-persistence.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,8 +40,8 @@ const testDbPath = path.join(__dirname, '../../../../.test-data/test-app.db');
 
 function initializeDatabase(
   dbPath?: string,
-  contractRegistry = getPersonEmployeeRegistry(),
-  entityPersistence = personEmployeeEntityPersistence,
+  contractRegistry = getFixtureRegistry(),
+  entityPersistence = fixtureEntityPersistence,
 ) {
   return initializeDatabaseWithContribution(
     dbPath,
@@ -908,7 +908,7 @@ describe('Database Migrations', () => {
         testDbPath,
         undefined,
         mergeEntityPersistenceContributions(
-          personEmployeeEntityPersistence,
+          fixtureEntityPersistence,
           hostPersistence,
         ),
       );
@@ -1360,12 +1360,12 @@ describe('Database Migrations', () => {
 
       initializeDatabase(
         testDbPath,
-        getPersonEmployeeRegistry(),
+        getFixtureRegistry(),
         contribution,
       ).close();
       initializeDatabase(
         testDbPath,
-        getPersonEmployeeRegistry(),
+        getFixtureRegistry(),
         contribution,
       ).close();
 
@@ -1401,13 +1401,13 @@ describe('Database Migrations', () => {
 
       initializeDatabase(
         testDbPath,
-        getPersonEmployeeRegistry(),
+        getFixtureRegistry(),
         first,
       ).close();
 
       expect(() => initializeDatabase(
         testDbPath,
-        getPersonEmployeeRegistry(),
+        getFixtureRegistry(),
         changed,
       )).toThrow(
         'Migration client-orders is already recorded with version 1, not 2',

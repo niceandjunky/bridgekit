@@ -11,21 +11,21 @@ import {
   createEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
+  fixtureEntityPersistence,
+} from '../support/fixture-persistence.js';
 import {
-  getPersonEmployeeRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
+  getFixtureRegistry,
+} from '../support/fixture-contracts.js';
 import {
-  AppDatabaseClient,
-  MockAppClient,
-} from '../support/person-employee-app-client.js';
+  FixtureAppDatabaseClient as AppDatabaseClient,
+  FixtureMockAppClient as MockAppClient,
+} from '../support/fixture-app-client.js';
 
 function initializeDatabase(dbPath: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
-    getPersonEmployeeRegistry(),
-    personEmployeeEntityPersistence,
+    getFixtureRegistry(),
+    fixtureEntityPersistence,
   );
 }
 
