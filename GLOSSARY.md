@@ -10,8 +10,10 @@
 
 The reusable Bridgekit runtime responsible for hosting, lifecycle
 orchestration, persistence, public extension contracts, scheduling, delivery,
-and retry behavior. It contains no declaration for a particular business
-domain, System, entity, event, vendor, or client environment.
+and retry behavior. Together with the Engine Baseline, it may expose generic
+domain-shaped contracts but contains no declaration, value, branch, example,
+fixture, import, or diagnostic for a particular Client Project, business domain,
+System, Canonical Entity, Event Type, vendor, or client environment.
 
 The Engine starts and stops the standard HTTP and background-work runtimes and
 exposes their lifecycle through Engine-owned contracts. Its hosting
@@ -281,8 +283,11 @@ reconciliation, and Action aggregate phases remain Planned.
 
 ### Bootstrap Policy
 
-The client-declared lifecycle rule governing whether a Sync Schedule must
-complete Sync Bootstrap before normal scheduled occurrences may run.
+The Client Project-declared lifecycle rule governing whether a Sync Schedule
+must complete Sync Bootstrap before normal scheduled occurrences may run. The
+Engine generically validates, persists, and applies the declared policy; the
+Client Project owns the concrete Sync Process and entity-specific Sync
+Bootstrap activation contribution.
 
 - `none`: Sync Bootstrap is not required by the schedule.
 - `required-once`: at least one Sync Bootstrap Run must reach `SUCCESS` before

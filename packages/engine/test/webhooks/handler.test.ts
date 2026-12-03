@@ -18,13 +18,13 @@ import { ValidationError } from '../../src/webhooks/payload-validator.js';
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.hr.employee.joined',
-    source: 'https://example.com/hr',
+    type: 'com.source.record.joined',
+    source: 'https://example.com/source',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
     data: {
-      employeeId: 'emp-123',
+      recordId: 'rec-123',
       firstName: 'Jane',
       lastName: 'Doe',
       email: 'jane.doe@example.com',
@@ -53,7 +53,7 @@ describe('WebhookHandler (Business Logic)', () => {
     deduplicationEngine = new DeduplicationEngine();
     tarLogger = new TARLogger();
     config = {
-      webhookSecrets: { hr: 'test-secret' },
+      webhookSecrets: { source: 'test-secret' },
       hmacVerify: true,
     };
 
@@ -70,7 +70,7 @@ describe('WebhookHandler (Business Logic)', () => {
       const rawBody = JSON.stringify(payload);
       const signature = signPayload(payload, 'test-secret');
 
-      const result = await handler.handleWebhook('hr', 'new-employee', payload, rawBody, signature);
+      const result = await handler.handleWebhook('source', 'new-record', payload, rawBody, signature);
 
       expect(result.statusCode).toBe(202);
       expect(result.transactionId).toBeDefined();
@@ -82,7 +82,7 @@ describe('WebhookHandler (Business Logic)', () => {
       const rawBody = JSON.stringify(payload);
       const signature = signPayload(payload, 'test-secret');
 
-      const result = await handler.handleWebhook('hr', 'new-employee', payload, rawBody, signature);
+      const result = await handler.handleWebhook('source', 'new-record', payload, rawBody, signature);
 
       const trigger = db.prepare('SELECT * FROM triggers WHERE id = ?').get<{
         source_system: string;
@@ -91,8 +91,8 @@ describe('WebhookHandler (Business Logic)', () => {
         status: string;
       }>(result.transactionId);
       expect(trigger).toBeDefined();
-      expect(trigger!.source_system).toBe('hr');
-      expect(trigger!.event_type).toBe('new-employee');
+      expect(trigger!.source_system).toBe('source');
+      expect(trigger!.event_type).toBe('new-record');
       expect(trigger!.source_id).toBe(payload.id);
       expect(trigger!.status).toBe('pending');
     });
@@ -102,11 +102,11 @@ describe('WebhookHandler (Business Logic)', () => {
       const rawBody = JSON.stringify(payload);
       const signature = signPayload(payload, 'test-secret');
 
-      await handler.handleWebhook('hr', 'new-employee', payload, rawBody, signature);
+      await handler.handleWebhook('source', 'new-record', payload, rawBody, signature);
 
       const cached = db.prepare(`
         SELECT * FROM dedup_cache WHERE source_system = ? AND source_id = ?
-      `).get('hr', payload.id);
+      `).get('source', payload.id);
       expect(cached).toBeDefined();
     });
 
@@ -116,11 +116,11 @@ describe('WebhookHandler (Business Logic)', () => {
       const signature = signPayload(payload, 'test-secret');
 
       // First webhook
-      const firstResult = await handler.handleWebhook('hr', 'new-employee', payload, rawBody, signature);
+      const firstResult = await handler.handleWebhook('source', 'new-record', payload, rawBody, signature);
       expect(firstResult.statusCode).toBe(202);
 
       // Second webhook (same event ID)
-      const secondResult = await handler.handleWebhook('hr', 'new-employee', payload, rawBody, signature);
+      const secondResult = await handler.handleWebhook('source', 'new-record', payload, rawBody, signature);
       expect(secondResult.statusCode).toBe(202);
       expect(secondResult.transactionId).toBe('duplicate');
     });
@@ -131,7 +131,7 @@ describe('WebhookHandler (Business Logic)', () => {
       const signature = signPayload(invalidPayload, 'test-secret');
 
       await expect(
-        handler.handleWebhook('hr', 'new-employee', invalidPayload, rawBody, signature)
+        handler.handleWebhook('source', 'new-record', invalidPayload, rawBody, signature)
       ).rejects.toThrow(ValidationError);
     });
 
@@ -140,7 +140,7 @@ describe('WebhookHandler (Business Logic)', () => {
       const rawBody = JSON.stringify(payload);
 
       await expect(
-        handler.handleWebhook('hr', 'new-employee', payload, rawBody, 'invalid-signature')
+        handler.handleWebhook('source', 'new-record', payload, rawBody, 'invalid-signature')
       ).rejects.toThrow(ValidationError);
     });
 
@@ -150,14 +150,14 @@ describe('WebhookHandler (Business Logic)', () => {
       const signature = signPayload(payload, 'test-secret');
 
       await expect(
-        handler.handleWebhook('unknown-system', 'new-employee', payload, rawBody, signature)
+        handler.handleWebhook('unknown-system', 'new-record', payload, rawBody, signature)
       ).rejects.toThrow(ValidationError);
     });
 
     it('skips HMAC verification when hmacVerify is false', async () => {
       handler = new WebhookHandler(
         db,
-        { webhookSecrets: { hr: 'test-secret' }, hmacVerify: false },
+        { webhookSecrets: { source: 'test-secret' }, hmacVerify: false },
         validator,
         deduplicationEngine,
         tarLogger
@@ -166,7 +166,7 @@ describe('WebhookHandler (Business Logic)', () => {
       const payload = createValidCloudEvent();
       const rawBody = JSON.stringify(payload);
       // Provide invalid signature; should still work since hmacVerify=false
-      const result = await handler.handleWebhook('hr', 'new-employee', payload, rawBody, 'invalid-sig');
+      const result = await handler.handleWebhook('source', 'new-record', payload, rawBody, 'invalid-sig');
 
       expect(result.statusCode).toBe(202);
     });
@@ -182,7 +182,7 @@ describe('WebhookHandler (Business Logic)', () => {
 
       // Can throw either DeduplicationError or TriggerLogError depending on which operation fails first
       await expect(
-        badHandler.handleWebhook('hr', 'new-employee', payload, rawBody, signature)
+        badHandler.handleWebhook('source', 'new-record', payload, rawBody, signature)
       ).rejects.toThrow(Error);
     });
 
@@ -191,7 +191,7 @@ describe('WebhookHandler (Business Logic)', () => {
       const signature = signPayload(payload, 'test-secret');
 
       await expect(
-        handler.handleWebhook('hr', 'new-employee', payload, undefined, signature)
+        handler.handleWebhook('source', 'new-record', payload, undefined, signature)
       ).rejects.toThrow(ValidationError);
     });
   });
@@ -201,7 +201,7 @@ describe('WebhookHandler (Business Logic)', () => {
       const invalidPayload = null;
 
       await expect(
-        handler.handleWebhook('hr', 'new-employee', invalidPayload, undefined, undefined)
+        handler.handleWebhook('source', 'new-record', invalidPayload, undefined, undefined)
       ).rejects.toThrow(ValidationError);
     });
   });

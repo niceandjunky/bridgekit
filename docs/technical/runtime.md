@@ -266,9 +266,12 @@ omitted policy defaults to `none`. `required-once` blocks claims until a
 successful Sync Bootstrap exists, while active Bootstrap Runs block claims
 regardless of policy. Registration reconciles persisted policy idempotently and
 preserves operator enablement intent across policy and Bootstrap transitions.
-The concrete HR Employee process declares `required-once` and consumes its claim
-with an HR-only snapshot; duplicate-safe reconciliation completes a run as
-`COMPLETE` or `PARTIAL` according to planned Actions and manual-review outcomes.
+The Engine owns this generic policy contract and gate; a Client Project owns the
+concrete Sync Process, policy selection, and entity-specific activation
+contribution. The concrete HR Employee process declares `required-once` and
+consumes its claim with an HR-only snapshot; duplicate-safe reconciliation
+completes a run as `COMPLETE` or `PARTIAL` according to planned Actions and
+manual-review outcomes.
 
 ### Trigger Processing
 

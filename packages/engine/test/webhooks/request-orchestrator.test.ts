@@ -23,13 +23,13 @@ import { TriggerLogError } from '../../src/webhooks/tar-logger.js';
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.hr.employee.joined',
-    source: 'https://example.com/hr',
+    type: 'com.source.record.joined',
+    source: 'https://example.com/source',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
     data: {
-      employeeId: 'emp-123',
+      recordId: 'rec-123',
       firstName: 'Jane',
       lastName: 'Doe',
       email: 'jane.doe@example.com',
@@ -82,7 +82,7 @@ describe('RequestOrchestrator', () => {
 
       const response = await fastify.inject({
         method: 'POST',
-        url: '/webhooks/hr/new-employee',
+        url: '/webhooks/source/new-record',
         payload,
       });
 
@@ -100,7 +100,7 @@ describe('RequestOrchestrator', () => {
 
       const response = await fastify.inject({
         method: 'POST',
-        url: '/webhooks/hr/new-employee',
+        url: '/webhooks/source/new-record',
         payload: createValidCloudEvent(),
       });
 
@@ -116,7 +116,7 @@ describe('RequestOrchestrator', () => {
 
       const response = await fastify.inject({
         method: 'POST',
-        url: '/webhooks/hr/new-employee',
+        url: '/webhooks/source/new-record',
         payload: createValidCloudEvent(),
       });
 
@@ -132,7 +132,7 @@ describe('RequestOrchestrator', () => {
 
       const response = await fastify.inject({
         method: 'POST',
-        url: '/webhooks/hr/new-employee',
+        url: '/webhooks/source/new-record',
         payload: createValidCloudEvent(),
       });
 
@@ -146,7 +146,7 @@ describe('RequestOrchestrator', () => {
 
       const response = await fastify.inject({
         method: 'POST',
-        url: '/webhooks/hr/new-employee',
+        url: '/webhooks/source/new-record',
         payload: createValidCloudEvent(),
       });
 
@@ -164,13 +164,13 @@ describe('RequestOrchestrator', () => {
 
       await fastify.inject({
         method: 'POST',
-        url: '/webhooks/hr/new-employee',
+        url: '/webhooks/source/new-record',
         payload,
       });
 
       expect(mockHandler).toHaveBeenCalledWith(
-        'hr', // system
-        'new-employee', // event
+        'source', // system
+        'new-record', // event
         payload, // payload
         JSON.stringify(payload), // rawBody
         undefined // hmacSignature (not in test request)
@@ -188,7 +188,7 @@ describe('RequestOrchestrator', () => {
 
       await fastify.inject({
         method: 'POST',
-        url: '/webhooks/hr/new-employee',
+        url: '/webhooks/source/new-record',
         payload,
         headers: {
           'x-zip-signature': signature,
@@ -196,8 +196,8 @@ describe('RequestOrchestrator', () => {
       });
 
       expect(mockHandler).toHaveBeenCalledWith(
-        'hr',
-        'new-employee',
+        'source',
+        'new-record',
         payload,
         JSON.stringify(payload),
         signature

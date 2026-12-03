@@ -2031,8 +2031,9 @@ class SqliteAppPersistence implements AppPersistence {
           candidate_ids = excluded.candidate_ids,
           evidence = excluded.evidence,
           proposal = json_set(
-            CASE sync_bootstrap_review_cases.decision
-              WHEN 'APPROVE_MAPPING' THEN json_set(
+            CASE
+              WHEN sync_bootstrap_review_cases.decision = 'APPROVE_MAPPING'
+              THEN json_set(
                 excluded.proposal,
                 '$.approvedSourceSystemRecordId',
                 json_extract(
@@ -2045,7 +2046,8 @@ class SqliteAppPersistence implements AppPersistence {
                   '$.approvedTargetSystemRecordId'
                 )
               )
-              WHEN 'REJECT_PAIRING' THEN json_set(
+              WHEN sync_bootstrap_review_cases.decision = 'REJECT_PAIRING'
+              THEN json_set(
                 excluded.proposal,
                 '$.rejectedSourceSystemRecordId',
                 json_extract(
@@ -2058,16 +2060,10 @@ class SqliteAppPersistence implements AppPersistence {
                   '$.rejectedTargetSystemRecordId'
                 )
               )
-              WHEN 'CLASSIFY_TARGET_ONLY'
-                THEN json_set(
-                excluded.proposal,
-                '$.approvedClassification',
-                json_extract(
-                  sync_bootstrap_review_cases.proposal,
-                  '$.approvedClassification'
-                )
-              )
-              WHEN 'CLASSIFY_LEARNING_ONLY'
+              WHEN json_extract(
+                sync_bootstrap_review_cases.proposal,
+                '$.kind'
+              ) = 'CLASSIFY_TARGET'
                 THEN json_set(
                 excluded.proposal,
                 '$.approvedClassification',

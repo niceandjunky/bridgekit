@@ -98,7 +98,7 @@ const testAdapter: ProcessReaction = {
     return {
       operation: 'destination.createProfile',
       payload: {
-        recordKey: 'emp-123',
+        recordKey: 'rec-123',
         firstName: 'Jane',
         lastName: 'Doe',
         email: 'jane.doe@example.com',
@@ -117,7 +117,7 @@ function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
     datacontenttype: 'application/json',
     data: {
       id: 123,
-      recordKey: 'emp-123',
+      recordKey: 'rec-123',
       firstName: 'Jane',
       lastName: 'Doe',
       email: 'jane.doe@example.com',
