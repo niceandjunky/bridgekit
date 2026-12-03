@@ -296,6 +296,11 @@ export interface SyncBootstrapPersistence
   ): SyncBootstrapActivationRecordResult;
 }
 
+export interface SyncBootstrapCommandPersistence
+  extends SyncBootstrapPersistence {
+  readonly sync: SyncPersistenceModule;
+}
+
 export interface RecordSyncProcessInput extends TriggerProvenance {
   transactionId: string;
   payload: unknown;
@@ -347,6 +352,12 @@ export interface FailSyncBootstrapCommand
   extends SyncBootstrapCommandContext {
   kind: 'FAIL_BOOTSTRAP';
   message: string;
+}
+
+export interface CompleteSyncBootstrapCommand
+  extends SyncBootstrapCommandContext {
+  kind: 'COMPLETE_BOOTSTRAP';
+  report: SyncBootstrapReport;
 }
 
 export interface ActivateSyncBootstrapCommand
@@ -456,6 +467,7 @@ export interface LinkActionToDesireCommand {
 
 export type SyncPersistenceBootstrapCommand =
   | BeginSyncBootstrapCommand
+  | CompleteSyncBootstrapCommand
   | FailSyncBootstrapCommand
   | ActivateSyncBootstrapCommand
   | RefreshSyncBootstrapCommand
@@ -524,6 +536,8 @@ export interface SyncPersistenceBootstrapInspection {
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
   deliveryStatus?: SyncBootstrapDeliveryStatus;
+  triggerId?: string;
+  actionCount?: number;
   reviewCounts: SyncBootstrapInspectionReviewCounts;
   cases: SyncBootstrapInspectionReviewCase[];
   schedule: {

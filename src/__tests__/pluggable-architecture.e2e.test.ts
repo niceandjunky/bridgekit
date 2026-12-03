@@ -24,6 +24,7 @@ import { runCleanupWorker } from '../../packages/engine/src/workers/cleanup-work
 import { SyncScheduleWorker } from '../../packages/engine/src/workers/sync-schedule-worker.js';
 import {
   activateEmployeeBootstrap,
+  createEmployeeBootstrapActivationContribution,
   runEmployeeBootstrap,
 } from '../../apps/example/src/systems/app/sync/employee-bootstrap.js';
 import { getPersonEmployeeRegistry } from '../../apps/example/src/systems/contracts/person-employee.registry.js';
@@ -258,6 +259,10 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
+      (database) => ({
+        bootstrapActivation:
+          createEmployeeBootstrapActivationContribution(database),
+      }),
     );
     return runtimeDatabaseHandle;
   }
@@ -1343,6 +1348,10 @@ describe('pluggable architecture runtime e2e', () => {
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
+      (database) => ({
+        bootstrapActivation:
+          createEmployeeBootstrapActivationContribution(database),
+      }),
     );
     try {
       const report = await runEmployeeBootstrap({
@@ -1648,6 +1657,10 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
+      (database) => ({
+        bootstrapActivation:
+          createEmployeeBootstrapActivationContribution(database),
+      }),
     );
     initialDatabase.ensurePollingEntities(
       { id: LEARNING_SYSTEM_ID, name: 'Learning', connectionType: 'api' },

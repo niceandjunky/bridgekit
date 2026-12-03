@@ -60,6 +60,58 @@ function arrangeActivationPlan(database: DatabaseConnection): void {
 }
 
 describe('Sync Bootstrap activation persistence', () => {
+  it('rejects lifecycle commands outside Bootstrap execution', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    arrangeActivationPlan(database);
+    const inspection = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+
+    expect(() => database.sync.execute({
+      kind: 'BEGIN_BOOTSTRAP',
+      bootstrapRunId: 'replacement-run',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'replacement-sync',
+    })).toThrowError(expect.objectContaining({
+      code: 'INVALID_PHASE',
+    }));
+    expect(() => database.sync.execute({
+      kind: 'FAIL_BOOTSTRAP',
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-run-3',
+      expectedRevision: inspection.revision,
+      message: 'cannot fail an activation-ready run',
+    })).toThrowError(expect.objectContaining({
+      code: 'INVALID_PHASE',
+    }));
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING'
+      WHERE id = 'bootstrap-run-3'
+    `).run();
+    expect(() => database.sync.execute({
+      kind: 'BEGIN_BOOTSTRAP',
+      bootstrapRunId: 'replacement-run',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'replacement-sync',
+    })).toThrowError(expect.objectContaining({
+      code: 'INVALID_PHASE',
+    }));
+    expect(database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    })).toMatchObject({
+      bootstrapRunId: 'bootstrap-run-3',
+      phase: 'BOOTSTRAPPING',
+    });
+  });
+
   it('fails explicitly when no activation contribution is registered', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);

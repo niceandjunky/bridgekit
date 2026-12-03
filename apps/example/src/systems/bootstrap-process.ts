@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
-  SyncBootstrapPersistence,
+  SyncBootstrapCommandPersistence,
   SyncBootstrapRefreshProcess,
-  SyncPersistenceModule,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
@@ -16,17 +15,12 @@ import {
 const PROCESS_NAME = 'hr-employees-learning';
 
 export async function processSyncBootstrap(
-  database: SyncBootstrapPersistence,
+  database: SyncBootstrapCommandPersistence,
   connections: SystemConnections,
 ): Promise<void> {
   const previous = database.getLatestSyncBootstrapRun(
     PROCESS_NAME,
   );
-  if (previous?.status === 'AWAITING_REVIEW' ||
-      previous?.status === 'AWAITING_ACTIVATION' ||
-      previous?.status === 'SUCCESS') {
-    return;
-  }
 
   const hr = connections.hr;
   const learning = connections.learning;
@@ -55,14 +49,13 @@ export async function processSyncBootstrap(
           bootstrapRunId: previous.id,
           syncRunId: previous.syncRunId,
         }),
+    skipWhenIneligible: true,
     allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
   });
 }
 
 export function createSyncBootstrapRefreshProcess(
-  database: SyncBootstrapPersistence & {
-    readonly sync: SyncPersistenceModule;
-  },
+  database: SyncBootstrapCommandPersistence,
   connections: SystemConnections,
 ): SyncBootstrapRefreshProcess {
   return {

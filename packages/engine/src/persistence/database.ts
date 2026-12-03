@@ -628,11 +628,15 @@ export interface DatabaseConnection extends AppPersistence {
   pragma(statement: string, options?: { simple?: boolean }): unknown;
 }
 
+export type SyncPersistenceContributionsProvider =
+  | SyncPersistenceContributions
+  | ((database: DatabaseConnection) => SyncPersistenceContributions);
+
 export interface AppPersistenceOptions {
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   connection: string;
   entityPersistence?: EntityPersistenceContribution;
-  syncContributions?: SyncPersistenceContributions;
+  syncContributions?: SyncPersistenceContributionsProvider;
 }
 
 export interface SyncBootstrapOperatorPersistence {
@@ -745,7 +749,7 @@ export function initializeDatabase(
   contractRegistry?: ContractRegistry,
   entityPersistence: EntityPersistenceContribution =
     emptyEntityPersistenceContribution,
-  syncContributions: SyncPersistenceContributions = {},
+  syncContributions: SyncPersistenceContributionsProvider = {},
 ): DatabaseConnection {
   const finalPath = dbPath || path.join(__dirname, '../../../.data/app.db');
   
@@ -1112,14 +1116,12 @@ export function openSyncBootstrapOperatorPersistence(
 ): SyncBootstrapOperatorPersistence {
   const inspection = openReadOnlySyncBootstrapInspection(options);
   try {
-    const deferredSyncContributions: SyncPersistenceContributions = {};
     const operator = initializeDatabase(
       options.connection,
       contractRegistry,
       entityPersistence,
-      deferredSyncContributions,
+      contributions,
     );
-    Object.assign(deferredSyncContributions, contributions(operator));
     let closed = false;
     return {
       inspection,
@@ -1340,6 +1342,34 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     | SyncPersistenceOccurrenceResult
     | Promise<SyncPersistenceBootstrapInspection> {
     if (command.kind === 'BEGIN_BOOTSTRAP') {
+      const latest = this.persistence.getLatestSyncBootstrapRun(
+        command.processName,
+      );
+      if (
+        latest !== undefined &&
+        latest.id === command.bootstrapRunId &&
+        (
+          latest.status === 'AWAITING_REVIEW' ||
+          latest.status === 'AWAITING_ACTIVATION' ||
+          latest.status === 'SUCCESS'
+        )
+      ) {
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      }
+      if (
+        latest !== undefined &&
+        latest.id !== command.bootstrapRunId &&
+        latest.status !== 'FAILED'
+      ) {
+        throw new SyncPersistenceCommandError(
+          'INVALID_PHASE',
+          `Sync Bootstrap run ${latest.id} has phase ${latest.status} ` +
+            'and cannot be replaced',
+        );
+      }
       this.persistence.beginSyncBootstrap({
         bootstrapRunId: command.bootstrapRunId,
         processName: command.processName,
@@ -1353,6 +1383,40 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         bootstrapRunId: command.bootstrapRunId,
       });
     }
+    if (command.kind === 'COMPLETE_BOOTSTRAP') {
+      return this.database.transaction(() => {
+        const inspection = this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+        this.assertRevision(inspection, command.expectedRevision);
+        if (inspection.phase !== 'BOOTSTRAPPING') {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
+              `${inspection.phase} and cannot complete`,
+          );
+        }
+        if (
+          command.report.bootstrapRunId !== command.bootstrapRunId ||
+          command.report.processName !== command.processName ||
+          command.report.syncRunId !== inspection.syncRunId ||
+          command.report.sourceSystemId !== inspection.sourceSystemId ||
+          command.report.targetSystemId !== inspection.targetSystemId
+        ) {
+          throw new SyncPersistenceCommandError(
+            'CORRUPT_STATE',
+            `Bootstrap completion contribution returned mismatched ` +
+              'authoritative identities',
+          );
+        }
+        this.persistence.completeSyncBootstrap(command.report);
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      })();
+    }
     if (command.kind === 'FAIL_BOOTSTRAP') {
       return this.database.transaction(() => {
         const inspection = this.inspectBootstrap({
@@ -1360,10 +1424,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           bootstrapRunId: command.bootstrapRunId,
         });
         this.assertRevision(inspection, command.expectedRevision);
-        if (
-          inspection.phase === 'SUCCESS' ||
-          inspection.phase === 'FAILED'
-        ) {
+        if (inspection.phase !== 'BOOTSTRAPPING') {
           throw new SyncPersistenceCommandError(
             'INVALID_PHASE',
             `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
@@ -1974,7 +2035,7 @@ class SqliteAppPersistence implements AppPersistence {
 
   public constructor(
     private readonly database: Database.Database,
-    syncContributions: SyncPersistenceContributions = {},
+    syncContributions: SyncPersistenceContributionsProvider = {},
   ) {
     const repository = new SqliteTarRepository();
     this.tar = {
@@ -2065,7 +2126,9 @@ class SqliteAppPersistence implements AppPersistence {
     this.sync = new SqliteSyncPersistenceModule(
       database,
       this,
-      syncContributions,
+      typeof syncContributions === 'function'
+        ? syncContributions(this)
+        : syncContributions,
     );
   }
 

@@ -2,6 +2,7 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
+  SyncBootstrapCommandPersistence,
   SyncBootstrapPersistence,
   SyncBootstrapRecordOutcome,
   SyncBootstrapReport,
@@ -28,7 +29,6 @@ import {
 } from '../entities/employee.js';
 import type {
   ActivateBootstrapReviewInput,
-  ActivatedBootstrapReview,
   SyncBootstrapActivationContribution,
   SyncBootstrapActivationContributionEffects,
   SyncBootstrapActivationPlan,
@@ -79,7 +79,7 @@ const learningEmployeeSnapshotSchema = z.object({
 }).passthrough();
 
 interface RunEmployeeBootstrapBaseOptions {
-  appDatabase: SyncBootstrapPersistence;
+  appDatabase: SyncBootstrapCommandPersistence;
   deferBootstrapLifecycle?: boolean;
   contractRegistry?: ContractRegistry;
   processName?: string;
@@ -107,13 +107,16 @@ export type RunEmployeeBootstrapOptions =
       }
   );
 
+type EmployeeBootstrapActivationPersistence =
+  SyncBootstrapCommandPersistence & EntityPersistenceDatabase;
+
 export interface EmployeeBootstrapProcess {
   name: string;
   run(): Promise<SyncBootstrapReport>;
 }
 
 export function createEmployeeBootstrapActivationProcess(
-  database: SyncBootstrapPersistence & EntityPersistenceDatabase,
+  database: EmployeeBootstrapActivationPersistence,
 ): SyncBootstrapActivationProcess {
   return {
     processName: PROCESS_NAME,
@@ -138,38 +141,47 @@ export function createEmployeeBootstrapActivationContribution(
 }
 
 export function activateEmployeeBootstrap(
-  database: SyncBootstrapPersistence &
-    EntityPersistenceDatabase,
+  database: EmployeeBootstrapActivationPersistence,
   input: ActivateBootstrapReviewInput,
 ): SyncBootstrapActivationResult {
-  let activationResult: SyncBootstrapActivationResult | undefined;
-
-  database.transaction(() => {
-    const activation: ActivatedBootstrapReview =
-      database.activateSyncBootstrapReview(input);
-    const plan = database.getSyncBootstrapActivationPlan(
-      input.bootstrapRunId,
+  const inspection = database.sync.inspectBootstrap({
+    processName: PROCESS_NAME,
+    bootstrapRunId: input.bootstrapRunId,
+  });
+  const result = database.sync.execute({
+    kind: 'ACTIVATE_BOOTSTRAP',
+    processName: PROCESS_NAME,
+    bootstrapRunId: input.bootstrapRunId,
+    expectedRevision: inspection.revision,
+    expectedSourcePollingRunId: input.expectedSourcePollingRunId,
+    expectedTargetPollingRunId: input.expectedTargetPollingRunId,
+    reviewer: input.reviewer,
+    reason: input.reason,
+    maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
+    ...(input.now === undefined ? {} : { now: input.now }),
+  });
+  if (
+    result.phase !== 'SUCCESS' ||
+    result.triggerId === undefined ||
+    result.actionCount === undefined ||
+    result.deliveryStatus === undefined ||
+    result.sourceSnapshotId === undefined ||
+    result.targetSnapshotId === undefined
+  ) {
+    throw new Error(
+      `Employee Sync Bootstrap activation ${input.bootstrapRunId} ` +
+        'did not complete',
     );
-    const effects = createEmployeeBootstrapActivationEffects(
-      database,
-      plan,
-      input.bootstrapRunId,
-      activation.sourcePollingRunId,
-      activation.targetPollingRunId,
-    );
-    const activationRecord = database.recordSyncBootstrapActivation({
-      transactionId: input.bootstrapRunId,
-      ...effects,
-    });
-    activationResult = {
-      ...activation,
-      ...activationRecord,
-    };
-  })();
-  if (activationResult === undefined) {
-    throw new Error('Employee Sync Bootstrap activation did not complete');
   }
-  return activationResult;
+  return {
+    bootstrapRunId: result.bootstrapRunId,
+    status: 'SUCCESS',
+    sourcePollingRunId: result.sourceSnapshotId,
+    targetPollingRunId: result.targetSnapshotId,
+    triggerId: result.triggerId,
+    actionCount: result.actionCount,
+    deliveryStatus: result.deliveryStatus,
+  };
 }
 
 function createEmployeeBootstrapActivationEffects(
@@ -285,9 +297,19 @@ export function createEmployeeBootstrapProcess(
   };
 }
 
-export async function runEmployeeBootstrap(
+export function runEmployeeBootstrap(
+  options: RunEmployeeBootstrapOptions & {
+    skipWhenIneligible: true;
+  },
+): Promise<SyncBootstrapReport | undefined>;
+export function runEmployeeBootstrap(
   options: RunEmployeeBootstrapOptions,
-): Promise<SyncBootstrapReport> {
+): Promise<SyncBootstrapReport>;
+export async function runEmployeeBootstrap(
+  options: RunEmployeeBootstrapOptions & {
+    skipWhenIneligible?: true;
+  },
+): Promise<SyncBootstrapReport | undefined> {
   const database = options.appDatabase;
   const processName = options.processName ?? PROCESS_NAME;
   const syncRunId = options.syncRunId ?? randomUUID();
@@ -306,7 +328,8 @@ export async function runEmployeeBootstrap(
 
   const ownsLifecycle = options.deferBootstrapLifecycle !== true;
   if (ownsLifecycle) {
-    database.beginSyncBootstrap({
+    const start = database.sync.execute({
+      kind: 'BEGIN_BOOTSTRAP',
       bootstrapRunId,
       processName,
       sourceSystemId: SOURCE_SYSTEM_ID,
@@ -314,6 +337,15 @@ export async function runEmployeeBootstrap(
       entityId: ENTITY_ID,
       syncRunId,
     });
+    if (
+      start.bootstrapRunId !== bootstrapRunId ||
+      start.phase !== 'BOOTSTRAPPING'
+    ) {
+      if (options.skipWhenIneligible === true) return undefined;
+      throw new Error(
+        `Sync Bootstrap run ${bootstrapRunId} is not eligible to start`,
+      );
+    }
   }
 
   try {
@@ -463,13 +495,33 @@ export async function runEmployeeBootstrap(
       counts,
     };
     if (ownsLifecycle) {
-      database.completeSyncBootstrap(report);
+      const inspection = database.sync.inspectBootstrap({
+        processName,
+        bootstrapRunId,
+      });
+      database.sync.execute({
+        kind: 'COMPLETE_BOOTSTRAP',
+        processName,
+        bootstrapRunId,
+        expectedRevision: inspection.revision,
+        report,
+      });
     }
     return report;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (ownsLifecycle && database.open) {
-      database.failSyncBootstrap(bootstrapRunId, message);
+      const inspection = database.sync.inspectBootstrap({
+        processName,
+        bootstrapRunId,
+      });
+      database.sync.execute({
+        kind: 'FAIL_BOOTSTRAP',
+        processName,
+        bootstrapRunId,
+        expectedRevision: inspection.revision,
+        message,
+      });
     }
     throw new Error(`Employee Sync Bootstrap failed: ${message}`, {
       cause: error,
