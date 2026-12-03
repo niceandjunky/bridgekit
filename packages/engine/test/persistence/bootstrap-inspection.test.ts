@@ -25,6 +25,190 @@ afterEach(() => {
 });
 
 describe('SyncBootstrapOperatorService', () => {
+  it('refreshes through the registered Client Project contribution', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapRefresh: {
+          processName: 'orders-to-fulfillment',
+          refresh: async (input) => ({
+            bootstrapRunId: input.bootstrapRunId,
+            processName: 'orders-to-fulfillment',
+            sourceSystemId: 'orders',
+            targetSystemId: 'fulfillment',
+            syncRunId: 'sync-refresh-command',
+            sourcePollingRunId: 'source-new',
+            targetPollingRunId: 'target-kept',
+            status: 'SUCCESS',
+            records: [],
+            counts: {
+              total: 0,
+              autoMatches: 0,
+              plannedCreates: 0,
+              unmanaged: 0,
+              pendingManualReview: 0,
+            },
+          }),
+        },
+      },
+    );
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id, status
+      ) VALUES (
+        'run-refresh-command', 'orders-to-fulfillment',
+        'orders', 'fulfillment', 'order', 'sync-refresh-command',
+        'source-old', 'target-kept', 'AWAITING_REVIEW'
+      );
+    `);
+    const before = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+
+    const after = await database.sync.execute({
+      kind: 'REFRESH_BOOTSTRAP',
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'run-refresh-command',
+      expectedRevision: before.revision,
+      snapshot: 'source',
+    });
+
+    expect(after).toMatchObject({
+      bootstrapRunId: 'run-refresh-command',
+      phase: 'AWAITING_ACTIVATION',
+      sourceSnapshotId: 'source-new',
+      targetSnapshotId: 'target-kept',
+    });
+    expect(after.revision).not.toBe(before.revision);
+    database.close();
+  });
+
+  it('rejects refresh completion after a newer run starts', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapRefresh: {
+          processName: 'orders-to-fulfillment',
+          refresh: async (input) => {
+            database.exec(`
+              INSERT INTO sync_bootstrap_runs (
+                id, process_name, source_system_id, target_system_id,
+                entity_id, sync_run_id, status
+              ) VALUES (
+                'run-newer-command', 'orders-to-fulfillment',
+                'orders', 'fulfillment', 'order', 'sync-newer',
+                'BOOTSTRAPPING'
+              );
+            `);
+            return {
+              bootstrapRunId: input.bootstrapRunId,
+              processName: 'orders-to-fulfillment',
+              sourceSystemId: 'orders',
+              targetSystemId: 'fulfillment',
+              syncRunId: 'sync-racing-command',
+              sourcePollingRunId: 'source-new',
+              targetPollingRunId: 'target-kept',
+              status: 'SUCCESS' as const,
+              records: [],
+              counts: {
+                total: 0,
+                autoMatches: 0,
+                plannedCreates: 0,
+                unmanaged: 0,
+                pendingManualReview: 0,
+              },
+            };
+          },
+        },
+      },
+    );
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id, status
+      ) VALUES (
+        'run-racing-command', 'orders-to-fulfillment',
+        'orders', 'fulfillment', 'order', 'sync-racing-command',
+        'source-old', 'target-kept', 'AWAITING_REVIEW'
+      );
+    `);
+    const before = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+
+    await expect(database.sync.execute({
+      kind: 'REFRESH_BOOTSTRAP',
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'run-racing-command',
+      expectedRevision: before.revision,
+      snapshot: 'source',
+    })).rejects.toMatchObject({ code: 'STALE_EVIDENCE' });
+    expect(database.prepare(`
+      SELECT source_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = 'run-racing-command'
+    `).get()).toEqual({ source_polling_run_id: 'source-old' });
+    database.close();
+  });
+
+  it('rejects refresh contributions with mismatched identities', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapRefresh: {
+          processName: 'orders-to-fulfillment',
+          refresh: async (input) => ({
+            bootstrapRunId: input.bootstrapRunId,
+            processName: 'orders-to-fulfillment',
+            sourceSystemId: 'other-orders',
+            targetSystemId: 'fulfillment',
+            syncRunId: 'sync-identity-command',
+            sourcePollingRunId: 'source-new',
+            targetPollingRunId: 'target-kept',
+            status: 'SUCCESS',
+            records: [],
+            counts: {
+              total: 0,
+              autoMatches: 0,
+              plannedCreates: 0,
+              unmanaged: 0,
+              pendingManualReview: 0,
+            },
+          }),
+        },
+      },
+    );
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id, status
+      ) VALUES (
+        'run-identity-command', 'orders-to-fulfillment',
+        'orders', 'fulfillment', 'order', 'sync-identity-command',
+        'source-old', 'target-kept', 'AWAITING_REVIEW'
+      );
+    `);
+    const before = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+
+    await expect(database.sync.execute({
+      kind: 'REFRESH_BOOTSTRAP',
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'run-identity-command',
+      expectedRevision: before.revision,
+      snapshot: 'source',
+    })).rejects.toMatchObject({ code: 'CONTRIBUTION_FAILED' });
+    database.close();
+  });
+
   it('composes status for an explicitly selected Bootstrap run', () => {
     const run = {
       id: 'run-old',

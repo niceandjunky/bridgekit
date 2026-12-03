@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { PollingPersistence } from './polling-persistence.js';
+import type {
+  PollingPersistence,
+  PollingRecord,
+} from './polling-persistence.js';
 import type {
   PersistedSyncLog,
+  ReconciliationDesiredProjection,
   ReconciliationPersistence,
 } from './reconciliation-persistence.js';
 import type { MappingIntent } from './process-reaction.js';
 import type {
+  DesireActionIdentity,
+  DesireObservation,
   DesireGenerationPersistence,
 } from './desire-generation.js';
 
@@ -188,6 +194,8 @@ export interface SyncBootstrapInspectionRun {
   targetSnapshotId: string | undefined;
   scheduleWasEnabled: boolean | undefined;
   deliveryStatus?: SyncBootstrapDeliveryStatus;
+  triggerId?: string;
+  actionCount?: number;
 }
 
 export interface SyncBootstrapInspectionReviewCounts {
@@ -323,4 +331,260 @@ export interface BootstrapMappingDecisionResult
   extends SyncBootstrapPairing {
   resolvedCaseCount: number;
   remainingPairings: SyncBootstrapPairing[];
+}
+
+export interface BeginSyncBootstrapCommand extends BeginSyncBootstrapInput {
+  kind: 'BEGIN_BOOTSTRAP';
+}
+
+export interface SyncBootstrapCommandContext {
+  processName: string;
+  bootstrapRunId: string;
+  expectedRevision: string;
+}
+
+export interface FailSyncBootstrapCommand
+  extends SyncBootstrapCommandContext {
+  kind: 'FAIL_BOOTSTRAP';
+  message: string;
+}
+
+export interface ActivateSyncBootstrapCommand
+  extends ActivateBootstrapReviewInput, SyncBootstrapCommandContext {
+  kind: 'ACTIVATE_BOOTSTRAP';
+}
+
+export interface RefreshSyncBootstrapCommand
+  extends SyncBootstrapCommandContext {
+  kind: 'REFRESH_BOOTSTRAP';
+  snapshot: 'source' | 'target';
+}
+
+export interface ReviewSyncBootstrapPairingCommand
+  extends Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
+    SyncBootstrapCommandContext {
+  kind:
+    | 'APPROVE_BOOTSTRAP_PAIRING'
+    | 'REJECT_BOOTSTRAP_PAIRING';
+}
+
+export interface ClassifySyncBootstrapTargetOnlyCommand
+  extends Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>,
+    SyncBootstrapCommandContext {
+  kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY';
+}
+
+export interface BeginPollingCommand {
+  kind: 'BEGIN_POLLING';
+  pollingRunId: string;
+  systemId: string;
+  entityId: string;
+}
+
+export interface CompletePollingCommand {
+  kind: 'COMPLETE_POLLING';
+  pollingRunId: string;
+  systemId: string;
+  entityId: string;
+  syncRunId: string;
+  records: readonly PollingRecord[];
+  options?: { preserveMappings?: boolean };
+}
+
+export interface BeginReconciliationCommand {
+  kind: 'BEGIN_RECONCILIATION';
+  reconciliationRunId: string;
+  sourceSystemId: string;
+  targetSystemId: string;
+  entityId: string;
+}
+
+export interface CompleteReconciliationCommand {
+  kind: 'COMPLETE_RECONCILIATION';
+  reconciliationRunId: string;
+  result: {
+    matchedCount: number;
+    unmappedCount: number;
+    pendingManualReviewCount: number;
+    status: 'SUCCESS' | 'PARTIAL';
+    policySatisfied: boolean;
+  };
+}
+
+export interface FailPollingCommand {
+  kind: 'FAIL_POLLING';
+  pollingRunId: string;
+  message: string;
+}
+
+export interface FailReconciliationCommand {
+  kind: 'FAIL_RECONCILIATION';
+  reconciliationRunId: string;
+  message: string;
+}
+
+export interface SetSyncProcessPhaseCommand {
+  kind: 'SET_SYNC_PROCESS_PHASE';
+  syncRunId: string;
+  leaseOwner: string;
+  phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+}
+
+export interface RecordSyncProcessCommand extends RecordSyncProcessInput {
+  kind: 'RECORD_SYNC_PROCESS';
+}
+
+export interface CompleteSyncProcessCommand extends CompleteSyncProcessInput {
+  kind: 'COMPLETE_SYNC_PROCESS';
+}
+
+export interface UpsertDesiredProjectionCommand {
+  kind: 'UPSERT_DESIRED_PROJECTION';
+  entityId: string;
+  desired: ReconciliationDesiredProjection;
+}
+
+export interface RecordDesireObservationCommand {
+  kind: 'RECORD_DESIRE_OBSERVATION';
+  observation: DesireObservation;
+}
+
+export interface LinkActionToDesireCommand {
+  kind: 'LINK_ACTION_TO_DESIRE';
+  identity: DesireActionIdentity;
+}
+
+export type SyncPersistenceBootstrapCommand =
+  | BeginSyncBootstrapCommand
+  | FailSyncBootstrapCommand
+  | ActivateSyncBootstrapCommand
+  | RefreshSyncBootstrapCommand
+  | ReviewSyncBootstrapPairingCommand
+  | ClassifySyncBootstrapTargetOnlyCommand;
+
+export type SyncPersistenceLifecycleCommand =
+  | BeginPollingCommand
+  | CompletePollingCommand
+  | FailPollingCommand
+  | BeginReconciliationCommand
+  | CompleteReconciliationCommand
+  | FailReconciliationCommand
+  | SetSyncProcessPhaseCommand
+  | RecordSyncProcessCommand
+  | CompleteSyncProcessCommand
+  | UpsertDesiredProjectionCommand
+  | RecordDesireObservationCommand
+  | LinkActionToDesireCommand;
+
+export type SyncPersistenceCommand =
+  | SyncPersistenceBootstrapCommand
+  | SyncPersistenceLifecycleCommand;
+
+export type ImmediateSyncPersistenceCommand = Exclude<
+  SyncPersistenceCommand,
+  RefreshSyncBootstrapCommand
+>;
+export type ImmediateSyncBootstrapCommand = Exclude<
+  SyncPersistenceBootstrapCommand,
+  RefreshSyncBootstrapCommand
+>;
+
+export type SyncPersistenceCommandErrorCode =
+  | 'STALE_REVISION'
+  | 'INVALID_PHASE'
+  | 'MISSING_CONTRIBUTION'
+  | 'STALE_EVIDENCE'
+  | 'UNRESOLVED_REVIEW'
+  | 'CONTRIBUTION_FAILED'
+  | 'CORRUPT_STATE';
+
+export class SyncPersistenceCommandError extends Error {
+  public override readonly name = 'SyncPersistenceCommandError';
+
+  public constructor(
+    public readonly code: SyncPersistenceCommandErrorCode,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
+export interface SyncPersistenceBootstrapInspection {
+  revision: string;
+  bootstrapRunId: string;
+  processName: string;
+  phase: SyncBootstrapInspectionRun['status'];
+  syncRunId: string;
+  startedAt: string;
+  completedAt: string | undefined;
+  errorMessage: string | undefined;
+  sourceSystemId: string;
+  targetSystemId: string;
+  sourceSnapshotId: string | undefined;
+  targetSnapshotId: string | undefined;
+  deliveryStatus?: SyncBootstrapDeliveryStatus;
+  reviewCounts: SyncBootstrapInspectionReviewCounts;
+  cases: SyncBootstrapInspectionReviewCase[];
+  schedule: {
+    registered: boolean;
+    enabled: boolean | undefined;
+    nextDueAt: string | undefined;
+    wasEnabledBeforeBootstrap: boolean | undefined;
+  };
+}
+
+export interface InspectSyncBootstrapInput {
+  processName: string;
+  bootstrapRunId?: string;
+}
+
+export interface SyncPersistenceOccurrenceResult {
+  kind: SyncPersistenceLifecycleCommand['kind'];
+  occurrenceType:
+    | 'POLLING_RUN'
+    | 'RECONCILIATION_RUN'
+    | 'SYNC_RUN'
+    | 'SYNC_PROCESS'
+    | 'DESIRED_PROJECTION'
+    | 'DESIRE_OBSERVATION'
+    | 'ACTION_DESIRE';
+  occurrenceId: string;
+  state: string;
+  revision: string;
+}
+
+export interface SyncBootstrapActivationContributionEffects {
+  sourceSystem: string;
+  eventType: string;
+  sourceId: string;
+  payload: unknown;
+  actions: readonly SyncBootstrapActivationAction[];
+}
+
+export interface SyncBootstrapActivationContribution {
+  processName: string;
+  contribute(
+    plan: SyncBootstrapActivationPlan,
+  ): SyncBootstrapActivationContributionEffects;
+}
+
+export interface SyncPersistenceContributions {
+  readonly bootstrapActivation?: SyncBootstrapActivationContribution;
+  readonly bootstrapRefresh?: SyncBootstrapRefreshProcess;
+}
+
+export interface SyncPersistenceModule {
+  inspectBootstrap(
+    input: InspectSyncBootstrapInput,
+  ): SyncPersistenceBootstrapInspection;
+  execute(
+    command: ImmediateSyncBootstrapCommand,
+  ): SyncPersistenceBootstrapInspection;
+  execute(
+    command: SyncPersistenceLifecycleCommand,
+  ): SyncPersistenceOccurrenceResult;
+  execute(
+    command: RefreshSyncBootstrapCommand,
+  ): Promise<SyncPersistenceBootstrapInspection>;
 }
