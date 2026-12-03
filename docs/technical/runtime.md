@@ -118,27 +118,108 @@ Pending migrations run at startup. Migration 12 removed obsolete Core shipping m
 
 ## Sync Bootstrap operator review
 
-The operator CLI is a presentation adapter for the Engine-owned Sync Bootstrap
-lifecycle. Review mutations must use `SyncBootstrapOperatorService`; the CLI
-does not update Bootstrap tables directly. Approve and reject operations submit
-an exact source and target System Record ID pairing. Target-only records use a
-separate classification operation, currently limited to `UNMANAGED`.
+**Current for HR Employee sync; Planned generically.** Sync Bootstrap is
+completed through application services: inspect, refresh, review/classify, and
+apply. Operators must not perform these transitions through direct Bootstrap
+status updates, hand-written SQL, or fabricated TAR rows. The temporary
+operator CLI is a presentation adapter over those supported services, not a
+permanent architectural boundary. A future UI must preserve the same service
+contracts and safety checks.
 
-Every decision includes reviewer identity, a non-blank reason, the selected
-Bootstrap run, and the exact source and target snapshot IDs inspected by the
-operator. Persistence rechecks that the run is current, the case and pairing
-are current, and the submitted snapshot IDs still match before recording
-anything. Refresh invalidates pairing decisions made from changed snapshots;
-their stale per-pairing state is removed from the current proposal and cannot
-count toward the new review.
+### Select the run and snapshots
 
-Multi-candidate cases retain a decision for every candidate pairing. At most
-one pairing may be approved, and all unselected pairings must be rejected. The
-run remains reviewable until every current required case is resolved with a
-valid decision and snapshot version. It then advances to
-`AWAITING_ACTIVATION`; a later invalidating refresh returns it to review rather
-than silently permitting activation. Concrete CLI examples are in the
-[example client guide](../../apps/example/README.md).
+Use an explicit Bootstrap Run ID when the evidence to be reviewed is already
+known. Otherwise, supported inspection selects the latest run for the concrete
+Sync Process by start time and deterministic row order. A missing run is an
+error; a future or historical identity must never be replaced with a fallback
+run.
+
+Inspect the selected run before making or applying any decision. Confirm the
+Sync Process, source and target snapshot IDs, current review cases, and schedule
+state. Inspection output contains identifiers and counts, not raw Employee
+payloads. Explicit run selection resolves only that run; refresh and activation
+still reject a historical or otherwise non-current run.
+
+### Inspect
+
+Inspection has two views:
+
+1. Run status: lifecycle phase, process, Sync Run, source and target snapshot
+   IDs, review counts, schedule state, and activation delivery status when
+   available.
+2. Current review cases: the reason, proposal kind, candidate identifiers,
+   outcome, decision state, and snapshot status for cases belonging to the
+   selected Bootstrap Run.
+
+The latest reviewed snapshot pair is the evidence boundary for all following
+operations. Do not make a decision or activate from identifiers copied from an
+earlier status response.
+
+### Refresh
+
+Refresh repolls one side through the registered Sync Bootstrap Process while
+retaining the opposite snapshot. It recalculates outcomes and review proposals
+and reports the before/after snapshot and review summary without printing raw
+records.
+
+Only the latest active run in `AWAITING_REVIEW` or `AWAITING_ACTIVATION` can be
+refreshed. Activated `SUCCESS`, failed, historical, and in-progress runs are
+rejected. Existing decisions survive only where evidence and proposals are
+unchanged. If refresh changes evidence, the affected stale pairing decisions
+are removed from the current proposal and cannot count toward activation. A
+refresh invalidates the operator's prior status view, so inspect the current
+snapshot IDs and cases again before continuing.
+
+### Review and classify
+
+Every decision must include reviewer identity, a non-blank reason, the selected
+Bootstrap Run, and the exact source and target snapshot IDs inspected by the
+operator. The supported application operation rejects stale or non-current
+runs, cases, candidate pairings, and snapshot versions instead of changing a
+different record.
+
+Approve or reject one exact source-to-target System Record ID pairing at a
+time. Multi-candidate cases retain a decision for every candidate pairing: at
+most one may be approved, and every unselected pairing must be rejected. A
+target-only record may instead be classified as `UNMANAGED`; no source mapping
+is approved for that record.
+
+The run remains reviewable until every current required case is resolved with a
+valid decision for the current snapshot pair. It then advances to
+`AWAITING_ACTIVATION`. A later evidence-changing refresh returns the affected
+run to `AWAITING_REVIEW` rather than silently permitting activation.
+
+### Apply and verify
+
+Apply is the activation operation. It requires the exact reviewed source and
+target snapshot IDs, a reviewed run, a reviewer, a reason, a maximum snapshot
+age, and explicit confirmation. It fails closed for unresolved cases, changed
+snapshot IDs, an over-age snapshot, an inapplicable lifecycle phase, or a run
+that is not the latest active Bootstrap Run.
+
+The supported activation operation atomically delegates entity-specific
+materialization to the Sync Bootstrap Process. That process establishes
+canonical identities and mappings, desired state, the activation Trigger, and
+approved Actions; Action Delivery still uses the normal durable worker
+lifecycle. The operator must not substitute direct status updates or fabricate
+Trigger, Action, Result, or mapping rows.
+
+After activation, verify the returned and subsequently inspected result:
+
+- the Bootstrap Run reached `SUCCESS`;
+- the activated source and target snapshot IDs match the reviewed pair;
+- the activation Trigger ID and Action count are present;
+- Bootstrap delivery is `PENDING`, `SUCCESS`, or `FAILED` as reported by normal
+  delivery processing;
+- the sync schedule's enabled state and next due time reflect the activated
+  process.
+
+Continue to inspect the run until delivery reaches the expected outcome. An
+activation result verifies durable materialization, not that every external
+delivery has already succeeded. For command-specific examples, see the
+[Bootstrap operator CLI](../../apps/example/README.md#bootstrap-operator-cli);
+the complete workflow above remains canonical and independent of that
+temporary presentation layer.
 
 ## Worker lifecycle
 
