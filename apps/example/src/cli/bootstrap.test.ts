@@ -11,6 +11,13 @@ import {
   initializeDatabase,
 } from '../../../../packages/engine/src/persistence/database.js';
 import {
+  AppDatabaseClient,
+} from '../../../../packages/engine/src/webhooks/app-client.js';
+import {
+  ActionDelivery,
+} from '../../../../packages/engine/src/webhooks/action-delivery.js';
+import {
+  createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,
 } from '../systems/contracts/person-employee.registry.js';
 import {
@@ -297,6 +304,191 @@ describe('Bootstrap CLI', () => {
       statusIo.io,
     )).toBe(0);
     expect(statusIo.stdout.join('\n')).toContain('AWAITING_ACTIVATION');
+  });
+
+  it('applies reviewed snapshots through the operator activation path', async () => {
+    const { databasePath, database } = createFileDatabase(true);
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      bootstrapRunId: 'cli-apply',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 21,
+          employeeId: 'EMP-21',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-generated-21',
+          employeeId: 'EMP-21',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'different@example.com',
+        }],
+      },
+    });
+    database.close();
+    const applyArguments = [
+      'apply',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+      '--maximum-snapshot-age-ms',
+      '60000',
+      '--reviewer',
+      'release-operator',
+      '--reason',
+      'Approved the reviewed Employee snapshot pair.',
+    ];
+    const unreviewed = createIo();
+    expect(await runBootstrapCli(
+      [...applyArguments, '--confirm'],
+      { ...cliEnv(databasePath), MOCK_OUTBOUND: 'true' },
+      unreviewed.io,
+    )).toBe(1);
+    expect(unreviewed.stderr.join('\n'))
+      .toContain('unresolved bootstrap review cases');
+
+    const { io: reviewIo, stdout: reviewOutput } = createIo();
+    expect(await runBootstrapCli([
+      'approve',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--source-system-record-id',
+      '21',
+      '--target-system-record-id',
+      'learning-generated-21',
+      '--source-snapshot-id',
+      report.sourcePollingRunId,
+      '--target-snapshot-id',
+      report.targetPollingRunId,
+      '--reviewer',
+      'identity-operator',
+      '--reason',
+      'Verified the generated record IDs in both systems.',
+    ], cliEnv(databasePath), reviewIo)).toBe(0);
+    expect(reviewOutput.join('\n')).toContain('AWAITING_ACTIVATION');
+
+    const unconfirmed = createIo();
+    expect(await runBootstrapCli(
+      applyArguments,
+      { ...cliEnv(databasePath), MOCK_OUTBOUND: 'true' },
+      unconfirmed.io,
+    )).toBe(1);
+    expect(unconfirmed.stderr.join('\n')).toContain('--confirm');
+
+    const stale = createIo();
+    const staleArguments = [...applyArguments];
+    staleArguments[6] = 'not-the-reviewed-target-snapshot';
+    expect(await runBootstrapCli([
+      ...staleArguments,
+      '--confirm',
+    ], { ...cliEnv(databasePath), MOCK_OUTBOUND: 'true' }, stale.io)).toBe(1);
+    expect(stale.stderr.join('\n'))
+      .toContain('snapshot versions do not match');
+
+    const { io, stdout, stderr } = createIo();
+    expect(await runBootstrapCli(
+      [...applyArguments, '--confirm'],
+      { ...cliEnv(databasePath), MOCK_OUTBOUND: 'true' },
+      io,
+    )).toBe(0);
+    expect(stderr).toEqual([]);
+    const output = stdout.join('\n');
+    expect(output).toContain(`Bootstrap run ${report.bootstrapRunId}`);
+    expect(output).toContain(
+      `Source snapshot:  ${report.sourcePollingRunId}`,
+    );
+    expect(output).toContain(
+      `Target snapshot:  ${report.targetPollingRunId}`,
+    );
+    expect(output).toContain(`Trigger ID:       ${report.bootstrapRunId}`);
+    expect(output).toContain('Action count:     1');
+    expect(output).toContain('Bootstrap delivery: PENDING');
+    expect(output).toContain('Schedule enabled: (not registered)');
+    expect(output).toContain('Next due at:      (unknown)');
+
+    const activated = new Database(databasePath);
+    expect(activated.prepare(`
+      SELECT status, activated_source_polling_run_id,
+             activated_target_polling_run_id, delivery_status
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      status: 'SUCCESS',
+      activated_source_polling_run_id: report.sourcePollingRunId,
+      activated_target_polling_run_id: report.targetPollingRunId,
+      delivery_status: 'PENDING',
+    });
+    expect(activated.prepare(`
+      SELECT source_system, event_type, status
+      FROM triggers
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({
+      source_system: 'hr',
+      event_type: 'employee-bootstrap-activated',
+      status: 'processed',
+    });
+    expect(activated.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(report.bootstrapRunId)).toEqual({ count: 1 });
+    expect(activated.prepare(`
+      SELECT COUNT(*) AS count
+      FROM mappings
+      WHERE entity_id = 'entity-employee'
+        AND external_id IN ('21', 'learning-generated-21')
+        AND state = 'MAPPED'
+    `).get()).toEqual({ count: 2 });
+    activated.close();
+
+    const deliveryDatabase = initializeDatabase(
+      databasePath,
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    await new ActionDelivery(deliveryDatabase, {
+      appClient: new AppDatabaseClient(
+        deliveryDatabase,
+        personEmployeeEntityPersistence,
+      ),
+      operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      mockOutbound: true,
+      deliver: async () => ({
+        status: 'success',
+        externalId: 'learning-generated-21',
+      }),
+    }).processPending();
+    expect(deliveryDatabase.prepare(`
+      SELECT delivery_status
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(report.bootstrapRunId)).toEqual({ delivery_status: 'SUCCESS' });
+    deliveryDatabase.close();
+
+    const status = createIo();
+    expect(await runBootstrapCli(
+      ['status', '--bootstrap-run-id', report.bootstrapRunId],
+      cliEnv(databasePath),
+      status.io,
+    )).toBe(0);
+    expect(status.stdout.join('\n'))
+      .toContain('Bootstrap delivery: SUCCESS');
+    const repeated = createIo();
+    expect(await runBootstrapCli(
+      [...applyArguments, '--confirm'],
+      cliEnv(databasePath),
+      repeated.io,
+    )).toBe(1);
+    expect(repeated.stderr.join('\n')).toContain('cannot be activated');
   });
 
   it('rejects one pairing and reports every candidate decision still required', async () => {

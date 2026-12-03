@@ -79,6 +79,22 @@ export interface ActivatedBootstrapReview {
   targetPollingRunId: string;
 }
 
+export type SyncBootstrapDeliveryStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
+
+export interface SyncBootstrapActivationRecordResult {
+  triggerId: string;
+  actionCount: number;
+  deliveryStatus: SyncBootstrapDeliveryStatus;
+}
+
+export interface SyncBootstrapActivationResult
+  extends ActivatedBootstrapReview, SyncBootstrapActivationRecordResult {}
+
+export interface SyncBootstrapActivationProcess {
+  processName: string;
+  activate(input: ActivateBootstrapReviewInput): SyncBootstrapActivationResult;
+}
+
 export interface SyncBootstrapActivationRecord {
   sourceSystemRecordId: string;
   sourcePayload: Record<string, unknown>;
@@ -169,6 +185,7 @@ export interface SyncBootstrapInspectionRun {
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
   scheduleWasEnabled: boolean | undefined;
+  deliveryStatus?: SyncBootstrapDeliveryStatus;
 }
 
 export interface SyncBootstrapInspectionReviewCounts {
@@ -266,7 +283,7 @@ export interface SyncBootstrapPersistence
   ): SyncBootstrapActivationPlan;
   recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
-  ): void;
+  ): SyncBootstrapActivationRecordResult;
 }
 
 export interface RecordSyncProcessInput {

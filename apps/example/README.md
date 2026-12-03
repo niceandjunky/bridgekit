@@ -164,9 +164,40 @@ npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
   --reason "Learning owns this employee outside this sync process."
 ```
 
-Each command prints the selected run's phase and current review summary. The
-run advances from `AWAITING_REVIEW` to `AWAITING_ACTIVATION` only after every
-current required case has a valid decision for the submitted snapshots.
+After every current required case has a valid decision, the run advances to
+`AWAITING_ACTIVATION`. Apply that exact reviewed snapshot pair with a non-negative
+maximum age in milliseconds. `--confirm` is mandatory; the command never applies
+implicitly in non-interactive use:
+
+```sh
+APP_CONNECTION_TYPE=sqlite \
+APP_CONNECTION_STRING=.data/app.db \
+npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
+  apply \
+  --bootstrap-run-id 1a2b3c \
+  --source-snapshot-id poll-source-123 \
+  --target-snapshot-id poll-target-456 \
+  --maximum-snapshot-age-ms 86400000 \
+  --reviewer operator@example.com \
+  --reason "Approved the reviewed HR and Learning snapshots." \
+  --confirm
+```
+
+Activation fails closed if review cases remain unresolved, either snapshot ID
+has changed, the snapshots exceed the supplied age, or the run is not the latest
+run in `AWAITING_REVIEW` or `AWAITING_ACTIVATION`. The Engine Operator Service
+delegates entity-specific activation to the registered Sync Bootstrap Process;
+the process materializes canonical identities, mappings, desired projections,
+the activation Trigger, and approved Actions in one transaction. The CLI does
+not update Bootstrap status or create TAR rows directly.
+
+The apply summary reports the run and snapshot IDs, activation Trigger ID,
+Action count, current Bootstrap delivery status, and schedule state/next due
+time. Delivery proceeds through the normal Action Delivery worker. Run
+`bootstrap status --bootstrap-run-id <id>` to inspect the lifecycle after apply;
+raw Employee payloads are never printed.
+
+Each review command prints the selected run's phase and current review summary.
 
 ## Documentation
 

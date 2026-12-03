@@ -8,6 +8,7 @@ import {
   openSyncBootstrapOperatorPersistence,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
+  type SyncBootstrapOperatorActivation,
   type SyncBootstrapRefresh,
   type SyncBootstrapStatus,
 } from '@niceandjunky/bridgekit-engine';
@@ -27,6 +28,9 @@ import {
 import {
   createSyncBootstrapRefreshProcess,
 } from '../systems/bootstrap-process.js';
+import {
+  createEmployeeBootstrapActivationProcess,
+} from '../systems/app/sync/employee-bootstrap.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
 const selectedRunOptionsSchema = z.object({
@@ -59,6 +63,13 @@ const classificationReviewCliSchema = z.object({
   targetSystemRecordId: z.string().trim().min(1),
   classification: z.literal('UNMANAGED'),
 }).superRefine(validateReviewIdentity);
+const activationCliSchema = z.object({
+  ...reviewCliFields,
+  maximumSnapshotAgeMs: z.string().trim()
+    .regex(/^\d+$/, 'Maximum snapshot age must be a non-negative integer')
+    .transform(Number)
+    .refine(Number.isSafeInteger, 'Maximum snapshot age is too large'),
+}).superRefine(validateReviewIdentity);
 
 export interface BootstrapCliIo {
   out(text: string): void;
@@ -68,6 +79,10 @@ export interface BootstrapCliIo {
 const USAGE = [
   'Usage: bootstrap <command> [--bootstrap-run-id <id>]',
   '       bootstrap refresh (--source | --target) ' +
+    '[--bootstrap-run-id <id>]',
+  '       bootstrap apply --source-snapshot-id <id> ' +
+    '--target-snapshot-id <id> --maximum-snapshot-age-ms <ms> ' +
+    '--reviewer <identity> --reason <text> --confirm ' +
     '[--bootstrap-run-id <id>]',
   '       bootstrap approve --source-system-record-id <id> ' +
     '--target-system-record-id <id> --source-snapshot-id <id> ' +
@@ -83,6 +98,7 @@ const USAGE = [
   '  status  Show the selected Sync Bootstrap run',
   '  cases   List the selected run\'s current review cases',
   '  refresh Repoll one snapshot and recalculate the selected run',
+  '  apply   Activate the selected run after explicit confirmation',
   '  approve Approve an exact source-to-target pairing',
   '  reject  Reject an exact source-to-target pairing',
   '  classify Mark a target-only record as UNMANAGED',
@@ -130,6 +146,9 @@ function formatBootstrapStatus(status: SyncBootstrapStatus): string {
       `(${status.reviewCounts.open} open, ` +
       `${status.reviewCounts.resolved} resolved)`,
   ];
+  lines.push(
+    `  Bootstrap delivery: ${status.deliveryStatus ?? '(not activated)'}`,
+  );
   if (status.errorMessage !== undefined) {
     lines.push(`  Error:            ${status.errorMessage}`);
   }
@@ -196,6 +215,23 @@ function formatBootstrapRefresh(result: SyncBootstrapRefresh): string {
   ].join('\n');
 }
 
+function formatBootstrapActivation(
+  result: SyncBootstrapOperatorActivation,
+): string {
+  return [
+    `Bootstrap run ${result.bootstrapRunId}`,
+    `  Source snapshot:  ${result.sourcePollingRunId}`,
+    `  Target snapshot:  ${result.targetPollingRunId}`,
+    `  Trigger ID:       ${result.triggerId}`,
+    `  Action count:     ${result.actionCount}`,
+    `  Bootstrap delivery: ${result.deliveryStatus}`,
+    `  Schedule enabled: ${result.schedule.registered
+      ? result.schedule.enabled === true ? 'yes' : 'no'
+      : '(not registered)'}`,
+    `  Next due at:      ${result.schedule.nextDueAt ?? '(unknown)'}`,
+  ].join('\n');
+}
+
 function refreshSystemRegistry(snapshot: 'source' | 'target') {
   const systemName = snapshot === 'source' ? 'hr' : 'learning';
   const app = bridgekitSystemRegistry.app;
@@ -227,6 +263,8 @@ export async function runBootstrapCli(
   let classification: string | undefined;
   let sourceSnapshotId: string | undefined;
   let targetSnapshotId: string | undefined;
+  let maximumSnapshotAgeMs: string | undefined;
+  let confirmApply: boolean;
   try {
     const parsed = parseArgs({
       args: [...argv],
@@ -238,6 +276,8 @@ export async function runBootstrapCli(
         'target-system-record-id': { type: 'string' },
         'source-snapshot-id': { type: 'string' },
         'target-snapshot-id': { type: 'string' },
+        'maximum-snapshot-age-ms': { type: 'string' },
+        confirm: { type: 'boolean' },
         reviewer: { type: 'string' },
         reason: { type: 'string' },
         classification: { type: 'string' },
@@ -252,6 +292,8 @@ export async function runBootstrapCli(
     targetSystemRecordId = parsed.values['target-system-record-id'];
     sourceSnapshotId = parsed.values['source-snapshot-id'];
     targetSnapshotId = parsed.values['target-snapshot-id'];
+    maximumSnapshotAgeMs = parsed.values['maximum-snapshot-age-ms'];
+    confirmApply = parsed.values.confirm === true;
     reviewer = parsed.values.reviewer;
     reason = parsed.values.reason;
     classification = parsed.values.classification;
@@ -263,12 +305,18 @@ export async function runBootstrapCli(
   if (command !== 'status' &&
       command !== 'cases' &&
       command !== 'refresh' &&
+      command !== 'apply' &&
       command !== 'approve' &&
       command !== 'reject' &&
       command !== 'classify') {
     io.error(command === undefined
       ? 'A command is required'
       : `Unknown command: ${command}`);
+    io.error(USAGE);
+    return 1;
+  }
+  if (command === 'apply' && !confirmApply) {
+    io.error('bootstrap apply requires --confirm');
     io.error(USAGE);
     return 1;
   }
@@ -284,6 +332,34 @@ export async function runBootstrapCli(
     const selectedRunOptions = selectedRun.bootstrapRunId === undefined
       ? {}
       : { bootstrapRunId: selectedRun.bootstrapRunId };
+    if (command === 'apply') {
+      const input = activationCliSchema.parse({
+        expectedSourcePollingRunId: sourceSnapshotId,
+        expectedTargetPollingRunId: targetSnapshotId,
+        maximumSnapshotAgeMs,
+        reviewer,
+        reason,
+      });
+      const persistence = openSyncBootstrapOperatorPersistence(
+        appDatabaseOptions,
+        getPersonEmployeeRegistry(),
+        personEmployeeEntityPersistence,
+      );
+      try {
+        const service = new SyncBootstrapOperatorService(
+          persistence.inspection,
+          undefined,
+          undefined,
+          createEmployeeBootstrapActivationProcess(persistence.operator),
+        );
+        io.out(formatBootstrapActivation(
+          service.activate(PROCESS_NAME, input, selectedRunOptions),
+        ));
+        return 0;
+      } finally {
+        persistence.close();
+      }
+    }
     if (command === 'approve' ||
         command === 'reject' ||
         command === 'classify') {

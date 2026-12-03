@@ -29,6 +29,8 @@ import {
 import type {
   ActivateBootstrapReviewInput,
   ActivatedBootstrapReview,
+  SyncBootstrapActivationProcess,
+  SyncBootstrapActivationResult,
 } from '@niceandjunky/bridgekit-engine';
 import {
   EntityPersistenceRegistry,
@@ -104,18 +106,28 @@ export interface EmployeeBootstrapProcess {
   run(): Promise<SyncBootstrapReport>;
 }
 
+export function createEmployeeBootstrapActivationProcess(
+  database: SyncBootstrapPersistence & EntityPersistenceDatabase,
+): SyncBootstrapActivationProcess {
+  return {
+    processName: PROCESS_NAME,
+    activate: (input) => activateEmployeeBootstrap(database, input),
+  };
+}
+
 export function activateEmployeeBootstrap(
   database: SyncBootstrapPersistence &
     EntityPersistenceDatabase,
   input: ActivateBootstrapReviewInput,
-): ActivatedBootstrapReview {
+): SyncBootstrapActivationResult {
   const entityPersistence = new EntityPersistenceRegistry(
     personEmployeeEntityPersistence,
   );
-  let activation: ActivatedBootstrapReview | undefined;
+  let activationResult: SyncBootstrapActivationResult | undefined;
 
   database.transaction(() => {
-    activation = database.activateSyncBootstrapReview(input);
+    const activation: ActivatedBootstrapReview =
+      database.activateSyncBootstrapReview(input);
     const plan = database.getSyncBootstrapActivationPlan(
       input.bootstrapRunId,
     );
@@ -197,7 +209,7 @@ export function activateEmployeeBootstrap(
         { managerEmployeeId: managerInternalId },
       );
     }
-    database.recordSyncBootstrapActivation({
+    const activationRecord = database.recordSyncBootstrapActivation({
       transactionId: input.bootstrapRunId,
       actions: createHrEmployeeSyncActions(plan.records, internalIds)
         .map(({ action }) => action),
@@ -209,11 +221,15 @@ export function activateEmployeeBootstrap(
         internalIds: Object.fromEntries(internalIds),
       },
     });
+    activationResult = {
+      ...activation,
+      ...activationRecord,
+    };
   })();
-  if (activation === undefined) {
+  if (activationResult === undefined) {
     throw new Error('Employee Sync Bootstrap activation did not complete');
   }
-  return activation;
+  return activationResult;
 }
 
 export function createEmployeeBootstrapProcess(
