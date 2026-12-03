@@ -78,11 +78,13 @@ The stable Bridgekit registration of a System's machine name, label, role, and e
 
 ### Connection Type
 
-The selected capability boundary for a System Connection. Current external values are `api` and `sqlite`; the APP System supports only `sqlite`.
+The selected transport or storage capability boundary for a System Connection.
 
 ### Action Delivery Driver
 
-A transport-specific implementation that executes one destination Action for a System and Connection Type. Current Learning drivers support API and system-specific SQLite delivery. Drivers return transport-neutral outcomes; they do not construct Actions or own retry orchestration.
+A transport-specific implementation that executes one destination Action for a
+System and Connection Type. Drivers return transport-neutral outcomes; they do
+not construct Actions or own retry orchestration.
 
 ### TAR (Trigger-Action-Result)
 
@@ -102,21 +104,15 @@ The canonical map used to discover Adapters. Registry keys combine source system
 
 An external business system that supplies events to Bridgekit.
 
-**Current:** `hr`, implemented by the vendor Zellis.
-
-**Planned:** `recruitment`, `crm`, and `booking`.
-
-### Destination System / Target System
+### Destination System
 
 An external business system that receives an Action.
 
-**Current:** `learning`, implemented by the vendor Cornerstone On Demand.
+_Avoid:_ Target System in canonical Bridgekit documentation.
 
 ### Event Type
 
 The category of a source event that helps select a registered Adapter.
-
-**Current HR events:** `new-employee-joins` and `employee-updated`.
 
 ### Source ID
 
@@ -162,7 +158,9 @@ _Avoid:_ logging token, Core key.
 
 ### Mock Outbound Mode
 
-A test and local-development mode in which target interaction is simulated. Its exact boundary is defined in the [runtime guide](./docs/technical/runtime.md#offline-outbound-mode).
+A test and local-development mode in which destination interaction is
+simulated. Its exact boundary is defined in the [runtime
+guide](./docs/technical/runtime.md#offline-outbound-mode).
 
 ### Bree Worker
 
@@ -185,21 +183,25 @@ is a string or integer according to that System's System Entity Contract.
 System Record IDs address records in that System and are stored in
 `mappings.external_id`; they do not identify the canonical APP record.
 
-### Employee `employeeId`
+### Business Identity Field
 
-The business identifier supplied by HR for identity matching and transfer. It is distinct from both the canonical UUID and generated System Record IDs. APP normalizes it with trim/lowercase semantics and persists the Current Identity Projection value; it is never a System Mapping key.
+A canonical field declared to participate in matching records across systems.
+The field's normalization, matching role, and authoritative sources are
+explicit.
 
 ### APP Identity Store
 
-The APP Database's identity-mapping role used by Adapters to resolve a canonical entity across external systems. Broader polling and reconciliation capabilities are **Planned**.
+The APP Database's identity-mapping role used by Adapters to resolve a
+canonical entity across external systems.
 
 ### Primary Entity
 
-The entity that a current Adapter creates or updates in the destination system.
+The entity that an Adapter creates or updates in the Destination System.
 
 ### Referenced Entity
 
-An entity that the primary entity depends on, such as a manager. A referenced identity must already be mapped when the Adapter needs it.
+An entity that the Primary Entity depends on. Its identity must already be
+mapped when the Adapter needs it.
 
 ### Canonical Entity Definition
 
@@ -209,7 +211,9 @@ _Avoid:_ Canonical Schema when referring to this domain model.
 
 ### Canonical Identity
 
-The stable UUID of one APP Entity Record. External system identifiers remain in System Mappings and never define canonical identity. Business Identity Fields such as Employee `employeeId` are separate matching values, not canonical UUIDs.
+The stable UUID of one APP Entity Record. External system identifiers remain in
+System Mappings and never define canonical identity. Business Identity Values
+are separate matching values, not canonical UUIDs.
 
 ### APP Entity Record
 
@@ -225,9 +229,11 @@ _Avoid:_ System Schema, external schema definition.
 
 The current, minimal set of canonical values stored with an APP Entity Record for matching and routing. It is not an authoritative history of the entity's business state.
 
-### Identity Field
+### Business Identity Value
 
-A canonical field whose normalised value participates in matching APP Entity Records across systems. Its matching role and every system allowed to authoritatively supply it are explicit.
+One record's value for a Business Identity Field, such as an employee number or
+account code. It participates in identity matching but is distinct from both
+Canonical Identity and a System Record ID.
 
 ### Mapping Transform
 
@@ -239,47 +245,55 @@ A Canonical Entity Definition with its own identity lifecycle and relationship t
 
 ### AppClient
 
-The identity-ledger boundary used by Adapters and mapping persistence. Its Current interface and failure categories belong in the [technical architecture](./docs/technical/architecture.md).
+The identity-ledger boundary used by Adapters and mapping persistence. Its
+published interface and failure categories belong in the [technical
+architecture](./docs/technical/architecture.md).
 
-## Planned Reconciliation Concepts
+## Synchronization Concepts
 
 ### Polling Driver
 
-**Status: Planned generically; Current for HR Employee sync.** A system-specific reader that fetches an external-system snapshot for polling. A Polling Driver is separate from an Action Delivery Driver. Bridgekit currently uses the HR SQLite snapshot source for the concrete `hr-employees-learning` process.
+A system-specific reader that acquires an external-system snapshot for a Sync
+Run. A Polling Driver is separate from an Action Delivery Driver.
 
 ### Poll Mapper
 
-**Status: Planned.** A mapper that converts one polled external record into the canonical polling representation used by reconciliation.
+A mapper that converts one polled external record into the canonical
+representation used by reconciliation.
 
 ### Sync Log
 
-**Status: Current for the HR Employee sync; Planned generically.** One external-system record observed within a Poll Run snapshot. Sync Logs are eligible for reconciliation only after their Poll Run is explicitly complete.
+One external-system record observed within a Poll Run snapshot. Sync Logs are
+eligible for reconciliation only after their Poll Run is complete.
 
 ### Sync Process Definition
 
-**Status: Planned.** The reusable declaration of one synchronization between a source System, target System, and Canonical Entity Definition. It owns field, authority, matching, schedule, safety, and lifecycle policy rather than representing a particular execution.
+A reusable declaration of one synchronization between a Source System,
+Destination System, and Canonical Entity Definition. It owns field, authority,
+matching, schedule, safety, and lifecycle policy rather than representing a
+particular execution.
 
 ### Sync Schedule
 
 The registered wall-clock recurrence and persisted scheduling state for a Sync
-Process Definition. Current runtime support durably registers and leases schedule
-occurrences. Polling and reconciliation of the resulting Sync Run remain Planned.
-One schedule occurrence produces at most one Sync Run.
+Process Definition. One schedule occurrence produces at most one Sync Run.
 
 ### Sync Run
 
 One immutable occurrence of a Sync Process Definition, identified by its
-schedule and scheduled instant. Current scheduling support persists the initial
-`PENDING_POLL` run and its scheduled Trigger. The end-to-end polling,
-reconciliation, and Action aggregate phases remain Planned.
+schedule and scheduled instant.
 
 ### Poll Run
 
-**Status: Current for HR Employee sync; Planned generically.** One durable attempt to acquire a complete external-system snapshot for a Sync Run. A Poll Run is complete only after every expected record and page has been validated.
+One durable attempt to acquire a complete external-system snapshot for a Sync
+Run. A Poll Run is complete only after every expected record and page has been
+validated.
 
 ### Reconciliation Run
 
-**Status: Current for HR Employee sync; Planned generically.** One comparison of complete snapshots or current identity evidence that classifies records, proposes mappings, and creates the desired Action plan for a Sync Run.
+One comparison of complete snapshots or current identity evidence that
+classifies records, proposes mappings, and creates the required Action plan for
+a Sync Run.
 
 ### Bootstrap Policy
 
@@ -297,16 +311,15 @@ Bootstrap activation contribution.
 
 ### Sync Bootstrap
 
-**Status: Current for HR Employee sync; Planned generically.** The gated
-first-use reconciliation in which source and target evidence is compared before
-normal synchronization is enabled. Bootstrap produces a reviewable proposal
-but does not enable the recurring sync until an operator explicitly activates
-the approved result.
+The gated first-use reconciliation in which source and destination evidence is
+compared before normal synchronization is enabled. Bootstrap produces a
+reviewable proposal but does not enable recurring synchronization until an
+operator explicitly activates the approved result.
 
 ### Sync Bootstrap Run
 
 One durable occurrence of Sync Bootstrap. It associates the compared source
-and target evidence, the resulting review cases and decisions, and the final
+and destination evidence, the resulting review cases and decisions, and the final
 activation outcome for one Sync Process.
 
 ### Bootstrap Review Case
@@ -318,13 +331,13 @@ the evidence and proposal from which it was produced remain current.
 ### Bootstrap Review Decision
 
 An accountable operator judgement for one Bootstrap Review Case. A decision
-identifies the reviewed candidate association or target-only classification,
+identifies the reviewed candidate association or destination-only classification,
 the reviewer, the rationale, and the evidence on which the judgement was
 based.
 
-### Unmanaged Target Record
+### Unmanaged Destination Record
 
-A target-only record explicitly classified as outside the synchronization
+A destination-only record explicitly classified as outside the synchronization
 process's ownership. It remains visible in the reviewed source of evidence but
 does not acquire a source association through Bootstrap.
 
@@ -339,40 +352,45 @@ defined in the [Sync Bootstrap operator lifecycle](./docs/technical/runtime.md#s
 
 ### Desired Projection
 
-**Status: Planned.** The current source-authoritative values a target System should represent for one canonical identity.
+The current source-authoritative values a Destination System should represent
+for one canonical identity.
 
 ### Delivered Projection
 
-**Status: Planned.** The last projection known to have been delivered successfully to a target System.
+The last projection known to have been delivered successfully to a Destination
+System.
 
 ### Deactivation
 
-**Status: Current for Learning Employees.** A destination-system operation
-that makes an external entity inactive while preserving the target's record
-for audit or recovery. For authoritative HR absence, source and target
-mappings remain active until deactivation succeeds or is already satisfied.
+A destination-system operation that makes an external entity inactive while
+preserving its record for audit or recovery.
 
 ### Mapping Archival
 
-**Status: Planned.** The transition that retains a superseded or absent System Mapping as historical evidence but removes it from active identity resolution.
+The transition that retains a superseded or absent System Mapping as
+historical evidence but removes it from active identity resolution.
 
 ### Polling Worker
 
-**Status: Planned.** The polling responsibility within the Sync Worker. It fetches external-system records and publishes a complete Poll Run with its Sync Logs.
+The polling responsibility within the Sync Worker. It acquires external-system
+records and publishes a complete Poll Run with its Sync Logs.
 
 ### Reconciliation Worker
 
-**Status: Planned.** The reconciliation responsibility within the Sync Worker. It compares external snapshots, classifies identity evidence, and proposes canonical mappings and destination Actions.
+The reconciliation responsibility within the Sync Worker. It compares external
+snapshots, classifies identity evidence, and proposes canonical mappings and
+destination Actions.
 
 ### Sync Worker
 
-**Status: Planned.** A worker that advances one leased Sync Run through polling, reconciliation, and durable Action-set creation. It does not perform Action Delivery.
+A worker that advances one leased Sync Run through polling, reconciliation,
+and durable Action-set creation. It does not perform Action Delivery.
 
 ### Reconciliation State
 
 The domain state of an identity candidate:
 
-- `UNMAPPED`: no target candidate was found.
+- `UNMAPPED`: no destination candidate was found.
 - `PENDING_MANUAL_REVIEW`: one or more partial or ambiguous candidates require review.
 - `MAPPED`: one high-confidence association is usable by Adapters.
 - `ARCHIVED`: the identity or candidate is no longer active but remains auditable.
@@ -388,9 +406,8 @@ within a complete snapshot is ambiguous and requires manual review.
 
 ### Sync Policy
 
-The per-system-pair policy describing which entities must be represented across source and target systems.
+The per-system-pair policy describing which entities must be represented
+across Source and Destination Systems.
 
-Entries marked **Planned** describe future capability; current code and
-operator documentation must not present those entries as implemented. Entries
-with qualified Current status identify the concrete supported behavior without
-generalising it to every System or entity.
+These terms describe synchronization concepts independently of whether a
+particular Client Project registers them for a given System or entity.
