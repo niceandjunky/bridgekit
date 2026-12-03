@@ -17,6 +17,10 @@ import {
   runEmployeeBootstrap,
 } from '../systems/app/sync/employee-bootstrap.js';
 import {
+  approveBootstrapMapping,
+  classifyBootstrapLearningOnly,
+} from '../systems/app/sync/bootstrap-review.js';
+import {
   personEmployeeEntityPersistence,
 } from '../systems/app/entity-persistence.js';
 import { runBootstrapCli } from './bootstrap.js';
@@ -237,6 +241,11 @@ describe('Bootstrap CLI', () => {
 
   it('refreshes source and target snapshots with retained opposites', async () => {
     const { databasePath, database } = createFileDatabase(true);
+    insertBootstrapRun(database, {
+      id: 'historical-bootstrap',
+      status: 'AWAITING_REVIEW',
+      startedAt: '2000-01-01 00:00:00',
+    });
     const hrPath = createSnapshotDatabase([{
       id: 9,
       employeeId: 'EMP-9',
@@ -293,6 +302,20 @@ describe('Bootstrap CLI', () => {
         ],
       },
     });
+    approveBootstrapMapping(database, {
+      bootstrapRunId: initial.bootstrapRunId,
+      sourceSystemRecordId: '9',
+      targetSystemRecordId: 'learning-generated-9',
+      reviewer: 'operator',
+      reason: 'Identity verified.',
+    });
+    classifyBootstrapLearningOnly(database, {
+      bootstrapRunId: initial.bootstrapRunId,
+      targetSystemRecordId: 'learning-only',
+      classification: 'UNMANAGED',
+      reviewer: 'ownership-operator',
+      reason: 'Target-only record is unmanaged.',
+    });
     database.close();
     const hr = new Database(hrPath);
     hr.prepare('UPDATE employees SET department = ?').run('Engineering');
@@ -311,6 +334,8 @@ describe('Bootstrap CLI', () => {
     expect(stderr).toEqual([]);
     const output = stdout.join('\n');
     expect(output).toContain('Bootstrap refresh source');
+    expect(output).toContain(initial.bootstrapRunId);
+    expect(output).not.toContain('historical-bootstrap');
     expect(output).toContain(
       `Target snapshot:  ${initial.targetPollingRunId} -> ` +
         initial.targetPollingRunId,
@@ -332,6 +357,26 @@ describe('Bootstrap CLI', () => {
       .not.toBe(initial.sourcePollingRunId);
     expect(afterSource.target_polling_run_id)
       .toBe(initial.targetPollingRunId);
+    const approvalsAfterSource = refreshed.prepare(`
+      SELECT external_id, state, approval_valid
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND external_id IN ('9', 'learning-only')
+        AND required_for_activation = 1
+      ORDER BY external_id
+    `).all(initial.bootstrapRunId);
+    expect(approvalsAfterSource).toEqual([
+      {
+        external_id: '9',
+        state: 'OPEN',
+        approval_valid: 0,
+      },
+      {
+        external_id: 'learning-only',
+        state: 'RESOLVED',
+        approval_valid: 1,
+      },
+    ]);
     refreshed.close();
 
     const learning = new Database(learningPath);
@@ -346,6 +391,7 @@ describe('Bootstrap CLI', () => {
       ['refresh', '--target'],
       {
         ...cliEnv(databasePath),
+        HR_CONNECTION_TYPE: 'invalid-unrelated-branch',
         LEARNING_CONNECTION_TYPE: 'sqlite',
         LEARNING_CONNECTION_STRING: learningPath,
       },

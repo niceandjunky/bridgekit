@@ -153,6 +153,21 @@ function formatBootstrapRefresh(result: SyncBootstrapRefresh): string {
   ].join('\n');
 }
 
+function refreshSystemRegistry(snapshot: 'source' | 'target') {
+  const systemName = snapshot === 'source' ? 'hr' : 'learning';
+  const app = bridgekitSystemRegistry.app;
+  const selectedSystem = bridgekitSystemRegistry[systemName];
+  if (app === undefined || selectedSystem === undefined) {
+    throw new Error(
+      `Bootstrap refresh registry is missing app or ${systemName}`,
+    );
+  }
+  return {
+    app,
+    [systemName]: selectedSystem,
+  };
+}
+
 export async function runBootstrapCli(
   argv: readonly string[],
   environment: Readonly<Record<string, string | undefined>>,
@@ -199,6 +214,7 @@ export async function runBootstrapCli(
   try {
     const appDatabaseOptions = resolveAppDatabaseOptions(environment);
     if (command === 'refresh') {
+      const snapshot = refreshSource ? 'source' : 'target';
       const persistence = openSyncBootstrapOperatorPersistence(
         appDatabaseOptions,
         getPersonEmployeeRegistry(),
@@ -207,7 +223,7 @@ export async function runBootstrapCli(
       try {
         const connections = validateSystemConfigs(
           environment,
-          bridgekitSystemRegistry,
+          refreshSystemRegistry(snapshot),
         );
         const service = new SyncBootstrapOperatorService(
           persistence.inspection,
@@ -221,7 +237,7 @@ export async function runBootstrapCli(
           : { bootstrapRunId };
         io.out(formatBootstrapRefresh(await service.refresh(
           PROCESS_NAME,
-          refreshSource ? 'source' : 'target',
+          snapshot,
           options,
         )));
         return 0;
