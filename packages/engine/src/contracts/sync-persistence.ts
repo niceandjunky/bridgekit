@@ -38,22 +38,28 @@ export interface SyncBootstrapCounts {
 export type SyncBootstrapReviewDecision =
   | 'APPROVE_MAPPING'
   | 'REJECT_PAIRING'
-  | 'CLASSIFY_LEARNING_ONLY';
+  | 'CLASSIFY_TARGET_ONLY';
 
-export interface ApproveBootstrapMappingInput {
+export interface SyncBootstrapReviewContext {
   bootstrapRunId: string;
-  sourceSystemRecordId: string;
-  targetSystemRecordId: string;
+  expectedSourcePollingRunId: string;
+  expectedTargetPollingRunId: string;
   reviewer: string;
   reason: string;
 }
 
-export interface ClassifyBootstrapLearningOnlyInput {
-  bootstrapRunId: string;
+export interface SyncBootstrapPairing {
+  sourceSystemRecordId: string;
+  targetSystemRecordId: string;
+}
+
+export interface ApproveBootstrapMappingInput
+  extends SyncBootstrapReviewContext, SyncBootstrapPairing {}
+
+export interface ClassifyBootstrapTargetOnlyInput
+  extends SyncBootstrapReviewContext {
   targetSystemRecordId: string;
   classification: 'UNMANAGED';
-  reviewer: string;
-  reason: string;
 }
 
 export interface ActivateBootstrapReviewInput {
@@ -249,8 +255,8 @@ export interface SyncBootstrapPersistence
     input: ApproveBootstrapMappingInput,
     decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
   ): BootstrapMappingDecisionResult;
-  classifySyncBootstrapLearningOnly(
-    input: ClassifyBootstrapLearningOnlyInput,
+  classifySyncBootstrapTargetOnly(
+    input: ClassifyBootstrapTargetOnlyInput,
   ): void;
   activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
@@ -297,8 +303,8 @@ export interface SyncProcessPersistence
   completeSyncProcess(input: CompleteSyncProcessInput): void;
 }
 
-export interface BootstrapMappingDecisionResult {
+export interface BootstrapMappingDecisionResult
+  extends SyncBootstrapPairing {
   resolvedCaseCount: number;
-  sourceSystemRecordId: string;
-  targetSystemRecordId: string;
+  remainingPairings: SyncBootstrapPairing[];
 }

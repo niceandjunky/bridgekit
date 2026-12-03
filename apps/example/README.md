@@ -100,6 +100,74 @@ and an in-progress Bootstrap cannot be refreshed. Configure only the external
 system connection for the selected side; the opposite snapshot is read from the
 APP Database and is not repolled.
 
+Review commands always submit the source and target snapshot IDs displayed by
+the current `status` command. This prevents a stale browser or terminal review
+from deciding against records that have since been refreshed. Reviewer identity
+and a non-blank reason are mandatory for every decision.
+
+For a one-to-one case, approve the exact generated System Record ID pairing:
+
+```sh
+APP_CONNECTION_TYPE=sqlite \
+APP_CONNECTION_STRING=.data/app.db \
+npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
+  approve \
+  --bootstrap-run-id 1a2b3c \
+  --source-system-record-id 9 \
+  --target-system-record-id learning-generated-9 \
+  --source-snapshot-id poll-source-123 \
+  --target-snapshot-id poll-target-456 \
+  --reviewer operator@example.com \
+  --reason "Verified the generated record IDs in HR and Learning."
+```
+
+For a multi-candidate case, approve no more than one pairing and explicitly
+reject every other candidate. The command reports the pairings still requiring
+a decision after each operation:
+
+```sh
+# Select candidate A as the pairing.
+npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
+  approve \
+  --bootstrap-run-id 1a2b3c \
+  --source-system-record-id 9 \
+  --target-system-record-id learning-generated-9-a \
+  --source-snapshot-id poll-source-123 \
+  --target-snapshot-id poll-target-456 \
+  --reviewer operator@example.com \
+  --reason "Candidate A is the same employee."
+
+# Reject each unselected candidate.
+npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
+  reject \
+  --bootstrap-run-id 1a2b3c \
+  --source-system-record-id 9 \
+  --target-system-record-id learning-generated-9-b \
+  --source-snapshot-id poll-source-123 \
+  --target-snapshot-id poll-target-456 \
+  --reviewer operator@example.com \
+  --reason "Candidate B is a different employee."
+```
+
+If no candidate is correct, reject every candidate rather than approving one.
+A target-only record can instead be approved as unmanaged:
+
+```sh
+npm run bootstrap --workspace @niceandjunky/bridgekit-example -- \
+  classify \
+  --bootstrap-run-id 1a2b3c \
+  --target-system-record-id learning-only-9 \
+  --classification UNMANAGED \
+  --source-snapshot-id poll-source-123 \
+  --target-snapshot-id poll-target-456 \
+  --reviewer operator@example.com \
+  --reason "Learning owns this employee outside this sync process."
+```
+
+Each command prints the selected run's phase and current review summary. The
+run advances from `AWAITING_REVIEW` to `AWAITING_ACTIVATION` only after every
+current required case has a valid decision for the submitted snapshots.
+
 ## Documentation
 
 For full architectural guides, schemas, worker mechanics, and starter templates,

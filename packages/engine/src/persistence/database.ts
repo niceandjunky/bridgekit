@@ -46,7 +46,7 @@ import type {
   ApproveBootstrapMappingInput,
   BeginSyncBootstrapInput,
   BootstrapMappingDecisionResult,
-  ClassifyBootstrapLearningOnlyInput,
+  ClassifyBootstrapTargetOnlyInput,
   SyncBootstrapReport,
   SyncBootstrapPersistence,
   PersistedSyncBootstrapRun,
@@ -59,6 +59,7 @@ import type {
   SyncBootstrapInspectionReviewCounts,
   SyncBootstrapInspectionRun,
   SyncBootstrapInspectionSchedule,
+  SyncBootstrapPairing,
 } from '../contracts/sync-persistence.js';
 import {
   SyncBootstrapInspectionError,
@@ -315,8 +316,8 @@ export interface AppPersistence {
     input: ApproveBootstrapMappingInput,
     decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
   ): BootstrapMappingDecisionResult;
-  classifySyncBootstrapLearningOnly(
-    input: ClassifyBootstrapLearningOnlyInput,
+  classifySyncBootstrapTargetOnly(
+    input: ClassifyBootstrapTargetOnlyInput,
   ): void;
   activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
@@ -396,6 +397,35 @@ interface BootstrapPairingDecision {
   reviewedAt: string;
 }
 
+function pairingForCandidate(
+  reviewCase: BootstrapPairingReviewCase,
+  candidateRecordId: string,
+  run: ReviewableBootstrapRun,
+): SyncBootstrapPairing {
+  return reviewCase.system_id === run.source_system_id
+    ? {
+        sourceSystemRecordId: reviewCase.external_id,
+        targetSystemRecordId: candidateRecordId,
+      }
+    : {
+        sourceSystemRecordId: candidateRecordId,
+        targetSystemRecordId: reviewCase.external_id,
+      };
+}
+
+function currentBootstrapPairingDecisions(
+  proposal: Record<string, unknown>,
+  run: ReviewableBootstrapRun,
+): BootstrapPairingDecision[] {
+  const decisions = Array.isArray(proposal.pairingDecisions)
+    ? proposal.pairingDecisions as BootstrapPairingDecision[]
+    : [];
+  return decisions.filter((entry) =>
+    entry.sourcePollingRunId === run.source_polling_run_id &&
+    entry.targetPollingRunId === run.target_polling_run_id
+  );
+}
+
 function addBootstrapPairingDecision(
   reviewCase: BootstrapPairingReviewCase,
   decision: BootstrapPairingDecision,
@@ -409,10 +439,8 @@ function addBootstrapPairingDecision(
   const proposal = JSON.parse(
     reviewCase.proposal,
   ) as Record<string, unknown>;
-  const prior = Array.isArray(proposal.pairingDecisions)
-    ? proposal.pairingDecisions as BootstrapPairingDecision[]
-    : [];
-  const otherApproval = prior.find((entry) =>
+  const currentDecisions = currentBootstrapPairingDecisions(proposal, run);
+  const otherApproval = currentDecisions.find((entry) =>
     entry.decision === 'APPROVE_MAPPING' &&
     (
       entry.sourceSystemRecordId !== decision.sourceSystemRecordId ||
@@ -425,21 +453,20 @@ function addBootstrapPairingDecision(
     );
   }
   const decisions = [
-    ...prior.filter((entry) =>
+    ...currentDecisions.filter((entry) =>
       entry.sourceSystemRecordId !== decision.sourceSystemRecordId ||
       entry.targetSystemRecordId !== decision.targetSystemRecordId
     ),
     decision,
   ];
   const candidateIds = JSON.parse(reviewCase.candidate_ids) as string[];
-  const decisionForCandidate = (candidateId: string) =>
-    decisions.find((entry) =>
-      reviewCase.system_id === run.source_system_id
-        ? entry.sourceSystemRecordId === reviewCase.external_id &&
-          entry.targetSystemRecordId === candidateId
-        : entry.targetSystemRecordId === reviewCase.external_id &&
-          entry.sourceSystemRecordId === candidateId
+  const decisionForCandidate = (candidateId: string) => {
+    const pairing = pairingForCandidate(reviewCase, candidateId, run);
+    return decisions.find((entry) =>
+      entry.sourceSystemRecordId === pairing.sourceSystemRecordId &&
+      entry.targetSystemRecordId === pairing.targetSystemRecordId
     );
+  };
   const allCandidatesResolved = candidateIds.length > 0 &&
     candidateIds.every((candidateId) =>
       decisionForCandidate(candidateId) !== undefined
@@ -468,7 +495,7 @@ function addBootstrapPairingDecision(
   return {
     proposal,
     state,
-    decision: state === 'RESOLVED' && approved.length === 0
+    decision: approved.length === 0
       ? 'REJECT_PAIRING'
       : 'APPROVE_MAPPING',
     approvalValid: state === 'RESOLVED',
@@ -593,7 +620,7 @@ export interface AppPersistenceOptions {
 
 export interface SyncBootstrapOperatorPersistence {
   readonly inspection: SyncBootstrapInspectionPersistence;
-  readonly refresh: SyncBootstrapPersistence;
+  readonly operator: SyncBootstrapPersistence;
   close(): void;
 }
 export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
@@ -1058,7 +1085,7 @@ export function openSyncBootstrapOperatorPersistence(
 ): SyncBootstrapOperatorPersistence {
   const inspection = openReadOnlySyncBootstrapInspection(options);
   try {
-    const refresh = initializeDatabase(
+    const operator = initializeDatabase(
       options.connection,
       contractRegistry,
       entityPersistence,
@@ -1066,11 +1093,11 @@ export function openSyncBootstrapOperatorPersistence(
     let closed = false;
     return {
       inspection,
-      refresh,
+      operator,
       close: () => {
         if (closed) return;
         closed = true;
-        if (refresh.open) refresh.close();
+        if (operator.open) operator.close();
         inspection.close();
       },
     };
@@ -2021,7 +2048,17 @@ class SqliteAppPersistence implements AppPersistence {
                   '$.rejectedTargetSystemRecordId'
                 )
               )
-              WHEN 'CLASSIFY_LEARNING_ONLY' THEN json_set(
+              WHEN 'CLASSIFY_TARGET_ONLY'
+                THEN json_set(
+                excluded.proposal,
+                '$.approvedClassification',
+                json_extract(
+                  sync_bootstrap_review_cases.proposal,
+                  '$.approvedClassification'
+                )
+              )
+              WHEN 'CLASSIFY_LEARNING_ONLY'
+                THEN json_set(
                 excluded.proposal,
                 '$.approvedClassification',
                 json_extract(
@@ -2130,6 +2167,23 @@ class SqliteAppPersistence implements AppPersistence {
       }
       this.database.prepare(`
         UPDATE sync_bootstrap_review_cases
+        SET proposal = json_remove(proposal, '$.pairingDecisions'),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE bootstrap_run_id = ?
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+          AND approval_valid = 0
+          AND (
+            approved_source_polling_run_id IS NOT ?
+            OR approved_target_polling_run_id IS NOT ?
+          )
+      `).run(
+        report.bootstrapRunId,
+        report.sourcePollingRunId,
+        report.targetPollingRunId,
+      );
+      this.database.prepare(`
+        UPDATE sync_bootstrap_review_cases
         SET state = CASE approval_valid
           WHEN 1 THEN 'RESOLVED'
           ELSE 'OPEN'
@@ -2234,7 +2288,7 @@ class SqliteAppPersistence implements AppPersistence {
     }
 
     return this.database.transaction(() => {
-      const run = this.getReviewableBootstrapRun(input.bootstrapRunId);
+      const run = this.getReviewableBootstrapRun(input);
       const cases = this.database.prepare(`
         SELECT id, system_id, external_id, candidate_ids, proposal
         FROM sync_bootstrap_review_cases
@@ -2242,7 +2296,7 @@ class SqliteAppPersistence implements AppPersistence {
           AND required_for_activation = 1
           AND snapshot_status = 'CURRENT'
       `).all(input.bootstrapRunId) as BootstrapPairingReviewCase[];
-      const selected = cases.filter((reviewCase) => {
+      const selectedPairingCases = cases.filter((reviewCase) => {
         const candidates = JSON.parse(reviewCase.candidate_ids) as string[];
         return (
           reviewCase.system_id === run.source_system_id &&
@@ -2254,14 +2308,14 @@ class SqliteAppPersistence implements AppPersistence {
           candidates.includes(input.sourceSystemRecordId)
         );
       });
-      if (selected.length !== 2) {
+      if (selectedPairingCases.length !== 2) {
         throw new Error(
           `Bootstrap mapping ${input.sourceSystemRecordId} -> ` +
             `${input.targetSystemRecordId} is not a current review pairing`,
         );
       }
 
-      for (const reviewCase of selected) {
+      for (const reviewCase of selectedPairingCases) {
         const proposal = addBootstrapPairingDecision(
           reviewCase,
           {
@@ -2350,25 +2404,65 @@ class SqliteAppPersistence implements AppPersistence {
         );
       }
       this.advanceSyncBootstrapIfReady(input.bootstrapRunId);
+      const updatedCases = this.database.prepare(`
+        SELECT system_id, external_id, candidate_ids, proposal
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+          AND state = 'OPEN'
+      `).all(
+        input.bootstrapRunId,
+      ) as BootstrapPairingReviewCase[];
+      const remainingPairings = new Map<string, {
+        sourceSystemRecordId: string;
+        targetSystemRecordId: string;
+      }>();
+      for (const reviewCase of updatedCases) {
+        const proposal = JSON.parse(
+          reviewCase.proposal,
+        ) as Record<string, unknown>;
+        const decisions = currentBootstrapPairingDecisions(proposal, run);
+        for (const candidateId of
+          JSON.parse(reviewCase.candidate_ids) as string[]) {
+          const pairing = pairingForCandidate(reviewCase, candidateId, run);
+          const decided = decisions.some((entry) =>
+            entry.sourceSystemRecordId === pairing.sourceSystemRecordId &&
+            entry.targetSystemRecordId === pairing.targetSystemRecordId
+          );
+          if (!decided) {
+            remainingPairings.set(
+              `${pairing.sourceSystemRecordId}\0${pairing.targetSystemRecordId}`,
+              pairing,
+            );
+          }
+        }
+      }
       return {
-        resolvedCaseCount: selected.length,
+        resolvedCaseCount: selectedPairingCases.length,
         sourceSystemRecordId: input.sourceSystemRecordId,
         targetSystemRecordId: input.targetSystemRecordId,
+        remainingPairings: [...remainingPairings.values()],
       };
     })();
   }
 
-  public classifySyncBootstrapLearningOnly(
-    input: ClassifyBootstrapLearningOnlyInput,
+  public classifySyncBootstrapTargetOnly(
+    input: ClassifyBootstrapTargetOnlyInput,
   ): void {
     const reviewer = input.reviewer.trim();
     const reason = input.reason.trim();
     if (reviewer.length === 0 || reason.length === 0) {
       throw new Error('Bootstrap review requires a reviewer and reason');
     }
+    if (input.classification !== 'UNMANAGED') {
+      throw new Error(
+        'Bootstrap target-only classification requires UNMANAGED',
+      );
+    }
 
     this.database.transaction(() => {
-      const run = this.getReviewableBootstrapRun(input.bootstrapRunId);
+      const run = this.getReviewableBootstrapRun(input);
       const reviewCase = this.database.prepare(`
         SELECT id, proposal
         FROM sync_bootstrap_review_cases
@@ -2385,7 +2479,7 @@ class SqliteAppPersistence implements AppPersistence {
       ) as { id: string; proposal: string } | undefined;
       if (reviewCase === undefined) {
         throw new Error(
-          `Learning-only record ${input.targetSystemRecordId} ` +
+          `Target-only record ${input.targetSystemRecordId} ` +
             'is not a current bootstrap review case',
         );
       }
@@ -2395,7 +2489,7 @@ class SqliteAppPersistence implements AppPersistence {
       this.database.prepare(`
         UPDATE sync_bootstrap_review_cases
         SET state = 'RESOLVED',
-            decision = 'CLASSIFY_LEARNING_ONLY',
+            decision = 'CLASSIFY_TARGET_ONLY',
             decision_reason = ?,
             reviewer = ?,
             decided_at = CURRENT_TIMESTAMP,
@@ -2477,6 +2571,10 @@ class SqliteAppPersistence implements AppPersistence {
         run.target_polling_run_id !== input.expectedTargetPollingRunId
       ) {
         throw new Error('Bootstrap activation snapshot versions do not match');
+      }
+      const latest = this.getLatestSyncBootstrapRun(run.process_name);
+      if (latest?.id !== input.bootstrapRunId) {
+        throw new Error('Bootstrap activation run is not the current run');
       }
       if (this.syncBootstrapNeedsReview(
         input.bootstrapRunId,
@@ -2859,16 +2957,22 @@ class SqliteAppPersistence implements AppPersistence {
   }
 
   private getReviewableBootstrapRun(
-    bootstrapRunId: string,
+    input: Pick<
+      ApproveBootstrapMappingInput,
+      | 'bootstrapRunId'
+      | 'expectedSourcePollingRunId'
+      | 'expectedTargetPollingRunId'
+    >,
   ): ReviewableBootstrapRun {
     const run = this.database.prepare(`
-      SELECT source_system_id, target_system_id,
+      SELECT process_name, source_system_id, target_system_id,
              source_polling_run_id, target_polling_run_id
       FROM sync_bootstrap_runs
       WHERE id = ?
         AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-    `).get(bootstrapRunId) as
+    `).get(input.bootstrapRunId) as
       | {
+          process_name: string;
           source_system_id: string;
           target_system_id: string;
           source_polling_run_id: string | null;
@@ -2881,8 +2985,20 @@ class SqliteAppPersistence implements AppPersistence {
       run.target_polling_run_id === null
     ) {
       throw new Error(
-        `Sync Bootstrap run ${bootstrapRunId} is not reviewable`,
+        `Sync Bootstrap run ${input.bootstrapRunId} is not reviewable`,
       );
+    }
+    const latest = this.getLatestSyncBootstrapRun(run.process_name);
+    if (latest?.id !== input.bootstrapRunId) {
+      throw new Error(
+        `Sync Bootstrap run ${input.bootstrapRunId} is not the current run`,
+      );
+    }
+    if (
+      run.source_polling_run_id !== input.expectedSourcePollingRunId ||
+      run.target_polling_run_id !== input.expectedTargetPollingRunId
+    ) {
+      throw new Error('Bootstrap review snapshot versions do not match');
     }
     return {
       ...run,
@@ -2933,21 +3049,24 @@ class SqliteAppPersistence implements AppPersistence {
     if (
       run === undefined ||
       run.source_polling_run_id === null ||
-      run.target_polling_run_id === null ||
-      this.syncBootstrapNeedsReview(
-        bootstrapRunId,
-        run.source_polling_run_id,
-        run.target_polling_run_id,
-      )
+      run.target_polling_run_id === null
     ) {
       return;
     }
+    const needsReview = this.syncBootstrapNeedsReview(
+      bootstrapRunId,
+      run.source_polling_run_id,
+      run.target_polling_run_id,
+    );
     this.database.prepare(`
       UPDATE sync_bootstrap_runs
-      SET status = 'AWAITING_ACTIVATION'
+      SET status = ?
       WHERE id = ?
-        AND status = 'AWAITING_REVIEW'
-    `).run(bootstrapRunId);
+        AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
+    `).run(
+      needsReview ? 'AWAITING_REVIEW' : 'AWAITING_ACTIVATION',
+      bootstrapRunId,
+    );
   }
 
   public listLatestSyncLogs(

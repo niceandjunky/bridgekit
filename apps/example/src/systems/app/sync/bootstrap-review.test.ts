@@ -9,7 +9,7 @@ import {
 import {
   activateBootstrapReview,
   approveBootstrapMapping,
-  classifyBootstrapLearningOnly,
+  classifyBootstrapTargetOnly,
   rejectBootstrapPairing,
 } from './bootstrap-review.js';
 import { runEmployeeBootstrap } from './employee-bootstrap.js';
@@ -60,6 +60,8 @@ describe('bootstrap review', () => {
 
     const result = approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       sourceSystemRecordId: '1',
       targetSystemRecordId: 'learning-generated-42',
       reviewer: 'operator@example.com',
@@ -70,6 +72,7 @@ describe('bootstrap review', () => {
       resolvedCaseCount: 2,
       sourceSystemRecordId: '1',
       targetSystemRecordId: 'learning-generated-42',
+      remainingPairings: [],
     });
     expect(database.prepare(`
       SELECT state, decision, reviewer, decision_reason,
@@ -137,6 +140,8 @@ describe('bootstrap review', () => {
 
     rejectBootstrapPairing(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       sourceSystemRecordId: '8',
       targetSystemRecordId: 'learning-generated-8',
       reviewer: 'reviewer',
@@ -191,8 +196,10 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    classifyBootstrapLearningOnly(database, {
+    classifyBootstrapTargetOnly(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       targetSystemRecordId: 'learning-only-3',
       classification: 'UNMANAGED',
       reviewer: 'operator',
@@ -216,7 +223,7 @@ describe('bootstrap review', () => {
     };
     expect(reviewCase).toMatchObject({
       state: 'RESOLVED',
-      decision: 'CLASSIFY_LEARNING_ONLY',
+      decision: 'CLASSIFY_TARGET_ONLY',
       decision_reason:
         'Learning is not exclusively owned by this process.',
       reviewer: 'operator',
@@ -229,6 +236,44 @@ describe('bootstrap review', () => {
       staleLabel: 'LAST_OBSERVED_CANDIDATE_EVIDENCE',
       approvedClassification: 'UNMANAGED',
     });
+
+    database.prepare(`
+      UPDATE sync_bootstrap_review_cases
+      SET decision = 'CLASSIFY_LEARNING_ONLY'
+      WHERE id = (
+        SELECT id
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+          AND external_id = 'learning-only-3'
+      )
+    `).run(report.bootstrapRunId);
+    await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: report.bootstrapRunId,
+      syncRunId: report.syncRunId,
+      hrEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('completed source snapshot should be reused');
+        },
+      },
+      learningEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('completed target snapshot should be reused');
+        },
+      },
+      allowEmptySnapshot: true,
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(JSON.parse((database.prepare(`
+      SELECT proposal
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND external_id = 'learning-only-3'
+    `).get(report.bootstrapRunId) as { proposal: string }).proposal))
+      .toMatchObject({
+        approvedClassification: 'UNMANAGED',
+      });
   });
 
   it('refreshes HR independently and invalidates only the snapshot approval', async () => {
@@ -268,13 +313,17 @@ describe('bootstrap review', () => {
     });
     approveBootstrapMapping(database, {
       bootstrapRunId: initial.bootstrapRunId,
+      expectedSourcePollingRunId: initial.sourcePollingRunId,
+      expectedTargetPollingRunId: initial.targetPollingRunId,
       sourceSystemRecordId: '9',
       targetSystemRecordId: 'learning-generated-9',
       reviewer: 'operator',
       reason: 'Identity verified.',
     });
-    classifyBootstrapLearningOnly(database, {
+    classifyBootstrapTargetOnly(database, {
       bootstrapRunId: initial.bootstrapRunId,
+      expectedSourcePollingRunId: initial.sourcePollingRunId,
+      expectedTargetPollingRunId: initial.targetPollingRunId,
       targetSystemRecordId: 'learning-only-retained',
       classification: 'UNMANAGED',
       reviewer: 'ownership-operator',
@@ -371,7 +420,7 @@ describe('bootstrap review', () => {
     `).get(initial.bootstrapRunId)).toEqual({
       state: 'RESOLVED',
       approval_valid: 1,
-      decision: 'CLASSIFY_LEARNING_ONLY',
+      decision: 'CLASSIFY_TARGET_ONLY',
     });
   });
 
@@ -403,6 +452,8 @@ describe('bootstrap review', () => {
     });
     approveBootstrapMapping(database, {
       bootstrapRunId: initial.bootstrapRunId,
+      expectedSourcePollingRunId: initial.sourcePollingRunId,
+      expectedTargetPollingRunId: initial.targetPollingRunId,
       sourceSystemRecordId: '10',
       targetSystemRecordId: 'learning-generated-10',
       reviewer: 'operator',
@@ -474,6 +525,8 @@ describe('bootstrap review', () => {
     const initial = await runEmployeeBootstrap(options);
     approveBootstrapMapping(database, {
       bootstrapRunId: initial.bootstrapRunId,
+      expectedSourcePollingRunId: initial.sourcePollingRunId,
+      expectedTargetPollingRunId: initial.targetPollingRunId,
       sourceSystemRecordId: '12',
       targetSystemRecordId: 'learning-generated-12',
       reviewer: 'operator',
@@ -506,6 +559,68 @@ describe('bootstrap review', () => {
       approval_valid: 1,
       decision: 'APPROVE_MAPPING',
     });
+  });
+
+  it('rejects decisions submitted for a superseded Bootstrap run', async () => {
+    const database = createDatabase();
+    const historical = await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: 'historical-reviewable-run',
+      syncRunId: 'historical-reviewable-sync',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 121,
+          employeeId: 'EMP-121',
+          firstName: 'Historical',
+          lastName: 'Review',
+          email: 'historical-source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'historical-learning-121',
+          employeeId: 'EMP-121',
+          firstName: 'Historical',
+          lastName: 'Review',
+          email: 'historical-target@example.com',
+        }],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+    await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: 'current-reviewable-run',
+      syncRunId: 'current-reviewable-sync',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 122,
+          employeeId: 'EMP-122',
+          firstName: 'Current',
+          lastName: 'Review',
+          email: 'current-source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'current-learning-122',
+          employeeId: 'EMP-122',
+          firstName: 'Current',
+          lastName: 'Review',
+          email: 'current-target@example.com',
+        }],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(() => approveBootstrapMapping(database, {
+      bootstrapRunId: historical.bootstrapRunId,
+      expectedSourcePollingRunId: historical.sourcePollingRunId,
+      expectedTargetPollingRunId: historical.targetPollingRunId,
+      sourceSystemRecordId: '121',
+      targetSystemRecordId: 'historical-learning-121',
+      reviewer: 'identity-operator',
+      reason: 'This older run is no longer selected.',
+    })).toThrow('is not the current run');
   });
 
   it('retains all pairing decisions for one multi-candidate HR record', async () => {
@@ -542,20 +657,88 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    approveBootstrapMapping(database, {
-      bootstrapRunId: report.bootstrapRunId,
-      sourceSystemRecordId: '13',
-      targetSystemRecordId: 'learning-generated-13-a',
-      reviewer: 'mapping-operator',
-      reason: 'A is the generated target record.',
-    });
     rejectBootstrapPairing(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       sourceSystemRecordId: '13',
       targetSystemRecordId: 'learning-generated-13-b',
       reviewer: 'mapping-operator',
       reason: 'B is a different person.',
     });
+    expect(database.prepare(`
+      SELECT state, decision, approval_valid
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND system_id = 'system-hr'
+        AND external_id = '13'
+    `).get(report.bootstrapRunId)).toEqual({
+      state: 'OPEN',
+      decision: 'REJECT_PAIRING',
+      approval_valid: 0,
+    });
+    const refreshed = await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: report.bootstrapRunId,
+      syncRunId: 'multi-candidate-refresh',
+      refreshSnapshot: 'source',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 13,
+          employeeId: 'EMP-13',
+          firstName: 'Multi',
+          lastName: 'Candidate',
+          email: 'source@example.com',
+          department: 'Engineering',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('target should not be repolled');
+        },
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+    const refreshedCase = database.prepare(`
+      SELECT proposal
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND system_id = 'system-hr'
+        AND external_id = '13'
+    `).get(report.bootstrapRunId) as { proposal: string };
+    expect(JSON.parse(refreshedCase.proposal))
+      .not.toHaveProperty('pairingDecisions');
+    const refreshedRejection = rejectBootstrapPairing(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: refreshed.sourcePollingRunId,
+      expectedTargetPollingRunId: refreshed.targetPollingRunId,
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-b',
+      reviewer: 'mapping-operator',
+      reason: 'B is still a different person.',
+    });
+    expect(refreshedRejection.remainingPairings).toEqual([{
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-a',
+    }]);
+    approveBootstrapMapping(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: refreshed.sourcePollingRunId,
+      expectedTargetPollingRunId: refreshed.targetPollingRunId,
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-a',
+      reviewer: 'mapping-operator',
+      reason: 'A is the generated target record.',
+    });
+    expect(() => approveBootstrapMapping(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: refreshed.sourcePollingRunId,
+      expectedTargetPollingRunId: refreshed.targetPollingRunId,
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-b',
+      reviewer: 'mapping-operator',
+      reason: 'B is also a possible generated target record.',
+    })).toThrow('already has a different approved generated-ID mapping');
 
     const sourceCase = database.prepare(`
       SELECT state, decision, approval_valid, proposal
@@ -580,13 +763,13 @@ describe('bootstrap review', () => {
       pairingDecisions: [
         {
           sourceSystemRecordId: '13',
-          targetSystemRecordId: 'learning-generated-13-a',
-          decision: 'APPROVE_MAPPING',
+          targetSystemRecordId: 'learning-generated-13-b',
+          decision: 'REJECT_PAIRING',
         },
         {
           sourceSystemRecordId: '13',
-          targetSystemRecordId: 'learning-generated-13-b',
-          decision: 'REJECT_PAIRING',
+          targetSystemRecordId: 'learning-generated-13-a',
+          decision: 'APPROVE_MAPPING',
         },
       ],
     });
@@ -649,13 +832,17 @@ describe('bootstrap review', () => {
       .toThrow('unresolved bootstrap review cases');
     approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       sourceSystemRecordId: '11',
       targetSystemRecordId: 'learning-generated-11',
       reviewer: 'identity-operator',
       reason: 'Pairing verified.',
     });
-    classifyBootstrapLearningOnly(database, {
+    classifyBootstrapTargetOnly(database, {
       bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
       targetSystemRecordId: 'learning-only-11',
       classification: 'UNMANAGED',
       reviewer: 'ownership-operator',
