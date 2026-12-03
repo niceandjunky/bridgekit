@@ -129,8 +129,8 @@ describe('Deduplication', () => {
       addToDeduplicationCache(db, 'payroll', 'event-123');
 
       // Check source event - should be duplicate
-      const hrResult = checkDeduplication(db, 'source', 'event-123');
-      expect(hrResult.isDuplicate).toBe(true);
+      const sourceResult = checkDeduplication(db, 'source', 'event-123');
+      expect(sourceResult.isDuplicate).toBe(true);
 
       // Check payroll event - should also be duplicate
       const payrollResult = checkDeduplication(db, 'payroll', 'event-123');

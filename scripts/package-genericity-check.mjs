@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const PACKAGE_PATHS = ['packages/engine', 'packages/baseline'];
 const FORBIDDEN_TERM_PATTERN =
-  /\b(person|employee|hr|learning|zellis|cornerstone)\b/giu;
+  /(?<![A-Za-z0-9])(person|employee|hr|learning|zellis|cornerstone)(?![A-Za-z0-9])/giu;
 
 export function findForbiddenTerms(contents) {
   return [...contents.matchAll(FORBIDDEN_TERM_PATTERN)].map(match => {

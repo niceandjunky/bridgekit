@@ -6,10 +6,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { findForbiddenTerms } from './package-genericity-check.mjs';
 
 const scriptPath = fileURLToPath(
   new URL('./package-genericity-check.mjs', import.meta.url),
+);
+const { findForbiddenTerms } = await import(
+  new URL('./package-genericity-check.mjs', import.meta.url).href
 );
 const fixtureDirectories: string[] = [];
 
@@ -46,9 +48,15 @@ afterEach(() => {
 
 describe('package genericity matcher', () => {
   it('finds forbidden whole words case-insensitively with locations', () => {
-    expect(findForbiddenTerms('allowed\nPerson used by ZELLIS\n')).toEqual([
+    expect(
+      findForbiddenTerms(
+        'allowed\nPerson used by ZELLIS\nCLASSIFY_LEARNING_ONLY employee_id\n',
+      ),
+    ).toEqual([
       { column: 1, line: 2, term: 'person' },
       { column: 16, line: 2, term: 'zellis' },
+      { column: 10, line: 3, term: 'learning' },
+      { column: 24, line: 3, term: 'employee' },
     ]);
   });
 

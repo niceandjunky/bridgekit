@@ -47,13 +47,13 @@ describe('TARLogger', () => {
         id: randomUUID(),
       };
 
-      logger.logTrigger(db, transactionId, 'source', 'new-record', 'emp-123', payload);
+      logger.logTrigger(db, transactionId, 'source', 'new-record', 'rec-123', payload);
 
       const row = db.prepare('SELECT * FROM triggers WHERE id = ?').get<SqliteRow>(transactionId)!;
       expect(row).toBeDefined();
       expect(row.source_system).toBe('source');
       expect(row.event_type).toBe('new-record');
-      expect(row.source_id).toBe('emp-123');
+      expect(row.source_id).toBe('rec-123');
       expect(row.status).toBe('pending');
       expect(row.idempotency_key).toBe(`${transactionId}#trigger`);
     });
