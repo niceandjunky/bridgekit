@@ -116,6 +116,30 @@ cp .data/app.db .data/app.db.backup.$(date +%Y%m%d-%H%M%S)
 
 Pending migrations run at startup. Migration 12 removed obsolete Core shipping metadata while preserving TAR, mapping, and retry records.
 
+## Sync Bootstrap operator review
+
+The operator CLI is a presentation adapter for the Engine-owned Sync Bootstrap
+lifecycle. Review mutations must use `SyncBootstrapOperatorService`; the CLI
+does not update Bootstrap tables directly. Approve and reject operations submit
+an exact source and target System Record ID pairing. Target-only records use a
+separate classification operation, currently limited to `UNMANAGED`.
+
+Every decision includes reviewer identity, a non-blank reason, the selected
+Bootstrap run, and the exact source and target snapshot IDs inspected by the
+operator. Persistence rechecks that the run is current, the case and pairing
+are current, and the submitted snapshot IDs still match before recording
+anything. Refresh invalidates pairing decisions made from changed snapshots;
+their stale per-pairing state is removed from the current proposal and cannot
+count toward the new review.
+
+Multi-candidate cases retain a decision for every candidate pairing. At most
+one pairing may be approved, and all unselected pairings must be rejected. The
+run remains reviewable until every current required case is resolved with a
+valid decision and snapshot version. It then advances to
+`AWAITING_ACTIVATION`; a later invalidating refresh returns it to review rather
+than silently permitting activation. Concrete CLI examples are in the
+[example client guide](../../apps/example/README.md).
+
 ## Worker lifecycle
 
 Bootstrap schedules:

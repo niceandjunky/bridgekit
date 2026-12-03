@@ -396,6 +396,19 @@ interface BootstrapPairingDecision {
   reviewedAt: string;
 }
 
+function currentBootstrapPairingDecisions(
+  proposal: Record<string, unknown>,
+  run: ReviewableBootstrapRun,
+): BootstrapPairingDecision[] {
+  const decisions = Array.isArray(proposal.pairingDecisions)
+    ? proposal.pairingDecisions as BootstrapPairingDecision[]
+    : [];
+  return decisions.filter((entry) =>
+    entry.sourcePollingRunId === run.source_polling_run_id &&
+    entry.targetPollingRunId === run.target_polling_run_id
+  );
+}
+
 function addBootstrapPairingDecision(
   reviewCase: BootstrapPairingReviewCase,
   decision: BootstrapPairingDecision,
@@ -409,10 +422,8 @@ function addBootstrapPairingDecision(
   const proposal = JSON.parse(
     reviewCase.proposal,
   ) as Record<string, unknown>;
-  const prior = Array.isArray(proposal.pairingDecisions)
-    ? proposal.pairingDecisions as BootstrapPairingDecision[]
-    : [];
-  const otherApproval = prior.find((entry) =>
+  const currentDecisions = currentBootstrapPairingDecisions(proposal, run);
+  const otherApproval = currentDecisions.find((entry) =>
     entry.decision === 'APPROVE_MAPPING' &&
     (
       entry.sourceSystemRecordId !== decision.sourceSystemRecordId ||
@@ -425,7 +436,7 @@ function addBootstrapPairingDecision(
     );
   }
   const decisions = [
-    ...prior.filter((entry) =>
+    ...currentDecisions.filter((entry) =>
       entry.sourceSystemRecordId !== decision.sourceSystemRecordId ||
       entry.targetSystemRecordId !== decision.targetSystemRecordId
     ),
@@ -2130,6 +2141,23 @@ class SqliteAppPersistence implements AppPersistence {
       }
       this.database.prepare(`
         UPDATE sync_bootstrap_review_cases
+        SET proposal = json_remove(proposal, '$.pairingDecisions'),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE bootstrap_run_id = ?
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+          AND approval_valid = 0
+          AND (
+            approved_source_polling_run_id IS NOT ?
+            OR approved_target_polling_run_id IS NOT ?
+          )
+      `).run(
+        report.bootstrapRunId,
+        report.sourcePollingRunId,
+        report.targetPollingRunId,
+      );
+      this.database.prepare(`
+        UPDATE sync_bootstrap_review_cases
         SET state = CASE approval_valid
           WHEN 1 THEN 'RESOLVED'
           ELSE 'OPEN'
@@ -2367,8 +2395,8 @@ class SqliteAppPersistence implements AppPersistence {
       for (const reviewCase of updatedCases) {
         const proposal = JSON.parse(
           reviewCase.proposal,
-        ) as { pairingDecisions?: BootstrapPairingDecision[] };
-        const decisions = proposal.pairingDecisions ?? [];
+        ) as Record<string, unknown>;
+        const decisions = currentBootstrapPairingDecisions(proposal, run);
         for (const candidateId of
           JSON.parse(reviewCase.candidate_ids) as string[]) {
           const pairing = reviewCase.system_id === run.source_system_id

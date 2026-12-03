@@ -639,10 +639,54 @@ describe('bootstrap review', () => {
       decision: 'REJECT_PAIRING',
       approval_valid: 0,
     });
+    const refreshed = await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: report.bootstrapRunId,
+      syncRunId: 'multi-candidate-refresh',
+      refreshSnapshot: 'source',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 13,
+          employeeId: 'EMP-13',
+          firstName: 'Multi',
+          lastName: 'Candidate',
+          email: 'source@example.com',
+          department: 'Engineering',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('target should not be repolled');
+        },
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+    const refreshedCase = database.prepare(`
+      SELECT proposal
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND system_id = 'system-hr'
+        AND external_id = '13'
+    `).get(report.bootstrapRunId) as { proposal: string };
+    expect(JSON.parse(refreshedCase.proposal))
+      .not.toHaveProperty('pairingDecisions');
+    const refreshedRejection = rejectBootstrapPairing(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: refreshed.sourcePollingRunId,
+      expectedTargetPollingRunId: refreshed.targetPollingRunId,
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-b',
+      reviewer: 'mapping-operator',
+      reason: 'B is still a different person.',
+    });
+    expect(refreshedRejection.remainingPairings).toEqual([{
+      sourceSystemRecordId: '13',
+      targetSystemRecordId: 'learning-generated-13-a',
+    }]);
     approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
-      expectedSourcePollingRunId: report.sourcePollingRunId,
-      expectedTargetPollingRunId: report.targetPollingRunId,
+      expectedSourcePollingRunId: refreshed.sourcePollingRunId,
+      expectedTargetPollingRunId: refreshed.targetPollingRunId,
       sourceSystemRecordId: '13',
       targetSystemRecordId: 'learning-generated-13-a',
       reviewer: 'mapping-operator',
@@ -650,8 +694,8 @@ describe('bootstrap review', () => {
     });
     expect(() => approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
-      expectedSourcePollingRunId: report.sourcePollingRunId,
-      expectedTargetPollingRunId: report.targetPollingRunId,
+      expectedSourcePollingRunId: refreshed.sourcePollingRunId,
+      expectedTargetPollingRunId: refreshed.targetPollingRunId,
       sourceSystemRecordId: '13',
       targetSystemRecordId: 'learning-generated-13-b',
       reviewer: 'mapping-operator',

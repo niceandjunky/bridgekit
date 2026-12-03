@@ -399,13 +399,10 @@ export async function runBootstrapCli(
             connections,
           ),
         );
-        const options = bootstrapRunId === undefined
-          ? {}
-          : { bootstrapRunId };
         io.out(formatBootstrapRefresh(await service.refresh(
           PROCESS_NAME,
           snapshot,
-          options,
+          selectedRunOptions,
         )));
         return 0;
       } finally {
@@ -417,13 +414,14 @@ export async function runBootstrapCli(
     );
     try {
       const service = new SyncBootstrapOperatorService(persistence);
-      const options = bootstrapRunId === undefined
-        ? {}
-        : { bootstrapRunId };
       if (command === 'status') {
-        io.out(formatBootstrapStatus(service.getStatus(PROCESS_NAME, options)));
+        io.out(formatBootstrapStatus(
+          service.getStatus(PROCESS_NAME, selectedRunOptions),
+        ));
       } else {
-        io.out(formatBootstrapCases(service.listCases(PROCESS_NAME, options)));
+        io.out(formatBootstrapCases(
+          service.listCases(PROCESS_NAME, selectedRunOptions),
+        ));
       }
       return 0;
     } finally {
