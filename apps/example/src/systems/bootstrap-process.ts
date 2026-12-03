@@ -16,7 +16,9 @@ import {
 const PROCESS_NAME = 'hr-employees-learning';
 
 export async function processSyncBootstrap(
-  database: SyncBootstrapPersistence,
+  database: SyncBootstrapPersistence & {
+    readonly sync: SyncPersistenceModule;
+  },
   connections: SystemConnections,
 ): Promise<void> {
   const previous = database.getLatestSyncBootstrapRun(

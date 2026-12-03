@@ -62,6 +62,7 @@ import type {
   SyncBootstrapInspectionReviewCounts,
   SyncBootstrapInspectionRun,
   SyncBootstrapInspectionSchedule,
+  SyncBootstrapActivationContribution,
   SyncBootstrapActivationRecordResult,
   SyncBootstrapPairing,
   InspectSyncBootstrapInput,
@@ -1144,7 +1145,7 @@ export function checkAppPersistenceHealth(
 }
 
 class SqliteSyncPersistenceModule implements SyncPersistenceModule {
-  private readonly contributions: SyncPersistenceContributions;
+  private contributions: SyncPersistenceContributions;
 
   public constructor(
     private readonly database: Database.Database,
@@ -1152,6 +1153,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     contributions: SyncPersistenceContributions,
   ) {
     this.contributions = contributions;
+  }
+
+  public registerBootstrapActivation(
+    contribution: SyncBootstrapActivationContribution,
+  ): void {
+    this.contributions = {
+      ...this.contributions,
+      bootstrapActivation: contribution,
+    };
   }
 
   public inspectBootstrap(
@@ -1352,6 +1362,40 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         processName: command.processName,
         bootstrapRunId: command.bootstrapRunId,
       });
+    }
+    if (command.kind === 'COMPLETE_BOOTSTRAP') {
+      return this.database.transaction(() => {
+        const inspection = this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+        this.assertRevision(inspection, command.expectedRevision);
+        if (inspection.phase !== 'BOOTSTRAPPING') {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
+              `${inspection.phase} and cannot complete`,
+          );
+        }
+        if (
+          command.report.bootstrapRunId !== command.bootstrapRunId ||
+          command.report.processName !== command.processName ||
+          command.report.syncRunId !== inspection.syncRunId ||
+          command.report.sourceSystemId !== inspection.sourceSystemId ||
+          command.report.targetSystemId !== inspection.targetSystemId
+        ) {
+          throw new SyncPersistenceCommandError(
+            'CORRUPT_STATE',
+            `Bootstrap completion contribution returned mismatched ` +
+              'authoritative identities',
+          );
+        }
+        this.persistence.completeSyncBootstrap(command.report);
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      })();
     }
     if (command.kind === 'FAIL_BOOTSTRAP') {
       return this.database.transaction(() => {

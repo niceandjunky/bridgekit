@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
 import { initializeDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
 import { SyncScheduleService } from '../../../../../../packages/engine/src/sync/schedule.js';
@@ -39,6 +39,49 @@ describe('employee Sync Bootstrap', () => {
     databases.push(database);
     return database;
   }
+
+  it('executes startup and completion through the Sync command module', async () => {
+    const database = createDatabase();
+    const execute = vi.spyOn(database.sync, 'execute');
+
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+        }],
+      },
+    });
+
+    expect(database.sync.inspectBootstrap({
+      processName: 'hr-employees-learning',
+      bootstrapRunId: report.bootstrapRunId,
+    })).toMatchObject({
+      phase: 'AWAITING_ACTIVATION',
+      sourceSnapshotId: report.sourcePollingRunId,
+      targetSnapshotId: report.targetPollingRunId,
+    });
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'BEGIN_BOOTSTRAP',
+      bootstrapRunId: report.bootstrapRunId,
+    }));
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'COMPLETE_BOOTSTRAP',
+      bootstrapRunId: report.bootstrapRunId,
+    }));
+  });
 
   it('persists a dry-run report and blocks normal claims', async () => {
     const database = createDatabase();
@@ -186,6 +229,7 @@ describe('employee Sync Bootstrap', () => {
 
   it('requires both complete snapshots before reconciliation', async () => {
     const database = createDatabase();
+    const execute = vi.spyOn(database.sync, 'execute');
 
     await expect(runEmployeeBootstrap({
       appDatabase: database,
@@ -222,6 +266,11 @@ describe('employee Sync Bootstrap', () => {
     expect(database.prepare(
       'SELECT COUNT(*) AS count FROM actions',
     ).get()).toEqual({ count: 0 });
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'FAIL_BOOTSTRAP',
+      message:
+        'Learning employee polling failed: Learning page 2 unavailable',
+    }));
   });
 
   it('normalizes nullable optional fields from a Learning snapshot', async () => {
@@ -882,6 +931,32 @@ describe('employee Sync Bootstrap', () => {
     expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
       false,
     );
+  });
+
+  it('activates through the Sync command module', async () => {
+    const database = createDatabase();
+    const report = await runEmployeeBootstrap({
+      appDatabase: database,
+      contractRegistry: getPersonEmployeeRegistry(),
+      allowEmptySnapshot: true,
+      hrEmployeeSource: { listEmployees: () => [] },
+      learningEmployeeSource: { listEmployees: () => [] },
+    });
+    const execute = vi.spyOn(database.sync, 'execute');
+
+    activateEmployeeBootstrap(database, {
+      bootstrapRunId: report.bootstrapRunId,
+      expectedSourcePollingRunId: report.sourcePollingRunId,
+      expectedTargetPollingRunId: report.targetPollingRunId,
+      maximumSnapshotAgeMs: 60_000,
+      reviewer: 'command-operator',
+      reason: 'Activate through the deep Sync command.',
+    });
+
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'ACTIVATE_BOOTSTRAP',
+      bootstrapRunId: report.bootstrapRunId,
+    }));
   });
 
   it('reviews partial name evidence without auto-mapping', async () => {
