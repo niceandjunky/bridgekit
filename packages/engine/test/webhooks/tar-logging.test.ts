@@ -21,20 +21,18 @@ import {
   type ProcessReaction,
 } from '../../src/contracts/process-reaction.js';
 import {
-  createBridgekitProcessReactionRegistry,
-} from '../../../../apps/example/src/systems/contribution.js';
+  createFixtureActionOperationRegistry,
+  createFixtureProcessReactionRegistry,
+  getFixtureRegistry,
+} from '../support/fixture-contracts.js';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
 import { ActionDelivery } from '../../src/webhooks/action-delivery.js';
 import {
-  createPersonEmployeeActionOperationRegistry,
-  getPersonEmployeeRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
-import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
+  fixtureEntityPersistence,
+} from '../support/fixture-persistence.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 const registeredAdapters: Array<{
@@ -62,8 +60,8 @@ function createProcessReactionRegistry(): ProcessReactionRegistry {
 function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
-    getPersonEmployeeRegistry(),
-    personEmployeeEntityPersistence,
+    getFixtureRegistry(),
+    fixtureEntityPersistence,
   );
 }
 
@@ -92,15 +90,15 @@ interface ResultRow {
 
 const testAdapter: ProcessReaction = {
   name: 'tar-logging-test-adapter',
-  targetSystem: 'cornerstone',
+  targetSystem: 'archive',
   async prepare(trigger) {
     return trigger.payload;
   },
   transform() {
     return {
-      operation: 'learning.createEmployee',
+      operation: 'destination.createProfile',
       payload: {
-        employeeId: 'emp-123',
+        recordKey: 'emp-123',
         firstName: 'Jane',
         lastName: 'Doe',
         email: 'jane.doe@example.com',
@@ -112,14 +110,14 @@ const testAdapter: ProcessReaction = {
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
     specversion: '1.0',
-    type: 'com.hr.employee.joined',
-    source: 'https://example.com/hr',
+    type: 'com.origin.profile.joined',
+    source: 'https://example.com/origin',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
     data: {
       id: 123,
-      employeeId: 'emp-123',
+      recordKey: 'emp-123',
       firstName: 'Jane',
       lastName: 'Doe',
       email: 'jane.doe@example.com',
@@ -139,7 +137,7 @@ describe('TAR Logging', () => {
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeAll(() => {
-    registerAdapter('hr', 'new-employee-joins', testAdapter);
+    registerAdapter('origin', 'record-created', testAdapter);
   });
 
   beforeEach(() => {
@@ -149,7 +147,7 @@ describe('TAR Logging', () => {
 
     const config: WebhookHandlerConfig = {
       webhookSecrets: {
-        hr: TEST_SECRET,
+        origin: TEST_SECRET,
       },
     };
 
@@ -170,8 +168,8 @@ describe('TAR Logging', () => {
   async function ingest(event: Record<string, unknown>) {
     const signature = signPayload(event, TEST_SECRET);
     return handler.handleWebhook(
-      'hr',
-      'new-employee-joins',
+      'origin',
+      'record-created',
       event,
       JSON.stringify(event),
       signature,
@@ -181,13 +179,15 @@ describe('TAR Logging', () => {
   async function processTriggers() {
     const processed = await new TriggerProcessor(db, {
       appClient: new MockAppClient(),
-      operationRegistry: createPersonEmployeeActionOperationRegistry(),
-      processReactionRegistry: createBridgekitProcessReactionRegistry(undefined, createProcessReactionRegistry()),
-      entityPersistence: personEmployeeEntityPersistence,
+      operationRegistry: createFixtureActionOperationRegistry(),
+      processReactionRegistry: createFixtureProcessReactionRegistry(
+        createProcessReactionRegistry(),
+      ),
+      entityPersistence: fixtureEntityPersistence,
     }).processPending();
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
-      operationRegistry: createPersonEmployeeActionOperationRegistry(),
+      operationRegistry: createFixtureActionOperationRegistry(),
       deliver: async () => ({
         status: 'success',
         transportMetadata: { httpStatus: 200, body: {} },
@@ -208,8 +208,8 @@ describe('TAR Logging', () => {
         .prepare('SELECT * FROM triggers WHERE id = ?')
         .get(transactionId) as TriggerRow | undefined;
       expect(trigger).toBeDefined();
-      expect(trigger!.source_system).toBe('hr');
-      expect(trigger!.event_type).toBe('new-employee-joins');
+      expect(trigger!.source_system).toBe('origin');
+      expect(trigger!.event_type).toBe('record-created');
       expect(trigger!.status).toBe('pending');
 
       // Action and Result are produced by the TriggerProcessor
@@ -224,7 +224,7 @@ describe('TAR Logging', () => {
         .prepare('SELECT * FROM actions WHERE transaction_id = ?')
         .get(transactionId) as ActionRow | undefined;
       expect(action).toBeDefined();
-      expect(action!.target_system).toBe('cornerstone');
+      expect(action!.target_system).toBe('archive');
       expect(action!.action_index).toBe(0);
 
       const result = db
@@ -287,10 +287,10 @@ describe('TAR Logging', () => {
       expect(actions.length).toBe(2);
 
       const action = actions.find(
-        (candidate) => (candidate as { target_system: string }).target_system === 'cornerstone',
+        (candidate) => (candidate as { target_system: string }).target_system === 'archive',
       ) as ActionRow | undefined;
       expect(action).toBeDefined();
-      expect(action!.target_system).toBe('cornerstone');
+      expect(action!.target_system).toBe('archive');
       expect(action!.created_at).toBeDefined();
     });
 

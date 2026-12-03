@@ -16,12 +16,13 @@ import {
   createActionDeliveryDriverRegistry,
 } from '../../src/contracts/action-delivery-driver.js';
 import {
-  learningActionDeliveryDriverContributions,
-} from '../../../../apps/example/src/drivers/cornerstone/action-delivery-drivers.js';
-import { LearningApiDriver } from '../../../../apps/example/src/drivers/cornerstone/learning-client.js';
+  fixtureDriverContributions as destinationActionDeliveryDriverContributions,
+  FixtureApiDriver,
+} from '../support/fixture-drivers.js';
 import {
-  createPersonEmployeeActionOperationRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
+  createFixtureActionOperationRegistry,
+  getFixtureRegistry,
+} from '../support/fixture-contracts.js';
 import {
   AppDatabaseClient,
   AppClientError,
@@ -35,15 +36,12 @@ import {
 } from '../../src/webhooks/action-delivery.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
-  getPersonEmployeeRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
+  fixtureEntityPersistence,
+} from '../support/fixture-persistence.js';
 import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
-import {
-  activateEmployeeBootstrap,
-  runEmployeeBootstrap,
-} from '../../../../apps/example/src/systems/app/sync/employee-bootstrap.js';
+  activateFixtureBootstrap,
+  runFixtureBootstrap,
+} from '../support/fixture-bootstrap.js';
 
 describe('ActionDelivery', () => {
   let db: DatabaseConnection;
@@ -51,7 +49,7 @@ describe('ActionDelivery', () => {
 
   beforeEach(() => {
     db = initializeDatabase(':memory:');
-    operationRegistry = createPersonEmployeeActionOperationRegistry();
+    operationRegistry = createFixtureActionOperationRegistry();
   });
 
   afterEach(() => {
@@ -77,19 +75,19 @@ describe('ActionDelivery', () => {
     } = {},
   ): string {
     const transactionId = options.transactionId ?? randomUUID();
-    logger.logTrigger(db, transactionId, 'hr', 'created', transactionId, {});
+    logger.logTrigger(db, transactionId, 'origin', 'created', transactionId, {});
     logger.logAction(
       db,
       transactionId,
       0,
-      options.targetSystem ?? 'learning',
+      options.targetSystem ?? 'destination',
       options.payload ?? {
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      options.operation ?? 'learning.createEmployee',
+      options.operation ?? 'destination.createProfile',
       options.targetId,
       options.mappingIntent,
     );
@@ -111,7 +109,7 @@ describe('ActionDelivery', () => {
           status: 'success',
           transportMetadata: {
             httpStatus: 201,
-            body: { id: 'learning-1' },
+            body: { id: 'destination-1' },
           },
         };
       },
@@ -126,7 +124,7 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({
       status: 'SUCCESS',
       delivery_attempts: 1,
-      operation: 'learning.createEmployee',
+      operation: 'destination.createProfile',
     });
     expect(db.prepare(`
       SELECT status, http_status
@@ -152,17 +150,17 @@ describe('ActionDelivery', () => {
   it('settles an ambiguous older generation before delivering its correction', async () => {
     const logger = new TARLogger();
     const oldTransactionId = addAction(logger, {
-      operation: 'learning.updateEmployee',
-      targetId: 'learning-501',
+      operation: 'destination.updateProfile',
+      targetId: 'destination-501',
       payload: { email: 'old@example.com' },
     });
     const observedAt = '2026-11-29T06:00:00.000Z';
     db.recordDesireObservation({
-      entityId: 'entity-employee',
-      internalId: 'employee-501',
-      sourceSystemId: 'system-hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-501',
+      sourceSystemId: 'system-origin',
       sourceExternalId: '501',
-      targetSystemId: 'system-learning',
+      targetSystemId: 'system-destination',
       sourceVersion: { kind: 'timestamp', value: observedAt },
       observedAt,
       completeSnapshot: false,
@@ -171,11 +169,11 @@ describe('ActionDelivery', () => {
     db.linkActionToDesire({
       transactionId: oldTransactionId,
       actionIndex: 0,
-      entityId: 'entity-employee',
-      internalId: 'employee-501',
-      sourceSystemId: 'system-hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-501',
+      sourceSystemId: 'system-origin',
       sourceExternalId: '501',
-      targetSystemId: 'system-learning',
+      targetSystemId: 'system-destination',
       generation: 1,
     });
 
@@ -206,29 +204,29 @@ describe('ActionDelivery', () => {
     await oldDeliveryStarted;
     const correctedAt = '2026-11-30T06:00:00.000Z';
     db.recordDesireObservation({
-      entityId: 'entity-employee',
-      internalId: 'employee-501',
-      sourceSystemId: 'system-hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-501',
+      sourceSystemId: 'system-origin',
       sourceExternalId: '501',
-      targetSystemId: 'system-learning',
+      targetSystemId: 'system-destination',
       sourceVersion: { kind: 'timestamp', value: correctedAt },
       observedAt: correctedAt,
       completeSnapshot: false,
       desiredSignature: 'corrected',
     });
     const correctedTransactionId = addAction(logger, {
-      operation: 'learning.updateEmployee',
-      targetId: 'learning-501',
+      operation: 'destination.updateProfile',
+      targetId: 'destination-501',
       payload: { email: 'corrected@example.com' },
     });
     db.linkActionToDesire({
       transactionId: correctedTransactionId,
       actionIndex: 0,
-      entityId: 'entity-employee',
-      internalId: 'employee-501',
-      sourceSystemId: 'system-hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-501',
+      sourceSystemId: 'system-origin',
       sourceExternalId: '501',
-      targetSystemId: 'system-learning',
+      targetSystemId: 'system-destination',
       generation: 2,
     });
     releaseOldDelivery?.();
@@ -273,17 +271,17 @@ describe('ActionDelivery', () => {
     const logger = new TARLogger();
     const oldTransactionId = addAction(logger, {
       mappingIntent: {
-        entityId: 'entity-employee',
-        internalId: 'employee-504',
-        targetSystem: 'learning',
+        entityId: 'entity-profile',
+        internalId: 'profile-504',
+        targetSystem: 'destination',
       },
     });
     const identity = {
-      entityId: 'entity-employee',
-      internalId: 'employee-504',
-      sourceSystemId: 'system-hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-504',
+      sourceSystemId: 'system-origin',
       sourceExternalId: '504',
-      targetSystemId: 'system-learning',
+      targetSystemId: 'system-destination',
       observedAt: '2026-11-29T06:00:00.000Z',
       completeSnapshot: false,
       desiredSignature: 'old',
@@ -310,7 +308,7 @@ describe('ActionDelivery', () => {
         delivery_phase = 'MAPPING_PERSISTENCE',
         delivery_started_at = '2000-01-01 00:00:00',
         delivery_attempts = 1,
-        delivery_external_id = 'learning-504'
+        delivery_external_id = 'destination-504'
       WHERE transaction_id = ?
     `).run(oldTransactionId);
     db.recordDesireObservation({
@@ -362,11 +360,11 @@ describe('ActionDelivery', () => {
     const logger = new TARLogger();
     const transactionId = addAction(logger);
     const oldObservation = {
-      entityId: 'entity-employee',
-      internalId: 'employee-502',
-      sourceSystemId: 'system-hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-502',
+      sourceSystemId: 'system-origin',
       sourceExternalId: '502',
-      targetSystemId: 'system-learning',
+      targetSystemId: 'system-destination',
       sourceVersion: {
         kind: 'timestamp' as const,
         value: '2026-11-29T06:00:00.000Z',
@@ -379,11 +377,11 @@ describe('ActionDelivery', () => {
     db.linkActionToDesire({
       transactionId,
       actionIndex: 0,
-      entityId: 'entity-employee',
-      internalId: 'employee-502',
-      sourceSystemId: 'system-hr',
+      entityId: 'entity-profile',
+      internalId: 'profile-502',
+      sourceSystemId: 'system-origin',
       sourceExternalId: '502',
-      targetSystemId: 'system-learning',
+      targetSystemId: 'system-destination',
       generation: 1,
     });
     db.recordDesireObservation({
@@ -414,7 +412,7 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({
       status: 'SUPERSEDED',
       transformed_payload: JSON.stringify({
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -495,7 +493,7 @@ describe('ActionDelivery', () => {
     });
   });
 
-  it('delivers a valid registered non-Employee operation', async () => {
+  it('delivers a valid registered non-Profile operation', async () => {
     const logger = new TARLogger();
     const operationRegistry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
@@ -503,7 +501,7 @@ describe('ActionDelivery', () => {
         operation: z.literal('host.provisionMember'),
       })),
       driverInputSchema: z.toJSONSchema(z.object({
-        targetSystem: z.literal('learning'),
+        targetSystem: z.literal('destination'),
         operation: z.literal('host.provisionMember'),
         payload: z.object({ memberId: z.string().min(1) }),
         idempotencyKey: z.string().min(1),
@@ -538,13 +536,13 @@ describe('ActionDelivery', () => {
     const apiRequests: DeliveryRequest[] = [];
     const sqliteRequests: DeliveryRequest[] = [];
     const drivers = new ActionDeliveryDriverRegistry()
-      .register('learning', 'api', {
+      .register('destination', 'api', {
         async deliver(request) {
           apiRequests.push(request);
           return { status: 'success' };
         },
       })
-      .register('learning', 'sqlite', {
+      .register('destination', 'sqlite', {
         async deliver(request) {
           sqliteRequests.push(request);
           return { status: 'success' };
@@ -554,7 +552,7 @@ describe('ActionDelivery', () => {
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      connectionTypes: { learning: 'api' },
+      connectionTypes: { destination: 'api' },
       driverRegistry: drivers,
       mockOutbound: false,
     }).processPending();
@@ -565,16 +563,16 @@ describe('ActionDelivery', () => {
       .get(transactionId)).toEqual({ status: 'SUCCESS' });
   });
 
-  it('registers the Learning SQLite driver from the System Connection', async () => {
+  it('registers the Destination SQLite driver from the System Connection', async () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), 'bridgekit-action-delivery-'),
     );
-    const connectionString = path.join(directory, 'learning.db');
-    const learningDb = new Database(connectionString);
-    learningDb.exec(`
-      CREATE TABLE employees (
+    const connectionString = path.join(directory, 'destination.db');
+    const destinationDb = new Database(connectionString);
+    destinationDb.exec(`
+      CREATE TABLE profiles (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        employeeId TEXT NOT NULL UNIQUE,
+        recordKey TEXT NOT NULL UNIQUE,
         firstName TEXT NOT NULL,
         lastName TEXT NOT NULL,
         email TEXT NOT NULL UNIQUE,
@@ -584,11 +582,11 @@ describe('ActionDelivery', () => {
         active INTEGER NOT NULL DEFAULT 1
       )
     `);
-    learningDb.close();
+    destinationDb.close();
     const logger = new TARLogger();
     const transactionId = addAction(logger, {
       payload: {
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -599,11 +597,11 @@ describe('ActionDelivery', () => {
       await new ActionDelivery(db, {
         appClient: new MockAppClient(),
         operationRegistry,
-        connectionTypes: { learning: 'sqlite' },
+        connectionTypes: { destination: 'sqlite' },
         driverRegistry: createActionDeliveryDriverRegistry(
-          learningActionDeliveryDriverContributions,
+          destinationActionDeliveryDriverContributions,
           {
-            learning: {
+            destination: {
               type: 'sqlite',
               connectionString,
             },
@@ -612,11 +610,11 @@ describe('ActionDelivery', () => {
       }).processPending();
 
       const resultDb = new Database(connectionString);
-      const learningResult = resultDb
-        .prepare('SELECT id, employeeId FROM employees')
+      const destinationResult = resultDb
+        .prepare('SELECT id, recordKey FROM profiles')
         .get();
       resultDb.close();
-      expect(learningResult).toEqual({ id: 1, employeeId: 'employee-1' });
+      expect(destinationResult).toEqual({ id: 1, recordKey: 'profile-1' });
       expect(db.prepare(`
         SELECT status, message
         FROM action_delivery_attempts
@@ -814,10 +812,10 @@ describe('ActionDelivery', () => {
     const logger = new TARLogger();
     const transactionId = addAction(logger);
     const driverRegistry = new ActionDeliveryDriverRegistry().register(
-      'learning',
+      'destination',
       'api',
-      new LearningApiDriver({
-        baseUrl: 'https://learning.example.test/api',
+      new FixtureApiDriver({
+        baseUrl: 'https://destination.example.test/api',
         token: 'secret',
         mockOutbound: true,
       }),
@@ -826,7 +824,7 @@ describe('ActionDelivery', () => {
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      connectionTypes: { learning: 'api' },
+      connectionTypes: { destination: 'api' },
       driverRegistry,
       mockOutbound: true,
     }).processPending();
@@ -849,15 +847,15 @@ describe('ActionDelivery', () => {
   it('persists simulated deactivation success after the Action is durable', async () => {
     const logger = new TARLogger();
     const transactionId = addAction(logger, {
-      operation: 'learning.deactivateEmployee',
-      targetId: 'learning-42',
+      operation: 'destination.deactivateProfile',
+      targetId: 'destination-42',
       payload: {},
     });
     const driverRegistry = new ActionDeliveryDriverRegistry().register(
-      'learning',
+      'destination',
       'api',
-      new LearningApiDriver({
-        baseUrl: 'https://learning.example.test/api',
+      new FixtureApiDriver({
+        baseUrl: 'https://destination.example.test/api',
         token: 'secret',
         mockOutbound: true,
       }),
@@ -866,7 +864,7 @@ describe('ActionDelivery', () => {
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      connectionTypes: { learning: 'api' },
+      connectionTypes: { destination: 'api' },
       driverRegistry,
       mockOutbound: true,
     }).processPending();
@@ -877,7 +875,7 @@ describe('ActionDelivery', () => {
       WHERE transaction_id = ?
     `).get(transactionId)).toEqual({
       status: 'SUCCESS',
-      operation: 'learning.deactivateEmployee',
+      operation: 'destination.deactivateProfile',
     });
     expect(db.prepare(`
       SELECT http_status, response_payload
@@ -886,51 +884,51 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({
       http_status: null,
       response_payload: JSON.stringify({
-        id: 'learning-42',
+        id: 'destination-42',
         mock: true,
       }),
     });
   });
 
-  it('finalizes authoritative Employee absence only after deactivation succeeds', async () => {
+  it('finalizes authoritative Profile absence only after deactivation succeeds', async () => {
     db.close();
     db = initializeDatabase(
       ':memory:',
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
-    const report = await runEmployeeBootstrap({
+    const report = await runFixtureBootstrap({
       appDatabase: db,
-      hrEmployeeSource: {
-        listEmployees: () => [{
+      sourceSnapshot: {
+        listRecords: () => [{
           id: 42,
-          employeeId: 'EMP-42',
+          recordKey: 'EMP-42',
           firstName: 'Absent',
-          lastName: 'Employee',
+          lastName: 'Profile',
           email: 'absent@example.com',
         }],
       },
-      learningEmployeeSource: {
-        listEmployees: () => [{
-          id: 'learning-42',
-          employeeId: 'EMP-42',
+      targetSnapshot: {
+        listRecords: () => [{
+          id: 'destination-42',
+          recordKey: 'EMP-42',
           firstName: 'Absent',
-          lastName: 'Employee',
+          lastName: 'Profile',
           email: 'absent@example.com',
         }],
       },
     });
-    activateEmployeeBootstrap(db, {
+    activateFixtureBootstrap(db, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
       maximumSnapshotAgeMs: 60_000,
       reviewer: 'release-operator',
-      reason: 'Approved mapped employee.',
+      reason: 'Approved mapped profile.',
     });
     const internal = db.prepare(`
       SELECT internal_id FROM mappings
-      WHERE system_id = 'system-hr' AND external_id = '42'
+      WHERE system_id = 'system-origin' AND external_id = '42'
     `).get() as { internal_id: string };
     db.prepare(`
       UPDATE desired_projections
@@ -938,15 +936,15 @@ describe('ActionDelivery', () => {
     `).run();
     const logger = new TARLogger();
     const transactionId = addAction(logger, {
-      operation: 'learning.deactivateEmployee',
-      targetId: 'learning-42',
+      operation: 'destination.deactivateProfile',
+      targetId: 'destination-42',
       payload: {},
       mappingIntent: {
-        entityId: 'entity-employee',
+        entityId: 'entity-profile',
         internalId: internal.internal_id,
-        targetSystem: 'learning',
-        externalId: 'learning-42',
-        sourceSystem: 'hr',
+        targetSystem: 'destination',
+        externalId: 'destination-42',
+        sourceSystem: 'origin',
         sourceExternalId: '42',
       },
     });
@@ -955,19 +953,19 @@ describe('ActionDelivery', () => {
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(
         db,
-        personEmployeeEntityPersistence,
+        fixtureEntityPersistence,
       ),
       operationRegistry,
       deliver: async () => {
         if (attempt++ === 0) {
           return {
             status: 'retryable_failure',
-            message: 'Learning is temporarily unavailable',
+            message: 'Destination is temporarily unavailable',
           };
         }
         return {
           status: 'success',
-          externalId: 'learning-42',
+          externalId: 'destination-42',
         };
       },
     });
@@ -976,14 +974,14 @@ describe('ActionDelivery', () => {
     expect(db.prepare(`
       SELECT state
       FROM mappings
-      WHERE entity_id = 'entity-employee'
+      WHERE entity_id = 'entity-profile'
       ORDER BY system_id
     `).all()).toEqual([
       { state: 'MAPPED' },
       { state: 'MAPPED' },
     ]);
     expect(db.prepare(`
-      SELECT deleted_at FROM employees WHERE id = ?
+      SELECT deleted_at FROM profiles WHERE id = ?
     `).get(internal.internal_id)).toEqual({ deleted_at: null });
 
     await delivery.processPending();
@@ -994,14 +992,14 @@ describe('ActionDelivery', () => {
     expect(db.prepare(`
       SELECT state
       FROM mappings
-      WHERE entity_id = 'entity-employee'
+      WHERE entity_id = 'entity-profile'
       ORDER BY system_id
     `).all()).toEqual([
       { state: 'ARCHIVED' },
       { state: 'ARCHIVED' },
     ]);
     expect(db.prepare(`
-      SELECT deleted_at FROM employees WHERE id = ?
+      SELECT deleted_at FROM profiles WHERE id = ?
     `).get(internal.internal_id)).toMatchObject({
       deleted_at: expect.any(String),
     });
@@ -1019,9 +1017,9 @@ describe('ActionDelivery', () => {
     const logger = new TARLogger();
     const transactionId = addAction(logger, {
       mappingIntent: {
-        entityId: 'entity-employee',
-        internalId: 'employee-1',
-        targetSystem: 'learning',
+        entityId: 'entity-profile',
+        internalId: 'profile-1',
+        targetSystem: 'destination',
       },
     });
     let mappingAttempts = 0;
@@ -1053,10 +1051,10 @@ describe('ActionDelivery', () => {
         deliveries += 1;
         return {
           status: 'success',
-          externalId: 'learning-1',
+          externalId: 'destination-1',
           transportMetadata: {
             httpStatus: 201,
-            body: { id: 'learning-1' },
+            body: { id: 'destination-1' },
           },
         };
       },
@@ -1077,31 +1075,30 @@ describe('ActionDelivery', () => {
       .get(transactionId)).toEqual({ status: 'SUCCESS' });
   });
 
-  it('persists the Learning ID and Delivered Projection after creation', async () => {
+  it('persists the Destination ID and Delivered Projection after creation', async () => {
     db.close();
     db = initializeDatabase(
       ':memory:',
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
-    const report = await runEmployeeBootstrap({
+    const report = await runFixtureBootstrap({
       appDatabase: db,
-      hrEmployeeSource: {
-        listEmployees: () => [{
+      sourceSnapshot: {
+        listRecords: () => [{
           id: 42,
-          employeeId: 'EMP-42',
+          recordKey: 'EMP-42',
           firstName: 'Ada',
           lastName: 'Lovelace',
           email: 'ada@example.com',
         }],
       },
-      learningEmployeeSource: {
-        listEmployees: () => [],
+      targetSnapshot: {
+        listRecords: () => [],
       },
       allowEmptySnapshot: true,
-      contractRegistry: getPersonEmployeeRegistry(),
     });
-    activateEmployeeBootstrap(db, {
+    activateFixtureBootstrap(db, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1117,15 +1114,15 @@ describe('ActionDelivery', () => {
     await new ActionDelivery(db, {
       appClient: new AppDatabaseClient(
         db,
-        personEmployeeEntityPersistence,
+        fixtureEntityPersistence,
       ),
       operationRegistry,
       deliver: async () => ({
         status: 'success',
-        externalId: 'learning-generated-42',
+        externalId: 'destination-generated-42',
         transportMetadata: {
           httpStatus: 201,
-          body: { id: 'learning-generated-42' },
+          body: { id: 'destination-generated-42' },
         },
       }),
     }).processPending();
@@ -1136,12 +1133,12 @@ describe('ActionDelivery', () => {
       INNER JOIN desired_projections AS delivered
         ON delivered.internal_id = mappings.internal_id
        AND delivered.target_system_id = mappings.system_id
-      WHERE mappings.system_id = 'system-learning'
+      WHERE mappings.system_id = 'system-destination'
         AND mappings.state = 'MAPPED'
     `).get()).toEqual({
-      external_id: 'learning-generated-42',
+      external_id: 'destination-generated-42',
       projection: JSON.stringify({
-        employeeId: 'emp-42',
+        recordKey: 'emp-42',
         email: 'ada@example.com',
         firstName: 'Ada',
         lastName: 'Lovelace',
@@ -1161,34 +1158,33 @@ describe('ActionDelivery', () => {
     db.close();
     db = initializeDatabase(
       ':memory:',
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
-    const report = await runEmployeeBootstrap({
+    const report = await runFixtureBootstrap({
       appDatabase: db,
-      hrEmployeeSource: {
-        listEmployees: () => [{
+      sourceSnapshot: {
+        listRecords: () => [{
           id: 43,
-          employeeId: 'EMP-43',
+          recordKey: 'EMP-43',
           firstName: 'Grace',
           lastName: 'Hopper',
           email: 'grace@example.com',
           department: 'Engineering',
         }],
       },
-      learningEmployeeSource: {
-        listEmployees: () => [{
-          id: 'learning-43',
-          employeeId: 'EMP-43',
+      targetSnapshot: {
+        listRecords: () => [{
+          id: 'destination-43',
+          recordKey: 'EMP-43',
           firstName: 'Grace',
           lastName: 'Hopper',
           email: 'grace@example.com',
           department: 'Operations',
         }],
       },
-      contractRegistry: getPersonEmployeeRegistry(),
     });
-    activateEmployeeBootstrap(db, {
+    activateFixtureBootstrap(db, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1200,15 +1196,15 @@ describe('ActionDelivery', () => {
     await new ActionDelivery(db, {
       appClient: new AppDatabaseClient(
         db,
-        personEmployeeEntityPersistence,
+        fixtureEntityPersistence,
       ),
       operationRegistry,
       deliver: async () => ({
         status: 'terminal_failure',
-        message: 'Learning rejected the update.',
+        message: 'Destination rejected the update.',
         transportMetadata: {
           httpStatus: 422,
-          body: { error: 'invalid employee' },
+          body: { error: 'invalid profile' },
         },
       }),
     }).processPending();
@@ -1218,7 +1214,7 @@ describe('ActionDelivery', () => {
       FROM desired_projections
     `).get()).toEqual({
       delivered_projection: JSON.stringify({
-        employeeId: 'EMP-43',
+        recordKey: 'EMP-43',
         email: 'grace@example.com',
         firstName: 'Grace',
         lastName: 'Hopper',
@@ -1235,7 +1231,7 @@ describe('ActionDelivery', () => {
       WHERE id = ?
     `).get(report.bootstrapRunId)).toEqual({
       delivery_status: 'FAILED',
-      delivery_error: 'DELIVERY: Learning rejected the update.',
+      delivery_error: 'DELIVERY: Destination rejected the update.',
     });
   });
 
@@ -1243,29 +1239,29 @@ describe('ActionDelivery', () => {
     const logger = new TARLogger();
     const first = randomUUID();
     const second = randomUUID();
-    logger.logTrigger(db, first, 'hr', 'created', first, {});
-    logger.logTrigger(db, second, 'hr', 'created', second, {});
+    logger.logTrigger(db, first, 'origin', 'created', first, {});
+    logger.logTrigger(db, second, 'origin', 'created', second, {});
     logger.logActionSet(db, first, [{
       actionIndex: 0,
       targetSystem: 'bad',
       transformedPayload: {
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
       },
-      operation: 'learning.createEmployee',
+      operation: 'destination.createProfile',
     }]);
     logger.logActionSet(db, second, [{
       actionIndex: 0,
       targetSystem: 'good',
       transformedPayload: {
-        employeeId: 'employee-2',
+        recordKey: 'profile-2',
         firstName: 'Jordan',
         lastName: 'Lee',
         email: 'jordan@example.test',
       },
-      operation: 'learning.createEmployee',
+      operation: 'destination.createProfile',
     }]);
     logger.updateTriggerStatus(db, first, 'processed');
     logger.updateTriggerStatus(db, second, 'processed');
@@ -1297,21 +1293,21 @@ describe('ActionDelivery', () => {
   it('rejects cyclic Action dependencies without persisting a partial set', () => {
     const logger = new TARLogger();
     const transactionId = randomUUID();
-    logger.logTrigger(db, transactionId, 'hr', 'sync-schedule', transactionId, {});
+    logger.logTrigger(db, transactionId, 'origin', 'sync-schedule', transactionId, {});
 
     expect(() => logger.logActionSet(db, transactionId, [
       {
         actionIndex: 0,
-        targetSystem: 'learning',
-        transformedPayload: { employeeId: 'employee-1' },
-        operation: 'learning.createEmployee',
+        targetSystem: 'destination',
+        transformedPayload: { recordKey: 'profile-1' },
+        operation: 'destination.createProfile',
         dependencyActionIndexes: [1],
       },
       {
         actionIndex: 1,
-        targetSystem: 'learning',
-        transformedPayload: { employeeId: 'employee-2' },
-        operation: 'learning.createEmployee',
+        targetSystem: 'destination',
+        transformedPayload: { recordKey: 'profile-2' },
+        operation: 'destination.createProfile',
         dependencyActionIndexes: [0],
       },
     ])).toThrow('Action dependency graph must be acyclic');
@@ -1328,7 +1324,7 @@ describe('ActionDelivery', () => {
       logger.logTrigger(
         db,
         transactionId,
-        'hr',
+        'origin',
         'sync-schedule',
         transactionId,
         {},
@@ -1336,25 +1332,25 @@ describe('ActionDelivery', () => {
       logger.logActionSet(db, transactionId, [
         {
           actionIndex: 0,
-          targetSystem: 'learning',
+          targetSystem: 'destination',
           transformedPayload: {
-            employeeId: 'manager',
+            recordKey: 'manager',
             firstName: 'Manager',
-            lastName: 'Employee',
+            lastName: 'Profile',
             email: 'manager@example.test',
           },
-          operation: 'learning.createEmployee',
+          operation: 'destination.createProfile',
         },
         {
           actionIndex: 1,
-          targetSystem: 'learning',
+          targetSystem: 'destination',
           transformedPayload: {
-            employeeId: 'report',
+            recordKey: 'report',
             firstName: 'Report',
-            lastName: 'Employee',
+            lastName: 'Profile',
             email: 'report@example.test',
           },
-          operation: 'learning.createEmployee',
+          operation: 'destination.createProfile',
           dependencyActionIndexes: [0],
         },
       ]);
@@ -1368,8 +1364,8 @@ describe('ActionDelivery', () => {
           if (
             typeof request.payload === 'object' &&
             request.payload !== null &&
-            'employeeId' in request.payload &&
-            request.payload.employeeId === 'manager' &&
+            'recordKey' in request.payload &&
+            request.payload.recordKey === 'manager' &&
             prerequisiteAttempts++ === 0
           ) {
             if (outcome === 'ambiguous') {
@@ -1402,8 +1398,8 @@ describe('ActionDelivery', () => {
       expect(requests.map(({ payload }) =>
         typeof payload === 'object' &&
         payload !== null &&
-        'employeeId' in payload
-          ? payload.employeeId
+        'recordKey' in payload
+          ? payload.recordKey
           : undefined,
       )).toEqual(['manager', 'manager', 'report']);
     },
@@ -1415,7 +1411,7 @@ describe('ActionDelivery', () => {
     logger.logTrigger(
       db,
       transactionId,
-      'hr',
+      'origin',
       'sync-schedule',
       transactionId,
       {},
@@ -1423,25 +1419,25 @@ describe('ActionDelivery', () => {
     logger.logActionSet(db, transactionId, [
       {
         actionIndex: 0,
-        targetSystem: 'learning',
+        targetSystem: 'destination',
         transformedPayload: {
-          employeeId: 'manager',
+          recordKey: 'manager',
           firstName: 'Manager',
-          lastName: 'Employee',
+          lastName: 'Profile',
           email: 'manager@example.test',
         },
-        operation: 'learning.createEmployee',
+        operation: 'destination.createProfile',
       },
       {
         actionIndex: 1,
-        targetSystem: 'learning',
+        targetSystem: 'destination',
         transformedPayload: {
-          employeeId: 'report',
+          recordKey: 'report',
           firstName: 'Report',
-          lastName: 'Employee',
+          lastName: 'Profile',
           email: 'report@example.test',
         },
-        operation: 'learning.createEmployee',
+        operation: 'destination.createProfile',
         dependencyActionIndexes: [0],
       },
     ]);
@@ -1507,34 +1503,34 @@ describe('ActionDelivery', () => {
     {
       name: 'unconfigured System Connection',
       options: {},
-      message: 'No System Connection configured for destination learning',
+      message: 'No System Connection configured for destination destination',
     },
     {
       name: 'unconfigured System Connection in mock mode',
       options: { mockOutbound: true },
-      message: 'No System Connection configured for destination learning',
+      message: 'No System Connection configured for destination destination',
     },
     {
       name: 'unavailable System Connection',
       options: {
-        connectionTypes: { learning: 'api' as const },
+        connectionTypes: { destination: 'api' as const },
         connectionAvailability: {
-          learning: {
+          destination: {
             status: 'unavailable' as const,
-            error: 'learning destination is offline',
+            error: 'destination destination is offline',
           },
         },
       },
       message:
-        'System Connection learning is unavailable: learning destination is offline',
+        'System Connection destination is unavailable: destination destination is offline',
     },
     {
       name: 'unsupported capability',
       options: {
-        connectionTypes: { learning: 'sqlite' as const },
+        connectionTypes: { destination: 'sqlite' as const },
         driverRegistry: new ActionDeliveryDriverRegistry(),
       },
-      message: 'No Action Delivery Driver registered for learning/sqlite',
+      message: 'No Action Delivery Driver registered for destination/sqlite',
     },
   ])('fails explicitly for an $name', async ({ options, message }) => {
     const logger = new TARLogger();

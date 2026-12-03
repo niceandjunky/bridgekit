@@ -9,12 +9,12 @@ import { runProcessingWorker } from '../../src/workers/processing-worker.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import { createContractRegistry } from '../../src/contracts/contract-registry.js';
 import {
-  createPersonEmployeeActionOperationRegistry,
-  getPersonEmployeeRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
+  createFixtureActionOperationRegistry,
+  getFixtureRegistry,
+} from '../support/fixture-contracts.js';
 import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
+  fixtureEntityPersistence,
+} from '../support/fixture-persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDbPath = path.join(
@@ -23,7 +23,7 @@ const testDbPath = path.join(
 );
 const systemContributionModule = path.join(
   __dirname,
-  '../../../../apps/example/src/systems/contribution.ts',
+  '../support/fixture-contribution.ts',
 );
 
 afterEach(() => {
@@ -136,23 +136,23 @@ describe('runProcessingWorker', () => {
     });
   });
 
-  it('processes a production HR trigger into a durable Action without delivery', async () => {
+  it('processes a production Origin trigger into a durable Action without delivery', async () => {
     const db = initializeDatabase(
       testDbPath,
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
     db.prepare(`
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, idempotency_key
       ) VALUES (
-        'transaction-1', 'hr', 'new-employee-joins', 'event-1', ?, 'transaction-1#trigger'
+        'transaction-1', 'origin', 'record-created', 'event-1', ?, 'transaction-1#trigger'
       )
     `).run(JSON.stringify({
       specversion: '1.0',
       data: {
         id: 1,
-        employeeId: 'employee-1',
+        recordKey: 'profile-1',
         firstName: 'Avery',
         lastName: 'Stone',
         email: 'avery@example.test',
@@ -165,7 +165,7 @@ describe('runProcessingWorker', () => {
       driver: 'sqlite',
       processingIntervalSeconds: 10,
       operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
+        createFixtureActionOperationRegistry().serialize(),
       processReactionModules: [systemContributionModule],
       triggerProcessingMaxAttempts: 3,
       stuckThresholdSeconds: 300,
@@ -180,8 +180,8 @@ describe('runProcessingWorker', () => {
 
     const resultDb = initializeDatabase(
       testDbPath,
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
     const trigger = resultDb
       .prepare('SELECT status FROM triggers WHERE id = ?')
@@ -201,18 +201,18 @@ describe('runProcessingWorker', () => {
     expect(trigger.status).toBe('processed');
     expect(action).toMatchObject({
       status: 'PENDING',
-      operation: 'learning.createEmployee',
+      operation: 'destination.createProfile',
     });
     expect(JSON.parse(action.transformed_payload)).toMatchObject({
-      employeeId: 'employee-1',
+      recordKey: 'profile-1',
     });
   });
 
   it('records a FAILED TAR state before rethrowing worker errors', async () => {
     initializeDatabase(
       testDbPath,
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     ).close();
     vi.spyOn(TARLogger.prototype, 'listPendingTriggers')
       .mockImplementation(() => {
@@ -224,7 +224,7 @@ describe('runProcessingWorker', () => {
       driver: 'sqlite',
       processingIntervalSeconds: 10,
       operationContracts:
-        createPersonEmployeeActionOperationRegistry().serialize(),
+        createFixtureActionOperationRegistry().serialize(),
       processReactionModules: [systemContributionModule],
       triggerProcessingMaxAttempts: 3,
       stuckThresholdSeconds: 300,
@@ -239,8 +239,8 @@ describe('runProcessingWorker', () => {
 
     const resultDb = initializeDatabase(
       testDbPath,
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
     );
     const result = resultDb.prepare(`
       SELECT r.status, r.message

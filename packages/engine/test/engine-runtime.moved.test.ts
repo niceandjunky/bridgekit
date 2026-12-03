@@ -37,11 +37,8 @@ describe('Engine lifecycle', () => {
     vi.doMock('../../../src/env.js', () => {
       throw new Error('compatibility environment was loaded');
     });
-    vi.doMock('../../../../apps/example/src/systems/contribution.js', () => {
-      throw new Error('compatibility contribution was loaded');
-    });
-    vi.doMock('../../../../apps/example/src/systems/bootstrap.js', () => {
-      throw new Error('compatibility bootstrap was loaded');
+    vi.doMock('./support/fixture-contribution.js', () => {
+      throw new Error('package-local contribution was loaded');
     });
 
     try {
@@ -75,8 +72,7 @@ describe('Engine lifecycle', () => {
       await engine.stop();
     } finally {
       vi.doUnmock('../../../src/env.js');
-      vi.doUnmock('../../../../apps/example/src/systems/contribution.js');
-      vi.doUnmock('../../../../apps/example/src/systems/bootstrap.js');
+      vi.doUnmock('./support/fixture-contribution.js');
       vi.resetModules();
     }
   });
