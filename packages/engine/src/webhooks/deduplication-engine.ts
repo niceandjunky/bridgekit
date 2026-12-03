@@ -28,7 +28,7 @@ export class DeduplicationEngine {
    * Check if an event is a duplicate based on the dedup cache.
    * 
    * @param db - Database connection
-   * @param sourceSystem - The source system (e.g., 'hr')
+   * @param sourceSystem - The source system (e.g., 'source-system')
    * @param sourceId - The source event ID
    * @returns DedupResult with isDuplicate flag
    * @throws DeduplicationError on database errors
@@ -55,7 +55,7 @@ export class DeduplicationEngine {
    * Add an event to the dedup cache.
    * 
    * @param db - Database connection
-   * @param sourceSystem - The source system (e.g., 'hr')
+   * @param sourceSystem - The source system (e.g., 'source-system')
    * @param sourceId - The source event ID
    * @throws DeduplicationError on database errors
    */

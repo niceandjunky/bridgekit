@@ -39,7 +39,7 @@ describe('ActionOperationRegistry', () => {
       payload: { memberId: 'member-42' },
     })).not.toThrow();
     expect(() => registry.validateDriverInput({
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       operation: 'host.provisionMember',
       payload: { memberId: 'member-42' },
       idempotencyKey: 'transaction-1#0',
@@ -49,13 +49,13 @@ describe('ActionOperationRegistry', () => {
       payload: {},
     })).toThrowError(ActionOperationContractError);
     expect(() => registry.validateDriverInput({
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       operation: 'host.provisionMember',
       payload: { memberId: 42 },
       idempotencyKey: 'transaction-1#0',
     })).toThrowError(ActionOperationContractError);
     expect(() => registry.validateDriverInput({
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       operation: 'host.unknown',
       payload: {},
       idempotencyKey: 'transaction-1#0',
@@ -80,7 +80,7 @@ describe('ActionOperationRegistry', () => {
     const restored = ActionOperationRegistry.deserialize(registry.serialize());
 
     expect(() => restored.validateDriverInput({
-      targetSystem: 'learning',
+      targetSystem: 'destination',
       operation: 'host.provisionMember',
       payload: { memberId: 42 },
       idempotencyKey: 'transaction-1#0',

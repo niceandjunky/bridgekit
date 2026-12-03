@@ -27,7 +27,7 @@ export type CloudEvent = z.infer<typeof CloudEventSchema>;
 
 /**
  * Event type format validation
- * Events are formatted as {system}-{name} (e.g., 'new-employee-joins', 'candidate-applied')
+ * Events are formatted as {system}-{name} (e.g., 'record-created', 'record-updated')
  */
 export const EventTypeSchema = z.string().min(1);
 
