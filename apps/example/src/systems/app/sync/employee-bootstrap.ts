@@ -107,13 +107,16 @@ export type RunEmployeeBootstrapOptions =
       }
   );
 
+type EmployeeBootstrapActivationPersistence =
+  SyncBootstrapCommandPersistence & EntityPersistenceDatabase;
+
 export interface EmployeeBootstrapProcess {
   name: string;
   run(): Promise<SyncBootstrapReport>;
 }
 
 export function createEmployeeBootstrapActivationProcess(
-  database: SyncBootstrapCommandPersistence & EntityPersistenceDatabase,
+  database: EmployeeBootstrapActivationPersistence,
 ): SyncBootstrapActivationProcess {
   return {
     processName: PROCESS_NAME,
@@ -138,7 +141,7 @@ export function createEmployeeBootstrapActivationContribution(
 }
 
 export function activateEmployeeBootstrap(
-  database: SyncBootstrapCommandPersistence & EntityPersistenceDatabase,
+  database: EmployeeBootstrapActivationPersistence,
   input: ActivateBootstrapReviewInput,
 ): SyncBootstrapActivationResult {
   const inspection = database.sync.inspectBootstrap({
@@ -294,9 +297,19 @@ export function createEmployeeBootstrapProcess(
   };
 }
 
-export async function runEmployeeBootstrap(
+export function runEmployeeBootstrap(
+  options: RunEmployeeBootstrapOptions & {
+    skipWhenIneligible: true;
+  },
+): Promise<SyncBootstrapReport | undefined>;
+export function runEmployeeBootstrap(
   options: RunEmployeeBootstrapOptions,
-): Promise<SyncBootstrapReport> {
+): Promise<SyncBootstrapReport>;
+export async function runEmployeeBootstrap(
+  options: RunEmployeeBootstrapOptions & {
+    skipWhenIneligible?: true;
+  },
+): Promise<SyncBootstrapReport | undefined> {
   const database = options.appDatabase;
   const processName = options.processName ?? PROCESS_NAME;
   const syncRunId = options.syncRunId ?? randomUUID();
@@ -315,7 +328,7 @@ export async function runEmployeeBootstrap(
 
   const ownsLifecycle = options.deferBootstrapLifecycle !== true;
   if (ownsLifecycle) {
-    database.sync.execute({
+    const start = database.sync.execute({
       kind: 'BEGIN_BOOTSTRAP',
       bootstrapRunId,
       processName,
@@ -324,6 +337,15 @@ export async function runEmployeeBootstrap(
       entityId: ENTITY_ID,
       syncRunId,
     });
+    if (
+      start.bootstrapRunId !== bootstrapRunId ||
+      start.phase !== 'BOOTSTRAPPING'
+    ) {
+      if (options.skipWhenIneligible === true) return undefined;
+      throw new Error(
+        `Sync Bootstrap run ${bootstrapRunId} is not eligible to start`,
+      );
+    }
   }
 
   try {

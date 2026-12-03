@@ -21,11 +21,6 @@ export async function processSyncBootstrap(
   const previous = database.getLatestSyncBootstrapRun(
     PROCESS_NAME,
   );
-  if (previous?.status === 'AWAITING_REVIEW' ||
-      previous?.status === 'AWAITING_ACTIVATION' ||
-      previous?.status === 'SUCCESS') {
-    return;
-  }
 
   const hr = connections.hr;
   const learning = connections.learning;
@@ -54,6 +49,7 @@ export async function processSyncBootstrap(
           bootstrapRunId: previous.id,
           syncRunId: previous.syncRunId,
         }),
+    skipWhenIneligible: true,
     allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
   });
 }

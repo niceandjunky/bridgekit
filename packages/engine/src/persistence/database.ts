@@ -1364,7 +1364,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       if (
         latest !== undefined &&
         latest.id !== command.bootstrapRunId &&
-        latest.status === 'BOOTSTRAPPING'
+        latest.status !== 'FAILED'
       ) {
         throw new SyncPersistenceCommandError(
           'INVALID_PHASE',

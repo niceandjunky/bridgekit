@@ -69,6 +69,17 @@ describe('Sync Bootstrap activation persistence', () => {
     });
 
     expect(() => database.sync.execute({
+      kind: 'BEGIN_BOOTSTRAP',
+      bootstrapRunId: 'replacement-run',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'replacement-sync',
+    })).toThrowError(expect.objectContaining({
+      code: 'INVALID_PHASE',
+    }));
+    expect(() => database.sync.execute({
       kind: 'FAIL_BOOTSTRAP',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',

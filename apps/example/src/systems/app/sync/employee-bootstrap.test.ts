@@ -587,6 +587,12 @@ describe('employee Sync Bootstrap', () => {
           'MAPPED'
         )
     `);
+    database.prepare(`
+        UPDATE sync_bootstrap_runs
+        SET status = 'FAILED',
+            completed_at = CURRENT_TIMESTAMP
+        WHERE process_name = 'hr-employees-learning'
+    `).run();
 
     const report = await runEmployeeBootstrap({
       ...options,
@@ -742,8 +748,16 @@ describe('employee Sync Bootstrap', () => {
     };
 
     const first = await runEmployeeBootstrap(options);
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING',
+          completed_at = NULL
+      WHERE id = ?
+    `).run(first.bootstrapRunId);
     const retried = await runEmployeeBootstrap({
       ...options,
+      bootstrapRunId: first.bootstrapRunId,
+      syncRunId: first.syncRunId,
       hrEmployeeSource: {
         listEmployees: () => {
           throw new Error('HR source is unavailable during retry');
@@ -778,8 +792,16 @@ describe('employee Sync Bootstrap', () => {
     };
 
     const first = await runEmployeeBootstrap(options);
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING',
+          completed_at = NULL
+      WHERE id = ?
+    `).run(first.bootstrapRunId);
     const retried = await runEmployeeBootstrap({
       ...options,
+      bootstrapRunId: first.bootstrapRunId,
+      syncRunId: first.syncRunId,
       hrEmployeeSource: {
         listEmployees: () => {
           throw new Error('HR source is unavailable during empty retry');
