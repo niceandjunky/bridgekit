@@ -337,45 +337,41 @@ export interface BeginSyncBootstrapCommand extends BeginSyncBootstrapInput {
   kind: 'BEGIN_BOOTSTRAP';
 }
 
-export interface FailSyncBootstrapCommand {
-  kind: 'FAIL_BOOTSTRAP';
+export interface SyncBootstrapCommandContext {
   processName: string;
   bootstrapRunId: string;
   expectedRevision: string;
+}
+
+export interface FailSyncBootstrapCommand
+  extends SyncBootstrapCommandContext {
+  kind: 'FAIL_BOOTSTRAP';
   message: string;
 }
 
 export interface ActivateSyncBootstrapCommand
-  extends ActivateBootstrapReviewInput {
+  extends ActivateBootstrapReviewInput, SyncBootstrapCommandContext {
   kind: 'ACTIVATE_BOOTSTRAP';
-  processName: string;
-  expectedRevision: string;
 }
 
-export interface RefreshSyncBootstrapCommand {
+export interface RefreshSyncBootstrapCommand
+  extends SyncBootstrapCommandContext {
   kind: 'REFRESH_BOOTSTRAP';
-  processName: string;
-  bootstrapRunId: string;
-  expectedRevision: string;
   snapshot: 'source' | 'target';
 }
 
 export interface ReviewSyncBootstrapPairingCommand
-  extends Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'> {
+  extends Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
+    SyncBootstrapCommandContext {
   kind:
     | 'APPROVE_BOOTSTRAP_PAIRING'
     | 'REJECT_BOOTSTRAP_PAIRING';
-  processName: string;
-  bootstrapRunId: string;
-  expectedRevision: string;
 }
 
 export interface ClassifySyncBootstrapTargetOnlyCommand
-  extends Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'> {
+  extends Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>,
+    SyncBootstrapCommandContext {
   kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY';
-  processName: string;
-  bootstrapRunId: string;
-  expectedRevision: string;
 }
 
 export interface BeginPollingCommand {

@@ -1481,17 +1481,32 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           );
         }
 
-        this.persistence.activateSyncBootstrapReview({
-          bootstrapRunId: command.bootstrapRunId,
-          expectedSourcePollingRunId:
-            command.expectedSourcePollingRunId,
-          expectedTargetPollingRunId:
-            command.expectedTargetPollingRunId,
-          reviewer: command.reviewer,
-          reason: command.reason,
-          maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
-          now: command.now,
-        });
+        try {
+          this.persistence.activateSyncBootstrapReview({
+            bootstrapRunId: command.bootstrapRunId,
+            expectedSourcePollingRunId:
+              command.expectedSourcePollingRunId,
+            expectedTargetPollingRunId:
+              command.expectedTargetPollingRunId,
+            reviewer: command.reviewer,
+            reason: command.reason,
+            maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
+            now: command.now,
+          });
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message ===
+              'Bootstrap activation exceeds the snapshot maximum age'
+          ) {
+            throw new SyncPersistenceCommandError(
+              'STALE_EVIDENCE',
+              error.message,
+              { cause: error },
+            );
+          }
+          throw error;
+        }
         const plan = this.persistence.getSyncBootstrapActivationPlan(
           command.bootstrapRunId,
         );
@@ -1707,11 +1722,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     }
     if (
       report.bootstrapRunId !== command.bootstrapRunId ||
-      report.processName !== command.processName
+      report.processName !== command.processName ||
+      report.sourceSystemId !== before.sourceSystemId ||
+      report.targetSystemId !== before.targetSystemId ||
+      report.syncRunId !== before.syncRunId
     ) {
       throw new SyncPersistenceCommandError(
         'CONTRIBUTION_FAILED',
-        `Bootstrap refresh contribution returned the wrong run or process`,
+        `Bootstrap refresh contribution returned mismatched ` +
+          'authoritative identities',
       );
     }
     if (
@@ -1739,6 +1758,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         bootstrapRunId: command.bootstrapRunId,
       });
       this.assertRevision(current, command.expectedRevision);
+      const latest = this.persistence.getLatestSyncBootstrapRun(
+        command.processName,
+      );
+      if (latest?.id !== command.bootstrapRunId) {
+        throw new SyncPersistenceCommandError(
+          'STALE_EVIDENCE',
+          `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
+        );
+      }
       this.persistence.completeSyncBootstrap(report);
       return this.inspectBootstrap({
         processName: command.processName,

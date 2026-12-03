@@ -311,6 +311,42 @@ describe('Sync Bootstrap activation persistence', () => {
     `).get()).toEqual({ count: 0 });
   });
 
+  it('reports over-aged activation evidence as stale', () => {
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapActivation: {
+          processName: 'orders-to-fulfillment',
+          contribute: () => {
+            throw new Error('stale evidence must not reach the contribution');
+          },
+        },
+      },
+    );
+    databases.push(database);
+    arrangeActivationPlan(database);
+    const inspection = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+
+    expect(() => database.sync.execute({
+      kind: 'ACTIVATE_BOOTSTRAP',
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-run-3',
+      expectedRevision: inspection.revision,
+      expectedSourcePollingRunId: 'poll-source-3',
+      expectedTargetPollingRunId: 'poll-target-3',
+      reviewer: 'operator@example.test',
+      reason: 'attempt stale activation',
+      maximumSnapshotAgeMs: 0,
+      now: new Date(Date.now() + 120_000),
+    })).toThrowError(expect.objectContaining({
+      code: 'STALE_EVIDENCE',
+    }));
+  });
+
   it('rejects activation while a current review case remains unresolved', () => {
     const database = initializeDatabase(
       ':memory:',
