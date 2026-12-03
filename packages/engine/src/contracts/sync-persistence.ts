@@ -120,6 +120,9 @@ export interface SyncBootstrapActivationAction {
 
 export interface RecordSyncBootstrapActivationInput {
   transactionId: string;
+  sourceSystem: string;
+  eventType: string;
+  sourceId: string;
   actions: readonly SyncBootstrapActivationAction[];
   payload: unknown;
 }
