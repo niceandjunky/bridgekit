@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'crypto';
 import type {
-  PollingPersistence,
   PollingRecord,
+  SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 
 export interface EmployeeSnapshotSource {
@@ -11,8 +11,26 @@ export interface EmployeeSnapshotSource {
     | Promise<readonly Record<string, unknown>[]>;
 }
 
+export interface EmployeeSnapshotPersistence {
+  readonly open: boolean;
+  readonly sync: SyncPersistenceModule;
+  getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined;
+  ensurePollingEntities(
+    system: { id: string; name: string; connectionType: string },
+    entity: {
+      id: string;
+      name: string;
+      schema: Record<string, unknown>;
+    },
+  ): void;
+}
+
 export interface PollEmployeeSnapshotOptions {
-  appDatabase: PollingPersistence;
+  appDatabase: EmployeeSnapshotPersistence;
   source: EmployeeSnapshotSource;
   systemId: string;
   systemName: string;
@@ -62,37 +80,42 @@ export async function pollEmployeeSnapshot(
         },
       },
     );
-    options.appDatabase.beginPollingRun(
+    options.appDatabase.sync.execute({
+      kind: 'BEGIN_POLLING',
       pollingRunId,
-      options.systemId,
-      options.entityId,
-    );
+      systemId: options.systemId,
+      entityId: options.entityId,
+    });
     const rows = await options.source.listEmployees();
     if (rows.length === 0 && options.allowEmptySnapshot !== true) {
       throw new Error(options.emptySnapshotMessage);
     }
     const records = options.mapRecords(rows);
-    const publishedPollingRunId =
-      options.appDatabase.completePollingRun(
+    const published =
+    options.appDatabase.sync.execute({
+      kind: 'COMPLETE_POLLING',
       pollingRunId,
-      options.systemId,
-      options.entityId,
-      options.syncRunId,
+      systemId: options.systemId,
+      entityId: options.entityId,
+      syncRunId: options.syncRunId,
       records,
-      { preserveMappings: options.preserveMappings },
-    );
+      ...(options.preserveMappings === undefined
+        ? {}
+        : { options: { preserveMappings: options.preserveMappings } }),
+    });
     return {
-      pollingRunId: publishedPollingRunId,
+    pollingRunId: published.occurrenceId,
       recordCount: records.length,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (options.appDatabase.open) {
       try {
-        options.appDatabase.failPollingRun(
+        options.appDatabase.sync.execute({
+          kind: 'FAIL_POLLING',
           pollingRunId,
-          `${options.failureName}: ${message}`,
-        );
+          message: `${options.failureName}: ${message}`,
+        });
       } catch (loggingError) {
         const loggingMessage =
           loggingError instanceof Error

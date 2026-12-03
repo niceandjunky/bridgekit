@@ -3,8 +3,9 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
   PersistedSyncLog,
-  ReconciliationPersistence,
+  ReconciliationMappingUpdate,
   ReconciliationState,
+  SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
   EntityPersistenceRegistry,
@@ -65,7 +66,7 @@ export type ReconciliationSyncPolicy =
   Partial<Pick<SyncPolicy, 'fullCoverage' | 'exclusive'>>;
 
 export interface ReconciliationProcessDependencies {
-  appDatabase: ReconciliationPersistence;
+  appDatabase: EmployeeReconciliationDatabase;
   sourceSystemId: string;
   targetSystemId: string;
   entityId: string;
@@ -73,6 +74,49 @@ export interface ReconciliationProcessDependencies {
   contractRegistry?: ContractRegistry;
   syncPolicy?: ReconciliationSyncPolicy;
   recordSchema?: z.ZodType<Record<string, unknown>>;
+}
+
+export interface EmployeeReconciliationDatabase
+  extends EntityPersistenceDatabase {
+  readonly sync: SyncPersistenceModule;
+  listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
+  findReconciliationIdentity(
+    entityId: string,
+    log: PersistedSyncLog,
+    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
+  ): string | undefined;
+  upsertReconciliationMapping(
+    entityId: string,
+    mapping: ReconciliationMappingUpdate,
+  ): void;
+  replaceReconciliationMapping(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): void;
+  archiveSupersededReconciliationMappings(
+    entityId: string,
+    logs: readonly PersistedSyncLog[],
+    desiredMappings: ReadonlyMap<
+      string,
+      readonly ReconciliationMappingUpdate[]
+    >,
+    outcomes: ReadonlyMap<string, ReconciliationState>,
+  ): void;
+  countExclusiveMappingViolations(entityId: string): number;
+  hasOtherMappedExternalRecord(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): boolean;
+  markSyncLogsState(
+    logs: readonly PersistedSyncLog[],
+    state: ReconciliationState,
+  ): void;
+  getLatestCompletePollingRunId(
+    systemId: string,
+    entityId: string,
+  ): string | undefined;
 }
 
 export interface ReconciliationResult {
@@ -146,12 +190,13 @@ export async function reconcileEmployeeRecords(
   const runId = randomUUID();
   const database = dependencies.appDatabase;
 
-  database.beginReconciliationRun(
-    runId,
-    dependencies.sourceSystemId,
-    dependencies.targetSystemId,
-    dependencies.entityId,
-  );
+  database.sync.execute({
+    kind: 'BEGIN_RECONCILIATION',
+    reconciliationRunId: runId,
+    sourceSystemId: dependencies.sourceSystemId,
+    targetSystemId: dependencies.targetSystemId,
+    entityId: dependencies.entityId,
+  });
 
   try {
     const matchingRules =
@@ -563,21 +608,26 @@ export async function reconcileEmployeeRecords(
           internalId,
           parsed.desiredProjection,
         );
-        database.upsertDesiredProjection(dependencies.entityId, {
-          log: parsed.log,
-          internalId,
-          targetSystemId: dependencies.targetSystemId,
-          projection: parsed.desiredProjection,
-          sourcePresent: true,
+        database.sync.execute({
+          kind: 'UPSERT_DESIRED_PROJECTION',
+          entityId: dependencies.entityId,
+          desired: {
+            log: parsed.log,
+            internalId,
+            targetSystemId: dependencies.targetSystemId,
+            projection: parsed.desiredProjection,
+            sourcePresent: true,
+          },
         });
       }
-      database.markDesiredProjectionsAbsent(
-        dependencies.entityId,
-        dependencies.sourceSystemId,
-        dependencies.targetSystemId,
-        sourcePollingRunId,
-        source.map(({ log }) => log.external_id),
-      );
+      database.sync.execute({
+        kind: 'MARK_DESIRED_PROJECTIONS_ABSENT',
+        entityId: dependencies.entityId,
+        sourceSystemId: dependencies.sourceSystemId,
+        targetSystemId: dependencies.targetSystemId,
+        pollingRunId: sourcePollingRunId,
+        presentExternalIds: source.map(({ log }) => log.external_id),
+      });
 
       archiveSupersededReconciliationMappings(
         database,
@@ -608,12 +658,16 @@ export async function reconcileEmployeeRecords(
         );
       }
 
-      database.completeReconciliationRun(runId, {
-        matchedCount,
-        unmappedCount,
-        pendingManualReviewCount,
-        status,
-        policySatisfied,
+      database.sync.execute({
+        kind: 'COMPLETE_RECONCILIATION',
+        reconciliationRunId: runId,
+        result: {
+          matchedCount,
+          unmappedCount,
+          pendingManualReviewCount,
+          status,
+          policySatisfied,
+        },
       });
     });
     reconcile();
@@ -628,7 +682,11 @@ export async function reconcileEmployeeRecords(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    database.failReconciliationRun(runId, message);
+    database.sync.execute({
+      kind: 'FAIL_RECONCILIATION',
+      reconciliationRunId: runId,
+      message,
+    });
     throw new Error(`Employee reconciliation failed: ${message}`, {
       cause: error,
     });
@@ -636,7 +694,7 @@ export async function reconcileEmployeeRecords(
 }
 
 function selectLatestSyncLogs(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   source: boolean,
 ): PersistedSyncLog[] {
@@ -690,7 +748,7 @@ function removeBlankIdentityValues(
 }
 
 function reviewMappedAuthorityConflicts(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   records: readonly ParsedSyncLog[],
   rules: MatchingRules,
@@ -723,7 +781,7 @@ function reviewMappedAuthorityConflicts(
 }
 
 function queuePendingGroup(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
@@ -759,7 +817,7 @@ function queuePendingGroup(
 }
 
 function findSharedPendingIdentities(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   records: readonly ParsedSyncLog[],
 ): ReadonlySet<string> {
@@ -871,7 +929,7 @@ function setOutcome(
 }
 
 function upsertMapping(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   internalId: string,
@@ -885,7 +943,7 @@ function upsertMapping(
 }
 
 function materialiseEmployeeIdentity(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   record: Record<string, unknown>,
   employeeId?: string,
 ): string {
@@ -915,7 +973,7 @@ function createIdentityPlan(
 }
 
 function findLegacyEmployeeIdentity(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   record: Record<string, unknown>,
@@ -934,7 +992,7 @@ function findLegacyEmployeeIdentity(
 }
 
 function resolveIdentityPlan(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   identity: ReconciliationIdentityPlan,
 ): string {
   identity.internalId ??= materialiseEmployeeIdentity(
@@ -950,7 +1008,7 @@ function stringValue(value: unknown): string | undefined {
 }
 
 function findActiveIdentity(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
@@ -962,7 +1020,7 @@ function findActiveIdentity(
 }
 
 function findUnmappedIdentity(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
@@ -974,7 +1032,7 @@ function findUnmappedIdentity(
 }
 
 function archiveSupersededReconciliationMappings(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   desiredMappings: Map<string, Array<{
@@ -996,7 +1054,7 @@ function validateSyncPolicy(
   policy: ReconciliationSyncPolicy | undefined,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
 ): boolean {
   const fullCoverage = policy?.fullCoverage ?? true;
@@ -1022,7 +1080,7 @@ function validateSyncPolicy(
 }
 
 function findMappedIdentity(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
@@ -1034,7 +1092,7 @@ function findMappedIdentity(
 }
 
 function hasOtherMappedExternalRecord(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   internalId: string,
@@ -1047,7 +1105,7 @@ function hasOtherMappedExternalRecord(
 }
 
 function markSyncLogsState(
-  database: ReconciliationPersistence,
+  database: EmployeeReconciliationDatabase,
   logs: PersistedSyncLog[],
   state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
 ): void {

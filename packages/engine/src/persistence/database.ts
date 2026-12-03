@@ -73,6 +73,8 @@ import type {
   RefreshSyncBootstrapCommand,
   SyncPersistenceLifecycleCommand,
   SyncPersistenceOccurrenceResult,
+  SyncPersistenceDesireObservationResult,
+  RecordDesireObservationCommand,
   ImmediateSyncBootstrapCommand,
 } from '../contracts/sync-persistence.js';
 import {
@@ -1330,7 +1332,13 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   public execute(
-    command: SyncPersistenceLifecycleCommand,
+    command: RecordDesireObservationCommand,
+  ): SyncPersistenceDesireObservationResult;
+  public execute(
+    command: Exclude<
+      SyncPersistenceLifecycleCommand,
+      RecordDesireObservationCommand
+    >,
   ): SyncPersistenceOccurrenceResult;
   public execute(
     command: RefreshSyncBootstrapCommand,
@@ -1340,6 +1348,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ):
     | SyncPersistenceBootstrapInspection
     | SyncPersistenceOccurrenceResult
+    | SyncPersistenceDesireObservationResult
     | Promise<SyncPersistenceBootstrapInspection> {
     if (command.kind === 'BEGIN_BOOTSTRAP') {
       const latest = this.persistence.getLatestSyncBootstrapRun(
@@ -1711,21 +1720,40 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         changed ? 'UPDATED' : 'UNCHANGED',
       );
     }
+    if (command.kind === 'MARK_DESIRED_PROJECTIONS_ABSENT') {
+      this.persistence.markDesiredProjectionsAbsent(
+        command.entityId,
+        command.sourceSystemId,
+        command.targetSystemId,
+        command.pollingRunId,
+        command.presentExternalIds,
+      );
+      return this.genericResult(
+        command.kind,
+        'DESIRED_PROJECTION',
+        `${command.entityId}:${command.pollingRunId}`,
+        'ABSENCES_RECORDED',
+      );
+    }
     if (command.kind === 'RECORD_DESIRE_OBSERVATION') {
       const result = this.persistence.recordDesireObservation(
         command.observation,
       );
-      return this.genericResult(
-        command.kind,
-        'DESIRE_OBSERVATION',
-        `${command.observation.entityId}:` +
-          `${command.observation.internalId ?? ''}:` +
-          `${command.observation.targetSystemId}`,
-        result.accepted
-          ? `GENERATION_${result.generation}`
-          : `REJECTED_${result.generation}`,
-        result,
-      );
+      return {
+        ...this.genericResult(
+          command.kind,
+          'DESIRE_OBSERVATION',
+          `${command.observation.entityId}:` +
+            `${command.observation.internalId ?? ''}:` +
+            `${command.observation.targetSystemId}`,
+          result.accepted
+            ? `GENERATION_${result.generation}`
+            : `REJECTED_${result.generation}`,
+          result,
+        ),
+        kind: command.kind,
+        desireObservation: result,
+      };
     }
     if (command.kind === 'LINK_ACTION_TO_DESIRE') {
       this.persistence.linkActionToDesire(command.identity);
@@ -1734,6 +1762,21 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         'ACTION_DESIRE',
         `${command.identity.transactionId}:${command.identity.actionIndex}`,
         `GENERATION_${command.identity.generation}`,
+      );
+    }
+    if (command.kind === 'LINK_ACTION_TO_CURRENT_DESIRE') {
+      this.persistence.linkActionToCurrentDesire(
+        command.transactionId,
+        command.actionIndex,
+        command.entityId,
+        command.internalId,
+        command.targetSystemId,
+      );
+      return this.genericResult(
+        command.kind,
+        'ACTION_DESIRE',
+        `${command.transactionId}:${command.actionIndex}`,
+        'CURRENT_GENERATION',
       );
     }
     throw new Error(`Unsupported Sync persistence command ${command.kind}`);

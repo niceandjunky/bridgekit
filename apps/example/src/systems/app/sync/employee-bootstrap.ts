@@ -383,7 +383,7 @@ export async function runEmployeeBootstrap(
 
     async function pollLearningEmployeeSnapshot(
       options: {
-        appDatabase: SyncBootstrapPersistence;
+        appDatabase: SyncBootstrapCommandPersistence;
         learningEmployeeSource: EmployeeSnapshotSource;
         allowEmptySnapshot?: boolean;
         syncRunId: string;

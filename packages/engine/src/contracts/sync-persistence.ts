@@ -12,6 +12,7 @@ import type { MappingIntent } from './process-reaction.js';
 import type {
   DesireActionIdentity,
   DesireObservation,
+  DesireObservationResult,
   DesireGenerationPersistence,
 } from './desire-generation.js';
 
@@ -455,6 +456,15 @@ export interface UpsertDesiredProjectionCommand {
   desired: ReconciliationDesiredProjection;
 }
 
+export interface MarkDesiredProjectionsAbsentCommand {
+  kind: 'MARK_DESIRED_PROJECTIONS_ABSENT';
+  entityId: string;
+  sourceSystemId: string;
+  targetSystemId: string;
+  pollingRunId: string;
+  presentExternalIds: readonly string[];
+}
+
 export interface RecordDesireObservationCommand {
   kind: 'RECORD_DESIRE_OBSERVATION';
   observation: DesireObservation;
@@ -463,6 +473,15 @@ export interface RecordDesireObservationCommand {
 export interface LinkActionToDesireCommand {
   kind: 'LINK_ACTION_TO_DESIRE';
   identity: DesireActionIdentity;
+}
+
+export interface LinkActionToCurrentDesireCommand {
+  kind: 'LINK_ACTION_TO_CURRENT_DESIRE';
+  transactionId: string;
+  actionIndex: number;
+  entityId: string;
+  internalId: string;
+  targetSystemId: string;
 }
 
 export type SyncPersistenceBootstrapCommand =
@@ -485,8 +504,10 @@ export type SyncPersistenceLifecycleCommand =
   | RecordSyncProcessCommand
   | CompleteSyncProcessCommand
   | UpsertDesiredProjectionCommand
+  | MarkDesiredProjectionsAbsentCommand
   | RecordDesireObservationCommand
-  | LinkActionToDesireCommand;
+  | LinkActionToDesireCommand
+  | LinkActionToCurrentDesireCommand;
 
 export type SyncPersistenceCommand =
   | SyncPersistenceBootstrapCommand
@@ -568,6 +589,12 @@ export interface SyncPersistenceOccurrenceResult {
   revision: string;
 }
 
+export interface SyncPersistenceDesireObservationResult
+  extends SyncPersistenceOccurrenceResult {
+  kind: 'RECORD_DESIRE_OBSERVATION';
+  desireObservation: DesireObservationResult;
+}
+
 export interface SyncBootstrapActivationContributionEffects {
   sourceSystem: string;
   eventType: string;
@@ -603,7 +630,13 @@ export interface SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   execute(
-    command: SyncPersistenceLifecycleCommand,
+    command: RecordDesireObservationCommand,
+  ): SyncPersistenceDesireObservationResult;
+  execute(
+    command: Exclude<
+      SyncPersistenceLifecycleCommand,
+      RecordDesireObservationCommand
+    >,
   ): SyncPersistenceOccurrenceResult;
   execute(
     command: RefreshSyncBootstrapCommand,

@@ -116,6 +116,40 @@ describe('polling processes', () => {
     hrDb.close();
   });
 
+  it('persists polling lifecycle through the Sync command module', async () => {
+    const legacyMethods = new Set<PropertyKey>([
+      'beginPollingRun',
+      'completePollingRun',
+      'failPollingRun',
+    ]);
+    const commandOnlyDatabase = new Proxy(appDb, {
+      get(target, property) {
+        if (legacyMethods.has(property)) {
+          throw new Error(`Legacy polling persistence method ${String(property)} was used`);
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const result = await pollHrEmployees({
+      appDatabase: commandOnlyDatabase,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          email: 'jane@example.com',
+        }],
+      },
+    });
+
+    expect(appDb.prepare(
+      'SELECT status, record_count FROM polling_runs WHERE id = ?',
+    ).get(result.pollingRunId)).toEqual({
+      status: 'SUCCESS',
+      record_count: 1,
+    });
+  });
+
   it('publishes one complete snapshot with distinct identity and transfer projections', async () => {
     const hrDb = new Database(':memory:');
     hrDb.exec(`
