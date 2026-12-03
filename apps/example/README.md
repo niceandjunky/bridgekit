@@ -17,17 +17,22 @@ must install and compose the public Engine and Baseline packages directly.
 ## Temporary Bootstrap inspection CLI
 
 A thin, temporary CLI inspects the `hr-employees-learning` Sync Bootstrap
-lifecycle stored in the APP Database. It opens the SQLite file read-only and
-never mutates or creates a database. The service functions behind it
-(`getBootstrapStatus`, `listBootstrapReviewCases` in
-[`src/cli/bootstrap.ts`](./src/cli/bootstrap.ts)) form the boundary a future
-frontend can reuse.
+lifecycle stored in the APP Database. The CLI is only a presentation adapter:
+it parses arguments and APP connection configuration, formats operator output,
+and converts failures into exit codes.
 
-> **Known ADR-0002 deviation:** the CLI entry point opens the APP Database
-> file directly with the SQLite driver (read-only, `fileMustExist`) because
-> the engine exposes no read-only inspection boundary. The service functions
-> accept any `prepare()`-capable handle, so they migrate unchanged once an
-> engine-provided boundary exists. Remove this deviation with the CLI.
+The reusable boundary is Engine-owned:
+
+- `SyncBootstrapOperatorService` owns process-parameterized run selection and
+  status/case composition.
+- `SyncBootstrapInspectionPersistence` exposes purpose-specific operator DTOs.
+- The Engine SQLite Persistence Adapter owns all SQL, schema knowledge, and
+  read-only connection construction (`readonly` and `fileMustExist`).
+
+The read-only inspection factory never runs migrations or creates a missing
+database. It accepts no raw SQL or broad database handle, and the CLI never
+imports a database driver. A future frontend can reuse the Operator Service and
+Persistence Port without reusing terminal formatting or APP Database details.
 
 Build the workspace, then point the CLI at the engine's APP Database:
 

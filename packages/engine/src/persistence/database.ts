@@ -16,6 +16,7 @@ import { randomUUID } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import { z } from 'zod';
 import { migrateActionsStatus } from './migrations/006_add_actions_status.js';
 import { migrateActionsUpdatedAt } from './migrations/007_add_actions_updated_at.js';
 import { migratePluggableArchitectureTables } from './migrations/008_add_pluggable_architecture_tables.js';
@@ -53,6 +54,14 @@ import type {
   CompleteSyncProcessInput,
   RecordSyncProcessInput,
   RecordSyncBootstrapActivationInput,
+  SyncBootstrapInspectionPersistence,
+  SyncBootstrapInspectionReviewCase,
+  SyncBootstrapInspectionReviewCounts,
+  SyncBootstrapInspectionRun,
+  SyncBootstrapInspectionSchedule,
+} from '../contracts/sync-persistence.js';
+import {
+  SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import type {
@@ -727,6 +736,312 @@ export function initializeAppPersistence(
     contractRegistry,
     options.entityPersistence,
   );
+}
+
+const optionalInspectionText = z.string().nullish()
+  .transform((value) => value ?? undefined);
+const optionalInspectionFlag = z.union([z.literal(0), z.literal(1)]).nullish()
+  .transform((value) => value === null || value === undefined
+    ? undefined
+    : value === 1);
+
+const inspectionJsonText = (description: string) => z.string()
+  .transform((value, context) => {
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      context.addIssue({
+        code: 'custom',
+        message: `${description} is not valid JSON`,
+      });
+      return z.NEVER;
+    }
+  });
+
+const bootstrapInspectionRunSchema = z.object({
+  id: z.string().min(1),
+  process_name: z.string().min(1),
+  status: z.enum([
+    'BOOTSTRAPPING',
+    'AWAITING_REVIEW',
+    'AWAITING_ACTIVATION',
+    'SUCCESS',
+    'FAILED',
+  ]),
+  sync_run_id: z.string().min(1),
+  started_at: z.string().min(1),
+  completed_at: optionalInspectionText,
+  error_message: optionalInspectionText,
+  source_system_id: z.string().min(1),
+  target_system_id: z.string().min(1),
+  source_polling_run_id: optionalInspectionText,
+  target_polling_run_id: optionalInspectionText,
+  schedule_was_enabled: optionalInspectionFlag,
+});
+
+const bootstrapInspectionCountsSchema = z.object({
+  current: z.number().int().min(0),
+  open: z.number().int().min(0),
+  resolved: z.number().int().min(0),
+});
+
+const bootstrapInspectionScheduleSchema = z.object({
+  enabled: z.union([z.literal(0), z.literal(1)]),
+  next_due_at: z.string().min(1),
+});
+
+const bootstrapInspectionReviewCaseSchema = z.object({
+  id: z.string().min(1),
+  bootstrap_run_id: z.string().min(1),
+  system_id: z.string().min(1),
+  external_id: z.string().min(1),
+  reason: z.string().min(1),
+  outcome: optionalInspectionText,
+  state: z.enum(['OPEN', 'RESOLVED']),
+  candidate_ids: inspectionJsonText('candidate_ids')
+    .pipe(z.array(z.string())),
+  snapshot_status: z.literal('CURRENT'),
+  proposal: inspectionJsonText('proposal')
+    .pipe(z.object({ kind: z.string().min(1) }).loose()),
+});
+
+const BOOTSTRAP_INSPECTION_RUN_COLUMNS = `
+  id, process_name, status, sync_run_id, started_at, completed_at,
+  error_message, source_system_id, target_system_id,
+  source_polling_run_id, target_polling_run_id, schedule_was_enabled
+`;
+
+function inspectionIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+    .join('; ');
+}
+
+function parseBootstrapInspectionRow<Schema extends z.ZodType>(
+  schema: Schema,
+  row: unknown,
+  description: string,
+): z.output<Schema> {
+  const parsed = schema.safeParse(row);
+  if (!parsed.success) {
+    throw new SyncBootstrapInspectionError(
+      `${description} in the APP Database is malformed: ` +
+        inspectionIssues(parsed.error),
+    );
+  }
+  return parsed.data;
+}
+
+function inspectionErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function inspectBootstrapData<Result>(
+  description: string,
+  operation: () => Result,
+): Result {
+  try {
+    return operation();
+  } catch (error) {
+    if (error instanceof SyncBootstrapInspectionError) {
+      throw error;
+    }
+    throw new SyncBootstrapInspectionError(
+      `Unable to inspect ${description} in the APP Database: ` +
+        inspectionErrorMessage(error),
+    );
+  }
+}
+
+class SqliteSyncBootstrapInspectionPersistence
+  implements SyncBootstrapInspectionPersistence {
+  private closed = false;
+
+  public constructor(private readonly database: Database.Database) {}
+
+  public getBootstrapRun(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionRun | undefined {
+    return inspectBootstrapData('Bootstrap run', () => {
+      const row = this.connection().prepare(`
+        SELECT ${BOOTSTRAP_INSPECTION_RUN_COLUMNS}
+        FROM sync_bootstrap_runs
+        WHERE id = ?
+      `).get(bootstrapRunId);
+      return row === undefined ? undefined : this.parseRun(row);
+    });
+  }
+
+  public getLatestBootstrapRun(
+    processName: string,
+  ): SyncBootstrapInspectionRun | undefined {
+    return inspectBootstrapData('latest Bootstrap run', () => {
+      const row = this.connection().prepare(`
+        SELECT ${BOOTSTRAP_INSPECTION_RUN_COLUMNS}
+        FROM sync_bootstrap_runs
+        WHERE process_name = ?
+        ORDER BY started_at DESC, rowid DESC
+        LIMIT 1
+      `).get(processName);
+      return row === undefined ? undefined : this.parseRun(row);
+    });
+  }
+
+  public getBootstrapReviewCounts(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionReviewCounts {
+    return inspectBootstrapData('Bootstrap review counts', () => {
+      const row = this.connection().prepare(`
+        SELECT
+          COUNT(*) AS current,
+          COALESCE(SUM(CASE WHEN state = 'OPEN' THEN 1 ELSE 0 END), 0)
+            AS open,
+          COALESCE(SUM(CASE WHEN state = 'RESOLVED' THEN 1 ELSE 0 END), 0)
+            AS resolved
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+      `).get(bootstrapRunId);
+      const parsed = parseBootstrapInspectionRow(
+        bootstrapInspectionCountsSchema,
+        row,
+        'Review case count data',
+      );
+      return {
+        current: parsed.current,
+        open: parsed.open,
+        resolved: parsed.resolved,
+      };
+    });
+  }
+
+  public listCurrentBootstrapReviewCases(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionReviewCase[] {
+    return inspectBootstrapData('Bootstrap review cases', () => {
+      const rows = this.connection().prepare(`
+        SELECT id, bootstrap_run_id, system_id, external_id, reason,
+               outcome, state, candidate_ids, snapshot_status, proposal
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+          AND required_for_activation = 1
+          AND snapshot_status = 'CURRENT'
+        ORDER BY created_at ASC, rowid ASC
+      `).all(bootstrapRunId);
+
+      return rows.map((row) => {
+        const caseId = typeof row === 'object'
+            && row !== null
+            && 'id' in row
+          ? String(row.id)
+          : '(unknown)';
+        const parsed = parseBootstrapInspectionRow(
+          bootstrapInspectionReviewCaseSchema,
+          row,
+          `Review case ${caseId}`,
+        );
+        return {
+          caseId: parsed.id,
+          bootstrapRunId: parsed.bootstrap_run_id,
+          systemId: parsed.system_id,
+          externalId: parsed.external_id,
+          reason: parsed.reason,
+          outcome: parsed.outcome,
+          state: parsed.state,
+          candidateRecordIds: parsed.candidate_ids,
+          snapshotStatus: parsed.snapshot_status,
+          proposalKind: parsed.proposal.kind,
+        };
+      });
+    });
+  }
+
+  public getSyncSchedule(
+    processName: string,
+  ): SyncBootstrapInspectionSchedule | undefined {
+    return inspectBootstrapData('Sync Schedule', () => {
+      const row = this.connection().prepare(`
+        SELECT enabled, next_due_at
+        FROM sync_schedules
+        WHERE process_name = ?
+      `).get(processName);
+      if (row === undefined) {
+        return undefined;
+      }
+      const parsed = parseBootstrapInspectionRow(
+        bootstrapInspectionScheduleSchema,
+        row,
+        `Schedule data for process ${processName}`,
+      );
+      return {
+        enabled: parsed.enabled === 1,
+        nextDueAt: parsed.next_due_at,
+      };
+    });
+  }
+
+  public close(): void {
+    if (!this.closed) {
+      this.database.close();
+      this.closed = true;
+    }
+  }
+
+  private connection(): Database.Database {
+    if (this.closed || !this.database.open) {
+      throw new SyncBootstrapInspectionError(
+        'Sync Bootstrap inspection persistence is closed',
+      );
+    }
+    return this.database;
+  }
+
+  private parseRun(row: unknown): SyncBootstrapInspectionRun {
+    const parsed = parseBootstrapInspectionRow(
+      bootstrapInspectionRunSchema,
+      row,
+      'Bootstrap run data',
+    );
+    return {
+      id: parsed.id,
+      processName: parsed.process_name,
+      status: parsed.status,
+      syncRunId: parsed.sync_run_id,
+      startedAt: parsed.started_at,
+      completedAt: parsed.completed_at,
+      errorMessage: parsed.error_message,
+      sourceSystemId: parsed.source_system_id,
+      targetSystemId: parsed.target_system_id,
+      sourceSnapshotId: parsed.source_polling_run_id,
+      targetSnapshotId: parsed.target_polling_run_id,
+      scheduleWasEnabled: parsed.schedule_was_enabled,
+    };
+  }
+}
+
+export function openReadOnlySyncBootstrapInspection(
+  options: Pick<AppPersistenceOptions, 'driver' | 'connection'>,
+): SyncBootstrapInspectionPersistence {
+  if (options.driver !== 'sqlite') {
+    throw new SyncBootstrapInspectionError(
+      `APP Database driver ${options.driver} is Planned; ` +
+        'the only Current inspection driver is sqlite',
+    );
+  }
+  try {
+    return new SqliteSyncBootstrapInspectionPersistence(
+      new Database(options.connection, {
+        readonly: true,
+        fileMustExist: true,
+      }),
+    );
+  } catch (error) {
+    throw new SyncBootstrapInspectionError(
+      `Unable to open the APP Database at ${options.connection}: ` +
+        inspectionErrorMessage(error),
+    );
+  }
 }
 
 export function checkAppPersistenceHealth(
