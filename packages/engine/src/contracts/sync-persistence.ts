@@ -62,13 +62,9 @@ export interface ClassifyBootstrapTargetOnlyInput
   classification: 'UNMANAGED';
 }
 
-export interface ActivateBootstrapReviewInput {
-  bootstrapRunId: string;
-  expectedSourcePollingRunId: string;
-  expectedTargetPollingRunId: string;
+export interface ActivateBootstrapReviewInput
+  extends SyncBootstrapReviewContext {
   maximumSnapshotAgeMs: number;
-  reviewer: string;
-  reason: string;
   now?: Date;
 }
 
