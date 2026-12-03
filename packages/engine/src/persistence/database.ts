@@ -1179,6 +1179,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     );
   }
 
+  public executeAtomically<Result>(operation: () => Result): Result {
+    return this.persistence.transaction(operation)();
+  }
+
   public inspectBootstrap(
     input: InspectSyncBootstrapInput,
   ): SyncPersistenceBootstrapInspection {

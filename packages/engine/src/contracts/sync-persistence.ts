@@ -723,6 +723,7 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
+  executeAtomically<Result>(operation: () => Result): Result;
   getMappedTargetState(
     entityId: string,
     internalId: string,
