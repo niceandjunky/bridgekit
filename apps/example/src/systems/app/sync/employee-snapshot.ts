@@ -2,6 +2,7 @@
 import { randomUUID } from 'crypto';
 import type {
   PollingRecord,
+  PollingSnapshotPersistence,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -11,22 +12,9 @@ export interface EmployeeSnapshotSource {
     | Promise<readonly Record<string, unknown>[]>;
 }
 
-export interface EmployeeSnapshotPersistence {
-  readonly open: boolean;
+export interface EmployeeSnapshotPersistence
+  extends PollingSnapshotPersistence {
   readonly sync: SyncPersistenceModule;
-  getCompletedPollingRun(
-    systemId: string,
-    entityId: string,
-    syncRunId: string,
-  ): { pollingRunId: string; recordCount: number } | undefined;
-  ensurePollingEntities(
-    system: { id: string; name: string; connectionType: string },
-    entity: {
-      id: string;
-      name: string;
-      schema: Record<string, unknown>;
-    },
-  ): void;
 }
 
 export interface PollEmployeeSnapshotOptions {
@@ -105,7 +93,7 @@ export async function pollEmployeeSnapshot(
     });
     return {
     pollingRunId: published.occurrenceId,
-      recordCount: records.length,
+    recordCount: published.recordCount,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

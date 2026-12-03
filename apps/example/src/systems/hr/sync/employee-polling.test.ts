@@ -182,7 +182,7 @@ describe('polling processes', () => {
     });
 
     expect(result.pollingRunId).toBe(authoritativePollingRunId);
-    expect(result.recordCount).toBe(1);
+    expect(result.recordCount).toBe(0);
     expect(appDb.prepare(
       'SELECT status FROM polling_runs WHERE id = ?',
     ).get(authoritativePollingRunId)).toEqual({

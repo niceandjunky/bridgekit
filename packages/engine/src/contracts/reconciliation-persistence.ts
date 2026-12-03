@@ -31,7 +31,17 @@ export interface ReconciliationDesiredProjection {
   desireGeneration?: number;
 }
 
-export interface ReconciliationPersistence {
+export interface ReconciliationEvidencePersistence {
+  listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
+  findReconciliationIdentity(
+    entityId: string,
+    log: PersistedSyncLog,
+    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
+  ): string | undefined;
+}
+
+export interface ReconciliationPersistence
+  extends ReconciliationEvidencePersistence {
   transaction<T>(operation: () => T): () => T;
   beginReconciliationRun(
     runId: string,
@@ -39,12 +49,6 @@ export interface ReconciliationPersistence {
     targetSystemId: string,
     entityId: string,
   ): void;
-  listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
-  findReconciliationIdentity(
-    entityId: string,
-    log: PersistedSyncLog,
-    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
-  ): string | undefined;
   upsertReconciliationMapping(
     entityId: string,
     mapping: ReconciliationMappingUpdate,

@@ -22,12 +22,20 @@ export interface PollingEntityRegistration {
   readonly schema: unknown;
 }
 
-export interface PollingPersistence {
+export interface PollingSnapshotPersistence {
   readonly open: boolean;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
   ): void;
+  getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined;
+}
+
+export interface PollingPersistence extends PollingSnapshotPersistence {
   beginPollingRun(
     pollingRunId: string,
     systemId: string,
@@ -42,9 +50,4 @@ export interface PollingPersistence {
     options?: { preserveMappings?: boolean },
   ): string;
   failPollingRun(pollingRunId: string, message: string): void;
-  getCompletedPollingRun(
-    systemId: string,
-    entityId: string,
-    syncRunId: string,
-  ): { pollingRunId: string; recordCount: number } | undefined;
 }

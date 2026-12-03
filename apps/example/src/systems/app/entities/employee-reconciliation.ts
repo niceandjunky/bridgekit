@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
   PersistedSyncLog,
+  ReconciliationEvidencePersistence,
   ReconciliationState,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
@@ -75,14 +76,8 @@ export interface ReconciliationProcessDependencies {
   recordSchema?: z.ZodType<Record<string, unknown>>;
 }
 
-export interface EmployeeReconciliationEvidence {
-  listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
-  findReconciliationIdentity(
-    entityId: string,
-    log: PersistedSyncLog,
-    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
-  ): string | undefined;
-}
+export type EmployeeReconciliationEvidence =
+  ReconciliationEvidencePersistence;
 
 export interface EmployeeReconciliationDatabase
   extends EntityPersistenceDatabase, EmployeeReconciliationEvidence {

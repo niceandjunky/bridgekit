@@ -660,6 +660,12 @@ export interface SyncPersistenceDesireObservationResult
   desireObservation: DesireObservationResult;
 }
 
+export interface SyncPersistencePollingResult
+  extends SyncPersistenceOccurrenceResult {
+  occurrenceType: 'POLLING_RUN';
+  recordCount: number;
+}
+
 export interface SyncBootstrapActivationContributionEffects {
   sourceSystem: string;
   eventType: string;
@@ -703,12 +709,15 @@ export interface SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   execute(
+    command: CompletePollingCommand,
+  ): SyncPersistencePollingResult;
+  execute(
     command: RecordDesireObservationCommand,
   ): SyncPersistenceDesireObservationResult;
   execute(
     command: Exclude<
       SyncPersistenceLifecycleCommand,
-      RecordDesireObservationCommand
+      CompletePollingCommand | RecordDesireObservationCommand
     >,
   ): SyncPersistenceOccurrenceResult;
   execute(

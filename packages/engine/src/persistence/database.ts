@@ -74,6 +74,8 @@ import type {
   SyncPersistenceLifecycleCommand,
   SyncPersistenceOccurrenceResult,
   SyncPersistenceDesireObservationResult,
+  SyncPersistencePollingResult,
+  CompletePollingCommand,
   RecordDesireObservationCommand,
   ImmediateSyncBootstrapCommand,
 } from '../contracts/sync-persistence.js';
@@ -1347,12 +1349,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   public execute(
+    command: CompletePollingCommand,
+  ): SyncPersistencePollingResult;
+  public execute(
     command: RecordDesireObservationCommand,
   ): SyncPersistenceDesireObservationResult;
   public execute(
     command: Exclude<
       SyncPersistenceLifecycleCommand,
-      RecordDesireObservationCommand
+      CompletePollingCommand | RecordDesireObservationCommand
     >,
   ): SyncPersistenceOccurrenceResult;
   public execute(
@@ -2041,7 +2046,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   private pollingResult(
     kind: SyncPersistenceLifecycleCommand['kind'],
     pollingRunId: string,
-  ): SyncPersistenceOccurrenceResult {
+  ): SyncPersistencePollingResult {
     const row = this.database.prepare(`
       SELECT id, status, completed_at, record_count, error_message
       FROM polling_runs
@@ -2066,6 +2071,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       occurrenceType: 'POLLING_RUN',
       occurrenceId: row.id,
       state: row.status,
+      recordCount: row.record_count,
       revision: createHash('sha256')
         .update(JSON.stringify(row))
         .digest('hex'),
