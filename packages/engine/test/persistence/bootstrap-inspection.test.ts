@@ -25,6 +25,67 @@ afterEach(() => {
 });
 
 describe('SyncBootstrapOperatorService', () => {
+  it('refreshes through the registered Client Project contribution', async () => {
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapRefresh: {
+          processName: 'orders-to-fulfillment',
+          refresh: async (input) => ({
+            bootstrapRunId: input.bootstrapRunId,
+            processName: 'orders-to-fulfillment',
+            sourceSystemId: 'orders',
+            targetSystemId: 'fulfillment',
+            syncRunId: 'sync-refresh-command',
+            sourcePollingRunId: 'source-new',
+            targetPollingRunId: 'target-kept',
+            status: 'SUCCESS',
+            records: [],
+            counts: {
+              total: 0,
+              autoMatches: 0,
+              plannedCreates: 0,
+              unmanaged: 0,
+              pendingManualReview: 0,
+            },
+          }),
+        },
+      },
+    );
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id, status
+      ) VALUES (
+        'run-refresh-command', 'orders-to-fulfillment',
+        'orders', 'fulfillment', 'order', 'sync-refresh-command',
+        'source-old', 'target-kept', 'AWAITING_REVIEW'
+      );
+    `);
+    const before = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+
+    const after = await database.sync.execute({
+      kind: 'REFRESH_BOOTSTRAP',
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'run-refresh-command',
+      expectedRevision: before.revision,
+      snapshot: 'source',
+    });
+
+    expect(after).toMatchObject({
+      bootstrapRunId: 'run-refresh-command',
+      phase: 'AWAITING_ACTIVATION',
+      sourceSnapshotId: 'source-new',
+      targetSnapshotId: 'target-kept',
+    });
+    expect(after.revision).not.toBe(before.revision);
+    database.close();
+  });
+
   it('composes status for an explicitly selected Bootstrap run', () => {
     const run = {
       id: 'run-old',

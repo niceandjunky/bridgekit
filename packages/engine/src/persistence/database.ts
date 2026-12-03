@@ -12,7 +12,7 @@
  */
 
 import Database from 'better-sqlite3';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
@@ -64,8 +64,18 @@ import type {
   SyncBootstrapInspectionSchedule,
   SyncBootstrapActivationRecordResult,
   SyncBootstrapPairing,
+  InspectSyncBootstrapInput,
+  SyncPersistenceBootstrapInspection,
+  SyncPersistenceCommand,
+  SyncPersistenceContributions,
+  SyncPersistenceModule,
+  RefreshSyncBootstrapCommand,
+  SyncPersistenceLifecycleCommand,
+  SyncPersistenceOccurrenceResult,
+  ImmediateSyncBootstrapCommand,
 } from '../contracts/sync-persistence.js';
 import {
+  SyncPersistenceCommandError,
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
@@ -175,6 +185,7 @@ export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
   readonly tar: TarPersistence;
+  readonly sync: SyncPersistenceModule;
   transaction<T>(operation: () => T): () => T;
   resolveCanonicalIdentity(
     entityId: string,
@@ -621,6 +632,7 @@ export interface AppPersistenceOptions {
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   connection: string;
   entityPersistence?: EntityPersistenceContribution;
+  syncContributions?: SyncPersistenceContributions;
 }
 
 export interface SyncBootstrapOperatorPersistence {
@@ -733,6 +745,7 @@ export function initializeDatabase(
   contractRegistry?: ContractRegistry,
   entityPersistence: EntityPersistenceContribution =
     emptyEntityPersistenceContribution,
+  syncContributions: SyncPersistenceContributions = {},
 ): DatabaseConnection {
   const finalPath = dbPath || path.join(__dirname, '../../../.data/app.db');
   
@@ -757,7 +770,7 @@ export function initializeDatabase(
     throw error;
   }
   
-  return new SqliteAppPersistence(db);
+  return new SqliteAppPersistence(db, syncContributions);
 }
 
 export function initializeAppPersistence(
@@ -773,6 +786,7 @@ export function initializeAppPersistence(
     options.connection,
     contractRegistry,
     options.entityPersistence,
+    options.syncContributions,
   );
 }
 
@@ -1123,11 +1137,800 @@ export function checkAppPersistenceHealth(
   persistence.checkHealth();
 }
 
+class SqliteSyncPersistenceModule implements SyncPersistenceModule {
+  private readonly contributions: SyncPersistenceContributions;
+
+  public constructor(
+    private readonly database: Database.Database,
+    private readonly persistence: AppPersistence,
+    contributions: SyncPersistenceContributions,
+  ) {
+    this.contributions = { ...contributions };
+  }
+
+  public inspectBootstrap(
+    input: InspectSyncBootstrapInput,
+  ): SyncPersistenceBootstrapInspection {
+    const run = (
+      input.bootstrapRunId === undefined
+        ? this.database.prepare(`
+            SELECT id, process_name, status, sync_run_id, started_at,
+                   completed_at, error_message, source_system_id,
+                   target_system_id, source_polling_run_id,
+                   target_polling_run_id, schedule_was_enabled, delivery_status
+            FROM sync_bootstrap_runs
+            WHERE process_name = ?
+            ORDER BY started_at DESC, rowid DESC
+            LIMIT 1
+          `).get(input.processName)
+        : this.database.prepare(`
+            SELECT id, process_name, status, sync_run_id, started_at,
+                   completed_at, error_message, source_system_id,
+                   target_system_id, source_polling_run_id,
+                   target_polling_run_id, schedule_was_enabled, delivery_status
+            FROM sync_bootstrap_runs
+            WHERE id = ?
+          `).get(input.bootstrapRunId)
+    ) as {
+      id: string;
+      process_name: string;
+      status: SyncBootstrapInspectionRun['status'];
+      sync_run_id: string;
+      started_at: string;
+      completed_at: string | null;
+      error_message: string | null;
+      source_system_id: string;
+      target_system_id: string;
+      source_polling_run_id: string | null;
+      target_polling_run_id: string | null;
+      schedule_was_enabled: number | null;
+      delivery_status: 'PENDING' | 'SUCCESS' | 'FAILED' | null;
+    } | undefined;
+    if (run === undefined) {
+      throw new Error(
+        input.bootstrapRunId === undefined
+          ? `No ${input.processName} Sync Bootstrap run exists`
+          : `Sync Bootstrap run ${input.bootstrapRunId} was not found`,
+      );
+    }
+    if (run.process_name !== input.processName) {
+      throw new Error(
+        `Sync Bootstrap run ${run.id} belongs to ${run.process_name}, ` +
+          `not ${input.processName}`,
+      );
+    }
+
+    const reviewRows = this.database.prepare(`
+      SELECT id, bootstrap_run_id, system_id, external_id, reason, outcome,
+             state, candidate_ids, snapshot_status, proposal, updated_at
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+      ORDER BY id
+    `).all(run.id) as Array<{
+      id: string;
+      bootstrap_run_id: string;
+      system_id: string;
+      external_id: string;
+      reason: string;
+      outcome: string | null;
+      state: 'OPEN' | 'RESOLVED';
+      candidate_ids: string;
+      snapshot_status: string;
+      proposal: string;
+      updated_at: string;
+    }>;
+    const cases = reviewRows.flatMap((review) => {
+      if (review.snapshot_status !== 'CURRENT') return [];
+      let proposal: { kind?: unknown };
+      let candidateRecordIds: unknown;
+      try {
+        proposal = JSON.parse(review.proposal) as { kind?: unknown };
+        candidateRecordIds = JSON.parse(review.candidate_ids) as unknown;
+      } catch (error) {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Bootstrap review case ${review.id} contains malformed data`,
+          { cause: error },
+        );
+      }
+      if (
+        typeof proposal.kind !== 'string' ||
+        !Array.isArray(candidateRecordIds) ||
+        !candidateRecordIds.every((id) => typeof id === 'string')
+      ) {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Bootstrap review case ${review.id} has malformed proposal data`,
+        );
+      }
+      return [{
+        caseId: review.id,
+        bootstrapRunId: review.bootstrap_run_id,
+        systemId: review.system_id,
+        externalId: review.external_id,
+        reason: review.reason,
+        outcome: review.outcome ?? undefined,
+        state: review.state,
+        candidateRecordIds,
+        snapshotStatus: 'CURRENT' as const,
+        proposalKind: proposal.kind,
+      }];
+    });
+    const schedule = this.database.prepare(`
+      SELECT enabled, next_due_at
+      FROM sync_schedules
+      WHERE process_name = ?
+    `).get(input.processName) as
+      | { enabled: number; next_due_at: string }
+      | undefined;
+    const activation = this.database.prepare(`
+      SELECT
+        triggers.id,
+        COUNT(actions.id) AS action_count
+      FROM triggers
+      LEFT JOIN actions ON actions.transaction_id = triggers.id
+      WHERE triggers.id = ?
+      GROUP BY triggers.id
+    `).get(run.id) as
+      | { id: string; action_count: number }
+      | undefined;
+    const revision = createHash('sha256')
+      .update(JSON.stringify({ run, reviewRows, schedule, activation }))
+      .digest('hex');
+
+    return {
+      revision,
+      bootstrapRunId: run.id,
+      processName: run.process_name,
+      phase: run.status,
+      syncRunId: run.sync_run_id,
+      startedAt: run.started_at,
+      completedAt: run.completed_at ?? undefined,
+      errorMessage: run.error_message ?? undefined,
+      sourceSystemId: run.source_system_id,
+      targetSystemId: run.target_system_id,
+      sourceSnapshotId: run.source_polling_run_id ?? undefined,
+      targetSnapshotId: run.target_polling_run_id ?? undefined,
+      ...(run.delivery_status === null
+        ? {}
+        : { deliveryStatus: run.delivery_status }),
+      ...(activation === undefined
+        ? {}
+        : {
+            triggerId: activation.id,
+            actionCount: activation.action_count,
+          }),
+      reviewCounts: {
+        current: cases.length,
+        open: cases.filter(({ state }) => state === 'OPEN').length,
+        resolved: cases.filter(({ state }) => state === 'RESOLVED').length,
+      },
+      cases,
+      schedule: {
+        registered: schedule !== undefined,
+        enabled: schedule === undefined ? undefined : schedule.enabled === 1,
+        nextDueAt: schedule?.next_due_at,
+        wasEnabledBeforeBootstrap:
+          run.schedule_was_enabled === null
+            ? undefined
+            : run.schedule_was_enabled === 1,
+      },
+    };
+  }
+
+  public execute(
+    command: ImmediateSyncBootstrapCommand,
+  ): SyncPersistenceBootstrapInspection;
+  public execute(
+    command: SyncPersistenceLifecycleCommand,
+  ): SyncPersistenceOccurrenceResult;
+  public execute(
+    command: RefreshSyncBootstrapCommand,
+  ): Promise<SyncPersistenceBootstrapInspection>;
+  public execute(
+    command: SyncPersistenceCommand,
+  ):
+    | SyncPersistenceBootstrapInspection
+    | SyncPersistenceOccurrenceResult
+    | Promise<SyncPersistenceBootstrapInspection> {
+    if (command.kind === 'BEGIN_BOOTSTRAP') {
+      this.persistence.beginSyncBootstrap({
+        bootstrapRunId: command.bootstrapRunId,
+        processName: command.processName,
+        sourceSystemId: command.sourceSystemId,
+        targetSystemId: command.targetSystemId,
+        entityId: command.entityId,
+        syncRunId: command.syncRunId,
+      });
+      return this.inspectBootstrap({
+        processName: command.processName,
+        bootstrapRunId: command.bootstrapRunId,
+      });
+    }
+    if (command.kind === 'FAIL_BOOTSTRAP') {
+      return this.database.transaction(() => {
+        const inspection = this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+        this.assertRevision(inspection, command.expectedRevision);
+        if (
+          inspection.phase === 'SUCCESS' ||
+          inspection.phase === 'FAILED'
+        ) {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
+              `${inspection.phase} and cannot fail`,
+          );
+        }
+        this.persistence.failSyncBootstrap(
+          command.bootstrapRunId,
+          command.message,
+        );
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      })();
+    }
+    if (
+      command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
+      command.kind === 'REJECT_BOOTSTRAP_PAIRING'
+    ) {
+      return this.database.transaction(() => {
+        const inspection = this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+        this.assertRevision(inspection, command.expectedRevision);
+        this.assertReviewable(
+          inspection,
+          command.expectedSourcePollingRunId,
+          command.expectedTargetPollingRunId,
+        );
+        this.persistence.resolveSyncBootstrapPairing(
+          {
+            bootstrapRunId: command.bootstrapRunId,
+            expectedSourcePollingRunId:
+              command.expectedSourcePollingRunId,
+            expectedTargetPollingRunId:
+              command.expectedTargetPollingRunId,
+            sourceSystemRecordId: command.sourceSystemRecordId,
+            targetSystemRecordId: command.targetSystemRecordId,
+            reviewer: command.reviewer,
+            reason: command.reason,
+          },
+          command.kind === 'APPROVE_BOOTSTRAP_PAIRING'
+            ? 'APPROVE_MAPPING'
+            : 'REJECT_PAIRING',
+        );
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      })();
+    }
+    if (command.kind === 'CLASSIFY_BOOTSTRAP_TARGET_ONLY') {
+      return this.database.transaction(() => {
+        const inspection = this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+        this.assertRevision(inspection, command.expectedRevision);
+        this.assertReviewable(
+          inspection,
+          command.expectedSourcePollingRunId,
+          command.expectedTargetPollingRunId,
+        );
+        this.persistence.classifySyncBootstrapTargetOnly({
+          bootstrapRunId: command.bootstrapRunId,
+          expectedSourcePollingRunId:
+            command.expectedSourcePollingRunId,
+          expectedTargetPollingRunId:
+            command.expectedTargetPollingRunId,
+          targetSystemRecordId: command.targetSystemRecordId,
+          classification: command.classification,
+          reviewer: command.reviewer,
+          reason: command.reason,
+        });
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      })();
+    }
+    if (command.kind === 'ACTIVATE_BOOTSTRAP') {
+      return this.database.transaction(() => {
+        const inspection = this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+        this.assertRevision(inspection, command.expectedRevision);
+        if (
+          inspection.phase !== 'AWAITING_REVIEW' &&
+          inspection.phase !== 'AWAITING_ACTIVATION'
+        ) {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
+              `${inspection.phase} and cannot be activated`,
+          );
+        }
+        this.assertBootstrapEvidence(
+          inspection,
+          command.expectedSourcePollingRunId,
+          command.expectedTargetPollingRunId,
+        );
+        if (inspection.reviewCounts.open !== 0) {
+          throw new SyncPersistenceCommandError(
+              'UNRESOLVED_REVIEW',
+              `Sync Bootstrap run ${inspection.bootstrapRunId} has ` +
+                `${inspection.reviewCounts.open} unresolved review cases`,
+          );
+        }
+        const contribution = this.contributions.bootstrapActivation;
+        if (
+          contribution === undefined ||
+          contribution.processName !== command.processName
+        ) {
+          throw new SyncPersistenceCommandError(
+            'MISSING_CONTRIBUTION',
+            `No Bootstrap activation contribution is registered for ` +
+              command.processName,
+          );
+        }
+
+        this.persistence.activateSyncBootstrapReview({
+          bootstrapRunId: command.bootstrapRunId,
+          expectedSourcePollingRunId:
+            command.expectedSourcePollingRunId,
+          expectedTargetPollingRunId:
+            command.expectedTargetPollingRunId,
+          reviewer: command.reviewer,
+          reason: command.reason,
+          maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
+          now: command.now,
+        });
+        const plan = this.persistence.getSyncBootstrapActivationPlan(
+          command.bootstrapRunId,
+        );
+        let effects: ReturnType<typeof contribution.contribute>;
+        try {
+          effects = contribution.contribute(plan);
+        } catch (error) {
+          throw new SyncPersistenceCommandError(
+            'CONTRIBUTION_FAILED',
+            `Bootstrap activation contribution failed for ` +
+              command.processName,
+            { cause: error },
+          );
+        }
+        this.persistence.recordSyncBootstrapActivation({
+          transactionId: command.bootstrapRunId,
+          ...effects,
+        });
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      })();
+    }
+    if (command.kind === 'REFRESH_BOOTSTRAP') {
+      return this.refreshBootstrap(command);
+    }
+    if (command.kind === 'BEGIN_POLLING') {
+      this.persistence.beginPollingRun(
+        command.pollingRunId,
+        command.systemId,
+        command.entityId,
+      );
+      return this.pollingResult(command.kind, command.pollingRunId);
+    }
+    if (command.kind === 'COMPLETE_POLLING') {
+      this.persistence.completePollingRun(
+        command.pollingRunId,
+        command.systemId,
+        command.entityId,
+        command.syncRunId,
+        command.records,
+        command.options,
+      );
+      return this.pollingResult(command.kind, command.pollingRunId);
+    }
+    if (command.kind === 'BEGIN_RECONCILIATION') {
+      this.persistence.beginReconciliationRun(
+        command.reconciliationRunId,
+        command.sourceSystemId,
+        command.targetSystemId,
+        command.entityId,
+      );
+      return this.reconciliationResult(
+        command.kind,
+        command.reconciliationRunId,
+      );
+    }
+    if (command.kind === 'COMPLETE_RECONCILIATION') {
+      this.persistence.completeReconciliationRun(
+        command.reconciliationRunId,
+        command.result,
+      );
+      return this.reconciliationResult(
+        command.kind,
+        command.reconciliationRunId,
+      );
+    }
+    if (command.kind === 'FAIL_POLLING') {
+      this.persistence.failPollingRun(
+        command.pollingRunId,
+        command.message,
+      );
+      return this.pollingResult(command.kind, command.pollingRunId);
+    }
+    if (command.kind === 'FAIL_RECONCILIATION') {
+      this.persistence.failReconciliationRun(
+        command.reconciliationRunId,
+        command.message,
+      );
+      return this.reconciliationResult(
+        command.kind,
+        command.reconciliationRunId,
+      );
+    }
+    if (command.kind === 'SET_SYNC_PROCESS_PHASE') {
+      this.persistence.setSyncProcessPhase({
+        syncRunId: command.syncRunId,
+        leaseOwner: command.leaseOwner,
+        phase: command.phase,
+      });
+      return this.syncRunResult(command.kind, command.syncRunId);
+    }
+    if (command.kind === 'RECORD_SYNC_PROCESS') {
+      this.persistence.recordSyncProcess({
+        transactionId: command.transactionId,
+        sourceSystem: command.sourceSystem,
+        eventType: command.eventType,
+        sourceId: command.sourceId,
+        payload: command.payload,
+        createTrigger: command.createTrigger,
+      });
+      return this.genericResult(
+        command.kind,
+        'SYNC_PROCESS',
+        command.transactionId,
+        command.createTrigger ? 'RECORDED' : 'UPDATED',
+      );
+    }
+    if (command.kind === 'COMPLETE_SYNC_PROCESS') {
+      this.persistence.completeSyncProcess({
+        transactionId: command.transactionId,
+      });
+      return this.genericResult(
+        command.kind,
+        'SYNC_PROCESS',
+        command.transactionId,
+        'COMPLETED',
+      );
+    }
+    if (command.kind === 'UPSERT_DESIRED_PROJECTION') {
+      const changed = this.persistence.upsertDesiredProjection(
+        command.entityId,
+        command.desired,
+      );
+      return this.genericResult(
+        command.kind,
+        'DESIRED_PROJECTION',
+        `${command.entityId}:${command.desired.internalId}:` +
+          command.desired.targetSystemId,
+        changed ? 'UPDATED' : 'UNCHANGED',
+      );
+    }
+    if (command.kind === 'RECORD_DESIRE_OBSERVATION') {
+      const result = this.persistence.recordDesireObservation(
+        command.observation,
+      );
+      return this.genericResult(
+        command.kind,
+        'DESIRE_OBSERVATION',
+        `${command.observation.entityId}:` +
+          `${command.observation.internalId ?? ''}:` +
+          `${command.observation.targetSystemId}`,
+        result.accepted
+          ? `GENERATION_${result.generation}`
+          : `REJECTED_${result.generation}`,
+        result,
+      );
+    }
+    if (command.kind === 'LINK_ACTION_TO_DESIRE') {
+      this.persistence.linkActionToDesire(command.identity);
+      return this.genericResult(
+        command.kind,
+        'ACTION_DESIRE',
+        `${command.identity.transactionId}:${command.identity.actionIndex}`,
+        `GENERATION_${command.identity.generation}`,
+      );
+    }
+    throw new Error(`Unsupported Sync persistence command ${command.kind}`);
+  }
+
+  private async refreshBootstrap(
+    command: RefreshSyncBootstrapCommand,
+  ): Promise<SyncPersistenceBootstrapInspection> {
+    const before = this.inspectBootstrap({
+      processName: command.processName,
+      bootstrapRunId: command.bootstrapRunId,
+    });
+    this.assertRevision(before, command.expectedRevision);
+    if (
+      before.phase !== 'AWAITING_REVIEW' &&
+      before.phase !== 'AWAITING_ACTIVATION'
+    ) {
+      throw new SyncPersistenceCommandError(
+        'INVALID_PHASE',
+        `Sync Bootstrap run ${before.bootstrapRunId} has phase ` +
+          `${before.phase} and cannot be refreshed`,
+      );
+    }
+    const latest = this.persistence.getLatestSyncBootstrapRun(
+      command.processName,
+    );
+    if (latest?.id !== command.bootstrapRunId) {
+      throw new SyncPersistenceCommandError(
+        'STALE_EVIDENCE',
+        `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
+      );
+    }
+    const contribution = this.contributions.bootstrapRefresh;
+    if (
+      contribution === undefined ||
+      contribution.processName !== command.processName
+    ) {
+      throw new SyncPersistenceCommandError(
+        'MISSING_CONTRIBUTION',
+        `No Bootstrap refresh contribution is registered for ` +
+          command.processName,
+      );
+    }
+
+    let report: SyncBootstrapReport;
+    try {
+      report = await contribution.refresh({
+        bootstrapRunId: command.bootstrapRunId,
+        snapshot: command.snapshot,
+      });
+    } catch (error) {
+      throw new SyncPersistenceCommandError(
+        'CONTRIBUTION_FAILED',
+        `Bootstrap refresh contribution failed for ${command.processName}`,
+        { cause: error },
+      );
+    }
+    if (
+      report.bootstrapRunId !== command.bootstrapRunId ||
+      report.processName !== command.processName
+    ) {
+      throw new SyncPersistenceCommandError(
+        'CONTRIBUTION_FAILED',
+        `Bootstrap refresh contribution returned the wrong run or process`,
+      );
+    }
+    if (
+      command.snapshot === 'source' &&
+      report.targetPollingRunId !== before.targetSnapshotId
+    ) {
+      throw new SyncPersistenceCommandError(
+        'STALE_EVIDENCE',
+        `Bootstrap source refresh changed the retained target snapshot`,
+      );
+    }
+    if (
+      command.snapshot === 'target' &&
+      report.sourcePollingRunId !== before.sourceSnapshotId
+    ) {
+      throw new SyncPersistenceCommandError(
+        'STALE_EVIDENCE',
+        `Bootstrap target refresh changed the retained source snapshot`,
+      );
+    }
+
+    return this.database.transaction(() => {
+      const current = this.inspectBootstrap({
+        processName: command.processName,
+        bootstrapRunId: command.bootstrapRunId,
+      });
+      this.assertRevision(current, command.expectedRevision);
+      this.persistence.completeSyncBootstrap(report);
+      return this.inspectBootstrap({
+        processName: command.processName,
+        bootstrapRunId: command.bootstrapRunId,
+      });
+    })();
+  }
+
+  private assertRevision(
+    inspection: SyncPersistenceBootstrapInspection,
+    expectedRevision: string,
+  ): void {
+    if (inspection.revision !== expectedRevision) {
+      throw new SyncPersistenceCommandError(
+        'STALE_REVISION',
+        `Sync Bootstrap run ${inspection.bootstrapRunId} has a stale revision`,
+      );
+    }
+  }
+
+  private assertBootstrapEvidence(
+    inspection: SyncPersistenceBootstrapInspection,
+    sourceSnapshotId: string,
+    targetSnapshotId: string,
+  ): void {
+    if (
+      inspection.sourceSnapshotId !== sourceSnapshotId ||
+      inspection.targetSnapshotId !== targetSnapshotId
+    ) {
+      throw new SyncPersistenceCommandError(
+        'STALE_EVIDENCE',
+        `Sync Bootstrap run ${inspection.bootstrapRunId} does not match ` +
+          'the submitted Poll Run evidence',
+      );
+    }
+  }
+
+  private assertReviewable(
+    inspection: SyncPersistenceBootstrapInspection,
+    sourceSnapshotId: string,
+    targetSnapshotId: string,
+  ): void {
+    if (
+      inspection.phase !== 'AWAITING_REVIEW' &&
+      inspection.phase !== 'AWAITING_ACTIVATION'
+    ) {
+      throw new SyncPersistenceCommandError(
+        'INVALID_PHASE',
+        `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
+          `${inspection.phase} and cannot be reviewed`,
+      );
+    }
+    this.assertBootstrapEvidence(
+      inspection,
+      sourceSnapshotId,
+      targetSnapshotId,
+    );
+  }
+
+  private pollingResult(
+    kind: SyncPersistenceLifecycleCommand['kind'],
+    pollingRunId: string,
+  ): SyncPersistenceOccurrenceResult {
+    const row = this.database.prepare(`
+      SELECT id, status, completed_at, record_count, error_message
+      FROM polling_runs
+      WHERE id = ?
+    `).get(pollingRunId) as
+      | {
+          id: string;
+          status: string;
+          completed_at: string | null;
+          record_count: number;
+          error_message: string | null;
+        }
+      | undefined;
+    if (row === undefined) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Polling run ${pollingRunId} was not found after command ${kind}`,
+      );
+    }
+    return {
+      kind,
+      occurrenceType: 'POLLING_RUN',
+      occurrenceId: row.id,
+      state: row.status,
+      revision: createHash('sha256')
+        .update(JSON.stringify(row))
+        .digest('hex'),
+    };
+  }
+
+  private reconciliationResult(
+    kind: SyncPersistenceLifecycleCommand['kind'],
+    reconciliationRunId: string,
+  ): SyncPersistenceOccurrenceResult {
+    const row = this.database.prepare(`
+      SELECT id, status, completed_at, matched_count, unmapped_count,
+             pending_manual_review_count, policy_satisfied, status_message
+      FROM reconciliation_runs
+      WHERE id = ?
+    `).get(reconciliationRunId) as
+      | {
+          id: string;
+          status: string;
+          completed_at: string | null;
+          matched_count: number;
+          unmapped_count: number;
+          pending_manual_review_count: number;
+          policy_satisfied: number | null;
+          status_message: string | null;
+        }
+      | undefined;
+    if (row === undefined) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Reconciliation run ${reconciliationRunId} was not found after ` +
+          `command ${kind}`,
+      );
+    }
+    return {
+      kind,
+      occurrenceType: 'RECONCILIATION_RUN',
+      occurrenceId: row.id,
+      state: row.status,
+      revision: createHash('sha256')
+        .update(JSON.stringify(row))
+        .digest('hex'),
+    };
+  }
+
+  private syncRunResult(
+    kind: SyncPersistenceLifecycleCommand['kind'],
+    syncRunId: string,
+  ): SyncPersistenceOccurrenceResult {
+    const row = this.database.prepare(`
+      SELECT id, phase, completed_at, updated_at, lease_owner
+      FROM sync_runs
+      WHERE id = ?
+    `).get(syncRunId) as Record<string, unknown> | undefined;
+    if (row === undefined) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Sync Run ${syncRunId} was not found after command ${kind}`,
+      );
+    }
+    return {
+      kind,
+      occurrenceType: 'SYNC_RUN',
+      occurrenceId: syncRunId,
+      state: String(row.phase),
+      revision: createHash('sha256')
+        .update(JSON.stringify(row))
+        .digest('hex'),
+    };
+  }
+
+  private genericResult(
+    kind: SyncPersistenceLifecycleCommand['kind'],
+    occurrenceType: SyncPersistenceOccurrenceResult['occurrenceType'],
+    occurrenceId: string,
+    state: string,
+    durableState: unknown = {},
+  ): SyncPersistenceOccurrenceResult {
+    return {
+      kind,
+      occurrenceType,
+      occurrenceId,
+      state,
+      revision: createHash('sha256')
+        .update(JSON.stringify({
+          kind,
+          occurrenceType,
+          occurrenceId,
+          state,
+          durableState,
+        }))
+        .digest('hex'),
+    };
+  }
+}
+
 class SqliteAppPersistence implements AppPersistence {
   public readonly driver = 'sqlite';
   public readonly tar: TarPersistence;
+  public readonly sync: SyncPersistenceModule;
 
-  public constructor(private readonly database: Database.Database) {
+  public constructor(
+    private readonly database: Database.Database,
+    syncContributions: SyncPersistenceContributions = {},
+  ) {
     const repository = new SqliteTarRepository();
     this.tar = {
       listPendingTriggers: (staleBefore, limit) =>
@@ -1214,6 +2017,11 @@ class SqliteAppPersistence implements AppPersistence {
           error,
         ),
     };
+    this.sync = new SqliteSyncPersistenceModule(
+      database,
+      this,
+      syncContributions,
+    );
   }
 
   public get open(): boolean {
@@ -1884,15 +2692,28 @@ class SqliteAppPersistence implements AppPersistence {
           AND system_id = ?
           AND state != 'ARCHIVED'
       `).all(entityId, systemId) as Array<{ id: string; external_id: string }>;
-      const archiveMapping = this.database.prepare(`
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP,
-          archived_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `);
       if (options?.preserveMappings !== true) {
+        const hasArchivedAt = this.database.prepare(`
+          SELECT 1
+          FROM pragma_table_info('mappings')
+          WHERE name = 'archived_at'
+        `).get() !== undefined;
+        const archiveMapping = hasArchivedAt
+          ? this.database.prepare(`
+              UPDATE mappings
+              SET
+                state = 'ARCHIVED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = CURRENT_TIMESTAMP
+              WHERE id = ?
+            `)
+          : this.database.prepare(`
+              UPDATE mappings
+              SET
+                state = 'ARCHIVED',
+                updated_at = CURRENT_TIMESTAMP
+              WHERE id = ?
+            `);
         for (const mapping of activeMappings) {
           if (
             !publishedExternalIds.has(mapping.external_id) &&
