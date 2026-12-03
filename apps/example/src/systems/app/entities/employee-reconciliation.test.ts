@@ -254,6 +254,10 @@ describe('employee reconciliation process', () => {
       'failReconciliationRun',
       'upsertDesiredProjection',
       'markDesiredProjectionsAbsent',
+      'upsertReconciliationMapping',
+      'replaceReconciliationMapping',
+      'archiveSupersededReconciliationMappings',
+      'markSyncLogsState',
     ]);
     const commandOnlyDatabase = new Proxy(appDb, {
       get(target, property) {

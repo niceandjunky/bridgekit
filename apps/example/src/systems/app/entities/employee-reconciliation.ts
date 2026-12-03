@@ -3,7 +3,6 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
   PersistedSyncLog,
-  ReconciliationMappingUpdate,
   ReconciliationState,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
@@ -76,43 +75,24 @@ export interface ReconciliationProcessDependencies {
   recordSchema?: z.ZodType<Record<string, unknown>>;
 }
 
-export interface EmployeeReconciliationDatabase
-  extends EntityPersistenceDatabase {
-  readonly sync: SyncPersistenceModule;
+export interface EmployeeReconciliationEvidence {
   listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
   findReconciliationIdentity(
     entityId: string,
     log: PersistedSyncLog,
     state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
   ): string | undefined;
-  upsertReconciliationMapping(
-    entityId: string,
-    mapping: ReconciliationMappingUpdate,
-  ): void;
-  replaceReconciliationMapping(
-    entityId: string,
-    log: PersistedSyncLog,
-    internalId: string,
-  ): void;
-  archiveSupersededReconciliationMappings(
-    entityId: string,
-    logs: readonly PersistedSyncLog[],
-    desiredMappings: ReadonlyMap<
-      string,
-      readonly ReconciliationMappingUpdate[]
-    >,
-    outcomes: ReadonlyMap<string, ReconciliationState>,
-  ): void;
+}
+
+export interface EmployeeReconciliationDatabase
+  extends EntityPersistenceDatabase, EmployeeReconciliationEvidence {
+  readonly sync: SyncPersistenceModule;
   countExclusiveMappingViolations(entityId: string): number;
   hasOtherMappedExternalRecord(
     entityId: string,
     log: PersistedSyncLog,
     internalId: string,
   ): boolean;
-  markSyncLogsState(
-    logs: readonly PersistedSyncLog[],
-    state: ReconciliationState,
-  ): void;
   getLatestCompletePollingRunId(
     systemId: string,
     entityId: string,
@@ -576,11 +556,12 @@ export async function reconcileEmployeeRecords(
               mapping.log,
             ) === undefined
           ) {
-            database.replaceReconciliationMapping(
-              dependencies.entityId,
-              mapping.log,
+            database.sync.execute({
+              kind: 'REPLACE_RECONCILIATION_MAPPING',
+              entityId: dependencies.entityId,
+              log: mapping.log,
               internalId,
-            );
+            });
           }
           upsertMapping(
             database,
@@ -935,10 +916,14 @@ function upsertMapping(
   internalId: string,
   state: ReconciliationState,
 ): void {
-  database.upsertReconciliationMapping(dependencies.entityId, {
-    log,
-    internalId,
-    state,
+  database.sync.execute({
+    kind: 'UPSERT_RECONCILIATION_MAPPING',
+    entityId: dependencies.entityId,
+    mapping: {
+      log,
+      internalId,
+      state,
+    },
   });
 }
 
@@ -1042,12 +1027,13 @@ function archiveSupersededReconciliationMappings(
   }>>,
   outcomes: Map<string, ReconciliationState>,
 ): void {
-  database.archiveSupersededReconciliationMappings(
-    dependencies.entityId,
-    records.map(({ log }) => log),
+  database.sync.execute({
+    kind: 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS',
+    entityId: dependencies.entityId,
+    logs: records.map(({ log }) => log),
     desiredMappings,
     outcomes,
-  );
+  });
 }
 
 function validateSyncPolicy(
@@ -1109,7 +1095,11 @@ function markSyncLogsState(
   logs: PersistedSyncLog[],
   state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
 ): void {
-  database.markSyncLogsState(logs, state);
+  database.sync.execute({
+    kind: 'MARK_SYNC_LOGS_STATE',
+    logs,
+    state,
+  });
 }
 
 function validateReconciliationInterval(intervalMs: number): void {

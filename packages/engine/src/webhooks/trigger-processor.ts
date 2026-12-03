@@ -222,21 +222,25 @@ export class TriggerProcessor {
         if (desire?.accepted === false) return [];
 
         for (const intent of mappingRekeyIntents ?? []) {
-          this.db.replaceMapping(
-            String(intent.entityId),
-            String(intent.internalId),
-            this.entityPersistence.mappingSystemId(intent.system),
-            String(intent.externalId),
-          );
+          this.db.sync.execute({
+            kind: 'REPLACE_MAPPING',
+            entityId: String(intent.entityId),
+            internalId: String(intent.internalId),
+            systemId: this.entityPersistence.mappingSystemId(intent.system),
+            externalId: String(intent.externalId),
+          });
         }
         if (persistableOperation.materializationIntent && internalId) {
           const intent = persistableOperation.materializationIntent;
-          this.db.replaceMapping(
-            intent.entityId,
+          this.db.sync.execute({
+            kind: 'REPLACE_MAPPING',
+            entityId: intent.entityId,
             internalId,
-            this.entityPersistence.mappingSystemId(intent.sourceSystem),
-            intent.sourceExternalId,
-          );
+            systemId: this.entityPersistence.mappingSystemId(
+              intent.sourceSystem,
+            ),
+            externalId: intent.sourceExternalId,
+          });
         }
         if (projectionIntent !== undefined) {
           this.entityPersistence.updateProjection(

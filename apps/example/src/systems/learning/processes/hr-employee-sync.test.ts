@@ -100,6 +100,11 @@ describe('HR Employee bootstrap activation', () => {
       'linkActionToDesire',
       'linkActionToCurrentDesire',
       'completeSyncProcess',
+      'getMappedTargetState',
+      'replaceMapping',
+      'replaceReconciliationMapping',
+      'upsertReconciliationMapping',
+      'markSyncLogsState',
     ]);
     const commandOnlyDatabase = new Proxy(database, {
       get(target, property) {
@@ -109,6 +114,19 @@ describe('HR Employee bootstrap activation', () => {
           );
         }
         const value = Reflect.get(target, property);
+        if (property === 'tar' && typeof value === 'object' && value !== null) {
+          return new Proxy(value, {
+            get(tar, tarProperty) {
+              if (tarProperty === 'logActionSet') {
+                throw new Error('Legacy Action persistence method was used');
+              }
+              const tarValue = Reflect.get(tar, tarProperty);
+              return typeof tarValue === 'function'
+                ? tarValue.bind(tar)
+                : tarValue;
+            },
+          });
+        }
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });

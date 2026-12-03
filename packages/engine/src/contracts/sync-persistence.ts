@@ -6,9 +6,12 @@ import type {
 import type {
   PersistedSyncLog,
   ReconciliationDesiredProjection,
+  ReconciliationMappingUpdate,
   ReconciliationPersistence,
+  ReconciliationState,
 } from './reconciliation-persistence.js';
 import type { MappingIntent } from './process-reaction.js';
+import type { ActionOperation } from './action-operation.js';
 import type {
   DesireActionIdentity,
   DesireObservation,
@@ -484,6 +487,58 @@ export interface LinkActionToCurrentDesireCommand {
   targetSystemId: string;
 }
 
+export interface UpsertReconciliationMappingCommand {
+  kind: 'UPSERT_RECONCILIATION_MAPPING';
+  entityId: string;
+  mapping: ReconciliationMappingUpdate;
+}
+
+export interface ReplaceReconciliationMappingCommand {
+  kind: 'REPLACE_RECONCILIATION_MAPPING';
+  entityId: string;
+  log: PersistedSyncLog;
+  internalId: string;
+}
+
+export interface ArchiveSupersededReconciliationMappingsCommand {
+  kind: 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS';
+  entityId: string;
+  logs: readonly PersistedSyncLog[];
+  desiredMappings: ReadonlyMap<
+    string,
+    readonly ReconciliationMappingUpdate[]
+  >;
+  outcomes: ReadonlyMap<string, ReconciliationState>;
+}
+
+export interface MarkSyncLogsStateCommand {
+  kind: 'MARK_SYNC_LOGS_STATE';
+  logs: readonly PersistedSyncLog[];
+  state: ReconciliationState;
+}
+
+export interface ReplaceMappingCommand {
+  kind: 'REPLACE_MAPPING';
+  entityId: string;
+  internalId: string;
+  systemId: string;
+  externalId: string;
+}
+
+export interface RecordSyncActionSetCommand {
+  kind: 'RECORD_SYNC_ACTION_SET';
+  transactionId: string;
+  actions: readonly {
+    actionIndex: number;
+    targetSystem: string;
+    transformedPayload: unknown;
+    operation: ActionOperation;
+    targetId?: string;
+    mappingIntent?: MappingIntent;
+    dependencyActionIndexes?: readonly number[];
+  }[];
+}
+
 export type SyncPersistenceBootstrapCommand =
   | BeginSyncBootstrapCommand
   | CompleteSyncBootstrapCommand
@@ -507,7 +562,13 @@ export type SyncPersistenceLifecycleCommand =
   | MarkDesiredProjectionsAbsentCommand
   | RecordDesireObservationCommand
   | LinkActionToDesireCommand
-  | LinkActionToCurrentDesireCommand;
+  | LinkActionToCurrentDesireCommand
+  | UpsertReconciliationMappingCommand
+  | ReplaceReconciliationMappingCommand
+  | ArchiveSupersededReconciliationMappingsCommand
+  | MarkSyncLogsStateCommand
+  | ReplaceMappingCommand
+  | RecordSyncActionSetCommand;
 
 export type SyncPersistenceCommand =
   | SyncPersistenceBootstrapCommand
@@ -583,7 +644,11 @@ export interface SyncPersistenceOccurrenceResult {
     | 'SYNC_PROCESS'
     | 'DESIRED_PROJECTION'
     | 'DESIRE_OBSERVATION'
-    | 'ACTION_DESIRE';
+    | 'ACTION_DESIRE'
+    | 'RECONCILIATION_MAPPING'
+    | 'SYNC_LOG'
+    | 'MAPPING'
+    | 'ACTION_SET';
   occurrenceId: string;
   state: string;
   revision: string;
@@ -623,6 +688,14 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
+  getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): {
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined;
   inspectBootstrap(
     input: InspectSyncBootstrapInput,
   ): SyncPersistenceBootstrapInspection;

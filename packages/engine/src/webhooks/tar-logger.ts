@@ -40,7 +40,11 @@ export class TARLogger {
     transactionId: string,
     actions: readonly ActionDefinition[],
   ): void {
-    db.tar.logActionSet(transactionId, actions);
+    db.sync.execute({
+      kind: 'RECORD_SYNC_ACTION_SET',
+      transactionId,
+      actions,
+    });
   }
 
   public logTrigger(

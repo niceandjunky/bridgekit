@@ -1158,6 +1158,21 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     this.contributions = contributions;
   }
 
+  public getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): {
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined {
+    return this.persistence.getMappedTargetState(
+      entityId,
+      internalId,
+      targetSystemId,
+    );
+  }
+
   public inspectBootstrap(
     input: InspectSyncBootstrapInput,
   ): SyncPersistenceBootstrapInspection {
@@ -1623,7 +1638,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       return this.pollingResult(command.kind, command.pollingRunId);
     }
     if (command.kind === 'COMPLETE_POLLING') {
-      this.persistence.completePollingRun(
+      const pollingRunId = this.persistence.completePollingRun(
         command.pollingRunId,
         command.systemId,
         command.entityId,
@@ -1631,7 +1646,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         command.records,
         command.options,
       );
-      return this.pollingResult(command.kind, command.pollingRunId);
+      return this.pollingResult(command.kind, pollingRunId);
     }
     if (command.kind === 'BEGIN_RECONCILIATION') {
       this.persistence.beginReconciliationRun(
@@ -1777,6 +1792,82 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         'ACTION_DESIRE',
         `${command.transactionId}:${command.actionIndex}`,
         'CURRENT_GENERATION',
+      );
+    }
+    if (command.kind === 'UPSERT_RECONCILIATION_MAPPING') {
+      this.persistence.upsertReconciliationMapping(
+        command.entityId,
+        command.mapping,
+      );
+      return this.genericResult(
+        command.kind,
+        'RECONCILIATION_MAPPING',
+        `${command.entityId}:${command.mapping.log.id}`,
+        command.mapping.state,
+      );
+    }
+    if (command.kind === 'REPLACE_RECONCILIATION_MAPPING') {
+      this.persistence.replaceReconciliationMapping(
+        command.entityId,
+        command.log,
+        command.internalId,
+      );
+      return this.genericResult(
+        command.kind,
+        'RECONCILIATION_MAPPING',
+        `${command.entityId}:${command.log.id}`,
+        'MAPPED',
+      );
+    }
+    if (
+      command.kind === 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS'
+    ) {
+      this.persistence.archiveSupersededReconciliationMappings(
+        command.entityId,
+        command.logs,
+        command.desiredMappings,
+        command.outcomes,
+      );
+      return this.genericResult(
+        command.kind,
+        'RECONCILIATION_MAPPING',
+        `${command.entityId}:${command.logs.length}`,
+        'ARCHIVED',
+      );
+    }
+    if (command.kind === 'MARK_SYNC_LOGS_STATE') {
+      this.persistence.markSyncLogsState(command.logs, command.state);
+      return this.genericResult(
+        command.kind,
+        'SYNC_LOG',
+        command.logs.map(({ id }) => id).join(','),
+        command.state,
+      );
+    }
+    if (command.kind === 'REPLACE_MAPPING') {
+      this.persistence.replaceMapping(
+        command.entityId,
+        command.internalId,
+        command.systemId,
+        command.externalId,
+      );
+      return this.genericResult(
+        command.kind,
+        'MAPPING',
+        `${command.entityId}:${command.systemId}:${command.externalId}`,
+        'MAPPED',
+      );
+    }
+    if (command.kind === 'RECORD_SYNC_ACTION_SET') {
+      this.persistence.tar.logActionSet(
+        command.transactionId,
+        command.actions,
+      );
+      return this.genericResult(
+        command.kind,
+        'ACTION_SET',
+        command.transactionId,
+        `RECORDED_${command.actions.length}`,
       );
     }
     throw new Error(`Unsupported Sync persistence command ${command.kind}`);

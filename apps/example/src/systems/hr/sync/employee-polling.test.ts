@@ -150,6 +150,46 @@ describe('polling processes', () => {
     });
   });
 
+  it('returns the authoritative completed Poll Run after an idempotent race', async () => {
+    const syncRunId = 'sync-idempotent-race';
+    const authoritativePollingRunId = 'polling-authoritative';
+    const result = await pollHrEmployees({
+      appDatabase: appDb,
+      hrEmployeeSource: {
+        listEmployees: () => {
+          appDb.beginPollingRun(
+            authoritativePollingRunId,
+            'system-hr',
+            'entity-employee',
+          );
+          appDb.completePollingRun(
+            authoritativePollingRunId,
+            'system-hr',
+            'entity-employee',
+            syncRunId,
+            [],
+            { preserveMappings: false },
+          );
+          return [{
+            id: 1,
+            email: 'jane@example.com',
+          }];
+        },
+      },
+      syncRunId,
+      preserveMappings: false,
+      allowEmptySnapshot: true,
+    });
+
+    expect(result.pollingRunId).toBe(authoritativePollingRunId);
+    expect(result.recordCount).toBe(1);
+    expect(appDb.prepare(
+      'SELECT status FROM polling_runs WHERE id = ?',
+    ).get(authoritativePollingRunId)).toEqual({
+      status: 'SUCCESS',
+    });
+  });
+
   it('publishes one complete snapshot with distinct identity and transfer projections', async () => {
     const hrDb = new Database(':memory:');
     hrDb.exec(`
