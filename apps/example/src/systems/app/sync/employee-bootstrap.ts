@@ -71,17 +71,33 @@ const learningEmployeeSnapshotSchema = z.object({
     .transform((value) => value ?? undefined),
 }).passthrough();
 
-export interface RunEmployeeBootstrapOptions {
+interface RunEmployeeBootstrapBaseOptions {
   appDatabase: SyncBootstrapPersistence;
-  hrEmployeeSource: HrEmployeeSource;
-  learningEmployeeSource: EmployeeSnapshotSource;
   contractRegistry?: ContractRegistry;
   processName?: string;
   bootstrapRunId?: string;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
-  refreshSnapshot?: 'source' | 'target';
 }
+
+export type RunEmployeeBootstrapOptions =
+  RunEmployeeBootstrapBaseOptions & (
+    | {
+        refreshSnapshot?: undefined;
+        hrEmployeeSource: HrEmployeeSource;
+        learningEmployeeSource: EmployeeSnapshotSource;
+      }
+    | {
+        refreshSnapshot: 'source';
+        hrEmployeeSource: HrEmployeeSource;
+        learningEmployeeSource?: EmployeeSnapshotSource;
+      }
+    | {
+        refreshSnapshot: 'target';
+        hrEmployeeSource?: HrEmployeeSource;
+        learningEmployeeSource: EmployeeSnapshotSource;
+      }
+  );
 
 export interface EmployeeBootstrapProcess {
   name: string;
@@ -238,29 +254,45 @@ export async function runEmployeeBootstrap(
   });
 
   try {
-    const sourcePollingRunId = options.refreshSnapshot === 'target'
-      ? retainedSnapshots!.sourcePollingRunId
-      : (await pollHrEmployees({
-          appDatabase: database,
-          hrEmployeeSource: options.hrEmployeeSource,
-          syncRunId,
-          allowEmptySnapshot: options.allowEmptySnapshot,
-          preserveMappings: true,
-        })).pollingRunId;
-    const targetPollingRunId = options.refreshSnapshot === 'source'
-      ? retainedSnapshots!.targetPollingRunId
-      : await pollLearningEmployeeSnapshot({
-          appDatabase: database,
-          learningEmployeeSource: options.learningEmployeeSource,
-          syncRunId,
-          allowEmptySnapshot: options.allowEmptySnapshot,
-        });
+    const hrEmployeeSource = options.hrEmployeeSource;
+    const learningEmployeeSource = options.learningEmployeeSource;
+    let sourcePollingRunId: string;
+    if (options.refreshSnapshot === 'target') {
+      sourcePollingRunId = retainedSnapshots!.sourcePollingRunId;
+    } else {
+      if (hrEmployeeSource === undefined) {
+        throwMissingRefreshSource('HR');
+      }
+      sourcePollingRunId = (await pollHrEmployees({
+        appDatabase: database,
+        hrEmployeeSource,
+        syncRunId,
+        allowEmptySnapshot: options.allowEmptySnapshot,
+        preserveMappings: true,
+      })).pollingRunId;
+    }
+    let targetPollingRunId: string;
+    if (options.refreshSnapshot === 'source') {
+      targetPollingRunId = retainedSnapshots!.targetPollingRunId;
+    } else {
+      if (learningEmployeeSource === undefined) {
+        throwMissingRefreshSource('Learning');
+      }
+      targetPollingRunId = await pollLearningEmployeeSnapshot({
+        appDatabase: database,
+        learningEmployeeSource,
+        syncRunId,
+        allowEmptySnapshot: options.allowEmptySnapshot,
+      });
+    }
 
     async function pollLearningEmployeeSnapshot(
-      options: Pick<RunEmployeeBootstrapOptions,
-        'appDatabase' | 'learningEmployeeSource' | 'allowEmptySnapshot'> & {
-          syncRunId: string;
-        },
+      options: {
+        appDatabase: SyncBootstrapPersistence;
+        learningEmployeeSource: EmployeeSnapshotSource;
+        allowEmptySnapshot?: boolean;
+        syncRunId: string;
+      },
     ): Promise<string> {
       const rules = deriveEmployeeMatchingRules();
       const snapshot = await pollEmployeeSnapshot({
@@ -378,6 +410,10 @@ export async function runEmployeeBootstrap(
       cause: error,
     });
   }
+}
+
+function throwMissingRefreshSource(system: 'HR' | 'Learning'): never {
+  throw new Error(`${system} snapshot source is required for this Bootstrap`);
 }
 
 function buildBootstrapRecords(

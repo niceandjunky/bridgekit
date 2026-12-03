@@ -65,31 +65,22 @@ export function createSyncBootstrapRefreshProcess(
   return {
     processName: PROCESS_NAME,
     refresh: async (input) => {
-      const hrEmployeeSource = input.snapshot === 'source'
-        ? createHrEmployeeSource(connections)
+      const snapshotSources = input.snapshot === 'source'
+        ? {
+            refreshSnapshot: 'source' as const,
+            hrEmployeeSource: createHrEmployeeSource(connections),
+          }
         : {
-            listEmployees: (): readonly Record<string, unknown>[] => {
-              throw new Error('HR should not be repolled by a target refresh');
-            },
-          };
-      const learningEmployeeSource = input.snapshot === 'target'
-        ? createLearningEmployeeSource(connections)
-        : {
-            listEmployees: (): readonly Record<string, unknown>[] => {
-              throw new Error(
-                'Learning should not be repolled by a source refresh',
-              );
-            },
+            refreshSnapshot: 'target' as const,
+            learningEmployeeSource: createLearningEmployeeSource(connections),
           };
       return runEmployeeBootstrap({
         appDatabase: database,
-        hrEmployeeSource,
-        learningEmployeeSource,
         contractRegistry: getPersonEmployeeRegistry(),
         processName: PROCESS_NAME,
         bootstrapRunId: input.bootstrapRunId,
-        refreshSnapshot: input.snapshot,
         allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
+        ...snapshotSources,
       });
     },
   };
