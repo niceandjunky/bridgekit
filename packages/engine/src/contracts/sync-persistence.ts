@@ -62,13 +62,9 @@ export interface ClassifyBootstrapTargetOnlyInput
   classification: 'UNMANAGED';
 }
 
-export interface ActivateBootstrapReviewInput {
-  bootstrapRunId: string;
-  expectedSourcePollingRunId: string;
-  expectedTargetPollingRunId: string;
+export interface ActivateBootstrapReviewInput
+  extends SyncBootstrapReviewContext {
   maximumSnapshotAgeMs: number;
-  reviewer: string;
-  reason: string;
   now?: Date;
 }
 
@@ -77,6 +73,22 @@ export interface ActivatedBootstrapReview {
   status: 'SUCCESS';
   sourcePollingRunId: string;
   targetPollingRunId: string;
+}
+
+export type SyncBootstrapDeliveryStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
+
+export interface SyncBootstrapActivationRecordResult {
+  triggerId: string;
+  actionCount: number;
+  deliveryStatus: SyncBootstrapDeliveryStatus;
+}
+
+export interface SyncBootstrapActivationResult
+  extends ActivatedBootstrapReview, SyncBootstrapActivationRecordResult {}
+
+export interface SyncBootstrapActivationProcess {
+  processName: string;
+  activate(input: ActivateBootstrapReviewInput): SyncBootstrapActivationResult;
 }
 
 export interface SyncBootstrapActivationRecord {
@@ -169,6 +181,7 @@ export interface SyncBootstrapInspectionRun {
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
   scheduleWasEnabled: boolean | undefined;
+  deliveryStatus?: SyncBootstrapDeliveryStatus;
 }
 
 export interface SyncBootstrapInspectionReviewCounts {
@@ -266,7 +279,7 @@ export interface SyncBootstrapPersistence
   ): SyncBootstrapActivationPlan;
   recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
-  ): void;
+  ): SyncBootstrapActivationRecordResult;
 }
 
 export interface RecordSyncProcessInput {

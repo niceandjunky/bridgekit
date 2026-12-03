@@ -59,6 +59,7 @@ import type {
   SyncBootstrapInspectionReviewCounts,
   SyncBootstrapInspectionRun,
   SyncBootstrapInspectionSchedule,
+  SyncBootstrapActivationRecordResult,
   SyncBootstrapPairing,
 } from '../contracts/sync-persistence.js';
 import {
@@ -76,6 +77,7 @@ import type {
 import {
   emptyEntityPersistenceContribution,
   runEntityPersistenceMigrations,
+  type EntityPersistenceDatabase,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
@@ -327,7 +329,7 @@ export interface AppPersistence {
   ): ReturnType<SyncBootstrapPersistence['getSyncBootstrapActivationPlan']>;
   recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
-  ): void;
+  ): SyncBootstrapActivationRecordResult;
   recordSyncProcess(
     input: RecordSyncProcessInput,
   ): void;
@@ -620,7 +622,7 @@ export interface AppPersistenceOptions {
 
 export interface SyncBootstrapOperatorPersistence {
   readonly inspection: SyncBootstrapInspectionPersistence;
-  readonly operator: SyncBootstrapPersistence;
+  readonly operator: SyncBootstrapPersistence & EntityPersistenceDatabase;
   close(): void;
 }
 export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
@@ -810,6 +812,7 @@ const bootstrapInspectionRunSchema = z.object({
   source_polling_run_id: optionalInspectionText,
   target_polling_run_id: optionalInspectionText,
   schedule_was_enabled: optionalInspectionFlag,
+  delivery_status: z.enum(['PENDING', 'SUCCESS', 'FAILED']).nullable(),
 });
 
 const bootstrapInspectionCountsSchema = z.object({
@@ -841,7 +844,8 @@ const bootstrapInspectionReviewCaseSchema = z.object({
 const BOOTSTRAP_INSPECTION_RUN_COLUMNS = `
   id, process_name, status, sync_run_id, started_at, completed_at,
   error_message, source_system_id, target_system_id,
-  source_polling_run_id, target_polling_run_id, schedule_was_enabled
+  source_polling_run_id, target_polling_run_id, schedule_was_enabled,
+  delivery_status
 `;
 
 function inspectionIssues(error: z.ZodError): string {
@@ -1049,6 +1053,9 @@ class SqliteSyncBootstrapInspectionPersistence
       sourceSnapshotId: parsed.source_polling_run_id,
       targetSnapshotId: parsed.target_polling_run_id,
       scheduleWasEnabled: parsed.schedule_was_enabled,
+      ...(parsed.delivery_status === null
+        ? {}
+        : { deliveryStatus: parsed.delivery_status }),
     };
   }
 }
@@ -2759,7 +2766,7 @@ class SqliteAppPersistence implements AppPersistence {
 
   public recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
-  ): void {
+  ): SyncBootstrapActivationRecordResult {
     this.tar.logTrigger(
       input.transactionId,
       'hr',
@@ -2773,13 +2780,19 @@ class SqliteAppPersistence implements AppPersistence {
         ...action,
       })),
     );
+    const deliveryStatus = input.actions.length === 0 ? 'SUCCESS' : 'PENDING';
     this.database.prepare(`
       UPDATE sync_bootstrap_runs
       SET delivery_status = ?,
           delivery_error = NULL
       WHERE id = ?
-    `).run(input.actions.length === 0 ? 'SUCCESS' : 'PENDING', input.transactionId);
+    `).run(deliveryStatus, input.transactionId);
     this.tar.updateTriggerStatus(input.transactionId, 'processed');
+    return {
+      triggerId: input.transactionId,
+      actionCount: input.actions.length,
+      deliveryStatus,
+    };
   }
 
   public recordSyncProcess(

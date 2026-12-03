@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
+  ActivateBootstrapReviewInput,
   ApproveBootstrapMappingInput,
   BootstrapMappingDecisionResult,
   ClassifyBootstrapTargetOnlyInput,
+  SyncBootstrapActivationProcess,
+  SyncBootstrapActivationResult,
   SyncBootstrapInspectionPersistence,
   SyncBootstrapInspectionReviewCase,
   SyncBootstrapInspectionRun,
@@ -31,6 +34,7 @@ export interface SyncBootstrapStatus {
   targetSystemId: string;
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
+  deliveryStatus?: SyncBootstrapActivationResult['deliveryStatus'];
   reviewCounts: {
     current: number;
     open: number;
@@ -67,6 +71,11 @@ export interface SyncBootstrapRefresh {
   cases: SyncBootstrapCases;
 }
 
+export interface SyncBootstrapOperatorActivation
+  extends SyncBootstrapActivationResult {
+  schedule: SyncBootstrapStatus['schedule'];
+}
+
 export class SyncBootstrapOperatorService {
   public constructor(
     private readonly persistence: SyncBootstrapInspectionPersistence,
@@ -76,6 +85,7 @@ export class SyncBootstrapOperatorService {
       | 'resolveSyncBootstrapPairing'
       | 'classifySyncBootstrapTargetOnly'
     >,
+    private readonly activationProcess?: SyncBootstrapActivationProcess,
   ) {}
 
   public getStatus(
@@ -98,6 +108,9 @@ export class SyncBootstrapOperatorService {
       targetSystemId: run.targetSystemId,
       sourceSnapshotId: run.sourceSnapshotId,
       targetSnapshotId: run.targetSnapshotId,
+      ...(run.deliveryStatus === undefined
+        ? {}
+        : { deliveryStatus: run.deliveryStatus }),
       reviewCounts,
       schedule: {
         registered: schedule !== undefined,
@@ -146,6 +159,67 @@ export class SyncBootstrapOperatorService {
       ...input,
       bootstrapRunId: run.id,
     });
+  }
+
+  public activate(
+    processName: string,
+    input: Omit<ActivateBootstrapReviewInput, 'bootstrapRunId'>,
+    options: SyncBootstrapInspectionOptions = {},
+  ): SyncBootstrapOperatorActivation {
+    if (this.activationProcess === undefined) {
+      throw new SyncBootstrapInspectionError(
+        `No activation process is configured for ${processName}`,
+      );
+    }
+    if (this.activationProcess.processName !== processName) {
+      throw new SyncBootstrapInspectionError(
+        `Configured activation process ${this.activationProcess.processName} ` +
+          `does not own ${processName}`,
+      );
+    }
+    const run = this.resolveRun(processName, options.bootstrapRunId);
+    if (
+      run.status !== 'AWAITING_REVIEW' &&
+      run.status !== 'AWAITING_ACTIVATION'
+    ) {
+      throw new SyncBootstrapInspectionError(
+        `Bootstrap run ${run.id} has phase ${run.status} and cannot be activated`,
+      );
+    }
+    if (
+      run.sourceSnapshotId !== input.expectedSourcePollingRunId ||
+      run.targetSnapshotId !== input.expectedTargetPollingRunId
+    ) {
+      throw new SyncBootstrapInspectionError(
+        `Bootstrap activation snapshot versions do not match run ${run.id}`,
+      );
+    }
+
+    const result = this.activationProcess.activate({
+      ...input,
+      bootstrapRunId: run.id,
+    });
+    if (
+      result.bootstrapRunId !== run.id ||
+      result.status !== 'SUCCESS' ||
+      result.sourcePollingRunId !== input.expectedSourcePollingRunId ||
+      result.targetPollingRunId !== input.expectedTargetPollingRunId
+    ) {
+      throw new SyncBootstrapInspectionError(
+        `Activation process returned an unexpected result for Bootstrap run ${run.id}`,
+      );
+    }
+    const status = this.getStatus(processName, { bootstrapRunId: run.id });
+    if (status.phase !== 'SUCCESS') {
+      throw new SyncBootstrapInspectionError(
+        `Bootstrap run ${run.id} did not reach SUCCESS after activation`,
+      );
+    }
+    return {
+      ...result,
+      deliveryStatus: status.deliveryStatus ?? result.deliveryStatus,
+      schedule: status.schedule,
+    };
   }
 
   public async refresh(
