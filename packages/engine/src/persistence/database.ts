@@ -636,7 +636,7 @@ export interface AppPersistenceOptions {
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   connection: string;
   entityPersistence?: EntityPersistenceContribution;
-  syncContributions?: SyncPersistenceContributions;
+  syncContributions?: SyncPersistenceContributionsProvider;
 }
 
 export interface SyncBootstrapOperatorPersistence {
@@ -1116,14 +1116,12 @@ export function openSyncBootstrapOperatorPersistence(
 ): SyncBootstrapOperatorPersistence {
   const inspection = openReadOnlySyncBootstrapInspection(options);
   try {
-    const deferredSyncContributions: SyncPersistenceContributions = {};
     const operator = initializeDatabase(
       options.connection,
       contractRegistry,
       entityPersistence,
-      deferredSyncContributions,
+      contributions,
     );
-    Object.assign(deferredSyncContributions, contributions(operator));
     let closed = false;
     return {
       inspection,

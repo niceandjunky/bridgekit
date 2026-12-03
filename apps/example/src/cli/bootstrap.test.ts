@@ -636,6 +636,11 @@ describe('Bootstrap CLI', () => {
         }],
       },
     });
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING', completed_at = NULL
+      WHERE id = ?
+    `).run(initial.bootstrapRunId);
     const refreshed = await runEmployeeBootstrap({
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -905,7 +910,7 @@ describe('Bootstrap CLI', () => {
     const { databasePath, database } = createFileDatabase(true);
     insertBootstrapRun(database, {
       id: 'historical-bootstrap',
-      status: 'AWAITING_REVIEW',
+      status: 'FAILED',
       startedAt: '2000-01-01 00:00:00',
     });
     const hrPath = createSnapshotDatabase([{

@@ -256,6 +256,11 @@ describe('bootstrap review', () => {
           AND external_id = 'learning-only-3'
       )
     `).run(report.bootstrapRunId);
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING', completed_at = NULL
+      WHERE id = ?
+    `).run(report.bootstrapRunId);
     await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: report.bootstrapRunId,
@@ -338,6 +343,11 @@ describe('bootstrap review', () => {
       reviewer: 'ownership-operator',
       reason: 'Target-only record remains unmanaged.',
     });
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'FAILED', completed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(initial.bootstrapRunId);
     const unrelated = await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: 'unrelated-bootstrap',
@@ -363,6 +373,11 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'FAILED', completed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(unrelated.bootstrapRunId);
     const refreshed = await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: initial.bootstrapRunId,
@@ -468,6 +483,11 @@ describe('bootstrap review', () => {
       reviewer: 'operator',
       reason: 'Initial identity verified.',
     });
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING', completed_at = NULL
+      WHERE id = ?
+    `).run(initial.bootstrapRunId);
 
     const refreshed = await runEmployeeBootstrap({
       appDatabase: database,
@@ -541,6 +561,11 @@ describe('bootstrap review', () => {
       reviewer: 'operator',
       reason: 'Exact snapshots reviewed.',
     });
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING', completed_at = NULL
+      WHERE id = ?
+    `).run(initial.bootstrapRunId);
 
     const retried = await runEmployeeBootstrap({
       ...options,
@@ -596,6 +621,11 @@ describe('bootstrap review', () => {
       },
       contractRegistry: getPersonEmployeeRegistry(),
     });
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'FAILED', completed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(historical.bootstrapRunId);
     await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: 'current-reviewable-run',
@@ -620,6 +650,12 @@ describe('bootstrap review', () => {
       },
       contractRegistry: getPersonEmployeeRegistry(),
     });
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'AWAITING_REVIEW',
+          completed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(historical.bootstrapRunId);
 
     expect(() => approveBootstrapMapping(database, {
       bootstrapRunId: historical.bootstrapRunId,
@@ -686,6 +722,11 @@ describe('bootstrap review', () => {
       decision: 'REJECT_PAIRING',
       approval_valid: 0,
     });
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING', completed_at = NULL
+      WHERE id = ?
+    `).run(report.bootstrapRunId);
     const refreshed = await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: report.bootstrapRunId,
