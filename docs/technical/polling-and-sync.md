@@ -136,6 +136,11 @@ Bootstrap exists to populate and verify the mapping ledger before the first real
 sync. A process registration must not enter normal recurrence until bootstrap is
 activated.
 
+The supported inspect, refresh, review/classify, and apply procedure is defined
+in the [Sync Bootstrap operator lifecycle](./runtime.md#sync-bootstrap-operator-review).
+This guide describes the reconciliation design; it does not replace that
+operator procedure with direct persistence steps.
+
 Registration persists the Sync Schedule and the first future normal occurrence but
 keeps normal claiming disabled. An operator or initialization command starts the
 bootstrap run-now occurrence; automatic recurrence begins only at the activation

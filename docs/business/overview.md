@@ -43,6 +43,14 @@ A valid event for which no integration is registered may be acknowledged without
 - Keep webhook secrets and destination credentials out of source control.
 - Treat mapping failures as operational issues; they can block correct identity resolution.
 - Retain terminal and exhausted failures for investigation rather than silently discarding them.
+- Require operator review of ambiguous Bootstrap evidence and explicit
+  activation before recurring HR Employee synchronization begins. Target-only
+  records classified as outside the process remain unmanaged rather than
+  receiving a fabricated source association.
 - Keep Current and Planned claims separate when communicating capability.
 
-For the concrete HR outcome, see [the webhook scenario](./webhooks.md). For verified contracts, configuration, and operations, use the [runtime guide](../technical/runtime.md) and [webhook contract](../technical/webhooks.md).
+For the concrete HR outcome, see [the webhook scenario](./webhooks.md). For
+verified contracts, configuration, and operations, including the complete
+[Sync Bootstrap operator lifecycle](../technical/runtime.md#sync-bootstrap-operator-review),
+use the [runtime guide](../technical/runtime.md) and
+[webhook contract](../technical/webhooks.md).

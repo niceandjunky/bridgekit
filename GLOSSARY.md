@@ -281,7 +281,45 @@ reconciliation, and Action aggregate phases remain Planned.
 
 ### Sync Bootstrap
 
-**Status: Planned.** The gated first-use reconciliation in which source and target snapshots are compared before normal synchronization is enabled. Bootstrap produces mappings and a dry-run plan but no delivered Actions until explicitly approved.
+**Status: Current for HR Employee sync; Planned generically.** The gated
+first-use reconciliation in which source and target evidence is compared before
+normal synchronization is enabled. Bootstrap produces a reviewable proposal
+but does not enable the recurring sync until an operator explicitly activates
+the approved result.
+
+### Sync Bootstrap Run
+
+One durable occurrence of Sync Bootstrap. It associates the compared source
+and target evidence, the resulting review cases and decisions, and the final
+activation outcome for one Sync Process.
+
+### Bootstrap Review Case
+
+One proposed association or exclusion that requires an operator judgement
+before a Sync Bootstrap Run can be activated. A case remains current only while
+the evidence and proposal from which it was produced remain current.
+
+### Bootstrap Review Decision
+
+An accountable operator judgement for one Bootstrap Review Case. A decision
+identifies the reviewed candidate association or target-only classification,
+the reviewer, the rationale, and the evidence on which the judgement was
+based.
+
+### Unmanaged Target Record
+
+A target-only record explicitly classified as outside the synchronization
+process's ownership. It remains visible in the reviewed source of evidence but
+does not acquire a source association through Bootstrap.
+
+### Bootstrap Activation
+
+The explicit, gated application of a fully reviewed Sync Bootstrap Run. It
+establishes the approved baseline needed for normal synchronization and creates
+any approved destination work through the supported application lifecycle.
+
+The operator lifecycle, review safeguards, and activation verification are
+defined in the [Sync Bootstrap operator lifecycle](./docs/technical/runtime.md#sync-bootstrap-operator-review).
 
 ### Desired Projection
 
@@ -336,4 +374,7 @@ within a complete snapshot is ambiguous and requires manual review.
 
 The per-system-pair policy describing which entities must be represented across source and target systems.
 
-These reconciliation terms describe a Planned capability; current code must not present them as implemented until verified.
+Entries marked **Planned** describe future capability; current code and
+operator documentation must not present those entries as implemented. Entries
+with qualified Current status identify the concrete supported behavior without
+generalising it to every System or entity.
