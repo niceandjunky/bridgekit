@@ -210,7 +210,7 @@ export async function runHrEmployeeSync(
     matchingRules,
   );
 
-  database.sync.executeAtomically(() => {
+  database.transaction(() => {
     const records: Array<
       SyncBootstrapActivationRecord & {
         sourcePresent?: boolean;
@@ -681,7 +681,7 @@ export async function runHrEmployeeSync(
       },
       createTrigger: options.triggerId === undefined,
     });
-  });
+  })();
 
   return {
     syncRunId,

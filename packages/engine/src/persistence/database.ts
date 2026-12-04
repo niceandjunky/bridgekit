@@ -1189,10 +1189,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     );
   }
 
-  public executeAtomically<Result>(operation: () => Result): Result {
-    return this.persistence.transaction(operation)();
-  }
-
   public ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
@@ -1950,6 +1946,39 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         phase: command.phase,
       });
       return this.syncRunResult(command.kind, command.syncRunId);
+    }
+    if (command.kind === 'COMPLETE_SYNC_CLAIM') {
+      return this.database.transaction(() => {
+        this.execute({
+          kind: 'SET_SYNC_PROCESS_PHASE',
+          syncRunId: command.syncRunId,
+          leaseOwner: command.leaseOwner,
+          phase: 'RECONCILING',
+          pollingRunId: command.pollingRunId,
+        });
+        this.execute({
+          kind: 'BEGIN_RECONCILIATION',
+          reconciliationRunId: command.reconciliationRunId,
+          syncRunId: command.syncRunId,
+          pollingRunId: command.pollingRunId,
+          sourceSystemId: command.sourceSystemId,
+          targetSystemId: command.targetSystemId,
+          entityId: command.entityId,
+        });
+        this.execute({
+          kind: 'COMPLETE_RECONCILIATION',
+          reconciliationRunId: command.reconciliationRunId,
+          result: command.result,
+        });
+        return this.execute({
+          kind: 'SET_SYNC_PROCESS_PHASE',
+          syncRunId: command.syncRunId,
+          leaseOwner: command.leaseOwner,
+          phase: 'ACTIONS_READY',
+          pollingRunId: command.pollingRunId,
+          reconciliationRunId: command.reconciliationRunId,
+        });
+      })();
     }
     if (command.kind === 'RECORD_SYNC_PROCESS') {
       this.persistence.recordSyncProcess({

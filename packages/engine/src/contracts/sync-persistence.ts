@@ -380,6 +380,18 @@ export interface CompleteReconciliationCommand {
   };
 }
 
+export interface CompleteSyncClaimCommand {
+  kind: 'COMPLETE_SYNC_CLAIM';
+  syncRunId: string;
+  leaseOwner: string;
+  pollingRunId: string;
+  reconciliationRunId: string;
+  sourceSystemId: string;
+  targetSystemId: string;
+  entityId: string;
+  result: CompleteReconciliationCommand['result'];
+}
+
 export interface FailPollingCommand {
   kind: 'FAIL_POLLING';
   pollingRunId: string;
@@ -520,6 +532,7 @@ export type SyncPersistenceLifecycleCommand =
   | FailPollingCommand
   | BeginReconciliationCommand
   | CompleteReconciliationCommand
+  | CompleteSyncClaimCommand
   | FailReconciliationCommand
   | SetSyncProcessPhaseCommand
   | RecordSyncProcessCommand
@@ -679,7 +692,6 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
-  executeAtomically<Result>(operation: () => Result): Result;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,

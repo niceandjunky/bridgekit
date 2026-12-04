@@ -315,43 +315,25 @@ export class SyncScheduleService {
     owner: string,
     processing: SyncClaimProcessResult,
   ): SyncRunClaim {
-    return this.database.sync.executeAtomically(() => {
-      this.advancePhase(
-        runId,
-        owner,
-        'RECONCILING',
-        processing.pollingRunId,
-      );
-      const reconciliationRunId = randomUUID();
-      this.database.sync.execute({
-        kind: 'BEGIN_RECONCILIATION',
-        reconciliationRunId,
-        syncRunId: runId,
-        pollingRunId: processing.pollingRunId,
-        sourceSystemId: processing.reconciliation.sourceSystemId,
-        targetSystemId: processing.reconciliation.targetSystemId,
-        entityId: processing.reconciliation.entityId,
-      });
-      this.database.sync.execute({
-        kind: 'COMPLETE_RECONCILIATION',
-        reconciliationRunId,
-        result: {
-          matchedCount: processing.reconciliation.matchedCount,
-          unmappedCount: processing.reconciliation.unmappedCount,
-          pendingManualReviewCount:
-            processing.reconciliation.pendingManualReviewCount,
-          status: processing.reconciliation.status,
-          policySatisfied: processing.reconciliation.policySatisfied,
-        },
-      });
-      return this.advancePhase(
-        runId,
-        owner,
-        'ACTIONS_READY',
-        processing.pollingRunId,
-        reconciliationRunId,
-      );
+    this.database.sync.execute({
+      kind: 'COMPLETE_SYNC_CLAIM',
+      syncRunId: runId,
+      leaseOwner: owner,
+      pollingRunId: processing.pollingRunId,
+      reconciliationRunId: randomUUID(),
+      sourceSystemId: processing.reconciliation.sourceSystemId,
+      targetSystemId: processing.reconciliation.targetSystemId,
+      entityId: processing.reconciliation.entityId,
+      result: {
+        matchedCount: processing.reconciliation.matchedCount,
+        unmappedCount: processing.reconciliation.unmappedCount,
+        pendingManualReviewCount:
+          processing.reconciliation.pendingManualReviewCount,
+        status: processing.reconciliation.status,
+        policySatisfied: processing.reconciliation.policySatisfied,
+      },
     });
+    return this.toClaim(this.loadRunOrThrow(runId));
   }
 
   public releaseForRetry(
