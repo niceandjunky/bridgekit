@@ -1756,6 +1756,19 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     if (command.kind === 'REFRESH_BOOTSTRAP') {
       return this.refreshBootstrap(command);
     }
+    if (
+      command.kind === 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION' ||
+      command.kind === 'APPLY_SYNC_PROCESS_CONTRIBUTION' ||
+      command.kind === 'APPLY_SYNC_FINALIZATION_CONTRIBUTION'
+    ) {
+      this.database.transaction(() => command.contribute())();
+      return this.genericResult(
+        command.kind,
+        'SYNC_CONTRIBUTION',
+        command.occurrenceId,
+        'APPLIED',
+      );
+    }
     if (command.kind === 'BEGIN_POLLING') {
       this.persistence.beginPollingRun(
         command.pollingRunId,

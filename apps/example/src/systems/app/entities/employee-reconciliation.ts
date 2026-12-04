@@ -493,7 +493,10 @@ export async function reconcileEmployeeRecords(
     let policySatisfied = false;
     let status: ReconciliationResult['status'] = 'PARTIAL';
 
-    database.transaction(() => {
+    database.sync.execute({
+      kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+      occurrenceId: runId,
+      contribute: () => {
       const resolvedMappings = new Map<string, Array<{
         log: PersistedSyncLog;
         internalId: string;
@@ -638,7 +641,8 @@ export async function reconcileEmployeeRecords(
           policySatisfied,
         },
       });
-    })();
+      },
+    });
 
     return {
       runId,

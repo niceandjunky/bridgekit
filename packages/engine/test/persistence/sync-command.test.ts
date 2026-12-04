@@ -124,6 +124,28 @@ describe('Sync persistence commands', () => {
     });
   });
 
+  it('rolls back an aggregate Sync contribution as one command', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+
+    expect(() => database.sync.execute({
+      kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+      occurrenceId: 'sync-contribution-1',
+      contribute: () => {
+        database.prepare(`
+          INSERT INTO systems (id, name, type)
+          VALUES ('transactional', 'Transactional', 'api')
+        `).run();
+        throw new Error('contribution failed');
+      },
+    })).toThrow('contribution failed');
+    expect(database.prepare(`
+      SELECT id
+      FROM systems
+      WHERE id = 'transactional'
+    `).get()).toBeUndefined();
+  });
+
   it('completes reconciliation through the same command module', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);

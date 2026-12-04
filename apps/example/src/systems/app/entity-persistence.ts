@@ -573,7 +573,10 @@ function finalizeEmployeeAbsence(
     targetExternalId: string;
   },
 ): void {
-  database.transaction(() => {
+  (database as EmployeeSyncDatabase).sync.execute({
+    kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
+    occurrenceId: input.sourceExternalId,
+    contribute: () => {
     const { hasActiveMappings } = (
       database as EmployeeSyncDatabase
     ).sync.execute({
@@ -614,7 +617,8 @@ function finalizeEmployeeAbsence(
           WHERE person_id = people.id AND deleted_at IS NULL
         )
     `).run(employee.person_id);
-  })();
+    },
+  });
 }
 
 function normaliseEmployeeId(value: unknown): string | null {

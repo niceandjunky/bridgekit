@@ -392,6 +392,15 @@ export interface CompleteSyncClaimCommand {
   result: CompleteReconciliationCommand['result'];
 }
 
+export interface ApplySyncContributionCommand {
+  kind:
+    | 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION'
+    | 'APPLY_SYNC_PROCESS_CONTRIBUTION'
+    | 'APPLY_SYNC_FINALIZATION_CONTRIBUTION';
+  occurrenceId: string;
+  contribute(): void;
+}
+
 export interface FailPollingCommand {
   kind: 'FAIL_POLLING';
   pollingRunId: string;
@@ -533,6 +542,7 @@ export type SyncPersistenceLifecycleCommand =
   | BeginReconciliationCommand
   | CompleteReconciliationCommand
   | CompleteSyncClaimCommand
+  | ApplySyncContributionCommand
   | FailReconciliationCommand
   | SetSyncProcessPhaseCommand
   | RecordSyncProcessCommand
@@ -628,7 +638,8 @@ export interface SyncPersistenceOccurrenceResult {
     | 'RECONCILIATION_MAPPING'
     | 'SYNC_LOG'
     | 'MAPPING'
-    | 'ACTION_SET';
+    | 'ACTION_SET'
+    | 'SYNC_CONTRIBUTION';
   occurrenceId: string;
   state: string;
   revision: string;

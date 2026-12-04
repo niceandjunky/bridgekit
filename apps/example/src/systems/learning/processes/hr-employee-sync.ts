@@ -210,7 +210,10 @@ export async function runHrEmployeeSync(
     matchingRules,
   );
 
-  database.transaction(() => {
+  database.sync.execute({
+    kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+    occurrenceId: transactionId,
+    contribute: () => {
     const records: Array<
       SyncBootstrapActivationRecord & {
         sourcePresent?: boolean;
@@ -681,7 +684,8 @@ export async function runHrEmployeeSync(
       },
       createTrigger: options.triggerId === undefined,
     });
-  })();
+    },
+  });
 
   return {
     syncRunId,
