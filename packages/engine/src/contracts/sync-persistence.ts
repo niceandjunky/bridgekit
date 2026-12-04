@@ -342,14 +342,14 @@ export interface ClassifySyncBootstrapTargetOnlyCommand
   kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY';
 }
 
-export interface BeginPollingCommand {
+interface BeginPollingCommand {
   kind: 'BEGIN_POLLING';
   pollingRunId: string;
   systemId: string;
   entityId: string;
 }
 
-export interface CompletePollingCommand {
+interface CompletePollingCommand {
   kind: 'COMPLETE_POLLING';
   pollingRunId: string;
   systemId: string;
@@ -528,7 +528,7 @@ export function isSyncPersistenceContributionRegistration(
     );
 }
 
-export interface FailPollingCommand {
+interface FailPollingCommand {
   kind: 'FAIL_POLLING';
   pollingRunId: string;
   message: string;
