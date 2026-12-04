@@ -89,6 +89,7 @@ import type {
   FinalizeDesiredAbsenceCommand,
   RecordDesireObservationCommand,
   ImmediateSyncBootstrapCommand,
+  AcquirePollingInput,
 } from '../contracts/sync-persistence.js';
 import {
   SyncPersistenceCommandError,
@@ -1185,8 +1186,26 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
 
   public registerContribution(
     contribution: SyncPersistenceContributionRegistration,
+    options: { replaceExisting?: boolean } = {},
   ): void {
+    if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(contribution.name)) {
+      throw new SyncPersistenceCommandError(
+        'MISSING_CONTRIBUTION',
+        `Sync contribution name ${JSON.stringify(contribution.name)} ` +
+          'is invalid',
+      );
+    }
     const key = `${contribution.kind}:${contribution.name}`;
+    if (
+      this.domainContributions.has(key) &&
+      options.replaceExisting !== true
+    ) {
+      throw new SyncPersistenceCommandError(
+        'MISSING_CONTRIBUTION',
+        `Sync contribution ${contribution.name} is already registered for ` +
+          contribution.kind,
+      );
+    }
     this.domainContributions.set(key, contribution);
   }
 
@@ -1210,6 +1229,76 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     entity: PollingEntityRegistration,
   ): void {
     this.persistence.ensurePollingEntities(system, entity);
+  }
+
+  public async acquirePolling(
+    input: AcquirePollingInput,
+  ): Promise<SyncPersistencePollingResult> {
+    try {
+      if (!this.database.open) {
+        throw new Error('APP database is unavailable');
+      }
+      const completed = this.getCompletedPollingRun(
+        input.system.id,
+        input.entity.id,
+        input.syncRunId,
+      );
+      if (completed !== undefined) {
+        return {
+          ...this.genericResult(
+            'COMPLETE_POLLING',
+            'POLLING_RUN',
+            completed.pollingRunId,
+            'SUCCESS',
+            { recordCount: completed.recordCount },
+          ),
+          recordCount: completed.recordCount,
+        };
+      }
+      this.ensurePollingEntities(input.system, input.entity);
+      this.execute({
+        kind: 'BEGIN_POLLING',
+        pollingRunId: input.pollingRunId,
+        systemId: input.system.id,
+        entityId: input.entity.id,
+      });
+      const records = await input.loadRecords();
+      if (records.length === 0 && input.allowEmptySnapshot !== true) {
+        throw new Error(input.emptySnapshotMessage);
+      }
+      return this.execute({
+        kind: 'COMPLETE_POLLING',
+        pollingRunId: input.pollingRunId,
+        systemId: input.system.id,
+        entityId: input.entity.id,
+        syncRunId: input.syncRunId,
+        records,
+        ...(input.preserveMappings === undefined
+          ? {}
+          : { options: { preserveMappings: input.preserveMappings } }),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (this.database.open) {
+        try {
+          this.execute({
+            kind: 'FAIL_POLLING',
+            pollingRunId: input.pollingRunId,
+            message: `${input.failureName}: ${message}`,
+          });
+        } catch (loggingError) {
+          const loggingMessage = loggingError instanceof Error
+            ? loggingError.message
+            : String(loggingError);
+          throw new Error(
+            `${input.failureName}: ${message}; ` +
+              `polling failure logging failed: ${loggingMessage}`,
+            { cause: loggingError },
+          );
+        }
+      }
+      throw new Error(`${input.failureName}: ${message}`, { cause: error });
+    }
   }
 
   public getLatestBootstrapRun(

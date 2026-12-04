@@ -358,6 +358,18 @@ export interface CompletePollingCommand {
   options?: { preserveMappings?: boolean };
 }
 
+export interface AcquirePollingInput {
+  pollingRunId: string;
+  system: PollingSystemRegistration;
+  entity: PollingEntityRegistration;
+  syncRunId: string;
+  failureName: string;
+  loadRecords(): Promise<readonly PollingRecord[]>;
+  emptySnapshotMessage: string;
+  allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
+}
+
 export interface BeginReconciliationCommand {
   kind: 'BEGIN_RECONCILIATION';
   reconciliationRunId: string;
@@ -422,13 +434,18 @@ export interface SyncPersistenceContributionRegistration {
 
 export interface SyncPersistenceContributionDefinition<
   Input,
+  State extends string,
   Invariant extends Readonly<Record<string, unknown>>,
 > {
   kind: ApplySyncContributionCommandKind;
   name: string;
   parse(input: unknown): Input;
+  parseOutcome(outcome: unknown): {
+    state: State;
+    invariant: Invariant;
+  };
   contribute(input: Input): {
-    state: string;
+    state: State;
     invariant: Invariant;
   };
 }
@@ -448,10 +465,16 @@ export interface SyncPersistenceContribution<
 
 export function defineSyncPersistenceContribution<
   Input,
+  State extends string,
   Invariant extends Readonly<Record<string, unknown>>,
 >(
-  definition: SyncPersistenceContributionDefinition<Input, Invariant>,
+  definition: SyncPersistenceContributionDefinition<Input, State, Invariant>,
 ): SyncPersistenceContribution<Input, Invariant> {
+  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(definition.name)) {
+    throw new Error(
+      `Sync contribution name ${JSON.stringify(definition.name)} is invalid`,
+    );
+  }
   return {
     kind: definition.kind,
     name: definition.name,
@@ -461,7 +484,8 @@ export function defineSyncPersistenceContribution<
       contribution: definition.name,
       input,
     }),
-    apply: (input) => definition.contribute(definition.parse(input)),
+    apply: (input) =>
+      definition.parseOutcome(definition.contribute(definition.parse(input))),
   };
 }
 
@@ -778,11 +802,15 @@ export interface SyncPersistenceContributions {
 export interface SyncPersistenceModule {
   registerContribution(
     contribution: SyncPersistenceContributionRegistration,
+    options?: { replaceExisting?: boolean },
   ): void;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
   ): void;
+  acquirePolling(input: AcquirePollingInput): Promise<
+    SyncPersistencePollingResult
+  >;
   getLatestBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;

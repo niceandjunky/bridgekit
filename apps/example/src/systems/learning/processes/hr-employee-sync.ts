@@ -85,6 +85,14 @@ const hrEmployeeSyncContributionInputSchema = z.object({
   pollingRunId: z.string().min(1),
   createTrigger: z.boolean(),
 });
+const hrEmployeeSyncContributionOutcomeSchema = z.object({
+  state: z.enum(['COMPLETE', 'PARTIAL']),
+  invariant: z.object({
+    recordCount: z.number().int().nonnegative(),
+    reviewCount: z.number().int().nonnegative(),
+    transactionId: z.string().min(1),
+  }).strict(),
+}).strict();
 
 export function parseHrEmployeeSyncSource(
   source: unknown,
@@ -224,6 +232,8 @@ export async function runHrEmployeeSync(
     kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
     name: 'hr-employees-learning-process',
     parse: (input) => hrEmployeeSyncContributionInputSchema.parse(input),
+    parseOutcome: (outcome) =>
+      hrEmployeeSyncContributionOutcomeSchema.parse(outcome),
     contribute: (input) => {
     const records: Array<
       SyncBootstrapActivationRecord & {
@@ -705,7 +715,9 @@ export async function runHrEmployeeSync(
     };
     },
   });
-  database.sync.registerContribution(syncContribution);
+  database.sync.registerContribution(syncContribution, {
+    replaceExisting: true,
+  });
   const aggregate = database.sync.execute(syncContribution.command(
     transactionId,
     {

@@ -41,81 +41,37 @@ export async function pollEmployeeSnapshot(
   options: PollEmployeeSnapshotOptions,
 ): Promise<EmployeeSnapshotResult> {
   const pollingRunId = randomUUID();
-  try {
-    if (!options.appDatabase.open) {
-      throw new Error('APP database is unavailable');
-    }
-    const completed = options.appDatabase.sync.getCompletedPollingRun(
-      options.systemId,
-      options.entityId,
-      options.syncRunId,
-    );
-    if (completed !== undefined) {
-      return completed;
-    }
-    options.appDatabase.sync.ensurePollingEntities(
-      {
+  const published = await options.appDatabase.sync.acquirePolling({
+    pollingRunId,
+    system: {
         id: options.systemId,
         name: options.systemName,
         connectionType: options.connectionType,
-      },
-      {
+    },
+    entity: {
         id: options.entityId,
         name: 'Employee',
         schema: {
           identifierFields: ['employeeId', 'email'],
           externalIdField: 'id',
         },
-      },
-    );
-    options.appDatabase.sync.execute({
-      kind: 'BEGIN_POLLING',
-      pollingRunId,
-      systemId: options.systemId,
-      entityId: options.entityId,
-    });
+    },
+    syncRunId: options.syncRunId,
+    failureName: options.failureName,
+    emptySnapshotMessage: options.emptySnapshotMessage,
+    ...(options.allowEmptySnapshot === undefined
+      ? {}
+      : { allowEmptySnapshot: options.allowEmptySnapshot }),
+    ...(options.preserveMappings === undefined
+      ? {}
+      : { preserveMappings: options.preserveMappings }),
+    loadRecords: async () => {
     const rows = await options.source.listEmployees();
-    if (rows.length === 0 && options.allowEmptySnapshot !== true) {
-      throw new Error(options.emptySnapshotMessage);
-    }
-    const records = options.mapRecords(rows);
-    const published =
-    options.appDatabase.sync.execute({
-      kind: 'COMPLETE_POLLING',
-      pollingRunId,
-      systemId: options.systemId,
-      entityId: options.entityId,
-      syncRunId: options.syncRunId,
-      records,
-      ...(options.preserveMappings === undefined
-        ? {}
-        : { options: { preserveMappings: options.preserveMappings } }),
-    });
-    return {
+      return options.mapRecords(rows);
+    },
+  });
+  return {
     pollingRunId: published.occurrenceId,
     recordCount: published.recordCount,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (options.appDatabase.open) {
-      try {
-        options.appDatabase.sync.execute({
-          kind: 'FAIL_POLLING',
-          pollingRunId,
-          message: `${options.failureName}: ${message}`,
-        });
-      } catch (loggingError) {
-        const loggingMessage =
-          loggingError instanceof Error
-            ? loggingError.message
-            : String(loggingError);
-        throw new Error(
-          `${options.failureName}: ${message}; ` +
-            `polling failure logging failed: ${loggingMessage}`,
-          { cause: loggingError },
-        );
-      }
-    }
-    throw new Error(`${options.failureName}: ${message}`, { cause: error });
-  }
+  };
 }

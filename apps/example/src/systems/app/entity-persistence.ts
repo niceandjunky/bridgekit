@@ -598,6 +598,43 @@ function finalizeEmployeeAbsence(
         targetExternalId: input.targetExternalId,
       };
     },
+    parseOutcome: (outcome) => {
+      if (
+        typeof outcome !== 'object' ||
+        outcome === null
+      ) {
+        throw new Error('Employee absence contribution outcome is invalid');
+      }
+      const result = outcome as Record<string, unknown>;
+      if (
+        result.state !== 'RETAINED' &&
+        result.state !== 'ALREADY_FINALIZED' &&
+        result.state !== 'FINALIZED'
+      ) {
+        throw new Error('Employee absence contribution outcome is invalid');
+      }
+      if (
+        typeof result.invariant !== 'object' ||
+        result.invariant === null ||
+        Array.isArray(result.invariant)
+      ) {
+        throw new Error('Employee absence contribution outcome is invalid');
+      }
+      const invariant = result.invariant as Record<string, unknown>;
+      if (
+        typeof invariant.hasActiveMappings !== 'boolean' ||
+        typeof invariant.hasActiveRole !== 'boolean'
+      ) {
+        throw new Error('Employee absence contribution outcome is invalid');
+      }
+      return {
+        state: result.state,
+        invariant: {
+          hasActiveMappings: invariant.hasActiveMappings,
+          hasActiveRole: invariant.hasActiveRole,
+        },
+      };
+    },
     contribute: (contributionInput) => {
     const { hasActiveMappings } = (
       database as EmployeeSyncDatabase
@@ -658,7 +695,7 @@ function finalizeEmployeeAbsence(
     },
   });
   const sync = (database as EmployeeSyncDatabase).sync;
-  sync.registerContribution(contribution);
+  sync.registerContribution(contribution, { replaceExisting: true });
   sync.execute(contribution.command(input.sourceExternalId, input));
 }
 

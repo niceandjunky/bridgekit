@@ -139,6 +139,30 @@ describe('Sync persistence commands', () => {
         }
         return { systemId: (input as { systemId: string }).systemId };
       },
+      parseOutcome: (outcome) => {
+        if (
+          typeof outcome !== 'object' ||
+          outcome === null
+        ) {
+          throw new Error('invalid outcome');
+        }
+        const parsed = outcome as {
+          state?: unknown;
+          invariant?: { registeredSystemId?: unknown };
+        };
+        if (
+          parsed.state !== 'RECORDED' ||
+          typeof parsed.invariant?.registeredSystemId !== 'string'
+        ) {
+          throw new Error('invalid outcome');
+        }
+        return {
+          state: 'RECORDED' as const,
+          invariant: {
+            registeredSystemId: parsed.invariant.registeredSystemId,
+          },
+        };
+      },
       contribute: ({ systemId }) => {
         database.prepare(`
           INSERT INTO systems (id, name, type)
@@ -179,6 +203,9 @@ describe('Sync persistence commands', () => {
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
       name: 'orders-sync-failure',
       parse: (input) => input,
+      parseOutcome: () => {
+        throw new Error('failed contribution returned an outcome');
+      },
       contribute: () => {
         database.prepare(`
           INSERT INTO systems (id, name, type)

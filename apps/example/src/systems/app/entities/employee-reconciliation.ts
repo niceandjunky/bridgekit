@@ -55,6 +55,15 @@ const employeeReconciliationContributionInputSchema = z.object({
   reconciliationRunId: z.string().min(1),
   sourcePollingRunId: z.string().min(1),
 });
+const employeeReconciliationContributionOutcomeSchema = z.object({
+  state: z.enum(['SUCCESS', 'PARTIAL']),
+  invariant: z.object({
+    matchedCount: z.number().int().nonnegative(),
+    unmappedCount: z.number().int().nonnegative(),
+    pendingManualReviewCount: z.number().int().nonnegative(),
+    policySatisfied: z.boolean(),
+  }).strict(),
+}).strict();
 
 export interface ReconciliationProcess {
   name: string;
@@ -500,6 +509,8 @@ export async function reconcileEmployeeRecords(
       name: 'employee-reconciliation',
       parse: (input) =>
         employeeReconciliationContributionInputSchema.parse(input),
+      parseOutcome: (outcome) =>
+        employeeReconciliationContributionOutcomeSchema.parse(outcome),
       contribute: (input) => {
       const resolvedMappings = new Map<string, Array<{
         log: PersistedSyncLog;
@@ -657,7 +668,9 @@ export async function reconcileEmployeeRecords(
       };
       },
     });
-    database.sync.registerContribution(reconciliationContribution);
+    database.sync.registerContribution(reconciliationContribution, {
+      replaceExisting: true,
+    });
     const aggregate = database.sync.execute(
       reconciliationContribution.command(runId, {
         reconciliationRunId: runId,
