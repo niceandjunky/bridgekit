@@ -31,11 +31,11 @@ function createContext(): {
   };
 }
 
-function completeClaimLifecycle(
+async function completeClaimLifecycle(
   database: DatabaseConnection,
   claim: SyncRunClaim,
   suffix: string,
-): SyncClaimProcessResult {
+): Promise<SyncClaimProcessResult> {
   database.exec(`
     INSERT INTO systems (id, name, type)
     VALUES
@@ -47,19 +47,19 @@ function completeClaimLifecycle(
     ON CONFLICT(id) DO NOTHING;
   `);
   const pollingRunId = `worker-poll-${suffix}`;
-  database.sync.execute({
-    kind: 'BEGIN_POLLING',
+  await database.sync.acquirePolling({
     pollingRunId,
-    systemId: 'worker-source',
-    entityId: 'worker-entity',
-  });
-  database.sync.execute({
-    kind: 'COMPLETE_POLLING',
-    pollingRunId,
-    systemId: 'worker-source',
-    entityId: 'worker-entity',
+    system: {
+      id: 'worker-source',
+      name: 'Worker Source',
+      connectionType: 'api',
+    },
+    entity: { id: 'worker-entity', name: 'Worker Entity', schema: {} },
     syncRunId: claim.id,
-    records: [],
+    failureName: 'Polling failed',
+    emptySnapshotMessage: 'Polling was empty',
+    allowEmptySnapshot: true,
+    loadRecords: async () => [],
   });
   return {
     pollingRunId,
@@ -109,7 +109,7 @@ describe('SyncScheduleWorker', () => {
           FROM sync_runs
           WHERE id = ?
         `).get(claim.id)).toEqual({ phase: 'POLLING' });
-        return completeClaimLifecycle(database, claim, 'lifecycle');
+        return await completeClaimLifecycle(database, claim, 'lifecycle');
       },
     });
 
@@ -161,26 +161,29 @@ describe('SyncScheduleWorker', () => {
       now: new Date('2026-01-10T11:01:00.000Z'),
       logger,
       processClaim: async (claim) => {
-        database.sync.execute({
-          kind: 'BEGIN_POLLING',
+        await database.sync.acquirePolling({
           pollingRunId: 'previous-worker-poll',
-          systemId: 'worker-source',
-          entityId: 'worker-entity',
-        });
-        database.sync.execute({
-          kind: 'COMPLETE_POLLING',
-          pollingRunId: 'previous-worker-poll',
-          systemId: 'worker-source',
-          entityId: 'worker-entity',
+          system: {
+            id: 'worker-source',
+            name: 'Worker Source',
+            connectionType: 'api',
+          },
+          entity: { id: 'worker-entity', name: 'Worker Entity', schema: {} },
           syncRunId: claim.id,
-          records: [],
+          failureName: 'Polling failed',
+          emptySnapshotMessage: 'Polling was empty',
+          allowEmptySnapshot: true,
+          loadRecords: async () => [],
         });
-        database.sync.execute({
-          kind: 'BEGIN_POLLING',
-          pollingRunId: 'incomplete-worker-poll',
-          systemId: 'worker-source',
-          entityId: 'worker-entity',
-        });
+        database.prepare(`
+          INSERT INTO polling_runs (id, system_id, entity_id, status)
+          VALUES (
+            'incomplete-worker-poll',
+            'worker-source',
+            'worker-entity',
+            'RUNNING'
+          )
+        `).run();
         return {
           pollingRunId: 'incomplete-worker-poll',
           reconciliation: {
@@ -235,19 +238,19 @@ describe('SyncScheduleWorker', () => {
           VALUES ('worker-entity', 'Worker Entity', '{}')
           ON CONFLICT(id) DO NOTHING;
         `);
-        database.sync.execute({
-          kind: 'BEGIN_POLLING',
+        await database.sync.acquirePolling({
           pollingRunId: 'actions-worker-poll',
-          systemId: 'worker-source',
-          entityId: 'worker-entity',
-        });
-        database.sync.execute({
-          kind: 'COMPLETE_POLLING',
-          pollingRunId: 'actions-worker-poll',
-          systemId: 'worker-source',
-          entityId: 'worker-entity',
+          system: {
+            id: 'worker-source',
+            name: 'Worker Source',
+            connectionType: 'api',
+          },
+          entity: { id: 'worker-entity', name: 'Worker Entity', schema: {} },
           syncRunId: claim.id,
-          records: [],
+          failureName: 'Polling failed',
+          emptySnapshotMessage: 'Polling was empty',
+          allowEmptySnapshot: true,
+          loadRecords: async () => [],
         });
         database.sync.execute({
           kind: 'SET_SYNC_PROCESS_PHASE',
@@ -315,7 +318,7 @@ describe('SyncScheduleWorker', () => {
       new Date('2026-01-10T10:30:00.000Z'),
     );
     const processClaim = vi.fn(async (claim: SyncRunClaim) => {
-      return completeClaimLifecycle(database, claim, 'required');
+      return await completeClaimLifecycle(database, claim, 'required');
     });
 
     const blocked = await new SyncScheduleWorker(
@@ -358,7 +361,7 @@ describe('SyncScheduleWorker', () => {
     const processClaim = vi.fn()
       .mockRejectedValueOnce(new Error('poll transport unavailable'))
       .mockImplementationOnce(async (claim: SyncRunClaim) => {
-        return completeClaimLifecycle(database, claim, 'retry');
+        return await completeClaimLifecycle(database, claim, 'retry');
       });
     const logger = {
       info: vi.fn(),

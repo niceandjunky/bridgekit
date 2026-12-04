@@ -76,7 +76,7 @@ describe('Sync persistence commands', () => {
     });
   });
 
-  it('completes polling through one revision-bearing command result', () => {
+  it('completes polling through one revision-bearing aggregate result', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
     database.exec(`
@@ -85,20 +85,14 @@ describe('Sync persistence commands', () => {
       INSERT INTO entities (id, name, zod_schema)
       VALUES ('order', 'Order', '{}');
     `);
-    database.sync.execute({
-      kind: 'BEGIN_POLLING',
+    const result = await database.sync.acquirePolling({
       pollingRunId: 'poll-command-1',
-      systemId: 'orders',
-      entityId: 'order',
-    });
-
-    const result = database.sync.execute({
-      kind: 'COMPLETE_POLLING',
-      pollingRunId: 'poll-command-1',
-      systemId: 'orders',
-      entityId: 'order',
+      system: { id: 'orders', name: 'Orders', connectionType: 'api' },
+      entity: { id: 'order', name: 'Order', schema: {} },
       syncRunId: 'sync-command-1',
-      records: [{
+      failureName: 'Polling failed',
+      emptySnapshotMessage: 'Polling was empty',
+      loadRecords: async () => [{
         id: 'source-log-command-1',
         externalId: 'order-1',
         identifier: null,
@@ -220,7 +214,7 @@ describe('Sync persistence commands', () => {
     `).get()).toBeUndefined();
   });
 
-  it('completes reconciliation through the same command module', () => {
+  it('completes reconciliation through the same command module', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
     database.exec(`
@@ -231,19 +225,15 @@ describe('Sync persistence commands', () => {
       INSERT INTO entities (id, name, zod_schema)
       VALUES ('order', 'Order', '{}');
     `);
-    database.sync.execute({
-      kind: 'BEGIN_POLLING',
+    await database.sync.acquirePolling({
       pollingRunId: 'poll-reconciliation-command-1',
-      systemId: 'orders',
-      entityId: 'order',
-    });
-    database.sync.execute({
-      kind: 'COMPLETE_POLLING',
-      pollingRunId: 'poll-reconciliation-command-1',
-      systemId: 'orders',
-      entityId: 'order',
+      system: { id: 'orders', name: 'Orders', connectionType: 'api' },
+      entity: { id: 'order', name: 'Order', schema: {} },
       syncRunId: 'sync-command-1',
-      records: [],
+      failureName: 'Polling failed',
+      emptySnapshotMessage: 'Polling was empty',
+      allowEmptySnapshot: true,
+      loadRecords: async () => [],
     });
     database.sync.execute({
       kind: 'BEGIN_RECONCILIATION',

@@ -157,21 +157,13 @@ describe('polling processes', () => {
       appDatabase: appDb,
       hrEmployeeSource: {
         listEmployees: () => {
-          appDb.sync.execute({
-            kind: 'BEGIN_POLLING',
-            pollingRunId: authoritativePollingRunId,
-            systemId: 'system-hr',
-            entityId: 'entity-employee',
-          });
-          appDb.sync.execute({
-            kind: 'COMPLETE_POLLING',
-            pollingRunId: authoritativePollingRunId,
-            systemId: 'system-hr',
-            entityId: 'entity-employee',
-            syncRunId,
-            records: [],
-            options: { preserveMappings: false },
-          });
+          appDb.prepare(`
+            INSERT INTO polling_runs (
+              id, system_id, entity_id, sync_run_id,
+              completed_at, status, record_count
+            ) VALUES (?, 'system-hr', 'entity-employee', ?,
+              CURRENT_TIMESTAMP, 'SUCCESS', 0)
+          `).run(authoritativePollingRunId, syncRunId);
           return [{
             id: 1,
             email: 'jane@example.com',
@@ -517,12 +509,15 @@ describe('polling processes', () => {
   });
 
   it('does not expose collecting Poll Run rows to reconciliation', () => {
-    appDb.sync.execute({
-      kind: 'BEGIN_POLLING',
-      pollingRunId: 'polling-run-incomplete',
-      systemId: 'system-hr',
-      entityId: 'entity-employee',
-    });
+    appDb.prepare(`
+      INSERT INTO polling_runs (id, system_id, entity_id, status)
+      VALUES (
+        'polling-run-incomplete',
+        'system-hr',
+        'entity-employee',
+        'RUNNING'
+      )
+    `).run();
     appDb.prepare(`
       INSERT INTO sync_logs (
         id, system_id, entity_id, external_id, identifier, payload,
@@ -550,14 +545,12 @@ describe('polling processes', () => {
     )).toEqual([]);
   });
 
-  it('replaces collected rows when the same incomplete run is resumed', () => {
+  it('replaces collected rows when the same incomplete run is resumed', async () => {
     const pollingRunId = 'polling-run-resumed';
-    appDb.sync.execute({
-      kind: 'BEGIN_POLLING',
-      pollingRunId,
-      systemId: 'system-hr',
-      entityId: 'entity-employee',
-    });
+    appDb.prepare(`
+      INSERT INTO polling_runs (id, system_id, entity_id, status)
+      VALUES (?, 'system-hr', 'entity-employee', 'RUNNING')
+    `).run(pollingRunId);
     appDb.prepare(`
       INSERT INTO sync_logs (
         id, system_id, entity_id, external_id, identifier, payload,
@@ -579,19 +572,14 @@ describe('polling processes', () => {
       pollingRunId,
     );
 
-    appDb.sync.execute({
-      kind: 'BEGIN_POLLING',
+    await appDb.sync.acquirePolling({
       pollingRunId,
-      systemId: 'system-hr',
-      entityId: 'entity-employee',
-    });
-    appDb.sync.execute({
-      kind: 'COMPLETE_POLLING',
-      pollingRunId,
-      systemId: 'system-hr',
-      entityId: 'entity-employee',
+      system: { id: 'system-hr', name: 'HR', connectionType: 'postgres' },
+      entity: { id: 'entity-employee', name: 'Employee', schema: {} },
       syncRunId: 'sync-run-resumed',
-      records: [{
+      failureName: 'Polling failed',
+      emptySnapshotMessage: 'Polling was empty',
+      loadRecords: async () => [{
         id: 'sync-log-current',
         externalId: '12',
         identifier: 'current@example.com',

@@ -84,15 +84,12 @@ import type {
   SyncPersistenceAbsentProjectionsResult,
   SyncPersistenceFinalizedAbsenceResult,
   SyncPersistenceContributionCommandResult,
-  CompletePollingCommand,
   MarkDesiredProjectionsAbsentCommand,
   FinalizeDesiredAbsenceCommand,
   RecordDesireObservationCommand,
   ImmediateSyncBootstrapCommand,
   AcquirePollingInput,
   ApplySyncContributionCommand,
-  BeginPollingCommand,
-  FailPollingCommand,
   ReconciliationContributionEvidence,
   SyncProcessContributionEvidence,
 } from '../contracts/sync-persistence.js';
@@ -118,12 +115,6 @@ type WithoutDatabase<F> = F extends (
 ) => infer Result
   ? (...arguments_: Arguments) => Result
   : never;
-
-type InternalSyncPersistenceCommand =
-  | SyncPersistenceCommand
-  | BeginPollingCommand
-  | CompletePollingCommand
-  | FailPollingCommand;
 
 export type TarPersistence = {
   [Method in keyof SqliteTarRepository]:
@@ -1361,36 +1352,34 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         };
       }
       this.ensurePollingEntities(input.system, input.entity);
-      this.execute({
-        kind: 'BEGIN_POLLING',
-        pollingRunId: input.pollingRunId,
-        systemId: input.system.id,
-        entityId: input.entity.id,
-      });
+      this.persistence.beginPollingRun(
+        input.pollingRunId,
+        input.system.id,
+        input.entity.id,
+      );
       const records = await input.loadRecords();
       if (records.length === 0 && input.allowEmptySnapshot !== true) {
         throw new Error(input.emptySnapshotMessage);
       }
-      return this.execute({
-        kind: 'COMPLETE_POLLING',
-        pollingRunId: input.pollingRunId,
-        systemId: input.system.id,
-        entityId: input.entity.id,
-        syncRunId: input.syncRunId,
+      const pollingRunId = this.persistence.completePollingRun(
+        input.pollingRunId,
+        input.system.id,
+        input.entity.id,
+        input.syncRunId,
         records,
-        ...(input.preserveMappings === undefined
-          ? {}
-          : { options: { preserveMappings: input.preserveMappings } }),
-      });
+        input.preserveMappings === undefined
+          ? undefined
+          : { preserveMappings: input.preserveMappings },
+      );
+      return this.pollingResult('COMPLETE_POLLING', pollingRunId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (this.database.open) {
         try {
-          this.execute({
-            kind: 'FAIL_POLLING',
-            pollingRunId: input.pollingRunId,
-            message: `${input.failureName}: ${message}`,
-          });
+          this.persistence.failPollingRun(
+            input.pollingRunId,
+            `${input.failureName}: ${message}`,
+          );
         } catch (loggingError) {
           const loggingMessage = loggingError instanceof Error
             ? loggingError.message
@@ -1669,12 +1658,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   public execute(
-    command: BeginPollingCommand | FailPollingCommand,
-  ): SyncPersistenceOccurrenceResult;
-  public execute(
-    command: CompletePollingCommand,
-  ): SyncPersistencePollingResult;
-  public execute(
     command: MarkDesiredProjectionsAbsentCommand,
   ): SyncPersistenceAbsentProjectionsResult;
   public execute(
@@ -1701,7 +1684,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     command: RefreshSyncBootstrapCommand,
   ): Promise<SyncPersistenceBootstrapRefreshInspection>;
   public execute(
-    command: InternalSyncPersistenceCommand,
+    command: SyncPersistenceCommand,
   ):
     | SyncPersistenceBootstrapInspection
     | SyncPersistenceOccurrenceResult
@@ -2044,25 +2027,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         } satisfies SyncPersistenceContributionCommandResult;
       })();
     }
-    if (command.kind === 'BEGIN_POLLING') {
-      this.persistence.beginPollingRun(
-        command.pollingRunId,
-        command.systemId,
-        command.entityId,
-      );
-      return this.pollingResult(command.kind, command.pollingRunId);
-    }
-    if (command.kind === 'COMPLETE_POLLING') {
-      const pollingRunId = this.persistence.completePollingRun(
-        command.pollingRunId,
-        command.systemId,
-        command.entityId,
-        command.syncRunId,
-        command.records,
-        command.options,
-      );
-      return this.pollingResult(command.kind, pollingRunId);
-    }
     if (command.kind === 'BEGIN_RECONCILIATION') {
       const polling = command.pollingRunId === undefined
         ? this.database.prepare(`
@@ -2127,13 +2091,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         command.kind,
         command.reconciliationRunId,
       );
-    }
-    if (command.kind === 'FAIL_POLLING') {
-      this.persistence.failPollingRun(
-        command.pollingRunId,
-        command.message,
-      );
-      return this.pollingResult(command.kind, command.pollingRunId);
     }
     if (command.kind === 'FAIL_RECONCILIATION') {
       this.persistence.failReconciliationRun(
