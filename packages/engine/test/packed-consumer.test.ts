@@ -53,6 +53,7 @@ const publicRuntimeExports = [
   'defineHostContribution',
   'defineIntegrationDefinition',
   'defineMappingTransform',
+  'defineSyncPersistenceContribution',
   'defineSystem',
   'defineSystemEntityContract',
   'emptyEntityPersistenceContribution',

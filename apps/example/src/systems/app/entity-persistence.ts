@@ -2,6 +2,7 @@
 import { randomUUID } from 'crypto';
 import {
   createEntityPersistenceContribution,
+  defineSyncPersistenceContribution,
   type EntityMaterializationContext,
   type EntityMaterializationIntent,
   type EntityDeliveryStateRepository,
@@ -573,39 +574,72 @@ function finalizeEmployeeAbsence(
     targetExternalId: string;
   },
 ): void {
-  (database as EmployeeSyncDatabase).sync.execute({
+  const contribution = defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
-    occurrenceId: input.sourceExternalId,
-    contribute: () => {
+    name: 'employee-absence-finalization',
+    parse: (value): EmployeeAbsence => {
+      if (
+        typeof value !== 'object' ||
+        value === null
+      ) {
+        throw new Error('Employee absence contribution input is invalid');
+      }
+      const input = value as Record<string, unknown>;
+      if (
+        typeof input.internalId !== 'string' ||
+        typeof input.sourceExternalId !== 'string' ||
+        typeof input.targetExternalId !== 'string'
+      ) {
+        throw new Error('Employee absence contribution input is invalid');
+      }
+      return {
+        internalId: input.internalId,
+        sourceExternalId: input.sourceExternalId,
+        targetExternalId: input.targetExternalId,
+      };
+    },
+    contribute: (contributionInput) => {
     const { hasActiveMappings } = (
       database as EmployeeSyncDatabase
     ).sync.execute({
       kind: 'FINALIZE_DESIRED_ABSENCE',
       entityId: 'entity-employee',
-      internalId: input.internalId,
+      internalId: contributionInput.internalId,
       sourceSystemId: 'system-hr',
-      sourceExternalId: input.sourceExternalId,
+      sourceExternalId: contributionInput.sourceExternalId,
       targetSystemId: 'system-learning',
-      targetExternalId: input.targetExternalId,
+      targetExternalId: contributionInput.targetExternalId,
     });
     const remainingRole = database.prepare(`
       SELECT 1
       FROM employees
       WHERE manager_employee_id = ? AND deleted_at IS NULL
       LIMIT 1
-    `).get(input.internalId);
-    if (hasActiveMappings || remainingRole !== undefined) return;
+    `).get(contributionInput.internalId);
+    if (hasActiveMappings || remainingRole !== undefined) {
+      return {
+        state: 'RETAINED',
+        invariant: { hasActiveMappings, hasActiveRole: true },
+      };
+    }
     const employee = database.prepare(`
       SELECT person_id
       FROM employees
       WHERE id = ? AND deleted_at IS NULL
-    `).get(input.internalId) as { person_id: string } | undefined;
-    if (employee === undefined) return;
+    `).get(contributionInput.internalId) as
+      | { person_id: string }
+      | undefined;
+    if (employee === undefined) {
+      return {
+        state: 'ALREADY_FINALIZED',
+        invariant: { hasActiveMappings, hasActiveRole: false },
+      };
+    }
     database.prepare(`
       UPDATE employees
       SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND deleted_at IS NULL
-    `).run(input.internalId);
+    `).run(contributionInput.internalId);
     database.prepare(`
       UPDATE people
       SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
@@ -617,8 +651,15 @@ function finalizeEmployeeAbsence(
           WHERE person_id = people.id AND deleted_at IS NULL
         )
     `).run(employee.person_id);
+    return {
+      state: 'FINALIZED',
+      invariant: { hasActiveMappings, hasActiveRole: false },
+    };
     },
   });
+  const sync = (database as EmployeeSyncDatabase).sync;
+  sync.registerContribution(contribution);
+  sync.execute(contribution.command(input.sourceExternalId, input));
 }
 
 function normaliseEmployeeId(value: unknown): string | null {

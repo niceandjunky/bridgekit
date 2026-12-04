@@ -284,7 +284,10 @@ preserves operator enablement intent across policy and Bootstrap transitions.
 The Engine owns this generic policy contract and gate; a Client Project owns the
 concrete Sync Process, policy selection, and entity-specific activation
 contribution. The concrete HR Employee process declares `required-once` and
-consumes its claim with an HR-only snapshot; duplicate-safe reconciliation
+consumes its claim with an HR-only snapshot. Its aggregate reconciliation,
+Sync Process, and absence-finalization operations enter through registered,
+typed contributions; each returns semantic state and durable invariants verified
+by the one Sync persistence module. Duplicate-safe reconciliation
 completes a run as `COMPLETE` or `PARTIAL` according to planned Actions and
 manual-review outcomes.
 

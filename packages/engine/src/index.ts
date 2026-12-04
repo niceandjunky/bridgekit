@@ -85,6 +85,7 @@ export {
 } from './contracts/process-reaction.js';
 export type * from './contracts/process-reaction.js';
 export {
+  defineSyncPersistenceContribution,
   SyncBootstrapInspectionError,
   SyncPersistenceCommandError,
 } from './contracts/sync-persistence.js';

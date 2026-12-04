@@ -5,6 +5,9 @@ import type {
   SyncBootstrapActivationAction,
   SyncBootstrapActivationRecord,
 } from '@niceandjunky/bridgekit-engine';
+import {
+  defineSyncPersistenceContribution,
+} from '@niceandjunky/bridgekit-engine';
 import type {
   HostProcessContribution,
 } from '@niceandjunky/bridgekit-engine';
@@ -75,6 +78,13 @@ const targetRequiredEmployeeSchema = z.object({
   lastName: z.string().trim().min(1),
   email: z.email(),
 }).passthrough();
+
+const hrEmployeeSyncContributionInputSchema = z.object({
+  transactionId: z.string().min(1),
+  syncRunId: z.string().min(1),
+  pollingRunId: z.string().min(1),
+  createTrigger: z.boolean(),
+});
 
 export function parseHrEmployeeSyncSource(
   source: unknown,
@@ -210,10 +220,11 @@ export async function runHrEmployeeSync(
     matchingRules,
   );
 
-  database.sync.execute({
+  const syncContribution = defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
-    occurrenceId: transactionId,
-    contribute: () => {
+    name: 'hr-employees-learning-process',
+    parse: (input) => hrEmployeeSyncContributionInputSchema.parse(input),
+    contribute: (input) => {
     const records: Array<
       SyncBootstrapActivationRecord & {
         sourcePresent?: boolean;
@@ -629,7 +640,7 @@ export async function runHrEmployeeSync(
       entityId: 'entity-employee',
       sourceSystemId: 'system-hr',
       targetSystemId: 'system-learning',
-      pollingRunId: polling.pollingRunId,
+      pollingRunId: input.pollingRunId,
       presentExternalIds: sourceLogs.map(({ external_id }) => external_id),
     });
     for (const absence of absences) {
@@ -672,28 +683,46 @@ export async function runHrEmployeeSync(
 
     database.sync.execute({
       kind: 'RECORD_SYNC_PROCESS',
-      transactionId,
+      transactionId: input.transactionId,
       sourceSystem: 'hr',
       eventType: 'sync-schedule',
-      sourceId: syncRunId,
+      sourceId: input.syncRunId,
       payload: {
         processName: 'hr-employees-learning',
-        syncRunId,
+        syncRunId: input.syncRunId,
         records,
         internalIds: Object.fromEntries(internalIds),
       },
-      createTrigger: options.triggerId === undefined,
+      createTrigger: input.createTrigger,
     });
+    return {
+      state: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
+      invariant: {
+        recordCount: polling.recordCount,
+        reviewCount,
+        transactionId: input.transactionId,
+      },
+    };
     },
   });
+  database.sync.registerContribution(syncContribution);
+  const aggregate = database.sync.execute(syncContribution.command(
+    transactionId,
+    {
+      transactionId,
+      syncRunId,
+      pollingRunId: polling.pollingRunId,
+      createTrigger: options.triggerId === undefined,
+    },
+  ));
 
   return {
     syncRunId,
     pollingRunId: polling.pollingRunId,
     transactionId,
     recordCount: polling.recordCount,
-    reviewCount,
-    status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
+    reviewCount: aggregate.invariant.reviewCount,
+    status: aggregate.state === 'COMPLETE' ? 'COMPLETE' : 'PARTIAL',
   };
 }
 

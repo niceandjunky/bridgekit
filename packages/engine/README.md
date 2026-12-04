@@ -48,6 +48,7 @@ The package does not publish or support deep import paths.
   `registerProcessReactionContributions`,
   `createActionDeliveryDriverRegistry`,
   `createEntityPersistenceContribution`,
+  `defineSyncPersistenceContribution`,
   `emptyEntityPersistenceContribution`,
   `mergeEntityPersistenceContributions`,
   `runEntityPersistenceMigrations`.

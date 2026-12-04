@@ -290,6 +290,8 @@ Sync lifecycle commands, returns durable occurrence state and revisions, and
 provides the focused reads needed by workers and Client Projects. Polling,
 reconciliation, Bootstrap, desire-generation, and Sync Process SQL sequencing
 remain private adapter details rather than separate public persistence ports.
+Entity-specific aggregate commands use registered contributions with validated
+payloads and return semantic occurrence state plus durable invariants.
 
 ### Poll Run
 

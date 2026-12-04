@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
+import { defineSyncPersistenceContribution } from '../../src/contracts/sync-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { initializeDatabase } from '../../src/persistence/database.js';
 
@@ -124,13 +125,60 @@ describe('Sync persistence commands', () => {
     });
   });
 
-  it('rolls back an aggregate Sync contribution as one command', () => {
-    const database = initializeDatabase(':memory:');
+  it('returns durable invariants from a registered aggregate contribution', () => {
+    const contribution = defineSyncPersistenceContribution({
+      kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+      name: 'orders-sync',
+      parse: (input) => {
+        if (
+          typeof input !== 'object' ||
+          input === null ||
+          typeof (input as { systemId?: unknown }).systemId !== 'string'
+        ) {
+          throw new Error('systemId is required');
+        }
+        return { systemId: (input as { systemId: string }).systemId };
+      },
+      contribute: ({ systemId }) => {
+        database.prepare(`
+          INSERT INTO systems (id, name, type)
+          VALUES (?, ?, ?)
+        `).run(systemId, 'Orders', 'api');
+        return {
+          state: 'RECORDED',
+          invariant: { registeredSystemId: systemId },
+        };
+      },
+    });
+    const database = initializeDatabase(':memory:', undefined, undefined, {
+      contributions: [contribution],
+    });
     databases.push(database);
 
-    expect(() => database.sync.execute({
+    const result = database.sync.execute(contribution.command(
+      'sync-contribution-1',
+      { systemId: 'orders-contribution' },
+    ));
+
+    expect(result).toMatchObject({
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
       occurrenceId: 'sync-contribution-1',
+      state: 'RECORDED',
+      invariant: { registeredSystemId: 'orders-contribution' },
+    });
+    expect(result.revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(database.prepare(`
+      SELECT id
+      FROM systems
+      WHERE id = 'orders-contribution'
+    `).get()).toEqual({ id: 'orders-contribution' });
+  });
+
+  it('rolls back a registered aggregate contribution as one command', () => {
+    const contribution = defineSyncPersistenceContribution({
+      kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+      name: 'orders-sync-failure',
+      parse: (input) => input,
       contribute: () => {
         database.prepare(`
           INSERT INTO systems (id, name, type)
@@ -138,7 +186,16 @@ describe('Sync persistence commands', () => {
         `).run();
         throw new Error('contribution failed');
       },
-    })).toThrow('contribution failed');
+    });
+    const database = initializeDatabase(':memory:', undefined, undefined, {
+      contributions: [contribution],
+    });
+    databases.push(database);
+
+    expect(() => database.sync.execute(contribution.command(
+      'sync-contribution-2',
+      undefined,
+    ))).toThrow('contribution failed');
     expect(database.prepare(`
       SELECT id
       FROM systems

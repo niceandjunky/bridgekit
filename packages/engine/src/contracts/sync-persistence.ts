@@ -392,13 +392,77 @@ export interface CompleteSyncClaimCommand {
   result: CompleteReconciliationCommand['result'];
 }
 
-export interface ApplySyncContributionCommand {
-  kind:
-    | 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION'
-    | 'APPLY_SYNC_PROCESS_CONTRIBUTION'
-    | 'APPLY_SYNC_FINALIZATION_CONTRIBUTION';
+export type ApplySyncContributionCommandKind =
+  | 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION'
+  | 'APPLY_SYNC_PROCESS_CONTRIBUTION'
+  | 'APPLY_SYNC_FINALIZATION_CONTRIBUTION';
+
+export interface ApplySyncContributionCommand<
+  Input = unknown,
+  Invariant extends Readonly<Record<string, unknown>> =
+    Readonly<Record<string, unknown>>,
+> {
+  kind: ApplySyncContributionCommandKind;
   occurrenceId: string;
-  contribute(): void;
+  contribution: string;
+  input: Input;
+  readonly invariant?: Invariant;
+}
+
+export interface SyncPersistenceContributionOutcome {
+  state: string;
+  invariant: Readonly<Record<string, unknown>>;
+}
+
+export interface SyncPersistenceContributionRegistration {
+  readonly kind: ApplySyncContributionCommandKind;
+  readonly name: string;
+  apply(input: unknown): SyncPersistenceContributionOutcome;
+}
+
+export interface SyncPersistenceContributionDefinition<
+  Input,
+  Invariant extends Readonly<Record<string, unknown>>,
+> {
+  kind: ApplySyncContributionCommandKind;
+  name: string;
+  parse(input: unknown): Input;
+  contribute(input: Input): {
+    state: string;
+    invariant: Invariant;
+  };
+}
+
+export interface SyncPersistenceContribution<
+  Input,
+  Invariant extends Readonly<Record<string, unknown>>,
+> extends SyncPersistenceContributionRegistration {
+  command(
+    occurrenceId: string,
+    input: Input,
+  ): ApplySyncContributionCommand<Input, Invariant> & {
+    readonly contribution: string;
+    readonly input: Input;
+  };
+}
+
+export function defineSyncPersistenceContribution<
+  Input,
+  Invariant extends Readonly<Record<string, unknown>>,
+>(
+  definition: SyncPersistenceContributionDefinition<Input, Invariant>,
+): SyncPersistenceContribution<Input, Invariant> {
+  return {
+    kind: definition.kind,
+    name: definition.name,
+    command: (occurrenceId, input) => ({
+      kind: definition.kind,
+      occurrenceId,
+      contribution: definition.name,
+      input,
+    }),
+    apply: (input) => definition.contribute(definition.parse(input)),
+  };
 }
 
 export interface FailPollingCommand {
@@ -645,6 +709,14 @@ export interface SyncPersistenceOccurrenceResult {
   revision: string;
 }
 
+export interface SyncPersistenceContributionCommandResult<
+  Invariant extends Readonly<Record<string, unknown>> =
+    Readonly<Record<string, unknown>>,
+>
+  extends SyncPersistenceOccurrenceResult {
+  invariant: Invariant;
+}
+
 export interface SyncPersistenceDesireObservationResult
   extends SyncPersistenceOccurrenceResult {
   kind: 'RECORD_DESIRE_OBSERVATION';
@@ -700,9 +772,13 @@ export interface SyncBootstrapActivationContributionContext {
 export interface SyncPersistenceContributions {
   readonly bootstrapActivation?: SyncBootstrapActivationContribution;
   readonly bootstrapRefresh?: SyncBootstrapRefreshProcess;
+  readonly contributions?: readonly SyncPersistenceContributionRegistration[];
 }
 
 export interface SyncPersistenceModule {
+  registerContribution(
+    contribution: SyncPersistenceContributionRegistration,
+  ): void;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
@@ -768,6 +844,12 @@ export interface SyncPersistenceModule {
   execute(
     command: RecordDesireObservationCommand,
   ): SyncPersistenceDesireObservationResult;
+  execute<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
+    command: ApplySyncContributionCommand<Input, Invariant>,
+  ): SyncPersistenceContributionCommandResult<Invariant>;
   execute(
     command: Exclude<
       SyncPersistenceLifecycleCommand,
@@ -775,6 +857,7 @@ export interface SyncPersistenceModule {
       | MarkDesiredProjectionsAbsentCommand
       | FinalizeDesiredAbsenceCommand
       | RecordDesireObservationCommand
+      | ApplySyncContributionCommand
     >,
   ): SyncPersistenceOccurrenceResult;
   execute(

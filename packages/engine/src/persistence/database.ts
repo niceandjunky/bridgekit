@@ -73,6 +73,7 @@ import type {
   SyncPersistenceBootstrapInspection,
   SyncPersistenceBootstrapRefreshInspection,
   SyncPersistenceCommand,
+  SyncPersistenceContributionRegistration,
   SyncPersistenceContributions,
   SyncPersistenceModule,
   RefreshSyncBootstrapCommand,
@@ -82,6 +83,7 @@ import type {
   SyncPersistencePollingResult,
   SyncPersistenceAbsentProjectionsResult,
   SyncPersistenceFinalizedAbsenceResult,
+  SyncPersistenceContributionCommandResult,
   CompletePollingCommand,
   MarkDesiredProjectionsAbsentCommand,
   FinalizeDesiredAbsenceCommand,
@@ -1165,6 +1167,10 @@ interface SyncPersistenceStorage {
 
 class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   private readonly contributions: SyncPersistenceContributions;
+  private readonly domainContributions = new Map<
+    string,
+    SyncPersistenceContributionRegistration
+  >();
 
   public constructor(
     private readonly database: Database.Database,
@@ -1172,6 +1178,16 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     contributions: SyncPersistenceContributions,
   ) {
     this.contributions = contributions;
+    for (const contribution of contributions.contributions ?? []) {
+      this.registerContribution(contribution);
+    }
+  }
+
+  public registerContribution(
+    contribution: SyncPersistenceContributionRegistration,
+  ): void {
+    const key = `${contribution.kind}:${contribution.name}`;
+    this.domainContributions.set(key, contribution);
   }
 
   public getMappedTargetState(
@@ -1761,13 +1777,54 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       command.kind === 'APPLY_SYNC_PROCESS_CONTRIBUTION' ||
       command.kind === 'APPLY_SYNC_FINALIZATION_CONTRIBUTION'
     ) {
-      this.database.transaction(() => command.contribute())();
-      return this.genericResult(
-        command.kind,
-        'SYNC_CONTRIBUTION',
-        command.occurrenceId,
-        'APPLIED',
+      const contribution = this.domainContributions.get(
+        `${command.kind}:${command.contribution}`,
       );
+      if (contribution === undefined) {
+        throw new SyncPersistenceCommandError(
+          'MISSING_CONTRIBUTION',
+          `No ${command.kind} contribution is registered as ` +
+            command.contribution,
+        );
+      }
+      return this.database.transaction(() => {
+        let outcome;
+        try {
+          outcome = contribution.apply(command.input);
+        } catch (error) {
+          const message = error instanceof Error
+            ? error.message
+            : String(error);
+          throw new SyncPersistenceCommandError(
+            'CONTRIBUTION_FAILED',
+            message,
+            { cause: error },
+          );
+        }
+        if (
+          typeof outcome.state !== 'string' ||
+          outcome.state.trim().length === 0 ||
+          typeof outcome.invariant !== 'object' ||
+          outcome.invariant === null ||
+          Array.isArray(outcome.invariant)
+        ) {
+          throw new SyncPersistenceCommandError(
+            'CONTRIBUTION_FAILED',
+            `Sync contribution ${command.contribution} returned an invalid ` +
+              'durable outcome',
+          );
+        }
+        return {
+          ...this.genericResult(
+            command.kind,
+            'SYNC_CONTRIBUTION',
+            command.occurrenceId,
+            outcome.state,
+            outcome.invariant,
+          ),
+          invariant: outcome.invariant,
+        } satisfies SyncPersistenceContributionCommandResult;
+      })();
     }
     if (command.kind === 'BEGIN_POLLING') {
       this.persistence.beginPollingRun(

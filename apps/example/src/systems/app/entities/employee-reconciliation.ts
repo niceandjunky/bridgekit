@@ -7,6 +7,7 @@ import type {
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
+  defineSyncPersistenceContribution,
   EntityPersistenceRegistry,
   type EntityPersistenceDatabase,
 } from '@niceandjunky/bridgekit-engine';
@@ -50,6 +51,10 @@ const TargetEmployeeSchema = hrEmployeeRecordSchema.extend({
 const entityPersistence = new EntityPersistenceRegistry(
   personEmployeeEntityPersistence,
 );
+const employeeReconciliationContributionInputSchema = z.object({
+  reconciliationRunId: z.string().min(1),
+  sourcePollingRunId: z.string().min(1),
+});
 
 export interface ReconciliationProcess {
   name: string;
@@ -490,13 +495,12 @@ export async function reconcileEmployeeRecords(
       return components;
     }
 
-    let policySatisfied = false;
-    let status: ReconciliationResult['status'] = 'PARTIAL';
-
-    database.sync.execute({
+    const reconciliationContribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
-      occurrenceId: runId,
-      contribute: () => {
+      name: 'employee-reconciliation',
+      parse: (input) =>
+        employeeReconciliationContributionInputSchema.parse(input),
+      contribute: (input) => {
       const resolvedMappings = new Map<string, Array<{
         log: PersistedSyncLog;
         internalId: string;
@@ -609,14 +613,15 @@ export async function reconcileEmployeeRecords(
         outcomes,
       );
 
-      policySatisfied = validateSyncPolicy(
+      const policySatisfied = validateSyncPolicy(
         dependencies.syncPolicy,
         allRecords,
         outcomes,
         database,
         dependencies,
       );
-      status = pendingManualReviewCount > 0 ||
+      const status: ReconciliationResult['status'] =
+        pendingManualReviewCount > 0 ||
         unmappedCount > 0 ||
         !policySatisfied
         ? 'PARTIAL'
@@ -632,7 +637,7 @@ export async function reconcileEmployeeRecords(
 
       database.sync.execute({
         kind: 'COMPLETE_RECONCILIATION',
-        reconciliationRunId: runId,
+        reconciliationRunId: input.reconciliationRunId,
         result: {
           matchedCount,
           unmappedCount,
@@ -641,16 +646,32 @@ export async function reconcileEmployeeRecords(
           policySatisfied,
         },
       });
+      return {
+        state: status,
+        invariant: {
+          matchedCount,
+          unmappedCount,
+          pendingManualReviewCount,
+          policySatisfied,
+        },
+      };
       },
     });
+    database.sync.registerContribution(reconciliationContribution);
+    const aggregate = database.sync.execute(
+      reconciliationContribution.command(runId, {
+        reconciliationRunId: runId,
+        sourcePollingRunId,
+      }),
+    );
 
     return {
       runId,
       matchedCount,
       unmappedCount,
       pendingManualReviewCount,
-      policySatisfied,
-      status,
+      policySatisfied: aggregate.invariant.policySatisfied,
+      status: aggregate.state === 'SUCCESS' ? 'SUCCESS' : 'PARTIAL',
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
