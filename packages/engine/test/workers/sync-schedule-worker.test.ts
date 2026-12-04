@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SyncRunClaim } from '../../src/contracts/sync-schedule.js';
+import type {
+  SyncClaimProcessResult,
+  SyncRunClaim,
+} from '../../src/contracts/sync-schedule.js';
 import { initializeDatabase } from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
@@ -32,7 +35,7 @@ function completeClaimLifecycle(
   database: DatabaseConnection,
   claim: SyncRunClaim,
   suffix: string,
-): void {
+): SyncClaimProcessResult {
   database.exec(`
     INSERT INTO systems (id, name, type)
     VALUES
@@ -44,7 +47,6 @@ function completeClaimLifecycle(
     ON CONFLICT(id) DO NOTHING;
   `);
   const pollingRunId = `worker-poll-${suffix}`;
-  const reconciliationRunId = `worker-reconciliation-${suffix}`;
   database.sync.execute({
     kind: 'BEGIN_POLLING',
     pollingRunId,
@@ -59,37 +61,19 @@ function completeClaimLifecycle(
     syncRunId: claim.id,
     records: [],
   });
-  database.sync.execute({
-    kind: 'SET_SYNC_PROCESS_PHASE',
-    syncRunId: claim.id,
-    leaseOwner: claim.leaseOwner,
-    phase: 'RECONCILING',
-  });
-  database.sync.execute({
-    kind: 'BEGIN_RECONCILIATION',
-    reconciliationRunId,
-    sourceSystemId: 'worker-source',
-    targetSystemId: 'worker-target',
-    entityId: 'worker-entity',
-  });
-  database.sync.execute({
-    kind: 'COMPLETE_RECONCILIATION',
-    reconciliationRunId,
-    result: {
+  return {
+    pollingRunId,
+    reconciliation: {
+      sourceSystemId: 'worker-source',
+      targetSystemId: 'worker-target',
+      entityId: 'worker-entity',
       matchedCount: 0,
       unmappedCount: 0,
       pendingManualReviewCount: 0,
       status: 'SUCCESS',
       policySatisfied: true,
     },
-  });
-  database.sync.execute({
-    kind: 'SET_SYNC_PROCESS_PHASE',
-    syncRunId: claim.id,
-    leaseOwner: claim.leaseOwner,
-    phase: 'ACTIONS_READY',
-    reconciliationRunId,
-  });
+  };
 }
 
 const definition = {
@@ -125,7 +109,7 @@ describe('SyncScheduleWorker', () => {
           FROM sync_runs
           WHERE id = ?
         `).get(claim.id)).toEqual({ phase: 'POLLING' });
-        completeClaimLifecycle(database, claim, 'lifecycle');
+        return completeClaimLifecycle(database, claim, 'lifecycle');
       },
     });
 
@@ -150,7 +134,7 @@ describe('SyncScheduleWorker', () => {
     expect(database.prepare(`
       SELECT status, policy_satisfied
       FROM reconciliation_runs
-      WHERE id = 'worker-reconciliation-lifecycle'
+      WHERE source_system_id = 'worker-source'
     `).get()).toEqual({
       status: 'SUCCESS',
       policy_satisfied: 1,
@@ -197,13 +181,19 @@ describe('SyncScheduleWorker', () => {
           systemId: 'worker-source',
           entityId: 'worker-entity',
         });
-        database.sync.execute({
-          kind: 'BEGIN_RECONCILIATION',
-          reconciliationRunId: 'incomplete-reconciliation',
-          sourceSystemId: 'worker-source',
-          targetSystemId: 'worker-target',
-          entityId: 'worker-entity',
-        });
+        return {
+          pollingRunId: 'incomplete-worker-poll',
+          reconciliation: {
+            sourceSystemId: 'worker-source',
+            targetSystemId: 'worker-target',
+            entityId: 'worker-entity',
+            matchedCount: 0,
+            unmappedCount: 0,
+            pendingManualReviewCount: 0,
+            status: 'SUCCESS',
+            policySatisfied: true,
+          },
+        };
       },
     });
 
@@ -219,14 +209,9 @@ describe('SyncScheduleWorker', () => {
       error_message: expect.any(String),
     });
     expect(database.prepare(`
-      SELECT status, status_message
+      SELECT COUNT(*) AS count
       FROM reconciliation_runs
-      WHERE id = 'incomplete-reconciliation'
-    `).get()).toEqual({
-      status: 'PARTIAL',
-      status_message:
-        'Reconciliation failed: Reconciliation requires a complete source snapshot',
-    });
+    `).get()).toEqual({ count: 0 });
     expect(logger.error).toHaveBeenCalledOnce();
   });
 
@@ -269,12 +254,14 @@ describe('SyncScheduleWorker', () => {
           syncRunId: claim.id,
           leaseOwner: claim.leaseOwner,
           phase: 'RECONCILING',
+          pollingRunId: 'actions-worker-poll',
         });
         database.sync.execute({
           kind: 'SET_SYNC_PROCESS_PHASE',
           syncRunId: claim.id,
           leaseOwner: claim.leaseOwner,
           phase: 'ACTIONS_READY',
+          pollingRunId: 'actions-worker-poll',
         });
       },
     });
@@ -301,7 +288,7 @@ describe('SyncScheduleWorker', () => {
       owner: 'worker-a',
       now: new Date('2026-01-10T11:01:00.000Z'),
       logger,
-      processClaim: async () => {},
+      processClaim: async () => undefined,
     });
 
     await expect(worker.run()).resolves.toBe(0);
@@ -328,7 +315,7 @@ describe('SyncScheduleWorker', () => {
       new Date('2026-01-10T10:30:00.000Z'),
     );
     const processClaim = vi.fn(async (claim: SyncRunClaim) => {
-      completeClaimLifecycle(database, claim, 'required');
+      return completeClaimLifecycle(database, claim, 'required');
     });
 
     const blocked = await new SyncScheduleWorker(
@@ -371,7 +358,7 @@ describe('SyncScheduleWorker', () => {
     const processClaim = vi.fn()
       .mockRejectedValueOnce(new Error('poll transport unavailable'))
       .mockImplementationOnce(async (claim: SyncRunClaim) => {
-        completeClaimLifecycle(database, claim, 'retry');
+        return completeClaimLifecycle(database, claim, 'retry');
       });
     const logger = {
       info: vi.fn(),
@@ -418,7 +405,10 @@ describe('SyncScheduleWorker', () => {
       owner: 'worker-a',
       clock: () => new Date(),
       leaseDurationMs: 1_000,
-      processClaim: async () => running,
+      processClaim: async () => {
+        await running;
+        return undefined;
+      },
     });
 
     const result = worker.run();
@@ -448,13 +438,15 @@ describe('SyncScheduleWorker', () => {
       owner: 'worker-a',
       clock: () => new Date(),
       leaseDurationMs: 1_000,
-      processClaim: async (_claim, signal) =>
+      processClaim: async (_claim, signal) => {
         await new Promise<void>((resolve) => {
           signal.addEventListener('abort', () => {
             processAborted = true;
             resolve();
           }, { once: true });
-        }),
+        });
+        return undefined;
+      },
     });
 
     const result = worker.run();

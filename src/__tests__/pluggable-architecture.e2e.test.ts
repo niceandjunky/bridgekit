@@ -1722,15 +1722,30 @@ describe('pluggable architecture runtime e2e', () => {
         now: new Date(claimedAt.getTime() + 3_000),
         processClaim: async (claim) => {
           resumedClaims.push(claim.id);
-          await runHrEmployeeSync({
+          const processed = await runHrEmployeeSync({
             appDatabase: recoveredDatabase,
             hrEmployeeSource: {
               listEmployees: () => [recoveredEmployee],
             },
             syncRunId: claim.id,
             triggerId: claim.triggerId,
-            syncLeaseOwner: 'e2e-resumed-worker',
           });
+          return {
+            pollingRunId: processed.pollingRunId,
+            reconciliation: {
+              sourceSystemId: 'system-hr',
+              targetSystemId: 'system-learning',
+              entityId: 'entity-employee',
+              matchedCount: Math.max(
+                processed.recordCount - processed.reviewCount,
+                0,
+              ),
+              unmappedCount: 0,
+              pendingManualReviewCount: processed.reviewCount,
+              status: processed.status === 'COMPLETE' ? 'SUCCESS' : 'PARTIAL',
+              policySatisfied: processed.reviewCount === 0,
+            },
+          };
         },
       },
     );

@@ -22,6 +22,9 @@ import {
   SyncScheduleService,
 } from '../../../../../../packages/engine/src/sync/schedule.js';
 import {
+  SyncScheduleWorker,
+} from '../../../../../../packages/engine/src/workers/sync-schedule-worker.js';
+import {
   bridgekitSyncSchedules,
 } from '../../registry.js';
 import {
@@ -1371,36 +1374,51 @@ describe('HR Employee bootstrap activation', () => {
     hrDatabase.close();
 
     try {
-      const claim = schedules.runNow(
-        'hr-employees-learning',
-        'schedule-worker-test',
-        new Date('2026-01-10T01:00:00.000Z'),
-      );
-      if (claim === undefined) {
+      let syncRunId: string | undefined;
+      let triggerId: string | undefined;
+      const processed = await new SyncScheduleWorker(
+        schedules,
+        [schedule],
+        {
+          owner: 'schedule-worker-test',
+          now: new Date('2026-01-10T01:00:00.000Z'),
+          processClaim: async (claim, signal) => {
+            syncRunId = claim.id;
+            triggerId = claim.triggerId;
+            return processHrEmployeeSyncClaim(
+              database,
+              {
+                hr: {
+                  type: 'sqlite',
+                  connectionString: hrPath,
+                },
+              },
+              claim,
+              signal,
+            );
+          },
+        },
+      ).run();
+      if (syncRunId === undefined || triggerId === undefined) {
         throw new Error('Expected an activated schedule claim');
       }
-      await processHrEmployeeSyncClaim(database, {
-        hr: {
-          type: 'sqlite',
-          connectionString: hrPath,
-        },
-      }, claim, new AbortController().signal);
+      expect(processed).toBe(1);
 
       expect(database.prepare(`
         SELECT phase, completed_at, trigger_id
         FROM sync_runs
         WHERE id = ?
-      `).get(claim.id)).toEqual({
+      `).get(syncRunId)).toEqual({
         phase: 'ACTIONS_READY',
         completed_at: null,
-        trigger_id: claim.triggerId,
+        trigger_id: expect.any(String),
       });
       expect(await processPendingTriggers(database)).toBe(1);
       expect(database.prepare(`
         SELECT phase, completed_at
         FROM sync_runs
         WHERE id = ?
-      `).get(claim.id)).toMatchObject({
+      `).get(syncRunId)).toMatchObject({
         phase: 'PARTIAL',
         completed_at: expect.any(String),
       });
@@ -1408,7 +1426,7 @@ describe('HR Employee bootstrap activation', () => {
         SELECT operation, target_id
         FROM actions
         WHERE transaction_id = ?
-      `).get(claim.triggerId)).toEqual({
+      `).get(triggerId)).toEqual({
         operation: 'learning.updateEmployee',
         target_id: 'learning-206',
       });
@@ -1416,13 +1434,13 @@ describe('HR Employee bootstrap activation', () => {
         UPDATE actions
         SET status = 'SUCCESS'
         WHERE transaction_id = ?
-      `).run(claim.triggerId);
-      database.updateSyncProcessDeliveryStatus(claim.triggerId);
+      `).run(triggerId);
+      database.updateSyncProcessDeliveryStatus(triggerId);
       expect(database.prepare(`
         SELECT phase
         FROM sync_runs
         WHERE id = ?
-      `).get(claim.id)).toEqual({
+      `).get(syncRunId)).toEqual({
         phase: 'COMPLETE',
       });
     } finally {
