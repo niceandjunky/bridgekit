@@ -426,7 +426,11 @@ export interface SyncPersistenceContributionOutcome {
   invariant: Readonly<Record<string, unknown>>;
 }
 
+const syncPersistenceContributionRegistrationBrand =
+  Symbol('SyncPersistenceContributionRegistration');
+
 export interface SyncPersistenceContributionRegistration {
+  readonly [syncPersistenceContributionRegistrationBrand]: true;
   readonly kind: ApplySyncContributionCommandKind;
   readonly name: string;
   apply(input: unknown): SyncPersistenceContributionOutcome;
@@ -444,7 +448,7 @@ export interface SyncPersistenceContributionDefinition<
     state: State;
     invariant: Invariant;
   };
-  verify?(input: Input, outcome: {
+  verify(input: Input, outcome: {
     state: State;
     invariant: Invariant;
   }): void;
@@ -480,6 +484,7 @@ export function defineSyncPersistenceContribution<
     );
   }
   return {
+    [syncPersistenceContributionRegistrationBrand]: true,
     kind: definition.kind,
     name: definition.name,
     command: (occurrenceId, input) => ({
@@ -493,10 +498,33 @@ export function defineSyncPersistenceContribution<
       const outcome = definition.parseOutcome(
         definition.contribute(parsedInput),
       );
-      definition.verify?.(parsedInput, outcome);
+      definition.verify(parsedInput, outcome);
       return outcome;
     },
   };
+}
+
+export function isSyncPersistenceContributionRegistration(
+  value: unknown,
+): value is SyncPersistenceContributionRegistration {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !(
+      syncPersistenceContributionRegistrationBrand in value
+    )
+  ) {
+    return false;
+  }
+  const contribution = value as SyncPersistenceContributionRegistration;
+  return contribution[syncPersistenceContributionRegistrationBrand] === true &&
+    /^[A-Za-z][A-Za-z0-9_-]*$/.test(contribution.name) &&
+    typeof contribution.apply === 'function' &&
+    (
+      contribution.kind === 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION' ||
+      contribution.kind === 'APPLY_SYNC_PROCESS_CONTRIBUTION' ||
+      contribution.kind === 'APPLY_SYNC_FINALIZATION_CONTRIBUTION'
+    );
 }
 
 export interface FailPollingCommand {
@@ -763,6 +791,24 @@ export interface SyncPersistencePollingResult
   recordCount: number;
 }
 
+export interface SyncProcessContributionEvidence {
+  transactionId: string;
+  processName: string;
+  syncRunId: string;
+  state: 'COMPLETE' | 'PARTIAL';
+  recordCount: number;
+  reviewCount: number;
+}
+
+export interface ReconciliationContributionEvidence {
+  reconciliationRunId: string;
+  state: 'SUCCESS' | 'PARTIAL';
+  matchedCount: number;
+  unmappedCount: number;
+  pendingManualReviewCount: number;
+  policySatisfied: boolean;
+}
+
 export interface SyncPersistenceAbsentProjection {
   internalId: string;
   sourceExternalId: string;
@@ -810,13 +856,15 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
-  ensurePollingEntities(
-    system: PollingSystemRegistration,
-    entity: PollingEntityRegistration,
-  ): void;
   acquirePolling(input: AcquirePollingInput): Promise<
     SyncPersistencePollingResult
   >;
+  getSyncProcessContributionEvidence(
+    transactionId: string,
+  ): SyncProcessContributionEvidence;
+  getReconciliationContributionEvidence(
+    reconciliationRunId: string,
+  ): ReconciliationContributionEvidence;
   getLatestBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;

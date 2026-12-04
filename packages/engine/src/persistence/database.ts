@@ -91,8 +91,11 @@ import type {
   ImmediateSyncBootstrapCommand,
   AcquirePollingInput,
   ApplySyncContributionCommand,
+  ReconciliationContributionEvidence,
+  SyncProcessContributionEvidence,
 } from '../contracts/sync-persistence.js';
 import {
+  isSyncPersistenceContributionRegistration,
   SyncPersistenceCommandError,
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
@@ -291,7 +294,6 @@ function currentBootstrapPairingDecisions(
     entry.targetPollingRunId === run.target_polling_run_id
   );
 }
-
 function addBootstrapPairingDecision(
   reviewCase: BootstrapPairingReviewCase,
   decision: BootstrapPairingDecision,
@@ -1181,6 +1183,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ) {
     this.contributions = contributions;
     for (const contribution of contributions.contributions ?? []) {
+      if (!isSyncPersistenceContributionRegistration(contribution)) {
+        throw new SyncPersistenceCommandError(
+          'MISSING_CONTRIBUTION',
+          'Sync contribution was not created by the contribution factory',
+        );
+      }
       const key = `${contribution.kind}:${contribution.name}`;
       if (this.domainContributions.has(key)) {
         throw new SyncPersistenceCommandError(
@@ -1208,11 +1216,98 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     );
   }
 
-  public ensurePollingEntities(
+  private ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
   ): void {
     this.persistence.ensurePollingEntities(system, entity);
+  }
+
+  public getSyncProcessContributionEvidence(
+    transactionId: string,
+  ): SyncProcessContributionEvidence {
+    const row = this.database.prepare(`
+      SELECT raw_payload
+      FROM triggers
+      WHERE id = ?
+    `).get(transactionId) as { raw_payload: string } | undefined;
+    if (row === undefined) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Sync Process occurrence ${transactionId} was not found`,
+      );
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(row.raw_payload);
+    } catch (error) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Sync Process occurrence ${transactionId} has invalid payload`,
+        { cause: error },
+      );
+    }
+    const parsed = z.object({
+      processName: z.string(),
+      syncRunId: z.string(),
+      status: z.enum(['COMPLETE', 'PARTIAL']),
+      recordCount: z.number().int().nonnegative(),
+      reviewCount: z.number().int().nonnegative(),
+    }).passthrough().safeParse(payload);
+    if (!parsed.success) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Sync Process occurrence ${transactionId} lacks contribution ` +
+          'evidence',
+        { cause: parsed.error },
+      );
+    }
+    return {
+      transactionId,
+      processName: parsed.data.processName,
+      syncRunId: parsed.data.syncRunId,
+      state: parsed.data.status,
+      recordCount: parsed.data.recordCount,
+      reviewCount: parsed.data.reviewCount,
+    };
+  }
+
+  public getReconciliationContributionEvidence(
+    reconciliationRunId: string,
+  ): ReconciliationContributionEvidence {
+    const row = this.database.prepare(`
+      SELECT
+        status,
+        matched_count,
+        unmapped_count,
+        pending_manual_review_count,
+        policy_satisfied
+      FROM reconciliation_runs
+      WHERE id = ?
+    `).get(reconciliationRunId) as {
+      status: string;
+      matched_count: number;
+      unmapped_count: number;
+      pending_manual_review_count: number;
+      policy_satisfied: number | null;
+    } | undefined;
+    if (
+      row === undefined ||
+      (row.status !== 'SUCCESS' && row.status !== 'PARTIAL')
+    ) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Reconciliation occurrence ${reconciliationRunId} was not complete`,
+      );
+    }
+    return {
+      reconciliationRunId,
+      state: row.status,
+      matchedCount: row.matched_count,
+      unmappedCount: row.unmapped_count,
+      pendingManualReviewCount: row.pending_manual_review_count,
+      policySatisfied: Boolean(row.policy_satisfied),
+    };
   }
 
   public async acquirePolling(
@@ -1868,6 +1963,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           'MISSING_CONTRIBUTION',
           `No ${command.kind} contribution is registered as ` +
             command.contribution,
+        );
+      }
+      if (!isSyncPersistenceContributionRegistration(contribution)) {
+        throw new SyncPersistenceCommandError(
+            'MISSING_CONTRIBUTION',
+            'Sync contribution was not created by the contribution factory',
         );
       }
       if (

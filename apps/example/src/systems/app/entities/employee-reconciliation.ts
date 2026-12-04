@@ -512,30 +512,18 @@ export async function reconcileEmployeeRecords(
       parseOutcome: (outcome) =>
         employeeReconciliationContributionOutcomeSchema.parse(outcome),
       verify: (input, outcome) => {
-        const persisted = database.prepare(`
-          SELECT
-            status,
-            matched_count,
-            unmapped_count,
-            pending_manual_review_count,
-            policy_satisfied
-          FROM reconciliation_runs
-          WHERE id = ?
-        `).get(input.reconciliationRunId) as {
-          status: string;
-          matched_count: number;
-          unmapped_count: number;
-          pending_manual_review_count: number;
-          policy_satisfied: number | null;
-        } | undefined;
+        const persisted =
+          database.sync.getReconciliationContributionEvidence(
+            input.reconciliationRunId,
+          );
         if (
-          persisted === undefined ||
-          persisted.status !== outcome.state ||
-          persisted.matched_count !== outcome.invariant.matchedCount ||
-          persisted.unmapped_count !== outcome.invariant.unmappedCount ||
-          persisted.pending_manual_review_count !==
+          persisted.reconciliationRunId !== input.reconciliationRunId ||
+          persisted.state !== outcome.state ||
+          persisted.matchedCount !== outcome.invariant.matchedCount ||
+          persisted.unmappedCount !== outcome.invariant.unmappedCount ||
+          persisted.pendingManualReviewCount !==
             outcome.invariant.pendingManualReviewCount ||
-          Boolean(persisted.policy_satisfied) !==
+          persisted.policySatisfied !==
             outcome.invariant.policySatisfied
         ) {
           throw new Error(

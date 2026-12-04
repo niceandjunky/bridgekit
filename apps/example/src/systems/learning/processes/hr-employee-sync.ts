@@ -235,26 +235,18 @@ export async function runHrEmployeeSync(
     parseOutcome: (outcome) =>
       hrEmployeeSyncContributionOutcomeSchema.parse(outcome),
     verify: (input, outcome) => {
-      const persisted = database.prepare(`
-        SELECT raw_payload
-        FROM triggers
-        WHERE id = ?
-      `).get(input.transactionId) as { raw_payload: string } | undefined;
-      if (
-        persisted === undefined ||
-        outcome.invariant.transactionId !== input.transactionId
-      ) {
-        throw new Error(
-          'HR Employee Sync contribution did not persist its occurrence',
+      const persisted =
+        database.sync.getSyncProcessContributionEvidence(
+          input.transactionId,
         );
-      }
-      const payload = JSON.parse(persisted.raw_payload) as {
-        processName?: unknown;
-        syncRunId?: unknown;
-      };
       if (
-        payload.processName !== 'hr-employees-learning' ||
-        payload.syncRunId !== input.syncRunId
+        outcome.invariant.transactionId !== input.transactionId ||
+        persisted.transactionId !== input.transactionId ||
+        persisted.processName !== 'hr-employees-learning' ||
+        persisted.syncRunId !== input.syncRunId ||
+        persisted.state !== outcome.state ||
+        persisted.recordCount !== outcome.invariant.recordCount ||
+        persisted.reviewCount !== outcome.invariant.reviewCount
       ) {
         throw new Error(
           'HR Employee Sync contribution persisted mismatched invariants',
@@ -727,6 +719,9 @@ export async function runHrEmployeeSync(
       payload: {
         processName: 'hr-employees-learning',
         syncRunId: input.syncRunId,
+        status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
+        recordCount: polling.recordCount,
+        reviewCount,
         records,
         internalIds: Object.fromEntries(internalIds),
       },

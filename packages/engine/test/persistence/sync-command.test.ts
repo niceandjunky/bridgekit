@@ -173,6 +173,15 @@ describe('Sync persistence commands', () => {
           invariant: { registeredSystemId: systemId },
         };
       },
+      verify: ({ systemId }, outcome) => {
+        expect(database.prepare(`
+          SELECT id
+          FROM systems
+          WHERE id = ?
+        `).get(systemId)).toEqual({
+          id: outcome.invariant.registeredSystemId,
+        });
+      },
     });
     const database = initializeDatabase(':memory:', undefined, undefined, {
       contributions: [contribution],
