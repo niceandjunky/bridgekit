@@ -60,13 +60,19 @@ function publishHrSnapshot(
     payload: Record<string, unknown>;
   }>,
 ): void {
-  database.beginPollingRun(snapshotId, 'system-hr', 'entity-employee');
-  database.completePollingRun(
-    snapshotId,
-    'system-hr',
-    'entity-employee',
-    `sync-${snapshotId}`,
-    records.map((record, index) => ({
+  database.sync.execute({
+    kind: 'BEGIN_POLLING',
+    pollingRunId: snapshotId,
+    systemId: 'system-hr',
+    entityId: 'entity-employee',
+  });
+  database.sync.execute({
+    kind: 'COMPLETE_POLLING',
+    pollingRunId: snapshotId,
+    systemId: 'system-hr',
+    entityId: 'entity-employee',
+    syncRunId: `sync-${snapshotId}`,
+    records: records.map((record, index) => ({
       id: `${snapshotId}-${index}`,
       externalId: record.externalId,
       identifier:
@@ -84,7 +90,7 @@ function publishHrSnapshot(
       sourceRepresentation: record.payload,
       observationMetadata: {},
     })),
-  );
+  });
 }
 
 function insertCanonicalEmployee(
@@ -436,11 +442,12 @@ describe('employee reconciliation process', () => {
     appDb.prepare(`
       DELETE FROM polling_runs WHERE id = 'fixture-hr-snapshot'
     `).run();
-    appDb.beginPollingRun(
-      'snapshot-incomplete',
-      'system-hr',
-      'entity-employee',
-    );
+    appDb.sync.execute({
+      kind: 'BEGIN_POLLING',
+      pollingRunId: 'snapshot-incomplete',
+      systemId: 'system-hr',
+      entityId: 'entity-employee',
+    });
 
     await expect(reconcileEmployeeRecords({
       appDatabase: appDb,

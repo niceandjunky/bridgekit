@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import type {
   PollingRecord,
-  PollingSnapshotPersistence,
+  SyncPersistenceConnection,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -13,7 +13,7 @@ export interface EmployeeSnapshotSource {
 }
 
 export interface EmployeeSnapshotPersistence
-  extends PollingSnapshotPersistence {
+  extends SyncPersistenceConnection {
   readonly sync: SyncPersistenceModule;
 }
 
@@ -45,7 +45,7 @@ export async function pollEmployeeSnapshot(
     if (!options.appDatabase.open) {
       throw new Error('APP database is unavailable');
     }
-    const completed = options.appDatabase.getCompletedPollingRun(
+    const completed = options.appDatabase.sync.getCompletedPollingRun(
       options.systemId,
       options.entityId,
       options.syncRunId,
@@ -53,7 +53,7 @@ export async function pollEmployeeSnapshot(
     if (completed !== undefined) {
       return completed;
     }
-    options.appDatabase.ensurePollingEntities(
+    options.appDatabase.sync.ensurePollingEntities(
       {
         id: options.systemId,
         name: options.systemName,

@@ -243,6 +243,13 @@ The contribution supplies:
 - extensible operation registration and payload validation;
 - host-owned entity repositories and explicit migrations.
 
+Synchronization persistence is exposed through one Engine-owned
+`SyncPersistenceModule` seam. Client Projects submit explicit lifecycle
+commands and use its focused read operations; they do not compose separate
+polling, reconciliation, Bootstrap, desire-generation, or Sync Process
+persistence contracts. The SQLite adapter keeps primitive sequencing private
+to that module so atomicity and invariant enforcement remain Engine-owned.
+
 Action Delivery Driver contributions bind one System and Connection Type, name
 the required fields in that generic System Connection, and provide a factory.
 Composition resolves these bindings before constructing a registry. Isolated

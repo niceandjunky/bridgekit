@@ -51,18 +51,23 @@ import type {
   BootstrapMappingDecisionResult,
   ClassifyBootstrapTargetOnlyInput,
   SyncBootstrapReport,
-  SyncBootstrapPersistence,
+  PollingEntityRegistration,
+  PollingRecord,
+  PollingSystemRegistration,
+  PersistedSyncLog,
+  ReconciliationDesiredProjection,
+  ReconciliationMappingUpdate,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
   CompleteSyncProcessInput,
   RecordSyncProcessInput,
   RecordSyncBootstrapActivationInput,
-  SyncBootstrapInspectionPersistence,
   SyncBootstrapInspectionReviewCase,
   SyncBootstrapInspectionReviewCounts,
   SyncBootstrapInspectionRun,
   SyncBootstrapInspectionSchedule,
   SyncBootstrapActivationRecordResult,
+  SyncBootstrapActivationPlan,
   SyncBootstrapPairing,
   InspectSyncBootstrapInput,
   SyncPersistenceBootstrapInspection,
@@ -88,14 +93,6 @@ import {
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
-import type {
-  ReconciliationDesiredProjection,
-} from '../contracts/reconciliation-persistence.js';
-import type {
-  PollingEntityRegistration,
-  PollingRecord,
-  PollingSystemRegistration,
-} from '../contracts/polling-persistence.js';
 import {
   emptyEntityPersistenceContribution,
   runEntityPersistenceMigrations,
@@ -129,23 +126,6 @@ export interface PersistenceStatement {
   run(...parameters: unknown[]): PersistenceRunResult;
   get<Row = unknown>(...parameters: unknown[]): Row | undefined;
   all<Row = unknown>(...parameters: unknown[]): Row[];
-}
-
-export interface PersistedSyncLog {
-  id: string;
-  system_id: string;
-  external_id: string;
-  identifier: string | null;
-  payload: string;
-  transfer_projection: string;
-  observation_metadata: string | null;
-  polling_run_id: string;
-}
-
-export interface ReconciliationMappingUpdate {
-  log: PersistedSyncLog;
-  internalId: string;
-  state: ReconciliationState;
 }
 
 export interface SyncObservability {
@@ -240,148 +220,6 @@ export interface AppPersistence {
   deleteExpiredRecords(retentionDays: number): number;
   deleteExpiredSyncRecords(retentionDays: number): number;
   getSyncObservability(): SyncObservability;
-  setSyncProcessPhase(input: {
-    syncRunId: string;
-    leaseOwner: string;
-    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-  }): void;
-  ensurePollingEntities(
-    system: PollingSystemRegistration,
-    entity: PollingEntityRegistration,
-  ): void;
-  beginPollingRun(
-    pollingRunId: string,
-    systemId: string,
-    entityId: string,
-  ): void;
-  completePollingRun(
-    pollingRunId: string,
-    systemId: string,
-    entityId: string,
-    syncRunId: string,
-    records: readonly PollingRecord[],
-    options?: { preserveMappings?: boolean },
-  ): string;
-  failPollingRun(pollingRunId: string, message: string): void;
-  beginReconciliationRun(
-    runId: string,
-    sourceSystemId: string,
-    targetSystemId: string,
-    entityId: string,
-  ): void;
-  listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
-  findReconciliationIdentity(
-    entityId: string,
-    log: PersistedSyncLog,
-    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
-  ): string | undefined;
-  upsertReconciliationMapping(
-    entityId: string,
-    mapping: ReconciliationMappingUpdate,
-  ): void;
-  upsertDesiredProjection(
-    entityId: string,
-    desired: ReconciliationDesiredProjection,
-  ): boolean;
-  recordDesireObservation(
-    observation: DesireObservation,
-  ): DesireObservationResult;
-  linkActionToDesire(identity: DesireActionIdentity): void;
-  linkActionToCurrentDesire(
-    transactionId: string,
-    actionIndex: number,
-    entityId: string,
-    internalId: string,
-    targetSystemId: string,
-  ): void;
-  isActionEligibleForDelivery(actionId: string): boolean;
-  replaceReconciliationMapping(
-    entityId: string,
-    log: PersistedSyncLog,
-    internalId: string,
-  ): void;
-  archiveSupersededReconciliationMappings(
-    entityId: string,
-    logs: readonly PersistedSyncLog[],
-    desiredMappings: ReadonlyMap<string, readonly ReconciliationMappingUpdate[]>,
-    outcomes: ReadonlyMap<string, ReconciliationState>,
-  ): void;
-  countExclusiveMappingViolations(entityId: string): number;
-  hasOtherMappedExternalRecord(
-    entityId: string,
-    log: PersistedSyncLog,
-    internalId: string,
-  ): boolean;
-  markSyncLogsState(
-    logs: readonly PersistedSyncLog[],
-    state: ReconciliationState,
-  ): void;
-  completeReconciliationRun(
-    runId: string,
-    result: {
-      matchedCount: number;
-      unmappedCount: number;
-      pendingManualReviewCount: number;
-      status: 'SUCCESS' | 'PARTIAL';
-      policySatisfied: boolean;
-    },
-  ): void;
-  beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
-  completeSyncBootstrap(report: SyncBootstrapReport): void;
-  failSyncBootstrap(bootstrapRunId: string, message: string): void;
-  getLatestSyncBootstrapRun(
-    processName: string,
-  ): PersistedSyncBootstrapRun | undefined;
-  getSyncBootstrapSnapshots(
-    bootstrapRunId: string,
-  ): PersistedSyncBootstrapSnapshots | undefined;
-  isSyncBootstrapRequired(processName: string): boolean;
-  resolveSyncBootstrapPairing(
-    input: ApproveBootstrapMappingInput,
-    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
-  ): BootstrapMappingDecisionResult;
-  classifySyncBootstrapTargetOnly(
-    input: ClassifyBootstrapTargetOnlyInput,
-  ): void;
-  activateSyncBootstrapReview(
-    input: ActivateBootstrapReviewInput,
-  ): ActivatedBootstrapReview;
-  getSyncBootstrapActivationPlan(
-    bootstrapRunId: string,
-  ): ReturnType<SyncBootstrapPersistence['getSyncBootstrapActivationPlan']>;
-  recordSyncBootstrapActivation(
-    input: RecordSyncBootstrapActivationInput,
-  ): SyncBootstrapActivationRecordResult;
-  recordSyncProcess(
-    input: RecordSyncProcessInput,
-  ): void;
-  completeSyncProcess(
-    input: CompleteSyncProcessInput,
-  ): void;
-  updateSyncProcessDeliveryStatus(transactionId: string): void;
-  updateSyncBootstrapDeliveryStatus(transactionId: string): void;
-  failReconciliationRun(runId: string, message: string): void;
-  getLatestCompletePollingRunId(
-    systemId: string,
-    entityId: string,
-  ): string | undefined;
-  listSyncLogsForPollingRun(
-    pollingRunId: string,
-    systemId: string,
-    entityId: string,
-  ): PersistedSyncLog[];
-  getCompletedPollingRun(
-    systemId: string,
-    entityId: string,
-    syncRunId: string,
-  ): { pollingRunId: string; recordCount: number } | undefined;
-  markDesiredProjectionsAbsent(
-    entityId: string,
-    sourceSystemId: string,
-    targetSystemId: string,
-    pollingRunId: string,
-    presentExternalIds: readonly string[],
-  ): void;
   checkHealth(): void;
   close(): void;
 }
@@ -647,11 +485,29 @@ export interface AppPersistenceOptions {
   syncContributions?: SyncPersistenceContributionsProvider;
 }
 
-export interface SyncBootstrapOperatorPersistence {
-  readonly inspection: SyncBootstrapInspectionPersistence;
-  readonly operator: DatabaseConnection;
+export interface OpenedSyncPersistence extends SyncPersistenceModule {
   close(): void;
 }
+
+interface SyncBootstrapInspectionPersistence {
+  getBootstrapRun(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionRun | undefined;
+  getLatestBootstrapRun(
+    processName: string,
+  ): SyncBootstrapInspectionRun | undefined;
+  getBootstrapReviewCounts(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionReviewCounts;
+  listCurrentBootstrapReviewCases(
+    bootstrapRunId: string,
+  ): SyncBootstrapInspectionReviewCase[];
+  getSyncSchedule(
+    processName: string,
+  ): SyncBootstrapInspectionSchedule | undefined;
+  close(): void;
+}
+
 export type ActionStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
 
 export interface ActionRecord {
@@ -800,6 +656,50 @@ export function initializeAppPersistence(
     options.entityPersistence,
     options.syncContributions,
   );
+}
+
+export function openSyncPersistence(
+  options: Pick<
+    AppPersistenceOptions,
+    'driver' | 'connection' | 'entityPersistence'
+  > & { readonly?: boolean },
+  contractRegistry?: ContractRegistry,
+  syncContributions: SyncPersistenceContributionsProvider = {},
+): OpenedSyncPersistence {
+  if (options.driver !== 'sqlite') {
+    throw new SyncBootstrapInspectionError(
+      `APP Database driver ${options.driver} is Planned; ` +
+        'the only Current driver is sqlite',
+    );
+  }
+  if (options.readonly !== true) {
+    const persistence = initializeDatabase(
+      options.connection,
+      contractRegistry,
+      options.entityPersistence,
+      syncContributions,
+    );
+    return Object.assign(persistence.sync, {
+      close: () => persistence.close(),
+    });
+  }
+
+  let database: Database.Database;
+  try {
+    database = new Database(options.connection, {
+      readonly: true,
+      fileMustExist: true,
+    });
+  } catch (error) {
+    throw new SyncBootstrapInspectionError(
+      `Unable to open the APP Database at ${options.connection}: ` +
+        inspectionErrorMessage(error),
+    );
+  }
+  const persistence = new SqliteAppPersistence(database);
+  return Object.assign(persistence.sync, {
+    close: () => persistence.close(),
+  });
 }
 
 const optionalInspectionText = z.string().nullish()
@@ -1113,44 +1013,154 @@ export function openReadOnlySyncBootstrapInspection(
   }
 }
 
-export function openSyncBootstrapOperatorPersistence(
-  options: Pick<AppPersistenceOptions, 'driver' | 'connection'>,
-  contractRegistry?: ContractRegistry,
-  entityPersistence: EntityPersistenceContribution =
-    emptyEntityPersistenceContribution,
-  contributions: (
-    operator: DatabaseConnection,
-  ) => SyncPersistenceContributions = () => ({}),
-): SyncBootstrapOperatorPersistence {
-  const inspection = openReadOnlySyncBootstrapInspection(options);
-  try {
-    const operator = initializeDatabase(
-      options.connection,
-      contractRegistry,
-      entityPersistence,
-      contributions,
-    );
-    let closed = false;
-    return {
-      inspection,
-      operator,
-      close: () => {
-        if (closed) return;
-        closed = true;
-        if (operator.open) operator.close();
-        inspection.close();
-      },
-    };
-  } catch (error) {
-    inspection.close();
-    throw error;
-  }
-}
-
 export function checkAppPersistenceHealth(
   persistence: AppPersistence,
 ): void {
   persistence.checkHealth();
+}
+
+interface SyncPersistenceStorage {
+  setSyncProcessPhase(input: {
+    syncRunId: string;
+    leaseOwner: string;
+    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  }): void;
+  ensurePollingEntities(
+    system: PollingSystemRegistration,
+    entity: PollingEntityRegistration,
+  ): void;
+  beginPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): void;
+  completePollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+    records: readonly PollingRecord[],
+    options?: { preserveMappings?: boolean },
+  ): string;
+  failPollingRun(pollingRunId: string, message: string): void;
+  beginReconciliationRun(
+    runId: string,
+    sourceSystemId: string,
+    targetSystemId: string,
+    entityId: string,
+  ): void;
+  listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
+  findReconciliationIdentity(
+    entityId: string,
+    log: PersistedSyncLog,
+    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
+  ): string | undefined;
+  upsertReconciliationMapping(
+    entityId: string,
+    mapping: ReconciliationMappingUpdate,
+  ): void;
+  upsertDesiredProjection(
+    entityId: string,
+    desired: ReconciliationDesiredProjection,
+  ): boolean;
+  recordDesireObservation(
+    observation: DesireObservation,
+  ): DesireObservationResult;
+  linkActionToDesire(identity: DesireActionIdentity): void;
+  linkActionToCurrentDesire(
+    transactionId: string,
+    actionIndex: number,
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): void;
+  isActionEligibleForDelivery(actionId: string): boolean;
+  replaceReconciliationMapping(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): void;
+  archiveSupersededReconciliationMappings(
+    entityId: string,
+    logs: readonly PersistedSyncLog[],
+    desiredMappings: ReadonlyMap<
+      string,
+      readonly ReconciliationMappingUpdate[]
+    >,
+    outcomes: ReadonlyMap<string, ReconciliationState>,
+  ): void;
+  countExclusiveMappingViolations(entityId: string): number;
+  hasOtherMappedExternalRecord(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): boolean;
+  markSyncLogsState(
+    logs: readonly PersistedSyncLog[],
+    state: ReconciliationState,
+  ): void;
+  completeReconciliationRun(
+    runId: string,
+    result: {
+      matchedCount: number;
+      unmappedCount: number;
+      pendingManualReviewCount: number;
+      status: 'SUCCESS' | 'PARTIAL';
+      policySatisfied: boolean;
+    },
+  ): void;
+  beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
+  completeSyncBootstrap(report: SyncBootstrapReport): void;
+  failSyncBootstrap(bootstrapRunId: string, message: string): void;
+  getLatestSyncBootstrapRun(
+    processName: string,
+  ): PersistedSyncBootstrapRun | undefined;
+  getSyncBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined;
+  isSyncBootstrapRequired(processName: string): boolean;
+  resolveSyncBootstrapPairing(
+    input: ApproveBootstrapMappingInput,
+    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
+  ): BootstrapMappingDecisionResult;
+  classifySyncBootstrapTargetOnly(
+    input: ClassifyBootstrapTargetOnlyInput,
+  ): void;
+  activateSyncBootstrapReview(
+    input: ActivateBootstrapReviewInput,
+  ): ActivatedBootstrapReview;
+  getSyncBootstrapActivationPlan(
+    bootstrapRunId: string,
+  ): SyncBootstrapActivationPlan;
+  recordSyncBootstrapActivation(
+    input: RecordSyncBootstrapActivationInput,
+  ): SyncBootstrapActivationRecordResult;
+  recordSyncProcess(input: RecordSyncProcessInput): void;
+  completeSyncProcess(input: CompleteSyncProcessInput): void;
+  updateSyncProcessDeliveryStatus(transactionId: string): void;
+  updateSyncBootstrapDeliveryStatus(transactionId: string): void;
+  failReconciliationRun(runId: string, message: string): void;
+  getLatestCompletePollingRunId(
+    systemId: string,
+    entityId: string,
+  ): string | undefined;
+  listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[];
+  getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined;
+  markDesiredProjectionsAbsent(
+    entityId: string,
+    sourceSystemId: string,
+    targetSystemId: string,
+    pollingRunId: string,
+    presentExternalIds: readonly string[],
+  ): void;
 }
 
 class SqliteSyncPersistenceModule implements SyncPersistenceModule {
@@ -1158,7 +1168,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
 
   public constructor(
     private readonly database: Database.Database,
-    private readonly persistence: AppPersistence,
+    private readonly persistence: AppPersistence & SyncPersistenceStorage,
     contributions: SyncPersistenceContributions,
   ) {
     this.contributions = contributions;
@@ -1181,6 +1191,102 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
 
   public executeAtomically<Result>(operation: () => Result): Result {
     return this.persistence.transaction(operation)();
+  }
+
+  public ensurePollingEntities(
+    system: PollingSystemRegistration,
+    entity: PollingEntityRegistration,
+  ): void {
+    this.persistence.ensurePollingEntities(system, entity);
+  }
+
+  public getLatestBootstrapRun(
+    processName: string,
+  ): PersistedSyncBootstrapRun | undefined {
+    return this.persistence.getLatestSyncBootstrapRun(processName);
+  }
+
+  public getBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined {
+    return this.persistence.getSyncBootstrapSnapshots(bootstrapRunId);
+  }
+
+  public isBootstrapRequired(processName: string): boolean {
+    return this.persistence.isSyncBootstrapRequired(processName);
+  }
+
+  public getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined {
+    return this.persistence.getCompletedPollingRun(
+      systemId,
+      entityId,
+      syncRunId,
+    );
+  }
+
+  public getLatestCompletePollingRunId(
+    systemId: string,
+    entityId: string,
+  ): string | undefined {
+    return this.persistence.getLatestCompletePollingRunId(systemId, entityId);
+  }
+
+  public listLatestSyncLogs(
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[] {
+    return this.persistence.listLatestSyncLogs(systemId, entityId);
+  }
+
+  public listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[] {
+    return this.persistence.listSyncLogsForPollingRun(
+      pollingRunId,
+      systemId,
+      entityId,
+    );
+  }
+
+  public findReconciliationIdentity(
+    entityId: string,
+    log: PersistedSyncLog,
+    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
+  ): string | undefined {
+    return this.persistence.findReconciliationIdentity(entityId, log, state);
+  }
+
+  public countExclusiveMappingViolations(entityId: string): number {
+    return this.persistence.countExclusiveMappingViolations(entityId);
+  }
+
+  public hasOtherMappedExternalRecord(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): boolean {
+    return this.persistence.hasOtherMappedExternalRecord(
+      entityId,
+      log,
+      internalId,
+    );
+  }
+
+  public isActionEligibleForDelivery(actionId: string): boolean {
+    return this.persistence.isActionEligibleForDelivery(actionId);
+  }
+
+  public updateDeliveryStatus(transactionId: string): void {
+    this.persistence.transaction(() => {
+      this.persistence.updateSyncBootstrapDeliveryStatus(transactionId);
+      this.persistence.updateSyncProcessDeliveryStatus(transactionId);
+    })();
   }
 
   public inspectBootstrap(
@@ -1385,6 +1491,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ):
     | SyncPersistenceBootstrapInspection
     | SyncPersistenceOccurrenceResult
+    | SyncPersistencePollingResult
+    | SyncPersistenceAbsentProjectionsResult
+    | SyncPersistenceFinalizedAbsenceResult
     | SyncPersistenceDesireObservationResult
     | Promise<SyncPersistenceBootstrapInspection> {
     if (command.kind === 'BEGIN_BOOTSTRAP') {
@@ -2442,7 +2551,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 }
 
-class SqliteAppPersistence implements AppPersistence {
+class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly driver = 'sqlite';
   public readonly tar: TarPersistence;
   public readonly sync: SyncPersistenceModule;
@@ -4008,7 +4117,7 @@ class SqliteAppPersistence implements AppPersistence {
 
   public getSyncBootstrapActivationPlan(
     bootstrapRunId: string,
-  ): ReturnType<SyncBootstrapPersistence['getSyncBootstrapActivationPlan']> {
+  ): SyncBootstrapActivationPlan {
     const run = this.database.prepare(`
       SELECT source_system_id, target_system_id, entity_id,
              source_polling_run_id, target_polling_run_id

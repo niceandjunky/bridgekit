@@ -393,7 +393,7 @@ export class SyncScheduleService {
   }
 
   private requiresBootstrap(processName: string): boolean {
-    return this.database.isSyncBootstrapRequired(processName);
+    return this.database.sync.isBootstrapRequired(processName);
   }
 
   private loadSchedule(processName: string): SyncScheduleRegistration | undefined {

@@ -283,6 +283,14 @@ Process Definition. One schedule occurrence produces at most one Sync Run.
 One immutable occurrence of a Sync Process Definition, identified by its
 schedule and scheduled instant.
 
+### Sync Persistence Module
+
+The single Engine-owned synchronization persistence seam. It accepts explicit
+Sync lifecycle commands, returns durable occurrence state and revisions, and
+provides the focused reads needed by workers and Client Projects. Polling,
+reconciliation, Bootstrap, desire-generation, and Sync Process SQL sequencing
+remain private adapter details rather than separate public persistence ports.
+
 ### Poll Run
 
 One durable attempt to acquire a complete external-system snapshot for a Sync

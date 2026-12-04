@@ -35,11 +35,16 @@ import {
   type DeliveryRequest,
 } from '../../src/webhooks/action-delivery.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import type {
+  DesireActionIdentity,
+  DesireObservation,
+} from '../../src/contracts/desire-generation.js';
 import {
   fixtureEntityPersistence,
 } from '../support/fixture-persistence.js';
 import {
   activateFixtureBootstrap,
+  createFixtureBootstrapActivationContribution,
   runFixtureBootstrap,
 } from '../support/fixture-bootstrap.js';
 
@@ -48,13 +53,35 @@ describe('ActionDelivery', () => {
   let operationRegistry: ActionOperationRegistry;
 
   beforeEach(() => {
-    db = initializeDatabase(':memory:');
+    db = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      (database) => ({
+        bootstrapActivation:
+          createFixtureBootstrapActivationContribution(database),
+      }),
+    );
     operationRegistry = createFixtureActionOperationRegistry();
   });
 
   afterEach(() => {
     db.close();
   });
+
+  function recordDesireObservation(observation: DesireObservation) {
+    return db.sync.execute({
+      kind: 'RECORD_DESIRE_OBSERVATION',
+      observation,
+    }).desireObservation;
+  }
+
+  function linkActionToDesire(identity: DesireActionIdentity) {
+    db.sync.execute({
+      kind: 'LINK_ACTION_TO_DESIRE',
+      identity,
+    });
+  }
 
   function addAction(
     logger: TARLogger,
@@ -155,7 +182,7 @@ describe('ActionDelivery', () => {
       payload: { email: 'old@example.com' },
     });
     const observedAt = '2026-11-29T06:00:00.000Z';
-    db.recordDesireObservation({
+    recordDesireObservation({
       entityId: 'entity-profile',
       internalId: 'profile-501',
       sourceSystemId: 'system-origin',
@@ -166,7 +193,7 @@ describe('ActionDelivery', () => {
       completeSnapshot: false,
       desiredSignature: 'old',
     });
-    db.linkActionToDesire({
+    linkActionToDesire({
       transactionId: oldTransactionId,
       actionIndex: 0,
       entityId: 'entity-profile',
@@ -203,7 +230,7 @@ describe('ActionDelivery', () => {
     const firstPass = delivery.processPending();
     await oldDeliveryStarted;
     const correctedAt = '2026-11-30T06:00:00.000Z';
-    db.recordDesireObservation({
+    recordDesireObservation({
       entityId: 'entity-profile',
       internalId: 'profile-501',
       sourceSystemId: 'system-origin',
@@ -219,7 +246,7 @@ describe('ActionDelivery', () => {
       targetId: 'destination-501',
       payload: { email: 'corrected@example.com' },
     });
-    db.linkActionToDesire({
+    linkActionToDesire({
       transactionId: correctedTransactionId,
       actionIndex: 0,
       entityId: 'entity-profile',
@@ -290,8 +317,8 @@ describe('ActionDelivery', () => {
         value: '2026-11-29T06:00:00.000Z',
       },
     };
-    db.recordDesireObservation(identity);
-    db.linkActionToDesire({
+    recordDesireObservation(identity);
+    linkActionToDesire({
       transactionId: oldTransactionId,
       actionIndex: 0,
       entityId: identity.entityId,
@@ -311,7 +338,7 @@ describe('ActionDelivery', () => {
         delivery_external_id = 'destination-504'
       WHERE transaction_id = ?
     `).run(oldTransactionId);
-    db.recordDesireObservation({
+    recordDesireObservation({
       ...identity,
       observedAt: '2026-11-30T06:00:00.000Z',
       sourceVersion: {
@@ -321,7 +348,7 @@ describe('ActionDelivery', () => {
       desiredSignature: 'corrected',
     });
     const correctedTransactionId = addAction(logger);
-    db.linkActionToDesire({
+    linkActionToDesire({
       transactionId: correctedTransactionId,
       actionIndex: 0,
       entityId: identity.entityId,
@@ -373,8 +400,8 @@ describe('ActionDelivery', () => {
       completeSnapshot: false,
       desiredSignature: 'old',
     };
-    db.recordDesireObservation(oldObservation);
-    db.linkActionToDesire({
+    recordDesireObservation(oldObservation);
+    linkActionToDesire({
       transactionId,
       actionIndex: 0,
       entityId: 'entity-profile',
@@ -384,7 +411,7 @@ describe('ActionDelivery', () => {
       targetSystemId: 'system-destination',
       generation: 1,
     });
-    db.recordDesireObservation({
+    recordDesireObservation({
       ...oldObservation,
       sourceVersion: {
         kind: 'timestamp',
@@ -896,6 +923,10 @@ describe('ActionDelivery', () => {
       ':memory:',
       getFixtureRegistry(),
       fixtureEntityPersistence,
+      (database) => ({
+        bootstrapActivation:
+          createFixtureBootstrapActivationContribution(database),
+      }),
     );
     const report = await runFixtureBootstrap({
       appDatabase: db,
@@ -1081,6 +1112,10 @@ describe('ActionDelivery', () => {
       ':memory:',
       getFixtureRegistry(),
       fixtureEntityPersistence,
+      (database) => ({
+        bootstrapActivation:
+          createFixtureBootstrapActivationContribution(database),
+      }),
     );
     const report = await runFixtureBootstrap({
       appDatabase: db,
@@ -1160,6 +1195,10 @@ describe('ActionDelivery', () => {
       ':memory:',
       getFixtureRegistry(),
       fixtureEntityPersistence,
+      (database) => ({
+        bootstrapActivation:
+          createFixtureBootstrapActivationContribution(database),
+      }),
     );
     const report = await runFixtureBootstrap({
       appDatabase: db,

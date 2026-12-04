@@ -78,14 +78,12 @@ export {
   validateHostDriverContributions,
 } from './contracts/host-contribution.js';
 export type * from './contracts/host-contribution.js';
-export type * from './contracts/polling-persistence.js';
 
 export {
   ProcessReactionRegistry,
   registerProcessReactionContributions,
 } from './contracts/process-reaction.js';
 export type * from './contracts/process-reaction.js';
-export type * from './contracts/reconciliation-persistence.js';
 export {
   SyncBootstrapInspectionError,
   SyncPersistenceCommandError,
@@ -93,11 +91,10 @@ export {
 export type * from './contracts/sync-persistence.js';
 
 export {
-  openReadOnlySyncBootstrapInspection,
-  openSyncBootstrapOperatorPersistence,
+  openSyncPersistence,
 } from './persistence/database.js';
 export type {
-  SyncBootstrapOperatorPersistence,
+  OpenedSyncPersistence,
 } from './persistence/database.js';
 
 export {

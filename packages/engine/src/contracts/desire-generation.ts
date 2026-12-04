@@ -58,21 +58,6 @@ export interface DesireActionIdentity {
   generation: number;
 }
 
-export interface DesireGenerationPersistence {
-  recordDesireObservation(
-    observation: DesireObservation,
-  ): DesireObservationResult;
-  linkActionToDesire(identity: DesireActionIdentity): void;
-  linkActionToCurrentDesire(
-    transactionId: string,
-    actionIndex: number,
-    entityId: string,
-    internalId: string,
-    targetSystemId: string,
-  ): void;
-  isActionEligibleForDelivery(actionId: string): boolean;
-}
-
 export function sourceVersionFromObservation(
   observation: Readonly<Record<string, unknown>> | undefined,
 ): SourceVersion | undefined {

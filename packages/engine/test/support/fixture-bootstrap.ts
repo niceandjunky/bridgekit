@@ -5,6 +5,7 @@ import {
 } from '../../src/contracts/entity-persistence.js';
 import type {
   ActivateBootstrapReviewInput,
+  SyncBootstrapActivationContribution,
   SyncBootstrapActivationResult,
   SyncBootstrapReport,
 } from '../../src/contracts/sync-persistence.js';
@@ -49,7 +50,8 @@ export async function runFixtureBootstrap(
   ) {
     throw new Error('Fixture snapshot cannot be empty');
   }
-  database.beginSyncBootstrap({
+  const started = database.sync.execute({
+    kind: 'BEGIN_BOOTSTRAP',
     bootstrapRunId,
     syncRunId,
     processName: 'fixture-source-target',
@@ -141,7 +143,13 @@ export async function runFixtureBootstrap(
       pendingManualReview: 0,
     },
   };
-  database.completeSyncBootstrap(report);
+  database.sync.execute({
+    kind: 'COMPLETE_BOOTSTRAP',
+    processName: report.processName,
+    bootstrapRunId: report.bootstrapRunId,
+    expectedRevision: started.revision,
+    report,
+  });
   return report;
 }
 
@@ -149,8 +157,61 @@ export function activateFixtureBootstrap(
   database: DatabaseConnection,
   input: ActivateBootstrapReviewInput,
 ): SyncBootstrapActivationResult {
-  const activation = database.activateSyncBootstrapReview(input);
-  const plan = database.getSyncBootstrapActivationPlan(input.bootstrapRunId);
+  const inspection = database.sync.inspectBootstrap({
+    processName: 'fixture-source-target',
+    bootstrapRunId: input.bootstrapRunId,
+  });
+  const result = database.sync.execute({
+    kind: 'ACTIVATE_BOOTSTRAP',
+    processName: 'fixture-source-target',
+    bootstrapRunId: input.bootstrapRunId,
+    expectedRevision: inspection.revision,
+    expectedSourcePollingRunId: input.expectedSourcePollingRunId,
+    expectedTargetPollingRunId: input.expectedTargetPollingRunId,
+    reviewer: input.reviewer,
+    reason: input.reason,
+    maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
+    ...(input.now === undefined ? {} : { now: input.now }),
+  });
+  if (
+    result.phase !== 'SUCCESS' ||
+    result.triggerId === undefined ||
+    result.actionCount === undefined ||
+    result.deliveryStatus === undefined ||
+    result.sourceSnapshotId === undefined ||
+    result.targetSnapshotId === undefined
+  ) {
+    throw new Error('Fixture Bootstrap activation did not complete');
+  }
+  return {
+    bootstrapRunId: result.bootstrapRunId,
+    status: 'SUCCESS',
+    sourcePollingRunId: result.sourceSnapshotId,
+    targetPollingRunId: result.targetSnapshotId,
+    triggerId: result.triggerId,
+    actionCount: result.actionCount,
+    deliveryStatus: result.deliveryStatus,
+  };
+}
+
+export function createFixtureBootstrapActivationContribution(
+  database: DatabaseConnection,
+): SyncBootstrapActivationContribution {
+  return {
+    processName: 'fixture-source-target',
+    contribute: (plan, context) => createFixtureBootstrapEffects(
+      database,
+      plan,
+      context,
+    ),
+  };
+}
+
+function createFixtureBootstrapEffects(
+  database: DatabaseConnection,
+  plan: Parameters<SyncBootstrapActivationContribution['contribute']>[0],
+  context: Parameters<SyncBootstrapActivationContribution['contribute']>[1],
+) {
   const persistence = new EntityPersistenceRegistry(
     fixtureEntityPersistence,
   );
@@ -188,7 +249,7 @@ export function activateFixtureBootstrap(
         record.targetSystemRecordId,
       );
     }
-    const sourceLog = database.listSyncLogsForPollingRun(
+    const sourceLog = database.sync.listSyncLogsForPollingRun(
       record.sourcePollingRunId,
       plan.sourceSystemId,
       plan.entityId,
@@ -198,15 +259,19 @@ export function activateFixtureBootstrap(
     if (sourceLog === undefined) {
       throw new Error('Fixture source log was not found during activation');
     }
-    database.upsertDesiredProjection(plan.entityId, {
-      log: sourceLog,
-      internalId,
-      targetSystemId: plan.targetSystemId,
-      projection: record.desiredProjection,
-      sourcePresent: true,
-      ...(record.deliveredProjection === undefined
-        ? {}
-        : { deliveredProjection: record.deliveredProjection }),
+    database.sync.execute({
+      kind: 'UPSERT_DESIRED_PROJECTION',
+      entityId: plan.entityId,
+      desired: {
+        log: sourceLog,
+        internalId,
+        targetSystemId: plan.targetSystemId,
+        projection: record.desiredProjection,
+        sourcePresent: true,
+        ...(record.deliveredProjection === undefined
+          ? {}
+          : { deliveredProjection: record.deliveredProjection }),
+      },
     });
     if (
       record.targetSystemRecordId !== undefined &&
@@ -243,20 +308,15 @@ export function activateFixtureBootstrap(
   for (let index = 0; index < actions.length; index += 1) {
     actions[index] = { ...actions[index]!, actionIndex: index };
   }
-  const record = database.recordSyncBootstrapActivation({
-    transactionId: input.bootstrapRunId,
+  return {
     sourceSystem: 'origin',
     eventType: 'fixture-bootstrap-activated',
-    sourceId: input.bootstrapRunId,
+    sourceId: context.bootstrapRunId,
     payload: {
-      bootstrapRunId: input.bootstrapRunId,
+      bootstrapRunId: context.bootstrapRunId,
       internalIds: Object.fromEntries(internalIds),
     },
     actions,
-  });
-  return {
-    ...activation,
-    ...record,
   };
 }
 

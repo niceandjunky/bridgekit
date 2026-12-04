@@ -3,7 +3,6 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
   PersistedSyncLog,
-  ReconciliationEvidencePersistence,
   ReconciliationState,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
@@ -76,17 +75,16 @@ export interface ReconciliationProcessDependencies {
   recordSchema?: z.ZodType<Record<string, unknown>>;
 }
 
-export type EmployeeReconciliationEvidence =
-  ReconciliationEvidencePersistence;
+export type EmployeeReconciliationEvidence = Pick<
+  SyncPersistenceModule,
+  | 'findReconciliationIdentity'
+  | 'hasOtherMappedExternalRecord'
+  | 'listLatestSyncLogs'
+>;
 
 export interface EmployeeReconciliationDatabase
-  extends EntityPersistenceDatabase, EmployeeReconciliationEvidence {
+  extends EntityPersistenceDatabase {
   readonly sync: SyncPersistenceModule;
-  countExclusiveMappingViolations(entityId: string): number;
-  getLatestCompletePollingRunId(
-    systemId: string,
-    entityId: string,
-  ): string | undefined;
 }
 
 export interface ReconciliationResult {
@@ -173,7 +171,7 @@ export async function reconcileEmployeeRecords(
       dependencies.matchingRules
       ?? deriveEmployeeMatchingRules(dependencies.contractRegistry);
     const sourcePollingRunId =
-      database.getLatestCompletePollingRunId(
+      database.sync.getLatestCompletePollingRunId(
         dependencies.sourceSystemId,
         dependencies.entityId,
       );
@@ -387,7 +385,7 @@ export async function reconcileEmployeeRecords(
           findUnmappedIdentity(database, dependencies, parsed.log) ??
           (
             parsed.log.system_id === dependencies.sourceSystemId
-              ? database.findReconciliationIdentity(
+              ? database.sync.findReconciliationIdentity(
                   dependencies.entityId,
                   parsed.log,
                   'ARCHIVED',
@@ -668,7 +666,7 @@ function selectLatestSyncLogs(
   dependencies: ReconciliationProcessDependencies,
   source: boolean,
 ): PersistedSyncLog[] {
-  return database.listLatestSyncLogs(
+  return database.sync.listLatestSyncLogs(
     source ? dependencies.sourceSystemId : dependencies.targetSystemId,
     dependencies.entityId,
   );
@@ -763,7 +761,7 @@ function queuePendingGroup(
       const activeIdentity =
         findActiveIdentity(database, dependencies, parsed.log);
       const pendingIdentity =
-        database.findReconciliationIdentity(
+        database.sync.findReconciliationIdentity(
           dependencies.entityId,
           parsed.log,
           'PENDING_MANUAL_REVIEW',
@@ -793,7 +791,7 @@ function findSharedPendingIdentities(
 ): ReadonlySet<string> {
   const usageCounts = new Map<string, number>();
   for (const { log } of records) {
-    const identity = database.findReconciliationIdentity(
+    const identity = database.sync.findReconciliationIdentity(
       dependencies.entityId,
       log,
       'PENDING_MANUAL_REVIEW',
@@ -986,7 +984,7 @@ function findActiveIdentity(
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
-  return database.findReconciliationIdentity(
+  return database.sync.findReconciliationIdentity(
     dependencies.entityId,
     log,
     'ACTIVE',
@@ -998,7 +996,7 @@ function findUnmappedIdentity(
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
-  return database.findReconciliationIdentity(
+  return database.sync.findReconciliationIdentity(
     dependencies.entityId,
     log,
     'UNMAPPED',
@@ -1041,7 +1039,7 @@ function validateSyncPolicy(
       )
       .every((parsed) => outcomes.get(parsed.log.id) === 'MAPPED');
   const exclusiveViolations = exclusive
-    ? database.countExclusiveMappingViolations(dependencies.entityId)
+    ? database.sync.countExclusiveMappingViolations(dependencies.entityId)
     : 0;
 
   const targetCovered = !exclusive ||
@@ -1059,7 +1057,7 @@ function findMappedIdentity(
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
 ): string | undefined {
-  return database.findReconciliationIdentity(
+  return database.sync.findReconciliationIdentity(
     dependencies.entityId,
     log,
     'MAPPED',
@@ -1072,7 +1070,7 @@ function hasOtherMappedExternalRecord(
   log: PersistedSyncLog,
   internalId: string,
 ): boolean {
-  return database.hasOtherMappedExternalRecord(
+  return database.sync.hasOtherMappedExternalRecord(
     dependencies.entityId,
     log,
     internalId,

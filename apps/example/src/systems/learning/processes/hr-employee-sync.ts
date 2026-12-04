@@ -28,7 +28,6 @@ import type {
   EmployeeSnapshotPersistence,
 } from '../../app/sync/employee-snapshot.js';
 import type {
-  EmployeeReconciliationEvidence,
 } from '../../app/entities/employee-reconciliation.js';
 import {
   EntityPersistenceRegistry,
@@ -99,14 +98,7 @@ export interface RunHrEmployeeSyncOptions {
 export interface EmployeeSyncPersistence
   extends
     EmployeeSnapshotPersistence,
-    EntityPersistenceDatabase,
-    EmployeeReconciliationEvidence {
-  listSyncLogsForPollingRun(
-    pollingRunId: string,
-    systemId: string,
-    entityId: string,
-  ): PersistedSyncLog[];
-}
+    EntityPersistenceDatabase {}
 
 export interface HrEmployeeSyncResult {
   syncRunId: string;
@@ -172,12 +164,12 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,
   });
-  const sourceLogs = database.listSyncLogsForPollingRun(
+  const sourceLogs = database.sync.listSyncLogsForPollingRun(
     polling.pollingRunId,
     'system-hr',
     'entity-employee',
   );
-  const targetLogs = database.listLatestSyncLogs(
+  const targetLogs = database.sync.listLatestSyncLogs(
     'system-learning',
     'entity-employee',
   );
@@ -292,7 +284,7 @@ export async function runHrEmployeeSync(
         );
         if (
           managerLog !== undefined &&
-          database.findReconciliationIdentity(
+          database.sync.findReconciliationIdentity(
             'entity-employee',
             managerLog,
             'MAPPED',
@@ -314,13 +306,13 @@ export async function runHrEmployeeSync(
           continue;
         }
       }
-      let sourceIdentity = database.findReconciliationIdentity(
+      let sourceIdentity = database.sync.findReconciliationIdentity(
         'entity-employee',
         sourceLog,
         'MAPPED',
       );
       if (sourceIdentity === undefined) {
-        const archivedIdentity = database.findReconciliationIdentity(
+        const archivedIdentity = database.sync.findReconciliationIdentity(
           'entity-employee',
           sourceLog,
           'ARCHIVED',
@@ -354,7 +346,7 @@ export async function runHrEmployeeSync(
       let internalId = sourceIdentity;
       if (internalId !== undefined) {
         targetLog = targetLogs.find((candidate) =>
-          database.findReconciliationIdentity(
+          database.sync.findReconciliationIdentity(
             'entity-employee',
             candidate,
             'MAPPED',
@@ -362,7 +354,7 @@ export async function runHrEmployeeSync(
         );
         if (targetLog === undefined) {
           const archivedTarget = targetLogs.find((candidate) =>
-            database.findReconciliationIdentity(
+            database.sync.findReconciliationIdentity(
               'entity-employee',
               candidate,
               'ARCHIVED',
@@ -415,7 +407,7 @@ export async function runHrEmployeeSync(
             matches.length === 1 &&
             matches[0]?.state === 'MAPPED'
           ) {
-            const candidateIdentity = database.findReconciliationIdentity(
+            const candidateIdentity = database.sync.findReconciliationIdentity(
               'entity-employee',
               matches[0].log,
               'MAPPED',
@@ -492,7 +484,7 @@ export async function runHrEmployeeSync(
         continue;
       } else if (matches.length === 1 && matches[0]?.state === 'MAPPED') {
         targetLog = matches[0].log;
-        internalId = database.findReconciliationIdentity(
+        internalId = database.sync.findReconciliationIdentity(
           'entity-employee',
           targetLog,
           'MAPPED',
@@ -742,14 +734,14 @@ function materializeReviewIdentity(
   targetLogs: readonly PersistedSyncLog[],
 ): string {
   const existingIdentity =
-    database.findReconciliationIdentity(
+    database.sync.findReconciliationIdentity(
       'entity-employee',
       sourceLog,
       'ACTIVE',
     ) ??
     targetLogs
       .map((targetLog) =>
-        database.findReconciliationIdentity(
+        database.sync.findReconciliationIdentity(
           'entity-employee',
           targetLog,
           'MAPPED',

@@ -112,7 +112,7 @@ export class ActionDelivery {
 
     let completed = 0;
     for (const candidate of candidates) {
-      if (!this.db.isActionEligibleForDelivery(candidate.id)) {
+      if (!this.db.sync.isActionEligibleForDelivery(candidate.id)) {
         continue;
       }
       if (candidate.status === 'PROCESSING') {
@@ -535,8 +535,7 @@ export class ActionDelivery {
 
   private failExhausted(action: PendingAction): void {
     this.tarLogger.markActionDeliveryExhausted(this.db, action);
-    this.db.updateSyncBootstrapDeliveryStatus(action.transaction_id);
-    this.db.updateSyncProcessDeliveryStatus(action.transaction_id);
+    this.db.sync.updateDeliveryStatus(action.transaction_id);
   }
 
   private recordStaleAttempt(action: PendingAction): void {
@@ -560,8 +559,7 @@ export class ActionDelivery {
 
   private recordDeliveryAttempt(record: DeliveryAttemptRecord): void {
     this.tarLogger.recordDeliveryAttempt(this.db, record);
-    this.db.updateSyncBootstrapDeliveryStatus(record.transactionId);
-    this.db.updateSyncProcessDeliveryStatus(record.transactionId);
+    this.db.sync.updateDeliveryStatus(record.transactionId);
   }
 }
 

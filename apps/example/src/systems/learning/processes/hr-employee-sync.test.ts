@@ -1435,7 +1435,7 @@ describe('HR Employee bootstrap activation', () => {
         SET status = 'SUCCESS'
         WHERE transaction_id = ?
       `).run(triggerId);
-      database.updateSyncProcessDeliveryStatus(triggerId);
+      database.sync.updateDeliveryStatus(triggerId);
       expect(database.prepare(`
         SELECT phase
         FROM sync_runs
