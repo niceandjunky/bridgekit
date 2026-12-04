@@ -136,6 +136,20 @@ describe('Sync persistence commands', () => {
       VALUES ('order', 'Order', '{}');
     `);
     database.sync.execute({
+      kind: 'BEGIN_POLLING',
+      pollingRunId: 'poll-reconciliation-command-1',
+      systemId: 'orders',
+      entityId: 'order',
+    });
+    database.sync.execute({
+      kind: 'COMPLETE_POLLING',
+      pollingRunId: 'poll-reconciliation-command-1',
+      systemId: 'orders',
+      entityId: 'order',
+      syncRunId: 'sync-command-1',
+      records: [],
+    });
+    database.sync.execute({
       kind: 'BEGIN_RECONCILIATION',
       reconciliationRunId: 'reconciliation-command-1',
       sourceSystemId: 'orders',

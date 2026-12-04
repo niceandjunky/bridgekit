@@ -1671,6 +1671,34 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       return this.pollingResult(command.kind, pollingRunId);
     }
     if (command.kind === 'BEGIN_RECONCILIATION') {
+      const completedPolling = this.database.prepare(`
+        SELECT id
+        FROM polling_runs
+        WHERE system_id = ?
+          AND entity_id = ?
+          AND status = 'SUCCESS'
+        ORDER BY completed_at DESC
+        LIMIT 1
+      `).get(command.sourceSystemId, command.entityId);
+      if (completedPolling === undefined) {
+        const message = 'Reconciliation requires a complete source snapshot';
+        this.database.transaction(() => {
+          this.persistence.beginReconciliationRun(
+            command.reconciliationRunId,
+            command.sourceSystemId,
+            command.targetSystemId,
+            command.entityId,
+          );
+          this.persistence.failReconciliationRun(
+            command.reconciliationRunId,
+            message,
+          );
+        })();
+        throw new SyncPersistenceCommandError(
+          'INVALID_PHASE',
+          `${message} for run ${command.reconciliationRunId}`,
+        );
+      }
       this.persistence.beginReconciliationRun(
         command.reconciliationRunId,
         command.sourceSystemId,
@@ -1710,6 +1738,37 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'SET_SYNC_PROCESS_PHASE') {
+      const activeRun = this.database.prepare(`
+        SELECT phase
+        FROM sync_runs
+        WHERE id = ?
+          AND lease_owner = ?
+          AND completed_at IS NULL
+      `).get(command.syncRunId, command.leaseOwner) as
+        | { phase: string }
+        | undefined;
+      if (activeRun === undefined) {
+        throw new SyncPersistenceCommandError(
+          'INVALID_PHASE',
+          `Sync Run ${command.syncRunId} has no active lease for ` +
+            command.leaseOwner,
+        );
+      }
+      const allowedPreviousPhases: Readonly<Record<
+        'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
+        readonly string[]
+      >> = {
+        POLLING: ['PENDING_POLL', 'POLLING'],
+        RECONCILING: ['POLLING', 'RECONCILING'],
+        ACTIONS_READY: ['RECONCILING', 'ACTIONS_READY'],
+      };
+      if (!allowedPreviousPhases[command.phase].includes(activeRun.phase)) {
+        throw new SyncPersistenceCommandError(
+          'INVALID_PHASE',
+          `Sync Run ${command.syncRunId} cannot advance from ` +
+            `${activeRun.phase} to ${command.phase}`,
+        );
+      }
       if (command.phase === 'RECONCILING') {
         const completedPolling = this.database.prepare(`
           SELECT id

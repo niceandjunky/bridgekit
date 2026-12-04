@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SyncRunClaim } from '../../src/contracts/sync-schedule.js';
 import { initializeDatabase } from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
@@ -25,6 +26,69 @@ function createContext(): {
     database,
     service: new SyncScheduleService(database),
   };
+}
+
+function completeClaimLifecycle(
+  database: DatabaseConnection,
+  claim: SyncRunClaim,
+  suffix: string,
+): void {
+  database.exec(`
+    INSERT INTO systems (id, name, type)
+    VALUES
+      ('worker-source', 'Worker Source', 'api'),
+      ('worker-target', 'Worker Target', 'api')
+    ON CONFLICT(id) DO NOTHING;
+    INSERT INTO entities (id, name, zod_schema)
+    VALUES ('worker-entity', 'Worker Entity', '{}')
+    ON CONFLICT(id) DO NOTHING;
+  `);
+  const pollingRunId = `worker-poll-${suffix}`;
+  const reconciliationRunId = `worker-reconciliation-${suffix}`;
+  database.sync.execute({
+    kind: 'BEGIN_POLLING',
+    pollingRunId,
+    systemId: 'worker-source',
+    entityId: 'worker-entity',
+  });
+  database.sync.execute({
+    kind: 'COMPLETE_POLLING',
+    pollingRunId,
+    systemId: 'worker-source',
+    entityId: 'worker-entity',
+    syncRunId: claim.id,
+    records: [],
+  });
+  database.sync.execute({
+    kind: 'SET_SYNC_PROCESS_PHASE',
+    syncRunId: claim.id,
+    leaseOwner: claim.leaseOwner,
+    phase: 'RECONCILING',
+  });
+  database.sync.execute({
+    kind: 'BEGIN_RECONCILIATION',
+    reconciliationRunId,
+    sourceSystemId: 'worker-source',
+    targetSystemId: 'worker-target',
+    entityId: 'worker-entity',
+  });
+  database.sync.execute({
+    kind: 'COMPLETE_RECONCILIATION',
+    reconciliationRunId,
+    result: {
+      matchedCount: 0,
+      unmappedCount: 0,
+      pendingManualReviewCount: 0,
+      status: 'SUCCESS',
+      policySatisfied: true,
+    },
+  });
+  database.sync.execute({
+    kind: 'SET_SYNC_PROCESS_PHASE',
+    syncRunId: claim.id,
+    leaseOwner: claim.leaseOwner,
+    phase: 'ACTIONS_READY',
+  });
 }
 
 const definition = {
@@ -148,13 +212,7 @@ describe('SyncScheduleWorker', () => {
       owner: 'worker-a',
       now: new Date('2026-01-10T11:01:00.000Z'),
       logger,
-      processClaim: async (claim) => {
-        database.sync.execute({
-          kind: 'SET_SYNC_PROCESS_PHASE',
-          syncRunId: claim.id,
-          leaseOwner: claim.leaseOwner,
-          phase: 'RECONCILING',
-        });
+      processClaim: async () => {
         database.sync.execute({
           kind: 'BEGIN_RECONCILIATION',
           reconciliationRunId: 'incomplete-reconciliation',
@@ -177,9 +235,40 @@ describe('SyncScheduleWorker', () => {
       error_message: expect.any(String),
     });
     expect(database.prepare(`
-      SELECT COUNT(*) AS count
+      SELECT status, status_message
       FROM reconciliation_runs
-    `).get()).toEqual({ count: 0 });
+      WHERE id = 'incomplete-reconciliation'
+    `).get()).toEqual({
+      status: 'PARTIAL',
+      status_message:
+        'Reconciliation failed: Reconciliation requires a complete source snapshot',
+    });
+    expect(logger.error).toHaveBeenCalledOnce();
+  });
+
+  it('does not mark an unprocessed claim as actions ready', async () => {
+    const { database, service } = createContext();
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    };
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      logger,
+      processClaim: async () => {},
+    });
+
+    await expect(worker.run()).resolves.toBe(0);
+
+    expect(database.prepare(`
+      SELECT phase, lease_owner
+      FROM sync_runs
+    `).get()).toEqual({
+      phase: 'PENDING_POLL',
+      lease_owner: null,
+    });
     expect(logger.error).toHaveBeenCalledOnce();
   });
 
@@ -194,7 +283,9 @@ describe('SyncScheduleWorker', () => {
       requiredDefinition,
       new Date('2026-01-10T10:30:00.000Z'),
     );
-    const processClaim = vi.fn().mockResolvedValue(undefined);
+    const processClaim = vi.fn(async (claim: SyncRunClaim) => {
+      completeClaimLifecycle(database, claim, 'required');
+    });
 
     const blocked = await new SyncScheduleWorker(
       service,
@@ -231,11 +322,13 @@ describe('SyncScheduleWorker', () => {
   });
 
   it('isolates a worker failure and retries the same durable occurrence', async () => {
-    const { service } = createContext();
+    const { database, service } = createContext();
     service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
     const processClaim = vi.fn()
       .mockRejectedValueOnce(new Error('poll transport unavailable'))
-      .mockResolvedValueOnce(undefined);
+      .mockImplementationOnce(async (claim: SyncRunClaim) => {
+        completeClaimLifecycle(database, claim, 'retry');
+      });
     const logger = {
       info: vi.fn(),
       error: vi.fn(),
