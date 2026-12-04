@@ -289,6 +289,20 @@ export class SyncScheduleService {
     return this.toClaim(this.loadRunOrThrow(runId));
   }
 
+  public advancePhase(
+    runId: string,
+    owner: string,
+    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
+  ): SyncRunClaim {
+    this.database.sync.execute({
+      kind: 'SET_SYNC_PROCESS_PHASE',
+      syncRunId: runId,
+      leaseOwner: owner,
+      phase,
+    });
+    return this.toClaim(this.loadRunOrThrow(runId));
+  }
+
   public releaseForRetry(
     runId: string,
     owner: string,

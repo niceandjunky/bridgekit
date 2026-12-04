@@ -38,6 +38,151 @@ const definition = {
 };
 
 describe('SyncScheduleWorker', () => {
+  it('advances a claimed run through durable Sync lifecycle commands', async () => {
+    const { database, service } = createContext();
+    database.exec(`
+      INSERT INTO systems (id, name, type)
+      VALUES
+        ('worker-source', 'Worker Source', 'api'),
+        ('worker-target', 'Worker Target', 'api');
+      INSERT INTO entities (id, name, zod_schema)
+      VALUES ('worker-entity', 'Worker Entity', '{}');
+    `);
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    let claimedRunId: string | undefined;
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async (claim) => {
+        claimedRunId = claim.id;
+        expect(database.prepare(`
+          SELECT phase
+          FROM sync_runs
+          WHERE id = ?
+        `).get(claim.id)).toEqual({ phase: 'POLLING' });
+        database.sync.execute({
+          kind: 'BEGIN_POLLING',
+          pollingRunId: 'worker-poll',
+          systemId: 'worker-source',
+          entityId: 'worker-entity',
+        });
+        database.sync.execute({
+          kind: 'COMPLETE_POLLING',
+          pollingRunId: 'worker-poll',
+          systemId: 'worker-source',
+          entityId: 'worker-entity',
+          syncRunId: claim.id,
+          records: [],
+        });
+        database.sync.execute({
+          kind: 'SET_SYNC_PROCESS_PHASE',
+          syncRunId: claim.id,
+          leaseOwner: claim.leaseOwner,
+          phase: 'RECONCILING',
+        });
+        database.sync.execute({
+          kind: 'BEGIN_RECONCILIATION',
+          reconciliationRunId: 'worker-reconciliation',
+          sourceSystemId: 'worker-source',
+          targetSystemId: 'worker-target',
+          entityId: 'worker-entity',
+        });
+        database.sync.execute({
+          kind: 'COMPLETE_RECONCILIATION',
+          reconciliationRunId: 'worker-reconciliation',
+          result: {
+            matchedCount: 0,
+            unmappedCount: 0,
+            pendingManualReviewCount: 0,
+            status: 'SUCCESS',
+            policySatisfied: true,
+          },
+        });
+      },
+    });
+
+    await expect(worker.run()).resolves.toBe(1);
+
+    expect(database.prepare(`
+      SELECT phase, completed_at
+      FROM sync_runs
+    `).get()).toEqual({
+      phase: 'ACTIONS_READY',
+      completed_at: null,
+    });
+    expect(database.prepare(`
+      SELECT status, record_count, sync_run_id
+      FROM polling_runs
+      WHERE id = 'worker-poll'
+    `).get()).toEqual({
+      status: 'SUCCESS',
+      record_count: 0,
+      sync_run_id: claimedRunId,
+    });
+    expect(database.prepare(`
+      SELECT status, policy_satisfied
+      FROM reconciliation_runs
+      WHERE id = 'worker-reconciliation'
+    `).get()).toEqual({
+      status: 'SUCCESS',
+      policy_satisfied: 1,
+    });
+  });
+
+  it('does not reconcile when polling has not completed', async () => {
+    const { database, service } = createContext();
+    database.exec(`
+      INSERT INTO systems (id, name, type)
+      VALUES
+        ('worker-source', 'Worker Source', 'api'),
+        ('worker-target', 'Worker Target', 'api');
+      INSERT INTO entities (id, name, zod_schema)
+      VALUES ('worker-entity', 'Worker Entity', '{}');
+    `);
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    };
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      logger,
+      processClaim: async (claim) => {
+        database.sync.execute({
+          kind: 'SET_SYNC_PROCESS_PHASE',
+          syncRunId: claim.id,
+          leaseOwner: claim.leaseOwner,
+          phase: 'RECONCILING',
+        });
+        database.sync.execute({
+          kind: 'BEGIN_RECONCILIATION',
+          reconciliationRunId: 'incomplete-reconciliation',
+          sourceSystemId: 'worker-source',
+          targetSystemId: 'worker-target',
+          entityId: 'worker-entity',
+        });
+      },
+    });
+
+    await expect(worker.run()).resolves.toBe(0);
+
+    expect(database.prepare(`
+      SELECT phase, lease_owner, lease_expires_at, error_message
+      FROM sync_runs
+    `).get()).toEqual({
+      phase: 'PENDING_POLL',
+      lease_owner: null,
+      lease_expires_at: null,
+      error_message: expect.any(String),
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM reconciliation_runs
+    `).get()).toEqual({ count: 0 });
+    expect(logger.error).toHaveBeenCalledOnce();
+  });
+
   it('claims a required-once schedule only after bootstrap succeeds', async () => {
     const { database, service } = createContext();
     const requiredDefinition = {

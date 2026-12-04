@@ -1710,6 +1710,21 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'SET_SYNC_PROCESS_PHASE') {
+      if (command.phase === 'RECONCILING') {
+        const completedPolling = this.database.prepare(`
+          SELECT id
+          FROM polling_runs
+          WHERE sync_run_id = ? AND status = 'SUCCESS'
+          LIMIT 1
+        `).get(command.syncRunId);
+        if (completedPolling === undefined) {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Run ${command.syncRunId} cannot reconcile before ` +
+              'a Poll Run completes',
+          );
+        }
+      }
       this.persistence.setSyncProcessPhase({
         syncRunId: command.syncRunId,
         leaseOwner: command.leaseOwner,

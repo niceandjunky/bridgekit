@@ -99,7 +99,11 @@ export class SyncScheduleWorker {
         if (run === undefined) {
           continue;
         }
-        const claimedRun = run;
+        const claimedRun = this.schedules.advancePhase(
+          run.id,
+          this.owner,
+          'POLLING',
+        );
         const controller = new AbortController();
         const heartbeat = setInterval(() => {
           try {
@@ -123,6 +127,11 @@ export class SyncScheduleWorker {
           if (controller.signal.aborted) {
             throw controller.signal.reason;
           }
+          this.schedules.advancePhase(
+            claimedRun.id,
+            this.owner,
+            'ACTIONS_READY',
+          );
         } finally {
           clearInterval(heartbeat);
         }
