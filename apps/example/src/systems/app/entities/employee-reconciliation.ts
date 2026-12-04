@@ -511,6 +511,39 @@ export async function reconcileEmployeeRecords(
         employeeReconciliationContributionInputSchema.parse(input),
       parseOutcome: (outcome) =>
         employeeReconciliationContributionOutcomeSchema.parse(outcome),
+      verify: (input, outcome) => {
+        const persisted = database.prepare(`
+          SELECT
+            status,
+            matched_count,
+            unmapped_count,
+            pending_manual_review_count,
+            policy_satisfied
+          FROM reconciliation_runs
+          WHERE id = ?
+        `).get(input.reconciliationRunId) as {
+          status: string;
+          matched_count: number;
+          unmapped_count: number;
+          pending_manual_review_count: number;
+          policy_satisfied: number | null;
+        } | undefined;
+        if (
+          persisted === undefined ||
+          persisted.status !== outcome.state ||
+          persisted.matched_count !== outcome.invariant.matchedCount ||
+          persisted.unmapped_count !== outcome.invariant.unmappedCount ||
+          persisted.pending_manual_review_count !==
+            outcome.invariant.pendingManualReviewCount ||
+          Boolean(persisted.policy_satisfied) !==
+            outcome.invariant.policySatisfied
+        ) {
+          throw new Error(
+            'Employee reconciliation contribution persisted mismatched ' +
+              'invariants',
+          );
+        }
+      },
       contribute: (input) => {
       const resolvedMappings = new Map<string, Array<{
         log: PersistedSyncLog;
@@ -668,14 +701,12 @@ export async function reconcileEmployeeRecords(
       };
       },
     });
-    database.sync.registerContribution(reconciliationContribution, {
-      replaceExisting: true,
-    });
     const aggregate = database.sync.execute(
       reconciliationContribution.command(runId, {
         reconciliationRunId: runId,
         sourcePollingRunId,
       }),
+      reconciliationContribution,
     );
 
     return {

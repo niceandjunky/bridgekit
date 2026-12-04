@@ -90,6 +90,7 @@ import type {
   RecordDesireObservationCommand,
   ImmediateSyncBootstrapCommand,
   AcquirePollingInput,
+  ApplySyncContributionCommand,
 } from '../contracts/sync-persistence.js';
 import {
   SyncPersistenceCommandError,
@@ -1180,33 +1181,16 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ) {
     this.contributions = contributions;
     for (const contribution of contributions.contributions ?? []) {
-      this.registerContribution(contribution);
+      const key = `${contribution.kind}:${contribution.name}`;
+      if (this.domainContributions.has(key)) {
+        throw new SyncPersistenceCommandError(
+          'MISSING_CONTRIBUTION',
+          `Sync contribution ${contribution.name} is already registered for ` +
+            contribution.kind,
+        );
+      }
+      this.domainContributions.set(key, contribution);
     }
-  }
-
-  public registerContribution(
-    contribution: SyncPersistenceContributionRegistration,
-    options: { replaceExisting?: boolean } = {},
-  ): void {
-    if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(contribution.name)) {
-      throw new SyncPersistenceCommandError(
-        'MISSING_CONTRIBUTION',
-        `Sync contribution name ${JSON.stringify(contribution.name)} ` +
-          'is invalid',
-      );
-    }
-    const key = `${contribution.kind}:${contribution.name}`;
-    if (
-      this.domainContributions.has(key) &&
-      options.replaceExisting !== true
-    ) {
-      throw new SyncPersistenceCommandError(
-        'MISSING_CONTRIBUTION',
-        `Sync contribution ${contribution.name} is already registered for ` +
-          contribution.kind,
-      );
-    }
-    this.domainContributions.set(key, contribution);
   }
 
   public getMappedTargetState(
@@ -1575,6 +1559,13 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public execute(
     command: RecordDesireObservationCommand,
   ): SyncPersistenceDesireObservationResult;
+  public execute<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
+    command: ApplySyncContributionCommand<Input, Invariant>,
+    contribution: SyncPersistenceContributionRegistration,
+  ): SyncPersistenceContributionCommandResult<Invariant>;
   public execute(
     command: Exclude<
       SyncPersistenceLifecycleCommand,
@@ -1589,6 +1580,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ): Promise<SyncPersistenceBootstrapRefreshInspection>;
   public execute(
     command: SyncPersistenceCommand,
+    contributionRegistration?: SyncPersistenceContributionRegistration,
   ):
     | SyncPersistenceBootstrapInspection
     | SyncPersistenceOccurrenceResult
@@ -1866,14 +1858,26 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       command.kind === 'APPLY_SYNC_PROCESS_CONTRIBUTION' ||
       command.kind === 'APPLY_SYNC_FINALIZATION_CONTRIBUTION'
     ) {
-      const contribution = this.domainContributions.get(
-        `${command.kind}:${command.contribution}`,
-      );
+      const contribution =
+        contributionRegistration ??
+        this.domainContributions.get(
+          `${command.kind}:${command.contribution}`,
+        );
       if (contribution === undefined) {
         throw new SyncPersistenceCommandError(
           'MISSING_CONTRIBUTION',
           `No ${command.kind} contribution is registered as ` +
             command.contribution,
+        );
+      }
+      if (
+        contribution.kind !== command.kind ||
+        contribution.name !== command.contribution
+      ) {
+        throw new SyncPersistenceCommandError(
+          'MISSING_CONTRIBUTION',
+          `Contribution ${contribution.name} cannot apply command ` +
+            command.kind,
         );
       }
       return this.database.transaction(() => {

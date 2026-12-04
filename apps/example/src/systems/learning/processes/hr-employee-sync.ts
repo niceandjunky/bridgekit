@@ -234,6 +234,33 @@ export async function runHrEmployeeSync(
     parse: (input) => hrEmployeeSyncContributionInputSchema.parse(input),
     parseOutcome: (outcome) =>
       hrEmployeeSyncContributionOutcomeSchema.parse(outcome),
+    verify: (input, outcome) => {
+      const persisted = database.prepare(`
+        SELECT raw_payload
+        FROM triggers
+        WHERE id = ?
+      `).get(input.transactionId) as { raw_payload: string } | undefined;
+      if (
+        persisted === undefined ||
+        outcome.invariant.transactionId !== input.transactionId
+      ) {
+        throw new Error(
+          'HR Employee Sync contribution did not persist its occurrence',
+        );
+      }
+      const payload = JSON.parse(persisted.raw_payload) as {
+        processName?: unknown;
+        syncRunId?: unknown;
+      };
+      if (
+        payload.processName !== 'hr-employees-learning' ||
+        payload.syncRunId !== input.syncRunId
+      ) {
+        throw new Error(
+          'HR Employee Sync contribution persisted mismatched invariants',
+        );
+      }
+    },
     contribute: (input) => {
     const records: Array<
       SyncBootstrapActivationRecord & {
@@ -715,9 +742,6 @@ export async function runHrEmployeeSync(
     };
     },
   });
-  database.sync.registerContribution(syncContribution, {
-    replaceExisting: true,
-  });
   const aggregate = database.sync.execute(syncContribution.command(
     transactionId,
     {
@@ -726,7 +750,7 @@ export async function runHrEmployeeSync(
       pollingRunId: polling.pollingRunId,
       createTrigger: options.triggerId === undefined,
     },
-  ));
+  ), syncContribution);
 
   return {
     syncRunId,

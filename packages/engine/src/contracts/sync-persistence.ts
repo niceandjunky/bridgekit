@@ -444,6 +444,10 @@ export interface SyncPersistenceContributionDefinition<
     state: State;
     invariant: Invariant;
   };
+  verify?(input: Input, outcome: {
+    state: State;
+    invariant: Invariant;
+  }): void;
   contribute(input: Input): {
     state: State;
     invariant: Invariant;
@@ -484,8 +488,14 @@ export function defineSyncPersistenceContribution<
       contribution: definition.name,
       input,
     }),
-    apply: (input) =>
-      definition.parseOutcome(definition.contribute(definition.parse(input))),
+    apply: (input) => {
+      const parsedInput = definition.parse(input);
+      const outcome = definition.parseOutcome(
+        definition.contribute(parsedInput),
+      );
+      definition.verify?.(parsedInput, outcome);
+      return outcome;
+    },
   };
 }
 
@@ -800,10 +810,6 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
-  registerContribution(
-    contribution: SyncPersistenceContributionRegistration,
-    options?: { replaceExisting?: boolean },
-  ): void;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
@@ -877,6 +883,7 @@ export interface SyncPersistenceModule {
     Invariant extends Readonly<Record<string, unknown>>,
   >(
     command: ApplySyncContributionCommand<Input, Invariant>,
+    contribution?: SyncPersistenceContributionRegistration,
   ): SyncPersistenceContributionCommandResult<Invariant>;
   execute(
     command: Exclude<

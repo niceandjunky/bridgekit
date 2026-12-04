@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
 import {
   createEntityPersistenceContribution,
   defineSyncPersistenceContribution,
@@ -60,6 +61,19 @@ export interface EmployeeAbsence {
   sourceExternalId: string;
   targetExternalId: string;
 }
+
+const employeeAbsenceContributionInputSchema = z.object({
+  internalId: z.string().min(1),
+  sourceExternalId: z.string().min(1),
+  targetExternalId: z.string(),
+}).strict();
+const employeeAbsenceContributionOutcomeSchema = z.object({
+  state: z.enum(['RETAINED', 'ALREADY_FINALIZED', 'FINALIZED']),
+  invariant: z.object({
+    hasActiveMappings: z.boolean(),
+    hasActiveRole: z.boolean(),
+  }).strict(),
+}).strict();
 
 export interface EmployeeRepository extends EntityRepository<
   CanonicalEmployee,
@@ -577,63 +591,42 @@ function finalizeEmployeeAbsence(
   const contribution = defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
     name: 'employee-absence-finalization',
-    parse: (value): EmployeeAbsence => {
-      if (
-        typeof value !== 'object' ||
-        value === null
-      ) {
-        throw new Error('Employee absence contribution input is invalid');
-      }
-      const input = value as Record<string, unknown>;
-      if (
-        typeof input.internalId !== 'string' ||
-        typeof input.sourceExternalId !== 'string' ||
-        typeof input.targetExternalId !== 'string'
-      ) {
-        throw new Error('Employee absence contribution input is invalid');
-      }
-      return {
-        internalId: input.internalId,
-        sourceExternalId: input.sourceExternalId,
-        targetExternalId: input.targetExternalId,
+    parse: (value) =>
+      employeeAbsenceContributionInputSchema.parse(value),
+    parseOutcome: (outcome) =>
+      employeeAbsenceContributionOutcomeSchema.parse(outcome),
+    verify: (contributionInput, outcome) => {
+      const durable = database.prepare(`
+        SELECT
+          EXISTS (
+            SELECT 1
+            FROM mappings
+            WHERE entity_id = 'entity-employee'
+              AND internal_id = ?
+              AND state = 'MAPPED'
+          ) AS has_active_mappings,
+          EXISTS (
+            SELECT 1
+            FROM employees
+            WHERE manager_employee_id = ? AND deleted_at IS NULL
+          ) AS has_active_role
+      `).get(
+        contributionInput.internalId,
+        contributionInput.internalId,
+      ) as {
+        has_active_mappings: number;
+        has_active_role: number;
       };
-    },
-    parseOutcome: (outcome) => {
       if (
-        typeof outcome !== 'object' ||
-        outcome === null
+        Boolean(durable.has_active_mappings) !==
+          outcome.invariant.hasActiveMappings ||
+        Boolean(durable.has_active_role) !==
+          outcome.invariant.hasActiveRole
       ) {
-        throw new Error('Employee absence contribution outcome is invalid');
+        throw new Error(
+          'Employee absence contribution outcome did not match durable state',
+        );
       }
-      const result = outcome as Record<string, unknown>;
-      if (
-        result.state !== 'RETAINED' &&
-        result.state !== 'ALREADY_FINALIZED' &&
-        result.state !== 'FINALIZED'
-      ) {
-        throw new Error('Employee absence contribution outcome is invalid');
-      }
-      if (
-        typeof result.invariant !== 'object' ||
-        result.invariant === null ||
-        Array.isArray(result.invariant)
-      ) {
-        throw new Error('Employee absence contribution outcome is invalid');
-      }
-      const invariant = result.invariant as Record<string, unknown>;
-      if (
-        typeof invariant.hasActiveMappings !== 'boolean' ||
-        typeof invariant.hasActiveRole !== 'boolean'
-      ) {
-        throw new Error('Employee absence contribution outcome is invalid');
-      }
-      return {
-        state: result.state,
-        invariant: {
-          hasActiveMappings: invariant.hasActiveMappings,
-          hasActiveRole: invariant.hasActiveRole,
-        },
-      };
     },
     contribute: (contributionInput) => {
     const { hasActiveMappings } = (
@@ -656,7 +649,10 @@ function finalizeEmployeeAbsence(
     if (hasActiveMappings || remainingRole !== undefined) {
       return {
         state: 'RETAINED',
-        invariant: { hasActiveMappings, hasActiveRole: true },
+        invariant: {
+          hasActiveMappings,
+          hasActiveRole: remainingRole !== undefined,
+        },
       };
     }
     const employee = database.prepare(`
@@ -695,8 +691,10 @@ function finalizeEmployeeAbsence(
     },
   });
   const sync = (database as EmployeeSyncDatabase).sync;
-  sync.registerContribution(contribution, { replaceExisting: true });
-  sync.execute(contribution.command(input.sourceExternalId, input));
+  sync.execute(
+    contribution.command(input.sourceExternalId, input),
+    contribution,
+  );
 }
 
 function normaliseEmployeeId(value: unknown): string | null {

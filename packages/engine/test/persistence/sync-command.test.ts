@@ -203,15 +203,34 @@ describe('Sync persistence commands', () => {
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
       name: 'orders-sync-failure',
       parse: (input) => input,
-      parseOutcome: () => {
-        throw new Error('failed contribution returned an outcome');
+      parseOutcome: (outcome) => {
+        if (
+          typeof outcome !== 'object' ||
+          outcome === null ||
+          !('state' in outcome) ||
+          outcome.state !== 'FAILED' ||
+          !('invariant' in outcome) ||
+          typeof outcome.invariant !== 'object'
+        ) {
+          throw new Error('invalid failed contribution outcome');
+        }
+        return {
+          state: 'FAILED' as const,
+          invariant: {},
+        };
       },
       contribute: () => {
         database.prepare(`
           INSERT INTO systems (id, name, type)
           VALUES ('transactional', 'Transactional', 'api')
         `).run();
-        throw new Error('contribution failed');
+        return {
+          state: 'FAILED' as const,
+          invariant: {},
+        };
+      },
+      verify: () => {
+        throw new Error('durable invariant verification failed');
       },
     });
     const database = initializeDatabase(':memory:', undefined, undefined, {
@@ -222,7 +241,7 @@ describe('Sync persistence commands', () => {
     expect(() => database.sync.execute(contribution.command(
       'sync-contribution-2',
       undefined,
-    ))).toThrow('contribution failed');
+    ))).toThrow('durable invariant verification failed');
     expect(database.prepare(`
       SELECT id
       FROM systems
