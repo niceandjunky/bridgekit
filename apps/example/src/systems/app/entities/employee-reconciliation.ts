@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type {
   PersistedSyncLog,
   ReconciliationState,
+  SyncPersistenceContribution,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -54,6 +55,22 @@ const entityPersistence = new EntityPersistenceRegistry(
 const employeeReconciliationContributionInputSchema = z.object({
   reconciliationRunId: z.string().min(1),
   sourcePollingRunId: z.string().min(1),
+  dependencies: z.custom<ReconciliationProcessDependencies>(
+    (value) => typeof value === 'object' && value !== null,
+  ),
+  source: z.custom<ParsedSyncLog[]>((value) => Array.isArray(value)),
+  desiredMappings: z.custom<
+    ReadonlyMap<string, readonly ReconciliationMappingPlan[]>
+  >((value) => value instanceof Map),
+  allRecords: z.custom<ParsedSyncLog[]>(
+    (value) => Array.isArray(value),
+  ),
+  outcomes: z.custom<Map<string, ReconciliationState>>(
+    (value) => value instanceof Map,
+  ),
+  matchedCount: z.number().int().nonnegative(),
+  unmappedCount: z.number().int().nonnegative(),
+  pendingManualReviewCount: z.number().int().nonnegative(),
 });
 const employeeReconciliationContributionOutcomeSchema = z.object({
   state: z.enum(['SUCCESS', 'PARTIAL']),
@@ -64,6 +81,16 @@ const employeeReconciliationContributionOutcomeSchema = z.object({
     policySatisfied: z.boolean(),
   }).strict(),
 }).strict();
+type EmployeeReconciliationContributionInvariant = z.infer<
+  typeof employeeReconciliationContributionOutcomeSchema
+>['invariant'];
+const employeeReconciliationContributions = new WeakMap<
+  SyncPersistenceModule,
+  SyncPersistenceContribution<
+    z.infer<typeof employeeReconciliationContributionInputSchema>,
+    EmployeeReconciliationContributionInvariant
+  >
+>();
 
 export interface ReconciliationProcess {
   name: string;
@@ -504,16 +531,17 @@ export async function reconcileEmployeeRecords(
       return components;
     }
 
-    const reconciliationContribution = defineSyncPersistenceContribution({
+    let reconciliationContribution =
+      employeeReconciliationContributions.get(database.sync);
+    if (reconciliationContribution === undefined) {
+      reconciliationContribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
       name: 'employee-reconciliation',
-      parse: (input) =>
-        employeeReconciliationContributionInputSchema.parse(input),
-      parseOutcome: (outcome) =>
-        employeeReconciliationContributionOutcomeSchema.parse(outcome),
+      inputSchema: employeeReconciliationContributionInputSchema,
+      outcomeSchema: employeeReconciliationContributionOutcomeSchema,
       verify: (input, outcome) => {
         const persisted =
-          database.sync.getReconciliationContributionEvidence(
+          input.dependencies.appDatabase.sync.getReconciliationContributionEvidence(
             input.reconciliationRunId,
           );
         if (
@@ -533,6 +561,17 @@ export async function reconcileEmployeeRecords(
         }
       },
       contribute: (input) => {
+      const {
+        dependencies,
+        source,
+        desiredMappings,
+        allRecords,
+        outcomes,
+        matchedCount,
+        unmappedCount,
+        pendingManualReviewCount,
+      } = input;
+      const database = dependencies.appDatabase;
       const resolvedMappings = new Map<string, Array<{
         log: PersistedSyncLog;
         internalId: string;
@@ -633,7 +672,7 @@ export async function reconcileEmployeeRecords(
         entityId: dependencies.entityId,
         sourceSystemId: dependencies.sourceSystemId,
         targetSystemId: dependencies.targetSystemId,
-        pollingRunId: sourcePollingRunId,
+        pollingRunId: input.sourcePollingRunId,
         presentExternalIds: source.map(({ log }) => log.external_id),
       });
 
@@ -688,13 +727,26 @@ export async function reconcileEmployeeRecords(
         },
       };
       },
-    });
+      });
+      database.sync.registerContribution(reconciliationContribution);
+      employeeReconciliationContributions.set(
+        database.sync,
+        reconciliationContribution,
+      );
+    }
     const aggregate = database.sync.execute(
       reconciliationContribution.command(runId, {
         reconciliationRunId: runId,
         sourcePollingRunId,
+        dependencies,
+        source,
+        desiredMappings,
+        allRecords,
+        outcomes,
+        matchedCount,
+        unmappedCount,
+        pendingManualReviewCount,
       }),
-      reconciliationContribution,
     );
 
     return {

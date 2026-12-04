@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { MappingIntent } from './process-reaction.js';
+import type { ZodType } from 'zod';
 import type { ActionOperation } from './action-operation.js';
 import type {
   DesireActionIdentity,
@@ -443,11 +444,11 @@ export interface SyncPersistenceContributionDefinition<
 > {
   kind: ApplySyncContributionCommandKind;
   name: string;
-  parse(input: unknown): Input;
-  parseOutcome(outcome: unknown): {
+  inputSchema: ZodType<Input>;
+  outcomeSchema: ZodType<{
     state: State;
     invariant: Invariant;
-  };
+  }>;
   verify(input: Input, outcome: {
     state: State;
     invariant: Invariant;
@@ -494,8 +495,8 @@ export function defineSyncPersistenceContribution<
       input,
     }),
     apply: (input) => {
-      const parsedInput = definition.parse(input);
-      const outcome = definition.parseOutcome(
+      const parsedInput = definition.inputSchema.parse(input);
+      const outcome = definition.outcomeSchema.parse(
         definition.contribute(parsedInput),
       );
       definition.verify(parsedInput, outcome);
@@ -856,6 +857,9 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
+  registerContribution(
+    contribution: SyncPersistenceContributionRegistration,
+  ): void;
   acquirePolling(input: AcquirePollingInput): Promise<
     SyncPersistencePollingResult
   >;
@@ -898,6 +902,7 @@ export interface SyncPersistenceModule {
     log: PersistedSyncLog,
     internalId: string,
   ): boolean;
+  hasActiveSyncMapping(entityId: string, internalId: string): boolean;
   isActionEligibleForDelivery(actionId: string): boolean;
   updateDeliveryStatus(transactionId: string): void;
   getMappedTargetState(
@@ -931,7 +936,6 @@ export interface SyncPersistenceModule {
     Invariant extends Readonly<Record<string, unknown>>,
   >(
     command: ApplySyncContributionCommand<Input, Invariant>,
-    contribution?: SyncPersistenceContributionRegistration,
   ): SyncPersistenceContributionCommandResult<Invariant>;
   execute(
     command: Exclude<

@@ -1183,22 +1183,28 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ) {
     this.contributions = contributions;
     for (const contribution of contributions.contributions ?? []) {
-      if (!isSyncPersistenceContributionRegistration(contribution)) {
-        throw new SyncPersistenceCommandError(
-          'MISSING_CONTRIBUTION',
-          'Sync contribution was not created by the contribution factory',
-        );
-      }
-      const key = `${contribution.kind}:${contribution.name}`;
-      if (this.domainContributions.has(key)) {
-        throw new SyncPersistenceCommandError(
-          'MISSING_CONTRIBUTION',
-          `Sync contribution ${contribution.name} is already registered for ` +
-            contribution.kind,
-        );
-      }
-      this.domainContributions.set(key, contribution);
+      this.registerContribution(contribution);
     }
+  }
+
+  public registerContribution(
+    contribution: SyncPersistenceContributionRegistration,
+  ): void {
+    if (!isSyncPersistenceContributionRegistration(contribution)) {
+      throw new SyncPersistenceCommandError(
+        'MISSING_CONTRIBUTION',
+        'Sync contribution was not created by the contribution factory',
+      );
+    }
+    const key = `${contribution.kind}:${contribution.name}`;
+    if (this.domainContributions.has(key)) {
+      throw new SyncPersistenceCommandError(
+        'MISSING_CONTRIBUTION',
+        `Sync contribution ${contribution.name} is already registered for ` +
+          contribution.kind,
+      );
+    }
+    this.domainContributions.set(key, contribution);
   }
 
   public getMappedTargetState(
@@ -1214,6 +1220,18 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       internalId,
       targetSystemId,
     );
+  }
+
+  public hasActiveSyncMapping(
+    entityId: string,
+    internalId: string,
+  ): boolean {
+    return this.database.prepare(`
+      SELECT 1
+      FROM mappings
+      WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED'
+      LIMIT 1
+    `).get(entityId, internalId) !== undefined;
   }
 
   private ensurePollingEntities(
@@ -1659,7 +1677,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     Invariant extends Readonly<Record<string, unknown>>,
   >(
     command: ApplySyncContributionCommand<Input, Invariant>,
-    contribution: SyncPersistenceContributionRegistration,
   ): SyncPersistenceContributionCommandResult<Invariant>;
   public execute(
     command: Exclude<
@@ -1675,7 +1692,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ): Promise<SyncPersistenceBootstrapRefreshInspection>;
   public execute(
     command: SyncPersistenceCommand,
-    contributionRegistration?: SyncPersistenceContributionRegistration,
   ):
     | SyncPersistenceBootstrapInspection
     | SyncPersistenceOccurrenceResult
@@ -1953,11 +1969,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       command.kind === 'APPLY_SYNC_PROCESS_CONTRIBUTION' ||
       command.kind === 'APPLY_SYNC_FINALIZATION_CONTRIBUTION'
     ) {
-      const contribution =
-        contributionRegistration ??
-        this.domainContributions.get(
-          `${command.kind}:${command.contribution}`,
-        );
+      const contribution = this.domainContributions.get(
+        `${command.kind}:${command.contribution}`,
+      );
       if (contribution === undefined) {
         throw new SyncPersistenceCommandError(
           'MISSING_CONTRIBUTION',

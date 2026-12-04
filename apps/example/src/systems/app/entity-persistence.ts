@@ -9,6 +9,7 @@ import {
   type EntityDeliveryStateRepository,
   type EntityRepository,
   type EntityPersistenceDatabase,
+  type SyncPersistenceContribution,
   type SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -74,6 +75,13 @@ const employeeAbsenceContributionOutcomeSchema = z.object({
     hasActiveRole: z.boolean(),
   }).strict(),
 }).strict();
+type EmployeeAbsenceInvariant = z.infer<
+  typeof employeeAbsenceContributionOutcomeSchema
+>['invariant'];
+const employeeAbsenceContributions = new WeakMap<
+  SyncPersistenceModule,
+  SyncPersistenceContribution<EmployeeAbsence, EmployeeAbsenceInvariant>
+>();
 
 export interface EmployeeRepository extends EntityRepository<
   CanonicalEmployee,
@@ -588,40 +596,32 @@ function finalizeEmployeeAbsence(
     targetExternalId: string;
   },
 ): void {
-  const contribution = defineSyncPersistenceContribution({
+  const sync = (database as EmployeeSyncDatabase).sync;
+  let contribution = employeeAbsenceContributions.get(sync);
+  if (contribution !== undefined) {
+    sync.execute(contribution.command(input.sourceExternalId, input));
+    return;
+  }
+  contribution = defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
     name: 'employee-absence-finalization',
-    parse: (value) =>
-      employeeAbsenceContributionInputSchema.parse(value),
-    parseOutcome: (outcome) =>
-      employeeAbsenceContributionOutcomeSchema.parse(outcome),
+    inputSchema: employeeAbsenceContributionInputSchema,
+    outcomeSchema: employeeAbsenceContributionOutcomeSchema,
     verify: (contributionInput, outcome) => {
-      const durable = database.prepare(`
-        SELECT
-          EXISTS (
-            SELECT 1
-            FROM mappings
-            WHERE entity_id = 'entity-employee'
-              AND internal_id = ?
-              AND state = 'MAPPED'
-          ) AS has_active_mappings,
-          EXISTS (
-            SELECT 1
-            FROM employees
-            WHERE manager_employee_id = ? AND deleted_at IS NULL
-          ) AS has_active_role
-      `).get(
-        contributionInput.internalId,
-        contributionInput.internalId,
-      ) as {
-        has_active_mappings: number;
-        has_active_role: number;
-      };
+      const hasActiveMappings =
+        (database as EmployeeSyncDatabase).sync.hasActiveSyncMapping(
+          'entity-employee',
+          contributionInput.internalId,
+        );
+      const hasActiveRole = database.prepare(`
+        SELECT 1
+        FROM employees
+        WHERE manager_employee_id = ? AND deleted_at IS NULL
+        LIMIT 1
+      `).get(contributionInput.internalId) !== undefined;
       if (
-        Boolean(durable.has_active_mappings) !==
-          outcome.invariant.hasActiveMappings ||
-        Boolean(durable.has_active_role) !==
-          outcome.invariant.hasActiveRole
+        hasActiveMappings !== outcome.invariant.hasActiveMappings ||
+        hasActiveRole !== outcome.invariant.hasActiveRole
       ) {
         throw new Error(
           'Employee absence contribution outcome did not match durable state',
@@ -690,11 +690,9 @@ function finalizeEmployeeAbsence(
     };
     },
   });
-  const sync = (database as EmployeeSyncDatabase).sync;
-  sync.execute(
-    contribution.command(input.sourceExternalId, input),
-    contribution,
-  );
+  sync.registerContribution(contribution);
+  employeeAbsenceContributions.set(sync, contribution);
+  sync.execute(contribution.command(input.sourceExternalId, input));
 }
 
 function normaliseEmployeeId(value: unknown): string | null {

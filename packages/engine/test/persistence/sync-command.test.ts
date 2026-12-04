@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { defineSyncPersistenceContribution } from '../../src/contracts/sync-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { initializeDatabase } from '../../src/persistence/database.js';
@@ -129,40 +130,13 @@ describe('Sync persistence commands', () => {
     const contribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
       name: 'orders-sync',
-      parse: (input) => {
-        if (
-          typeof input !== 'object' ||
-          input === null ||
-          typeof (input as { systemId?: unknown }).systemId !== 'string'
-        ) {
-          throw new Error('systemId is required');
-        }
-        return { systemId: (input as { systemId: string }).systemId };
-      },
-      parseOutcome: (outcome) => {
-        if (
-          typeof outcome !== 'object' ||
-          outcome === null
-        ) {
-          throw new Error('invalid outcome');
-        }
-        const parsed = outcome as {
-          state?: unknown;
-          invariant?: { registeredSystemId?: unknown };
-        };
-        if (
-          parsed.state !== 'RECORDED' ||
-          typeof parsed.invariant?.registeredSystemId !== 'string'
-        ) {
-          throw new Error('invalid outcome');
-        }
-        return {
-          state: 'RECORDED' as const,
-          invariant: {
-            registeredSystemId: parsed.invariant.registeredSystemId,
-          },
-        };
-      },
+      inputSchema: z.object({ systemId: z.string().min(1) }),
+      outcomeSchema: z.object({
+        state: z.literal('RECORDED'),
+        invariant: z.object({
+          registeredSystemId: z.string().min(1),
+        }),
+      }),
       contribute: ({ systemId }) => {
         database.prepare(`
           INSERT INTO systems (id, name, type)
@@ -211,23 +185,11 @@ describe('Sync persistence commands', () => {
     const contribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
       name: 'orders-sync-failure',
-      parse: (input) => input,
-      parseOutcome: (outcome) => {
-        if (
-          typeof outcome !== 'object' ||
-          outcome === null ||
-          !('state' in outcome) ||
-          outcome.state !== 'FAILED' ||
-          !('invariant' in outcome) ||
-          typeof outcome.invariant !== 'object'
-        ) {
-          throw new Error('invalid failed contribution outcome');
-        }
-        return {
-          state: 'FAILED' as const,
-          invariant: {},
-        };
-      },
+      inputSchema: z.undefined(),
+      outcomeSchema: z.object({
+        state: z.literal('FAILED'),
+        invariant: z.object({}).strict(),
+      }),
       contribute: () => {
         database.prepare(`
           INSERT INTO systems (id, name, type)

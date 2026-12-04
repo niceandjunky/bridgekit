@@ -22,6 +22,8 @@ import {
 } from '../entities/employee.js';
 import type {
   PersistedSyncLog,
+  SyncPersistenceContribution,
+  SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
   pollHrEmployees,
@@ -83,7 +85,17 @@ const hrEmployeeSyncContributionInputSchema = z.object({
   transactionId: z.string().min(1),
   syncRunId: z.string().min(1),
   pollingRunId: z.string().min(1),
+  pollingRecordCount: z.number().int().nonnegative(),
   createTrigger: z.boolean(),
+  sourceLogs: z.custom<readonly PersistedSyncLog[]>(
+    (value) => Array.isArray(value),
+  ),
+  targetLogs: z.custom<readonly PersistedSyncLog[]>(
+    (value) => Array.isArray(value),
+  ),
+  matchingRules: z.custom<ReturnType<typeof deriveEmployeeMatchingRules>>(
+    (value) => typeof value === 'object' && value !== null,
+  ),
 });
 const hrEmployeeSyncContributionOutcomeSchema = z.object({
   state: z.enum(['COMPLETE', 'PARTIAL']),
@@ -93,6 +105,16 @@ const hrEmployeeSyncContributionOutcomeSchema = z.object({
     transactionId: z.string().min(1),
   }).strict(),
 }).strict();
+type HrEmployeeSyncContributionInvariant = z.infer<
+  typeof hrEmployeeSyncContributionOutcomeSchema
+>['invariant'];
+const hrEmployeeSyncContributions = new WeakMap<
+  SyncPersistenceModule,
+  SyncPersistenceContribution<
+    z.infer<typeof hrEmployeeSyncContributionInputSchema>,
+    HrEmployeeSyncContributionInvariant
+  >
+>();
 
 export function parseHrEmployeeSyncSource(
   source: unknown,
@@ -192,48 +214,14 @@ export async function runHrEmployeeSync(
     'entity-employee',
   );
   const matchingRules = deriveEmployeeMatchingRules();
-  const entityPersistence = new EntityPersistenceRegistry(
-    personEmployeeEntityPersistence,
-  );
-  const employeeRepository =
-    entityPersistence.getRepository<EmployeeRepository>('EmployeeRepository');
-  const actionSourceLogs = new Map<string, (typeof sourceLogs)[number]>();
-  const sourceRecordIds = new Set(
-    sourceLogs.map(({ external_id }) => external_id),
-  );
-  const supersededSourceExternalIds = new Set<string>();
-  const acceptedDesireGenerations = new Map<string, number>();
-  const managerRecords = sourceLogs.map((log) => ({
-    log,
-    sourceSystemRecordId: log.external_id,
-    desiredProjection: JSON.parse(log.transfer_projection) as Record<
-      string,
-      unknown
-    >,
-  }));
-  const orderedSourceLogs = orderManagerRecords(
-    managerRecords,
-    new Map(managerRecords.map((record) => [
-      record.sourceSystemRecordId,
-      record,
-    ])),
-  ).map(({ log }) => log);
-  let reviewCount = 0;
-  const duplicateSourceLogIds = findDuplicateSyncLogIds(
-    sourceLogs,
-    matchingRules,
-  );
-  const duplicateTargetLogIds = findDuplicateSyncLogIds(
-    targetLogs,
-    matchingRules,
-  );
 
-  const syncContribution = defineSyncPersistenceContribution({
+  let syncContribution = hrEmployeeSyncContributions.get(database.sync);
+  if (syncContribution === undefined) {
+    syncContribution = defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
     name: 'hr-employees-learning-process',
-    parse: (input) => hrEmployeeSyncContributionInputSchema.parse(input),
-    parseOutcome: (outcome) =>
-      hrEmployeeSyncContributionOutcomeSchema.parse(outcome),
+    inputSchema: hrEmployeeSyncContributionInputSchema,
+    outcomeSchema: hrEmployeeSyncContributionOutcomeSchema,
     verify: (input, outcome) => {
       const persisted =
         database.sync.getSyncProcessContributionEvidence(
@@ -254,6 +242,44 @@ export async function runHrEmployeeSync(
       }
     },
     contribute: (input) => {
+    const { sourceLogs, targetLogs, matchingRules } = input;
+    const entityPersistence = new EntityPersistenceRegistry(
+      personEmployeeEntityPersistence,
+    );
+    const employeeRepository =
+      entityPersistence.getRepository<EmployeeRepository>(
+        'EmployeeRepository',
+      );
+    const actionSourceLogs = new Map<string, (typeof sourceLogs)[number]>();
+    const sourceRecordIds = new Set(
+      sourceLogs.map(({ external_id }) => external_id),
+    );
+    const supersededSourceExternalIds = new Set<string>();
+    const acceptedDesireGenerations = new Map<string, number>();
+    const managerRecords = sourceLogs.map((log) => ({
+      log,
+      sourceSystemRecordId: log.external_id,
+      desiredProjection: JSON.parse(log.transfer_projection) as Record<
+        string,
+        unknown
+      >,
+    }));
+    const orderedSourceLogs = orderManagerRecords(
+      managerRecords,
+      new Map(managerRecords.map((record) => [
+        record.sourceSystemRecordId,
+        record,
+      ])),
+    ).map(({ log }) => log);
+    let reviewCount = 0;
+    const duplicateSourceLogIds = findDuplicateSyncLogIds(
+      sourceLogs,
+      matchingRules,
+    );
+    const duplicateTargetLogIds = findDuplicateSyncLogIds(
+      targetLogs,
+      matchingRules,
+    );
     const records: Array<
       SyncBootstrapActivationRecord & {
         sourcePresent?: boolean;
@@ -704,7 +730,7 @@ export async function runHrEmployeeSync(
         desiredProjection: {},
         targetSystemRecordId: absence.targetExternalId,
         deliveredProjection: undefined,
-        sourcePollingRunId: polling.pollingRunId,
+        sourcePollingRunId: input.pollingRunId,
         targetPollingRunId: '',
         sourcePresent: false,
       });
@@ -720,7 +746,7 @@ export async function runHrEmployeeSync(
         processName: 'hr-employees-learning',
         syncRunId: input.syncRunId,
         status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
-        recordCount: polling.recordCount,
+        recordCount: input.pollingRecordCount,
         reviewCount,
         records,
         internalIds: Object.fromEntries(internalIds),
@@ -730,22 +756,29 @@ export async function runHrEmployeeSync(
     return {
       state: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
       invariant: {
-        recordCount: polling.recordCount,
+        recordCount: input.pollingRecordCount,
         reviewCount,
         transactionId: input.transactionId,
       },
     };
     },
-  });
+    });
+    database.sync.registerContribution(syncContribution);
+    hrEmployeeSyncContributions.set(database.sync, syncContribution);
+  }
   const aggregate = database.sync.execute(syncContribution.command(
     transactionId,
     {
       transactionId,
       syncRunId,
       pollingRunId: polling.pollingRunId,
+      pollingRecordCount: polling.recordCount,
       createTrigger: options.triggerId === undefined,
+      sourceLogs,
+      targetLogs,
+      matchingRules,
     },
-  ), syncContribution);
+  ));
 
   return {
     syncRunId,
