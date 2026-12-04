@@ -409,6 +409,8 @@ export interface CompletePollingCommand {
 export interface BeginReconciliationCommand {
   kind: 'BEGIN_RECONCILIATION';
   reconciliationRunId: string;
+  syncRunId?: string;
+  pollingRunId?: string;
   sourceSystemId: string;
   targetSystemId: string;
   entityId: string;
@@ -443,6 +445,8 @@ export interface SetSyncProcessPhaseCommand {
   syncRunId: string;
   leaseOwner: string;
   phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  pollingRunId?: string;
+  reconciliationRunId?: string;
 }
 
 export interface RecordSyncProcessCommand extends RecordSyncProcessInput {

@@ -49,6 +49,7 @@ import type {
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import type {
+  SyncClaimProcessResult,
   SyncRunClaim,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -92,7 +93,6 @@ export interface RunHrEmployeeSyncOptions {
   hrEmployeeSource: HrEmployeeSource;
   syncRunId?: string;
   triggerId?: string;
-  syncLeaseOwner?: string;
   allowEmptySnapshot?: boolean;
 }
 
@@ -112,6 +112,7 @@ export interface HrEmployeeSyncResult {
   syncRunId: string;
   pollingRunId: string;
   transactionId: string;
+  recordCount: number;
   reviewCount: number;
   status: 'COMPLETE' | 'PARTIAL';
 }
@@ -121,7 +122,7 @@ export async function processSyncClaim(
   connections: SystemConnections,
   claim: SyncRunClaim,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<SyncClaimProcessResult> {
   const connection = connections.hr;
   if (connection === undefined) {
     throw new Error('hr-employees-learning requires an HR connection');
@@ -132,16 +133,28 @@ export async function processSyncClaim(
     );
   }
   signal.throwIfAborted();
-  await runHrEmployeeSync({
+  const result = await runHrEmployeeSync({
     appDatabase: database,
     hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(
       connection.connectionString,
     ),
     syncRunId: claim.id,
     triggerId: claim.triggerId,
-    syncLeaseOwner: claim.leaseOwner,
   });
   signal.throwIfAborted();
+  return {
+    pollingRunId: result.pollingRunId,
+    reconciliation: {
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+      matchedCount: Math.max(result.recordCount - result.reviewCount, 0),
+      unmappedCount: 0,
+      pendingManualReviewCount: result.reviewCount,
+      status: result.status === 'COMPLETE' ? 'SUCCESS' : 'PARTIAL',
+      policySatisfied: result.reviewCount === 0,
+    },
+  };
 }
 
 export const processHrEmployeeSyncClaim = processSyncClaim;
@@ -152,18 +165,6 @@ export async function runHrEmployeeSync(
   const database = options.appDatabase;
   const syncRunId = options.syncRunId ?? randomUUID();
   const transactionId = options.triggerId ?? randomUUID();
-  const setPhase = (
-    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
-  ): void => {
-    if (options.syncLeaseOwner === undefined) return;
-    database.sync.execute({
-      kind: 'SET_SYNC_PROCESS_PHASE',
-      syncRunId,
-      leaseOwner: options.syncLeaseOwner,
-      phase,
-    });
-  };
-  setPhase('POLLING');
   const polling = await pollHrEmployees({
     appDatabase: database,
     hrEmployeeSource: options.hrEmployeeSource,
@@ -171,7 +172,6 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,
   });
-  setPhase('RECONCILING');
   const sourceLogs = database.listSyncLogsForPollingRun(
     polling.pollingRunId,
     'system-hr',
@@ -675,7 +675,6 @@ export async function runHrEmployeeSync(
       });
     }
 
-    setPhase('ACTIONS_READY');
     database.sync.execute({
       kind: 'RECORD_SYNC_PROCESS',
       transactionId,
@@ -696,6 +695,7 @@ export async function runHrEmployeeSync(
     syncRunId,
     pollingRunId: polling.pollingRunId,
     transactionId,
+    recordCount: polling.recordCount,
     reviewCount,
     status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
   };

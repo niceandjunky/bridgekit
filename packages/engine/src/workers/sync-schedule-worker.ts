@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { SystemConnections } from '../contracts/action-delivery-driver.js';
 import {
   syncScheduleDefinitionSchema,
+  type SyncClaimProcessResult,
   type SyncRunClaim,
   type SyncScheduleDefinition,
 } from '../contracts/sync-schedule.js';
@@ -24,7 +25,7 @@ export interface SyncScheduleWorkerOptions {
   processClaim?: (
     claim: SyncRunClaim,
     signal: AbortSignal,
-  ) => Promise<void>;
+  ) => Promise<SyncClaimProcessResult | undefined>;
   processBootstrap?: () => Promise<void>;
   logger?: ScheduleWorkerLogger;
 }
@@ -65,7 +66,7 @@ export class SyncScheduleWorker {
   private readonly processClaim: (
     claim: SyncRunClaim,
     signal: AbortSignal,
-  ) => Promise<void>;
+  ) => Promise<SyncClaimProcessResult | undefined>;
   private readonly logger: ScheduleWorkerLogger;
   private readonly processBootstrap?: () => Promise<void>;
 
@@ -78,7 +79,7 @@ export class SyncScheduleWorker {
     const fixedNow = options.now;
     this.clock = options.clock ?? (() => fixedNow ?? new Date());
     this.leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
-    this.processClaim = options.processClaim ?? (async () => {});
+    this.processClaim = options.processClaim ?? (async () => undefined);
     this.processBootstrap = options.processBootstrap;
     this.logger = options.logger ?? console;
   }
@@ -99,7 +100,11 @@ export class SyncScheduleWorker {
         if (run === undefined) {
           continue;
         }
-        const claimedRun = run;
+        const claimedRun = this.schedules.advancePhase(
+          run.id,
+          this.owner,
+          'POLLING',
+        );
         const controller = new AbortController();
         const heartbeat = setInterval(() => {
           try {
@@ -119,10 +124,21 @@ export class SyncScheduleWorker {
         }, Math.max(1, Math.floor(this.leaseDurationMs / 3)));
         heartbeat.unref();
         try {
-          await this.processClaim(claimedRun, controller.signal);
+          const processing =
+            await this.processClaim(claimedRun, controller.signal);
           if (controller.signal.aborted) {
             throw controller.signal.reason;
           }
+          if (processing === undefined) {
+            throw new Error(
+              `Sync Run ${claimedRun.id} did not publish processing evidence`,
+            );
+          }
+          this.schedules.completeClaim(
+            claimedRun.id,
+            this.owner,
+            processing,
+          );
         } finally {
           clearInterval(heartbeat);
         }
@@ -222,7 +238,7 @@ async function loadClaimProcessor(
     connections: SystemConnections,
     claim: SyncRunClaim,
     signal: AbortSignal,
-  ) => Promise<void>;
+  ) => Promise<SyncClaimProcessResult | undefined>;
   return (claim, signal) =>
     processor(database, connections, claim, signal);
 }

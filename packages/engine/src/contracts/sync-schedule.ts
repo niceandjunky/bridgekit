@@ -62,3 +62,17 @@ export interface SyncRunClaim {
   leaseOwner: string;
   leaseExpiresAt: string;
 }
+
+export interface SyncClaimProcessResult {
+  pollingRunId: string;
+  reconciliation: {
+    sourceSystemId: string;
+    targetSystemId: string;
+    entityId: string;
+    matchedCount: number;
+    unmappedCount: number;
+    pendingManualReviewCount: number;
+    status: 'SUCCESS' | 'PARTIAL';
+    policySatisfied: boolean;
+  };
+}

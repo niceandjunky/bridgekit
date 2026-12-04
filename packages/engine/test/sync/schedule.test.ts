@@ -414,6 +414,37 @@ describe('SyncScheduleService', () => {
     });
   });
 
+  it('rejects reconciliation before a Poll Run completes', () => {
+    const service = createService();
+    service.register({
+      processName: 'polling-gate',
+      sourceSystem: 'source',
+      recurrence: {
+        type: 'hourly',
+        minute: 0,
+      },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T10:00:00.000Z'));
+    const claim = service.claimDue('polling-gate', {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+    });
+    if (claim === undefined) {
+      throw new Error('Expected polling-gate to produce a claim');
+    }
+    service.advancePhase(claim.id, claim.leaseOwner, 'POLLING');
+
+    expect(() => service.advancePhase(
+      claim.id,
+      claim.leaseOwner,
+      'RECONCILING',
+    )).toThrow(/before a Poll Run completes/);
+    expect(service.claimDue('polling-gate', {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:30.000Z'),
+    })?.phase).toBe('POLLING');
+  });
+
   it('keeps one active occurrence across enable, disable, and run-now', () => {
     const service = createService();
     service.register({

@@ -5,6 +5,7 @@ import {
   syncScheduleDefinitionSchema,
   type SyncRecurrence,
   type SyncRunClaim,
+  type SyncClaimProcessResult,
   type SyncScheduleDefinition,
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
@@ -287,6 +288,70 @@ export class SyncScheduleService {
       owner,
     );
     return this.toClaim(this.loadRunOrThrow(runId));
+  }
+
+  public advancePhase(
+    runId: string,
+    owner: string,
+    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
+    pollingRunId?: string,
+    reconciliationRunId?: string,
+  ): SyncRunClaim {
+    this.database.sync.execute({
+      kind: 'SET_SYNC_PROCESS_PHASE',
+      syncRunId: runId,
+      leaseOwner: owner,
+      phase,
+      ...(pollingRunId === undefined ? {} : { pollingRunId }),
+      ...(reconciliationRunId === undefined
+        ? {}
+        : { reconciliationRunId }),
+    });
+    return this.toClaim(this.loadRunOrThrow(runId));
+  }
+
+  public completeClaim(
+    runId: string,
+    owner: string,
+    processing: SyncClaimProcessResult,
+  ): SyncRunClaim {
+    return this.database.sync.executeAtomically(() => {
+      this.advancePhase(
+        runId,
+        owner,
+        'RECONCILING',
+        processing.pollingRunId,
+      );
+      const reconciliationRunId = randomUUID();
+      this.database.sync.execute({
+        kind: 'BEGIN_RECONCILIATION',
+        reconciliationRunId,
+        syncRunId: runId,
+        pollingRunId: processing.pollingRunId,
+        sourceSystemId: processing.reconciliation.sourceSystemId,
+        targetSystemId: processing.reconciliation.targetSystemId,
+        entityId: processing.reconciliation.entityId,
+      });
+      this.database.sync.execute({
+        kind: 'COMPLETE_RECONCILIATION',
+        reconciliationRunId,
+        result: {
+          matchedCount: processing.reconciliation.matchedCount,
+          unmappedCount: processing.reconciliation.unmappedCount,
+          pendingManualReviewCount:
+            processing.reconciliation.pendingManualReviewCount,
+          status: processing.reconciliation.status,
+          policySatisfied: processing.reconciliation.policySatisfied,
+        },
+      });
+      return this.advancePhase(
+        runId,
+        owner,
+        'ACTIONS_READY',
+        processing.pollingRunId,
+        reconciliationRunId,
+      );
+    });
   }
 
   public releaseForRetry(
