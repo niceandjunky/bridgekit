@@ -91,6 +91,8 @@ import type {
   ImmediateSyncBootstrapCommand,
   AcquirePollingInput,
   ApplySyncContributionCommand,
+  BeginPollingCommand,
+  FailPollingCommand,
   ReconciliationContributionEvidence,
   SyncProcessContributionEvidence,
 } from '../contracts/sync-persistence.js';
@@ -116,6 +118,12 @@ type WithoutDatabase<F> = F extends (
 ) => infer Result
   ? (...arguments_: Arguments) => Result
   : never;
+
+type InternalSyncPersistenceCommand =
+  | SyncPersistenceCommand
+  | BeginPollingCommand
+  | CompletePollingCommand
+  | FailPollingCommand;
 
 export type TarPersistence = {
   [Method in keyof SqliteTarRepository]:
@@ -1661,6 +1669,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   public execute(
+    command: BeginPollingCommand | FailPollingCommand,
+  ): SyncPersistenceOccurrenceResult;
+  public execute(
     command: CompletePollingCommand,
   ): SyncPersistencePollingResult;
   public execute(
@@ -1681,7 +1692,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public execute(
     command: Exclude<
       SyncPersistenceLifecycleCommand,
-      | CompletePollingCommand
       | MarkDesiredProjectionsAbsentCommand
       | FinalizeDesiredAbsenceCommand
       | RecordDesireObservationCommand
@@ -1691,7 +1701,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     command: RefreshSyncBootstrapCommand,
   ): Promise<SyncPersistenceBootstrapRefreshInspection>;
   public execute(
-    command: SyncPersistenceCommand,
+    command: InternalSyncPersistenceCommand,
   ):
     | SyncPersistenceBootstrapInspection
     | SyncPersistenceOccurrenceResult

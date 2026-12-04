@@ -663,9 +663,6 @@ export type SyncPersistenceBootstrapCommand =
   | ClassifySyncBootstrapTargetOnlyCommand;
 
 export type SyncPersistenceLifecycleCommand =
-  | BeginPollingCommand
-  | CompletePollingCommand
-  | FailPollingCommand
   | BeginReconciliationCommand
   | CompleteReconciliationCommand
   | CompleteSyncClaimCommand
@@ -753,7 +750,11 @@ export interface InspectSyncBootstrapInput {
 }
 
 export interface SyncPersistenceOccurrenceResult {
-  kind: SyncPersistenceLifecycleCommand['kind'];
+  kind:
+    | SyncPersistenceLifecycleCommand['kind']
+    | BeginPollingCommand['kind']
+    | CompletePollingCommand['kind']
+    | FailPollingCommand['kind'];
   occurrenceType:
     | 'POLLING_RUN'
     | 'RECONCILIATION_RUN'
@@ -920,9 +921,6 @@ export interface SyncPersistenceModule {
     command: ImmediateSyncBootstrapCommand,
   ): SyncPersistenceBootstrapInspection;
   execute(
-    command: CompletePollingCommand,
-  ): SyncPersistencePollingResult;
-  execute(
     command: MarkDesiredProjectionsAbsentCommand,
   ): SyncPersistenceAbsentProjectionsResult;
   execute(
@@ -940,7 +938,6 @@ export interface SyncPersistenceModule {
   execute(
     command: Exclude<
       SyncPersistenceLifecycleCommand,
-      | CompletePollingCommand
       | MarkDesiredProjectionsAbsentCommand
       | FinalizeDesiredAbsenceCommand
       | RecordDesireObservationCommand

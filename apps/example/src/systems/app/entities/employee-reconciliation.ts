@@ -52,21 +52,86 @@ const TargetEmployeeSchema = hrEmployeeRecordSchema.extend({
 const entityPersistence = new EntityPersistenceRegistry(
   personEmployeeEntityPersistence,
 );
+const reconciliationSyncLogSchema = z.object({
+  id: z.string().min(1),
+  system_id: z.string().min(1),
+  external_id: z.string().min(1),
+  identifier: z.string().nullable(),
+  payload: z.string(),
+  transfer_projection: z.string(),
+  observation_metadata: z.string().nullable().optional(),
+  polling_run_id: z.string().min(1),
+}).strict();
+const reconciliationProjectionSchema = z.object({
+  employeeId: z.string().optional(),
+  firstName: z.string().optional(),
+  lastName: z.string().optional(),
+  email: z.string().optional(),
+  department: z.string().optional(),
+  startDate: z.string().optional(),
+  managerId: z.number().optional(),
+}).passthrough();
+const reconciliationParsedLogSchema = z.object({
+  log: reconciliationSyncLogSchema,
+  record: z.record(z.string(), z.unknown()),
+  desiredProjection: reconciliationProjectionSchema,
+}).strict();
+const reconciliationIdentityPlanSchema = z.object({
+  internalId: z.string().min(1).optional(),
+  record: z.record(z.string(), z.unknown()),
+  employeeId: z.string().optional(),
+}).strict();
+const reconciliationMappingPlanSchema = z.object({
+  log: reconciliationSyncLogSchema,
+  identity: reconciliationIdentityPlanSchema,
+  state: z.enum(['UNMAPPED', 'PENDING_MANUAL_REVIEW', 'MAPPED']),
+}).strict();
 const employeeReconciliationContributionInputSchema = z.object({
   reconciliationRunId: z.string().min(1),
   sourcePollingRunId: z.string().min(1),
-  dependencies: z.custom<ReconciliationProcessDependencies>(
-    (value) => typeof value === 'object' && value !== null,
+  dependencies: z.object({
+    sourceSystemId: z.string().min(1),
+    targetSystemId: z.string().min(1),
+    entityId: z.string().min(1),
+    syncPolicy: z.object({
+      fullCoverage: z.boolean().optional(),
+      exclusive: z.boolean().optional(),
+    }).strict().optional(),
+  }).strict(),
+  source: z.custom<ParsedSyncLog[]>(
+    (value) =>
+      Array.isArray(value) &&
+      value.every((entry) =>
+        reconciliationParsedLogSchema.safeParse(entry).success
+      ),
   ),
-  source: z.custom<ParsedSyncLog[]>((value) => Array.isArray(value)),
   desiredMappings: z.custom<
-    ReadonlyMap<string, readonly ReconciliationMappingPlan[]>
-  >((value) => value instanceof Map),
-  allRecords: z.custom<ParsedSyncLog[]>(
-    (value) => Array.isArray(value),
+    Map<string, ReconciliationMappingPlan[]>
+  >((value) =>
+    value instanceof Map &&
+    [...value].every(([key, mappings]) =>
+      typeof key === 'string' &&
+      Array.isArray(mappings) &&
+      mappings.every((mapping) =>
+        reconciliationMappingPlanSchema.safeParse(mapping).success
+      )
+    )
   ),
-  outcomes: z.custom<Map<string, ReconciliationState>>(
-    (value) => value instanceof Map,
+  allRecords: z.custom<ParsedSyncLog[]>(
+    (value) =>
+      Array.isArray(value) &&
+      value.every((entry) =>
+        reconciliationParsedLogSchema.safeParse(entry).success
+      ),
+  ),
+  outcomes: z.custom<Map<string, ReconciliationState>>((value) =>
+    value instanceof Map &&
+    [...value].every(([key, state]) =>
+      typeof key === 'string' &&
+      (state === 'UNMAPPED' ||
+       state === 'PENDING_MANUAL_REVIEW' ||
+       state === 'MAPPED')
+    )
   ),
   matchedCount: z.number().int().nonnegative(),
   unmappedCount: z.number().int().nonnegative(),
@@ -541,7 +606,7 @@ export async function reconcileEmployeeRecords(
       outcomeSchema: employeeReconciliationContributionOutcomeSchema,
       verify: (input, outcome) => {
         const persisted =
-          input.dependencies.appDatabase.sync.getReconciliationContributionEvidence(
+          database.sync.getReconciliationContributionEvidence(
             input.reconciliationRunId,
           );
         if (
@@ -562,7 +627,7 @@ export async function reconcileEmployeeRecords(
       },
       contribute: (input) => {
       const {
-        dependencies,
+        dependencies: commandDependencies,
         source,
         desiredMappings,
         allRecords,
@@ -571,7 +636,10 @@ export async function reconcileEmployeeRecords(
         unmappedCount,
         pendingManualReviewCount,
       } = input;
-      const database = dependencies.appDatabase;
+      const dependencies: ReconciliationProcessDependencies = {
+        ...commandDependencies,
+        appDatabase: database,
+      };
       const resolvedMappings = new Map<string, Array<{
         log: PersistedSyncLog;
         internalId: string;
@@ -738,7 +806,14 @@ export async function reconcileEmployeeRecords(
       reconciliationContribution.command(runId, {
         reconciliationRunId: runId,
         sourcePollingRunId,
-        dependencies,
+        dependencies: {
+          sourceSystemId: dependencies.sourceSystemId,
+          targetSystemId: dependencies.targetSystemId,
+          entityId: dependencies.entityId,
+          ...(dependencies.syncPolicy === undefined
+            ? {}
+            : { syncPolicy: dependencies.syncPolicy }),
+        },
         source,
         desiredMappings,
         allRecords,

@@ -87,15 +87,6 @@ const hrEmployeeSyncContributionInputSchema = z.object({
   pollingRunId: z.string().min(1),
   pollingRecordCount: z.number().int().nonnegative(),
   createTrigger: z.boolean(),
-  sourceLogs: z.custom<readonly PersistedSyncLog[]>(
-    (value) => Array.isArray(value),
-  ),
-  targetLogs: z.custom<readonly PersistedSyncLog[]>(
-    (value) => Array.isArray(value),
-  ),
-  matchingRules: z.custom<ReturnType<typeof deriveEmployeeMatchingRules>>(
-    (value) => typeof value === 'object' && value !== null,
-  ),
 });
 const hrEmployeeSyncContributionOutcomeSchema = z.object({
   state: z.enum(['COMPLETE', 'PARTIAL']),
@@ -204,17 +195,6 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,
   });
-  const sourceLogs = database.sync.listSyncLogsForPollingRun(
-    polling.pollingRunId,
-    'system-hr',
-    'entity-employee',
-  );
-  const targetLogs = database.sync.listLatestSyncLogs(
-    'system-learning',
-    'entity-employee',
-  );
-  const matchingRules = deriveEmployeeMatchingRules();
-
   let syncContribution = hrEmployeeSyncContributions.get(database.sync);
   if (syncContribution === undefined) {
     syncContribution = defineSyncPersistenceContribution({
@@ -242,7 +222,16 @@ export async function runHrEmployeeSync(
       }
     },
     contribute: (input) => {
-    const { sourceLogs, targetLogs, matchingRules } = input;
+    const sourceLogs = database.sync.listSyncLogsForPollingRun(
+      input.pollingRunId,
+      'system-hr',
+      'entity-employee',
+    );
+    const targetLogs = database.sync.listLatestSyncLogs(
+      'system-learning',
+      'entity-employee',
+    );
+    const matchingRules = deriveEmployeeMatchingRules();
     const entityPersistence = new EntityPersistenceRegistry(
       personEmployeeEntityPersistence,
     );
@@ -774,9 +763,6 @@ export async function runHrEmployeeSync(
       pollingRunId: polling.pollingRunId,
       pollingRecordCount: polling.recordCount,
       createTrigger: options.triggerId === undefined,
-      sourceLogs,
-      targetLogs,
-      matchingRules,
     },
   ));
 
