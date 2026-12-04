@@ -293,14 +293,32 @@ export class SyncScheduleService {
     runId: string,
     owner: string,
     phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
+    reconciliationRunId?: string,
   ): SyncRunClaim {
     this.database.sync.execute({
       kind: 'SET_SYNC_PROCESS_PHASE',
       syncRunId: runId,
       leaseOwner: owner,
       phase,
+      ...(reconciliationRunId === undefined
+        ? {}
+        : { reconciliationRunId }),
     });
     return this.toClaim(this.loadRunOrThrow(runId));
+  }
+
+  public requirePhase(
+    runId: string,
+    owner: string,
+    phase: SyncRunClaim['phase'],
+  ): SyncRunClaim {
+    const claim = this.toClaim(this.loadRunOrThrow(runId));
+    if (claim.leaseOwner !== owner || claim.phase !== phase) {
+      throw new Error(
+        `Sync Run ${runId} did not reach phase ${phase} for owner ${owner}`,
+      );
+    }
+    return claim;
   }
 
   public releaseForRetry(

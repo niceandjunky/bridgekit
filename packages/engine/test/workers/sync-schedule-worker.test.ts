@@ -88,6 +88,7 @@ function completeClaimLifecycle(
     syncRunId: claim.id,
     leaseOwner: claim.leaseOwner,
     phase: 'ACTIONS_READY',
+    reconciliationRunId,
   });
 }
 
@@ -124,44 +125,7 @@ describe('SyncScheduleWorker', () => {
           FROM sync_runs
           WHERE id = ?
         `).get(claim.id)).toEqual({ phase: 'POLLING' });
-        database.sync.execute({
-          kind: 'BEGIN_POLLING',
-          pollingRunId: 'worker-poll',
-          systemId: 'worker-source',
-          entityId: 'worker-entity',
-        });
-        database.sync.execute({
-          kind: 'COMPLETE_POLLING',
-          pollingRunId: 'worker-poll',
-          systemId: 'worker-source',
-          entityId: 'worker-entity',
-          syncRunId: claim.id,
-          records: [],
-        });
-        database.sync.execute({
-          kind: 'SET_SYNC_PROCESS_PHASE',
-          syncRunId: claim.id,
-          leaseOwner: claim.leaseOwner,
-          phase: 'RECONCILING',
-        });
-        database.sync.execute({
-          kind: 'BEGIN_RECONCILIATION',
-          reconciliationRunId: 'worker-reconciliation',
-          sourceSystemId: 'worker-source',
-          targetSystemId: 'worker-target',
-          entityId: 'worker-entity',
-        });
-        database.sync.execute({
-          kind: 'COMPLETE_RECONCILIATION',
-          reconciliationRunId: 'worker-reconciliation',
-          result: {
-            matchedCount: 0,
-            unmappedCount: 0,
-            pendingManualReviewCount: 0,
-            status: 'SUCCESS',
-            policySatisfied: true,
-          },
-        });
+        completeClaimLifecycle(database, claim, 'lifecycle');
       },
     });
 
@@ -177,7 +141,7 @@ describe('SyncScheduleWorker', () => {
     expect(database.prepare(`
       SELECT status, record_count, sync_run_id
       FROM polling_runs
-      WHERE id = 'worker-poll'
+      WHERE id = 'worker-poll-lifecycle'
     `).get()).toEqual({
       status: 'SUCCESS',
       record_count: 0,
@@ -186,14 +150,14 @@ describe('SyncScheduleWorker', () => {
     expect(database.prepare(`
       SELECT status, policy_satisfied
       FROM reconciliation_runs
-      WHERE id = 'worker-reconciliation'
+      WHERE id = 'worker-reconciliation-lifecycle'
     `).get()).toEqual({
       status: 'SUCCESS',
       policy_satisfied: 1,
     });
   });
 
-  it('does not reconcile when polling has not completed', async () => {
+  it('does not reconcile from stale polling when the latest poll is incomplete', async () => {
     const { database, service } = createContext();
     database.exec(`
       INSERT INTO systems (id, name, type)
@@ -212,7 +176,27 @@ describe('SyncScheduleWorker', () => {
       owner: 'worker-a',
       now: new Date('2026-01-10T11:01:00.000Z'),
       logger,
-      processClaim: async () => {
+      processClaim: async (claim) => {
+        database.sync.execute({
+          kind: 'BEGIN_POLLING',
+          pollingRunId: 'previous-worker-poll',
+          systemId: 'worker-source',
+          entityId: 'worker-entity',
+        });
+        database.sync.execute({
+          kind: 'COMPLETE_POLLING',
+          pollingRunId: 'previous-worker-poll',
+          systemId: 'worker-source',
+          entityId: 'worker-entity',
+          syncRunId: claim.id,
+          records: [],
+        });
+        database.sync.execute({
+          kind: 'BEGIN_POLLING',
+          pollingRunId: 'incomplete-worker-poll',
+          systemId: 'worker-source',
+          entityId: 'worker-entity',
+        });
         database.sync.execute({
           kind: 'BEGIN_RECONCILIATION',
           reconciliationRunId: 'incomplete-reconciliation',
@@ -242,6 +226,66 @@ describe('SyncScheduleWorker', () => {
       status: 'PARTIAL',
       status_message:
         'Reconciliation failed: Reconciliation requires a complete source snapshot',
+    });
+    expect(logger.error).toHaveBeenCalledOnce();
+  });
+
+  it('requires completed reconciliation before actions are ready', async () => {
+    const { database, service } = createContext();
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    };
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      logger,
+      processClaim: async (claim) => {
+        database.exec(`
+          INSERT INTO systems (id, name, type)
+          VALUES ('worker-source', 'Worker Source', 'api')
+          ON CONFLICT(id) DO NOTHING;
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('worker-entity', 'Worker Entity', '{}')
+          ON CONFLICT(id) DO NOTHING;
+        `);
+        database.sync.execute({
+          kind: 'BEGIN_POLLING',
+          pollingRunId: 'actions-worker-poll',
+          systemId: 'worker-source',
+          entityId: 'worker-entity',
+        });
+        database.sync.execute({
+          kind: 'COMPLETE_POLLING',
+          pollingRunId: 'actions-worker-poll',
+          systemId: 'worker-source',
+          entityId: 'worker-entity',
+          syncRunId: claim.id,
+          records: [],
+        });
+        database.sync.execute({
+          kind: 'SET_SYNC_PROCESS_PHASE',
+          syncRunId: claim.id,
+          leaseOwner: claim.leaseOwner,
+          phase: 'RECONCILING',
+        });
+        database.sync.execute({
+          kind: 'SET_SYNC_PROCESS_PHASE',
+          syncRunId: claim.id,
+          leaseOwner: claim.leaseOwner,
+          phase: 'ACTIONS_READY',
+        });
+      },
+    });
+
+    await expect(worker.run()).resolves.toBe(0);
+    expect(database.prepare(`
+      SELECT phase, lease_owner
+      FROM sync_runs
+    `).get()).toEqual({
+      phase: 'PENDING_POLL',
+      lease_owner: null,
     });
     expect(logger.error).toHaveBeenCalledOnce();
   });

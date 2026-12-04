@@ -443,6 +443,7 @@ export interface SetSyncProcessPhaseCommand {
   syncRunId: string;
   leaseOwner: string;
   phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  reconciliationRunId?: string;
 }
 
 export interface RecordSyncProcessCommand extends RecordSyncProcessInput {

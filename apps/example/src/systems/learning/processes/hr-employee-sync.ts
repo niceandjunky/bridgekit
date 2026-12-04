@@ -152,6 +152,7 @@ export async function runHrEmployeeSync(
   const database = options.appDatabase;
   const syncRunId = options.syncRunId ?? randomUUID();
   const transactionId = options.triggerId ?? randomUUID();
+  const reconciliationRunId = randomUUID();
   const setPhase = (
     phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
   ): void => {
@@ -161,6 +162,7 @@ export async function runHrEmployeeSync(
       syncRunId,
       leaseOwner: options.syncLeaseOwner,
       phase,
+      ...(phase === 'ACTIONS_READY' ? { reconciliationRunId } : {}),
     });
   };
   setPhase('POLLING');
@@ -219,6 +221,13 @@ export async function runHrEmployeeSync(
   );
 
   database.sync.executeAtomically(() => {
+    database.sync.execute({
+      kind: 'BEGIN_RECONCILIATION',
+      reconciliationRunId,
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
     const records: Array<
       SyncBootstrapActivationRecord & {
         sourcePresent?: boolean;
@@ -675,6 +684,17 @@ export async function runHrEmployeeSync(
       });
     }
 
+    database.sync.execute({
+      kind: 'COMPLETE_RECONCILIATION',
+      reconciliationRunId,
+      result: {
+        matchedCount: records.length,
+        unmappedCount: 0,
+        pendingManualReviewCount: reviewCount,
+        status: reviewCount === 0 ? 'SUCCESS' : 'PARTIAL',
+        policySatisfied: reviewCount === 0,
+      },
+    });
     setPhase('ACTIONS_READY');
     database.sync.execute({
       kind: 'RECORD_SYNC_PROCESS',

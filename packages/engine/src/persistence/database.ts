@@ -1671,16 +1671,17 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       return this.pollingResult(command.kind, pollingRunId);
     }
     if (command.kind === 'BEGIN_RECONCILIATION') {
-      const completedPolling = this.database.prepare(`
-        SELECT id
+      const latestPolling = this.database.prepare(`
+        SELECT id, status
         FROM polling_runs
         WHERE system_id = ?
           AND entity_id = ?
-          AND status = 'SUCCESS'
-        ORDER BY completed_at DESC
+        ORDER BY started_at DESC, rowid DESC
         LIMIT 1
-      `).get(command.sourceSystemId, command.entityId);
-      if (completedPolling === undefined) {
+      `).get(command.sourceSystemId, command.entityId) as
+        | { id: string; status: string }
+        | undefined;
+      if (latestPolling?.status !== 'SUCCESS') {
         const message = 'Reconciliation requires a complete source snapshot';
         this.database.transaction(() => {
           this.persistence.beginReconciliationRun(
@@ -1781,6 +1782,30 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             'INVALID_PHASE',
             `Sync Run ${command.syncRunId} cannot reconcile before ` +
               'a Poll Run completes',
+          );
+        }
+      }
+      if (command.phase === 'ACTIONS_READY') {
+        const reconciliationRunId = command.reconciliationRunId;
+        const completedReconciliation =
+          reconciliationRunId === undefined
+            ? undefined
+            : this.database.prepare(`
+                SELECT reconciliation.id
+                FROM reconciliation_runs AS reconciliation
+                INNER JOIN polling_runs AS polling
+                  ON polling.sync_run_id = ?
+                 AND polling.status = 'SUCCESS'
+                WHERE reconciliation.id = ?
+                  AND reconciliation.status IN ('SUCCESS', 'PARTIAL')
+                  AND reconciliation.completed_at >= polling.completed_at
+                LIMIT 1
+              `).get(command.syncRunId, reconciliationRunId);
+        if (completedReconciliation === undefined) {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Run ${command.syncRunId} requires a completed ` +
+              'Reconciliation Run before Actions are ready',
           );
         }
       }

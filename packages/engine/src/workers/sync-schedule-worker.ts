@@ -127,7 +127,7 @@ export class SyncScheduleWorker {
           if (controller.signal.aborted) {
             throw controller.signal.reason;
           }
-          this.schedules.advancePhase(
+          this.schedules.requirePhase(
             claimedRun.id,
             this.owner,
             'ACTIONS_READY',
