@@ -33,6 +33,9 @@ import { errorCategory } from '../error-category.js';
 import type {
   SyncPersistenceContributionsFactory,
 } from '../contracts/sync-persistence.js';
+import {
+  composeSyncPersistenceContributionFactories,
+} from '../contracts/sync-persistence.js';
 
 export interface ActionDeliveryWorkerData {
   dbPath: string;
@@ -113,11 +116,9 @@ export async function runActionDeliveryWorker(
   const db = initializeAppPersistence({
     connection: config.dbPath,
     driver: config.driver,
-    syncContributions: (_database, context) => ({
-      contributions: syncPersistenceContributions.flatMap(
-        (factory) => factory(context).contributions ?? [],
-      ),
-    }),
+    syncContributions: composeSyncPersistenceContributionFactories(
+      syncPersistenceContributions,
+    ),
   });
   try {
     const delivery = new ActionDelivery(db, {

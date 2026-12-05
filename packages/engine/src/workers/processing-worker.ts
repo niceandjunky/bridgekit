@@ -47,6 +47,9 @@ import { errorCategory } from '../error-category.js';
 import type {
   SyncPersistenceContributionsFactory,
 } from '../contracts/sync-persistence.js';
+import {
+  composeSyncPersistenceContributionFactories,
+} from '../contracts/sync-persistence.js';
 
 export interface ProcessingWorkerData {
   dbPath: string;
@@ -135,11 +138,9 @@ async function runProcessingWorker(
     connection: config.dbPath,
     driver: config.driver,
     entityPersistence,
-    syncContributions: (_database, context) => ({
-      contributions: syncPersistenceContributions.flatMap(
-        (factory) => factory(context).contributions ?? [],
-      ),
-    }),
+    syncContributions: composeSyncPersistenceContributionFactories(
+      syncPersistenceContributions,
+    ),
   }, contractRegistry);
   try {
     const processReactionRegistry = new ProcessReactionRegistry();

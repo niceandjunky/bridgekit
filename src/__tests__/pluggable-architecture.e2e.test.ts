@@ -264,6 +264,7 @@ describe('pluggable architecture runtime e2e', () => {
       personEmployeeEntityPersistence,
       (database, context) => ({
         ...bridgekitSystemContribution.syncPersistenceContributions!(
+          database,
           context,
         ),
         bootstrapActivation:
@@ -1356,6 +1357,7 @@ describe('pluggable architecture runtime e2e', () => {
       personEmployeeEntityPersistence,
       (database, context) => ({
         ...bridgekitSystemContribution.syncPersistenceContributions!(
+          database,
           context,
         ),
         bootstrapActivation:
@@ -1668,6 +1670,7 @@ describe('pluggable architecture runtime e2e', () => {
       personEmployeeEntityPersistence,
       (database, context) => ({
         ...bridgekitSystemContribution.syncPersistenceContributions!(
+          database,
           context,
         ),
         bootstrapActivation:
@@ -1709,8 +1712,11 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (_database, context) =>
-        bridgekitSystemContribution.syncPersistenceContributions!(context),
+      (database, context) =>
+        bridgekitSystemContribution.syncPersistenceContributions!(
+          database,
+          context,
+        ),
     );
     const recoveredSchedule = new SyncScheduleService(recoveredDatabase);
     const recoveredClaim = recoveredSchedule.claimDue(

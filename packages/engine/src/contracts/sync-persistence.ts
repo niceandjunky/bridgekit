@@ -7,6 +7,7 @@ import type {
   DesireObservation,
   DesireObservationResult,
 } from './desire-generation.js';
+import type { DatabaseConnection } from '../persistence/database.js';
 
 export interface PollingRecord {
   id: string;
@@ -410,16 +411,11 @@ export type ApplySyncContributionCommandKind =
   | 'APPLY_SYNC_PROCESS_CONTRIBUTION'
   | 'APPLY_SYNC_FINALIZATION_CONTRIBUTION';
 
-export interface ApplySyncContributionCommand<
-  Input = unknown,
-  Invariant extends Readonly<Record<string, unknown>> =
-    Readonly<Record<string, unknown>>,
-> {
+export interface ApplySyncContributionCommand<Input = unknown> {
   kind: ApplySyncContributionCommandKind;
   occurrenceId: string;
   contribution: string;
   input: Input;
-  readonly invariant?: Invariant;
 }
 
 export interface SyncPersistenceContributionOutcome {
@@ -448,48 +444,75 @@ export interface SyncPersistenceContributionRegistration {
   readonly kind: ApplySyncContributionCommandKind;
   readonly name: string;
   plan(input: unknown): SyncPersistenceContributionPlan;
-  apply(input: unknown): SyncPersistenceContributionOutcome;
+  apply(input: unknown): SyncPersistenceContributionExecution;
 }
 
 export interface SyncPersistenceContributionContext {
-  readonly database: SyncPersistenceConnection & {
-    exec(sql: string): unknown;
-    prepare(sql: string): {
-      run(...parameters: unknown[]): unknown;
-      get<Row = unknown>(...parameters: unknown[]): Row | undefined;
-      all<Row = unknown>(...parameters: unknown[]): Row[];
-    };
-    transaction<T>(operation: () => T): () => T;
-  };
-  recordDesireObservation(
-    input: Omit<RecordDesireObservationCommand, 'kind'>,
-  ): SyncPersistenceDesireObservationResult;
-  markDesiredProjectionsAbsent(
-    input: Omit<MarkDesiredProjectionsAbsentCommand, 'kind'>,
-  ): SyncPersistenceAbsentProjectionsResult;
-  upsertDesiredProjection(
-    input: Omit<UpsertDesiredProjectionCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-  upsertReconciliationMapping(
-    input: Omit<UpsertReconciliationMappingCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-  replaceReconciliationMapping(
-    input: Omit<ReplaceReconciliationMappingCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-  archiveSupersededReconciliationMappings(
-    input: Omit<ArchiveSupersededReconciliationMappingsCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-  markSyncLogsState(
-    input: Omit<MarkSyncLogsStateCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-  replaceMapping(
-    input: Omit<ReplaceMappingCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
+  readonly kind: 'SYNC_PERSISTENCE_CONTRIBUTION';
 }
 
 export type SyncPersistenceContributionsFactory = (
+  database: DatabaseConnection,
   context: SyncPersistenceContributionContext,
 ) => SyncPersistenceContributions;
+
+export function composeSyncPersistenceContributionFactories(
+  factories: readonly SyncPersistenceContributionsFactory[],
+): SyncPersistenceContributionsFactory {
+  return (database, context) => {
+    const contributions = factories.map((factory) =>
+      factory(database, context));
+    const bootstrapActivations = contributions.flatMap((composition) => {
+      const contribution = composition.bootstrapActivation;
+      return contribution === undefined ? [] : [contribution];
+    });
+    const bootstrapRefreshes = contributions.flatMap((composition) => {
+      const contribution = composition.bootstrapRefresh;
+      return contribution === undefined ? [] : [contribution];
+    });
+    if (bootstrapActivations.length > 1 || bootstrapRefreshes.length > 1) {
+      throw new Error(
+        'Only one Sync Bootstrap contribution may be registered per role',
+      );
+    }
+    return {
+      ...(bootstrapActivations[0] === undefined
+        ? {}
+        : { bootstrapActivation: bootstrapActivations[0] }),
+      ...(bootstrapRefreshes[0] === undefined
+        ? {}
+        : { bootstrapRefresh: bootstrapRefreshes[0] }),
+      contributions: contributions.flatMap(
+        (composition) => composition.contributions ?? [],
+      ),
+    };
+  };
+}
+
+export type SyncPersistenceContributionEffect =
+  | RecordDesireObservationCommand
+  | MarkDesiredProjectionsAbsentCommand
+  | UpsertDesiredProjectionCommand
+  | UpsertReconciliationMappingCommand
+  | ReplaceReconciliationMappingCommand
+  | ArchiveSupersededReconciliationMappingsCommand
+  | MarkSyncLogsStateCommand
+  | ReplaceMappingCommand;
+
+export type SyncPersistenceContributionEffectResult =
+  | SyncPersistenceDesireObservationResult
+  | SyncPersistenceAbsentProjectionsResult
+  | SyncPersistenceOccurrenceResult;
+
+export type SyncPersistenceContributionPlanIterator = Generator<
+  SyncPersistenceContributionEffect,
+  SyncPersistenceContributionOutcome,
+  SyncPersistenceContributionEffectResult
+>;
+
+export type SyncPersistenceContributionExecution =
+  | SyncPersistenceContributionOutcome
+  | SyncPersistenceContributionPlanIterator;
 
 export interface SyncPersistenceContributionDefinition<
   Input,
@@ -510,21 +533,29 @@ export interface SyncPersistenceContributionDefinition<
     invariant: Invariant;
     effects?: SyncPersistenceContributionOutcome['effects'];
   }): void;
-  contribute(input: Input): {
-    state: State;
-    invariant: Invariant;
-    effects?: SyncPersistenceContributionOutcome['effects'];
-  };
+  contribute(input: Input):
+    | {
+        state: State;
+        invariant: Invariant;
+        effects?: SyncPersistenceContributionOutcome['effects'];
+      }
+    | Generator<
+        SyncPersistenceContributionEffect,
+        {
+          state: State;
+          invariant: Invariant;
+          effects?: SyncPersistenceContributionOutcome['effects'];
+        },
+        SyncPersistenceContributionEffectResult
+      >;
 }
 
-export interface SyncPersistenceContribution<
-  Input,
-  Invariant extends Readonly<Record<string, unknown>>,
-> extends SyncPersistenceContributionRegistration {
+export interface SyncPersistenceContribution<Input>
+  extends SyncPersistenceContributionRegistration {
   command(
     occurrenceId: string,
     input: Input,
-  ): ApplySyncContributionCommand<Input, Invariant> & {
+  ): ApplySyncContributionCommand<Input> & {
     readonly contribution: string;
     readonly input: Input;
   };
@@ -536,7 +567,7 @@ export function defineSyncPersistenceContribution<
   Invariant extends Readonly<Record<string, unknown>>,
 >(
   definition: SyncPersistenceContributionDefinition<Input, State, Invariant>,
-): SyncPersistenceContribution<Input, Invariant> {
+): SyncPersistenceContribution<Input> {
   if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(definition.name)) {
     throw new Error(
       `Sync contribution name ${JSON.stringify(definition.name)} is invalid`,
@@ -555,13 +586,38 @@ export function defineSyncPersistenceContribution<
     }),
     apply: (input) => {
       const parsedInput = definition.inputSchema.parse(input);
-      const outcome = definition.outcomeSchema.parse(
-        definition.contribute(parsedInput),
-      );
-      definition.verify(parsedInput, outcome);
-      return outcome;
+      const verifyOutcome = (
+        contributionOutcome: {
+          state: State;
+          invariant: Invariant;
+          effects?: SyncPersistenceContributionOutcome['effects'];
+        },
+      ): SyncPersistenceContributionOutcome => {
+        const outcome = definition.outcomeSchema.parse(contributionOutcome);
+        definition.verify(parsedInput, outcome);
+        return outcome;
+      };
+      const contribution = definition.contribute(parsedInput);
+      if (!isSyncPersistenceContributionPlanIterator(contribution)) {
+        return verifyOutcome(contribution);
+      }
+      return (function* () {
+        const outcome = yield* contribution;
+        return verifyOutcome(outcome);
+      })();
     },
   };
+}
+
+function isSyncPersistenceContributionPlanIterator(
+  value: unknown,
+): value is SyncPersistenceContributionPlanIterator {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Symbol.iterator in value &&
+    typeof (value as Partial<Generator>).next === 'function'
+  );
 }
 
 export function isSyncPersistenceContributionRegistration(

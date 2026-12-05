@@ -125,8 +125,7 @@ export async function bootstrapEngine(
       getEntityPersistenceContribution(contribution),
       contribution.syncPersistenceContributions === undefined
         ? {}
-        : (_database, context) =>
-            getSyncPersistenceContributionsFactory(contribution)!(context),
+        : getSyncPersistenceContributionsFactory(contribution)!,
     );
     checkAppPersistenceHealth(database);
   } catch (error) {

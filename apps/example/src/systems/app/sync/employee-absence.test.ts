@@ -35,6 +35,7 @@ describe('Employee absence planning', () => {
           createEmployeeBootstrapActivationContribution(database),
         contributions:
           bridgekitSystemContribution.syncPersistenceContributions!(
+            database,
             context,
           ).contributions,
       }),
@@ -117,6 +118,7 @@ describe('Employee absence planning', () => {
             createEmployeeBootstrapActivationContribution(database),
           contributions:
             bridgekitSystemContribution.syncPersistenceContributions!(
+              database,
               context,
             ).contributions,
         }),

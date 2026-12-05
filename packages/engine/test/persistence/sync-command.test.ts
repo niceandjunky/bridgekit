@@ -222,6 +222,127 @@ describe('Sync persistence commands', () => {
     `).get()).toBeUndefined();
   });
 
+  it('executes declarative contribution effects in order', () => {
+    const observedKinds: string[] = [];
+    const contribution = defineSyncPersistenceContribution({
+      kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+      name: 'declarative-orders-sync',
+      inputSchema: z.undefined(),
+      outcomeSchema: z.object({
+        state: z.literal('COMPLETE'),
+        invariant: z.object({ observedEffect: z.literal(true) }).strict(),
+      }),
+      contribute: function* () {
+        const result = yield {
+          kind: 'MARK_SYNC_LOGS_STATE',
+          logs: [],
+          state: 'MAPPED',
+        } as const;
+        observedKinds.push(result.kind);
+        return {
+          state: 'COMPLETE',
+          invariant: { observedEffect: true },
+        } as const;
+      },
+      verify: () => undefined,
+    });
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      { contributions: [contribution] },
+    );
+    databases.push(database);
+
+    const result = database.sync.applyContribution(
+      contribution.kind,
+      contribution.name,
+      'declarative-contribution-1',
+      undefined,
+    );
+
+    expect(observedKinds).toEqual(['MARK_SYNC_LOGS_STATE']);
+    expect(result.state).toBe('COMPLETE');
+  });
+
+  it('derives persisted process evidence from the contribution effect', () => {
+    const contribution = defineSyncPersistenceContribution({
+      kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+      name: 'generic-orders-process',
+      inputSchema: z.undefined(),
+      outcomeSchema: z.object({
+        state: z.literal('COMPLETE'),
+        invariant: z.object({
+          recordCount: z.literal(2),
+          reviewCount: z.literal(0),
+        }),
+        effects: z.object({
+          recordSyncProcess: z.object({
+            transactionId: z.string(),
+            sourceSystem: z.string(),
+            eventType: z.string(),
+            sourceId: z.string(),
+            payload: z.object({
+              processName: z.string(),
+              syncRunId: z.string(),
+              status: z.literal('COMPLETE'),
+              recordCount: z.literal(2),
+              reviewCount: z.literal(0),
+            }),
+            createTrigger: z.boolean(),
+          }),
+        }),
+      }),
+      contribute: () => ({
+        state: 'COMPLETE',
+        invariant: { recordCount: 2, reviewCount: 0 },
+        effects: {
+          recordSyncProcess: {
+            transactionId: 'generic-process-transaction',
+            sourceSystem: 'orders',
+            eventType: 'sync-schedule',
+            sourceId: 'orders-run-1',
+            payload: {
+              processName: 'orders-to-fulfillment',
+              syncRunId: 'orders-run-1',
+              status: 'COMPLETE',
+              recordCount: 2,
+              reviewCount: 0,
+            },
+            createTrigger: true,
+          },
+        },
+      }),
+      verify: () => undefined,
+    });
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      { contributions: [contribution] },
+    );
+    databases.push(database);
+    database.exec(`
+      INSERT INTO systems (id, name, type)
+      VALUES ('orders', 'Orders', 'api')
+    `);
+
+    const result = database.sync.applyContribution(
+      contribution.kind,
+      contribution.name,
+      'generic-process-contribution',
+      undefined,
+    );
+
+    expect(result.invariant).toEqual({ recordCount: 2, reviewCount: 0 });
+    expect(database.sync.getSyncProcessContributionEvidence(
+      'generic-process-transaction',
+    )).toMatchObject({
+      processName: 'orders-to-fulfillment',
+      state: 'COMPLETE',
+    });
+  });
+
   it('completes reconciliation through an aggregate contribution', async () => {
     const contribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',

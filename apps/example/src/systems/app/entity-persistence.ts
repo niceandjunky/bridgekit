@@ -10,8 +10,8 @@ import {
   type EntityRepository,
   type EntityPersistenceDatabase,
   type SyncPersistenceContribution,
-  type SyncPersistenceContributionContext,
   type SyncPersistenceModule,
+  type DatabaseConnection,
 } from '@niceandjunky/bridgekit-engine';
 import {
   materialiseCanonicalPersonEmployee,
@@ -602,9 +602,9 @@ function finalizeEmployeeAbsence(
 }
 
 export function createEmployeeAbsenceFinalizationContribution(
-  context: SyncPersistenceContributionContext,
-): SyncPersistenceContribution<EmployeeAbsence, EmployeeAbsenceInvariant> {
-  const database = context.database;
+  databaseConnection: DatabaseConnection,
+): SyncPersistenceContribution<EmployeeAbsence> {
+  const database = databaseConnection as EmployeeSyncDatabase;
   return defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
     name: 'employee-absence-finalization',

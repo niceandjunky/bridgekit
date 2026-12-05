@@ -62,6 +62,7 @@ function initializeDatabase(
         createEmployeeBootstrapActivationContribution(database),
       contributions:
         bridgekitSystemContribution.syncPersistenceContributions!(
+          database,
           context,
         ).contributions,
     }),

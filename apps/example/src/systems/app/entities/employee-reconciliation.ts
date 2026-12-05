@@ -5,8 +5,11 @@ import type {
   PersistedSyncLog,
   ReconciliationState,
   SyncPersistenceContribution,
-  SyncPersistenceContributionContext,
   SyncPersistenceModule,
+  DatabaseConnection,
+  UpsertReconciliationMappingCommand,
+  ArchiveSupersededReconciliationMappingsCommand,
+  MarkSyncLogsStateCommand,
 } from '@niceandjunky/bridgekit-engine';
 import {
   defineSyncPersistenceContribution,
@@ -660,12 +663,11 @@ export async function reconcileEmployeeRecords(
 }
 
 export function createEmployeeReconciliationContribution(
-  context: SyncPersistenceContributionContext,
+  databaseConnection: DatabaseConnection,
 ): SyncPersistenceContribution<
-  z.infer<typeof employeeReconciliationContributionInputSchema>,
-  EmployeeReconciliationContributionInvariant
+  z.infer<typeof employeeReconciliationContributionInputSchema>
 > {
-  const database = context.database as EmployeeReconciliationDatabase;
+  const database = databaseConnection as EmployeeReconciliationDatabase;
   return defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
       name: 'employee-reconciliation',
@@ -698,7 +700,7 @@ export function createEmployeeReconciliationContribution(
           );
         }
       },
-      contribute: (input) => {
+      contribute: function* (input) {
       const {
         dependencies: commandDependencies,
         source,
@@ -763,14 +765,14 @@ export function createEmployeeReconciliationContribution(
               mapping.log,
             ) === undefined
           ) {
-            context.replaceReconciliationMapping({
+            yield {
+              kind: 'REPLACE_RECONCILIATION_MAPPING',
               entityId: dependencies.entityId,
               log: mapping.log,
               internalId,
-            });
+            };
           }
-          upsertMapping(
-            context.upsertReconciliationMapping,
+          yield upsertMapping(
             dependencies,
             mapping.log,
             internalId,
@@ -795,7 +797,8 @@ export function createEmployeeReconciliationContribution(
           internalId,
           parsed.desiredProjection,
         );
-        context.upsertDesiredProjection({
+        yield {
+          kind: 'UPSERT_DESIRED_PROJECTION',
           entityId: dependencies.entityId,
           desired: {
             log: parsed.log,
@@ -804,18 +807,18 @@ export function createEmployeeReconciliationContribution(
             projection: parsed.desiredProjection,
             sourcePresent: true,
           },
-        });
+        };
       }
-      context.markDesiredProjectionsAbsent({
+      yield {
+        kind: 'MARK_DESIRED_PROJECTIONS_ABSENT',
         entityId: dependencies.entityId,
         sourceSystemId: dependencies.sourceSystemId,
         targetSystemId: dependencies.targetSystemId,
         pollingRunId: input.sourcePollingRunId,
         presentExternalIds: source.map(({ log }) => log.external_id),
-      });
+      };
 
-      archiveSupersededReconciliationMappings(
-        context.archiveSupersededReconciliationMappings,
+      yield archiveSupersededReconciliationMappings(
         dependencies,
         allRecords,
         resolvedMappings,
@@ -837,8 +840,7 @@ export function createEmployeeReconciliationContribution(
         : 'SUCCESS';
 
       for (const parsed of allRecords) {
-        markSyncLogsState(
-          context.markSyncLogsState,
+        yield markSyncLogsState(
           [parsed.log],
           outcomes.get(parsed.log.id) ?? 'UNMAPPED',
         );
@@ -1105,20 +1107,20 @@ function setOutcome(
 }
 
 function upsertMapping(
-  upsert: SyncPersistenceContributionContext['upsertReconciliationMapping'],
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   internalId: string,
   state: ReconciliationState,
-): void {
-  upsert({
+): UpsertReconciliationMappingCommand {
+  return {
+    kind: 'UPSERT_RECONCILIATION_MAPPING',
     entityId: dependencies.entityId,
     mapping: {
       log,
       internalId,
       state,
     },
-  });
+  };
 }
 
 function materialiseEmployeeIdentity(
@@ -1211,9 +1213,6 @@ function findUnmappedIdentity(
 }
 
 function archiveSupersededReconciliationMappings(
-  archive: SyncPersistenceContributionContext[
-    'archiveSupersededReconciliationMappings'
-  ],
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   desiredMappings: Map<string, Array<{
@@ -1222,13 +1221,14 @@ function archiveSupersededReconciliationMappings(
     state: ReconciliationState;
   }>>,
   outcomes: Map<string, ReconciliationState>,
-): void {
-  archive({
+): ArchiveSupersededReconciliationMappingsCommand {
+  return {
+    kind: 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS',
     entityId: dependencies.entityId,
     logs: records.map(({ log }) => log),
     desiredMappings,
     outcomes,
-  });
+  };
 }
 
 function validateSyncPolicy(
@@ -1286,14 +1286,14 @@ function hasOtherMappedExternalRecord(
 }
 
 function markSyncLogsState(
-  mark: SyncPersistenceContributionContext['markSyncLogsState'],
   logs: PersistedSyncLog[],
   state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
-): void {
-  mark({
+): MarkSyncLogsStateCommand {
+  return {
+    kind: 'MARK_SYNC_LOGS_STATE',
     logs,
     state,
-  });
+  };
 }
 
 function validateReconciliationInterval(intervalMs: number): void {

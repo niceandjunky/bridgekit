@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   createPersonEmployeeActionOperationRegistry,
 } from './learning/entities/employee.js';
@@ -20,10 +20,10 @@ const personEmployeeRegistry = createContractRegistry(
 describe('System contribution registry', () => {
   it('declares all domain Sync persistence contributions once', () => {
     const composition =
-      bridgekitSystemContribution.syncPersistenceContributions!({
-        database: {} as never,
-        execute: vi.fn(),
-      });
+      bridgekitSystemContribution.syncPersistenceContributions!(
+        {} as never,
+        { kind: 'SYNC_PERSISTENCE_CONTRIBUTION' },
+      );
 
     expect(composition.contributions?.map(({ kind, name }) => ({
       kind,

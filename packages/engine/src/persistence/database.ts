@@ -80,6 +80,8 @@ import type {
   SyncPersistenceBootstrapRefreshInspection,
   SyncPersistenceCommand,
   SyncPersistenceContributionRegistration,
+  SyncPersistenceContributionOutcome,
+  SyncPersistenceContributionEffect,
   SyncPersistenceContributionContext,
   SyncPersistenceContributions,
   SyncPersistenceModule,
@@ -1197,6 +1199,25 @@ const internalSyncPersistenceExecutors = new WeakMap<
   (command: SyncPersistenceCommand) => InternalSyncPersistenceResult
 >();
 
+function isSyncPersistenceContributionEffect(
+  value: unknown,
+): value is SyncPersistenceContributionEffect {
+  if (typeof value !== 'object' || value === null) return false;
+  switch ((value as { kind?: unknown }).kind) {
+    case 'RECORD_DESIRE_OBSERVATION':
+    case 'MARK_DESIRED_PROJECTIONS_ABSENT':
+    case 'UPSERT_DESIRED_PROJECTION':
+    case 'UPSERT_RECONCILIATION_MAPPING':
+    case 'REPLACE_RECONCILIATION_MAPPING':
+    case 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS':
+    case 'MARK_SYNC_LOGS_STATE':
+    case 'REPLACE_MAPPING':
+      return true;
+    default:
+      return false;
+  }
+}
+
 export function executeSyncPersistenceCommand(
   persistence: SyncPersistenceModule,
   command: MarkDesiredProjectionsAbsentCommand,
@@ -1255,29 +1276,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       (command) => this.#execute(command),
     );
     const context: SyncPersistenceContributionContext = {
-      database: persistence as SyncPersistenceContributionContext['database'],
-      recordDesireObservation: (input) =>
-        this.#execute({ kind: 'RECORD_DESIRE_OBSERVATION', ...input }),
-      markDesiredProjectionsAbsent: (input) =>
-        this.#execute({ kind: 'MARK_DESIRED_PROJECTIONS_ABSENT', ...input }),
-      upsertDesiredProjection: (input) =>
-        this.#execute({ kind: 'UPSERT_DESIRED_PROJECTION', ...input }),
-      upsertReconciliationMapping: (input) =>
-        this.#execute({ kind: 'UPSERT_RECONCILIATION_MAPPING', ...input }),
-      replaceReconciliationMapping: (input) =>
-        this.#execute({
-          kind: 'REPLACE_RECONCILIATION_MAPPING',
-          ...input,
-        }),
-      archiveSupersededReconciliationMappings: (input) =>
-        this.#execute({
-          kind: 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS',
-          ...input,
-        }),
-      markSyncLogsState: (input) =>
-        this.#execute({ kind: 'MARK_SYNC_LOGS_STATE', ...input }),
-      replaceMapping: (input) =>
-        this.#execute({ kind: 'REPLACE_MAPPING', ...input }),
+      kind: 'SYNC_PERSISTENCE_CONTRIBUTION',
     };
     const contributions = typeof contributionsProvider === 'function'
       ? contributionsProvider(
@@ -1906,7 +1905,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(
-    command: ApplySyncContributionCommand<Input, Invariant>,
+    command: ApplySyncContributionCommand<Input>,
   ): SyncPersistenceContributionCommandResult<Invariant>;
   #execute(
     command: Exclude<
@@ -2236,7 +2235,35 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       return this.database.transaction(() => {
         let outcome;
         try {
-          outcome = contribution.apply(command.input);
+          const execution = contribution.apply(command.input);
+          if (
+            typeof (execution as Partial<Generator>).next === 'function'
+          ) {
+            const iterator = execution as Generator<
+              SyncPersistenceContributionEffect,
+              SyncPersistenceContributionOutcome,
+              SyncPersistenceOccurrenceResult
+              | SyncPersistenceDesireObservationResult
+              | SyncPersistenceAbsentProjectionsResult
+            >;
+            let step = iterator.next();
+            while (!step.done) {
+              if (!isSyncPersistenceContributionEffect(step.value)) {
+                throw new SyncPersistenceCommandError(
+                  'CONTRIBUTION_FAILED',
+                  `Sync contribution ${command.contribution} returned an ` +
+                    'inapplicable effect',
+                );
+              }
+              step = iterator.next(this.#execute(step.value) as
+                | SyncPersistenceOccurrenceResult
+                | SyncPersistenceDesireObservationResult
+                | SyncPersistenceAbsentProjectionsResult);
+            }
+            outcome = step.value;
+          } else {
+            outcome = execution;
+          }
         } catch (error) {
           const message = error instanceof Error
             ? error.message
@@ -2294,6 +2321,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               syncRunId?: unknown;
               recordCount?: unknown;
               reviewCount?: unknown;
+              processName?: unknown;
             };
           const invariant = outcome.invariant as {
             recordCount?: unknown;
@@ -2302,7 +2330,8 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           if (
             evidence.transactionId !==
               outcome.effects.recordSyncProcess.transactionId ||
-            evidence.processName !== 'hr-employees-learning' ||
+            typeof processPayload.processName !== 'string' ||
+            evidence.processName !== processPayload.processName ||
             evidence.state !== outcome.state ||
             evidence.syncRunId !== processPayload.syncRunId ||
             evidence.recordCount !== processPayload.recordCount ||
@@ -2317,6 +2346,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             );
           }
         }
+
         if (outcome.effects?.completeReconciliation !== undefined) {
           if (command.kind !== 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION') {
             throw new SyncPersistenceCommandError(

@@ -21,6 +21,9 @@ import {
 import type {
   SyncPersistenceContributionsFactory,
 } from '../contracts/sync-persistence.js';
+import {
+  composeSyncPersistenceContributionFactories,
+} from '../contracts/sync-persistence.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 
@@ -202,11 +205,9 @@ export async function runSyncScheduleWorker(
       dbPath,
       undefined,
       undefined,
-      (_database, context) => ({
-        contributions: syncPersistenceContributions.flatMap(
-          (factory) => factory(context).contributions ?? [],
-        ),
-      }),
+      composeSyncPersistenceContributionFactories(
+        syncPersistenceContributions,
+      ),
     );
     const processBootstrap =
       data?.systemConnections === undefined ||
