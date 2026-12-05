@@ -143,6 +143,10 @@ export type {
   SyncPersistenceCommandErrorCode,
   SyncPersistenceBootstrapInspection,
   InspectSyncBootstrapInput,
+  RequestManualSyncRunInput,
+  AcceptedManualSyncRunRequest,
+  RejectedManualSyncRunRequest,
+  ManualSyncRunRequest,
   SyncPersistenceOccurrenceResult,
   SyncPersistenceContributionCommandResult,
   SyncPersistenceDesireObservationResult,
@@ -174,6 +178,8 @@ export {
   SyncBootstrapOperatorService,
 } from './sync/bootstrap-operator.js';
 export type * from './sync/bootstrap-operator.js';
+export { SyncScheduleService } from './sync/schedule.js';
+export type { SyncScheduleClaimOptions } from './sync/schedule.js';
 
 export {
   syncRecurrenceSchema,

@@ -871,6 +871,32 @@ export interface InspectSyncBootstrapInput {
   bootstrapRunId?: string;
 }
 
+export interface RequestManualSyncRunInput {
+  processName: string;
+  requestedAt?: Date;
+}
+
+export interface AcceptedManualSyncRunRequest {
+  accepted: true;
+  status: 'ACCEPTED';
+  processName: string;
+  runId: string;
+  triggerId: string;
+  scheduledOccurrenceAt: string;
+}
+
+export interface RejectedManualSyncRunRequest {
+  accepted: false;
+  status: 'REJECTED';
+  processName: string;
+  reason: 'SCHEDULE_DISABLED' | 'BOOTSTRAP_REQUIRED' | 'ACTIVE_RUN';
+  activeRunId?: string;
+}
+
+export type ManualSyncRunRequest =
+  | AcceptedManualSyncRunRequest
+  | RejectedManualSyncRunRequest;
+
 export interface SyncPersistenceOccurrenceResult {
   kind:
     | SyncPersistenceLifecycleCommand['kind']
@@ -1006,6 +1032,12 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
+  requestManualSyncRun(
+    input: RequestManualSyncRunInput,
+  ): ManualSyncRunRequest;
+  requestSyncRun(
+    input: RequestManualSyncRunInput,
+  ): ManualSyncRunRequest;
   resolveCanonicalIdentity(
     entityId: string,
     systemId: string,

@@ -9,6 +9,10 @@ import {
   type SyncScheduleDefinition,
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
+import type {
+  ManualSyncRunRequest,
+  RequestManualSyncRunInput,
+} from '../contracts/sync-persistence.js';
 
 interface ScheduleRow {
   process_name: string;
@@ -160,7 +164,7 @@ export class SyncScheduleService {
         schedule.timeZone,
         occurrenceAt,
       ).toISOString();
-      return this.persistOccurrence(
+      const run = this.persistOccurrence(
         schedule,
         {
           occurrenceAt: occurrenceAt.toISOString(),
@@ -170,6 +174,7 @@ export class SyncScheduleService {
           nextDueAt,
         },
       );
+      return this.toClaim(run);
     })();
   }
 
@@ -204,6 +209,63 @@ export class SyncScheduleService {
     return this.loadScheduleOrThrow(processName);
   }
 
+  public requestManualRun(
+    processName: string,
+    now = new Date(),
+  ): ManualSyncRunRequest {
+    return this.database.transaction(() => {
+      const schedule = this.loadScheduleOrThrow(processName);
+      if (this.requiresBootstrap(processName)) {
+        return {
+          accepted: false,
+          status: 'REJECTED',
+          processName,
+          reason: 'BOOTSTRAP_REQUIRED',
+        };
+      }
+      if (!schedule.enabled) {
+        return {
+          accepted: false,
+          status: 'REJECTED',
+          processName,
+          reason: 'SCHEDULE_DISABLED',
+        };
+      }
+      if (schedule.activeRunId !== undefined) {
+        return {
+          accepted: false,
+          status: 'REJECTED',
+          processName,
+          reason: 'ACTIVE_RUN',
+          activeRunId: schedule.activeRunId,
+        };
+      }
+
+      const occurrenceAt = now.toISOString();
+      const run = this.persistOccurrence(schedule, {
+        occurrenceAt,
+        sourceKind: 'manual',
+      });
+      return {
+        accepted: true,
+        status: 'ACCEPTED',
+        processName,
+        runId: run.id,
+        triggerId: run.trigger_id,
+        scheduledOccurrenceAt: run.scheduled_occurrence_at,
+      };
+    })();
+  }
+
+  public requestRun(
+    input: RequestManualSyncRunInput,
+  ): ManualSyncRunRequest {
+    return this.requestManualRun(
+      input.processName,
+      input.requestedAt,
+    );
+  }
+
   public runNow(
     processName: string,
     owner: string,
@@ -236,7 +298,7 @@ export class SyncScheduleService {
       }
 
       const occurrenceAt = now.toISOString();
-      return this.persistOccurrence(
+      const run = this.persistOccurrence(
         schedule,
         {
           occurrenceAt,
@@ -245,6 +307,7 @@ export class SyncScheduleService {
           leaseExpiresAt,
         },
       );
+      return this.toClaim(run);
     })();
   }
 
@@ -512,11 +575,11 @@ export class SyncScheduleService {
     occurrence: {
       occurrenceAt: string;
       sourceKind: 'schedule' | 'manual';
-      owner: string;
-      leaseExpiresAt: string;
+      owner?: string;
+      leaseExpiresAt?: string;
       nextDueAt?: string;
     },
-  ): SyncRunClaim {
+  ): RunRow {
     const sourceId =
       `${occurrence.sourceKind}:${schedule.processName}:`
       + occurrence.occurrenceAt;
@@ -575,28 +638,30 @@ export class SyncScheduleService {
           attempts,
           lease_owner,
           lease_expires_at
-        ) VALUES (?, ?, ?, ?, 'PENDING_POLL', 1, ?, ?)
+        ) VALUES (?, ?, ?, ?, 'PENDING_POLL', ?, ?, ?)
       `).run(
         runId,
         schedule.processName,
         occurrence.occurrenceAt,
         trigger.id,
-        occurrence.owner,
-        occurrence.leaseExpiresAt,
+        occurrence.owner === undefined ? 0 : 1,
+        occurrence.owner ?? null,
+        occurrence.leaseExpiresAt ?? null,
       );
     } else {
       this.database.prepare(`
         UPDATE sync_runs
         SET phase = 'PENDING_POLL',
-            attempts = attempts + 1,
+            attempts = attempts + ?,
             lease_owner = ?,
             lease_expires_at = ?,
             error_message = NULL,
             updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(
-        occurrence.owner,
-        occurrence.leaseExpiresAt,
+        occurrence.owner === undefined ? 0 : 1,
+        occurrence.owner ?? null,
+        occurrence.leaseExpiresAt ?? null,
         runId,
       );
     }
@@ -613,11 +678,11 @@ export class SyncScheduleService {
       occurrence.nextDueAt ?? null,
       occurrence.occurrenceAt,
       runId,
-      occurrence.owner,
-      occurrence.leaseExpiresAt,
+      occurrence.owner ?? null,
+      occurrence.leaseExpiresAt ?? null,
       schedule.processName,
     );
-    return this.toClaim(this.loadRunOrThrow(runId));
+    return this.loadRunOrThrow(runId);
   }
 
   private toClaim(row: RunRow): SyncRunClaim {

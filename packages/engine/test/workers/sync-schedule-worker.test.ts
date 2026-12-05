@@ -87,6 +87,46 @@ const definition = {
 };
 
 describe('SyncScheduleWorker', () => {
+  it('claims and processes a durably requested manual occurrence', async () => {
+    const { database, service } = createContext();
+    service.register(definition, new Date('2026-01-10T10:00:00.000Z'));
+    const requested = database.sync.requestManualSyncRun({
+      processName: definition.processName,
+      requestedAt: new Date('2026-01-10T10:30:00.000Z'),
+    });
+    if (!requested.accepted) {
+      throw new Error('Expected the manual request to be accepted');
+    }
+    const processClaim = vi.fn(async (claim: SyncRunClaim) => {
+      return await completeClaimLifecycle(database, claim, 'manual-request');
+    });
+    const worker = new SyncScheduleWorker(service, [definition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T10:31:00.000Z'),
+      processClaim,
+    });
+
+    await expect(worker.run()).resolves.toBe(1);
+
+    expect(processClaim).toHaveBeenCalledOnce();
+    expect(processClaim.mock.calls[0]?.[0]).toMatchObject({
+      id: requested.runId,
+      triggerId: requested.triggerId,
+      scheduledOccurrenceAt: requested.scheduledOccurrenceAt,
+      attempts: 1,
+      leaseOwner: 'worker-a',
+    });
+    expect(database.prepare(`
+      SELECT phase, lease_owner, lease_expires_at
+      FROM sync_runs
+      WHERE id = ?
+    `).get(requested.runId)).toEqual({
+      phase: 'ACTIONS_READY',
+      lease_owner: 'worker-a',
+      lease_expires_at: '2026-01-10T10:36:00.000Z',
+    });
+  });
+
   it('advances a claimed run through durable Sync lifecycle commands', async () => {
     const { database, service } = createContext();
     database.exec(`
