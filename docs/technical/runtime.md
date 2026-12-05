@@ -209,8 +209,9 @@ npm run sync --workspace @niceandjunky/bridgekit-example -- \
 Use `bootstrap reject` for every unselected candidate in a multi-candidate
 case. Use `bootstrap classify` with `--classification UNMANAGED` for an
 eligible Destination-only record. Every review command requires the exact
-snapshot IDs, reviewer, and reason; use the inspected `--revision` when
-available to reject concurrent or stale work.
+snapshot IDs, reviewer, and reason. The Operator Service always submits an
+authoritative inspection revision. Supply the displayed `--revision` when the
+command must also prove it was based on that earlier terminal inspection.
 
 ### Apply and verify Bootstrap activation
 
@@ -257,6 +258,56 @@ against retained Learning candidates, and persists TAR Actions plus review
 outcomes without routine Learning polling. This is one Client Project
 contribution; the generic lifecycle is described by the
 [Poll & Sync guide](./polling-and-sync.md).
+
+### Inspect worker-owned stages
+
+Use IDs and state, not direct mutations, to follow a worker lifecycle. For a
+claimed Sync occurrence, inspect its Poll Run and Reconciliation Run:
+
+```sql
+SELECT id, process_name, phase, lease_owner, lease_expires_at, attempts,
+       completed_at, error_message
+FROM sync_runs
+ORDER BY created_at DESC
+LIMIT 10;
+
+SELECT id, system_id, entity_id, status, record_count,
+       completed_at, error_message
+FROM polling_runs
+ORDER BY started_at DESC
+LIMIT 10;
+
+SELECT id, source_system_id, target_system_id, entity_id, status,
+       matched_count, unmapped_count, pending_manual_review_count,
+       completed_at, status_message
+FROM reconciliation_runs
+ORDER BY started_at DESC
+LIMIT 10;
+```
+
+Follow Trigger Processing into the durable Action and Result:
+
+```sql
+SELECT id, source_system, event_type, status, processing_attempts,
+       processing_error
+FROM triggers
+ORDER BY created_at DESC
+LIMIT 10;
+
+SELECT action.transaction_id, action.action_index, action.target_system,
+       action.operation, action.status AS action_status,
+       action.delivery_attempts, result.status AS result_status,
+       result.message
+FROM actions AS action
+LEFT JOIN results AS result
+  ON result.transaction_id = action.transaction_id
+ AND result.action_index = action.action_index
+ORDER BY action.updated_at DESC
+LIMIT 10;
+```
+
+These examples only inspect progress. Lease renewal, Trigger Processing, Action
+Delivery, retry, and Result changes remain worker-owned.
 
 A normal sync treats only a complete HR snapshot as authoritative for Employee
 absence. Employees missing from that snapshot with an active Learning mapping

@@ -92,9 +92,11 @@ JSON and exit behavior, and practical schedule/Bootstrap examples, use the
 ## Bootstrap review safety
 
 Copy the Bootstrap Run ID, source and target snapshot IDs, and revision from the
-same current `status` output. Review commands require a reviewer and non-blank
-reason. They reject stale revisions or evidence rather than applying a decision
-to newer state.
+same current `status` output when the command must be tied to that display.
+Review commands require a reviewer and non-blank reason. The Operator Service
+always uses an authoritative revision; an explicitly supplied `--revision`
+adds a check against the earlier display. Stale revisions or evidence are
+rejected rather than applied to newer state.
 
 For direct state inspection, use the
 [read-only APP Database query guide](../../docs/technical/database-queries.md).

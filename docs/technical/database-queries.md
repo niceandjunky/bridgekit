@@ -136,6 +136,17 @@ GROUP BY system_id, entity_id, status
 ORDER BY system_id, entity_id, status;
 ```
 
+Inspect Reconciliation Runs:
+
+```sql
+SELECT id, source_system_id, target_system_id, entity_id, status,
+       matched_count, unmapped_count, pending_manual_review_count,
+       policy_satisfied, status_message, started_at, completed_at
+FROM reconciliation_runs
+ORDER BY started_at DESC
+LIMIT 20;
+```
+
 Inspect reconciliation outcomes without exposing transfer payloads:
 
 ```sql

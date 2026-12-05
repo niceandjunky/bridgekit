@@ -45,7 +45,8 @@ are generic; another Client Project can register a different process name.
 
 ## Output and exit behavior
 
-Human-readable output is the default. Successful commands exit with status `0`.
+Human-readable output is the default. Successful commands exit with status `0`;
+command failures exit with status `1`.
 
 Add `--json` to any command for one JSON document:
 
@@ -53,10 +54,17 @@ Add `--json` to any command for one JSON document:
 {"ok":true,"command":"schedule inspect","processName":"example-sync","result":{}}
 ```
 
-Failures also produce JSON, still exit non-zero, and have this shape:
+Operational failures produce JSON with the attempted command:
 
 ```json
 {"ok":false,"command":"schedule run-now","error":"actionable failure message"}
+```
+
+Argument parsing and route-validation failures happen before a command is
+identified, so `command` is omitted:
+
+```json
+{"ok":false,"error":"Every sync command requires --process <name>"}
 ```
 
 Without `--json`, failures write the error and command usage to standard error.
@@ -359,9 +367,13 @@ require worker retry.
 
 ## Review safety
 
-Copy `source-snapshot-id`, `target-snapshot-id`, run ID, and revision from the
-same current inspection. Every review includes a reviewer and non-blank reason.
-The Engine checks exact evidence identity and rejects stale work.
+Copy `source-snapshot-id`, `target-snapshot-id`, and run ID from the same
+current inspection. Every review includes a reviewer and non-blank reason.
+
+The Operator Service always submits the authoritative inspection revision to
+the Engine. `--revision` is optional presentation input for checking that a
+mutation is still based on an earlier displayed inspection. The Engine checks
+exact evidence identity and rejects stale work either way.
 
 Do not simulate or recover CLI operations with direct `UPDATE`, `INSERT`, or
 `DELETE` statements. Use [read-only APP Database queries](./database-queries.md)

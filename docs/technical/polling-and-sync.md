@@ -89,6 +89,15 @@ Sync Log rows retain one generic record's polling identity, normalized identity
 projection, transfer projection, reconciliation state, and source representation
 needed by the process. Raw payloads are not operator output.
 
+### Reconciliation Run
+
+A Reconciliation Run is one durable comparison of complete snapshot records or
+current identity evidence. It records the Source System, Destination System,
+Canonical Entity Definition, aggregate match and unmapped counts, manual-review
+count, status, and whether the registered policy was satisfied. Its semantic
+result feeds the Action plan for the enclosing Sync Run; it does not deliver
+Actions.
+
 ## Schedule operation
 
 ### Worker claim
@@ -175,13 +184,16 @@ Every decision carries:
 
 - the current Bootstrap Run identity;
 - the exact source and target snapshot IDs;
-- the optional inspected revision;
+- the revision check;
 - a reviewer identity;
 - a non-blank reason.
 
-The Engine rejects stale revision, historical run, changed snapshot evidence,
-invalid phase, or unresolved cases. A refresh can invalidate affected prior
-decisions when identity evidence or transfer proposals changed.
+The Operator Service always submits a revision from its authoritative
+inspection. An operator can pass `--revision` to tie that service call to an
+earlier displayed inspection; without it, the service inspects immediately
+before the mutation. The Engine rejects stale revision, historical run, changed
+snapshot evidence, invalid phase, or unresolved cases. A refresh can invalidate
+affected prior decisions when identity evidence or transfer proposals changed.
 
 Activation requires explicit `--confirm` and the exact reviewed snapshot pair.
 The Engine evaluates the Client Project activation contribution in one durable
