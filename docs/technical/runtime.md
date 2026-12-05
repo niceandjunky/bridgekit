@@ -122,7 +122,7 @@ Pending migrations run at startup. Migration 12 removed obsolete Core shipping m
 [ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). Sync Bootstrap is
 completed through application services: inspect, refresh, review/classify, and
 apply. A Client Project contributes the registered process and domain-specific
-review or activation semantics. Operators must not perform these transitions
+refresh or activation semantics. Operators must not perform these transitions
 through direct Bootstrap status updates, hand-written SQL, or fabricated TAR
 rows. The temporary operator CLI is a presentation adapter over those supported
 services, not a permanent architectural boundary. A future UI must preserve

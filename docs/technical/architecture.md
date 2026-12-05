@@ -305,7 +305,8 @@ Direct SQL is allowed only at the authoritative APP persistence boundary (TAR, A
 - [ADR-0004](../adr/0004-webhook-handler-decomposition.md): webhook decomposition.
 - [ADR-0006](../adr/0006-async-trigger-processing-and-adapter-preparation.md): asynchronous processing and retry ownership.
 - [ADR-0007](../adr/0007-system-connections-and-delivery-drivers.md): System Connections, Action Delivery Drivers, and the Direct-SQL boundary.
-- [ADR-0005](../adr/0005-pluggable-multi-system-architecture.md): Planned polling and reconciliation design.
+- [ADR-0005](../adr/0005-pluggable-multi-system-architecture.md): distinct
+  Planned multi-System identity and administration design.
 - [ADR-0009](../adr/0009-engine-systems-and-drivers-ownership.md): engine, System,
   and Driver ownership plus host contribution and startup seams.
 
