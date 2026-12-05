@@ -427,8 +427,9 @@ export interface SyncPersistenceContributionOutcome {
   invariant: Readonly<Record<string, unknown>>;
 }
 
-const syncPersistenceContributionRegistrationBrand =
-  Symbol('SyncPersistenceContributionRegistration');
+const syncPersistenceContributionRegistrationBrand = Symbol.for(
+  '@niceandjunky/bridgekit-engine:SyncPersistenceContributionRegistration',
+);
 
 export interface SyncPersistenceContributionRegistration {
   readonly [syncPersistenceContributionRegistrationBrand]: true;
