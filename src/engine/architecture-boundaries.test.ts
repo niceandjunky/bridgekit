@@ -18,6 +18,18 @@ const baselinePackageRoot = path.join(repositoryRoot, 'packages/baseline');
 const baselinePackageSourceRoot = path.join(baselinePackageRoot, 'src');
 const clientPackageRoot = path.join(repositoryRoot, 'apps/example');
 const clientPackageSourceRoot = path.join(clientPackageRoot, 'src');
+const syncPersistenceContractPath = path.join(
+  enginePackageSourceRoot,
+  'contracts/sync-persistence.ts',
+);
+const primitiveSyncCommandKinds = collectPrimitiveSyncCommandKinds(
+  readFileSync(syncPersistenceContractPath, 'utf8'),
+);
+const primitiveSyncCommandPrefixes = [
+  'APPLY_',
+  ...[...primitiveSyncCommandKinds].map((kind) =>
+    `${kind.split('_')[0]!}_`),
+];
 
 interface SourceModule {
   relativePath: string;
@@ -123,12 +135,8 @@ function hasPrimitiveSyncContributionDispatch(contents: string): boolean {
       literal === 'applyContribution'
       || (
         literal !== undefined
-        && (
-          literal.startsWith('APPLY_')
-          || /^(?:BEGIN_|COMPLETE_|FAIL_|UPSERT_|MARK_|REPLACE_|ARCHIVE_|LINK_|SET_|RECORD_)/.test(
-            literal,
-          )
-        )
+        && primitiveSyncCommandPrefixes.some((prefix) =>
+          literal.startsWith(prefix))
         && !(
           ts.isStringLiteral(node)
           && allowedKinds.has(node)
@@ -140,9 +148,8 @@ function hasPrimitiveSyncContributionDispatch(contents: string): boolean {
     }
     if (
       ts.isTemplateExpression(node)
-      && /^(?:APPLY_|BEGIN_|COMPLETE_|FAIL_|UPSERT_|MARK_|REPLACE_|ARCHIVE_|LINK_|SET_|RECORD_)/.test(
-        node.head.text,
-      )
+      && primitiveSyncCommandPrefixes.some((prefix) =>
+        node.head.text.startsWith(prefix))
     ) {
       found = true;
       return;
@@ -152,6 +159,46 @@ function hasPrimitiveSyncContributionDispatch(contents: string): boolean {
 
   inspectDispatches(sourceFile);
   return found;
+}
+
+function collectPrimitiveSyncCommandKinds(contents: string): Set<string> {
+  const sourceFile = ts.createSourceFile(
+    'sync-persistence.ts',
+    contents,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const kinds = new Set<string>();
+
+  function visit(node: ts.Node): void {
+    if (
+      ts.isPropertySignature(node)
+      && ts.isIdentifier(node.name)
+      && node.name.text === 'kind'
+      && node.type !== undefined
+    ) {
+      collectStringLiterals(node.type);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  function collectStringLiterals(node: ts.Node): void {
+    if (ts.isIndexedAccessTypeNode(node)) {
+      return;
+    }
+    if (
+      ts.isLiteralTypeNode(node)
+      && ts.isStringLiteral(node.literal)
+    ) {
+      kinds.add(node.literal.text);
+      return;
+    }
+    ts.forEachChild(node, collectStringLiterals);
+  }
+
+  visit(sourceFile);
+  return kinds;
 }
 
 function relative(filePath: string, relativeRoot = sourceRoot): string {
@@ -640,14 +687,16 @@ describe('architecture boundaries', () => {
       true,
       true,
     ]);
+    expect([...primitiveSyncCommandKinds].filter((kind) =>
+      !hasPrimitiveSyncContributionDispatch(
+        `const command = { kind: '${kind}' };`,
+      )
+    )).toEqual([]);
   });
 
   it('does not expose a generic Sync command executor', () => {
     const syncPersistenceSource = readFileSync(
-      path.join(
-        enginePackageSourceRoot,
-        'contracts/sync-persistence.ts',
-      ),
+      syncPersistenceContractPath,
       'utf8',
     );
     const moduleStart = syncPersistenceSource.indexOf(
