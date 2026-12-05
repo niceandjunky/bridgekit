@@ -18,6 +18,10 @@ const baselinePackageRoot = path.join(repositoryRoot, 'packages/baseline');
 const baselinePackageSourceRoot = path.join(baselinePackageRoot, 'src');
 const clientPackageRoot = path.join(repositoryRoot, 'apps/example');
 const clientPackageSourceRoot = path.join(clientPackageRoot, 'src');
+const syncPersistenceContractPath = path.join(
+  enginePackageSourceRoot,
+  'contracts/sync-persistence.ts',
+);
 
 interface SourceModule {
   relativePath: string;
@@ -65,6 +69,141 @@ function extractImports(contents: string): string[] {
     }
   }
   return [...imports];
+}
+
+function hasPrimitiveSyncContributionDispatch(contents: string): boolean {
+  const sourceFile = ts.createSourceFile(
+    'sync-contribution.ts',
+    contents,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const allowedKinds = new Set<ts.StringLiteral>();
+
+  function collectRegistrationKinds(node: ts.Node): void {
+    if (
+      ts.isCallExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'defineSyncPersistenceContribution'
+    ) {
+      const definition = node.arguments[0];
+      if (definition !== undefined && ts.isObjectLiteralExpression(definition)) {
+        const kind = definition.properties.find(
+          (property): property is ts.PropertyAssignment =>
+            ts.isPropertyAssignment(property)
+            && ts.isIdentifier(property.name)
+            && property.name.text === 'kind',
+        )?.initializer;
+        if (
+          kind !== undefined
+          && ts.isStringLiteral(kind)
+          && kind.text.startsWith('APPLY_SYNC_')
+        ) {
+          allowedKinds.add(kind);
+        }
+      }
+    }
+    ts.forEachChild(node, collectRegistrationKinds);
+  }
+
+  collectRegistrationKinds(sourceFile);
+
+  let found = false;
+  function inspectDispatches(node: ts.Node): void {
+    if (
+      ts.isIdentifier(node)
+      && node.text === 'applyContribution'
+    ) {
+      found = true;
+      return;
+    }
+    const literal = ts.isStringLiteral(node)
+      ? node.text
+      : ts.isNoSubstitutionTemplateLiteral(node)
+        ? node.text
+        : undefined;
+    if (
+      literal === 'applyContribution'
+      || (
+        literal !== undefined
+        && primitiveSyncCommandPrefixes.some((prefix) =>
+          literal.startsWith(prefix))
+        && !(
+          ts.isStringLiteral(node)
+          && allowedKinds.has(node)
+        )
+      )
+    ) {
+      found = true;
+      return;
+    }
+    if (
+      ts.isTemplateExpression(node)
+      && primitiveSyncCommandPrefixes.some((prefix) =>
+        node.head.text.startsWith(prefix))
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, inspectDispatches);
+  }
+
+  inspectDispatches(sourceFile);
+  return found;
+}
+
+function collectPrimitiveSyncCommandKinds(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+): Set<string> {
+  const sourceFile = program.getSourceFile(syncPersistenceContractPath);
+  if (sourceFile === undefined) {
+    throw new Error('Missing Sync persistence contract source');
+  }
+  const commandAlias = sourceFile.statements.find(
+    (statement): statement is ts.TypeAliasDeclaration =>
+      ts.isTypeAliasDeclaration(statement)
+      && statement.name.text === 'SyncPersistenceCommand',
+  );
+  if (commandAlias === undefined) {
+    throw new Error('Missing SyncPersistenceCommand type');
+  }
+  const commandType = checker.getTypeFromTypeNode(commandAlias.type);
+  const kinds = new Set<string>();
+
+  for (const member of commandType.isUnion()
+    ? commandType.types
+    : [commandType]) {
+    const kindProperty = checker.getPropertyOfType(member, 'kind');
+    if (kindProperty === undefined) {
+      throw new Error('Sync persistence command has no kind discriminant');
+    }
+    const kindType = checker.getTypeOfSymbolAtLocation(
+      kindProperty,
+      commandAlias,
+    );
+    collectStringLiteralTypes(kindType);
+  }
+
+  function collectStringLiteralTypes(type: ts.Type): void {
+    if (type.isUnion()) {
+      for (const member of type.types) {
+        collectStringLiteralTypes(member);
+      }
+      return;
+    }
+    if (type.flags & ts.TypeFlags.StringLiteral) {
+      kinds.add((type as ts.StringLiteralType).value);
+      return;
+    }
+    throw new Error(
+      `Sync persistence command kind is not a string literal: ` +
+        checker.typeToString(type),
+    );
+  }
+
+  return kinds;
 }
 
 function relative(filePath: string, relativeRoot = sourceRoot): string {
@@ -192,6 +331,15 @@ const engineTypeScriptProgram = ts.createProgram(
   parsedEngineConfiguration.options,
 );
 const engineTypeScriptChecker = engineTypeScriptProgram.getTypeChecker();
+const primitiveSyncCommandKinds = collectPrimitiveSyncCommandKinds(
+  engineTypeScriptProgram,
+  engineTypeScriptChecker,
+);
+const primitiveSyncCommandPrefixes = [
+  'APPLY_',
+  ...[...primitiveSyncCommandKinds].map((kind) =>
+    `${kind.split('_')[0]!}_`),
+];
 
 beforeAll(() => {
   execFileSync(
@@ -249,11 +397,55 @@ describe('package exports', () => {
 
     expect(rootManifest.scripts['package:smoke'])
       .toBe('node scripts/package-smoke.ts');
+    expect(rootManifest.scripts.test).toContain(
+      "--exclude 'src/__tests__/package-*.test.ts'",
+    );
+    expect(rootManifest.scripts['test:run']).toContain(
+      "--exclude 'src/__tests__/package-*.test.ts'",
+    );
+    expect(rootManifest.scripts['test:package']).toBe(
+      "MOCK_OUTBOUND=true vitest run --maxWorkers=1 " +
+      'src/__tests__/package-install.e2e.test.ts ' +
+      'src/__tests__/package-boundaries.test.ts',
+    );
     expect(workflow).toContain("node-version: ['22', '24', '26']");
     expect(workflow).toContain('actions/checkout@v5');
     expect(workflow).toContain('actions/setup-node@v5');
     expect(workflow).toContain('npm run package:smoke');
+    expect(workflow).toContain('npm run lint');
+    expect(workflow).toContain('npm run type-check');
+    expect(workflow).toContain('npm run architecture:check');
+    expect(workflow).toContain(
+      'MOCK_OUTBOUND=true npm run test:run -- --maxWorkers=1',
+    );
+    expect(workflow).toContain('npm run test:e2e');
+    expect(workflow).toContain(
+      'MOCK_OUTBOUND=true npm run test:package',
+    );
     expect(workflow).not.toMatch(/npm\s+(?:publish|dist-tag)/);
+  });
+
+  it('keeps primitive Sync command types off the Engine package root', () => {
+    const engineIndex = readFileSync(
+      path.join(enginePackageSourceRoot, 'index.ts'),
+      'utf8',
+    );
+    const primitiveCommandTypes = [
+      'ApplySyncContributionCommand',
+      'ApplySyncContributionCommandKind',
+      'BeginReconciliationCommand',
+      'CompleteReconciliationCommand',
+      'CompleteSyncClaimCommand',
+      'SyncPersistenceBootstrapCommand',
+      'SyncPersistenceLifecycleCommand',
+      'SyncPersistenceCommand',
+      'ImmediateSyncPersistenceCommand',
+      'ImmediateSyncBootstrapCommand',
+    ];
+
+    expect(primitiveCommandTypes.filter((name) =>
+      new RegExp(`\\b${name}\\b`).test(engineIndex)
+    )).toEqual([]);
   });
 
   it('bundles the private Client Project for the compatibility CLI', () => {
@@ -448,6 +640,93 @@ describe('architecture boundaries', () => {
     );
 
     expect(violations).toEqual([]);
+  });
+
+  it('keeps DatabaseConnection out of Client and worker seams', () => {
+    const hostPersistenceRoots = [
+      'systems/app/entity-persistence.ts',
+      'systems/app/migrations/',
+    ];
+    const clientSeams = clientPackageModules.filter(({ relativePath }) =>
+      relativePath.startsWith('systems/')
+      && !hostPersistenceRoots.some((root) =>
+        relativePath.startsWith(root)));
+    const workerSeams = enginePackageModules.filter(({ relativePath }) =>
+      relativePath.startsWith('workers/')
+      || relativePath.includes('worker-contribution'));
+    const violations = [...clientSeams, ...workerSeams]
+      .filter(({ contents }) => /\bDatabaseConnection\b/.test(contents))
+      .map(({ relativePath }) => relativePath);
+
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps Client Sync contributions on semantic effects', () => {
+    const contributionModules = clientPackageModules.filter(
+      ({ contents }) => contents.includes('defineSyncPersistenceContribution'),
+    );
+    const primitiveCommandImports =
+      /import[\s\S]*?\b(?:\w*Sync\w*Command|\w*PersistenceCommand)\b[\s\S]*?from\s+['"]@niceandjunky\/bridgekit-engine['"]/;
+    const violations = contributionModules
+      .flatMap(({ relativePath, contents }) => [
+        ...(primitiveCommandImports.test(contents)
+          ? [`${relativePath} imports a primitive Sync command type`]
+          : []),
+        ...(hasPrimitiveSyncContributionDispatch(contents)
+          ? [`${relativePath} emits a primitive Sync command`]
+          : []),
+      ]);
+
+    expect(violations).toEqual([]);
+  });
+
+  it('detects aliased and raw primitive Sync contribution dispatch', () => {
+    const samples = [
+      `
+        defineSyncPersistenceContribution({
+          kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+        });
+      `,
+      `
+        const { applyContribution } = sync;
+        applyContribution('APPLY_SYNC_PROCESS_CONTRIBUTION');
+      `,
+      `const command = { kind: 'COMPLETE_SYNC_CLAIM' };`,
+      `const command = { kind: \`APPLY_CUSTOM_COMMAND\` };`,
+    ];
+
+    expect(samples.map(hasPrimitiveSyncContributionDispatch)).toEqual([
+      false,
+      true,
+      true,
+      true,
+    ]);
+    expect([...primitiveSyncCommandKinds].filter((kind) =>
+      !hasPrimitiveSyncContributionDispatch(
+        `const command = { kind: '${kind}' };`,
+      )
+    )).toEqual([]);
+  });
+
+  it('does not expose a generic Sync command executor', () => {
+    const syncPersistenceSource = readFileSync(
+      syncPersistenceContractPath,
+      'utf8',
+    );
+    const moduleStart = syncPersistenceSource.indexOf(
+      'export interface SyncPersistenceModule {',
+    );
+    const moduleEnd = syncPersistenceSource.indexOf(
+      'export interface SyncPersistenceConnection {',
+      moduleStart,
+    );
+    const publicModule = syncPersistenceSource.slice(moduleStart, moduleEnd);
+
+    expect(moduleStart).toBeGreaterThan(-1);
+    expect(moduleEnd).toBeGreaterThan(moduleStart);
+    expect(publicModule).not.toMatch(
+      /\b(?:execute|executeCommand|applyCommand|applyContribution|command)\s*\(/,
+    );
   });
 
   it('keeps Cornerstone Drivers on the Baseline transport seam', () => {

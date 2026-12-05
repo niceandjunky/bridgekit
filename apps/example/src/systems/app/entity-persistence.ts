@@ -642,8 +642,7 @@ function requestEmployeeAbsenceFinalization(
   },
 ): void {
   const sync = (database as EmployeeSyncDatabase).sync;
-  sync.applyContribution<EmployeeAbsence, EmployeeAbsenceInvariant>(
-    'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
+  sync.applyFinalizationContribution<EmployeeAbsence, EmployeeAbsenceInvariant>(
     'employee-absence-finalization',
     input.sourceExternalId,
     input,
