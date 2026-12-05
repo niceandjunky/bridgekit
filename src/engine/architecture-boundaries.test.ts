@@ -108,17 +108,41 @@ function hasPrimitiveSyncContributionDispatch(contents: string): boolean {
   let found = false;
   function inspectDispatches(node: ts.Node): void {
     if (
-      ts.isCallExpression(node)
-      && ts.isPropertyAccessExpression(node.expression)
-      && node.expression.name.text === 'applyContribution'
+      ts.isIdentifier(node)
+      && node.text === 'applyContribution'
+    ) {
+      found = true;
+      return;
+    }
+    const literal = ts.isStringLiteral(node)
+      ? node.text
+      : ts.isNoSubstitutionTemplateLiteral(node)
+        ? node.text
+        : undefined;
+    if (
+      literal === 'applyContribution'
+      || (
+        literal !== undefined
+        && (
+          literal.startsWith('APPLY_')
+          || /^(?:BEGIN_|COMPLETE_|FAIL_|UPSERT_|MARK_|REPLACE_|ARCHIVE_|LINK_|SET_|RECORD_)/.test(
+            literal,
+          )
+        )
+        && !(
+          ts.isStringLiteral(node)
+          && allowedKinds.has(node)
+        )
+      )
     ) {
       found = true;
       return;
     }
     if (
-      ts.isStringLiteral(node)
-      && node.text.startsWith('APPLY_SYNC_')
-      && !allowedKinds.has(node)
+      ts.isTemplateExpression(node)
+      && /^(?:APPLY_|BEGIN_|COMPLETE_|FAIL_|UPSERT_|MARK_|REPLACE_|ARCHIVE_|LINK_|SET_|RECORD_)/.test(
+        node.head.text,
+      )
     ) {
       found = true;
       return;
@@ -593,6 +617,29 @@ describe('architecture boundaries', () => {
       ]);
 
     expect(violations).toEqual([]);
+  });
+
+  it('detects aliased and raw primitive Sync contribution dispatch', () => {
+    const samples = [
+      `
+        defineSyncPersistenceContribution({
+          kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+        });
+      `,
+      `
+        const { applyContribution } = sync;
+        applyContribution('APPLY_SYNC_PROCESS_CONTRIBUTION');
+      `,
+      `const command = { kind: 'COMPLETE_SYNC_CLAIM' };`,
+      `const command = { kind: \`APPLY_CUSTOM_COMMAND\` };`,
+    ];
+
+    expect(samples.map(hasPrimitiveSyncContributionDispatch)).toEqual([
+      false,
+      true,
+      true,
+      true,
+    ]);
   });
 
   it('does not expose a generic Sync command executor', () => {
