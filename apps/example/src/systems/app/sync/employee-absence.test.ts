@@ -30,13 +30,12 @@ describe('Employee absence planning', () => {
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database, context) => ({
+      (database) => ({
         bootstrapActivation:
           createEmployeeBootstrapActivationContribution(database),
         contributions:
           bridgekitSystemContribution.syncPersistenceContributions!(
             database,
-            context,
           ).contributions,
       }),
     );
@@ -113,13 +112,12 @@ describe('Employee absence planning', () => {
         ':memory:',
         getPersonEmployeeRegistry(),
         personEmployeeEntityPersistence,
-        (database, context) => ({
+        (database) => ({
           bootstrapActivation:
             createEmployeeBootstrapActivationContribution(database),
           contributions:
             bridgekitSystemContribution.syncPersistenceContributions!(
               database,
-              context,
             ).contributions,
         }),
       );

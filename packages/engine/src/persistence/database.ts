@@ -82,7 +82,6 @@ import type {
   SyncPersistenceContributionRegistration,
   SyncPersistenceContributionOutcome,
   SyncPersistenceContributionEffect,
-  SyncPersistenceContributionContext,
   SyncPersistenceContributions,
   SyncPersistenceModule,
   RefreshSyncBootstrapCommand,
@@ -495,7 +494,6 @@ export type SyncPersistenceContributionsProvider =
   | SyncPersistenceContributions
   | ((
     database: DatabaseConnection,
-    context: SyncPersistenceContributionContext,
   ) => SyncPersistenceContributions);
 
 export interface AppPersistenceOptions {
@@ -1275,14 +1273,8 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       this,
       (command) => this.#execute(command),
     );
-    const context: SyncPersistenceContributionContext = {
-      kind: 'SYNC_PERSISTENCE_CONTRIBUTION',
-    };
     const contributions = typeof contributionsProvider === 'function'
-      ? contributionsProvider(
-          persistence as DatabaseConnection,
-          context,
-        )
+      ? contributionsProvider(persistence as DatabaseConnection)
       : contributionsProvider;
     this.contributions = contributions;
     for (const contribution of contributions.contributions ?? []) {

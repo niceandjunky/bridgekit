@@ -447,21 +447,16 @@ export interface SyncPersistenceContributionRegistration {
   apply(input: unknown): SyncPersistenceContributionExecution;
 }
 
-export interface SyncPersistenceContributionContext {
-  readonly kind: 'SYNC_PERSISTENCE_CONTRIBUTION';
-}
-
 export type SyncPersistenceContributionsFactory = (
   database: DatabaseConnection,
-  context: SyncPersistenceContributionContext,
 ) => SyncPersistenceContributions;
 
 export function composeSyncPersistenceContributionFactories(
   factories: readonly SyncPersistenceContributionsFactory[],
 ): SyncPersistenceContributionsFactory {
-  return (database, context) => {
+  return (database) => {
     const contributions = factories.map((factory) =>
-      factory(database, context));
+      factory(database));
     const bootstrapActivations = contributions.flatMap((composition) => {
       const contribution = composition.bootstrapActivation;
       return contribution === undefined ? [] : [contribution];

@@ -24,11 +24,8 @@ function initializeDatabase(dbPath?: string): DatabaseConnection {
     dbPath,
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
-    (database, context) =>
-      bridgekitSystemContribution.syncPersistenceContributions!(
-        database,
-        context,
-      ),
+    (database) =>
+      bridgekitSystemContribution.syncPersistenceContributions!(database),
   );
 }
 

@@ -87,6 +87,7 @@ const targetRequiredEmployeeSchema = z.object({
 }).passthrough();
 
 const hrEmployeeSyncContributionInputSchema = z.object({
+  processName: z.string().min(1),
   transactionId: z.string().min(1),
   syncRunId: z.string().min(1),
   pollingRunId: z.string().min(1),
@@ -128,6 +129,7 @@ export interface HrEmployeeSyncAction {
 export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
   hrEmployeeSource: HrEmployeeSource;
+  processName?: string;
   syncRunId?: string;
   triggerId?: string;
   allowEmptySnapshot?: boolean;
@@ -170,6 +172,7 @@ export async function processSyncClaim(
     ),
     syncRunId: claim.id,
     triggerId: claim.triggerId,
+    processName: claim.processName,
   });
   signal.throwIfAborted();
   return {
@@ -210,6 +213,7 @@ export async function runHrEmployeeSync(
     'hr-employees-learning-process',
     transactionId,
     {
+      processName: options.processName ?? 'hr-employees-learning',
       transactionId,
       syncRunId,
       pollingRunId: polling.pollingRunId,
@@ -242,9 +246,14 @@ export function createHrEmployeeSyncContribution(
     outcomeSchema: hrEmployeeSyncContributionOutcomeSchema,
     verify: (input, outcome) => {
       const effect = outcome.effects?.recordSyncProcess;
+      const processPayload = effect?.payload;
       if (
         outcome.invariant.transactionId !== input.transactionId ||
         effect?.transactionId !== input.transactionId ||
+        typeof processPayload !== 'object' ||
+        processPayload === null ||
+        !('processName' in processPayload) ||
+        processPayload.processName !== input.processName ||
         effect.sourceSystem !== 'hr' ||
         effect.sourceId !== input.syncRunId ||
         outcome.invariant.recordCount !== input.pollingRecordCount
@@ -766,7 +775,7 @@ export function createHrEmployeeSyncContribution(
           eventType: 'sync-schedule',
           sourceId: input.syncRunId,
           payload: {
-            processName: 'hr-employees-learning',
+            processName: input.processName,
             syncRunId: input.syncRunId,
             status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
             recordCount: input.pollingRecordCount,

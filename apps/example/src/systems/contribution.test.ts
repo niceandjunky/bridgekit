@@ -22,7 +22,6 @@ describe('System contribution registry', () => {
     const composition =
       bridgekitSystemContribution.syncPersistenceContributions!(
         {} as never,
-        { kind: 'SYNC_PERSISTENCE_CONTRIBUTION' },
       );
 
     expect(composition.contributions?.map(({ kind, name }) => ({
