@@ -12,9 +12,6 @@ import {
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
 import {
-  executeSyncPersistenceTestCommand,
-} from '../support/sync-command.js';
-import {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
 } from '../../src/contracts/action-delivery-driver.js';
@@ -73,10 +70,7 @@ describe('ActionDelivery', () => {
   });
 
   function recordDesireObservation(observation: DesireObservation) {
-    return executeSyncPersistenceTestCommand(db.sync, {
-      kind: 'RECORD_DESIRE_OBSERVATION',
-      observation,
-    }).desireObservation;
+    return db.sync.observeDesire(observation).desireObservation;
   }
 
   function linkActionToDesire(identity: DesireActionIdentity) {

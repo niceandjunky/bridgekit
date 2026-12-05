@@ -7,8 +7,7 @@ import type {
   SyncPersistenceContribution,
   SyncPersistenceContributionContext,
   SyncPersistenceModule,
-  UpsertReconciliationMappingCommand,
-  ArchiveSupersededReconciliationMappingsCommand,
+  SyncPersistenceContributionEffect,
 } from '@niceandjunky/bridgekit-engine';
 import {
   defineSyncPersistenceContribution,
@@ -763,7 +762,7 @@ export function createEmployeeReconciliationContribution(
             ) === undefined
           ) {
             yield {
-              kind: 'REPLACE_RECONCILIATION_MAPPING',
+              effect: 'replaceReconciliationMapping',
               entityId: dependencies.entityId,
               log: mapping.log,
               internalId,
@@ -794,7 +793,7 @@ export function createEmployeeReconciliationContribution(
           parsed.desiredProjection,
         );
         yield {
-          kind: 'UPSERT_DESIRED_PROJECTION',
+          effect: 'upsertDesiredProjection',
           entityId: dependencies.entityId,
           desired: {
             log: parsed.log,
@@ -806,7 +805,7 @@ export function createEmployeeReconciliationContribution(
         };
       }
       yield {
-        kind: 'MARK_DESIRED_PROJECTIONS_ABSENT',
+        effect: 'markDesiredProjectionsAbsent',
         entityId: dependencies.entityId,
         sourceSystemId: dependencies.sourceSystemId,
         targetSystemId: dependencies.targetSystemId,
@@ -1107,9 +1106,12 @@ function upsertMapping(
   log: PersistedSyncLog,
   internalId: string,
   state: ReconciliationState,
-): UpsertReconciliationMappingCommand {
+): Extract<
+  SyncPersistenceContributionEffect,
+  { effect: 'upsertReconciliationMapping' }
+> {
   return {
-    kind: 'UPSERT_RECONCILIATION_MAPPING',
+    effect: 'upsertReconciliationMapping',
     entityId: dependencies.entityId,
     mapping: {
       log,
@@ -1217,9 +1219,12 @@ function archiveSupersededReconciliationMappings(
     state: ReconciliationState;
   }>>,
   outcomes: Map<string, ReconciliationState>,
-): ArchiveSupersededReconciliationMappingsCommand {
+): Extract<
+  SyncPersistenceContributionEffect,
+  { effect: 'archiveSupersededReconciliationMappings' }
+> {
   return {
-    kind: 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS',
+    effect: 'archiveSupersededReconciliationMappings',
     entityId: dependencies.entityId,
     logs: records.map(({ log }) => log),
     desiredMappings,

@@ -234,7 +234,7 @@ describe('Sync persistence commands', () => {
       }),
       contribute: function* () {
         const result = yield {
-          kind: 'MARK_SYNC_LOGS_STATE',
+          effect: 'markSyncLogsState',
           logs: [],
           state: 'MAPPED',
         } as const;

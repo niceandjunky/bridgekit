@@ -492,14 +492,30 @@ export function composeSyncPersistenceContributionFactories(
 }
 
 export type SyncPersistenceContributionEffect =
-  | RecordDesireObservationCommand
-  | MarkDesiredProjectionsAbsentCommand
-  | UpsertDesiredProjectionCommand
-  | UpsertReconciliationMappingCommand
-  | ReplaceReconciliationMappingCommand
-  | ArchiveSupersededReconciliationMappingsCommand
-  | MarkSyncLogsStateCommand
-  | ReplaceMappingCommand;
+  | (Omit<RecordDesireObservationCommand, 'kind'> & {
+      effect: 'observeDesire';
+    })
+  | (Omit<MarkDesiredProjectionsAbsentCommand, 'kind'> & {
+      effect: 'markDesiredProjectionsAbsent';
+    })
+  | (Omit<UpsertDesiredProjectionCommand, 'kind'> & {
+      effect: 'upsertDesiredProjection';
+    })
+  | (Omit<UpsertReconciliationMappingCommand, 'kind'> & {
+      effect: 'upsertReconciliationMapping';
+    })
+  | (Omit<ReplaceReconciliationMappingCommand, 'kind'> & {
+      effect: 'replaceReconciliationMapping';
+    })
+  | (Omit<ArchiveSupersededReconciliationMappingsCommand, 'kind'> & {
+      effect: 'archiveSupersededReconciliationMappings';
+    })
+  | (Omit<MarkSyncLogsStateCommand, 'kind'> & {
+      effect: 'markSyncLogsState';
+    })
+  | (Omit<ReplaceMappingCommand, 'kind'> & {
+      effect: 'replaceMapping';
+    });
 
 export type SyncPersistenceContributionEffectResult =
   | SyncPersistenceDesireObservationResult
@@ -1019,10 +1035,6 @@ export interface SyncPersistenceModule {
   observeDesire(
     observation: DesireObservation,
   ): SyncPersistenceDesireObservationResult;
-  recordActionSet(
-    transactionId: string,
-    actions: RecordSyncActionSetCommand['actions'],
-  ): SyncPersistenceOccurrenceResult;
   completeTriggerProcessing(
     input: CompleteSyncTriggerProcessingInput,
   ): void;

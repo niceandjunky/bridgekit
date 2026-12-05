@@ -17,23 +17,14 @@ import {
 import { initializeDatabase } from '../persistence/database.js';
 import { SyncScheduleService } from '../sync/schedule.js';
 import { errorCategory } from '../error-category.js';
-import {
-  type HostContribution,
-  type HostContributionInput,
-  validateHostContribution,
-} from '../contracts/host-contribution.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';
-import {
-  canonicalEntityDefinitionSchema,
-  mappingTransformDefinitionSchema,
-  systemDefinitionSchema,
-  systemEntityContractSchema,
-} from '../contracts/contract-schemas.js';
 import type {
   RegistryConfiguration,
 } from '../contracts/host-contribution.js';
 import {
   composeWorkerContributions,
+  loadWorkerHostContributions,
+  workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
@@ -80,12 +71,7 @@ const syncScheduleWorkerDataSchema = z.object({
   ])).optional(),
   bootstrapProcessModule: z.string().min(1).optional(),
   syncProcessModule: z.string().min(1).optional(),
-  registryConfiguration: z.object({
-    systems: z.array(systemDefinitionSchema),
-    canonicalEntities: z.array(canonicalEntityDefinitionSchema),
-    contracts: z.array(systemEntityContractSchema),
-    transforms: z.array(mappingTransformDefinitionSchema),
-  }).strict().optional(),
+  registryConfiguration: workerRegistryConfigurationSchema.optional(),
   hostContributionModules: z.array(z.string().min(1)).optional(),
 });
 
@@ -210,17 +196,15 @@ export async function runSyncScheduleWorker(
         path.dirname(fileURLToPath(import.meta.url)),
         '../../../.data/app.db',
       );
-    const hostContributions: HostContribution[] = [];
-    for (const moduleReference of data?.hostContributionModules ?? []) {
-      const imported = await import(moduleReference) as {
-        default: unknown;
-      };
-      hostContributions.push(validateHostContribution(
-        imported.default as HostContributionInput,
-        data?.registryConfiguration,
-      ));
-    }
-    const composed = composeWorkerContributions(hostContributions);
+    const hostContributions = await loadWorkerHostContributions(
+      data?.hostContributionModules ?? [],
+      data?.registryConfiguration,
+    );
+    const composed = composeWorkerContributions(
+      hostContributions,
+      undefined,
+      data?.registryConfiguration,
+    );
     database = initializeDatabase(
       dbPath,
       createContractRegistry(composed.registryConfiguration),

@@ -106,7 +106,6 @@ import type {
   SyncProcessContributionEvidence,
   SyncPersistenceContributionsFactory,
   CompleteSyncTriggerProcessingInput,
-  RecordSyncActionSetCommand,
 } from '../contracts/sync-persistence.js';
 import {
   isSyncPersistenceContributionRegistration,
@@ -1193,18 +1192,44 @@ function isSyncPersistenceContributionEffect(
   value: unknown,
 ): value is SyncPersistenceContributionEffect {
   if (typeof value !== 'object' || value === null) return false;
-  switch ((value as { kind?: unknown }).kind) {
-    case 'RECORD_DESIRE_OBSERVATION':
-    case 'MARK_DESIRED_PROJECTIONS_ABSENT':
-    case 'UPSERT_DESIRED_PROJECTION':
-    case 'UPSERT_RECONCILIATION_MAPPING':
-    case 'REPLACE_RECONCILIATION_MAPPING':
-    case 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS':
-    case 'MARK_SYNC_LOGS_STATE':
-    case 'REPLACE_MAPPING':
+  switch ((value as { effect?: unknown }).effect) {
+    case 'observeDesire':
+    case 'markDesiredProjectionsAbsent':
+    case 'upsertDesiredProjection':
+    case 'upsertReconciliationMapping':
+    case 'replaceReconciliationMapping':
+    case 'archiveSupersededReconciliationMappings':
+    case 'markSyncLogsState':
+    case 'replaceMapping':
       return true;
     default:
       return false;
+  }
+}
+
+function commandForSyncPersistenceContributionEffect(
+  effect: SyncPersistenceContributionEffect,
+): SyncPersistenceLifecycleCommand {
+  switch (effect.effect) {
+    case 'observeDesire':
+      return { kind: 'RECORD_DESIRE_OBSERVATION', ...effect };
+    case 'markDesiredProjectionsAbsent':
+      return { kind: 'MARK_DESIRED_PROJECTIONS_ABSENT', ...effect };
+    case 'upsertDesiredProjection':
+      return { kind: 'UPSERT_DESIRED_PROJECTION', ...effect };
+    case 'upsertReconciliationMapping':
+      return { kind: 'UPSERT_RECONCILIATION_MAPPING', ...effect };
+    case 'replaceReconciliationMapping':
+      return { kind: 'REPLACE_RECONCILIATION_MAPPING', ...effect };
+    case 'archiveSupersededReconciliationMappings':
+      return {
+        kind: 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS',
+        ...effect,
+      };
+    case 'markSyncLogsState':
+      return { kind: 'MARK_SYNC_LOGS_STATE', ...effect };
+    case 'replaceMapping':
+      return { kind: 'REPLACE_MAPPING', ...effect };
   }
 }
 
@@ -1320,17 +1345,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return this.#execute({
       kind: 'RECORD_DESIRE_OBSERVATION',
       observation,
-    });
-  }
-
-  public recordActionSet(
-    transactionId: string,
-    actions: RecordSyncActionSetCommand['actions'],
-  ): SyncPersistenceOccurrenceResult {
-    return this.#execute({
-      kind: 'RECORD_SYNC_ACTION_SET',
-      transactionId,
-      actions,
     });
   }
 
@@ -2281,7 +2295,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                     'inapplicable effect',
                 );
               }
-              step = iterator.next(this.#execute(step.value) as
+              step = iterator.next(this.#execute(
+                commandForSyncPersistenceContributionEffect(step.value),
+              ) as
                 | SyncPersistenceOccurrenceResult
                 | SyncPersistenceDesireObservationResult
                 | SyncPersistenceAbsentProjectionsResult);

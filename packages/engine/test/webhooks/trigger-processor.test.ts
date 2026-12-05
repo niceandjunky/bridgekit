@@ -17,9 +17,6 @@ import {
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
 import {
-  executeSyncPersistenceTestCommand,
-} from '../support/sync-command.js';
-import {
   AppDatabaseClient,
   AppClientError,
   MockAppClient,
@@ -297,9 +294,7 @@ describe('TriggerProcessor', () => {
         };
       },
     });
-    executeSyncPersistenceTestCommand(db.sync, {
-      kind: 'RECORD_DESIRE_OBSERVATION',
-      observation: {
+    db.sync.observeDesire({
         entityId: 'entity-profile',
         internalId: 'profile-402',
         sourceSystemId: 'origin',
@@ -310,7 +305,6 @@ describe('TriggerProcessor', () => {
         desiredSignature: JSON.stringify({
           email: 'snapshot@example.com',
         }),
-      },
     });
     const transactionId = insertTrigger('origin', event, {
       data: { id: 402, email: 'webhook@example.com' },
@@ -332,9 +326,7 @@ describe('TriggerProcessor', () => {
   });
 
   it('rejects an incomparable version-kind change for one source record', () => {
-    expect(executeSyncPersistenceTestCommand(db.sync, {
-      kind: 'RECORD_DESIRE_OBSERVATION',
-      observation: {
+    expect(db.sync.observeDesire({
         entityId: 'entity-profile',
         internalId: 'profile-409',
         sourceSystemId: 'origin',
@@ -344,12 +336,9 @@ describe('TriggerProcessor', () => {
         observedAt: '2026-11-29T06:00:00.000Z',
         completeSnapshot: false,
         desiredSignature: 'integer-version',
-      },
-    }).desireObservation.accepted).toBe(true);
+      }).desireObservation.accepted).toBe(true);
 
-    expect(executeSyncPersistenceTestCommand(db.sync, {
-      kind: 'RECORD_DESIRE_OBSERVATION',
-      observation: {
+    expect(db.sync.observeDesire({
         entityId: 'entity-profile',
         internalId: 'profile-409',
         sourceSystemId: 'origin',
@@ -362,8 +351,7 @@ describe('TriggerProcessor', () => {
         observedAt: '2026-11-30T06:00:00.000Z',
         completeSnapshot: false,
         desiredSignature: 'timestamp-version',
-      },
-    }).desireObservation).toEqual({
+      }).desireObservation).toEqual({
       accepted: false,
       generation: 1,
       superseded: false,

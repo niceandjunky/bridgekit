@@ -9,9 +9,6 @@ import {
   openSyncPersistence,
 } from '../../src/persistence/database.js';
 import {
-  executeSyncPersistenceTestCommand,
-} from '../support/sync-command.js';
-import {
   SyncBootstrapOperatorService,
 } from '../../src/sync/bootstrap-operator.js';
 
@@ -67,8 +64,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const after = await executeSyncPersistenceTestCommand(database.sync, {
-      kind: 'REFRESH_BOOTSTRAP',
+    const after = await database.sync.refreshBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-refresh-command',
       expectedRevision: before.revision,
@@ -140,8 +136,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(executeSyncPersistenceTestCommand(database.sync, {
-      kind: 'REFRESH_BOOTSTRAP',
+    await expect(database.sync.refreshBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-racing-command',
       expectedRevision: before.revision,
@@ -198,8 +193,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(executeSyncPersistenceTestCommand(database.sync, {
-      kind: 'REFRESH_BOOTSTRAP',
+    await expect(database.sync.refreshBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-identity-command',
       expectedRevision: before.revision,

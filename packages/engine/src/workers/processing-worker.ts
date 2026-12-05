@@ -26,22 +26,16 @@ import {
 } from '../contracts/action-operation.js';
 import {
   createContractRegistry,
-  validateHostContribution,
-  type HostContributionInput,
   type RegistryConfiguration,
 } from '../contracts/host-contribution.js';
-import {
-  canonicalEntityDefinitionSchema,
-  mappingTransformDefinitionSchema,
-  systemDefinitionSchema,
-  systemEntityContractSchema,
-} from '../contracts/contract-schemas.js';
 import {
   createEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
 import {
   composeWorkerContributions,
+  loadWorkerHostContributions,
+  workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
 
 export interface ProcessingWorkerData {
@@ -66,12 +60,7 @@ const processingWorkerDataSchema = z.object({
   contractRegistryModules: z.array(z.string().min(1)).optional(),
   triggerProcessingMaxAttempts: z.number().int().positive(),
   stuckThresholdSeconds: z.number().int().positive(),
-  registryConfiguration: z.object({
-    systems: z.array(systemDefinitionSchema),
-    canonicalEntities: z.array(canonicalEntityDefinitionSchema),
-    contracts: z.array(systemEntityContractSchema),
-    transforms: z.array(mappingTransformDefinitionSchema),
-  }).strict(),
+  registryConfiguration: workerRegistryConfigurationSchema,
   mappingSystemIds: z.record(z.string(), z.string()),
 });
 
@@ -85,9 +74,6 @@ async function runProcessingWorker(
     throw new Error('Processing worker configuration is required');
   }
   const config = processingWorkerDataSchema.parse(configData);
-  const contributions: Array<
-    ReturnType<typeof validateHostContribution>
-  > = [];
   let registryConfiguration: RegistryConfiguration =
     config.registryConfiguration;
   for (const modulePath of config.contractRegistryModules ?? []) {
@@ -99,27 +85,21 @@ async function runProcessingWorker(
       registryModule.default,
     );
   }
-  for (const modulePath of config.processReactionModules) {
-    const contributionModule = await import(modulePath) as {
-      default: HostContributionInput;
-    };
-    const contribution = validateHostContribution(
-      contributionModule.default,
-      registryConfiguration,
-    );
-    contributions.push(contribution);
-    registryConfiguration = mergeRegistryConfigurations(
-      registryConfiguration,
-      contribution,
-    );
-  }
-  const contractRegistry = createContractRegistry(registryConfiguration);
+  const contributions = await loadWorkerHostContributions(
+    config.processReactionModules,
+    registryConfiguration,
+  );
   const composed = composeWorkerContributions(
     contributions,
     createEntityPersistenceContribution({
       mappingSystemIds: config.mappingSystemIds,
     }),
   );
+  registryConfiguration = mergeRegistryConfigurations(
+    registryConfiguration,
+    composed.registryConfiguration,
+  );
+  const contractRegistry = createContractRegistry(registryConfiguration);
   const db = initializeAppPersistence({
     connection: config.dbPath,
     driver: config.driver,

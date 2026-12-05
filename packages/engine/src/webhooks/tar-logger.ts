@@ -43,7 +43,7 @@ export class TARLogger {
     transactionId: string,
     actions: readonly ActionDefinition[],
   ): void {
-    db.sync.recordActionSet(transactionId, actions);
+    db.tar.logActionSet(transactionId, actions);
   }
 
   public completeTriggerProcessing(

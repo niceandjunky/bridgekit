@@ -320,7 +320,7 @@ export function createHrEmployeeSyncContribution(
       );
       const sourceVersion = sourceVersionFromObservation(observationMetadata);
       const { desireObservation: observation } = (yield {
-        kind: 'RECORD_DESIRE_OBSERVATION',
+        effect: 'observeDesire',
         observation: {
           entityId: 'entity-employee',
           sourceSystemId: 'system-hr',
@@ -413,7 +413,7 @@ export function createHrEmployeeSyncContribution(
             archivedIdentity,
           );
           yield {
-            kind: 'REPLACE_RECONCILIATION_MAPPING',
+            effect: 'replaceReconciliationMapping',
             entityId: 'entity-employee',
             log: sourceLog,
             internalId: archivedIdentity,
@@ -452,7 +452,7 @@ export function createHrEmployeeSyncContribution(
           );
           if (archivedTarget !== undefined) {
             yield {
-              kind: 'REPLACE_RECONCILIATION_MAPPING',
+              effect: 'replaceReconciliationMapping',
               entityId: 'entity-employee',
               log: archivedTarget,
               internalId,
@@ -503,7 +503,7 @@ export function createHrEmployeeSyncContribution(
             if (candidateIdentity === undefined) {
               targetLog = matches[0].log;
               yield {
-                kind: 'REPLACE_MAPPING',
+                effect: 'replaceMapping',
                 entityId: 'entity-employee',
                 internalId,
                 systemId: 'system-learning',
@@ -585,14 +585,14 @@ export function createHrEmployeeSyncContribution(
             },
           }).internalId;
         yield {
-          kind: 'REPLACE_MAPPING',
+          effect: 'replaceMapping',
           entityId: 'entity-employee',
           internalId,
           systemId: 'system-learning',
           externalId: targetLog.external_id,
         };
         yield {
-          kind: 'REPLACE_MAPPING',
+          effect: 'replaceMapping',
           entityId: 'entity-employee',
           internalId,
           systemId: 'system-hr',
@@ -615,7 +615,7 @@ export function createHrEmployeeSyncContribution(
             },
           }).internalId;
         yield {
-          kind: 'REPLACE_MAPPING',
+          effect: 'replaceMapping',
           entityId: 'entity-employee',
           internalId,
           systemId: 'system-hr',
@@ -685,7 +685,7 @@ export function createHrEmployeeSyncContribution(
       const sourceLog = actionSourceLogs.get(record.sourceSystemRecordId);
       if (sourceLog === undefined) continue;
       yield {
-        kind: 'UPSERT_DESIRED_PROJECTION',
+        effect: 'upsertDesiredProjection',
         entityId: 'entity-employee',
         desired: {
           log: sourceLog,
@@ -701,7 +701,7 @@ export function createHrEmployeeSyncContribution(
       };
     }
     const { absences } = (yield {
-      kind: 'MARK_DESIRED_PROJECTIONS_ABSENT',
+      effect: 'markDesiredProjectionsAbsent',
       entityId: 'entity-employee',
       sourceSystemId: 'system-hr',
       targetSystemId: 'system-learning',
@@ -717,7 +717,7 @@ export function createHrEmployeeSyncContribution(
         continue;
       }
       const { desireObservation: observation } = (yield {
-        kind: 'RECORD_DESIRE_OBSERVATION',
+        effect: 'observeDesire',
         observation: {
           entityId: 'entity-employee',
           internalId: absence.internalId,
@@ -847,7 +847,7 @@ function* materializeReviewIdentity(
       },
     }).internalId;
   yield {
-    kind: 'UPSERT_RECONCILIATION_MAPPING',
+    effect: 'upsertReconciliationMapping',
     entityId: 'entity-employee',
     mapping: {
       log: sourceLog,
@@ -857,7 +857,7 @@ function* materializeReviewIdentity(
   };
   for (const targetLog of targetLogs) {
     yield {
-      kind: 'UPSERT_RECONCILIATION_MAPPING',
+      effect: 'upsertReconciliationMapping',
       entityId: 'entity-employee',
       mapping: {
         log: targetLog,
