@@ -9,6 +9,14 @@ The canonical package entry point is:
 npm run sync --workspace @niceandjunky/bridgekit-example -- <command>
 ```
 
+That npm script loads the repository-root `.env` file when present, using Node's
+`--env-file-if-exists` support. Values already present in the process
+environment take precedence. A missing file is tolerated, while an existing
+file that Node cannot load fails startup. `.env` syntax is interpreted using
+Node's native parser. Direct invocation of the compiled CLI, or programmatic use
+of `runSyncCli(...)`, remains file-agnostic and reads only the environment
+supplied by the caller.
+
 The CLI is an operator presentation adapter over Engine-owned services. It does
 not run a worker, edit delivery state, replay Actions, or issue direct SQL.
 
@@ -20,7 +28,8 @@ Build the Client Project before using the command:
 npm run build --workspace @niceandjunky/bridgekit-example
 ```
 
-Every command requires an existing SQLite APP Database:
+Every command requires an existing SQLite APP Database. These values may be
+provided by the root `.env` file or by the process environment:
 
 ```text
 APP_CONNECTION_TYPE=sqlite

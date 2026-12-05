@@ -10,10 +10,17 @@
 validated before the APP Database is opened and migrated. APP Database
 initialization failure stops startup.
 
-For local development, `npm run dev` uses Node's watch mode and loads `.env`
-when present with `--env-file-if-exists`. `npm start` reads the process
-environment; production deployments should provide configuration through their
-runtime environment.
+Both `npm run dev` and `npm start` load `.env` from the repository root when
+present, using Node's `--env-file-if-exists` support. `npm run dev` additionally
+uses Node's watch mode. Values already supplied by the process environment take
+precedence over values in `.env`; a missing file is tolerated, while an
+existing file that Node cannot load fails startup. `.env` syntax is interpreted
+using Node's native parser.
+
+This is launch-script behavior, not Engine or Client Project behavior.
+Production deployments should continue to provide configuration through their
+runtime environment. Direct `node dist/server.js` invocation and reusable
+Engine or Client Project APIs do not discover `.env` files independently.
 
 Bootstrap validates the system registry, synchronization policies, System Connections, and host entity-persistence contribution. It runs engine migrations first, then applies host entity migrations in declared dependency order, and validates registry-to-schema compatibility before external connections or workers initialize. External HR and Learning connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available.
 
