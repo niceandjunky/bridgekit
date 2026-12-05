@@ -1,7 +1,12 @@
 # APP Database Operator Queries
 
-> **Audience:** Operators and maintainers using the CLI and the authoritative APP
+> **Audience:** Operators and maintainers inspecting the authoritative APP
 > Database.
+
+This guide is intentionally **read-only**. Query the database to inspect state,
+then use the [Sync CLI](./cli-commands.md) for schedule and Bootstrap lifecycle
+changes. Never edit Trigger, Action, Result, mapping, schedule, polling, Sync
+Run, or review rows by hand.
 
 ## Open the database
 
@@ -12,89 +17,115 @@ From the repository root:
 ```
 
 The script uses `APP_CONNECTION_STRING` when set and otherwise opens
-`.data/app.db`.
+`.data/app.db`. Stop or back up the Engine before copying the SQLite file for a
+diagnostic workspace.
 
-## Current useful queries
+Avoid copying raw external System payloads into shared logs or tickets. Record
+IDs, counts, phases, Result states, and sanitized error messages are normally
+sufficient.
+
+## TAR lifecycle
 
 Show recent Triggers:
 
 ```sql
-SELECT * FROM triggers ORDER BY created_at DESC LIMIT 10;
+SELECT id, source_system, event_type, status, processing_attempts,
+       processing_error, created_at, processing_started_at
+FROM triggers
+ORDER BY created_at DESC
+LIMIT 20;
 ```
 
-Summarize Trigger states:
+Inspect one Trigger and its destination Actions:
 
 ```sql
-SELECT status, COUNT(*) FROM triggers GROUP BY status;
+SELECT action.id, action.transaction_id, action.target_system,
+       action.operation, action.status, action.delivery_attempts,
+       action.created_at, action.updated_at
+FROM actions AS action
+WHERE action.transaction_id = 'trigger-id-here'
+ORDER BY action.action_index;
 ```
 
-Inspect a specific transaction:
+Inspect the current Result for one Action:
 
 ```sql
-SELECT * FROM triggers WHERE id = 'transaction-id-here';
+SELECT result.transaction_id, result.action_index, result.status,
+       result.http_status, result.message, result.created_at
+FROM results AS result
+WHERE result.transaction_id = 'trigger-id-here'
+ORDER BY result.action_index;
 ```
 
-Inspect webhook deduplication history:
+Summarize Trigger and Action states:
 
 ```sql
-SELECT * FROM dedup_cache ORDER BY seen_at DESC LIMIT 10;
-```
+SELECT status, COUNT(*) AS trigger_count
+FROM triggers
+GROUP BY status
+ORDER BY status;
 
-Inspect the authoritative TAR relationships:
-
-```sql
-SELECT *
+SELECT status, COUNT(*) AS action_count
 FROM actions
-WHERE transaction_id = 'transaction-id-here'
-ORDER BY action_index;
-
-SELECT *
-FROM results
-WHERE transaction_id = 'transaction-id-here'
-ORDER BY action_index;
+GROUP BY status
+ORDER BY status;
 ```
 
-Inspect one Trigger table definition:
+Inspect webhook deduplication:
 
 ```sql
-.schema triggers
+SELECT source_system, source_id, seen_at
+FROM dedup_cache
+ORDER BY seen_at DESC
+LIMIT 20;
 ```
 
-Exit SQLite:
+## Sync Schedule and Sync Run
 
-```text
-.quit
-```
-
-## Current Poll & Sync queries
-
-The concrete `hr-employees-learning` HR-to-Learning process is Current after
-bootstrap activation. The generic Engine-owned Poll & Sync lifecycle is Current
-under [ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). These queries
-describe the implemented occurrence and schedule schema.
-
-Inspect schedule state:
+Inspect registered schedules:
 
 ```sql
-SELECT process_name, enabled, time_zone, next_due_at, active_run_id,
-       lease_owner, lease_expires_at
+SELECT process_name, enabled, time_zone, bootstrap_policy, recurrence,
+       next_due_at, active_run_id, lease_owner, lease_expires_at
 FROM sync_schedules
-ORDER BY next_due_at;
+ORDER BY process_name;
 ```
 
-Inspect recent runs by phase:
+Use `sync schedule inspect --process <name>` for the operator-safe derived view
+of due state and the effective Bootstrap gate:
+
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  schedule inspect --process hr-employees-learning
+```
+
+Inspect recent scheduled and manual runs:
 
 ```sql
-SELECT id, process_name, scheduled_occurrence_at, phase, attempts,
-       lease_owner, lease_expires_at, error_message,
+SELECT id, process_name, scheduled_occurrence_at, phase,
+       attempts, trigger_id, lease_owner, lease_expires_at, error_message,
        created_at, updated_at, completed_at
 FROM sync_runs
 ORDER BY scheduled_occurrence_at DESC
 LIMIT 20;
 ```
 
-Inspect complete, collecting, and failed snapshot counts without selecting raw
-Employee payloads:
+A Sync Run becomes a durable request before a worker claims it. `active_run_id`
+and lease columns identify worker claim ownership; an unleased run is not proof
+that it completed or failed. Operators must not clear leases, change phases, or
+claim a run directly.
+
+Inspect Poll Runs:
+
+```sql
+SELECT id, sync_run_id, system_id, entity_id, status, record_count,
+       error_message, started_at, completed_at
+FROM polling_runs
+ORDER BY started_at DESC
+LIMIT 20;
+```
+
+Inspect snapshot completeness by count without selecting raw record payloads:
 
 ```sql
 SELECT system_id, entity_id, status,
@@ -105,35 +136,77 @@ GROUP BY system_id, entity_id, status
 ORDER BY system_id, entity_id, status;
 ```
 
-Inspect Action outcomes and retry state:
+Inspect reconciliation outcomes without exposing transfer payloads:
 
 ```sql
-SELECT action.status AS action_status,
-       result.status AS result_status,
-       COUNT(*) AS action_count
-FROM actions AS action
-LEFT JOIN results AS result
-  ON result.transaction_id = action.transaction_id
- AND result.action_index = action.action_index
-GROUP BY action.status, result.status
-ORDER BY action_status, result_status;
-
-SELECT COUNT(DISTINCT action_id) AS ambiguous_action_count
-FROM action_delivery_attempts
-WHERE ambiguous = 1;
+SELECT sync_run_id, system_id, entity_id, reconciliation_state,
+       COUNT(*) AS record_count
+FROM sync_logs
+GROUP BY sync_run_id, system_id, entity_id, reconciliation_state
+ORDER BY sync_run_id DESC, system_id, entity_id, reconciliation_state;
 ```
 
-Inspect the oldest unresolved normal or bootstrap review case:
+## Sync Bootstrap
+
+Prefer the CLI for current lifecycle interpretation:
+
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap status --process hr-employees-learning
+
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap cases --process hr-employees-learning
+```
+
+Inspect recent Bootstrap occurrences:
 
 ```sql
-SELECT id, sync_run_id, source, reason, created_at
+SELECT id, process_name, sync_run_id, status,
+       source_polling_run_id, target_polling_run_id,
+       delivery_status, delivery_error,
+       activated_at, error_message, started_at, completed_at
+FROM sync_bootstrap_runs
+ORDER BY started_at DESC
+LIMIT 20;
+```
+
+Inspect one Bootstrap run's exact snapshot evidence:
+
+```sql
+SELECT id, process_name, status,
+       source_polling_run_id, target_polling_run_id,
+       activated_source_polling_run_id,
+       activated_target_polling_run_id,
+       activated_by, activated_at
+FROM sync_bootstrap_runs
+WHERE id = 'bootstrap-run-id-here';
+```
+
+Inspect review cases and decision evidence:
+
+```sql
+SELECT id, bootstrap_run_id, system_id, external_id, reason, outcome,
+       state, required_for_activation, snapshot_status,
+       candidate_ids, proposal, decision, reviewer,
+       decision_reason, decided_at, approval_valid
+FROM sync_bootstrap_review_cases
+WHERE bootstrap_run_id = 'bootstrap-run-id-here'
+ORDER BY created_at;
+```
+
+Find the oldest unresolved review case:
+
+```sql
+SELECT id, source, sync_run_id, reason, created_at
 FROM (
-  SELECT id, sync_run_id, 'NORMAL_SYNC' AS source,
+  SELECT id, 'NORMAL_SYNC' AS source, sync_run_id,
          reconciliation_state AS reason, created_at
   FROM sync_logs
   WHERE reconciliation_state = 'PENDING_MANUAL_REVIEW'
+
   UNION ALL
-  SELECT review.id, bootstrap.sync_run_id, 'BOOTSTRAP' AS source,
+
+  SELECT review.id, 'BOOTSTRAP' AS source, bootstrap.sync_run_id,
          review.reason, review.created_at
   FROM sync_bootstrap_review_cases AS review
   JOIN sync_bootstrap_runs AS bootstrap
@@ -144,137 +217,51 @@ ORDER BY created_at
 LIMIT 1;
 ```
 
-Inspect a bootstrap report:
+These queries are diagnostic only. Approve, reject, classify, refresh, and apply
+through the CLI so the Engine can enforce revision, snapshot freshness, phase
+preconditions, and atomic TAR completion.
+
+## Action Delivery
+
+Inspect current Action and Result states:
 
 ```sql
-SELECT state, outcome, COUNT(*) AS record_count
-FROM sync_bootstrap_review_cases
-WHERE bootstrap_run_id = 'bootstrap-run-id-here'
-GROUP BY state, outcome
-ORDER BY state, outcome;
+SELECT action.transaction_id, action.id AS action_id, action.action_index,
+       action.target_system, action.operation, action.status AS action_status,
+       result.status AS result_status, result.message,
+       action.delivery_attempts
+FROM actions AS action
+LEFT JOIN results AS result
+  ON result.transaction_id = action.transaction_id
+ AND result.action_index = action.action_index
+ORDER BY action.updated_at DESC
+LIMIT 50;
 ```
 
-Inspect unresolved manual review:
+Inspect ambiguous attempts:
 
 ```sql
-SELECT id, bootstrap_run_id, system_id, external_id, reason, created_at
-FROM sync_bootstrap_review_cases
-WHERE state = 'OPEN'
-ORDER BY created_at;
+SELECT action_id, attempt_number, phase, status, ambiguous, http_status,
+       message, created_at
+FROM action_delivery_attempts
+WHERE ambiguous = 1
+ORDER BY created_at DESC;
 ```
 
-Inspect the exact snapshots and generated-record evidence for one bootstrap:
+Do not change an Action status, Result, attempt counter, retry time, or mapping
+to force delivery. The Action Delivery worker owns retries and recovery.
+
+## Health and schema inspection
+
+List Engine tables:
 
 ```sql
-SELECT r.id, r.process_name, r.status,
-       r.source_polling_run_id, r.target_polling_run_id,
-       r.activated_source_polling_run_id,
-       r.activated_target_polling_run_id,
-       r.activated_by, r.activated_at
-FROM sync_bootstrap_runs AS r
-WHERE r.id = 'bootstrap-run-id-here';
-
-SELECT c.system_id, c.external_id, c.reason, c.outcome,
-       c.required_for_activation, c.snapshot_status, c.state,
-       c.evidence, c.proposal, c.decision, c.reviewer,
-       c.decision_reason, c.decided_at,
-       c.approved_source_polling_run_id,
-       c.approved_target_polling_run_id, c.approval_valid
-FROM sync_bootstrap_review_cases AS c
-WHERE c.bootstrap_run_id = 'bootstrap-run-id-here'
-ORDER BY c.system_id, c.external_id;
+SELECT name
+FROM sqlite_schema
+WHERE type = 'table'
+  AND name NOT LIKE 'sqlite_%'
+ORDER BY name;
 ```
 
-The `systemRecordId` and candidate `systemRecordId` values in `evidence` are the
-generated IDs owned by each external System. `employeeId`, email, and names are
-matching evidence only; never use `employeeId` as the System Mapping key.
-
-Review mutations must go through `SyncBootstrapOperatorService` or the
-supported Bootstrap CLI commands. Do not update review cases, outcomes, or the
-Bootstrap run status with hand-written SQL: the supported operations validate
-the current run, exact pairing, reviewer, reason, and both inspected snapshot
-versions before persisting an atomic decision.
-
-Use `approve` for one exact source-to-target pairing, `reject` for every
-unselected pairing in a multi-candidate component, and `classify` with
-`UNMANAGED` for a target-only record. The
-[runtime guide](./runtime.md#sync-bootstrap-operator-review) defines the
-readiness invariants, and the
-[example client guide](../../apps/example/README.md#bootstrap-operator-cli)
-contains concrete commands.
-
-Refreshing either side is a new bootstrap snapshot operation, not a hand edit to
-`polling_runs` or `sync_logs`. Refreshing HR with the retained Learning snapshot,
-or Learning with the retained HR snapshot, recalculates outcomes and transfer
-proposals. It leaves prior identity decisions queryable but marks their exact
-snapshot approval invalid until the pairing is reviewed again.
-
-Invoke the existing bootstrap operation with configured sources and one of the
-explicit refresh selections:
-
-```ts
-await runEmployeeBootstrap({
-  appDatabase,
-  hrEmployeeSource,
-  learningEmployeeSource,
-  bootstrapRunId: 'bootstrap-run-id-here',
-  syncRunId: 'fresh-refresh-sync-run-id-here',
-  refreshSnapshot: 'source',
-  contractRegistry,
-});
-```
-
-Use `refreshSnapshot: 'target'` for the inverse operation. Never edit poll status,
-snapshot IDs, or Sync Log rows to simulate a refresh. After the operation, query
-the current `source_polling_run_id` and `target_polling_run_id`, and verify the
-unchanged side retained its prior ID:
-
-```sql
-SELECT source_polling_run_id, target_polling_run_id, status
-FROM sync_bootstrap_runs
-WHERE id = 'bootstrap-run-id-here';
-```
-
-Final activation must use the supported `activateBootstrapReview` operation or
-its public Engine equivalent. That operation verifies all current review
-cases, the current run and exact snapshot IDs, completed snapshot freshness,
-and schedule re-enable policy in one transaction. Do not hand-edit the
-Bootstrap run or schedule tables.
-
-Inspect the latest complete snapshot:
-
-```sql
-SELECT sync_run_id, system_id, entity_id, COUNT(*) AS record_count
-FROM sync_logs
-JOIN polling_runs ON polling_runs.id = sync_logs.polling_run_id
-WHERE polling_runs.status = 'SUCCESS'
-GROUP BY sync_run_id, system_id, entity_id
-ORDER BY sync_run_id DESC
-LIMIT 20;
-```
-
-Never copy raw Employee rows into shared logs or tickets. Use IDs, counts, states,
-and sanitized field names unless a restricted diagnostic artifact is explicitly
-authorized.
-
-## Planned Poll & Sync queries
-
-Additional generic process definitions, routine target polling, source filters,
-historical backfill, a management API, and management UI remain Planned. No
-operator query in this section implies that those capabilities are Current.
-
-Audit the Current process boundary with an executable label query:
-
-```sql
-SELECT process_name,
-       CASE process_name
-         WHEN 'hr-employees-learning' THEN 'Current'
-         ELSE 'Client Project contribution'
-       END AS capability_status
-FROM sync_schedules
-ORDER BY process_name;
-```
-
-Rows other than `hr-employees-learning` represent separate Client Project
-registrations. Their presence or absence is not the inventory of the generic
-Engine-owned lifecycle.
+For the runtime meaning of state values, lease ownership, retries, and
+retention, use the [runtime guide](./runtime.md).

@@ -2,7 +2,12 @@
 
 > **Audience:** Integrators, engineers, and operators implementing or debugging webhook ingestion.
 >
-> This document owns the Current HTTP contract, webhook validation, HMAC behavior, deduplication, responses, and troubleshooting. Worker and APP Database operations are documented in the [runtime guide](./runtime.md).
+> This document owns the Current HTTP contract, webhook validation, HMAC
+behavior, deduplication, responses, and troubleshooting. Worker ownership is
+documented in the [runtime guide](./runtime.md); use the
+[read-only query guide](./database-queries.md) for persisted diagnosis and the
+[Sync CLI reference](./cli-commands.md) when the issue belongs to a registered
+Sync lifecycle rather than webhook ingestion.
 
 ## HTTP surface
 
@@ -120,6 +125,10 @@ The cache key is `(system, id)`, not `(event, id)`. A duplicate within the windo
 5. The handler returns `202`.
 6. The [runtime worker lifecycle](./runtime.md#worker-lifecycle) atomically creates the matching Actions, or none, and independently delivers durable Actions.
 
+The `202` response confirms durable Trigger acceptance before any processing
+or external delivery outcome. It is not a successful delivery response and it
+is not a Sync Run acceptance response.
+
 ## Webhook configuration
 
 | Variable | Current default | Notes |
@@ -167,5 +176,12 @@ LIMIT 5;
 - Trigger `failed`: inspect `processing_error` and Trigger Processing attempts.
 - Action `FAILED`: inspect the current Result and `action_delivery_attempts`.
 - Employee update failed during preparation: confirm the APP mapping exists for the employee and any manager reference.
+- A valid request returned `202` but no destination effect is visible: inspect
+  the accepted Trigger, resulting Actions, and current Results with the
+  [read-only TAR queries](./database-queries.md#tar-lifecycle).
+- A schedule or Bootstrap operation failed: that is not a webhook failure.
+  Use `sync schedule inspect` or `sync bootstrap status` from the
+  [CLI reference](./cli-commands.md) and continue with
+  [runtime recovery guidance](./runtime.md#operating-sync).
 
 See [the implementation walkthrough](./webhooks-walkthrough.md) and [runtime ownership](./runtime.md).

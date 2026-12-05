@@ -1,48 +1,49 @@
 # Bridgekit HR/Learning Client Project
 
 This private npm workspace owns the HR/Learning Integration Definition, Client
-Business, APP repositories and migrations, environment composition, and
-Cornerstone Drivers used by the root Bridgekit compatibility CLI.
+Project behavior, APP repositories and migrations, environment composition, and
+example Action Delivery Drivers used by the root Bridgekit compatibility
+entry point.
 
-It is intentionally not published. Client production modules consume only the
-package roots of `@niceandjunky/bridgekit-engine` and
+It is intentionally not published. Client Project production modules consume
+only `@niceandjunky/bridgekit-engine` and
 `@niceandjunky/bridgekit-baseline`; Engine and Baseline do not depend on this
 workspace.
 
-The workspace participates in the coordinated `0.2.0` build but remains
-private. The root `bridgekit` compatibility package bundles this workspace so
-existing HR/Learning runtime consumers continue to work. Other Client Projects
-must install and compose the public Engine and Baseline packages directly.
+The workspace participates in the coordinated `0.2.0` build. The root
+`bridgekit` compatibility package bundles it so existing HR/Learning runtime
+consumers continue to work. Other Client Projects install and compose the public
+Engine and Baseline package roots directly.
+
+## Concrete Sync Process
+
+This Client Project registers `hr-employees-learning`:
+
+```text
+Source System: HR
+Destination System: Learning
+Canonical Entity: Employee
+Recurrence: daily at 01:00 UTC
+Bootstrap policy: required-once
+Normal Destination polling: none
+```
+
+The process contribution supplies concrete Employee refresh, reconciliation,
+mapping, absence, and Bootstrap activation behavior. The Engine owns the
+generic schedule, persistence, revision checks, TAR lifecycle, worker claims,
+and Action Delivery coordination.
 
 ## Sync operator CLI
 
-The `sync` CLI controls registered Sync schedules and inspects or advances the
-`hr-employees-learning` Sync Bootstrap lifecycle stored in the APP Database.
-It is a thin presentation adapter: it parses operator input, composes the
-concrete HR/Learning process contribution, formats safe summaries, and converts
-failures into exit codes.
+The canonical operator entry point is:
 
-The reusable boundary is Engine-owned:
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- <command>
+```
 
-- `SyncBootstrapOperatorService` owns process-parameterized run selection and
-  status/case composition.
-- `SyncScheduleOperatorService` owns schedule inspection, enable/disable
-  transitions, and durable manual-run acceptance.
-- `SyncPersistenceModule` exposes inspection and mutation through one
-  revision-bearing command seam.
-- The Engine SQLite Persistence Adapter owns all SQL, schema knowledge, and
-  connection construction.
+Build the workspace and point the CLI at the Engine's existing APP Database:
 
-The generic persistence opener can select a read-only connection for
-inspection; that mode never runs migrations or creates a missing database. It
-returns the same Sync persistence seam and accepts no raw SQL or broad database
-handle. The CLI never imports a database driver. A future frontend can reuse the
-Operator Service and Sync persistence module without reusing terminal
-formatting or APP Database details.
-
-Build the workspace, then point the CLI at the engine's APP Database:
-
-```sh
+```bash
 npm run build --workspace @niceandjunky/bridgekit-example
 
 APP_CONNECTION_TYPE=sqlite \
@@ -54,193 +55,57 @@ APP_CONNECTION_TYPE=sqlite \
 APP_CONNECTION_STRING=.data/app.db \
 npm run sync --workspace @niceandjunky/bridgekit-example -- \
   bootstrap status --process hr-employees-learning
-
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap cases --process hr-employees-learning
-
-HR_CONNECTION_TYPE=sqlite \
-HR_CONNECTION_STRING=.data/hr.db \
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap refresh --process hr-employees-learning --source
-
-LEARNING_CONNECTION_TYPE=api \
-LEARNING_API_URL=https://learning.example.com \
-LEARNING_API_TOKEN=replace-me \
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap refresh --process hr-employees-learning --target
 ```
 
-Every lifecycle command requires an explicit `--process <name>`. Schedule
-operators can enable a registered schedule or disable it with `--confirm`.
-`run-now` durably records and accepts a manual occurrence without becoming a
-substitute worker; disabled, Bootstrap-gated, or already-active schedules fail
-without changing state.
+Every lifecycle command requires `--process <name>`. The supported groups are:
 
-```sh
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  schedule enable --process hr-employees-learning
+```text
+sync schedule inspect
+sync schedule enable
+sync schedule disable --confirm
+sync schedule run-now
 
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  schedule disable --process hr-employees-learning --confirm
-
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  schedule run-now --process hr-employees-learning
+sync bootstrap status
+sync bootstrap cases
+sync bootstrap refresh --source | --target
+sync bootstrap approve
+sync bootstrap reject
+sync bootstrap classify --classification UNMANAGED
+sync bootstrap apply --confirm
 ```
 
-Human-readable text is the default. Add `--json` to any command for structured
-success or failure output; command failures still exit non-zero.
+The `sync` CLI never imports a database driver into presentation code or edits
+Bootstrap, lease, mapping, TAR, retry, or delivery state directly.
+`SyncScheduleOperatorService` and `SyncBootstrapOperatorService` own the
+Engine-facing operations, while Client Project modules contribute concrete
+refresh and activation semantics.
 
-Inspection commands accept `--bootstrap-run-id <id>` to inspect a specific run.
-Refresh accepts the same selector, but rejects a run that is not the latest
-`hr-employees-learning` run:
+Human-readable output is the default. Add `--json` to any command for structured
+success or failure output; failures still exit non-zero. `schedule run-now`
+accepts durable work but does not execute it, and `bootstrap apply` completes
+durable activation but does not prove that Action Delivery finished.
 
-```sh
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap status --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c
+For the complete command surface, exact required options, confirmation rules,
+JSON and exit behavior, and practical schedule/Bootstrap examples, use the
+[Sync CLI command reference](../../docs/technical/cli-commands.md).
 
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap refresh --process hr-employees-learning \
-  --source --bootstrap-run-id 1a2b3c
-```
+## Bootstrap review safety
 
-Run selection: with `--bootstrap-run-id` the CLI resolves exactly that run and
-fails if it does not exist. Without it, the CLI deterministically selects the
-latest `hr-employees-learning` Bootstrap run by `started_at`, breaking ties by
-row insertion order, and fails clearly when no run exists.
+Copy the Bootstrap Run ID, source and target snapshot IDs, and revision from the
+same current `status` output. Review commands require a reviewer and non-blank
+reason. They reject stale revisions or evidence rather than applying a decision
+to newer state.
 
-`sync bootstrap status` reports the selected run, its lifecycle phase, process,
-source and target snapshot IDs, review case counts, schedule state, and the
-next due time. `sync bootstrap cases` lists only the selected run's current review
-cases (reason, outcome, state, candidate record IDs, snapshot status, and
-proposal kind). Raw Employee payloads are never printed. Misconfigured APP
-connections, missing runs, and malformed Bootstrap data exit non-zero with an
-actionable message.
-
-`sync bootstrap refresh --source` repolls HR while retaining the Learning snapshot
-ID. `sync bootstrap refresh --target` repolls Learning while retaining the HR
-snapshot ID. Both commands recalculate outcomes and current review proposals,
-preserve prior approvals only when the persisted evidence and proposals remain
-unchanged, and report a concise before/after snapshot and review summary.
-
-Refresh is intentionally limited to the latest run in `AWAITING_REVIEW` or
-`AWAITING_ACTIVATION`. Historical runs, activated `SUCCESS` runs, failed runs,
-and an in-progress Bootstrap cannot be refreshed. Configure only the external
-system connection for the selected side; the opposite snapshot is read from the
-APP Database and is not repolled.
-
-Review commands always submit the source and target snapshot IDs displayed by
-the current `status` command. This prevents a stale browser or terminal review
-from deciding against records that have since been refreshed. Reviewer identity
-and a non-blank reason are mandatory for every decision.
-
-For a one-to-one case, approve the exact generated System Record ID pairing:
-
-```sh
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap approve --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c \
-  --source-system-record-id 9 \
-  --target-system-record-id learning-generated-9 \
-  --source-snapshot-id poll-source-123 \
-  --target-snapshot-id poll-target-456 \
-  --reviewer operator@example.com \
-  --reason "Verified the generated record IDs in HR and Learning."
-```
-
-For a multi-candidate case, approve no more than one pairing and explicitly
-reject every other candidate. The command reports the pairings still requiring
-a decision after each operation:
-
-```sh
-# Select candidate A as the pairing.
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap approve --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c \
-  --source-system-record-id 9 \
-  --target-system-record-id learning-generated-9-a \
-  --source-snapshot-id poll-source-123 \
-  --target-snapshot-id poll-target-456 \
-  --reviewer operator@example.com \
-  --reason "Candidate A is the same employee."
-
-# Reject each unselected candidate.
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap reject --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c \
-  --source-system-record-id 9 \
-  --target-system-record-id learning-generated-9-b \
-  --source-snapshot-id poll-source-123 \
-  --target-snapshot-id poll-target-456 \
-  --reviewer operator@example.com \
-  --reason "Candidate B is a different employee."
-```
-
-If no candidate is correct, reject every candidate rather than approving one.
-A target-only record can instead be approved as unmanaged:
-
-```sh
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap classify --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c \
-  --target-system-record-id learning-only-9 \
-  --classification UNMANAGED \
-  --source-snapshot-id poll-source-123 \
-  --target-snapshot-id poll-target-456 \
-  --reviewer operator@example.com \
-  --reason "Learning owns this employee outside this sync process."
-```
-
-After every current required case has a valid decision, the run advances to
-`AWAITING_ACTIVATION`. Apply that exact reviewed snapshot pair with a non-negative
-maximum age in milliseconds. `--confirm` is mandatory; the command never applies
-implicitly in non-interactive use:
-
-```sh
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap apply --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c \
-  --source-snapshot-id poll-source-123 \
-  --target-snapshot-id poll-target-456 \
-  --maximum-snapshot-age-ms 86400000 \
-  --reviewer operator@example.com \
-  --reason "Approved the reviewed HR and Learning snapshots." \
-  --confirm
-```
-
-Activation fails closed if review cases remain unresolved, either snapshot ID
-has changed, the snapshots exceed the supplied age, or the run is not the latest
-run in `AWAITING_REVIEW` or `AWAITING_ACTIVATION`. The Engine Operator Service
-delegates entity-specific activation to the registered Sync Bootstrap Process;
-the process materializes canonical identities, mappings, desired projections,
-the activation Trigger, and approved Actions in one transaction. The CLI does
-not update Bootstrap status or create TAR rows directly.
-
-The apply summary reports the run and snapshot IDs, activation Trigger ID,
-Action count, current Bootstrap delivery status, and schedule state/next due
-time. Delivery proceeds through the normal Action Delivery worker. Run
-`sync bootstrap status --process <name> --bootstrap-run-id <id>` to inspect the lifecycle after apply;
-raw Employee payloads are never printed.
-
-Each review command prints the selected run's phase and current review summary.
+For direct state inspection, use the
+[read-only APP Database query guide](../../docs/technical/database-queries.md).
+Do not approve, reject, refresh, classify, activate, replay, force, or recover
+operations with SQL. Delivery retry and worker lease recovery remain
+worker-owned.
 
 ## Documentation
 
-For full architectural guides, schemas, worker mechanics, and starter templates,
-see the [Bridgekit Documentation](https://github.com/niceandjunky/bridgekit).
+- [Sync CLI command reference](../../docs/technical/cli-commands.md)
+- [Poll and Sync lifecycle](../../docs/technical/polling-and-sync.md)
+- [Runtime operations](../../docs/technical/runtime.md)
+- [Read-only APP Database queries](../../docs/technical/database-queries.md)
+- [Architecture](../../docs/technical/architecture.md)

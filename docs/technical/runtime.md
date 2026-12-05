@@ -68,7 +68,7 @@ explicit module references so the configuration remains serializable. Explicit
 composition retains unavailable external destinations as runtime states rather
 than rejecting the Integration Definition.
 
-The compatibility CLI still maps environment variables at bootstrap. Start
+The runtime compatibility entry point still maps environment variables at startup. Start
 from `.env.example` and supply:
 
 | Variable | Current default | Ownership |
@@ -116,127 +116,129 @@ cp .data/app.db .data/app.db.backup.$(date +%Y%m%d-%H%M%S)
 
 Pending migrations run at startup. Migration 12 removed obsolete Core shipping metadata while preserving TAR, mapping, and retry records.
 
-## Sync Bootstrap operator review
+## Operating Sync
 
-**Current:** the Engine owns the generic Sync Bootstrap lifecycle under
-[ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). Sync Bootstrap is
-completed through application services: inspect, refresh, review/classify, and
-apply. A Client Project contributes the registered process and domain-specific
-refresh or activation semantics. Operators must not perform these transitions
-through direct Bootstrap status updates, hand-written SQL, or fabricated TAR
-rows. The temporary operator CLI is a presentation adapter over those supported
-services, not a permanent architectural boundary. A future UI must preserve
-the same service contracts and safety checks.
+The Engine owns the generic Sync lifecycle under
+[ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). Operators control
+lifecycle intent through the [canonical Sync CLI](./cli-commands.md) and use
+[read-only queries](./database-queries.md) only for inspection. They do not
+edit schedule, lease, Bootstrap, mapping, TAR, or retry state directly.
 
-Inspection and mutation share one revision-bearing Sync persistence state
-owner. Operator services inspect authoritative state, then submit explicit
-review, refresh, or activation intent with that revision and the exact Poll Run
-evidence identities; stale operator work is rejected rather than reconciled by
-the presentation layer.
+### Inspect and control a schedule
 
-Normal Sync Processes use the same Sync persistence module for Poll Run,
-Reconciliation Run, desired projection, Action-desire linkage, Trigger
-recording, phase, and completion intent. The module owns primitive
-coordination, durable-state checks, and revisioned command results. Client
-Project code retains concrete identity and mapping semantics and submits the
-required lifecycle intent through explicit Sync commands or focused module
-reads. It does not coordinate lifecycle primitives or hold separate polling,
-reconciliation, Bootstrap, or Sync Process persistence ports.
+Inspect enabled intent, recurrence, due state, active run, and Bootstrap gate:
 
-### Select the run and snapshots
+```bash
+APP_CONNECTION_TYPE=sqlite \
+APP_CONNECTION_STRING=.data/app.db \
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  schedule inspect --process hr-employees-learning
+```
 
-Use an explicit Bootstrap Run ID when the evidence to be reviewed is already
-known. Otherwise, supported inspection selects the latest run for the concrete
-Sync Process by start time and deterministic row order. A missing run is an
-error; a future or historical identity must never be replaced with a fallback
-run.
+Enable a registered schedule, or disable future claims with explicit
+confirmation:
 
-Inspect the selected run before making or applying any decision. Confirm the
-Sync Process, source and target snapshot IDs, current review cases, and schedule
-state. Inspection output contains identifiers and counts, not raw Employee
-payloads. Explicit run selection resolves only that run; refresh and activation
-still reject a historical or otherwise non-current run.
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  schedule enable --process hr-employees-learning
 
-### Inspect
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  schedule disable --process hr-employees-learning --confirm
+```
 
-Inspection has two views:
+A durable `run-now` request creates a Sync Run and Trigger for a later worker
+claim:
 
-1. Run status: lifecycle phase, process, Sync Run, source and target snapshot
-   IDs, review counts, schedule state, and activation delivery status when
-   available.
-2. Current review cases: the reason, proposal kind, candidate identifiers,
-   outcome, decision state, and snapshot status for cases belonging to the
-   selected Bootstrap Run.
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  schedule run-now --process hr-employees-learning
+```
 
-The latest reviewed snapshot pair is the evidence boundary for all following
-operations. Do not make a decision or activate from identifiers copied from an
-earlier status response.
+The command's exit confirms acceptance, not Sync Run or delivery completion.
+Disabled, Bootstrap-gated, missing, or already-active schedules are rejected
+without state changes.
 
-### Refresh
+### Inspect Sync Bootstrap
 
-Refresh repolls one side through the registered Sync Bootstrap Process while
-retaining the opposite snapshot. It recalculates outcomes and review proposals
-and reports the before/after snapshot and review summary without printing raw
+Select the latest Bootstrap Run for an explicit process:
+
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap status --process hr-employees-learning
+
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap cases --process hr-employees-learning
+```
+
+Use `--bootstrap-run-id <id>` to select an exact run. Inspection is read-only
+and reports the revision, process, Sync Run, source and target snapshot IDs,
+review counts, schedule state, and delivery status without raw external System
 records.
 
-Only the latest active run in `AWAITING_REVIEW` or `AWAITING_ACTIVATION` can be
-refreshed. Activated `SUCCESS`, failed, historical, and in-progress runs are
-rejected. Existing decisions survive only where evidence and proposals are
-unchanged. If refresh changes evidence, the affected stale pairing decisions
-are removed from the current proposal and cannot count toward activation. A
-refresh invalidates the operator's prior status view, so inspect the current
-snapshot IDs and cases again before continuing.
+### Refresh and review Bootstrap evidence
 
-### Review and classify
+Refresh exactly one snapshot with its configured external connection:
 
-Every decision must include reviewer identity, a non-blank reason, the selected
-Bootstrap Run, and the exact source and target snapshot IDs inspected by the
-operator. The supported application operation rejects stale or non-current
-runs, cases, candidate pairings, and snapshot versions instead of changing a
-different record.
+```bash
+HR_CONNECTION_TYPE=sqlite \
+HR_CONNECTION_STRING=.data/hr.db \
+APP_CONNECTION_TYPE=sqlite \
+APP_CONNECTION_STRING=.data/app.db \
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap refresh --process hr-employees-learning --source
+```
 
-Approve or reject one exact source-to-target System Record ID pairing at a
-time. Multi-candidate cases retain a decision for every candidate pairing: at
-most one may be approved, and every unselected pairing must be rejected. A
-target-only record may instead be classified as `UNMANAGED`; no source mapping
-is approved for that record.
+Refresh is limited to the latest run in `AWAITING_REVIEW` or
+`AWAITING_ACTIVATION`. A changed snapshot or proposal invalidates affected
+decisions. Inspect status and cases again before reviewing the new evidence.
 
-The run remains reviewable until every current required case is resolved with a
-valid decision for the current snapshot pair. It then advances to
-`AWAITING_ACTIVATION`. A later evidence-changing refresh returns the affected
-run to `AWAITING_REVIEW` rather than silently permitting activation.
+Review one exact candidate pairing:
 
-### Apply and verify
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap approve --process hr-employees-learning \
+  --bootstrap-run-id 1a2b3c \
+  --source-system-record-id 9 \
+  --target-system-record-id learning-generated-9 \
+  --source-snapshot-id poll-source-123 \
+  --target-snapshot-id poll-target-456 \
+  --reviewer operator@example.com \
+  --reason "Verified the generated record IDs."
+```
 
-Apply is the activation operation. It requires the exact reviewed source and
-target snapshot IDs, a reviewed run, a reviewer, a reason, a maximum snapshot
-age, and explicit confirmation. It fails closed for unresolved cases, changed
-snapshot IDs, an over-age snapshot, an inapplicable lifecycle phase, or a run
-that is not the latest active Bootstrap Run.
+Use `bootstrap reject` for every unselected candidate in a multi-candidate
+case. Use `bootstrap classify` with `--classification UNMANAGED` for an
+eligible Destination-only record. Every review command requires the exact
+snapshot IDs, reviewer, and reason; use the inspected `--revision` when
+available to reject concurrent or stale work.
 
-The supported activation operation atomically delegates entity-specific
-materialization to the Sync Bootstrap Process. That process establishes
-canonical identities and mappings, desired state, the activation Trigger, and
-approved Actions; Action Delivery still uses the normal durable worker
-lifecycle. The operator must not substitute direct status updates or fabricate
-Trigger, Action, Result, or mapping rows.
+### Apply and verify Bootstrap activation
 
-After activation, verify the returned and subsequently inspected result:
+Apply is a state-changing activation command and therefore requires
+`--confirm`:
 
-- the Bootstrap Run reached `SUCCESS`;
-- the activated source and target snapshot IDs match the reviewed pair;
-- the activation Trigger ID and Action count are present;
-- Bootstrap delivery is `PENDING`, `SUCCESS`, or `FAILED` as reported by normal
-  delivery processing;
-- the sync schedule's enabled state and next due time reflect the activated
-  process.
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap apply --process hr-employees-learning \
+  --bootstrap-run-id 1a2b3c \
+  --source-snapshot-id poll-source-123 \
+  --target-snapshot-id poll-target-456 \
+  --maximum-snapshot-age-ms 86400000 \
+  --reviewer operator@example.com \
+  --reason "Approved the reviewed snapshots." \
+  --confirm
+```
 
-Continue to inspect the run until delivery reaches the expected outcome. An
-activation result verifies durable materialization, not that every external
-delivery has already succeeded. For command-specific examples, see the
-[Bootstrap operator CLI](../../apps/example/README.md#bootstrap-operator-cli);
-the complete workflow above remains canonical and independent of that
-temporary presentation layer.
+Apply fails for unresolved cases, stale revision or snapshots, over-age
+evidence, an invalid phase, or a historical run. A successful result proves the
+approved identities, mappings, desired state, activation Trigger, Actions, and
+schedule restoration were durably materialized in the Engine-owned transaction.
+It does not prove external Action Delivery succeeded.
+
+Inspect the Bootstrap result until delivery reports `PENDING`, `SUCCESS`, or
+`FAILED` through normal worker processing. Then inspect the resulting schedule
+and TAR state. Delivery retries, worker recovery, and lease renewal never move
+to operator ownership.
 
 ## Worker lifecycle
 
@@ -248,13 +250,13 @@ Bootstrap schedules:
 - `sync-schedule-worker` every `PROCESSING_INTERVAL_SECONDS` when schedule
   declarations are supplied at startup.
 
-Core shipping and delivery replay have no Current worker. The concrete
-`hr-employees-learning` process is Current: after bootstrap activation it polls
+Core shipping and delivery replay have no Current worker. The concrete `hr-employees-learning` process is Current: after bootstrap
+activation it polls
 HR daily at `01:00` in the explicitly configured `UTC` IANA zone, reconciles
 against retained Learning candidates, and persists TAR Actions plus review
-outcomes without routine Learning polling. Other polling and reconciliation
-capabilities remain Planned under the accepted
-[Poll & Sync specification](./polling-and-sync.md).
+outcomes without routine Learning polling. This is one Client Project
+contribution; the generic lifecycle is described by the
+[Poll & Sync guide](./polling-and-sync.md).
 
 A normal sync treats only a complete HR snapshot as authoritative for Employee
 absence. Employees missing from that snapshot with an active Learning mapping
@@ -399,8 +401,13 @@ ownership; Fastify and Bree remain Engine-owned dependencies.
   raw Employee payloads.
 - Read startup validation errors before investigating downstream worker behavior.
 - Inspect workers' process output for Trigger Processing, Action Delivery, and Cleanup failures.
-- Check `GET /health` for registered schedules, active phases and leases,
-  snapshot counts, Action aggregates, and the oldest unresolved review case.
-  This surface contains IDs and counts, not raw Employee payloads.
-- Use `./scripts/query-buffer.sh` to inspect the authoritative APP Database.
+- Use `sync schedule inspect` to distinguish enabled intent, due state, active
+  Sync Run, and Bootstrap gating.
+- Use `sync bootstrap status` and `sync bootstrap cases` to inspect current
+  review evidence before a state-changing Bootstrap command.
+- Use [the read-only query guide](./database-queries.md) for Trigger, Action,
+  Result, Poll Run, Sync Run, and review diagnostics. Do not use SQL to repair
+  or advance state.
+- Use [the complete CLI reference](./cli-commands.md) to verify exact options,
+  confirmation rules, JSON shape, and exit behavior.
 - Use the [webhook troubleshooting section](./webhooks.md#troubleshooting) for request, HMAC, Trigger, and Action symptoms.

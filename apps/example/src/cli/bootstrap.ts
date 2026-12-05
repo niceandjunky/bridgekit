@@ -105,7 +105,7 @@ const USAGE = [
   '       sync bootstrap (status | cases) --process <name> ' +
     '[--bootstrap-run-id <id>] [--json]',
   '       sync bootstrap refresh --process <name> (--source | --target) ' +
-    '[--bootstrap-run-id <id>] [--json]',
+    '[--bootstrap-run-id <id>] [--revision <revision>] [--json]',
   '       sync bootstrap apply --process <name> --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --maximum-snapshot-age-ms <ms> ' +
     '--reviewer <identity> --reason <text> --confirm ' +
@@ -115,17 +115,17 @@ const USAGE = [
     '--source-system-record-id <id> ' +
     '--target-system-record-id <id> --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
-    '[--revision <revision>] [--json]',
+    '[--bootstrap-run-id <id>] [--revision <revision>] [--json]',
   '       sync bootstrap reject --process <name> ' +
     '--source-system-record-id <id> ' +
     '--target-system-record-id <id> --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
-    '[--revision <revision>] [--json]',
+    '[--bootstrap-run-id <id>] [--revision <revision>] [--json]',
   '       sync bootstrap classify --process <name> ' +
     '--target-system-record-id <id> ' +
     '--classification UNMANAGED --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
-    '[--revision <revision>] [--json]',
+    '[--bootstrap-run-id <id>] [--revision <revision>] [--json]',
   '',
   'Schedule commands inspect, enable, disable, or durably request work for ' +
     'the explicitly named registered process.',
