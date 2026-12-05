@@ -184,7 +184,7 @@ describe('Bootstrap CLI', () => {
   it('requires grouped commands and an explicit process', async () => {
     const flat = createIo();
     expect(await runSyncCli(['status'], {}, flat.io)).toBe(1);
-    expect(flat.stderr.join('\n')).toContain('schedule or bootstrap');
+    expect(flat.stderr.join('\n')).toContain('Usage: sync');
 
     const missingProcess = createIo();
     expect(await runSyncCli(

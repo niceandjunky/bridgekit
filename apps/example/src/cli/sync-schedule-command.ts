@@ -19,6 +19,7 @@ export interface SyncScheduleCommandInput {
     driver: 'sqlite';
     connection: string;
   };
+  confirmed: boolean;
 }
 
 export interface SyncScheduleCommandOutput {
@@ -31,6 +32,11 @@ export function executeSyncScheduleCommand(
 ): SyncScheduleCommandOutput {
   const command = z.enum(['inspect', 'enable', 'disable', 'run-now'])
     .parse(input.command) satisfies SyncScheduleCommand;
+  if (command === 'disable') {
+    z.literal(true, {
+      error: 'schedule disable requires --confirm',
+    }).parse(input.confirmed);
+  }
   const persistence = openSyncPersistence({
     ...input.appDatabase,
     readonly: command === 'inspect',

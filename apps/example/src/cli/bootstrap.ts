@@ -73,63 +73,24 @@ const activationCliSchema = z.object({
     .transform(Number)
     .refine(Number.isSafeInteger, 'Maximum snapshot age is too large'),
 }).superRefine(validateReviewIdentity);
-const syncCliRouteSchema = z.object({
-  group: z.string().optional(),
-  command: z.string().optional(),
-  process: z.string().optional(),
-}).superRefine((input, context) => {
-  if (input.group !== 'schedule' && input.group !== 'bootstrap') {
-    context.addIssue({
-      code: 'custom',
-      path: ['group'],
-      message: input.group === undefined
-        ? 'A schedule or bootstrap command group is required'
-        : `Unknown command group: ${input.group}; ` +
-          'expected schedule or bootstrap',
-    });
-    return;
-  }
-  const commands = input.group === 'schedule'
-    ? ['inspect', 'enable', 'disable', 'run-now']
-    : [
-        'status', 'cases', 'refresh', 'apply', 'approve', 'reject',
-        'classify',
-      ];
-  if (input.command === undefined || !commands.includes(input.command)) {
-    context.addIssue({
-      code: 'custom',
-      path: ['command'],
-      message: input.command === undefined
-        ? `A ${input.group} command is required`
-        : `Unknown ${input.group} command: ${input.command}`,
-    });
-  }
-  if (input.process === undefined || input.process.trim().length === 0) {
-    context.addIssue({
-      code: 'custom',
-      path: ['process'],
-      message: `sync ${input.group} ${input.command ?? '<command>'} ` +
-        'requires --process <name>',
-    });
-  }
-}).transform((input) => {
-  const processName = z.string().trim().parse(input.process);
-  return input.group === 'schedule'
-    ? {
-        group: z.literal('schedule').parse(input.group),
-        command: z.enum(['inspect', 'enable', 'disable', 'run-now'])
-          .parse(input.command),
-        process: processName,
-      }
-    : {
-        group: z.literal('bootstrap').parse(input.group),
-        command: z.enum([
-          'status', 'cases', 'refresh', 'apply', 'approve', 'reject',
-          'classify',
-        ]).parse(input.command),
-        process: processName,
-      };
-});
+const processArgumentSchema = z.preprocess(
+  (value) => value ?? '',
+  z.string().trim().min(1, 'Every sync command requires --process <name>'),
+);
+const syncCliRouteSchema = z.discriminatedUnion('group', [
+  z.object({
+    group: z.literal('schedule'),
+    command: z.enum(['inspect', 'enable', 'disable', 'run-now']),
+    process: processArgumentSchema,
+  }),
+  z.object({
+    group: z.literal('bootstrap'),
+    command: z.enum([
+      'status', 'cases', 'refresh', 'apply', 'approve', 'reject', 'classify',
+    ]),
+    process: processArgumentSchema,
+  }),
+]);
 
 export interface SyncCliIo {
   out(text: string): void;
@@ -437,10 +398,6 @@ export async function runSyncCli(
     emitFailure(io, jsonOutput, 'bootstrap apply requires --confirm');
     return 1;
   }
-  if (group === 'schedule' && command === 'disable' && !confirmed) {
-    emitFailure(io, jsonOutput, 'schedule disable requires --confirm');
-    return 1;
-  }
   if (group === 'bootstrap' &&
       command === 'refresh' &&
       refreshSource === refreshTarget) {
@@ -459,6 +416,7 @@ export async function runSyncCli(
         command,
         processName: selectedProcess,
         appDatabase: appDatabaseOptions,
+        confirmed,
       });
       emitSuccess(
         io,
