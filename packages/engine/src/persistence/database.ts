@@ -1264,7 +1264,55 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     }
   }
 
-  public applyContribution<
+  public applyReconciliationContribution<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
+    contribution: string,
+    occurrenceId: string,
+    input: Input,
+  ): SyncPersistenceContributionCommandResult<Invariant> {
+    return this.#applyContribution(
+      'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+      contribution,
+      occurrenceId,
+      input,
+    );
+  }
+
+  public applyProcessContribution<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
+    contribution: string,
+    occurrenceId: string,
+    input: Input,
+  ): SyncPersistenceContributionCommandResult<Invariant> {
+    return this.#applyContribution(
+      'APPLY_SYNC_PROCESS_CONTRIBUTION',
+      contribution,
+      occurrenceId,
+      input,
+    );
+  }
+
+  public applyFinalizationContribution<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
+    contribution: string,
+    occurrenceId: string,
+    input: Input,
+  ): SyncPersistenceContributionCommandResult<Invariant> {
+    return this.#applyContribution(
+      'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
+      contribution,
+      occurrenceId,
+      input,
+    );
+  }
+
+  #applyContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(

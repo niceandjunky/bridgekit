@@ -201,11 +201,10 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,
   });
-  const aggregate = database.sync.applyContribution<
+  const aggregate = database.sync.applyProcessContribution<
     z.infer<typeof hrEmployeeSyncContributionInputSchema>,
     HrEmployeeSyncContributionInvariant
   >(
-    'APPLY_SYNC_PROCESS_CONTRIBUTION',
     'hr-employees-learning-process',
     transactionId,
     {

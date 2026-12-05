@@ -277,8 +277,7 @@ export async function reconcileEmployeeRecords(
         dependencies.entityId,
       );
     if (sourcePollingRunId === undefined) {
-      database.sync.applyContribution(
-        'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+      database.sync.applyReconciliationContribution(
         'employee-reconciliation',
         runId,
         {
@@ -612,11 +611,10 @@ export async function reconcileEmployeeRecords(
       return components;
     }
 
-    const aggregate = database.sync.applyContribution<
+    const aggregate = database.sync.applyReconciliationContribution<
       z.infer<typeof employeeReconciliationContributionInputSchema>,
       EmployeeReconciliationContributionInvariant
     >(
-      'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
       'employee-reconciliation',
       runId,
       {

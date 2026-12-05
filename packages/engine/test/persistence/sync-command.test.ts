@@ -160,8 +160,7 @@ describe('Sync persistence commands', () => {
     });
     databases.push(database);
 
-    const result = database.sync.applyContribution(
-      contribution.kind,
+    const result = database.sync.applyProcessContribution(
       contribution.name,
       'sync-contribution-1',
       { systemId: 'orders-contribution' },
@@ -209,8 +208,7 @@ describe('Sync persistence commands', () => {
     });
     databases.push(database);
 
-    expect(() => database.sync.applyContribution(
-      contribution.kind,
+    expect(() => database.sync.applyProcessContribution(
       contribution.name,
       'sync-contribution-2',
       undefined,
@@ -254,8 +252,7 @@ describe('Sync persistence commands', () => {
     );
     databases.push(database);
 
-    const result = database.sync.applyContribution(
-      contribution.kind,
+    const result = database.sync.applyProcessContribution(
       contribution.name,
       'declarative-contribution-1',
       undefined,
@@ -327,8 +324,7 @@ describe('Sync persistence commands', () => {
       VALUES ('orders', 'Orders', 'api')
     `);
 
-    const result = database.sync.applyContribution(
-      contribution.kind,
+    const result = database.sync.applyProcessContribution(
       contribution.name,
       'generic-process-contribution',
       undefined,
@@ -433,8 +429,7 @@ describe('Sync persistence commands', () => {
       allowEmptySnapshot: true,
       loadRecords: async () => [],
     });
-    const result = database.sync.applyContribution(
-      contribution.kind,
+    const result = database.sync.applyReconciliationContribution(
       contribution.name,
       'reconciliation-command-1',
       {

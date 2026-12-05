@@ -1011,11 +1011,26 @@ export interface SyncPersistenceModule {
     systemId: string,
     externalId: string,
   ): string | undefined;
-  applyContribution<
+  applyReconciliationContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(
-    kind: SyncPersistenceContributionKind,
+    contribution: string,
+    occurrenceId: string,
+    input: Input,
+  ): SyncPersistenceContributionCommandResult<Invariant>;
+  applyProcessContribution<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
+    contribution: string,
+    occurrenceId: string,
+    input: Input,
+  ): SyncPersistenceContributionCommandResult<Invariant>;
+  applyFinalizationContribution<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
     contribution: string,
     occurrenceId: string,
     input: Input,

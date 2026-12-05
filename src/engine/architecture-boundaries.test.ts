@@ -520,7 +520,7 @@ describe('architecture boundaries', () => {
     const primitiveCommandImports =
       /import[\s\S]*?\b(?:\w*Sync\w*Command|\w*PersistenceCommand)\b[\s\S]*?from\s+['"]@niceandjunky\/bridgekit-engine['"]/;
     const primitiveCommandEmission =
-      /\bkind:\s*['"](?:BEGIN_|COMPLETE_|FAIL_|UPSERT_|MARK_|REPLACE_|ARCHIVE_|LINK_|SET_|RECORD_)/;
+      /(?:\.sync\.applyContribution\s*\(|\bkind:\s*['"](?:BEGIN_|COMPLETE_|FAIL_|UPSERT_|MARK_|REPLACE_|ARCHIVE_|LINK_|SET_|RECORD_))/;
     const violations = contributionModules
       .flatMap(({ relativePath, contents }) => [
         ...(primitiveCommandImports.test(contents)
@@ -554,7 +554,7 @@ describe('architecture boundaries', () => {
     expect(moduleStart).toBeGreaterThan(-1);
     expect(moduleEnd).toBeGreaterThan(moduleStart);
     expect(publicModule).not.toMatch(
-      /\b(?:execute|executeCommand|applyCommand|command)\s*\(/,
+      /\b(?:execute|executeCommand|applyCommand|applyContribution|command)\s*\(/,
     );
   });
 

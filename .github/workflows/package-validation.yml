@@ -65,3 +65,8 @@ jobs:
         run: npm run package:smoke
         env:
           MOCK_OUTBOUND: 'true'
+
+      - name: Validate package boundaries
+        run: >-
+          MOCK_OUTBOUND=true npx vitest run --maxWorkers=1
+          src/__tests__/package-boundaries.test.ts
