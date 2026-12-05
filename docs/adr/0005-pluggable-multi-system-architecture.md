@@ -8,16 +8,24 @@
 
 ## Scope status
 
-This ADR preserves a target model for future multi-system identity work. It is not evidence that polling, reconciliation, CMS, CRM, or additional source integrations are Current.
+This ADR preserves the still-Planned target model for richer multi-system
+identity and administration. ADR-0012 separately accepts the generic Sync
+lifecycle and Engine ownership. This ADR is not evidence that additional
+source/destination registrations or administrative integrations are Current.
 
-Current runtime scope is:
+The original concrete Client Project scope was:
 
 - HR `new-employee-joins` to Learning;
 - HR `employee-updated` to Learning;
 - SQLite APP persistence;
 - Trigger Processing, Action Delivery, and cleanup workers.
 
-Current APP mappings support those flows. The richer registry, sync policies, polling runs, reconciliation workers, and administrative workflow described below are Planned until corresponding runtime workers and external connections are implemented.
+That example does not define the reusable platform vocabulary. The richer
+registry, additional System registrations, and administrative workflow
+described below remain Planned. Sync lifecycle commands, Poll Run and
+Reconciliation Run coordination, and schedule coordination are Current under
+ADR-0012; each Client Project still contributes its concrete drivers, policies,
+and reconciliation semantics.
 
 ## Planned direction
 
@@ -27,15 +35,24 @@ Each external system should be pluggable behind a named registry entry. The APP 
 
 A mapping links an APP canonical entity identity to one external system identifier. A mapping has states such as `UNMAPPED`, `PENDING_MANUAL_REVIEW`, `MAPPED`, and `ARCHIVED`. Adapters may use a unique `MAPPED` association.
 
-Current HR-to-Learning Adapters already use `AppClient.getMapping` and `createMapping`. That current use does not imply that the broader reconciliation pipeline exists.
+Implemented Adapters may use `AppClient` to resolve or create mappings. Their
+use of the identity ledger does not imply that every broader multi-System
+administration capability exists.
 
-### Planned polling
+### Sync contribution boundary
 
-Polling would read an external system snapshot into `sync_logs` with an idempotent run identifier and record `polling_runs`. No Current worker calls an external polling source or writes those records.
+Client Projects contribute Polling Drivers, Poll Mappers, and synchronization
+policy for their registered Systems. The Engine-owned lifecycle in ADR-0012
+coordinates their complete snapshot, reconciliation, TAR, revision, and
+schedule state. This ADR's Planned scope is the broader multi-System identity
+and administration model, not whether a generic Sync Worker exists.
 
-### Planned reconciliation
+### Planned multi-System expansion
 
-Reconciliation would compare sync snapshots, create or reuse canonical mappings, classify ambiguous candidates, and record policy outcomes in `reconciliation_runs`. No Current worker performs these steps.
+Additional Systems may reuse the accepted Sync lifecycle to compare snapshots,
+create or reuse mappings, classify ambiguous candidates, and record policy
+outcomes. Support for those Systems requires explicit registrations and
+acceptance coverage; this ADR does not make every imagined System Current.
 
 ### Current Adapter ownership
 
@@ -48,13 +65,18 @@ The implemented two-phase Adapter contract is governed by ADR-0006:
 
 ## Data-model reservation
 
-The SQLite schema already contains tables and persistence methods for planned sync and reconciliation concepts. Their existence supports future implementation and tests; it is not a Current worker inventory.
+The SQLite schema and Engine persistence expose the accepted Sync occurrence
+and schedule lifecycle. Historical or future multi-System administration tables
+do not, by themselves, make a particular System integration Current.
 
 ## Consequences
 
-- Polling and reconciliation must not be described as running in Current runtime inventories.
+- ADR-0012, not this record, defines the Current Sync lifecycle and ownership.
+- This ADR remains Planned guidance only for the distinct broader multi-System
+  identity and administration target.
 - CMS, CRM, booking, and recruitment require separate registrations, clients, and acceptance tests.
-- HR-to-Learning behavior should remain the business baseline.
+- Existing Client Project behavior may remain its business baseline without
+  becoming reusable Engine policy.
 - New drivers remain separate Planned work; only SQLite is Current for the APP Database.
 - Each future capability needs an implementation ticket and runtime verification before its status changes from Planned.
 
@@ -63,3 +85,5 @@ The SQLite schema already contains tables and persistence methods for planned sy
 - [ADR-0001](./0001-trigger-action-result-event-model.md): TAR lifecycle.
 - [ADR-0002](./0002-sqlite-primary-logging-architecture.md): APP persistence authority.
 - [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): Current Adapter and retry contract.
+- [ADR-0012](./0012-engine-owned-sync-lifecycle.md): accepted generic Sync
+  lifecycle and Client Project contribution boundary.

@@ -7,6 +7,8 @@
 **Date:** 2026-12-05  
 **Authors:** @niceandjunky, Copilot  
 **Related:** ADR-0001, ADR-0005, ADR-0010, ADR-0011
+**Supersedes:** The generic Sync lifecycle architecture in
+[ADR-0010](./archive/0010-poll-and-sync-process.md)
 
 ## Context
 
@@ -147,19 +149,19 @@ failure-recording rules.
   change represented by #266. It is not a universal prohibition on future
   compatibility adapters that preserve the Engine-owned guarantees.
 
-ADR-0010 remains historical guidance for the prior Poll & Sync design and its
-planned generic direction. This ADR supersedes its generic architecture and
-ownership guidance; the concrete process documentation may remain historically
-useful. This decision does not claim that ADR-0010 has already been moved or
-archived; that move is a separate follow-up.
+ADR-0010 remains archived historical evidence for the prior Poll & Sync design
+and its concrete Client Project process. This ADR supersedes its generic
+architecture and ownership guidance without invalidating unrelated historical
+details.
 
 ## Related decisions
 
 - [ADR-0001](./0001-trigger-action-result-event-model.md): TAR persistence and
   Trigger Processing boundaries.
 - [ADR-0005](./0005-pluggable-multi-system-architecture.md): Planned
-  multi-System identity and reconciliation direction.
-- [ADR-0010](./0010-poll-and-sync-process.md): historical Poll & Sync design;
-  superseded here for generic lifecycle ownership.
+  multi-System identity and administration direction distinct from this
+  accepted lifecycle.
+- [Archived ADR-0010](./archive/0010-poll-and-sync-process.md): historical
+  Poll & Sync design; superseded here for generic lifecycle ownership.
 - [ADR-0011](./0011-reusable-package-genericity.md): reusable Engine and
   Baseline ownership and Client Project contribution constraints.

@@ -19,14 +19,18 @@
 
 ## Planned design
 
-- [ADR-0005](./0005-pluggable-multi-system-architecture.md): target multi-system mapping, polling, and reconciliation design. Its Planned sections are not Current runtime claims.
-- [ADR-0010](./0010-poll-and-sync-process.md): historical Poll & Sync design and concrete process guidance. Its concrete HR Employee process is Current; generic lifecycle ownership is superseded by ADR-0012, while generic extensions remain Planned.
+- [ADR-0005](./0005-pluggable-multi-system-architecture.md): target
+  multi-system identity and administration design. Its distinct Planned
+  sections are not superseded by the accepted Sync lifecycle in ADR-0012.
 
 ## Archive
 
 Superseded Core-era and obsolete phase decisions live under [archive](./archive/). They are preserved for historical context and are not active guidance:
 
 - [Archived ADR-0002](./archive/0002-zellis-phase-1-ingestion.md): superseded Core fallback and Phase 1 design.
+- [Archived ADR-0010](./archive/0010-poll-and-sync-process.md): superseded
+  Poll & Sync architecture and concrete HR Employee process, preserved as
+  historical context after ADR-0012.
 
 When a decision is superseded, mark its status and link to the replacement. Keep the old material in one archive location and update active technical documents rather than silently rewriting historical behavior.
 

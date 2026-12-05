@@ -3,9 +3,11 @@
 > **Audience:** Maintainers, product owners, and operators specifying scheduled
 > source-to-target synchronization.
 >
-> **Status:** The concrete `hr-employees-learning` process is Current. Generic
-> Poll & Sync extensions and routine target polling remain Planned. See
-> [ADR-0010](../adr/0010-poll-and-sync-process.md).
+> **Status:** The Engine-owned Sync lifecycle is Current under
+> [ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). The concrete
+> `hr-employees-learning` process is one Client Project contribution. See
+> [archived ADR-0010](../adr/archive/0010-poll-and-sync-process.md) for its
+> historical design.
 
 ## Purpose
 

@@ -66,7 +66,7 @@ We decompose the monolith into focused HTTP, persistence, processing, and health
 
 ### 6. **TriggerProcessor** (Async Worker: Adapter Dispatch)
 - **Owns:** Asynchronous trigger-to-adapter handoff (runs in Bree worker)
-- **Does:** Polls SQLite for `status='pending'` Triggers, looks up Adapters from the Registry, atomically logs the complete Action set, and updates Trigger status to `'processed'`
+- **Does:** Polls SQLite for `status='pending'` TAR Triggers, looks up Adapters from the Registry, atomically logs the complete Action set, and updates Trigger status to `'processed'`. This queue poll is distinct from the Engine-owned Sync lifecycle governed by ADR-0012.
 - **Benefit:** Keeps HTTP handler fast (202 returns immediately); isolates expensive operations; independent of Fastify
 
 ### 7. **AdapterRegistry** (Module Singleton)
@@ -223,6 +223,8 @@ ActionDelivery.processPending()
 - [ADR-0002](./0002-sqlite-primary-logging-architecture.md): APP Database authority
 - [ADR-0005](./0005-pluggable-multi-system-architecture.md): Planned multi-system design
 - [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): Current processing and retry ownership
+- [ADR-0012](./0012-engine-owned-sync-lifecycle.md): Engine-owned Sync
+  lifecycle, separate from webhook ingestion and Trigger Processing
 - [GLOSSARY](../../GLOSSARY.md): implementation vocabulary
 - [Technical architecture](../technical/architecture.md)
 - [Webhook guide](../technical/webhooks.md)

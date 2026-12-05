@@ -279,9 +279,10 @@ limiting. Small composable capabilities provide localized overrides.
   contracts must be preserved during reorganization.
 - Host-owned migrations and repositories are part of the public extension
   interface, increasing explicit startup work while preserving schema review.
-- Generic polling and reconciliation extensions remain Planned under
-  ADR-0010; the concrete HR Employee polling, bootstrap, reconciliation, and
-  delivery process is Current.
+- The Engine-owned Sync lifecycle is Current under ADR-0012. Client Projects
+  register concrete Polling Drivers, Poll Mappers, Sync Process Definitions,
+  and domain reconciliation or activation contributions without owning the
+  generic schedule, transaction, revision, TAR, or completion sequence.
 - The Engine runtime is reusable from its published package. The compatibility
   root package is retained for a documented migration window, while new Client
   Projects use the Engine and Baseline package roots. Any future repository
@@ -306,10 +307,12 @@ Verification:
 
 - [ADR-0001](./0001-trigger-action-result-event-model.md): TAR lifecycle.
 - [ADR-0005](./0005-pluggable-multi-system-architecture.md): Planned
-  multi-system polling and reconciliation.
+  multi-System identity and administration.
 - [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md):
   asynchronous processing and retry ownership.
 - [ADR-0007](./0007-system-connections-and-delivery-drivers.md): System
   Connections and Action Delivery Drivers.
 - [ADR-0008](./0008-canonical-entity-contract-registry.md): canonical and
   System contract ownership.
+- [ADR-0012](./0012-engine-owned-sync-lifecycle.md): Engine-owned Sync
+  lifecycle and Client Project contribution boundary.

@@ -6,7 +6,7 @@
 **Status:** Accepted  
 **Date:** 2026-12-03  
 **Authors:** @niceandjunky, Copilot  
-**Related:** ADR-0009, ADR-0010
+**Related:** ADR-0009, ADR-0012
 
 ## Context
 
@@ -45,9 +45,9 @@ review of non-word-level coupling.
 The Engine owns generic persistence and enforcement of a registered Bootstrap
 Policy. A Client Project declares the policy on its Sync Schedule Definition and
 contributes the domain-specific Sync Bootstrap activation process. This does not
-make the concrete policy target or activation behavior Engine-owned. It extends
-ADR-0010's Bootstrap gate without changing that ADR's Client Project-owned
-business process and Current/Planned qualification.
+make the concrete policy target or activation behavior Engine-owned. ADR-0012
+defines the Current lifecycle boundary; archived ADR-0010 remains historical
+evidence for an earlier concrete process decision.
 
 ## Consequences
 
@@ -59,8 +59,10 @@ business process and Current/Planned qualification.
   publication.
 - New concrete terminology requires a review of whether its defining
   contribution belongs in a Client Project or vendor Driver.
-- ADR-0009 remains the ownership decision, while ADR-0010 remains the design for
-  Poll & Sync and its qualified concrete process.
+- ADR-0009 remains the package ownership decision, while ADR-0012 defines the
+  accepted Engine-owned Sync lifecycle.
+- [Archived ADR-0010](./archive/0010-poll-and-sync-process.md) preserves the
+  prior Poll & Sync design as historical context.
 
 ## Verification
 
