@@ -30,7 +30,7 @@ import {
 import {
   personEmployeeEntityPersistence,
 } from '../systems/app/entity-persistence.js';
-import { runBootstrapCli } from './bootstrap.js';
+import { runSyncCli } from './bootstrap.js';
 
 interface BootstrapRunFixture {
   id: string;
@@ -74,6 +74,7 @@ function insertBootstrapRun(
 
 function createFileDatabase(
   withEmployeePersistence = false,
+  registerProcess = true,
 ): {
   databasePath: string;
   database: DatabaseConnection;
@@ -81,7 +82,7 @@ function createFileDatabase(
   const directory = mkdtempSync(path.join(tmpdir(), 'bootstrap-cli-'));
   directories.push(directory);
   const databasePath = path.join(directory, 'app.db');
-  return {
+  const result = {
     databasePath,
     database: withEmployeePersistence
       ? initializeDatabase(
@@ -91,6 +92,17 @@ function createFileDatabase(
         )
       : initializeDatabase(databasePath),
   };
+  if (registerProcess) {
+    result.database.prepare(`
+      INSERT INTO sync_schedules (
+        process_name, source_system, event_type, recurrence,
+        time_zone, enabled, next_due_at
+      ) VALUES ('hr-employees-learning', 'hr', 'sync-schedule',
+        '{"type":"hourly","minute":15}', 'UTC', 1,
+        '2026-01-01T00:15:00.000Z')
+    `).run();
+  }
+  return result;
 }
 
 function createIo(): {
@@ -115,6 +127,19 @@ function cliEnv(databasePath: string): Record<string, string> {
     APP_CONNECTION_TYPE: 'sqlite',
     APP_CONNECTION_STRING: databasePath,
   };
+}
+
+function runBootstrapCli(
+  argv: readonly string[],
+  environment: Readonly<Record<string, string | undefined>>,
+  io: { out(text: string): void; error(text: string): void },
+): Promise<number> {
+  return runSyncCli([
+    'bootstrap',
+    ...argv,
+    '--process',
+    'hr-employees-learning',
+  ], environment, io);
 }
 
 function createSnapshotDatabase(
@@ -156,6 +181,163 @@ function createSnapshotDatabase(
 }
 
 describe('Bootstrap CLI', () => {
+  it('requires grouped commands and an explicit process', async () => {
+    const flat = createIo();
+    expect(await runSyncCli(['status'], {}, flat.io)).toBe(1);
+    expect(flat.stderr.join('\n')).toContain('Usage: sync');
+
+    const missingProcess = createIo();
+    expect(await runSyncCli(
+      ['schedule', 'inspect', '--json'],
+      {},
+      missingProcess.io,
+    )).toBe(1);
+    expect(JSON.parse(missingProcess.stderr[0] ?? '{}')).toMatchObject({
+      ok: false,
+    });
+    expect(missingProcess.stderr[0]).toContain('--process');
+  });
+
+  it('reports schedule inspection as structured JSON', async () => {
+    const { databasePath, database } = createFileDatabase(false, false);
+    database.prepare(`
+      INSERT INTO sync_schedules (
+        process_name, source_system, event_type, recurrence,
+        time_zone, enabled, next_due_at
+      ) VALUES ('hr-employees-learning', 'hr', 'sync-schedule',
+        '{"type":"hourly","minute":15}', 'UTC', 1,
+        '2026-01-01T00:15:00.000Z')
+    `).run();
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    const exitCode = await runSyncCli([
+      'schedule',
+      'inspect',
+      '--process',
+      'hr-employees-learning',
+      '--json',
+    ], cliEnv(databasePath), io);
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toEqual([]);
+    expect(JSON.parse(stdout.join('\n'))).toMatchObject({
+      ok: true,
+      command: 'schedule inspect',
+      result: {
+        processName: 'hr-employees-learning',
+        enabled: true,
+        recurrence: { type: 'hourly', minute: 15 },
+      },
+    });
+  });
+
+  it('controls schedules and reports actionable run-now failures', async () => {
+    const { databasePath, database } = createFileDatabase(false, false);
+    database.prepare(`
+      INSERT INTO sync_schedules (
+        process_name, source_system, event_type, recurrence,
+        time_zone, enabled, next_due_at
+      ) VALUES ('hr-employees-learning', 'hr', 'sync-schedule',
+        '{"type":"hourly","minute":15}', 'UTC', 0,
+        '2026-01-01T00:15:00.000Z')
+    `).run();
+    database.close();
+    const environment = cliEnv(databasePath);
+    const baseArgs = [
+      'schedule',
+      '--process',
+      'hr-employees-learning',
+      '--json',
+    ];
+
+    const disabled = createIo();
+    expect(await runSyncCli([
+      ...baseArgs.slice(0, 1),
+      'run-now',
+      ...baseArgs.slice(1),
+    ], environment, disabled.io)).toBe(1);
+    expect(JSON.parse(disabled.stderr[0] ?? '{}')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('disabled'),
+    });
+
+    const enable = createIo();
+    expect(await runSyncCli([
+      'schedule',
+      'enable',
+      ...baseArgs.slice(1),
+    ], environment, enable.io)).toBe(0);
+    expect(JSON.parse(enable.stdout[0] ?? '{}')).toMatchObject({
+      ok: true,
+      result: { enabled: true },
+    });
+
+    const unconfirmed = createIo();
+    expect(await runSyncCli([
+      'schedule',
+      'disable',
+      ...baseArgs.slice(1),
+    ], environment, unconfirmed.io)).toBe(1);
+    expect(unconfirmed.stderr[0]).toContain('--confirm');
+
+    const accepted = createIo();
+    expect(await runSyncCli([
+      'schedule',
+      'run-now',
+      ...baseArgs.slice(1),
+    ], environment, accepted.io)).toBe(0);
+    const acceptedOutput = JSON.parse(accepted.stdout[0] ?? '{}') as {
+      result: { runId: string };
+    };
+
+    const active = createIo();
+    expect(await runSyncCli([
+      'schedule',
+      'run-now',
+      ...baseArgs.slice(1),
+    ], environment, active.io)).toBe(1);
+    expect(active.stderr[0]).toContain(acceptedOutput.result.runId);
+
+    const inspection = createIo();
+    expect(await runSyncCli([
+      'schedule',
+      'inspect',
+      ...baseArgs.slice(1),
+    ], environment, inspection.io)).toBe(0);
+    expect(JSON.parse(inspection.stdout[0] ?? '{}')).toMatchObject({
+      result: { activeRunId: acceptedOutput.result.runId },
+    });
+
+    const disable = createIo();
+    expect(await runSyncCli([
+      'schedule',
+      'disable',
+      ...baseArgs.slice(1),
+      '--confirm',
+    ], environment, disable.io)).toBe(0);
+    expect(JSON.parse(disable.stdout[0] ?? '{}')).toMatchObject({
+      result: { enabled: false },
+    });
+  });
+
+  it('rejects Bootstrap commands for an unregistered process', async () => {
+    const { databasePath, database } = createFileDatabase(false, false);
+    insertBootstrapRun(database, { id: 'unregistered-run' });
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    expect(await runBootstrapCli(
+      ['status'],
+      cliEnv(databasePath),
+      io,
+    )).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr.join('\n')).toContain(
+      'Sync Schedule hr-employees-learning is not registered',
+    );
+  });
+
   it('prints operator-readable status for the implicit latest run', async () => {
     const { databasePath, database } = createFileDatabase(true);
     insertBootstrapRun(database, {
@@ -175,12 +357,11 @@ describe('Bootstrap CLI', () => {
       scheduleWasEnabled: 1,
     });
     database.prepare(`
-      INSERT INTO sync_schedules (
-        process_name, source_system, event_type, recurrence,
-        time_zone, enabled, next_due_at
-      ) VALUES ('hr-employees-learning', 'hr', 'sync-schedule',
-        '{"type":"daily","localTime":"01:00"}', 'UTC', 0,
-        '2026-01-11 01:00:00')
+      UPDATE sync_schedules
+      SET recurrence = '{"type":"daily","localTime":"01:00"}',
+          enabled = 0,
+          next_due_at = '2026-01-11 01:00:00'
+      WHERE process_name = 'hr-employees-learning'
     `).run();
     database.close();
     const { io, stdout, stderr } = createIo();
@@ -412,8 +593,8 @@ describe('Bootstrap CLI', () => {
     expect(output).toContain(`Trigger ID:       ${report.bootstrapRunId}`);
     expect(output).toContain('Action count:     1');
     expect(output).toContain('Bootstrap delivery: PENDING');
-    expect(output).toContain('Schedule enabled: (not registered)');
-    expect(output).toContain('Next due at:      (unknown)');
+    expect(output).toContain('Schedule enabled: yes');
+    expect(output).toContain('Next due at:      2026-01-01T00:15:00.000Z');
 
     const activated = new Database(databasePath);
     expect(activated.prepare(`
@@ -992,6 +1173,22 @@ describe('Bootstrap CLI', () => {
     hr.prepare('UPDATE employees SET department = ?').run('Engineering');
     hr.close();
     const { io, stdout, stderr } = createIo();
+
+    const staleIo = createIo();
+    expect(await runBootstrapCli([
+      'refresh',
+      '--source',
+      '--revision',
+      'stale-refresh-revision',
+    ], {
+      ...cliEnv(databasePath),
+      HR_CONNECTION_TYPE: 'sqlite',
+      HR_CONNECTION_STRING: hrPath,
+      LEARNING_CONNECTION_TYPE: 'sqlite',
+      LEARNING_CONNECTION_STRING: learningPath,
+    }, staleIo.io)).toBe(1);
+    expect(staleIo.stdout).toEqual([]);
+    expect(staleIo.stderr.join('\n')).toContain('stale revision');
 
     const exitCode = await runBootstrapCli(['refresh', '--source'], {
       ...cliEnv(databasePath),
