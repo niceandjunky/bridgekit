@@ -9,6 +9,39 @@ permissions:
   contents: read
 
 jobs:
+  verification:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check
+        run: npm run type-check
+
+      - name: Check architecture
+        run: npm run architecture:check
+
+      - name: Run unit and integration tests
+        run: MOCK_OUTBOUND=true npm run test:run -- --maxWorkers=1
+
+      - name: Run E2E tests
+        run: npm run test:e2e
+
+      - name: Run package tests serially
+        run: MOCK_OUTBOUND=true npm run test:package
+
   packed-consumer:
     runs-on: ubuntu-latest
     strategy:
@@ -32,6 +65,3 @@ jobs:
         run: npm run package:smoke
         env:
           MOCK_OUTBOUND: 'true'
-
-      - name: Validate package boundaries
-        run: MOCK_OUTBOUND=true npx vitest run src/__tests__/package-boundaries.test.ts

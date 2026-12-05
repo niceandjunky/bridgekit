@@ -408,13 +408,13 @@ export interface CompleteSyncClaimCommand {
   result: CompleteReconciliationCommand['result'];
 }
 
-export type ApplySyncContributionCommandKind =
+export type SyncPersistenceContributionKind =
   | 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION'
   | 'APPLY_SYNC_PROCESS_CONTRIBUTION'
   | 'APPLY_SYNC_FINALIZATION_CONTRIBUTION';
 
 export interface ApplySyncContributionCommand<Input = unknown> {
-  kind: ApplySyncContributionCommandKind;
+  kind: SyncPersistenceContributionKind;
   occurrenceId: string;
   contribution: string;
   input: Input;
@@ -443,7 +443,7 @@ const syncPersistenceContributionRegistrationBrand = Symbol.for(
 
 export interface SyncPersistenceContributionRegistration {
   readonly [syncPersistenceContributionRegistrationBrand]: true;
-  readonly kind: ApplySyncContributionCommandKind;
+  readonly kind: SyncPersistenceContributionKind;
   readonly name: string;
   plan(input: unknown): SyncPersistenceContributionPlan;
   apply(input: unknown): SyncPersistenceContributionExecution;
@@ -537,7 +537,7 @@ export interface SyncPersistenceContributionDefinition<
   State extends string,
   Invariant extends Readonly<Record<string, unknown>>,
 > {
-  kind: ApplySyncContributionCommandKind;
+  kind: SyncPersistenceContributionKind;
   name: string;
   inputSchema: ZodType<Input>;
   outcomeSchema: ZodType<{
@@ -570,13 +570,7 @@ export interface SyncPersistenceContributionDefinition<
 
 export interface SyncPersistenceContribution<Input>
   extends SyncPersistenceContributionRegistration {
-  command(
-    occurrenceId: string,
-    input: Input,
-  ): ApplySyncContributionCommand<Input> & {
-    readonly contribution: string;
-    readonly input: Input;
-  };
+  apply(input: Input): SyncPersistenceContributionExecution;
 }
 
 export function defineSyncPersistenceContribution<
@@ -596,12 +590,6 @@ export function defineSyncPersistenceContribution<
     kind: definition.kind,
     name: definition.name,
     plan: (input) => definition.plan?.(definition.inputSchema.parse(input)) ?? {},
-    command: (occurrenceId, input) => ({
-      kind: definition.kind,
-      occurrenceId,
-      contribution: definition.name,
-      input,
-    }),
     apply: (input) => {
       const parsedInput = definition.inputSchema.parse(input);
       const verifyOutcome = (
@@ -1027,7 +1015,7 @@ export interface SyncPersistenceModule {
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(
-    kind: ApplySyncContributionCommandKind,
+    kind: SyncPersistenceContributionKind,
     contribution: string,
     occurrenceId: string,
     input: Input,

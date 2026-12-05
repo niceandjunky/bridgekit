@@ -22,6 +22,12 @@
 3. **Fixed in This Run:** Bullet list of issues caught by the review agents and fixed (preserving the reasoning so we don't re-introduce regressions).
 4. **Outstanding Issues:** Exact file paths, line numbers, and actionable details for anything left unresolved so a future session can pick up immediately without re-running `/code-review`.
 
+### Re-review mode
+- A re-review requires the exact SHA reviewed previously and that review's Standards and Spec findings.
+- For an active PR, use the latest structured two-axis audit comment as the previous findings. For a local diff or PR without an audit comment, the caller must provide the previous findings explicitly.
+- Review only `<previous-sha>...HEAD`. Resolve findings addressed by that new diff, carry unresolved findings forward, and report only unresolved or newly introduced regressions.
+- Carry accepted architecture semantics forward as constraints. Reconsider one only when the new diff changes that boundary or regresses it.
+
 ## Tech Stack & Architecture
 - **Runtime:** Node.js (`>=22.18.0`) with strict TypeScript (`target: "ES2024"`, `strict: true`, `module: "NodeNext"`, `moduleResolution: "NodeNext"`) running as **ES Modules (`"type": "module"`)**. Always use `import`/`export` syntax with `.js` extensions on relative imports; **NEVER** use CommonJS `require()` or `module.exports`.
 - **HTTP Server:** Fastify v5 for webhook ingestion.
@@ -49,7 +55,7 @@
 - **Scoped verification:** Include the exact CLI command to verify only the affected files: `MOCK_OUTBOUND=true npx vitest run <path-to-test-file>`, `npm run type-check`, and `npm run lint`.
 - **Parent linking note:** Include `Parent: #<number>` at the top of the sub-issue body if the GitHub sub-issue relationship cannot be linked automatically.
 
-### Implementing Issues (`implement`)
-- **Read only target files:** Start by reading only the files explicitly listed in the issue rather than searching the entire repository.
+### Implementing Issues (`implement` and `implement-spec`)
+- **Progressive navigation:** Start with the issue-listed target files, then expand through affected imports, public call sites, worker/package boundaries, and verification surfaces.
 - **Targeted Vitest execution:** Always run Vitest in single-run mode (`MOCK_OUTBOUND=true npx vitest run <file>`) rather than watch mode, scoped to the relevant test file. Run `npm run type-check` and `npm run lint` to verify types and ESM/lint rules.
 - **Stop after 2 failed attempts:** If `type-check`, `lint`, or `vitest` fails twice with the same error, stop and comment on the PR/issue with the error output instead of looping.

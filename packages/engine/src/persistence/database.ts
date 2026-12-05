@@ -101,7 +101,7 @@ import type {
   ImmediateSyncBootstrapCommand,
   AcquirePollingInput,
   ApplySyncContributionCommand,
-  ApplySyncContributionCommandKind,
+  SyncPersistenceContributionKind,
   ReconciliationContributionEvidence,
   SyncProcessContributionEvidence,
   SyncPersistenceContributionsFactory,
@@ -1268,7 +1268,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(
-    kind: ApplySyncContributionCommandKind,
+    kind: SyncPersistenceContributionKind,
     contribution: string,
     occurrenceId: string,
     input: Input,
