@@ -54,14 +54,15 @@ Add `--json` to any command for one JSON document:
 {"ok":true,"command":"schedule inspect","processName":"example-sync","result":{}}
 ```
 
-Operational failures produce JSON with the attempted command:
+Failures always contain `ok: false` and an `error`. The attempted command is
+included when execution has reached an operation-level failure:
 
 ```json
 {"ok":false,"command":"schedule run-now","error":"actionable failure message"}
 ```
 
-Argument parsing and route-validation failures happen before a command is
-identified, so `command` is omitted:
+Parsing, route validation, and command-specific precondition failures can omit
+`command`:
 
 ```json
 {"ok":false,"error":"Every sync command requires --process <name>"}
