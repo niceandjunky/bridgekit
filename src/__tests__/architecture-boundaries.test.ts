@@ -463,6 +463,48 @@ describe('package exports', () => {
 
 });
 
+describe('launch contracts', () => {
+  it('loads the repository env file from every npm launch surface', () => {
+    const rootManifest = JSON.parse(readFileSync(
+      path.join(repositoryRoot, 'package.json'),
+      'utf8',
+    )) as { scripts: Readonly<Record<string, string>> };
+    const clientManifest = JSON.parse(readFileSync(
+      path.join(clientPackageRoot, 'package.json'),
+      'utf8',
+    )) as { scripts: Readonly<Record<string, string>> };
+
+    expect({
+      dev: rootManifest.scripts.dev,
+      start: rootManifest.scripts.start,
+      sync: clientManifest.scripts.sync,
+    }).toEqual({
+      dev: 'node --watch --env-file-if-exists=.env src/server.ts',
+      start: 'node --env-file-if-exists=.env dist/server.js',
+      sync: 'node --env-file-if-exists=../../.env dist/cli/bootstrap.js',
+    });
+  });
+
+  it('keeps env-file discovery outside reusable production modules', () => {
+    const forbiddenEnvFileReference =
+      /--env-file(?:-if-exists)?|['"`](?:[^'"`]*[/\\])?\.env(?:\.[^'"`]*)?['"`]|\bloadEnvFile\s*\(/;
+    const forbiddenDotenvImport =
+      /^(?:dotenv|@dotenvx\/[^/]+)(?:\/|$)/;
+    const violations = [
+      ...enginePackageModules,
+      ...clientPackageModules,
+    ].flatMap(({ relativePath, contents, imports }) => [
+      ...(forbiddenEnvFileReference.test(contents)
+        ? [`${relativePath} contains env-file discovery`]
+        : []),
+      ...imports.filter((specifier) => forbiddenDotenvImport.test(specifier))
+        .map((specifier) => `${relativePath} imports ${specifier}`),
+    ]);
+
+    expect(violations).toEqual([]);
+  });
+});
+
 describe('architecture boundaries', () => {
   it('pins Baseline to the exact matching Engine version', () => {
     const engineManifest = JSON.parse(readFileSync(

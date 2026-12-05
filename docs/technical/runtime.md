@@ -22,6 +22,11 @@ Production deployments should continue to provide configuration through their
 runtime environment. Direct `node dist/server.js` invocation and reusable
 Engine or Client Project APIs do not discover `.env` files independently.
 
+The Sync operator CLI has a separate npm launch surface in the Client Project.
+Treat changes to launch-environment loading as one contract covering the root
+`dev` and `start` scripts and the Client Project `sync` script. Use the
+[Sync CLI reference](./cli-commands.md) for its canonical command and behavior.
+
 Bootstrap validates the system registry, synchronization policies, System Connections, and host entity-persistence contribution. It runs engine migrations first, then applies host entity migrations in declared dependency order, and validates registry-to-schema compatibility before external connections or workers initialize. External HR and Learning connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available.
 
 **Current:** the Engine package exposes one construction/start/stop lifecycle:
