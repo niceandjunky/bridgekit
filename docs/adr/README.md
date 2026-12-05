@@ -15,11 +15,12 @@
 - [ADR-0008](./0008-canonical-entity-contract-registry.md): canonical entity definitions, APP identity projections, system contracts, and mapping boundaries.
 - [ADR-0009](./0009-engine-systems-and-drivers-ownership.md): accepted Engine, Engine Baseline, Client Business, and Vendor Driver ownership, including coordinated package publication.
 - [ADR-0011](./0011-reusable-package-genericity.md): enforceable genericity of reusable Engine and Baseline package trees.
+- [ADR-0012](./0012-engine-owned-sync-lifecycle.md): Engine-owned Sync lifecycle commands, revision protection, transactional completion, and Client Project contributions.
 
 ## Planned design
 
 - [ADR-0005](./0005-pluggable-multi-system-architecture.md): target multi-system mapping, polling, and reconciliation design. Its Planned sections are not Current runtime claims.
-- [ADR-0010](./0010-poll-and-sync-process.md): scheduled Poll & Sync orchestration, bootstrap duplicate prevention, reconciliation, and action-generation boundaries. Its concrete HR Employee process is Current; generic extensions remain Planned.
+- [ADR-0010](./0010-poll-and-sync-process.md): historical Poll & Sync design and concrete process guidance. Its concrete HR Employee process is Current; generic lifecycle ownership is superseded by ADR-0012, while generic extensions remain Planned.
 
 ## Archive
 

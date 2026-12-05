@@ -1,8 +1,11 @@
 # ADR-0010: Poll & Sync as a Gated Reconciliation Process
 
-> **Status:** Accepted design; concrete HR Employee process Current, generic Poll & Sync extensions Planned
+> **Status:** Accepted historical design; concrete HR Employee process Current,
+> generic lifecycle ownership superseded by ADR-0012, generic extensions Planned
 > **Date:** 2026-11-29  
 > **Authors:** @niceandjunky
+> **Superseded in part:** [ADR-0012](./0012-engine-owned-sync-lifecycle.md)
+> for generic Sync lifecycle ownership
 
 Bridgekit needs a scheduled synchronization model that can process complete external
 snapshots without allowing a partial poll, an initial empty mapping ledger, or
