@@ -10,6 +10,10 @@ import type {
 import type {
   BoundEntityPersistenceRegistry,
 } from './entity-persistence.js';
+import type {
+  SyncRecurrence,
+  SyncScheduleRegistration,
+} from './sync-schedule.js';
 
 export interface PollingRecord {
   id: string;
@@ -876,6 +880,35 @@ export interface RequestManualSyncRunInput {
   requestedAt?: Date;
 }
 
+export interface InspectSyncScheduleInput {
+  processName: string;
+  now?: Date;
+}
+
+export interface EnableSyncScheduleInput {
+  processName: string;
+  now?: Date;
+}
+
+export interface DisableSyncScheduleInput {
+  processName: string;
+}
+
+export interface SyncScheduleInspection {
+  processName: string;
+  enabled: boolean;
+  recurrence: SyncRecurrence;
+  timeZone: string;
+  nextDueAt: string;
+  due: boolean;
+  lastOccurrenceAt?: string;
+  activeRunId?: string;
+  bootstrapGate: {
+    policy: SyncScheduleRegistration['bootstrapPolicy'];
+    required: boolean;
+  };
+}
+
 export interface AcceptedManualSyncRunRequest {
   accepted: true;
   status: 'ACCEPTED';
@@ -1038,6 +1071,15 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
+  inspectSyncSchedule(
+    input: InspectSyncScheduleInput,
+  ): SyncScheduleInspection;
+  enableSyncSchedule(
+    input: EnableSyncScheduleInput,
+  ): SyncScheduleRegistration;
+  disableSyncSchedule(
+    input: DisableSyncScheduleInput,
+  ): SyncScheduleRegistration;
   requestManualSyncRun(
     input: RequestManualSyncRunInput,
   ): ManualSyncRunRequest;

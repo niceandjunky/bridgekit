@@ -11,6 +11,7 @@ import {
 } from '../contracts/sync-schedule.js';
 import type {
   ManualSyncRunRequest,
+  SyncScheduleInspection,
 } from '../contracts/sync-persistence.js';
 
 interface ScheduleRow {
@@ -181,6 +182,31 @@ export class SyncScheduleService {
     processName: string,
   ): SyncScheduleRegistration | undefined {
     return this.loadSchedule(processName);
+  }
+
+  public inspect(
+    processName: string,
+    now = new Date(),
+  ): SyncScheduleInspection {
+    const schedule = this.loadScheduleOrThrow(processName);
+    return {
+      processName: schedule.processName,
+      enabled: schedule.enabled,
+      recurrence: schedule.recurrence,
+      timeZone: schedule.timeZone,
+      nextDueAt: schedule.nextDueAt,
+      due: schedule.nextDueAt <= now.toISOString(),
+      ...(schedule.lastOccurrenceAt === undefined
+        ? {}
+        : { lastOccurrenceAt: schedule.lastOccurrenceAt }),
+      ...(schedule.activeRunId === undefined
+        ? {}
+        : { activeRunId: schedule.activeRunId }),
+      bootstrapGate: {
+        policy: schedule.bootstrapPolicy,
+        required: this.requiresBootstrap(processName),
+      },
+    };
   }
 
   public disable(processName: string): SyncScheduleRegistration {

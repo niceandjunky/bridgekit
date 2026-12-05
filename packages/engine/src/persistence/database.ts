@@ -108,6 +108,10 @@ import type {
   CompleteSyncTriggerProcessingInput,
   RequestManualSyncRunInput,
   ManualSyncRunRequest,
+  InspectSyncScheduleInput,
+  SyncScheduleInspection,
+  EnableSyncScheduleInput,
+  DisableSyncScheduleInput,
 } from '../contracts/sync-persistence.js';
 import {
   isSyncPersistenceContributionRegistration,
@@ -126,6 +130,9 @@ import {
   validateActionDependencies,
 } from '../contracts/action-dependency.js';
 import { SyncScheduleService } from '../sync/schedule.js';
+import type {
+  SyncScheduleRegistration,
+} from '../contracts/sync-schedule.js';
 
 type WithoutDatabase<F> = F extends (
   database: Database.Database,
@@ -1273,6 +1280,32 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return new SyncScheduleService(this.#persistence).requestManualRun(
       input.processName,
       input.requestedAt,
+    );
+  }
+
+  public inspectSyncSchedule(
+    input: InspectSyncScheduleInput,
+  ): SyncScheduleInspection {
+    return new SyncScheduleService(this.#persistence).inspect(
+      input.processName,
+      input.now,
+    );
+  }
+
+  public enableSyncSchedule(
+    input: EnableSyncScheduleInput,
+  ): SyncScheduleRegistration {
+    return new SyncScheduleService(this.#persistence).enable(
+      input.processName,
+      input.now,
+    );
+  }
+
+  public disableSyncSchedule(
+    input: DisableSyncScheduleInput,
+  ): SyncScheduleRegistration {
+    return new SyncScheduleService(this.#persistence).disable(
+      input.processName,
     );
   }
 
