@@ -35,5 +35,7 @@ Superseded Core-era and obsolete phase decisions live under [archive](./archive/
 When a decision is superseded, mark its status and link to the replacement. Keep the old material in one archive location and update active technical documents rather than silently rewriting historical behavior.
 
 Verified Current behavior belongs in the [technical runtime](../technical/runtime.md) and [webhook contract](../technical/webhooks.md); glossary definitions belong in [`GLOSSARY.md`](../../GLOSSARY.md).
-The Phase 1 file assignment and Phase 2 extraction prerequisites belong in the
-[Engine ownership inventory](../technical/engine-ownership-inventory.md).
+Current package ownership and the generic process map belong in the
+[technical architecture](../technical/architecture.md). Historical extraction
+scope and accepted ownership constraints remain in
+[ADR-0009](./0009-engine-systems-and-drivers-ownership.md).

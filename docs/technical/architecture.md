@@ -1,313 +1,317 @@
 # Bridgekit Architecture
 
-> **Audience:** Engineers and maintainers reviewing system topology and ownership boundaries.
+> **Audience:** Engineers designing or integrating a Client Project.
 >
-> This document owns the component map. Detailed contracts link to the document that owns them.
+> This document owns the system topology, dependency direction, and generic
+> end-to-end process. Protocol details, operations, and architectural rationale
+> remain in their linked canonical documents.
 
-## Ownership areas
+## Architectural model
 
-Bridgekit is organized as a reusable engine plus host-owned integrations. The
-Engine Configuration, public contribution contracts, and the production runtime
-are published as the `@niceandjunky/bridgekit-engine` workspace package.
-Generic transport capabilities are published as
-`@niceandjunky/bridgekit-baseline`. The private
-`@niceandjunky/bridgekit-example` workspace owns the current Client
-composition, while the root Bridgekit package exposes the compatibility CLI
-and lifecycle facade. Dependency direction is enforced across all workspaces.
+Bridgekit separates reusable integration mechanics from client-specific
+meaning. The **Engine** owns the durable runtime lifecycle; the **Baseline**
+provides reusable transport capabilities; a **Client Project** supplies the
+Systems, data contracts, processes, drivers, and policies that make an
+integration useful for one organisation.
 
-The complete, file-by-file classification is the
-[Engine ownership inventory](./engine-ownership-inventory.md). It records the
-completed runtime extraction, publication policy, and any remaining repository
-work separately from rejected ownership alternatives.
+The Engine deliberately does not know a Client Project's domain, vendors,
+entities, event names, schedules, matching policy, or operation names. Those
+values enter through a validated contribution. The same Engine process can
+therefore be composed with different integrations without changing reusable
+package code.
+
+## Package and repository split
+
+```text
+Client Project
+  |-- @niceandjunky/bridgekit-engine
+  `-- @niceandjunky/bridgekit-baseline
+                   |
+                   `-- @niceandjunky/bridgekit-engine
+
+private repository runtime
+  |-- private example Client Project
+  |-- @niceandjunky/bridgekit-engine
+  `-- @niceandjunky/bridgekit-baseline
+```
 
 | Area | Owns | Must not own |
 | --- | --- | --- |
-| Engine | Standard HTTP and worker hosting, HTTP durability, TAR persistence, Trigger Processing, Action Delivery, durable retries, scheduling, workers, cleanup, health, public contracts, and lifecycle | Concrete Systems, vendor details, project-specific business rules, or publicly exposed framework internals |
-| Engine Baseline | Reusable API and SQLite transport primitives, including authentication, pagination, response and failure classification, and generic execution | Concrete System fields, vendor endpoints, external schemas, or product policy |
-| Client Business | The Integration Definition, business semantics, Canonical Entity Definitions, System Entity Contracts, source events, target Process Reactions, APP repositories/migrations, and System synchronization policy | Worker scheduling, durable TAR orchestration, Fastify/Bree ownership, or generic transport mechanics |
-| Vendor Driver | Vendor-specific wire formats, endpoints, authentication variations, source snapshots, response envelopes, and external transport behavior | Domain translation, matching policy, durable retries, or TAR persistence |
+| `@niceandjunky/bridgekit-engine` | HTTP hosting, worker hosting, lifecycle, authoritative APP persistence, TAR processing, scheduling, Sync lifecycle, retries, cleanup, health, public contribution contracts | Client domains, concrete Systems, vendor protocols, client policy, or framework objects in its public API |
+| `@niceandjunky/bridgekit-baseline` | Generic API and SQLite execution, authentication, pagination, and normalized transport outcomes | Client entities, external schemas, vendor endpoints, business transformations, or retry orchestration |
+| Client Project | Integration Definition, Systems and contracts, canonical entities, Process Reactions, synchronization policy, APP entity repositories and migrations, operator presentation, and vendor binding | Engine lifecycle, raw worker jobs, TAR orchestration, generic retries, or private Engine persistence details |
+| Vendor Driver | External wire formats, endpoint behavior, authentication variations, snapshots, response envelopes, and vendor-specific execution | Domain matching, Process transformation, durable retries, scheduling, or TAR persistence |
 
-A System is a business domain such as HR or Learning. A vendor implementation
-such as Zellis or Cornerstone satisfies the transport needs of a configured
-System. The composition root binds them together; System modules and engine
-modules do not select concrete vendors directly.
+The published packages support only their package-root exports. The repository
+root is a private composition for the local example runtime; it is not
+published and is not an extension API.
 
-APP is a special platform-owned canonical model area, not another external
-System. Canonical definitions may be organized below APP, while APP Database
-operations and entity materialization remain separate from System business
-rules and external drivers.
-
-## Standard runtime boundary
-
-The Engine package owns the standard process runtime. Fastify supplies
-the Engine's HTTP host and Bree supplies its isolated background-work runtime;
-both are direct Engine dependencies and private implementation details. Client
-Projects do not install, configure, type against, or extend Fastify or Bree
-directly.
-
-The public lifecycle starts from validated Engine Configuration and
-exposes Engine-owned construction, start, and stop operations rather than
-Fastify server or Bree scheduler objects. Engine Configuration selects whether
-one process runs `all`, `http`, or `workers`, allowing the same package to scale
-across processes without creating separate transport-hosting packages. Combined
-startup is atomic: failure to initialize a required component stops resources
-already created by that attempt.
-
-Engine-owned Fastify routes accept Bridgekit HTTP input and expose health.
-Client application routes belong to another service. Engine-owned Bree tasks
-execute Trigger Processing, Action Delivery, cleanup, and registered
-schedules. Client Projects contribute declarative Processes, Drivers,
-schedules, and migrations; they do not register raw jobs.
-
-The repository is configured as an npm workspace and starts HTTP and workers
-through the package-owned Engine lifecycle. Runtime policy selects `all`,
-`http`, or `workers` while the same validated configuration remains in use. The
-Engine, Baseline, and compatibility facade are coordinated package releases.
-Engine and Baseline can be packed and consumed independently.
-
-Fastify and Bree are private Engine dependencies. This is the accepted
-hosting decision, not a Phase 2 question. Compatibility composition now lives
-in the private HR/Learning Client Project. Registry publication is governed by
-the [package release guide](./package-release.md); any future repository
-boundary is independent of the completed package ownership split.
-
-### Current source layout
+This repository also contains a private example Client Project. Its concrete
+domain is intentionally isolated under `apps/example`; Engine and Baseline code
+must not import it. The corresponding source layout is:
 
 ```text
-src/
-  server.ts
-apps/example/src/
-  env.ts
-  drivers/
-    cornerstone/
-    sqlite/
-  systems/
-    app/entities/
-    app/migrations/
-    hr/entities/
-    hr/events/
-    hr/sync/
-    learning/entities/
-    learning/processes/
-    learning/sync/
-packages/engine/src/
-  contracts/
-  persistence/
-  sync/
-  webhooks/
-  workers/
-  engine-bootstrap.ts
-  engine-runtime.ts
-packages/baseline/src/
-  api/
-  sqlite/
+packages/engine/   reusable runtime and public contracts
+packages/baseline/ reusable transport primitives
+apps/example/      private example Client Project
+src/               private local runtime entry point
 ```
 
-This layout contains only implemented capabilities. Empty placeholders are not
-created for Planned work. The concrete `hr-employees-learning` HR polling,
-bootstrap, reconciliation, and scheduled delivery lifecycle is Current. Generic
-polling extensions, routine target polling, and a management surface remain
-Planned.
+## Composition boundary
 
-## Runtime topology
+A Client Project creates validated Engine Configuration containing:
 
-```text
-Source system
-      |
-      v
-HTTP ingestion -> APP Database
-                       |
-                  Bree workers
-                   /       \
-                  v         v
-       Trigger Processing     Cleanup
-                  |
-              durable Actions
-                  |
-                  v
-           Action Delivery
-                  |
-       Action Delivery Driver
-                  |
-       System Connection (api/sqlite)
-                  |
-                  v
-             Target system
-```
+- runtime and APP Database policy;
+- runtime System Connections;
+- a serializable Integration Definition or explicit module references to it.
 
-## Component ownership
+The Integration Definition contributes:
 
-| Concern | Canonical owner |
-| --- | --- |
-| Routes, payloads, HMAC, deduplication, and HTTP responses | [Webhook contract](./webhooks.md) |
-| Startup, configuration, APP Database operations, workers, retries, cleanup, and shutdown | [Runtime guide](./runtime.md) |
-| Step-by-step implementation trace | [Webhook walkthrough](./webhooks-walkthrough.md) |
-| Product scope and status | [Root README](../../README.md) |
-| Domain vocabulary | [Glossary](../../GLOSSARY.md) |
-| Architectural decisions | [ADR index](../adr/README.md) |
+- System definitions, System Entity Contracts, and canonical entity
+  definitions;
+- Mapping Transforms and namespaced Action Operation contracts;
+- Process Reactions for inbound observations;
+- registered Sync processes and domain-specific persistence contributions;
+- Action Delivery Driver bindings by System and Connection Type;
+- APP entity repositories, materializers, and reviewed migrations.
 
-## Boundary principles
-
-- The HTTP edge owns accepting and durably recording a Trigger; it does not own destination work.
-- Trigger Processing owns construction of the complete durable Action set.
-- Action Delivery owns one Action's external attempt and Result.
-- The APP Database is the authoritative persistence boundary; application layers access it through persistence interfaces.
-- Business capability remains separate from generic route acceptance.
-- Engine modules depend on public System and Driver contribution contracts, not
-  concrete HR, Learning, Zellis, or Cornerstone implementations.
-- The Bridgekit host composition root supplies one declarative contribution for
-  Systems, Processes, Drivers, repositories, migrations, and operation
-  contracts. Requests and workers receive explicit registries rather than mutate
-  global registries on import.
-- Trigger Processing receives an injected Process Reaction registry. Reactions
-  are contributed for a source Business Event and sorted by target System,
-  then reaction name, to assign stable zero-based Action indexes.
-- Callable host reactions use an explicit module reference at startup. The
-  isolated processing worker imports that host-owned module and reconstructs
-  the validated registry instead of transferring functions out of the
-  composition root.
-- System modules depend on public engine contracts, never worker, database-row,
-  Fastify, or Bree implementation details.
-- The engine owns retry execution and records each outbound attempt. Drivers
-  return normalized outcomes and retry hints rather than silently retrying
-  writes.
-- One source Business Event may select multiple destination Process Reactions,
-  each producing zero or more Actions through the existing TAR lifecycle.
-- Webhook and scheduled polling inputs converge on the same validated System
-  representation before canonical mapping. The generic Sync lifecycle is
-  Current and Engine-owned under
-  [ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). Concrete Polling
-  Drivers, Poll Mappers, policies, and bootstrap behavior are Client Project
-  contributions. The runtime behavior is described in the
-  [Poll & Sync specification](./polling-and-sync.md), including two-sided
-  bootstrap before the first real delivery.
-
-The production import graph is checked by
-`npm run architecture:check`. The check rejects direct and transitive
-engine-to-host dependencies, System business-to-engine implementation
-dependencies, and Driver-to-System business dependencies. Use the ownership
-inventory to verify that every production module remains represented; use the
-architecture check and package-export test to verify the current boundary.
-
-The packed package boundary is additionally checked by
-`npm run package:smoke`. It packs Engine and Baseline, installs only those
-tarballs into a clean non-workspace consumer, resolves declarations and ESM
-through package-root exports, and starts and stops an Engine under Mock Outbound
-Mode. Engine and Baseline are bundled with tsup, so each tarball ships only the
-package-root entry (plus the Engine's Bree worker entry bundles) instead of the
-compiled implementation tree. `src/__tests__/package-boundaries.test.ts`
-verifies the exact package allowlists: bundled runtime JavaScript, root
-declarations, source maps, README, license, and notice assets are present,
-while tests, fixtures, Client Project code, and package-private implementation
-modules are absent. Pull-request package validation runs this proof on Node 22,
-24, and 26 and performs no npm publication.
-
-Release publication is a separate reviewed-release workflow. It validates and
-packs all three public artifacts, publishes the scoped Engine first, waits for
-registry availability, publishes the exact matching Baseline, proves a clean
-registry install, and finally publishes the legacy compatibility facade.
-`@niceandjunky/*` publication uses npm provenance and public access. The
-private HR/Learning workspace is bundled only by the compatibility package and
-is never published separately.
-
-## Integration vocabulary
-
-| Term | Responsibility |
-| --- | --- |
-| System Connection | One validated, optional runtime configuration for a named System |
-| Connection Type | The selected transport or persistence mode, currently `api` or `sqlite` |
-| Adapter | Deterministically translates a Trigger into a destination Action after required identity preparation |
-| Action Delivery Driver | Performs one Action operation for a destination System and Connection Type |
-| Polling Driver | Client Project contribution that reads an external-system snapshot for one registered Sync Process |
-| Poll Mapper | Client Project contribution that converts a polled external record into the registered canonical polling model |
-
-A System Connection does not perform domain transformation. An Adapter does not own HTTP or database delivery. The Action Delivery registry selects a driver by destination System and Connection Type.
-
-Adapters are currently the implemented representation of destination Process
-Reactions. Host Process modules implement the public prepare/transform contract
-and return namespaced operation keys.
-
-## Public extension seam
-
-The Engine consumes a small declarative contribution from the host. New Client
-Projects install `@niceandjunky/bridgekit-engine` for lifecycle and public
-contracts and `@niceandjunky/bridgekit-baseline` for generic transport
-primitives. Each package supports only its root export. The `bridgekit` and
-`bridgekit/engine` entry points are legacy compatibility facade exports with a
-documented removal window. Current HR/Learning composition conveniences remain
-private to the compatibility host and are not new scoped-package API.
-
-The contribution supplies:
-
-- System definitions and System Entity Contracts;
-- Canonical Entity Definitions and Mapping Transforms;
-- source events and destination Process Reactions;
-- vendor Driver factories and the System-to-vendor binding;
-- extensible operation registration and payload validation;
-- host-owned entity repositories and explicit migrations.
-
-Synchronization persistence is exposed through one Engine-owned
-`SyncPersistenceModule` seam. Client Projects submit explicit lifecycle
-commands and use its focused read operations; they do not compose separate
-polling, reconciliation, Bootstrap, desire-generation, or Sync Process
-persistence contracts. Domain-specific aggregate work is registered with a
-validated contribution name and typed command payload. Contributions return a
-semantic state and durable invariant summary; command values never carry
-callbacks. The SQLite adapter keeps primitive transaction sequencing private to
-that module so atomicity and invariant enforcement remain Engine-owned.
-
-Action Delivery Driver contributions bind one System and Connection Type, name
-the required fields in that generic System Connection, and provide a factory.
-Composition resolves these bindings before constructing a registry. Isolated
-workers receive the connection record and host module reference rather than
-vendor-specific configuration fields.
-
-Durable Actions use a namespaced operation key and an opaque payload validated by
-the registered Process and Driver contracts. The engine persists and retries the
-operation without compatibility operation identifiers, host-specific operation
-unions, or host materialization branches.
+Registries are explicit. Importing a Client Project module must not mutate a
+global registry, and request or worker code must not discover concrete modules
+by convention. Callable contributions that cross an isolated worker boundary
+use explicit module references; workers import and validate the contribution
+instead of receiving functions from another process.
 
 The public seam is intentionally narrower than the implementation. Database
-rows, Fastify request internals and server objects, Bree jobs and scheduler
-objects, concrete worker classes, and host-specific materialization details are
-private to their owners. The Engine contract package exports only its package
-root; a package dependency is therefore not a public extension contract.
+rows, Fastify request/server objects, Bree jobs/schedulers, concrete worker
+classes, and private persistence sequencing are not Client Project extension
+points.
 
-Generic API behavior is built by composing reusable authentication, pagination,
-response classification, rate-limit, and retry-hint capabilities. Vendor
-drivers configure or override those capabilities. Authentication credentials
-remain runtime configuration rather than System definitions.
+## Generic process
 
-## APP materialization and migrations
+Bridgekit treats every accepted observation as durable work. A source
+observation enters through either the HTTP edge or a registered Sync process.
+Both routes ultimately create a **Trigger**, then allow the registered Client
+Project logic to produce zero or more destination-specific **Actions**. Each
+Action later receives a **Result** after an external delivery attempt.
 
-The host project owns reviewed, explicit migrations and repositories for
-canonical APP entity tables. The engine owns generic TAR, mapping, retry, and
-operational records.
+```text
+                         validated Client Project contribution
+                                      |
+                 +--------------------+--------------------+
+                 |                                         |
+external observation                         registered Sync recurrence
+        |                                                |
+        v                                                v
+HTTP validation and deduplication          durable Sync occurrence and poll
+        |                                                |
+        +--------------------+---------------------------+
+                             |
+                             v
+                     immutable Trigger
+                             |
+                             v
+                   Trigger Processing
+                 (prepare, reconcile,
+                  and transform)
+                             |
+                             v
+              complete durable Action set
+                             |
+                             v
+                    Action Delivery
+                             |
+                             v
+               bound Delivery Driver
+                             |
+                             v
+                  Destination System
+                             |
+                             v
+                     durable Result
+```
 
-Startup order is:
+The stages have distinct completion boundaries:
 
-1. validate the host contribution and configuration;
-2. run engine migrations;
-3. run host entity migrations in declared dependency order;
-4. validate registry-to-schema compatibility;
-5. initialize configured connections and start workers.
+1. **Acceptance.** HTTP input is validated, authenticated when configured, and
+   deduplicated. The HTTP path persists a pending Trigger before acknowledging
+   the request. A scheduled occurrence follows its Engine-owned claim rules
+   and creates the same durable Trigger lineage.
+2. **Trigger Processing.** A worker selects the registered reactions or Sync
+   contributions, prepares any required identity evidence, and constructs the
+   destination Action plan. The complete Action set is committed atomically; a
+   failed aggregate is not partially exposed. A valid Trigger may produce zero
+   Actions.
+3. **Action Delivery.** A separate worker claims each eligible Action and
+   resolves its registered Driver from the Destination System and Connection
+   Type. A Driver returns a transport-neutral success or classified failure; it
+   does not perform unrecorded retries.
+4. **Result.** Every attempt and mapping effect is durable. Retryable,
+   ambiguous, and terminal outcomes remain distinguishable. Trigger completion
+   does not claim that later external delivery succeeded.
 
-Dynamic DDL, generic JSON-only entity storage, and automatic migration
-generation remain outside this design.
+Mock Outbound Mode preserves the same process. The Engine durably records the
+Action first, short-circuits the external call, and records a simulated `200
+OK` Result.
 
-## Direct-SQL policy
+### Trigger-Action-Result invariants
 
-Direct SQL is allowed only at the authoritative APP persistence boundary (TAR, APP mappings, and APP-owned operations) and inside a system-specific SQLite driver. Adapters, route handlers, and generic delivery orchestration remain SQL-agnostic. External SQLite schemas are owned by their external System and are never created or migrated by Bridgekit.
+- A Trigger is recorded before its Actions.
+- An Action is recorded before external delivery is attempted.
+- Every delivery attempt produces an observable Result state.
+- One Trigger may own zero or more independently retryable Actions.
+- Each Action retains a stable idempotency key across retries.
+- Processing and delivery use independent attempt limits and failure state.
+- The Engine, not a Driver or Process, owns retry orchestration.
 
-## Decisions
+These boundaries make the local APP Database the authoritative record of
+accepted work even when a destination is unavailable or the external outcome is
+ambiguous. Exact HTTP and TAR contracts are defined in the
+[webhook contract](./webhooks.md), [runtime guide](./runtime.md), and
+[ADR-0001](../adr/0001-trigger-action-result-event-model.md).
 
-- [ADR-0002](../adr/0002-sqlite-primary-logging-architecture.md): authoritative APP persistence.
-- [ADR-0004](../adr/0004-webhook-handler-decomposition.md): webhook decomposition.
-- [ADR-0006](../adr/0006-async-trigger-processing-and-adapter-preparation.md): asynchronous processing and retry ownership.
-- [ADR-0007](../adr/0007-system-connections-and-delivery-drivers.md): System Connections, Action Delivery Drivers, and the Direct-SQL boundary.
-- [ADR-0005](../adr/0005-pluggable-multi-system-architecture.md): distinct
-  Planned multi-System identity and administration design.
-- [ADR-0009](../adr/0009-engine-systems-and-drivers-ownership.md): engine, System,
-  and Driver ownership plus host contribution and startup seams.
+## Synchronization process
 
-Current implementation detail belongs in the linked technical documents, not in this topology map.
+Scheduled integration uses the same TAR and delivery path but adds generic
+occurrence, evidence, and reconciliation controls.
+
+1. The Engine claims one registered Sync recurrence and creates a durable Sync
+   Run.
+2. A Client Project Polling Driver acquires and validates a complete Source
+   System snapshot; the Engine does not publish a partial snapshot.
+3. Registered Client Project reconciliation contributions compare source
+   evidence with persisted identity and delivered state.
+4. The Engine persists the resulting Trigger and complete Action plan.
+5. Action Delivery handles external work through the normal Driver and Result
+   lifecycle.
+6. The Engine records completion, partial completion, or failure and restores
+   schedule state.
+
+The Engine owns schedule claims, leases, recurrence, revisions, evidence
+freshness, Bootstrap gates, transaction boundaries, TAR persistence, and
+completion. The Client Project owns which Systems and entity are involved, how
+records are polled and matched, which state is desired, which review cases are
+possible, and what approved activation effects mean.
+
+Bootstrap is a gated first-use form of this process. It compares Client
+Project-provided snapshots and creates reviewable, revisioned evidence. The
+Engine rejects stale or unresolved review state; Client Project contributions
+define the domain effects of an approved activation. Acceptance of activation
+is not proof that later Action Delivery has succeeded.
+
+The authoritative lifecycle details are in
+[Poll and Sync](./polling-and-sync.md) and
+[ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md).
+
+## Runtime boundary
+
+The Engine owns Fastify and Bree as private dependencies. A Client Project
+constructs an Engine from validated configuration and uses only `start()`,
+`stop()`, and the supported configuration/contribution contracts.
+
+```text
+validated configuration
+          |
+          v
+Engine construction
+          |
+          +-- HTTP role: health and webhook routes
+          |
+          +-- worker role: processing, delivery, schedules, and cleanup
+          |
+          v
+     atomic shutdown
+```
+
+Runtime role may be `all`, `http`, or `workers`. The same package and
+configuration model support combined or split-process deployment. Combined
+startup is atomic: if a selected component fails, resources initialized by that
+attempt are closed. Client Projects do not attach raw HTTP routes to the Engine
+listener or register raw Bree jobs.
+
+Startup validates configuration and contributions, runs Engine migrations,
+applies Client Project entity migrations in dependency order, checks
+registry-to-schema compatibility, and only then initializes external
+connections and workers. See the [runtime guide](./runtime.md) for configuration
+and operational behavior.
+
+## Persistence and identity boundary
+
+The APP Database is authoritative for:
+
+- TAR Triggers, Actions, Results, attempts, and retry state;
+- System Mappings and their history;
+- Sync occurrences, schedules, snapshots, review evidence, and revisions;
+- operational and cleanup state.
+
+A Client Project may persist its canonical entity projection through registered
+repositories, materializers, and explicit migrations. The Engine owns generic
+mapping and operational persistence. APP entity tables must be reviewed and
+relationally explicit; the Engine does not generate arbitrary DDL or store all
+canonical state in a generic JSON table.
+
+External Systems retain authority over their own records. Bridgekit stores only
+the canonical identity, persistent identity projection, relationships, and
+mappings needed for transformation and reconciliation. External SQLite schemas
+are System-owned and are never migrated by Bridgekit's Engine.
+
+Direct SQL is allowed only inside the APP persistence boundary and inside a
+System-specific SQLite Driver. Process Reactions, HTTP handlers, and generic
+delivery orchestration remain SQL-agnostic.
+
+## Extension and dependency rules
+
+- Engine code depends on public contribution contracts, never concrete Client
+  Project modules or values.
+- Baseline depends on Engine contracts, not on a Client Project.
+- Client Project business code imports public Engine and Baseline package roots,
+  never Engine implementation modules.
+- Vendor Drivers may compose Baseline transport primitives but must not depend
+  on Client Project business-process modules.
+- Process Reactions create validated domain Actions; Drivers only deliver those
+  Actions.
+- Drivers return normalized outcomes and retry hints; the Engine persists and
+  schedules retries.
+- Operations use namespaced keys and validated opaque payloads rather than
+  host-specific Engine branches.
+- Credentials and connection selection are runtime configuration, not System
+  definitions.
+- Client Project migrations and repositories are explicit startup
+  contributions, not implicit framework behavior.
+
+The production boundaries are verified by `npm run architecture:check` and
+`npm run package:genericity`. Packed installation and package-root behavior are
+verified by `npm run package:smoke` and the package boundary tests. Publication
+order is described in the
+[package release guide](./package-release.md).
+
+## Concrete example: the HR/Learning Client Project
+
+The private `@niceandjunky/bridgekit-example` workspace demonstrates the
+generic architecture with HR as a Source System, Learning as a Destination
+System, and Employee as a canonical entity. It contributes:
+
+- HR and Learning System contracts and Person/Employee APP entities;
+- HR `new-employee-joins` and `employee-updated` Process Reactions;
+- the `hr-employees-learning` scheduled Sync process with required-once
+  Bootstrap;
+- Employee identity, reconciliation, absence, and activation policy;
+- HR and Learning polling or delivery Drivers, including Zellis-facing and
+  Cornerstone-facing adaptations.
+
+These names and policies are values owned by the example Client Project, not
+Engine concepts. The composition root binds them to the generic Engine and
+Baseline APIs for the private local runtime. See the
+[example Client Project guide](../../apps/example/README.md) and
+[Poll and Sync example](./polling-and-sync.md#concrete-example-employees-from-hr-to-learning).
+
+## Canonical references
+
+| Concern | Canonical source |
+| --- | --- |
+| HTTP routes, payloads, authentication, deduplication, and responses | [Webhook contract](./webhooks.md) |
+| Startup, configuration, APP Database operations, workers, cleanup, and shutdown | [Runtime guide](./runtime.md) |
+| Registered Sync and Bootstrap lifecycle | [Poll and Sync](./polling-and-sync.md) |
+| Operator commands | [Sync CLI reference](./cli-commands.md) |
+| Package installation and publication | [Package release guide](./package-release.md) |
+| Terminology | [Glossary](../../GLOSSARY.md) |
+| Architectural constraints and rationale | [ADR index](../adr/README.md) |

@@ -1,30 +1,12 @@
 {
   "name": "bridgekit",
   "version": "0.2.0",
+  "private": true,
   "description": "Webhook ingestion and event buffering middleware for multi-system integration",
   "workspaces": [
     "apps/example",
     "packages/engine",
     "packages/baseline"
-  ],
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./engine": {
-      "types": "./dist/engine/index.d.ts",
-      "import": "./dist/engine/index.js"
-    }
-  },
-  "files": [
-    "dist",
-    "NOTICE"
-  ],
-  "bundleDependencies": [
-    "@niceandjunky/bridgekit-example"
   ],
   "type": "module",
   "engines": {
@@ -47,11 +29,9 @@
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
-    "architecture:check": "npm run package:genericity && npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/engine/architecture-boundaries.test.ts",
+    "architecture:check": "npm run package:genericity && npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/__tests__/architecture-boundaries.test.ts",
     "lint": "eslint src scripts/package-smoke.ts scripts/package-genericity-check.mjs scripts/package-genericity-check.test.ts apps/example/src apps/example/test packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
-    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && tsc --noEmit && tsc -p tsconfig.scripts.json",
-    "prepack": "npm run build",
-    "prepublishOnly": "npm run package:genericity && npm run lint && npm run type-check && MOCK_OUTBOUND=true npm run test:run && npm run license:check && npm run build"
+    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && tsc --noEmit && tsc -p tsconfig.scripts.json"
   },
   "keywords": [
     "webhook",

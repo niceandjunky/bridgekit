@@ -16,7 +16,7 @@ Shared domain terminology belongs in the root [`GLOSSARY.md`](../GLOSSARY.md); i
 Human contributors should start with the root [`CONTRIBUTING.md`](../CONTRIBUTING.md) for setup, repository conventions, verification, and licensing requirements.
 
 Package maintainers and consumers moving from combined imports should use the
-[package release and compatibility guide](./technical/package-release.md).
+[package release and installation guide](./technical/package-release.md).
 
 ## Ownership rules
 

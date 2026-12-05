@@ -41,14 +41,14 @@ export {
 const modulePath = fileURLToPath(import.meta.url);
 const moduleExtension = path.extname(modulePath);
 
-function compatibilityModuleReference(relativePath: string): string {
+function exampleModuleReference(relativePath: string): string {
   return pathToFileURL(path.join(
     path.dirname(modulePath),
     `${relativePath}${moduleExtension}`,
   )).href;
 }
 
-export function createCompatibilityEngineConfiguration(
+export function createExampleEngineConfiguration(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): EngineConfiguration {
   const parsed = envSchema.parse(environment);
@@ -79,16 +79,16 @@ export function createCompatibilityEngineConfiguration(
       Object.entries(systems).filter(([name]) => name !== 'app'),
     ),
     integration: {
-      contributionModule: compatibilityModuleReference(
+      contributionModule: exampleModuleReference(
         'systems/contribution',
       ),
       systems: bridgekitSystemContribution.systems,
       mappingSystemIds: bridgekitSystemContribution.mappingSystemIds,
       syncSchedules: bridgekitSyncSchedules,
-      syncBootstrapProcessModule: compatibilityModuleReference(
+      syncBootstrapProcessModule: exampleModuleReference(
         'systems/bootstrap-process',
       ),
-      syncProcessModule: compatibilityModuleReference(
+      syncProcessModule: exampleModuleReference(
         'systems/learning/processes/hr-employee-sync',
       ),
     },

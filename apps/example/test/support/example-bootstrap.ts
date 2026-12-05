@@ -188,7 +188,7 @@ const defaultDependencies: BootstrapDependencies = {
   validateRegistry,
   validatePolicies,
   validateSystemConfigs: () => {
-    throw new Error('Compatibility environment configuration is not loaded');
+    throw new Error('Example environment configuration is not loaded');
   },
   initializeDatabase,
   initializeSystemConnection: async (name, config) => {
@@ -244,21 +244,21 @@ export async function bootstrap(
   const hasExplicitConfiguration =
     options.configuration !== undefined
     || options.validatedConfiguration !== undefined;
-  const compatibility = !hasExplicitConfiguration
+  const exampleContribution = !hasExplicitConfiguration
     ? await import(bridgekitContributionModule)
     : undefined;
-  const compatibilityEnvironment = !hasExplicitConfiguration
+  const exampleEnvironment = !hasExplicitConfiguration
     ? await import(bridgekitEnvironmentModule)
     : undefined;
   let syncSchedules = options.syncSchedules ?? [];
   const policies = options.policies
-    ?? compatibility?.bridgekitSyncPolicies
+    ?? exampleContribution?.bridgekitSyncPolicies
     ?? [];
   const dependencies = {
     ...defaultDependencies,
     ...options.dependencies,
     validateSystemConfigs: options.dependencies?.validateSystemConfigs
-      ?? compatibilityEnvironment?.validateSystemConfigs
+      ?? exampleEnvironment?.validateSystemConfigs
       ?? defaultDependencies.validateSystemConfigs,
   };
 
@@ -272,11 +272,11 @@ export async function bootstrap(
   let workerRegistryConfiguration: RegistryConfiguration | undefined;
   let entityPersistence = !hasExplicitConfiguration
     ? getEntityPersistenceContribution(
-        compatibility!.bridgekitSystemContribution,
+        exampleContribution!.bridgekitSystemContribution,
       )
     : undefined;
   let registry = !hasExplicitConfiguration
-    ? options.registry ?? compatibility!.bridgekitSystemRegistry
+    ? options.registry ?? exampleContribution!.bridgekitSystemRegistry
     : undefined;
   try {
     if (hasExplicitConfiguration) {
@@ -368,15 +368,15 @@ export async function bootstrap(
         ),
       };
     } else if (options.contribution !== undefined) {
-      if (compatibility === undefined) {
-        throw new Error('Compatibility contribution is not loaded');
+      if (exampleContribution === undefined) {
+        throw new Error('Example contribution is not loaded');
       }
       contribution = dependencies.validateHostContribution(
         options.contribution,
-        compatibility.bridgekitSystemContribution,
+        exampleContribution.bridgekitSystemContribution,
       );
       if (entityPersistence === undefined) {
-        throw new Error('Compatibility persistence contribution is required');
+        throw new Error('Example persistence contribution is required');
       }
       entityPersistence = mergeEntityPersistenceContributions(
         entityPersistence,
@@ -414,24 +414,24 @@ export async function bootstrap(
         transforms: [...contribution.transforms],
       };
     } else {
-      if (compatibility === undefined) {
-        throw new Error('Compatibility contribution is not loaded');
+      if (exampleContribution === undefined) {
+        throw new Error('Example contribution is not loaded');
       }
       registryConfiguration = {
         canonicalEntities: [
-          ...compatibility.bridgekitSystemContribution.canonicalEntities,
+          ...exampleContribution.bridgekitSystemContribution.canonicalEntities,
           ...(contribution?.canonicalEntities ?? []),
         ],
         systems: [
-          ...compatibility.bridgekitSystemContribution.systems,
+          ...exampleContribution.bridgekitSystemContribution.systems,
           ...(contribution?.systems ?? []),
         ],
         contracts: [
-          ...compatibility.bridgekitSystemContribution.contracts,
+          ...exampleContribution.bridgekitSystemContribution.contracts,
           ...(contribution?.contracts ?? []),
         ],
         transforms: [
-          ...compatibility.bridgekitSystemContribution.transforms,
+          ...exampleContribution.bridgekitSystemContribution.transforms,
           ...(contribution?.transforms ?? []),
         ],
       };
@@ -445,7 +445,7 @@ export async function bootstrap(
     registerActionOperationContributions(
       operationRegistry,
       engineConfiguration === undefined
-        ? compatibility!.bridgekitSystemContribution.operations
+        ? exampleContribution!.bridgekitSystemContribution.operations
         : [],
     );
     registerActionOperationContributions(
@@ -453,7 +453,7 @@ export async function bootstrap(
       contribution?.operations ?? [],
     );
     processReactionRegistry = engineConfiguration === undefined
-      ? compatibility!.createBridgekitProcessReactionRegistry(contractRegistry)
+      ? exampleContribution!.createBridgekitProcessReactionRegistry(contractRegistry)
       : new RuntimeProcessReactionRegistry();
     registerProcessReactionContributions(
       processReactionRegistry,
@@ -501,7 +501,7 @@ export async function bootstrap(
       mockOutbound =
         (
           options.environment?.MOCK_OUTBOUND
-          ?? compatibilityEnvironment!.config.mockOutbound
+          ?? exampleEnvironment!.config.mockOutbound
         ) === 'true';
     } else {
       systemConfigs = {
@@ -513,7 +513,7 @@ export async function bootstrap(
     driverRegistry = createActionDeliveryDriverRegistry(
       [
         ...(engineConfiguration === undefined
-          ? compatibility!.bridgekitSystemContribution.drivers
+          ? exampleContribution!.bridgekitSystemContribution.drivers
           : []),
         ...(contribution?.drivers ?? []),
       ],
@@ -603,7 +603,7 @@ export async function bootstrap(
   if (appConfig === undefined || appConfig.type !== 'sqlite') {
     throw new Error('APP system connection must configure SQLite for workers');
   }
-  const compatibilityModules = engineConfiguration === undefined
+  const exampleModules = engineConfiguration === undefined
     ? [bridgekitContributionModule]
     : [];
   const processReactionModule = contributionRequiresProcessingModule(
@@ -623,18 +623,18 @@ export async function bootstrap(
       policy: engineConfiguration?.policy ?? {
         role: 'all',
         processingIntervalSeconds:
-          compatibilityEnvironment!.config.processingIntervalSeconds,
+          exampleEnvironment!.config.processingIntervalSeconds,
         triggerProcessingMaxAttempts:
-          compatibilityEnvironment!.config.triggerProcessingMaxAttempts,
+          exampleEnvironment!.config.triggerProcessingMaxAttempts,
         actionDeliveryMaxAttempts:
-          compatibilityEnvironment!.config.actionDeliveryMaxAttempts,
+          exampleEnvironment!.config.actionDeliveryMaxAttempts,
         stuckThresholdSeconds:
-          compatibilityEnvironment!.config.stuckThresholdSeconds,
+          exampleEnvironment!.config.stuckThresholdSeconds,
         cleanupIntervalSeconds:
-          compatibilityEnvironment!.config.cleanupIntervalSeconds,
-        retentionDays: compatibilityEnvironment!.config.retentionDays,
+          exampleEnvironment!.config.cleanupIntervalSeconds,
+        retentionDays: exampleEnvironment!.config.retentionDays,
         syncLogRetentionDays:
-          compatibilityEnvironment!.config.syncLogRetentionDays,
+          exampleEnvironment!.config.syncLogRetentionDays,
         mockOutbound,
       },
       operationContracts: operationRegistry.serialize(),
@@ -654,19 +654,19 @@ export async function bootstrap(
       },
       mappingSystemIds: contribution?.mappingSystemIds ?? {},
       processReactionModules: [
-        ...compatibilityModules,
+        ...exampleModules,
         ...(processReactionModule === undefined
           ? []
           : [processReactionModule]),
       ],
       actionDeliveryDriverModules: [
-        ...compatibilityModules,
+        ...exampleModules,
         ...(actionDeliveryDriverModule === undefined
           ? []
           : [actionDeliveryDriverModule]),
       ],
       hostContributionModules: [
-        ...compatibilityModules,
+        ...exampleModules,
         ...(processReactionModule === undefined
           ? []
           : [processReactionModule]),

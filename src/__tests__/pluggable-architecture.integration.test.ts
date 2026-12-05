@@ -32,7 +32,7 @@ import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-pro
 import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
 import {
   bootstrap,
-} from '../../apps/example/test/support/compatibility-bootstrap.js';
+} from '../../apps/example/test/support/example-bootstrap.js';
 import {
   bridgekitSystemContribution,
   createBridgekitProcessReactionRegistry,

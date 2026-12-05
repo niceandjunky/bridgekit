@@ -155,11 +155,11 @@ describe('entity persistence contribution', () => {
     )).toEqual({ internalId: 'record-42' });
   });
 
-  it('lets host repositories and materializers replace compatibility entries', () => {
-    const compatibilityRepository = { load: () => undefined };
+  it('lets host repositories and materializers replace base entries', () => {
+    const baseRepository = { load: () => undefined };
     const hostRepository = { load: () => ({ id: 'host-entity' }) };
-    const compatibilityMaterializer = {
-      name: 'CompatibilityMaterializer',
+    const baseMaterializer = {
+      name: 'BaseMaterializer',
       entity: 'Record',
       entityId: 'entity-record',
       materialize: (
@@ -169,7 +169,7 @@ describe('entity persistence contribution', () => {
         internalId: context.repositoriesByEntity.get('Record') ===
           hostRepository
           ? 'host'
-          : 'compatibility',
+          : 'base',
       }),
     };
 
@@ -178,9 +178,9 @@ describe('entity persistence contribution', () => {
         repositories: [{
           name: 'RecordRepository',
           entity: 'Record',
-          repository: compatibilityRepository,
+          repository: baseRepository,
         }],
-        materializers: [compatibilityMaterializer],
+        materializers: [baseMaterializer],
       }),
       createEntityPersistenceContribution({
         repositories: [{

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import {
   envSchema,
   bridgekitSyncSchedules,
-  createCompatibilityEngineConfiguration,
+  createExampleEngineConfiguration,
 } from '@niceandjunky/bridgekit-example';
 import {
   createEngine,
@@ -19,7 +19,7 @@ export {
   type CreateEngineOptions,
 } from '@niceandjunky/bridgekit-engine';
 export {
-  createCompatibilityEngineConfiguration,
+  createExampleEngineConfiguration,
 } from '@niceandjunky/bridgekit-example';
 
 const modulePath = fileURLToPath(import.meta.url);
@@ -49,7 +49,7 @@ export async function main(
     ...options.environment,
   };
   const configuration = options.configuration
-    ?? createCompatibilityEngineConfiguration(suppliedEnvironment);
+    ?? createExampleEngineConfiguration(suppliedEnvironment);
   const parsedEnvironment = envSchema.parse(suppliedEnvironment);
   const engine = createEngine(configuration, {
     port: options.port ?? parsedEnvironment.PORT,
