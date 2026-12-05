@@ -23,7 +23,7 @@ import {
 import type {
   PersistedSyncLog,
   SyncPersistenceContribution,
-  DatabaseConnection,
+  SyncPersistenceContributionContext,
   SyncPersistenceAbsentProjectionsResult,
   SyncPersistenceDesireObservationResult,
   SyncPersistenceContributionEffect,
@@ -39,9 +39,8 @@ import type {
 } from '../../app/sync/employee-snapshot.js';
 import type {
 } from '../../app/entities/employee-reconciliation.js';
-import {
-  EntityPersistenceRegistry,
-  type EntityPersistenceDatabase,
+import type {
+  BoundEntityPersistenceRegistry,
 } from '@niceandjunky/bridgekit-engine';
 import {
   deriveEmployeeMatchingRules,
@@ -50,9 +49,7 @@ import {
   normaliseIdentityValue,
 } from '../../app/entities/employee.js';
 import {
-  personEmployeeEntityPersistence,
   type EmployeeRepository,
-  updateCanonicalEmployeeProjection,
 } from '../../app/entity-persistence.js';
 import type {
   SystemConnections,
@@ -135,10 +132,7 @@ export interface RunHrEmployeeSyncOptions {
   allowEmptySnapshot?: boolean;
 }
 
-export interface EmployeeSyncPersistence
-  extends
-    EmployeeSnapshotPersistence,
-    EntityPersistenceDatabase {}
+export type EmployeeSyncPersistence = EmployeeSnapshotPersistence;
 
 export interface HrEmployeeSyncResult {
   syncRunId: string;
@@ -234,11 +228,11 @@ export async function runHrEmployeeSync(
 }
 
 export function createHrEmployeeSyncContribution(
-  databaseConnection: DatabaseConnection,
+  context: SyncPersistenceContributionContext,
 ): SyncPersistenceContribution<
   z.infer<typeof hrEmployeeSyncContributionInputSchema>
 > {
-  const database = databaseConnection as EmployeeSyncPersistence;
+  const { sync, entities } = context;
   return defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
     name: 'hr-employees-learning-process',
@@ -264,21 +258,18 @@ export function createHrEmployeeSyncContribution(
       }
     },
     contribute: function* (input) {
-    const sourceLogs = database.sync.listSyncLogsForPollingRun(
+    const sourceLogs = sync.listSyncLogsForPollingRun(
       input.pollingRunId,
       'system-hr',
       'entity-employee',
     );
-    const targetLogs = database.sync.listLatestSyncLogs(
+    const targetLogs = sync.listLatestSyncLogs(
       'system-learning',
       'entity-employee',
     );
     const matchingRules = deriveEmployeeMatchingRules();
-    const entityPersistence = new EntityPersistenceRegistry(
-      personEmployeeEntityPersistence,
-    );
     const employeeRepository =
-      entityPersistence.getRepository<EmployeeRepository>(
+      entities.getRepository<EmployeeRepository>(
         'EmployeeRepository',
       );
     const actionSourceLogs = new Map<string, (typeof sourceLogs)[number]>();
@@ -365,8 +356,8 @@ export function createHrEmployeeSyncContribution(
       ) {
         reviewCount += 1;
         yield* materializeReviewIdentity(
-          database,
-          entityPersistence,
+          sync,
+          entities,
           sourceLog,
           sourcePayload,
           [],
@@ -383,7 +374,7 @@ export function createHrEmployeeSyncContribution(
         );
         if (
           managerLog !== undefined &&
-          database.sync.findReconciliationIdentity(
+          sync.findReconciliationIdentity(
             'entity-employee',
             managerLog,
             'MAPPED',
@@ -391,8 +382,8 @@ export function createHrEmployeeSyncContribution(
         ) {
           reviewCount += 1;
           yield* materializeReviewIdentity(
-            database,
-            entityPersistence,
+            sync,
+            entities,
             sourceLog,
             sourcePayload,
             [],
@@ -404,20 +395,19 @@ export function createHrEmployeeSyncContribution(
           continue;
         }
       }
-      let sourceIdentity = database.sync.findReconciliationIdentity(
+      let sourceIdentity = sync.findReconciliationIdentity(
         'entity-employee',
         sourceLog,
         'MAPPED',
       );
       if (sourceIdentity === undefined) {
-        const archivedIdentity = database.sync.findReconciliationIdentity(
+        const archivedIdentity = sync.findReconciliationIdentity(
           'entity-employee',
           sourceLog,
           'ARCHIVED',
         );
         if (archivedIdentity !== undefined) {
           employeeRepository.reactivateEmployeeIdentity(
-            database,
             archivedIdentity,
           );
           yield {
@@ -444,7 +434,7 @@ export function createHrEmployeeSyncContribution(
       let internalId = sourceIdentity;
       if (internalId !== undefined) {
         targetLog = targetLogs.find((candidate) =>
-          database.sync.findReconciliationIdentity(
+          sync.findReconciliationIdentity(
             'entity-employee',
             candidate,
             'MAPPED',
@@ -452,7 +442,7 @@ export function createHrEmployeeSyncContribution(
         );
         if (targetLog === undefined) {
           const archivedTarget = targetLogs.find((candidate) =>
-            database.sync.findReconciliationIdentity(
+            sync.findReconciliationIdentity(
               'entity-employee',
               candidate,
               'ARCHIVED',
@@ -473,7 +463,7 @@ export function createHrEmployeeSyncContribution(
             targetNeedsActivation = true;
           }
         }
-        const mappedTargetState = database.sync.getMappedTargetState(
+        const mappedTargetState = sync.getMappedTargetState(
           'entity-employee',
           internalId,
           'system-learning',
@@ -486,8 +476,8 @@ export function createHrEmployeeSyncContribution(
           if (competingMatches.length > 0) {
             reviewCount += 1;
             yield* materializeReviewIdentity(
-              database,
-              entityPersistence,
+              sync,
+              entities,
               sourceLog,
               sourcePayload,
               competingMatches.map(({ log }) => log),
@@ -503,7 +493,7 @@ export function createHrEmployeeSyncContribution(
             matches.length === 1 &&
             matches[0]?.state === 'MAPPED'
           ) {
-            const candidateIdentity = database.sync.findReconciliationIdentity(
+            const candidateIdentity = sync.findReconciliationIdentity(
               'entity-employee',
               matches[0].log,
               'MAPPED',
@@ -526,8 +516,8 @@ export function createHrEmployeeSyncContribution(
             ) {
               reviewCount += 1;
               yield* materializeReviewIdentity(
-                database,
-                entityPersistence,
+                sync,
+                entities,
                 sourceLog,
                 sourcePayload,
                 [],
@@ -541,8 +531,8 @@ export function createHrEmployeeSyncContribution(
             if (matches.length > 0) {
               reviewCount += 1;
               yield* materializeReviewIdentity(
-                database,
-                entityPersistence,
+                sync,
+                entities,
                 sourceLog,
                 sourcePayload,
                 matches.map(({ log }) => log),
@@ -564,8 +554,8 @@ export function createHrEmployeeSyncContribution(
       ) {
         reviewCount += 1;
         internalId = yield* materializeReviewIdentity(
-          database,
-          entityPersistence,
+          sync,
+          entities,
           sourceLog,
           sourcePayload,
           matches.map(({ log }) => log),
@@ -577,13 +567,11 @@ export function createHrEmployeeSyncContribution(
         continue;
       } else if (matches.length === 1 && matches[0]?.state === 'MAPPED') {
         targetLog = matches[0].log;
-        internalId = database.sync.findReconciliationIdentity(
+        internalId = sync.findReconciliationIdentity(
           'entity-employee',
           targetLog,
           'MAPPED',
-        ) ?? entityPersistence.materialize(
-          database as unknown as EntityPersistenceDatabase,
-          {
+        ) ?? entities.materialize({
             entityId: 'entity-employee',
             sourceSystem: 'hr',
             sourceExternalId: sourceLog.external_id,
@@ -593,8 +581,7 @@ export function createHrEmployeeSyncContribution(
               lastName: sourcePayload.lastName,
               email: sourcePayload.email,
             },
-          },
-        ).internalId;
+          }).internalId;
         yield {
           kind: 'REPLACE_MAPPING',
           entityId: 'entity-employee',
@@ -614,9 +601,7 @@ export function createHrEmployeeSyncContribution(
           'MAPPED',
         );
       } else if (targetRequiredEmployeeSchema.safeParse(sourcePayload).success) {
-        internalId = entityPersistence.materialize(
-          database as unknown as EntityPersistenceDatabase,
-          {
+        internalId = entities.materialize({
             entityId: 'entity-employee',
             sourceSystem: 'hr',
             sourceExternalId: sourceLog.external_id,
@@ -626,8 +611,7 @@ export function createHrEmployeeSyncContribution(
               lastName: sourcePayload.lastName,
               email: sourcePayload.email,
             },
-          },
-        ).internalId;
+          }).internalId;
         yield {
           kind: 'REPLACE_MAPPING',
           entityId: 'entity-employee',
@@ -646,8 +630,8 @@ export function createHrEmployeeSyncContribution(
       ) {
         reviewCount += 1;
         yield* materializeReviewIdentity(
-          database,
-          entityPersistence,
+          sync,
+          entities,
           sourceLog,
           sourcePayload,
           targetLog === undefined ? [] : [targetLog],
@@ -658,14 +642,13 @@ export function createHrEmployeeSyncContribution(
         );
         continue;
       }
-      updateCanonicalEmployeeProjection(
-        database as unknown as EntityPersistenceDatabase,
+      employeeRepository.updateCanonicalProjection(
         internalId,
         JSON.parse(sourceLog.transfer_projection) as Record<string, unknown>,
       );
       internalIds.set(sourceLog.external_id, internalId);
       actionSourceLogs.set(sourceLog.external_id, sourceLog);
-      const mappedTargetState = database.sync.getMappedTargetState(
+      const mappedTargetState = sync.getMappedTargetState(
         'entity-employee',
         internalId,
         'system-learning',
@@ -725,7 +708,7 @@ export function createHrEmployeeSyncContribution(
     }) as SyncPersistenceAbsentProjectionsResult;
     for (const absence of absences) {
       if (absence.targetExternalId === undefined) {
-        employeeRepository.finalizeEmployeeAbsence(database, {
+        employeeRepository.finalizeEmployeeAbsence({
           ...absence,
           targetExternalId: '',
         });
@@ -825,8 +808,8 @@ function findDuplicateSyncLogIds(
 }
 
 function* materializeReviewIdentity(
-  database: EmployeeSyncPersistence,
-  persistence: EntityPersistenceRegistry,
+  sync: EmployeeSyncPersistence['sync'],
+  persistence: BoundEntityPersistenceRegistry,
   sourceLog: PersistedSyncLog,
   sourcePayload: Record<string, unknown>,
   targetLogs: readonly PersistedSyncLog[],
@@ -836,23 +819,21 @@ function* materializeReviewIdentity(
   SyncPersistenceContributionEffectResult
 > {
   const existingIdentity =
-    database.sync.findReconciliationIdentity(
+    sync.findReconciliationIdentity(
       'entity-employee',
       sourceLog,
       'ACTIVE',
     ) ??
     targetLogs
       .map((targetLog) =>
-        database.sync.findReconciliationIdentity(
+        sync.findReconciliationIdentity(
           'entity-employee',
           targetLog,
           'MAPPED',
         ),
       )
       .find((identity) => identity !== undefined);
-  const internalId = existingIdentity ?? persistence.materialize(
-    database as unknown as EntityPersistenceDatabase,
-    {
+  const internalId = existingIdentity ?? persistence.materialize({
       entityId: 'entity-employee',
       sourceSystem: 'hr',
       sourceExternalId: sourceLog.external_id,
@@ -862,8 +843,7 @@ function* materializeReviewIdentity(
         lastName: sourcePayload.lastName,
         email: sourcePayload.email,
       },
-    },
-  ).internalId;
+    }).internalId;
   yield {
     kind: 'UPSERT_RECONCILIATION_MAPPING',
     entityId: 'entity-employee',

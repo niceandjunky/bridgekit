@@ -5,16 +5,15 @@ import type {
   PersistedSyncLog,
   ReconciliationState,
   SyncPersistenceContribution,
+  SyncPersistenceContributionContext,
   SyncPersistenceModule,
-  DatabaseConnection,
   UpsertReconciliationMappingCommand,
   ArchiveSupersededReconciliationMappingsCommand,
   MarkSyncLogsStateCommand,
 } from '@niceandjunky/bridgekit-engine';
 import {
   defineSyncPersistenceContribution,
-  EntityPersistenceRegistry,
-  type EntityPersistenceDatabase,
+  type BoundEntityPersistenceRegistry,
 } from '@niceandjunky/bridgekit-engine';
 import type {
   ContractRegistry,
@@ -26,8 +25,7 @@ import type {
   SyncPolicy,
 } from '../../registry.js';
 import {
-  personEmployeeEntityPersistence,
-  updateCanonicalEmployeeProjection,
+  type EmployeeRepository,
 } from '../entity-persistence.js';
 import type {
   MatchingRules,
@@ -53,9 +51,6 @@ const TargetEmployeeSchema = hrEmployeeRecordSchema.extend({
     z.string().trim().min(1),
   ]),
 });
-const entityPersistence = new EntityPersistenceRegistry(
-  personEmployeeEntityPersistence,
-);
 const reconciliationSyncLogSchema = z.object({
   id: z.string().min(1),
   system_id: z.string().min(1),
@@ -196,8 +191,7 @@ export type EmployeeReconciliationEvidence = Pick<
   | 'listLatestSyncLogs'
 >;
 
-export interface EmployeeReconciliationDatabase
-  extends EntityPersistenceDatabase {
+export interface EmployeeReconciliationDatabase {
   readonly sync: SyncPersistenceModule;
 }
 
@@ -663,11 +657,13 @@ export async function reconcileEmployeeRecords(
 }
 
 export function createEmployeeReconciliationContribution(
-  databaseConnection: DatabaseConnection,
+  context: SyncPersistenceContributionContext,
 ): SyncPersistenceContribution<
   z.infer<typeof employeeReconciliationContributionInputSchema>
 > {
-  const database = databaseConnection as EmployeeReconciliationDatabase;
+  const database: EmployeeReconciliationDatabase = { sync: context.sync };
+  const employeeRepository =
+    context.entities.getRepository<EmployeeRepository>('EmployeeRepository');
   return defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
       name: 'employee-reconciliation',
@@ -726,9 +722,7 @@ export function createEmployeeReconciliationContribution(
           ? undefined
           : findActiveIdentity(database, dependencies, parsed.log);
         if (internalId !== undefined && employeeId !== undefined) {
-          entityPersistence.updateProjection(
-            database,
-            'Employee',
+          employeeRepository.update(
             internalId,
             { employeeId },
           );
@@ -736,14 +730,15 @@ export function createEmployeeReconciliationContribution(
       }
       for (const mappings of desiredMappings.values()) {
         for (const mapping of mappings) {
-          const internalId = resolveIdentityPlan(database, mapping.identity);
+          const internalId = resolveIdentityPlan(
+            context.entities,
+            mapping.identity,
+          );
           if (
             mapping.log.system_id === dependencies.sourceSystemId &&
             mapping.identity.employeeId !== undefined
           ) {
-            entityPersistence.updateProjection(
-              database,
-              'Employee',
+            employeeRepository.update(
               internalId,
               { employeeId: mapping.identity.employeeId },
             );
@@ -792,8 +787,7 @@ export function createEmployeeReconciliationContribution(
             `No canonical identity resolved for HR record ${parsed.log.external_id}`,
           );
         }
-        updateCanonicalEmployeeProjection(
-          database as unknown as EntityPersistenceDatabase,
+        employeeRepository.updateCanonicalProjection(
           internalId,
           parsed.desiredProjection,
         );
@@ -1124,11 +1118,11 @@ function upsertMapping(
 }
 
 function materialiseEmployeeIdentity(
-  database: EmployeeReconciliationDatabase,
+  entities: BoundEntityPersistenceRegistry,
   record: Record<string, unknown>,
   employeeId?: string,
 ): string {
-  return entityPersistence.materialize(database, {
+  return entities.materialize({
     entityId: 'entity-employee',
     employeeId,
     person: {
@@ -1173,11 +1167,11 @@ function findLegacyEmployeeIdentity(
 }
 
 function resolveIdentityPlan(
-  database: EmployeeReconciliationDatabase,
+  entities: BoundEntityPersistenceRegistry,
   identity: ReconciliationIdentityPlan,
 ): string {
   identity.internalId ??= materialiseEmployeeIdentity(
-    database,
+    entities,
     identity.record,
     identity.employeeId,
   );

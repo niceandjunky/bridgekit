@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   SyncPersistenceConnection,
+  SyncPersistenceContributionContext,
   SyncBootstrapRefreshProcess,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
@@ -58,7 +59,7 @@ export async function processSyncBootstrap(
 }
 
 export function createSyncBootstrapRefreshProcess(
-  database: SyncPersistenceConnection & EntityPersistenceDatabase,
+  context: SyncPersistenceContributionContext,
   connections: SystemConnections,
 ): SyncBootstrapRefreshProcess {
   return {
@@ -73,12 +74,12 @@ export function createSyncBootstrapRefreshProcess(
             refreshSnapshot: 'target' as const,
             learningEmployeeSource: createLearningEmployeeSource(connections),
           };
-      const inspection = database.sync.inspectBootstrap({
+      const inspection = context.sync.inspectBootstrap({
         processName: PROCESS_NAME,
         bootstrapRunId: input.bootstrapRunId,
       });
       const report = await runEmployeeBootstrap({
-        appDatabase: database,
+        appDatabase: context,
         contractRegistry: getPersonEmployeeRegistry(),
         processName: PROCESS_NAME,
         bootstrapRunId: input.bootstrapRunId,

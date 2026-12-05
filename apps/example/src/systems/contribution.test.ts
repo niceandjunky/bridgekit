@@ -19,11 +19,20 @@ const personEmployeeRegistry = createContractRegistry(
 
 describe('System contribution registry', () => {
   it('declares all domain Sync persistence contributions once', () => {
+    const sync = {};
+    const entities = {
+      getRepository: () => ({}),
+    };
+    const context = { sync, entities } as never;
     const composition =
       bridgekitSystemContribution.syncPersistenceContributions!(
-        {} as never,
+        context,
       );
 
+    expect(Object.keys(context)).toEqual(['sync', 'entities']);
+    expect(context).not.toHaveProperty('prepare');
+    expect(context).not.toHaveProperty('exec');
+    expect(context).not.toHaveProperty('transaction');
     expect(composition.contributions?.map(({ kind, name }) => ({
       kind,
       name,

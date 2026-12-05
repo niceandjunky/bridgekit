@@ -262,12 +262,12 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) => ({
+      (context) => ({
         ...bridgekitSystemContribution.syncPersistenceContributions!(
-          database,
+          context,
         ),
         bootstrapActivation:
-          createEmployeeBootstrapActivationContribution(database),
+          createEmployeeBootstrapActivationContribution(context),
       }),
     );
     return runtimeDatabaseHandle;
@@ -1354,12 +1354,12 @@ describe('pluggable architecture runtime e2e', () => {
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) => ({
+      (context) => ({
         ...bridgekitSystemContribution.syncPersistenceContributions!(
-          database,
+          context,
         ),
         bootstrapActivation:
-          createEmployeeBootstrapActivationContribution(database),
+          createEmployeeBootstrapActivationContribution(context),
       }),
     );
     try {
@@ -1666,12 +1666,12 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) => ({
+      (context) => ({
         ...bridgekitSystemContribution.syncPersistenceContributions!(
-          database,
+          context,
         ),
         bootstrapActivation:
-          createEmployeeBootstrapActivationContribution(database),
+          createEmployeeBootstrapActivationContribution(context),
       }),
     );
     initialDatabase.ensurePollingEntities(
@@ -1709,9 +1709,9 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) =>
+      (context) =>
         bridgekitSystemContribution.syncPersistenceContributions!(
-          database,
+          context,
         ),
     );
     const recoveredSchedule = new SyncScheduleService(recoveredDatabase);

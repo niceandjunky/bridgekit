@@ -2,7 +2,6 @@
 import { randomUUID } from 'crypto';
 import type {
   PollingRecord,
-  SyncPersistenceConnection,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -13,7 +12,7 @@ export interface EmployeeSnapshotSource {
 }
 
 export interface EmployeeSnapshotPersistence
-  extends SyncPersistenceConnection {
+{
   readonly sync: SyncPersistenceModule;
 }
 

@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
-import {
-  EntityPersistenceRegistry,
-} from '../../src/contracts/entity-persistence.js';
 import type {
   ActivateBootstrapReviewInput,
   SyncBootstrapActivationContribution,
   SyncBootstrapActivationResult,
   SyncBootstrapReport,
+  SyncPersistenceContributionContext,
 } from '../../src/contracts/sync-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import {
   executeSyncPersistenceCommand,
 } from '../../src/persistence/database.js';
-import { fixtureEntityPersistence } from './fixture-persistence.js';
 
 interface FixtureSnapshotRecord {
   id: string | number;
@@ -198,12 +195,12 @@ export function activateFixtureBootstrap(
 }
 
 export function createFixtureBootstrapActivationContribution(
-  database: DatabaseConnection,
+  persistence: SyncPersistenceContributionContext,
 ): SyncBootstrapActivationContribution {
   return {
     processName: 'fixture-source-target',
     contribute: (plan, context) => createFixtureBootstrapEffects(
-      database,
+      persistence,
       plan,
       context,
     ),
@@ -211,22 +208,21 @@ export function createFixtureBootstrapActivationContribution(
 }
 
 function createFixtureBootstrapEffects(
-  database: DatabaseConnection,
+  persistence: SyncPersistenceContributionContext,
   plan: Parameters<SyncBootstrapActivationContribution['contribute']>[0],
   context: Parameters<SyncBootstrapActivationContribution['contribute']>[1],
 ) {
-  const persistence = new EntityPersistenceRegistry(
-    fixtureEntityPersistence,
-  );
   const internalIds = new Map<string, string>();
+  const mappingEffects = [];
+  const desiredProjectionEffects = [];
   const actions = plan.records.flatMap((record) => {
     const source = record.sourcePayload as FixtureSnapshotRecord;
-    const existing = database.resolveCanonicalIdentity(
+    const existing = persistence.sync.resolveCanonicalIdentity(
       plan.entityId,
       plan.sourceSystemId,
       record.sourceSystemRecordId,
     );
-    const internalId = existing ?? persistence.materialize(database, {
+    const internalId = existing ?? persistence.entities.materialize({
       entityId: plan.entityId,
       sourceSystem: 'origin',
       sourceExternalId: record.sourceSystemRecordId,
@@ -238,21 +234,21 @@ function createFixtureBootstrapEffects(
       },
     }).internalId;
     internalIds.set(record.sourceSystemRecordId, internalId);
-    database.replaceMapping(
-      plan.entityId,
+    mappingEffects.push({
+      entityId: plan.entityId,
       internalId,
-      plan.sourceSystemId,
-      record.sourceSystemRecordId,
-    );
+      systemId: plan.sourceSystemId,
+      externalId: record.sourceSystemRecordId,
+    });
     if (record.targetSystemRecordId !== undefined) {
-      database.replaceMapping(
-        plan.entityId,
+      mappingEffects.push({
+        entityId: plan.entityId,
         internalId,
-        plan.targetSystemId,
-        record.targetSystemRecordId,
-      );
+        systemId: plan.targetSystemId,
+        externalId: record.targetSystemRecordId,
+      });
     }
-    const sourceLog = database.sync.listSyncLogsForPollingRun(
+    const sourceLog = persistence.sync.listSyncLogsForPollingRun(
       record.sourcePollingRunId,
       plan.sourceSystemId,
       plan.entityId,
@@ -262,8 +258,7 @@ function createFixtureBootstrapEffects(
     if (sourceLog === undefined) {
       throw new Error('Fixture source log was not found during activation');
     }
-    executeSyncPersistenceCommand(database.sync, {
-      kind: 'UPSERT_DESIRED_PROJECTION',
+    desiredProjectionEffects.push({
       entityId: plan.entityId,
       desired: {
         log: sourceLog,
@@ -320,6 +315,8 @@ function createFixtureBootstrapEffects(
       internalIds: Object.fromEntries(internalIds),
     },
     actions,
+    mappingEffects,
+    desiredProjectionEffects,
   };
 }
 

@@ -46,6 +46,20 @@ export interface EntityRepository<
   softDelete(database: unknown, id: string): void;
 }
 
+type RepositoryMethod<
+  TMethod,
+> = TMethod extends (
+  database: infer _TDatabase,
+  ...parameters: infer TParameters
+) => infer TResult
+  ? (...parameters: TParameters) => TResult
+  : TMethod;
+
+export type BoundEntityRepository<TRepository extends object> = {
+  readonly [TKey in keyof TRepository]:
+    RepositoryMethod<TRepository[TKey]>;
+};
+
 export interface EntityDeliveryStateInput {
   readonly operation: string;
   readonly entityId: string;
@@ -352,6 +366,144 @@ export class EntityPersistenceRegistry {
   public mappingSystemId(system: string): string {
     return this.mappingSystemIds[system] ?? system;
   }
+
+  public bind(database: unknown): BoundEntityPersistenceRegistry {
+    return new BoundEntityPersistenceRegistry(
+      database,
+      this.repositories,
+      this.repositoriesByEntity,
+      this.materializers,
+      this.mappingSystemIds,
+    );
+  }
+}
+
+export class BoundEntityPersistenceRegistry {
+  readonly #database: unknown;
+  readonly #repositories: ReadonlyMap<string, object>;
+  readonly #repositoriesByEntity: ReadonlyMap<string, object>;
+  readonly #rawRepositories: ReadonlyMap<string, object>;
+  readonly #rawRepositoriesByEntity: ReadonlyMap<string, object>;
+  readonly #materializers: ReadonlyMap<string, EntityMaterializer>;
+  readonly #mappingSystemIds: Readonly<Record<string, string>>;
+
+  public constructor(
+    database: unknown,
+    repositories: ReadonlyMap<string, object>,
+    repositoriesByEntity: ReadonlyMap<string, object>,
+    materializers: ReadonlyMap<string, EntityMaterializer>,
+    mappingSystemIds: Readonly<Record<string, string>>,
+  ) {
+    this.#database = database;
+    this.#rawRepositories = repositories;
+    this.#rawRepositoriesByEntity = repositoriesByEntity;
+    this.#materializers = materializers;
+    this.#mappingSystemIds = mappingSystemIds;
+    this.#repositories = new Map(
+      [...repositories].map(([name, repository]) => [
+        name,
+        bindRepository(database, repository),
+      ]),
+    );
+    this.#repositoriesByEntity = new Map(
+      [...repositoriesByEntity].map(([entity, repository]) => [
+        entity,
+        bindRepository(database, repository),
+      ]),
+    );
+  }
+
+  public materialize(
+    intent: EntityMaterializationIntent,
+  ): EntityMaterializationResult {
+    const materializer = this.#materializers.get(intent.entityId);
+    if (materializer === undefined) {
+      throw new Error(
+        `No entity materializer is registered for ${intent.entityId}`,
+      );
+    }
+    const result = materializer.materialize(intent, {
+      database: this.#database,
+      repositories: this.#rawRepositories,
+      repositoriesByEntity: this.#rawRepositoriesByEntity,
+    });
+    if (
+      typeof result.internalId !== 'string' ||
+      result.internalId.trim().length === 0
+    ) {
+      throw new Error(
+        `Entity materializer ${materializer.name} must return an internalId`,
+      );
+    }
+    return result;
+  }
+
+  public getRepository<TRepository extends object>(
+    name: string,
+  ): BoundEntityRepository<TRepository> {
+    const repository = this.#repositories.get(name);
+    if (repository === undefined) {
+      throw new Error(`No entity repository is registered as ${name}`);
+    }
+    return repository as BoundEntityRepository<TRepository>;
+  }
+
+  public getRepositoryForEntity<TRepository extends object>(
+    entity: string,
+  ): BoundEntityRepository<TRepository> {
+    const repository = this.#repositoriesByEntity.get(entity);
+    if (repository === undefined) {
+      throw new Error(
+        `No entity repository is registered for ${entity}`,
+      );
+    }
+    return repository as BoundEntityRepository<TRepository>;
+  }
+
+  public updateProjection<TProjection>(
+    entity: string,
+    internalId: string,
+    projection: TProjection,
+  ): void {
+    this.getRepositoryForEntity<EntityRepository<
+      unknown,
+      unknown,
+      TProjection
+    >>(entity).update(internalId, projection);
+  }
+
+  public persistDeliveryState(input: EntityDeliveryStateInput): boolean {
+    const materializer = this.#materializers.get(input.entityId);
+    if (materializer === undefined) return false;
+    const repository = this.#repositoriesByEntity.get(materializer.entity);
+    const persist = (
+      repository as Partial<
+        BoundEntityRepository<EntityDeliveryStateRepository>
+      > | undefined
+    )?.persistDeliveryState;
+    return persist?.call(repository, input) ?? false;
+  }
+
+  public mappingSystemId(system: string): string {
+    return this.#mappingSystemIds[system] ?? system;
+  }
+}
+
+function bindRepository(database: unknown, repository: object): object {
+  const bound: Record<PropertyKey, unknown> = {};
+  for (const key of Reflect.ownKeys(repository)) {
+    const value = Reflect.get(repository, key);
+    Object.defineProperty(bound, key, {
+      configurable: false,
+      enumerable: true,
+      writable: false,
+      value: typeof value === 'function'
+        ? (...parameters: unknown[]) =>
+            Reflect.apply(value, repository, [database, ...parameters])
+        : value,
+    });
+  }
+  return Object.freeze(bound);
 }
 
 function validateMigrationDependencies(

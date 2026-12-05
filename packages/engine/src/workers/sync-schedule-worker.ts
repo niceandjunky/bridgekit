@@ -15,6 +15,7 @@ import { initializeDatabase } from '../persistence/database.js';
 import { SyncScheduleService } from '../sync/schedule.js';
 import { errorCategory } from '../error-category.js';
 import {
+  getEntityPersistenceContribution,
   getSyncPersistenceContributionsFactory,
   type HostContribution,
 } from '../contracts/host-contribution.js';
@@ -24,6 +25,11 @@ import type {
 import {
   composeSyncPersistenceContributionFactories,
 } from '../contracts/sync-persistence.js';
+import {
+  createEntityPersistenceContribution,
+  mergeEntityPersistenceContributions,
+} from '../contracts/entity-persistence.js';
+import { createContractRegistry } from '../contracts/contract-registry.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 
@@ -194,17 +200,31 @@ export async function runSyncScheduleWorker(
       );
     const syncPersistenceContributions: SyncPersistenceContributionsFactory[] =
       [];
+    let entityPersistence = createEntityPersistenceContribution({});
+    const hostContributions: HostContribution[] = [];
     for (const moduleReference of data?.hostContributionModules ?? []) {
       const imported = await import(moduleReference) as {
         default: HostContribution;
       };
+      hostContributions.push(imported.default);
       const factory = getSyncPersistenceContributionsFactory(imported.default);
       if (factory !== undefined) syncPersistenceContributions.push(factory);
+      entityPersistence = mergeEntityPersistenceContributions(
+        entityPersistence,
+        getEntityPersistenceContribution(imported.default),
+      );
     }
     database = initializeDatabase(
       dbPath,
-      undefined,
-      undefined,
+      createContractRegistry({
+        systems: hostContributions.flatMap(({ systems }) => systems),
+        canonicalEntities:
+          hostContributions.flatMap(({ canonicalEntities }) =>
+            canonicalEntities),
+        contracts: hostContributions.flatMap(({ contracts }) => contracts),
+        transforms: hostContributions.flatMap(({ transforms }) => transforms),
+      }),
+      entityPersistence,
       composeSyncPersistenceContributionFactories(
         syncPersistenceContributions,
       ),

@@ -57,12 +57,12 @@ function initializeDatabase(
     databasePath,
     contractRegistry,
     entityPersistence,
-    (database) => ({
+    (context) => ({
       bootstrapActivation:
-        createEmployeeBootstrapActivationContribution(database),
+        createEmployeeBootstrapActivationContribution(context),
       contributions:
         bridgekitSystemContribution.syncPersistenceContributions!(
-          database,
+          context,
         ).contributions,
     }),
   );

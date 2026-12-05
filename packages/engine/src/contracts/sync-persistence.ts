@@ -7,7 +7,9 @@ import type {
   DesireObservation,
   DesireObservationResult,
 } from './desire-generation.js';
-import type { DatabaseConnection } from '../persistence/database.js';
+import type {
+  BoundEntityPersistenceRegistry,
+} from './entity-persistence.js';
 
 export interface PollingRecord {
   id: string;
@@ -447,16 +449,21 @@ export interface SyncPersistenceContributionRegistration {
   apply(input: unknown): SyncPersistenceContributionExecution;
 }
 
+export interface SyncPersistenceContributionContext {
+  readonly sync: SyncPersistenceModule;
+  readonly entities: BoundEntityPersistenceRegistry;
+}
+
 export type SyncPersistenceContributionsFactory = (
-  database: DatabaseConnection,
+  context: SyncPersistenceContributionContext,
 ) => SyncPersistenceContributions;
 
 export function composeSyncPersistenceContributionFactories(
   factories: readonly SyncPersistenceContributionsFactory[],
 ): SyncPersistenceContributionsFactory {
-  return (database) => {
+  return (context) => {
     const contributions = factories.map((factory) =>
-      factory(database));
+      factory(context));
     const bootstrapActivations = contributions.flatMap((composition) => {
       const contribution = composition.bootstrapActivation;
       return contribution === undefined ? [] : [contribution];
@@ -974,6 +981,11 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
+  resolveCanonicalIdentity(
+    entityId: string,
+    systemId: string,
+    externalId: string,
+  ): string | undefined;
   applyContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,

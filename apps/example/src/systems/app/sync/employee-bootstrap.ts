@@ -34,14 +34,10 @@ import type {
   SyncBootstrapActivationPlan,
   SyncBootstrapActivationProcess,
   SyncBootstrapActivationResult,
+  SyncPersistenceContributionContext,
 } from '@niceandjunky/bridgekit-engine';
 import {
-  EntityPersistenceRegistry,
-  type EntityPersistenceDatabase,
-} from '@niceandjunky/bridgekit-engine';
-import {
-  personEmployeeEntityPersistence,
-  updateCanonicalEmployeeProjection,
+  type EmployeeRepository,
 } from '../entity-persistence.js';
 import {
   createHrEmployeeSyncActions,
@@ -79,7 +75,7 @@ const learningEmployeeSnapshotSchema = z.object({
 }).passthrough();
 
 interface RunEmployeeBootstrapBaseOptions {
-  appDatabase: SyncPersistenceConnection;
+  appDatabase: Pick<SyncPersistenceConnection, 'sync'>;
   deferBootstrapLifecycle?: boolean;
   contractRegistry?: ContractRegistry;
   processName?: string;
@@ -108,7 +104,7 @@ export type RunEmployeeBootstrapOptions =
   );
 
 type EmployeeBootstrapActivationPersistence =
-  SyncPersistenceConnection & EntityPersistenceDatabase & {
+  SyncPersistenceConnection & {
     resolveCanonicalIdentity(
       entityId: string,
       systemId: string,
@@ -131,17 +127,15 @@ export function createEmployeeBootstrapActivationProcess(
 }
 
 export function createEmployeeBootstrapActivationContribution(
-  database: EmployeeBootstrapActivationPersistence,
+  hostContext: SyncPersistenceContributionContext,
 ): SyncBootstrapActivationContribution {
   return {
     processName: PROCESS_NAME,
     contribute: (plan, context) =>
       createEmployeeBootstrapActivationEffects(
-        database,
+        hostContext,
         plan,
-        context.bootstrapRunId,
-        context.sourcePollingRunId,
-        context.targetPollingRunId,
+        context,
       ),
   };
 }
@@ -190,14 +184,18 @@ export function activateEmployeeBootstrap(
 }
 
 function createEmployeeBootstrapActivationEffects(
-  database: EmployeeBootstrapActivationPersistence,
+  persistence: SyncPersistenceContributionContext,
   plan: SyncBootstrapActivationPlan,
-  bootstrapRunId: string,
-  sourcePollingRunId: string,
-  targetPollingRunId: string,
+  context: {
+    bootstrapRunId: string;
+    sourcePollingRunId: string;
+    targetPollingRunId: string;
+  },
 ): SyncBootstrapActivationContributionEffects {
-  const entityPersistence = new EntityPersistenceRegistry(
-    personEmployeeEntityPersistence,
+  const employeeRepository = persistence.entities.getRepository<
+    EmployeeRepository
+  >(
+    'EmployeeRepository',
   );
   const internalIds = new Map<string, string>();
   const mappingEffects: NonNullable<
@@ -208,13 +206,13 @@ function createEmployeeBootstrapActivationEffects(
   >[number][] = [];
   for (const record of plan.records) {
     const source = parseHrEmployeeSyncSource(record.sourcePayload);
-    let internalId = database.resolveCanonicalIdentity(
+    let internalId = persistence.sync.resolveCanonicalIdentity(
       plan.entityId,
       plan.sourceSystemId,
       record.sourceSystemRecordId,
     );
     if (internalId === undefined) {
-      internalId = entityPersistence.materialize(database, {
+      internalId = persistence.entities.materialize({
         entityId: plan.entityId,
         sourceSystem: 'hr',
         sourceExternalId: record.sourceSystemRecordId,
@@ -226,8 +224,7 @@ function createEmployeeBootstrapActivationEffects(
         },
       }).internalId;
     }
-    updateCanonicalEmployeeProjection(
-      database,
+    employeeRepository.updateCanonicalProjection(
       internalId,
       record.desiredProjection,
     );
@@ -249,7 +246,7 @@ function createEmployeeBootstrapActivationEffects(
       entityId: plan.entityId,
       desired: {
         log: {
-          id: `${bootstrapRunId}:${record.sourceSystemRecordId}`,
+          id: `${context.bootstrapRunId}:${record.sourceSystemRecordId}`,
           system_id: plan.sourceSystemId,
           external_id: record.sourceSystemRecordId,
           identifier: source.email ?? null,
@@ -279,9 +276,7 @@ function createEmployeeBootstrapActivationEffects(
           record.sourceSystemRecordId,
       );
     }
-    entityPersistence.updateProjection(
-      database,
-      'Employee',
+    employeeRepository.update(
       internalId,
       { managerEmployeeId: managerInternalId },
     );
@@ -289,15 +284,15 @@ function createEmployeeBootstrapActivationEffects(
   return {
     sourceSystem: ACTIVATION_SOURCE_SYSTEM,
     eventType: ACTIVATION_EVENT_TYPE,
-    sourceId: bootstrapRunId,
+    sourceId: context.bootstrapRunId,
     mappingEffects,
     desiredProjectionEffects,
     actions: createHrEmployeeSyncActions(plan.records, internalIds)
       .map(({ action }) => action),
     payload: {
-      bootstrapRunId,
-      sourcePollingRunId,
-      targetPollingRunId,
+      bootstrapRunId: context.bootstrapRunId,
+      sourcePollingRunId: context.sourcePollingRunId,
+      targetPollingRunId: context.targetPollingRunId,
       records: plan.records,
       internalIds: Object.fromEntries(internalIds),
     },
@@ -398,7 +393,7 @@ export async function runEmployeeBootstrap(
 
     async function pollLearningEmployeeSnapshot(
       options: {
-        appDatabase: SyncPersistenceConnection;
+        appDatabase: Pick<SyncPersistenceConnection, 'sync'>;
         learningEmployeeSource: EmployeeSnapshotSource;
         allowEmptySnapshot?: boolean;
         syncRunId: string;
@@ -524,7 +519,7 @@ export async function runEmployeeBootstrap(
     return report;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (ownsLifecycle && database.open) {
+    if (ownsLifecycle) {
       const inspection = database.sync.inspectBootstrap({
         processName,
         bootstrapRunId,

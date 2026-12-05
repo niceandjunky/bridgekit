@@ -36,6 +36,7 @@ import type {
 import {
   composeSyncPersistenceContributionFactories,
 } from '../contracts/sync-persistence.js';
+import { createContractRegistry } from '../contracts/contract-registry.js';
 
 export interface ActionDeliveryWorkerData {
   dbPath: string;
@@ -100,10 +101,12 @@ export async function runActionDeliveryWorker(
       mappingSystemIds: config.mappingSystemIds,
     });
   const syncPersistenceContributions: SyncPersistenceContributionsFactory[] = [];
+  const hostContributions: HostContribution[] = [];
   for (const modulePath of config.hostContributionModules) {
     const contributionModule = await import(modulePath) as {
       default: HostContribution;
     };
+    hostContributions.push(contributionModule.default);
     entityPersistence = mergeEntityPersistenceContributions(
       entityPersistence,
       getEntityPersistenceContribution(contributionModule.default),
@@ -113,13 +116,30 @@ export async function runActionDeliveryWorker(
     );
     if (factory !== undefined) syncPersistenceContributions.push(factory);
   }
-  const db = initializeAppPersistence({
-    connection: config.dbPath,
-    driver: config.driver,
-    syncContributions: composeSyncPersistenceContributionFactories(
-      syncPersistenceContributions,
-    ),
-  });
+  const db = initializeAppPersistence(
+    {
+      connection: config.dbPath,
+      driver: config.driver,
+      entityPersistence: syncPersistenceContributions.length === 0
+        ? createEntityPersistenceContribution({
+            mappingSystemIds: config.mappingSystemIds,
+          })
+        : entityPersistence,
+      syncContributions: composeSyncPersistenceContributionFactories(
+        syncPersistenceContributions,
+      ),
+    },
+    syncPersistenceContributions.length === 0
+      ? undefined
+      : createContractRegistry({
+          systems: hostContributions.flatMap(({ systems }) => systems),
+          canonicalEntities:
+            hostContributions.flatMap(({ canonicalEntities }) =>
+              canonicalEntities),
+          contracts: hostContributions.flatMap(({ contracts }) => contracts),
+          transforms: hostContributions.flatMap(({ transforms }) => transforms),
+        }),
+  );
   try {
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, entityPersistence),

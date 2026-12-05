@@ -85,11 +85,11 @@ export const bridgekitSystemContribution: HostContribution =
     ),
     materializers: personEmployeeEntityPersistence.materializers,
     mappingSystemIds: personEmployeeEntityPersistence.mappingSystemIds,
-    syncPersistenceContributions: (database) => ({
+    syncPersistenceContributions: (context) => ({
       contributions: [
-        createEmployeeReconciliationContribution(database),
-        createHrEmployeeSyncContribution(database),
-        createEmployeeAbsenceFinalizationContribution(database),
+        createEmployeeReconciliationContribution(context),
+        createHrEmployeeSyncContribution(context),
+        createEmployeeAbsenceFinalizationContribution(context),
       ],
     }),
   });

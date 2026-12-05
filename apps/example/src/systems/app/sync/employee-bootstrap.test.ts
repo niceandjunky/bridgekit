@@ -36,9 +36,9 @@ describe('employee Sync Bootstrap', () => {
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) => ({
+      (context) => ({
         bootstrapActivation:
-          createEmployeeBootstrapActivationContribution(database),
+          createEmployeeBootstrapActivationContribution(context),
       }),
     );
     databases.push(database);

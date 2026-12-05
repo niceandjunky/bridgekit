@@ -367,9 +367,9 @@ export async function runBootstrapCli(
           entityPersistence: personEmployeeEntityPersistence,
         },
         getPersonEmployeeRegistry(),
-        (operator) => ({
+        (context) => ({
           bootstrapActivation:
-            createEmployeeBootstrapActivationContribution(operator),
+            createEmployeeBootstrapActivationContribution(context),
         }),
       );
       try {
