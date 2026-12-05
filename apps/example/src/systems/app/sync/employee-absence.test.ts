@@ -12,6 +12,9 @@ import {
 import {
   runHrEmployeeSync,
 } from '../../learning/processes/hr-employee-sync.js';
+import {
+  bridgekitSystemContribution,
+} from '../../contribution.js';
 
 describe('Employee absence planning', () => {
   const databases: DatabaseConnection[] = [];
@@ -27,9 +30,13 @@ describe('Employee absence planning', () => {
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) => ({
+      (database, context) => ({
         bootstrapActivation:
           createEmployeeBootstrapActivationContribution(database),
+        contributions:
+          bridgekitSystemContribution.syncPersistenceContributions!(
+            context,
+          ).contributions,
       }),
     );
     databases.push(database);
@@ -105,9 +112,13 @@ describe('Employee absence planning', () => {
         ':memory:',
         getPersonEmployeeRegistry(),
         personEmployeeEntityPersistence,
-        (database) => ({
+        (database, context) => ({
           bootstrapActivation:
             createEmployeeBootstrapActivationContribution(database),
+          contributions:
+            bridgekitSystemContribution.syncPersistenceContributions!(
+              context,
+            ).contributions,
         }),
       );
       databases.push(database);

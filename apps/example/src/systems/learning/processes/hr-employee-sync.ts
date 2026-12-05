@@ -23,7 +23,7 @@ import {
 import type {
   PersistedSyncLog,
   SyncPersistenceContribution,
-  SyncPersistenceModule,
+  SyncPersistenceContributionContext,
 } from '@niceandjunky/bridgekit-engine';
 import {
   pollHrEmployees,
@@ -95,18 +95,20 @@ const hrEmployeeSyncContributionOutcomeSchema = z.object({
     reviewCount: z.number().int().nonnegative(),
     transactionId: z.string().min(1),
   }).strict(),
+  effects: z.object({
+    recordSyncProcess: z.object({
+      transactionId: z.string().min(1),
+      sourceSystem: z.string().min(1),
+      eventType: z.string().min(1),
+      sourceId: z.string().min(1),
+      payload: z.unknown(),
+      createTrigger: z.boolean(),
+    }).strict(),
+  }).strict(),
 }).strict();
 type HrEmployeeSyncContributionInvariant = z.infer<
   typeof hrEmployeeSyncContributionOutcomeSchema
 >['invariant'];
-const hrEmployeeSyncContributions = new WeakMap<
-  SyncPersistenceModule,
-  SyncPersistenceContribution<
-    z.infer<typeof hrEmployeeSyncContributionInputSchema>,
-    HrEmployeeSyncContributionInvariant
-  >
->();
-
 export function parseHrEmployeeSyncSource(
   source: unknown,
 ): z.infer<typeof materializationSchema> {
@@ -195,26 +197,53 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,
   });
-  let syncContribution = hrEmployeeSyncContributions.get(database.sync);
-  if (syncContribution === undefined) {
-    syncContribution = defineSyncPersistenceContribution({
+  const aggregate = database.sync.applyContribution<
+    z.infer<typeof hrEmployeeSyncContributionInputSchema>,
+    HrEmployeeSyncContributionInvariant
+  >(
+    'APPLY_SYNC_PROCESS_CONTRIBUTION',
+    'hr-employees-learning-process',
+    transactionId,
+    {
+      transactionId,
+      syncRunId,
+      pollingRunId: polling.pollingRunId,
+      pollingRecordCount: polling.recordCount,
+      createTrigger: options.triggerId === undefined,
+    },
+  );
+
+
+  return {
+    syncRunId,
+    pollingRunId: polling.pollingRunId,
+    transactionId,
+    recordCount: polling.recordCount,
+    reviewCount: aggregate.invariant.reviewCount,
+    status: aggregate.state === 'COMPLETE' ? 'COMPLETE' : 'PARTIAL',
+  };
+}
+
+export function createHrEmployeeSyncContribution(
+  context: SyncPersistenceContributionContext,
+): SyncPersistenceContribution<
+  z.infer<typeof hrEmployeeSyncContributionInputSchema>,
+  HrEmployeeSyncContributionInvariant
+> {
+  const database = context.database as EmployeeSyncPersistence;
+  return defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
     name: 'hr-employees-learning-process',
     inputSchema: hrEmployeeSyncContributionInputSchema,
     outcomeSchema: hrEmployeeSyncContributionOutcomeSchema,
     verify: (input, outcome) => {
-      const persisted =
-        database.sync.getSyncProcessContributionEvidence(
-          input.transactionId,
-        );
+      const effect = outcome.effects?.recordSyncProcess;
       if (
         outcome.invariant.transactionId !== input.transactionId ||
-        persisted.transactionId !== input.transactionId ||
-        persisted.processName !== 'hr-employees-learning' ||
-        persisted.syncRunId !== input.syncRunId ||
-        persisted.state !== outcome.state ||
-        persisted.recordCount !== outcome.invariant.recordCount ||
-        persisted.reviewCount !== outcome.invariant.reviewCount
+        effect?.transactionId !== input.transactionId ||
+        effect.sourceSystem !== 'hr' ||
+        effect.sourceId !== input.syncRunId ||
+        outcome.invariant.recordCount !== input.pollingRecordCount
       ) {
         throw new Error(
           'HR Employee Sync contribution persisted mismatched invariants',
@@ -284,8 +313,8 @@ export async function runHrEmployeeSync(
         sourceLog.observation_metadata,
       );
       const sourceVersion = sourceVersionFromObservation(observationMetadata);
-      const { desireObservation: observation } = database.sync.execute({
-        kind: 'RECORD_DESIRE_OBSERVATION',
+      const { desireObservation: observation } =
+        context.recordDesireObservation({
         observation: {
           entityId: 'entity-employee',
           sourceSystemId: 'system-hr',
@@ -323,6 +352,7 @@ export async function runHrEmployeeSync(
       ) {
         reviewCount += 1;
         materializeReviewIdentity(
+          context,
           database,
           entityPersistence,
           sourceLog,
@@ -330,7 +360,7 @@ export async function runHrEmployeeSync(
           [],
         );
         markSyncLogsState(
-          database,
+          context,
           [sourceLog],
           'PENDING_MANUAL_REVIEW',
         );
@@ -350,6 +380,7 @@ export async function runHrEmployeeSync(
         ) {
           reviewCount += 1;
           materializeReviewIdentity(
+            context,
             database,
             entityPersistence,
             sourceLog,
@@ -357,7 +388,7 @@ export async function runHrEmployeeSync(
             [],
           );
           markSyncLogsState(
-            database,
+            context,
             [sourceLog],
             'PENDING_MANUAL_REVIEW',
           );
@@ -380,8 +411,7 @@ export async function runHrEmployeeSync(
             database,
             archivedIdentity,
           );
-          database.sync.execute({
-            kind: 'REPLACE_RECONCILIATION_MAPPING',
+          context.replaceReconciliationMapping({
             entityId: 'entity-employee',
             log: sourceLog,
             internalId: archivedIdentity,
@@ -419,15 +449,14 @@ export async function runHrEmployeeSync(
             ) === internalId,
           );
           if (archivedTarget !== undefined) {
-            database.sync.execute({
-              kind: 'REPLACE_RECONCILIATION_MAPPING',
+            context.replaceReconciliationMapping({
               entityId: 'entity-employee',
               log: archivedTarget,
               internalId,
             });
             targetLog = archivedTarget;
             markSyncLogsState(
-              database,
+              context,
               [sourceLog, archivedTarget],
               'MAPPED',
             );
@@ -447,6 +476,7 @@ export async function runHrEmployeeSync(
           if (competingMatches.length > 0) {
             reviewCount += 1;
             materializeReviewIdentity(
+              context,
               database,
               entityPersistence,
               sourceLog,
@@ -454,7 +484,7 @@ export async function runHrEmployeeSync(
               competingMatches.map(({ log }) => log),
             );
             markSyncLogsState(
-              database,
+              context,
               competingMatches.map(({ log }) => log),
               'PENDING_MANUAL_REVIEW',
             );
@@ -472,8 +502,7 @@ export async function runHrEmployeeSync(
             );
             if (candidateIdentity === undefined) {
               targetLog = matches[0].log;
-              database.sync.execute({
-                kind: 'REPLACE_MAPPING',
+              context.replaceMapping({
                 entityId: 'entity-employee',
                 internalId,
                 systemId: 'system-learning',
@@ -488,6 +517,7 @@ export async function runHrEmployeeSync(
             ) {
               reviewCount += 1;
               materializeReviewIdentity(
+                context,
                 database,
                 entityPersistence,
                 sourceLog,
@@ -495,7 +525,7 @@ export async function runHrEmployeeSync(
                 [],
               );
               markSyncLogsState(
-                database,
+                context,
                 [sourceLog],
                 'PENDING_MANUAL_REVIEW',
               );
@@ -504,6 +534,7 @@ export async function runHrEmployeeSync(
             if (matches.length > 0) {
               reviewCount += 1;
               materializeReviewIdentity(
+                context,
                 database,
                 entityPersistence,
                 sourceLog,
@@ -511,7 +542,7 @@ export async function runHrEmployeeSync(
                 matches.map(({ log }) => log),
               );
               markSyncLogsState(
-                database,
+                context,
                 [sourceLog, ...matches.map(({ log }) => log)],
                 'PENDING_MANUAL_REVIEW',
               );
@@ -528,6 +559,7 @@ export async function runHrEmployeeSync(
       ) {
         reviewCount += 1;
         internalId = materializeReviewIdentity(
+          context,
           database,
           entityPersistence,
           sourceLog,
@@ -535,7 +567,7 @@ export async function runHrEmployeeSync(
           matches.map(({ log }) => log),
         );
         markSyncLogsState(
-          database,
+          context,
           [sourceLog, ...matches.map(({ log }) => log)],
           'PENDING_MANUAL_REVIEW',
         );
@@ -560,22 +592,20 @@ export async function runHrEmployeeSync(
             },
           },
         ).internalId;
-        database.sync.execute({
-          kind: 'REPLACE_MAPPING',
+        context.replaceMapping({
           entityId: 'entity-employee',
           internalId,
           systemId: 'system-learning',
           externalId: targetLog.external_id,
         });
-        database.sync.execute({
-          kind: 'REPLACE_MAPPING',
+        context.replaceMapping({
           entityId: 'entity-employee',
           internalId,
           systemId: 'system-hr',
           externalId: sourceLog.external_id,
         });
         markSyncLogsState(
-          database,
+          context,
           [sourceLog, targetLog],
           'MAPPED',
         );
@@ -594,14 +624,17 @@ export async function runHrEmployeeSync(
             },
           },
         ).internalId;
-        database.sync.execute({
-          kind: 'REPLACE_MAPPING',
+        context.replaceMapping({
           entityId: 'entity-employee',
           internalId,
           systemId: 'system-hr',
           externalId: sourceLog.external_id,
         });
-        markSyncLogsState(database, [sourceLog], 'MAPPED');
+        markSyncLogsState(
+          context,
+          [sourceLog],
+          'MAPPED',
+        );
       }
       if (internalId === undefined) continue;
       if (
@@ -609,6 +642,7 @@ export async function runHrEmployeeSync(
       ) {
         reviewCount += 1;
         materializeReviewIdentity(
+          context,
           database,
           entityPersistence,
           sourceLog,
@@ -616,7 +650,7 @@ export async function runHrEmployeeSync(
           targetLog === undefined ? [] : [targetLog],
         );
         markSyncLogsState(
-          database,
+          context,
           targetLog === undefined ? [sourceLog] : [sourceLog, targetLog],
           'PENDING_MANUAL_REVIEW',
         );
@@ -663,8 +697,7 @@ export async function runHrEmployeeSync(
       if (internalId === undefined) continue;
       const sourceLog = actionSourceLogs.get(record.sourceSystemRecordId);
       if (sourceLog === undefined) continue;
-      database.sync.execute({
-        kind: 'UPSERT_DESIRED_PROJECTION',
+      context.upsertDesiredProjection({
         entityId: 'entity-employee',
         desired: {
           log: sourceLog,
@@ -679,8 +712,7 @@ export async function runHrEmployeeSync(
         },
       });
     }
-    const { absences } = database.sync.execute({
-      kind: 'MARK_DESIRED_PROJECTIONS_ABSENT',
+    const { absences } = context.markDesiredProjectionsAbsent({
       entityId: 'entity-employee',
       sourceSystemId: 'system-hr',
       targetSystemId: 'system-learning',
@@ -695,8 +727,8 @@ export async function runHrEmployeeSync(
         });
         continue;
       }
-      const { desireObservation: observation } = database.sync.execute({
-        kind: 'RECORD_DESIRE_OBSERVATION',
+      const { desireObservation: observation } =
+        context.recordDesireObservation({
         observation: {
           entityId: 'entity-employee',
           internalId: absence.internalId,
@@ -725,23 +757,6 @@ export async function runHrEmployeeSync(
       });
     }
 
-    database.sync.execute({
-      kind: 'RECORD_SYNC_PROCESS',
-      transactionId: input.transactionId,
-      sourceSystem: 'hr',
-      eventType: 'sync-schedule',
-      sourceId: input.syncRunId,
-      payload: {
-        processName: 'hr-employees-learning',
-        syncRunId: input.syncRunId,
-        status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
-        recordCount: input.pollingRecordCount,
-        reviewCount,
-        records,
-        internalIds: Object.fromEntries(internalIds),
-      },
-      createTrigger: input.createTrigger,
-    });
     return {
       state: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
       invariant: {
@@ -749,31 +764,27 @@ export async function runHrEmployeeSync(
         reviewCount,
         transactionId: input.transactionId,
       },
+      effects: {
+        recordSyncProcess: {
+          transactionId: input.transactionId,
+          sourceSystem: 'hr',
+          eventType: 'sync-schedule',
+          sourceId: input.syncRunId,
+          payload: {
+            processName: 'hr-employees-learning',
+            syncRunId: input.syncRunId,
+            status: reviewCount === 0 ? 'COMPLETE' : 'PARTIAL',
+            recordCount: input.pollingRecordCount,
+            reviewCount,
+            records,
+            internalIds: Object.fromEntries(internalIds),
+          },
+          createTrigger: input.createTrigger,
+        },
+      },
     };
     },
-    });
-    database.sync.registerContribution(syncContribution);
-    hrEmployeeSyncContributions.set(database.sync, syncContribution);
-  }
-  const aggregate = database.sync.execute(syncContribution.command(
-    transactionId,
-    {
-      transactionId,
-      syncRunId,
-      pollingRunId: polling.pollingRunId,
-      pollingRecordCount: polling.recordCount,
-      createTrigger: options.triggerId === undefined,
-    },
-  ));
-
-  return {
-    syncRunId,
-    pollingRunId: polling.pollingRunId,
-    transactionId,
-    recordCount: polling.recordCount,
-    reviewCount: aggregate.invariant.reviewCount,
-    status: aggregate.state === 'COMPLETE' ? 'COMPLETE' : 'PARTIAL',
-  };
+  });
 }
 
 function findDuplicateSyncLogIds(
@@ -810,6 +821,7 @@ function findDuplicateSyncLogIds(
 }
 
 function materializeReviewIdentity(
+  context: SyncPersistenceContributionContext,
   database: EmployeeSyncPersistence,
   persistence: EntityPersistenceRegistry,
   sourceLog: PersistedSyncLog,
@@ -845,8 +857,7 @@ function materializeReviewIdentity(
       },
     },
   ).internalId;
-  database.sync.execute({
-    kind: 'UPSERT_RECONCILIATION_MAPPING',
+  context.upsertReconciliationMapping({
     entityId: 'entity-employee',
     mapping: {
       log: sourceLog,
@@ -855,8 +866,7 @@ function materializeReviewIdentity(
     },
   });
   for (const targetLog of targetLogs) {
-    database.sync.execute({
-      kind: 'UPSERT_RECONCILIATION_MAPPING',
+    context.upsertReconciliationMapping({
       entityId: 'entity-employee',
       mapping: {
         log: targetLog,
@@ -869,12 +879,11 @@ function materializeReviewIdentity(
 }
 
 function markSyncLogsState(
-  database: EmployeeSyncPersistence,
+  context: SyncPersistenceContributionContext,
   logs: readonly PersistedSyncLog[],
   state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
 ): void {
-  database.sync.execute({
-    kind: 'MARK_SYNC_LOGS_STATE',
+  context.markSyncLogsState({
     logs,
     state,
   });

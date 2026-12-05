@@ -33,6 +33,9 @@ import {
   runHrEmployeeSync,
 } from '../../apps/example/src/systems/learning/processes/hr-employee-sync.js';
 import type { ServerRuntime } from '../server.js';
+import {
+  bridgekitSystemContribution,
+} from '../../apps/example/src/systems/contribution.js';
 
 const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'system-learning';
@@ -259,7 +262,10 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) => ({
+      (database, context) => ({
+        ...bridgekitSystemContribution.syncPersistenceContributions!(
+          context,
+        ),
         bootstrapActivation:
           createEmployeeBootstrapActivationContribution(database),
       }),
@@ -1348,7 +1354,10 @@ describe('pluggable architecture runtime e2e', () => {
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) => ({
+      (database, context) => ({
+        ...bridgekitSystemContribution.syncPersistenceContributions!(
+          context,
+        ),
         bootstrapActivation:
           createEmployeeBootstrapActivationContribution(database),
       }),
@@ -1657,7 +1666,10 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
-      (database) => ({
+      (database, context) => ({
+        ...bridgekitSystemContribution.syncPersistenceContributions!(
+          context,
+        ),
         bootstrapActivation:
           createEmployeeBootstrapActivationContribution(database),
       }),
@@ -1697,6 +1709,8 @@ describe('pluggable architecture runtime e2e', () => {
       databasePath,
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
+      (_database, context) =>
+        bridgekitSystemContribution.syncPersistenceContributions!(context),
     );
     const recoveredSchedule = new SyncScheduleService(recoveredDatabase);
     const recoveredClaim = recoveredSchedule.claimDue(

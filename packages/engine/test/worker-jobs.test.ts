@@ -102,6 +102,7 @@ describe('Engine worker jobs', () => {
     expect(jobs[3]?.worker?.workerData).toMatchObject({
       bootstrapProcessModule: 'file:///host/bootstrap.js',
       syncProcessModule: 'file:///host/process.js',
+      hostContributionModules: ['file:///host/contribution.js'],
     });
   });
 

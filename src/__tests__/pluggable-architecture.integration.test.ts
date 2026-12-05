@@ -34,6 +34,7 @@ import {
   bootstrap,
 } from '../../apps/example/test/support/compatibility-bootstrap.js';
 import {
+  bridgekitSystemContribution,
   createBridgekitProcessReactionRegistry,
 } from '../../apps/example/src/systems/contribution.js';
 import hostProcessContribution from './fixtures/host-process-contribution.js';
@@ -51,6 +52,8 @@ function initializeDatabase(dbPath?: string): DatabaseConnection {
     dbPath,
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
+    (_database, context) =>
+      bridgekitSystemContribution.syncPersistenceContributions!(context),
   );
 }
 

@@ -15,12 +15,17 @@ import {
 import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
+import {
+  bridgekitSystemContribution,
+} from '../../contribution.js';
 
 function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
+    (_database, context) =>
+      bridgekitSystemContribution.syncPersistenceContributions!(context),
   );
 }
 

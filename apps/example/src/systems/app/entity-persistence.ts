@@ -10,6 +10,7 @@ import {
   type EntityRepository,
   type EntityPersistenceDatabase,
   type SyncPersistenceContribution,
+  type SyncPersistenceContributionContext,
   type SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -78,11 +79,6 @@ const employeeAbsenceContributionOutcomeSchema = z.object({
 type EmployeeAbsenceInvariant = z.infer<
   typeof employeeAbsenceContributionOutcomeSchema
 >['invariant'];
-const employeeAbsenceContributions = new WeakMap<
-  SyncPersistenceModule,
-  SyncPersistenceContribution<EmployeeAbsence, EmployeeAbsenceInvariant>
->();
-
 export interface EmployeeRepository extends EntityRepository<
   CanonicalEmployee,
   EmployeeProjection,
@@ -597,16 +593,33 @@ function finalizeEmployeeAbsence(
   },
 ): void {
   const sync = (database as EmployeeSyncDatabase).sync;
-  let contribution = employeeAbsenceContributions.get(sync);
-  if (contribution !== undefined) {
-    sync.execute(contribution.command(input.sourceExternalId, input));
-    return;
-  }
-  contribution = defineSyncPersistenceContribution({
+  sync.applyContribution<EmployeeAbsence, EmployeeAbsenceInvariant>(
+    'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
+    'employee-absence-finalization',
+    input.sourceExternalId,
+    input,
+  );
+}
+
+export function createEmployeeAbsenceFinalizationContribution(
+  context: SyncPersistenceContributionContext,
+): SyncPersistenceContribution<EmployeeAbsence, EmployeeAbsenceInvariant> {
+  const database = context.database;
+  return defineSyncPersistenceContribution({
     kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
     name: 'employee-absence-finalization',
     inputSchema: employeeAbsenceContributionInputSchema,
     outcomeSchema: employeeAbsenceContributionOutcomeSchema,
+    plan: (input) => ({
+      finalizeDesiredAbsence: {
+        entityId: 'entity-employee',
+        internalId: input.internalId,
+        sourceSystemId: 'system-hr',
+        sourceExternalId: input.sourceExternalId,
+        targetSystemId: 'system-learning',
+        targetExternalId: input.targetExternalId,
+      },
+    }),
     verify: (contributionInput, outcome) => {
       const hasActiveMappings =
         (database as EmployeeSyncDatabase).sync.hasActiveSyncMapping(
@@ -629,17 +642,10 @@ function finalizeEmployeeAbsence(
       }
     },
     contribute: (contributionInput) => {
-    const { hasActiveMappings } = (
-      database as EmployeeSyncDatabase
-    ).sync.execute({
-      kind: 'FINALIZE_DESIRED_ABSENCE',
-      entityId: 'entity-employee',
-      internalId: contributionInput.internalId,
-      sourceSystemId: 'system-hr',
-      sourceExternalId: contributionInput.sourceExternalId,
-      targetSystemId: 'system-learning',
-      targetExternalId: contributionInput.targetExternalId,
-    });
+    const hasActiveMappings = database.sync.hasActiveSyncMapping(
+      'entity-employee',
+      contributionInput.internalId,
+    );
     const remainingRole = database.prepare(`
       SELECT 1
       FROM employees
@@ -690,9 +696,6 @@ function finalizeEmployeeAbsence(
     };
     },
   });
-  sync.registerContribution(contribution);
-  employeeAbsenceContributions.set(sync, contribution);
-  sync.execute(contribution.command(input.sourceExternalId, input));
 }
 
 function normaliseEmployeeId(value: unknown): string | null {

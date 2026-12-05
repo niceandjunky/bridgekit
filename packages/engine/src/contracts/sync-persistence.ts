@@ -425,6 +425,18 @@ export interface ApplySyncContributionCommand<
 export interface SyncPersistenceContributionOutcome {
   state: string;
   invariant: Readonly<Record<string, unknown>>;
+  effects?: {
+    completeReconciliation?: {
+      reconciliationRunId: string;
+      result: CompleteReconciliationCommand['result'];
+    };
+    recordSyncProcess?: Omit<RecordSyncProcessCommand, 'kind'>;
+  };
+}
+
+export interface SyncPersistenceContributionPlan {
+  beginReconciliation?: Omit<BeginReconciliationCommand, 'kind'>;
+  finalizeDesiredAbsence?: Omit<FinalizeDesiredAbsenceCommand, 'kind'>;
 }
 
 const syncPersistenceContributionRegistrationBrand = Symbol.for(
@@ -435,8 +447,49 @@ export interface SyncPersistenceContributionRegistration {
   readonly [syncPersistenceContributionRegistrationBrand]: true;
   readonly kind: ApplySyncContributionCommandKind;
   readonly name: string;
+  plan(input: unknown): SyncPersistenceContributionPlan;
   apply(input: unknown): SyncPersistenceContributionOutcome;
 }
+
+export interface SyncPersistenceContributionContext {
+  readonly database: SyncPersistenceConnection & {
+    exec(sql: string): unknown;
+    prepare(sql: string): {
+      run(...parameters: unknown[]): unknown;
+      get<Row = unknown>(...parameters: unknown[]): Row | undefined;
+      all<Row = unknown>(...parameters: unknown[]): Row[];
+    };
+    transaction<T>(operation: () => T): () => T;
+  };
+  recordDesireObservation(
+    input: Omit<RecordDesireObservationCommand, 'kind'>,
+  ): SyncPersistenceDesireObservationResult;
+  markDesiredProjectionsAbsent(
+    input: Omit<MarkDesiredProjectionsAbsentCommand, 'kind'>,
+  ): SyncPersistenceAbsentProjectionsResult;
+  upsertDesiredProjection(
+    input: Omit<UpsertDesiredProjectionCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  upsertReconciliationMapping(
+    input: Omit<UpsertReconciliationMappingCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  replaceReconciliationMapping(
+    input: Omit<ReplaceReconciliationMappingCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  archiveSupersededReconciliationMappings(
+    input: Omit<ArchiveSupersededReconciliationMappingsCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  markSyncLogsState(
+    input: Omit<MarkSyncLogsStateCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  replaceMapping(
+    input: Omit<ReplaceMappingCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+}
+
+export type SyncPersistenceContributionsFactory = (
+  context: SyncPersistenceContributionContext,
+) => SyncPersistenceContributions;
 
 export interface SyncPersistenceContributionDefinition<
   Input,
@@ -449,14 +502,18 @@ export interface SyncPersistenceContributionDefinition<
   outcomeSchema: ZodType<{
     state: State;
     invariant: Invariant;
+    effects?: SyncPersistenceContributionOutcome['effects'];
   }>;
+  plan?(input: Input): SyncPersistenceContributionPlan;
   verify(input: Input, outcome: {
     state: State;
     invariant: Invariant;
+    effects?: SyncPersistenceContributionOutcome['effects'];
   }): void;
   contribute(input: Input): {
     state: State;
     invariant: Invariant;
+    effects?: SyncPersistenceContributionOutcome['effects'];
   };
 }
 
@@ -489,6 +546,7 @@ export function defineSyncPersistenceContribution<
     [syncPersistenceContributionRegistrationBrand]: true,
     kind: definition.kind,
     name: definition.name,
+    plan: (input) => definition.plan?.(definition.inputSchema.parse(input)) ?? {},
     command: (occurrenceId, input) => ({
       kind: definition.kind,
       occurrenceId,
@@ -521,6 +579,7 @@ export function isSyncPersistenceContributionRegistration(
   const contribution = value as SyncPersistenceContributionRegistration;
   return contribution[syncPersistenceContributionRegistrationBrand] === true &&
     /^[A-Za-z][A-Za-z0-9_-]*$/.test(contribution.name) &&
+    typeof contribution.plan === 'function' &&
     typeof contribution.apply === 'function' &&
     (
       contribution.kind === 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION' ||
@@ -836,6 +895,11 @@ export interface SyncBootstrapActivationContributionEffects {
   sourceId: string;
   payload: unknown;
   actions: readonly SyncBootstrapActivationAction[];
+  mappingEffects?: readonly Omit<ReplaceMappingCommand, 'kind'>[];
+  desiredProjectionEffects?: readonly Omit<
+    UpsertDesiredProjectionCommand,
+    'kind'
+  >[];
 }
 
 export interface SyncBootstrapActivationContribution {
@@ -859,9 +923,15 @@ export interface SyncPersistenceContributions {
 }
 
 export interface SyncPersistenceModule {
-  registerContribution(
-    contribution: SyncPersistenceContributionRegistration,
-  ): void;
+  applyContribution<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
+    kind: ApplySyncContributionCommandKind,
+    contribution: string,
+    occurrenceId: string,
+    input: Input,
+  ): SyncPersistenceContributionCommandResult<Invariant>;
   acquirePolling(input: AcquirePollingInput): Promise<
     SyncPersistencePollingResult
   >;
@@ -918,36 +988,33 @@ export interface SyncPersistenceModule {
   inspectBootstrap(
     input: InspectSyncBootstrapInput,
   ): SyncPersistenceBootstrapInspection;
-  execute(
-    command: ImmediateSyncBootstrapCommand,
+  beginBootstrap(
+    input: Omit<BeginSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection;
-  execute(
-    command: MarkDesiredProjectionsAbsentCommand,
-  ): SyncPersistenceAbsentProjectionsResult;
-  execute(
-    command: FinalizeDesiredAbsenceCommand,
-  ): SyncPersistenceFinalizedAbsenceResult;
-  execute(
-    command: RecordDesireObservationCommand,
-  ): SyncPersistenceDesireObservationResult;
-  execute<
-    Input,
-    Invariant extends Readonly<Record<string, unknown>>,
-  >(
-    command: ApplySyncContributionCommand<Input, Invariant>,
-  ): SyncPersistenceContributionCommandResult<Invariant>;
-  execute(
-    command: Exclude<
-      SyncPersistenceLifecycleCommand,
-      | MarkDesiredProjectionsAbsentCommand
-      | FinalizeDesiredAbsenceCommand
-      | RecordDesireObservationCommand
-      | ApplySyncContributionCommand
-    >,
-  ): SyncPersistenceOccurrenceResult;
-  execute(
-    command: RefreshSyncBootstrapCommand,
+  completeBootstrap(
+    input: Omit<CompleteSyncBootstrapCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  failBootstrap(
+    input: Omit<FailSyncBootstrapCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  activateBootstrap(
+    input: Omit<ActivateSyncBootstrapCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  refreshBootstrap(
+    input: Omit<RefreshSyncBootstrapCommand, 'kind'>,
   ): Promise<SyncPersistenceBootstrapRefreshInspection>;
+  reviewBootstrapPairing(
+    input: ReviewSyncBootstrapPairingCommand,
+  ): SyncPersistenceBootstrapInspection;
+  classifyBootstrapTargetOnly(
+    input: Omit<ClassifySyncBootstrapTargetOnlyCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  completeSyncClaim(
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
 }
 
 export interface SyncPersistenceConnection {

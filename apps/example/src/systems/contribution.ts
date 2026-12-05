@@ -34,6 +34,7 @@ import {
   createHrEmployeeUpdatedToLearningProcess,
 } from './learning/processes/hr-employee-updated.js';
 import {
+  createHrEmployeeSyncContribution,
   createHrEmployeeSyncToLearningProcess,
   createScheduledHrEmployeeSyncToLearningProcess,
 } from './learning/processes/hr-employee-sync.js';
@@ -45,7 +46,11 @@ import {
 } from '../drivers/cornerstone/action-delivery-drivers.js';
 import {
   personEmployeeEntityPersistence,
+  createEmployeeAbsenceFinalizationContribution,
 } from './app/entity-persistence.js';
+import {
+  createEmployeeReconciliationContribution,
+} from './app/entities/employee-reconciliation.js';
 import type { SyncPolicy } from './registry.js';
 
 export { bridgekitSyncSchedules } from './registry.js';
@@ -80,6 +85,13 @@ export const bridgekitSystemContribution: HostContribution =
     ),
     materializers: personEmployeeEntityPersistence.materializers,
     mappingSystemIds: personEmployeeEntityPersistence.mappingSystemIds,
+    syncPersistenceContributions: (context) => ({
+      contributions: [
+        createEmployeeReconciliationContribution(context),
+        createHrEmployeeSyncContribution(context),
+        createEmployeeAbsenceFinalizationContribution(context),
+      ],
+    }),
   });
 
 export const bridgekitSyncPolicies: readonly SyncPolicy[] = [

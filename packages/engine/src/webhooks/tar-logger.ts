@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { AppPersistence } from '../persistence/database.js';
 import {
+  executeSyncPersistenceCommand,
+} from '../persistence/database.js';
+import {
   TriggerLogError,
   type ActionDefinition,
   type DeliveryAttemptRecord,
@@ -40,7 +43,7 @@ export class TARLogger {
     transactionId: string,
     actions: readonly ActionDefinition[],
   ): void {
-    db.sync.execute({
+    executeSyncPersistenceCommand(db.sync, {
       kind: 'RECORD_SYNC_ACTION_SET',
       transactionId,
       actions,

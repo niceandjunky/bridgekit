@@ -27,6 +27,7 @@ import {
 import {
   createContractRegistry,
   getEntityPersistenceContribution,
+  getSyncPersistenceContributionsFactory,
   validateHostContribution,
   type HostContributionInput,
   type RegistryConfiguration,
@@ -43,6 +44,9 @@ import {
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
+import type {
+  SyncPersistenceContributionsFactory,
+} from '../contracts/sync-persistence.js';
 
 export interface ProcessingWorkerData {
   dbPath: string;
@@ -122,10 +126,20 @@ async function runProcessingWorker(
     );
   }
   const contractRegistry = createContractRegistry(registryConfiguration);
+  const syncPersistenceContributions: SyncPersistenceContributionsFactory[] =
+    contributions.flatMap((contribution) => {
+      const factory = getSyncPersistenceContributionsFactory(contribution);
+      return factory === undefined ? [] : [factory];
+    });
   const db = initializeAppPersistence({
     connection: config.dbPath,
     driver: config.driver,
     entityPersistence,
+    syncContributions: (_database, context) => ({
+      contributions: syncPersistenceContributions.flatMap(
+        (factory) => factory(context).contributions ?? [],
+      ),
+    }),
   }, contractRegistry);
   try {
     const processReactionRegistry = new ProcessReactionRegistry();

@@ -5,6 +5,7 @@ import type {
   PersistedSyncLog,
   ReconciliationState,
   SyncPersistenceContribution,
+  SyncPersistenceContributionContext,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -145,18 +146,22 @@ const employeeReconciliationContributionOutcomeSchema = z.object({
     pendingManualReviewCount: z.number().int().nonnegative(),
     policySatisfied: z.boolean(),
   }).strict(),
+  effects: z.object({
+    completeReconciliation: z.object({
+      reconciliationRunId: z.string().min(1),
+      result: z.object({
+        matchedCount: z.number().int().nonnegative(),
+        unmappedCount: z.number().int().nonnegative(),
+        pendingManualReviewCount: z.number().int().nonnegative(),
+        status: z.enum(['SUCCESS', 'PARTIAL']),
+        policySatisfied: z.boolean(),
+      }).strict(),
+    }).strict(),
+  }).strict(),
 }).strict();
 type EmployeeReconciliationContributionInvariant = z.infer<
   typeof employeeReconciliationContributionOutcomeSchema
 >['invariant'];
-const employeeReconciliationContributions = new WeakMap<
-  SyncPersistenceModule,
-  SyncPersistenceContribution<
-    z.infer<typeof employeeReconciliationContributionInputSchema>,
-    EmployeeReconciliationContributionInvariant
-  >
->();
-
 export interface ReconciliationProcess {
   name: string;
   intervalMs: number;
@@ -264,14 +269,6 @@ export async function reconcileEmployeeRecords(
   const runId = randomUUID();
   const database = dependencies.appDatabase;
 
-  database.sync.execute({
-    kind: 'BEGIN_RECONCILIATION',
-    reconciliationRunId: runId,
-    sourceSystemId: dependencies.sourceSystemId,
-    targetSystemId: dependencies.targetSystemId,
-    entityId: dependencies.entityId,
-  });
-
   try {
     const matchingRules =
       dependencies.matchingRules
@@ -282,6 +279,27 @@ export async function reconcileEmployeeRecords(
         dependencies.entityId,
       );
     if (sourcePollingRunId === undefined) {
+      database.sync.applyContribution(
+        'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+        'employee-reconciliation',
+        runId,
+        {
+          reconciliationRunId: runId,
+          sourcePollingRunId: runId,
+          dependencies: {
+            sourceSystemId: dependencies.sourceSystemId,
+            targetSystemId: dependencies.targetSystemId,
+            entityId: dependencies.entityId,
+          },
+          source: [],
+          desiredMappings: new Map(),
+          allRecords: [],
+          outcomes: new Map(),
+          matchedCount: 0,
+          unmappedCount: 0,
+          pendingManualReviewCount: 0,
+        },
+      );
       throw new Error('Reconciliation requires a complete source snapshot');
     }
     const sourceLogs = selectLatestSyncLogs(database, dependencies, true);
@@ -596,28 +614,83 @@ export async function reconcileEmployeeRecords(
       return components;
     }
 
-    let reconciliationContribution =
-      employeeReconciliationContributions.get(database.sync);
-    if (reconciliationContribution === undefined) {
-      reconciliationContribution = defineSyncPersistenceContribution({
+    const aggregate = database.sync.applyContribution<
+      z.infer<typeof employeeReconciliationContributionInputSchema>,
+      EmployeeReconciliationContributionInvariant
+    >(
+      'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+      'employee-reconciliation',
+      runId,
+      {
+        reconciliationRunId: runId,
+        sourcePollingRunId,
+        dependencies: {
+          sourceSystemId: dependencies.sourceSystemId,
+          targetSystemId: dependencies.targetSystemId,
+          entityId: dependencies.entityId,
+          ...(dependencies.syncPolicy === undefined
+            ? {}
+            : { syncPolicy: dependencies.syncPolicy }),
+        },
+        source,
+        desiredMappings,
+        allRecords,
+        outcomes,
+        matchedCount,
+        unmappedCount,
+        pendingManualReviewCount,
+      },
+    );
+
+
+    return {
+      runId,
+      matchedCount,
+      unmappedCount,
+      pendingManualReviewCount,
+      policySatisfied: aggregate.invariant.policySatisfied,
+      status: aggregate.state === 'SUCCESS' ? 'SUCCESS' : 'PARTIAL',
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Employee reconciliation failed: ${message}`, {
+      cause: error,
+    });
+  }
+}
+
+export function createEmployeeReconciliationContribution(
+  context: SyncPersistenceContributionContext,
+): SyncPersistenceContribution<
+  z.infer<typeof employeeReconciliationContributionInputSchema>,
+  EmployeeReconciliationContributionInvariant
+> {
+  const database = context.database as EmployeeReconciliationDatabase;
+  return defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
       name: 'employee-reconciliation',
       inputSchema: employeeReconciliationContributionInputSchema,
       outcomeSchema: employeeReconciliationContributionOutcomeSchema,
+      plan: (input) => ({
+        beginReconciliation: {
+          reconciliationRunId: input.reconciliationRunId,
+          sourceSystemId: input.dependencies.sourceSystemId,
+          targetSystemId: input.dependencies.targetSystemId,
+          entityId: input.dependencies.entityId,
+        },
+      }),
       verify: (input, outcome) => {
-        const persisted =
-          database.sync.getReconciliationContributionEvidence(
-            input.reconciliationRunId,
-          );
+        const effect = outcome.effects?.completeReconciliation;
         if (
-          persisted.reconciliationRunId !== input.reconciliationRunId ||
-          persisted.state !== outcome.state ||
-          persisted.matchedCount !== outcome.invariant.matchedCount ||
-          persisted.unmappedCount !== outcome.invariant.unmappedCount ||
-          persisted.pendingManualReviewCount !==
+          input.matchedCount !== outcome.invariant.matchedCount ||
+          input.unmappedCount !== outcome.invariant.unmappedCount ||
+          input.pendingManualReviewCount !==
             outcome.invariant.pendingManualReviewCount ||
-          persisted.policySatisfied !==
-            outcome.invariant.policySatisfied
+          (
+            outcome.state === 'SUCCESS' &&
+            outcome.invariant.policySatisfied !== true
+          ) ||
+          effect?.reconciliationRunId !== input.reconciliationRunId
         ) {
           throw new Error(
             'Employee reconciliation contribution persisted mismatched ' +
@@ -690,15 +763,14 @@ export async function reconcileEmployeeRecords(
               mapping.log,
             ) === undefined
           ) {
-            database.sync.execute({
-              kind: 'REPLACE_RECONCILIATION_MAPPING',
+            context.replaceReconciliationMapping({
               entityId: dependencies.entityId,
               log: mapping.log,
               internalId,
             });
           }
           upsertMapping(
-            database,
+            context.upsertReconciliationMapping,
             dependencies,
             mapping.log,
             internalId,
@@ -723,8 +795,7 @@ export async function reconcileEmployeeRecords(
           internalId,
           parsed.desiredProjection,
         );
-        database.sync.execute({
-          kind: 'UPSERT_DESIRED_PROJECTION',
+        context.upsertDesiredProjection({
           entityId: dependencies.entityId,
           desired: {
             log: parsed.log,
@@ -735,8 +806,7 @@ export async function reconcileEmployeeRecords(
           },
         });
       }
-      database.sync.execute({
-        kind: 'MARK_DESIRED_PROJECTIONS_ABSENT',
+      context.markDesiredProjectionsAbsent({
         entityId: dependencies.entityId,
         sourceSystemId: dependencies.sourceSystemId,
         targetSystemId: dependencies.targetSystemId,
@@ -745,7 +815,7 @@ export async function reconcileEmployeeRecords(
       });
 
       archiveSupersededReconciliationMappings(
-        database,
+        context.archiveSupersededReconciliationMappings,
         dependencies,
         allRecords,
         resolvedMappings,
@@ -768,23 +838,12 @@ export async function reconcileEmployeeRecords(
 
       for (const parsed of allRecords) {
         markSyncLogsState(
-          database,
+          context.markSyncLogsState,
           [parsed.log],
           outcomes.get(parsed.log.id) ?? 'UNMAPPED',
         );
       }
 
-      database.sync.execute({
-        kind: 'COMPLETE_RECONCILIATION',
-        reconciliationRunId: input.reconciliationRunId,
-        result: {
-          matchedCount,
-          unmappedCount,
-          pendingManualReviewCount,
-          status,
-          policySatisfied,
-        },
-      });
       return {
         state: status,
         invariant: {
@@ -793,56 +852,21 @@ export async function reconcileEmployeeRecords(
           pendingManualReviewCount,
           policySatisfied,
         },
+        effects: {
+          completeReconciliation: {
+            reconciliationRunId: input.reconciliationRunId,
+            result: {
+              matchedCount,
+              unmappedCount,
+              pendingManualReviewCount,
+              status,
+              policySatisfied,
+            },
+          },
+        },
       };
       },
       });
-      database.sync.registerContribution(reconciliationContribution);
-      employeeReconciliationContributions.set(
-        database.sync,
-        reconciliationContribution,
-      );
-    }
-    const aggregate = database.sync.execute(
-      reconciliationContribution.command(runId, {
-        reconciliationRunId: runId,
-        sourcePollingRunId,
-        dependencies: {
-          sourceSystemId: dependencies.sourceSystemId,
-          targetSystemId: dependencies.targetSystemId,
-          entityId: dependencies.entityId,
-          ...(dependencies.syncPolicy === undefined
-            ? {}
-            : { syncPolicy: dependencies.syncPolicy }),
-        },
-        source,
-        desiredMappings,
-        allRecords,
-        outcomes,
-        matchedCount,
-        unmappedCount,
-        pendingManualReviewCount,
-      }),
-    );
-
-    return {
-      runId,
-      matchedCount,
-      unmappedCount,
-      pendingManualReviewCount,
-      policySatisfied: aggregate.invariant.policySatisfied,
-      status: aggregate.state === 'SUCCESS' ? 'SUCCESS' : 'PARTIAL',
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    database.sync.execute({
-      kind: 'FAIL_RECONCILIATION',
-      reconciliationRunId: runId,
-      message,
-    });
-    throw new Error(`Employee reconciliation failed: ${message}`, {
-      cause: error,
-    });
-  }
 }
 
 function selectLatestSyncLogs(
@@ -1081,14 +1105,13 @@ function setOutcome(
 }
 
 function upsertMapping(
-  database: EmployeeReconciliationDatabase,
+  upsert: SyncPersistenceContributionContext['upsertReconciliationMapping'],
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   internalId: string,
   state: ReconciliationState,
 ): void {
-  database.sync.execute({
-    kind: 'UPSERT_RECONCILIATION_MAPPING',
+  upsert({
     entityId: dependencies.entityId,
     mapping: {
       log,
@@ -1188,7 +1211,9 @@ function findUnmappedIdentity(
 }
 
 function archiveSupersededReconciliationMappings(
-  database: EmployeeReconciliationDatabase,
+  archive: SyncPersistenceContributionContext[
+    'archiveSupersededReconciliationMappings'
+  ],
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   desiredMappings: Map<string, Array<{
@@ -1198,8 +1223,7 @@ function archiveSupersededReconciliationMappings(
   }>>,
   outcomes: Map<string, ReconciliationState>,
 ): void {
-  database.sync.execute({
-    kind: 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS',
+  archive({
     entityId: dependencies.entityId,
     logs: records.map(({ log }) => log),
     desiredMappings,
@@ -1262,12 +1286,11 @@ function hasOtherMappedExternalRecord(
 }
 
 function markSyncLogsState(
-  database: EmployeeReconciliationDatabase,
+  mark: SyncPersistenceContributionContext['markSyncLogsState'],
   logs: PersistedSyncLog[],
   state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
 ): void {
-  database.sync.execute({
-    kind: 'MARK_SYNC_LOGS_STATE',
+  mark({
     logs,
     state,
   });

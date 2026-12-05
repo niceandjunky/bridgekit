@@ -14,6 +14,13 @@ import {
 import { initializeDatabase } from '../persistence/database.js';
 import { SyncScheduleService } from '../sync/schedule.js';
 import { errorCategory } from '../error-category.js';
+import {
+  getSyncPersistenceContributionsFactory,
+  type HostContribution,
+} from '../contracts/host-contribution.js';
+import type {
+  SyncPersistenceContributionsFactory,
+} from '../contracts/sync-persistence.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 
@@ -37,6 +44,7 @@ export interface SyncScheduleWorkerData {
   systemConnections?: SystemConnections;
   bootstrapProcessModule?: string;
   syncProcessModule?: string;
+  hostContributionModules?: readonly string[];
 }
 
 const syncScheduleWorkerDataSchema = z.object({
@@ -57,6 +65,7 @@ const syncScheduleWorkerDataSchema = z.object({
   ])).optional(),
   bootstrapProcessModule: z.string().min(1).optional(),
   syncProcessModule: z.string().min(1).optional(),
+  hostContributionModules: z.array(z.string().min(1)).optional(),
 });
 
 export class SyncScheduleWorker {
@@ -180,7 +189,25 @@ export async function runSyncScheduleWorker(
         path.dirname(fileURLToPath(import.meta.url)),
         '../../../.data/app.db',
       );
-    database = initializeDatabase(dbPath);
+    const syncPersistenceContributions: SyncPersistenceContributionsFactory[] =
+      [];
+    for (const moduleReference of data?.hostContributionModules ?? []) {
+      const imported = await import(moduleReference) as {
+        default: HostContribution;
+      };
+      const factory = getSyncPersistenceContributionsFactory(imported.default);
+      if (factory !== undefined) syncPersistenceContributions.push(factory);
+    }
+    database = initializeDatabase(
+      dbPath,
+      undefined,
+      undefined,
+      (_database, context) => ({
+        contributions: syncPersistenceContributions.flatMap(
+          (factory) => factory(context).contributions ?? [],
+        ),
+      }),
+    );
     const processBootstrap =
       data?.systemConnections === undefined ||
       data.bootstrapProcessModule === undefined

@@ -20,6 +20,7 @@ import {
 } from '../contracts/action-operation.js';
 import {
   getEntityPersistenceContribution,
+  getSyncPersistenceContributionsFactory,
   type HostContribution,
   validateHostDriverContributions,
 } from '../contracts/host-contribution.js';
@@ -29,6 +30,9 @@ import {
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
+import type {
+  SyncPersistenceContributionsFactory,
+} from '../contracts/sync-persistence.js';
 
 export interface ActionDeliveryWorkerData {
   dbPath: string;
@@ -92,6 +96,7 @@ export async function runActionDeliveryWorker(
     createEntityPersistenceContribution({
       mappingSystemIds: config.mappingSystemIds,
     });
+  const syncPersistenceContributions: SyncPersistenceContributionsFactory[] = [];
   for (const modulePath of config.hostContributionModules) {
     const contributionModule = await import(modulePath) as {
       default: HostContribution;
@@ -100,10 +105,19 @@ export async function runActionDeliveryWorker(
       entityPersistence,
       getEntityPersistenceContribution(contributionModule.default),
     );
+    const factory = getSyncPersistenceContributionsFactory(
+      contributionModule.default,
+    );
+    if (factory !== undefined) syncPersistenceContributions.push(factory);
   }
   const db = initializeAppPersistence({
     connection: config.dbPath,
     driver: config.driver,
+    syncContributions: (_database, context) => ({
+      contributions: syncPersistenceContributions.flatMap(
+        (factory) => factory(context).contributions ?? [],
+      ),
+    }),
   });
   try {
     const delivery = new ActionDelivery(db, {

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ZodError } from 'zod';
 import type { AppPersistence } from '../persistence/database.js';
+import {
+  executeSyncPersistenceCommand,
+} from '../persistence/database.js';
 import { isAppClientError, type AppClient } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
 import type {
@@ -222,7 +225,7 @@ export class TriggerProcessor {
         if (desire?.accepted === false) return [];
 
         for (const intent of mappingRekeyIntents ?? []) {
-          this.db.sync.execute({
+          executeSyncPersistenceCommand(this.db.sync, {
             kind: 'REPLACE_MAPPING',
             entityId: String(intent.entityId),
             internalId: String(intent.internalId),
@@ -232,7 +235,7 @@ export class TriggerProcessor {
         }
         if (persistableOperation.materializationIntent && internalId) {
           const intent = persistableOperation.materializationIntent;
-          this.db.sync.execute({
+          executeSyncPersistenceCommand(this.db.sync, {
             kind: 'REPLACE_MAPPING',
             entityId: intent.entityId,
             internalId,
@@ -289,7 +292,7 @@ export class TriggerProcessor {
       for (const action of persistedActions) {
         if (action.desire === undefined) continue;
         if (action.desire.observed) {
-          this.db.sync.execute({
+          executeSyncPersistenceCommand(this.db.sync, {
             kind: 'LINK_ACTION_TO_DESIRE',
             identity: {
               transactionId: trigger.transactionId,
@@ -298,7 +301,7 @@ export class TriggerProcessor {
             },
           });
         } else {
-          this.db.sync.execute({
+          executeSyncPersistenceCommand(this.db.sync, {
             kind: 'LINK_ACTION_TO_CURRENT_DESIRE',
             transactionId: trigger.transactionId,
             actionIndex: action.actionIndex,
@@ -313,7 +316,7 @@ export class TriggerProcessor {
         trigger.transactionId,
         'processed',
       );
-      this.db.sync.execute({
+      executeSyncPersistenceCommand(this.db.sync, {
         kind: 'COMPLETE_SYNC_PROCESS',
         transactionId: trigger.transactionId,
       });
@@ -372,7 +375,9 @@ export class TriggerProcessor {
     }
     const targetSystemId =
       this.entityPersistence.mappingSystemId(action.targetSystem);
-    const { desireObservation: observed } = this.db.sync.execute({
+    const { desireObservation: observed } = executeSyncPersistenceCommand(
+      this.db.sync,
+      {
       kind: 'RECORD_DESIRE_OBSERVATION',
       observation: {
         entityId,
@@ -387,7 +392,8 @@ export class TriggerProcessor {
         completeSnapshot: false,
         desiredSignature: JSON.stringify(trigger.payload),
       },
-    });
+      },
+    );
     return {
       ...observed,
       observed: true,

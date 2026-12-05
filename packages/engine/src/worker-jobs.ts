@@ -130,6 +130,7 @@ export function createEngineWorkerJobs(
         workerData: {
           dbPath: options.appDatabase.connectionString,
           schedules: options.syncSchedules,
+          hostContributionModules: options.hostContributionModules,
           systemConnections: options.systemConnections,
           bootstrapProcessModule: options.syncBootstrapProcessModule,
           syncProcessModule: options.syncProcessModule,

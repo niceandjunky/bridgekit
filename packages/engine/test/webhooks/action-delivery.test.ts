@@ -8,6 +8,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { ActionOperationRegistry } from '../../src/contracts/action-operation.js';
 import {
+  executeSyncPersistenceCommand,
   initializeDatabase,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
@@ -70,14 +71,14 @@ describe('ActionDelivery', () => {
   });
 
   function recordDesireObservation(observation: DesireObservation) {
-    return db.sync.execute({
+    return executeSyncPersistenceCommand(db.sync, {
       kind: 'RECORD_DESIRE_OBSERVATION',
       observation,
     }).desireObservation;
   }
 
   function linkActionToDesire(identity: DesireActionIdentity) {
-    db.sync.execute({
+    executeSyncPersistenceCommand(db.sync, {
       kind: 'LINK_ACTION_TO_DESIRE',
       identity,
     });

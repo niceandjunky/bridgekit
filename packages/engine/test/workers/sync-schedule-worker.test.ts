@@ -252,15 +252,13 @@ describe('SyncScheduleWorker', () => {
           allowEmptySnapshot: true,
           loadRecords: async () => [],
         });
-        database.sync.execute({
-          kind: 'SET_SYNC_PROCESS_PHASE',
+        database.sync.advanceSyncProcess({
           syncRunId: claim.id,
           leaseOwner: claim.leaseOwner,
           phase: 'RECONCILING',
           pollingRunId: 'actions-worker-poll',
         });
-        database.sync.execute({
-          kind: 'SET_SYNC_PROCESS_PHASE',
+        database.sync.advanceSyncProcess({
           syncRunId: claim.id,
           leaseOwner: claim.leaseOwner,
           phase: 'ACTIONS_READY',

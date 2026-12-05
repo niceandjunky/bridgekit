@@ -154,8 +154,7 @@ export function activateEmployeeBootstrap(
     processName: PROCESS_NAME,
     bootstrapRunId: input.bootstrapRunId,
   });
-  const result = database.sync.execute({
-    kind: 'ACTIVATE_BOOTSTRAP',
+  const result = database.sync.activateBootstrap({
     processName: PROCESS_NAME,
     bootstrapRunId: input.bootstrapRunId,
     expectedRevision: inspection.revision,
@@ -201,6 +200,12 @@ function createEmployeeBootstrapActivationEffects(
     personEmployeeEntityPersistence,
   );
   const internalIds = new Map<string, string>();
+  const mappingEffects: NonNullable<
+    SyncBootstrapActivationContributionEffects['mappingEffects']
+  >[number][] = [];
+  const desiredProjectionEffects: NonNullable<
+    SyncBootstrapActivationContributionEffects['desiredProjectionEffects']
+  >[number][] = [];
   for (const record of plan.records) {
     const source = parseHrEmployeeSyncSource(record.sourcePayload);
     let internalId = database.resolveCanonicalIdentity(
@@ -226,24 +231,21 @@ function createEmployeeBootstrapActivationEffects(
       internalId,
       record.desiredProjection,
     );
-    database.sync.execute({
-      kind: 'REPLACE_MAPPING',
+    mappingEffects.push({
       entityId: plan.entityId,
       internalId,
       systemId: plan.sourceSystemId,
       externalId: record.sourceSystemRecordId,
     });
     if (record.targetSystemRecordId !== undefined) {
-      database.sync.execute({
-        kind: 'REPLACE_MAPPING',
+      mappingEffects.push({
         entityId: plan.entityId,
         internalId,
         systemId: plan.targetSystemId,
         externalId: record.targetSystemRecordId,
       });
     }
-    database.sync.execute({
-      kind: 'UPSERT_DESIRED_PROJECTION',
+    desiredProjectionEffects.push({
       entityId: plan.entityId,
       desired: {
         log: {
@@ -288,6 +290,8 @@ function createEmployeeBootstrapActivationEffects(
     sourceSystem: ACTIVATION_SOURCE_SYSTEM,
     eventType: ACTIVATION_EVENT_TYPE,
     sourceId: bootstrapRunId,
+    mappingEffects,
+    desiredProjectionEffects,
     actions: createHrEmployeeSyncActions(plan.records, internalIds)
       .map(({ action }) => action),
     payload: {
@@ -340,8 +344,7 @@ export async function runEmployeeBootstrap(
 
   const ownsLifecycle = options.deferBootstrapLifecycle !== true;
   if (ownsLifecycle) {
-    const start = database.sync.execute({
-      kind: 'BEGIN_BOOTSTRAP',
+    const start = database.sync.beginBootstrap({
       bootstrapRunId,
       processName,
       sourceSystemId: SOURCE_SYSTEM_ID,
@@ -511,8 +514,7 @@ export async function runEmployeeBootstrap(
         processName,
         bootstrapRunId,
       });
-      database.sync.execute({
-        kind: 'COMPLETE_BOOTSTRAP',
+      database.sync.completeBootstrap({
         processName,
         bootstrapRunId,
         expectedRevision: inspection.revision,
@@ -527,8 +529,7 @@ export async function runEmployeeBootstrap(
         processName,
         bootstrapRunId,
       });
-      database.sync.execute({
-        kind: 'FAIL_BOOTSTRAP',
+      database.sync.failBootstrap({
         processName,
         bootstrapRunId,
         expectedRevision: inspection.revision,

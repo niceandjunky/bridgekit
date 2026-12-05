@@ -47,7 +47,8 @@ describe('employee Sync Bootstrap', () => {
 
   it('executes startup and completion through the Sync command module', async () => {
     const database = createDatabase();
-    const execute = vi.spyOn(database.sync, 'execute');
+    const begin = vi.spyOn(database.sync, 'beginBootstrap');
+    const complete = vi.spyOn(database.sync, 'completeBootstrap');
 
     const report = await runEmployeeBootstrap({
       appDatabase: database,
@@ -78,12 +79,10 @@ describe('employee Sync Bootstrap', () => {
       sourceSnapshotId: report.sourcePollingRunId,
       targetSnapshotId: report.targetPollingRunId,
     });
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'BEGIN_BOOTSTRAP',
+    expect(begin).toHaveBeenCalledWith(expect.objectContaining({
       bootstrapRunId: report.bootstrapRunId,
     }));
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'COMPLETE_BOOTSTRAP',
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({
       bootstrapRunId: report.bootstrapRunId,
     }));
   });
@@ -234,7 +233,7 @@ describe('employee Sync Bootstrap', () => {
 
   it('requires both complete snapshots before reconciliation', async () => {
     const database = createDatabase();
-    const execute = vi.spyOn(database.sync, 'execute');
+    const fail = vi.spyOn(database.sync, 'failBootstrap');
 
     await expect(runEmployeeBootstrap({
       appDatabase: database,
@@ -271,8 +270,7 @@ describe('employee Sync Bootstrap', () => {
     expect(database.prepare(
       'SELECT COUNT(*) AS count FROM actions',
     ).get()).toEqual({ count: 0 });
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'FAIL_BOOTSTRAP',
+    expect(fail).toHaveBeenCalledWith(expect.objectContaining({
       message:
         'Learning employee polling failed: Learning page 2 unavailable',
     }));
@@ -969,7 +967,7 @@ describe('employee Sync Bootstrap', () => {
       hrEmployeeSource: { listEmployees: () => [] },
       learningEmployeeSource: { listEmployees: () => [] },
     });
-    const execute = vi.spyOn(database.sync, 'execute');
+    const activate = vi.spyOn(database.sync, 'activateBootstrap');
 
     activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
@@ -980,8 +978,7 @@ describe('employee Sync Bootstrap', () => {
       reason: 'Activate through the deep Sync command.',
     });
 
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'ACTIVATE_BOOTSTRAP',
+    expect(activate).toHaveBeenCalledWith(expect.objectContaining({
       bootstrapRunId: report.bootstrapRunId,
     }));
   });

@@ -28,6 +28,7 @@ import {
   bridgekitSyncSchedules,
 } from '../../registry.js';
 import {
+  bridgekitSystemContribution,
   createBridgekitProcessReactionRegistry,
 } from '../../contribution.js';
 import {
@@ -56,9 +57,13 @@ function initializeDatabase(
     databasePath,
     contractRegistry,
     entityPersistence,
-    (database) => ({
+    (database, context) => ({
       bootstrapActivation:
         createEmployeeBootstrapActivationContribution(database),
+      contributions:
+        bridgekitSystemContribution.syncPersistenceContributions!(
+          context,
+        ).contributions,
     }),
   );
 }

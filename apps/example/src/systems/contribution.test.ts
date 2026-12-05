@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createPersonEmployeeActionOperationRegistry,
 } from './learning/entities/employee.js';
@@ -18,6 +18,32 @@ const personEmployeeRegistry = createContractRegistry(
 );
 
 describe('System contribution registry', () => {
+  it('declares all domain Sync persistence contributions once', () => {
+    const composition =
+      bridgekitSystemContribution.syncPersistenceContributions!({
+        database: {} as never,
+        execute: vi.fn(),
+      });
+
+    expect(composition.contributions?.map(({ kind, name }) => ({
+      kind,
+      name,
+    }))).toEqual([
+      {
+        kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+        name: 'employee-reconciliation',
+      },
+      {
+        kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+        name: 'hr-employees-learning-process',
+      },
+      {
+        kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
+        name: 'employee-absence-finalization',
+      },
+    ]);
+  });
+
   it('requires update payloads after worker contract serialization', () => {
     const operationRegistry = createPersonEmployeeActionOperationRegistry();
     const registries = [

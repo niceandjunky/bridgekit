@@ -297,8 +297,7 @@ export class SyncScheduleService {
     pollingRunId?: string,
     reconciliationRunId?: string,
   ): SyncRunClaim {
-    this.database.sync.execute({
-      kind: 'SET_SYNC_PROCESS_PHASE',
+    this.database.sync.advanceSyncProcess({
       syncRunId: runId,
       leaseOwner: owner,
       phase,
@@ -315,8 +314,7 @@ export class SyncScheduleService {
     owner: string,
     processing: SyncClaimProcessResult,
   ): SyncRunClaim {
-    this.database.sync.execute({
-      kind: 'COMPLETE_SYNC_CLAIM',
+    this.database.sync.completeSyncClaim({
       syncRunId: runId,
       leaseOwner: owner,
       pollingRunId: processing.pollingRunId,

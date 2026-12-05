@@ -10,6 +10,9 @@ import type {
   SyncBootstrapReport,
 } from '../../src/contracts/sync-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
+import {
+  executeSyncPersistenceCommand,
+} from '../../src/persistence/database.js';
 import { fixtureEntityPersistence } from './fixture-persistence.js';
 
 interface FixtureSnapshotRecord {
@@ -50,7 +53,7 @@ export async function runFixtureBootstrap(
   ) {
     throw new Error('Fixture snapshot cannot be empty');
   }
-  const started = database.sync.execute({
+  const started = executeSyncPersistenceCommand(database.sync, {
     kind: 'BEGIN_BOOTSTRAP',
     bootstrapRunId,
     syncRunId,
@@ -143,7 +146,7 @@ export async function runFixtureBootstrap(
       pendingManualReview: 0,
     },
   };
-  database.sync.execute({
+  executeSyncPersistenceCommand(database.sync, {
     kind: 'COMPLETE_BOOTSTRAP',
     processName: report.processName,
     bootstrapRunId: report.bootstrapRunId,
@@ -161,7 +164,7 @@ export function activateFixtureBootstrap(
     processName: 'fixture-source-target',
     bootstrapRunId: input.bootstrapRunId,
   });
-  const result = database.sync.execute({
+  const result = executeSyncPersistenceCommand(database.sync, {
     kind: 'ACTIVATE_BOOTSTRAP',
     processName: 'fixture-source-target',
     bootstrapRunId: input.bootstrapRunId,
@@ -259,7 +262,7 @@ function createFixtureBootstrapEffects(
     if (sourceLog === undefined) {
       throw new Error('Fixture source log was not found during activation');
     }
-    database.sync.execute({
+    executeSyncPersistenceCommand(database.sync, {
       kind: 'UPSERT_DESIRED_PROJECTION',
       entityId: plan.entityId,
       desired: {

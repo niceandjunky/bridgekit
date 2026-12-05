@@ -14,12 +14,19 @@ afterEach(() => {
 });
 
 describe('Sync persistence commands', () => {
+  it('registers contributions only during construction', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+
+    expect('registerContribution' in database.sync).toBe(false);
+    expect('execute' in database.sync).toBe(false);
+  });
+
   it('returns stable identity and revision for a begun Bootstrap run', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
 
-    const result = database.sync.execute({
-      kind: 'BEGIN_BOOTSTRAP',
+    const result = database.sync.beginBootstrap({
       bootstrapRunId: 'bootstrap-run-1',
       processName: 'orders-to-fulfillment',
       sourceSystemId: 'orders',
@@ -43,8 +50,7 @@ describe('Sync persistence commands', () => {
   it('rejects a Bootstrap command made from a stale revision', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
-    const begun = database.sync.execute({
-      kind: 'BEGIN_BOOTSTRAP',
+    const begun = database.sync.beginBootstrap({
       bootstrapRunId: 'bootstrap-run-2',
       processName: 'orders-to-fulfillment',
       sourceSystemId: 'orders',
@@ -52,16 +58,14 @@ describe('Sync persistence commands', () => {
       entityId: 'order',
       syncRunId: 'sync-run-2',
     });
-    database.sync.execute({
-      kind: 'FAIL_BOOTSTRAP',
+    database.sync.failBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-2',
       expectedRevision: begun.revision,
       message: 'first failure',
     });
 
-    expect(() => database.sync.execute({
-      kind: 'FAIL_BOOTSTRAP',
+    expect(() => database.sync.failBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-2',
       expectedRevision: begun.revision,
@@ -156,10 +160,12 @@ describe('Sync persistence commands', () => {
     });
     databases.push(database);
 
-    const result = database.sync.execute(contribution.command(
+    const result = database.sync.applyContribution(
+      contribution.kind,
+      contribution.name,
       'sync-contribution-1',
       { systemId: 'orders-contribution' },
-    ));
+    );
 
     expect(result).toMatchObject({
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
@@ -203,10 +209,12 @@ describe('Sync persistence commands', () => {
     });
     databases.push(database);
 
-    expect(() => database.sync.execute(contribution.command(
+    expect(() => database.sync.applyContribution(
+      contribution.kind,
+      contribution.name,
       'sync-contribution-2',
       undefined,
-    ))).toThrow('durable invariant verification failed');
+    )).toThrow('durable invariant verification failed');
     expect(database.prepare(`
       SELECT id
       FROM systems
@@ -214,8 +222,77 @@ describe('Sync persistence commands', () => {
     `).get()).toBeUndefined();
   });
 
-  it('completes reconciliation through the same command module', async () => {
-    const database = initializeDatabase(':memory:');
+  it('completes reconciliation through an aggregate contribution', async () => {
+    const contribution = defineSyncPersistenceContribution({
+      kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+      name: 'orders-reconciliation',
+      inputSchema: z.object({
+        reconciliationRunId: z.string(),
+        sourcePollingRunId: z.string(),
+        dependencies: z.object({
+          sourceSystemId: z.string(),
+          targetSystemId: z.string(),
+          entityId: z.string(),
+        }),
+      }),
+      outcomeSchema: z.object({
+        state: z.literal('SUCCESS'),
+        invariant: z.object({
+          matchedCount: z.number(),
+          unmappedCount: z.number(),
+          pendingManualReviewCount: z.number(),
+          policySatisfied: z.boolean(),
+        }),
+        effects: z.object({
+          completeReconciliation: z.object({
+            reconciliationRunId: z.string(),
+            result: z.object({
+              matchedCount: z.number(),
+              unmappedCount: z.number(),
+              pendingManualReviewCount: z.number(),
+              status: z.literal('SUCCESS'),
+              policySatisfied: z.boolean(),
+            }),
+          }),
+        }),
+      }),
+      plan: (input) => ({
+        beginReconciliation: {
+          reconciliationRunId: input.reconciliationRunId,
+          sourceSystemId: input.dependencies.sourceSystemId,
+          targetSystemId: input.dependencies.targetSystemId,
+          entityId: input.dependencies.entityId,
+        },
+      }),
+      contribute: (input) => ({
+        state: 'SUCCESS',
+        invariant: {
+          matchedCount: 1,
+          unmappedCount: 0,
+          pendingManualReviewCount: 0,
+          policySatisfied: true,
+        },
+        effects: {
+          completeReconciliation: {
+            reconciliationRunId: input.reconciliationRunId,
+            result: {
+              matchedCount: 1,
+              unmappedCount: 0,
+              pendingManualReviewCount: 0,
+              status: 'SUCCESS' as const,
+              policySatisfied: true,
+            },
+          },
+        },
+      }),
+      verify: () => undefined,
+    });
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      { contributions: [contribution] },
+    );
     databases.push(database);
     database.exec(`
       INSERT INTO systems (id, name, type)
@@ -235,28 +312,23 @@ describe('Sync persistence commands', () => {
       allowEmptySnapshot: true,
       loadRecords: async () => [],
     });
-    database.sync.execute({
-      kind: 'BEGIN_RECONCILIATION',
-      reconciliationRunId: 'reconciliation-command-1',
-      sourceSystemId: 'orders',
-      targetSystemId: 'fulfillment',
-      entityId: 'order',
-    });
-
-    const result = database.sync.execute({
-      kind: 'COMPLETE_RECONCILIATION',
-      reconciliationRunId: 'reconciliation-command-1',
-      result: {
-        matchedCount: 1,
-        unmappedCount: 0,
-        pendingManualReviewCount: 0,
-        status: 'SUCCESS',
-        policySatisfied: true,
+    const result = database.sync.applyContribution(
+      contribution.kind,
+      contribution.name,
+      'reconciliation-command-1',
+      {
+        reconciliationRunId: 'reconciliation-command-1',
+        sourcePollingRunId: 'poll-reconciliation-command-1',
+        dependencies: {
+          sourceSystemId: 'orders',
+          targetSystemId: 'fulfillment',
+          entityId: 'order',
+        },
       },
-    });
+    );
 
     expect(result).toMatchObject({
-      kind: 'COMPLETE_RECONCILIATION',
+      kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
       occurrenceId: 'reconciliation-command-1',
       state: 'SUCCESS',
     });

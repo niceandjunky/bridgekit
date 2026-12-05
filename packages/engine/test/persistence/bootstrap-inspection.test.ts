@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import {
+  executeSyncPersistenceCommand,
   initializeDatabase,
   openSyncPersistence,
 } from '../../src/persistence/database.js';
@@ -64,7 +65,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const after = await database.sync.execute({
+    const after = await executeSyncPersistenceCommand(database.sync, {
       kind: 'REFRESH_BOOTSTRAP',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-refresh-command',
@@ -137,7 +138,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.execute({
+    await expect(executeSyncPersistenceCommand(database.sync, {
       kind: 'REFRESH_BOOTSTRAP',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-racing-command',
@@ -195,7 +196,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.execute({
+    await expect(executeSyncPersistenceCommand(database.sync, {
       kind: 'REFRESH_BOOTSTRAP',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-identity-command',
