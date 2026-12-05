@@ -32,6 +32,7 @@ import {
   createEmployeeBootstrapActivationContribution,
 } from '../systems/app/sync/employee-bootstrap.js';
 import {
+  assertSyncProcessRegistered,
   executeSyncScheduleCommand,
 } from './sync-schedule-command.js';
 
@@ -428,6 +429,7 @@ export async function runSyncCli(
       );
       return 0;
     }
+    assertSyncProcessRegistered(appDatabaseOptions, selectedProcess);
     const selectedRun = selectedRunOptionsSchema.parse({
       bootstrapRunId,
       revision,

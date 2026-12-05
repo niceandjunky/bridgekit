@@ -261,18 +261,12 @@ export class SyncBootstrapOperatorService {
     options: SyncBootstrapInspectionOptions,
   ): SyncPersistenceBootstrapInspection {
     try {
-      const inspection = this.persistence.inspectBootstrap({
+      return this.persistence.inspectBootstrap({
         processName,
         ...(options.bootstrapRunId === undefined
           ? {}
           : { bootstrapRunId: options.bootstrapRunId }),
       });
-      if (!inspection.schedule.registered) {
-        throw new SyncBootstrapInspectionError(
-          `Sync process ${processName} is not registered`,
-        );
-      }
-      return inspection;
     } catch (error) {
       if (error instanceof Error) {
         if (

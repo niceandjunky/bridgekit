@@ -39,6 +39,7 @@ const publicRuntimeExports = [
   'ProcessReactionRegistry',
   'SyncBootstrapInspectionError',
   'SyncBootstrapOperatorService',
+  'SyncScheduleOperatorService',
   'SyncPersistenceCommandError',
   'canonicalEntityDefinitionSchema',
   'canonicalFieldSchema',

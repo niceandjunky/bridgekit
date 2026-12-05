@@ -27,6 +27,21 @@ export interface SyncScheduleCommandOutput {
   human: string;
 }
 
+export function assertSyncProcessRegistered(
+  appDatabase: SyncScheduleCommandInput['appDatabase'],
+  processName: string,
+): void {
+  const persistence = openSyncPersistence({
+    ...appDatabase,
+    readonly: true,
+  });
+  try {
+    new SyncScheduleOperatorService(persistence).inspect(processName);
+  } finally {
+    persistence.close();
+  }
+}
+
 export function executeSyncScheduleCommand(
   input: SyncScheduleCommandInput,
 ): SyncScheduleCommandOutput {

@@ -334,7 +334,7 @@ describe('Bootstrap CLI', () => {
     )).toBe(1);
     expect(stdout).toEqual([]);
     expect(stderr.join('\n')).toContain(
-      'Sync process hr-employees-learning is not registered',
+      'Sync Schedule hr-employees-learning is not registered',
     );
   });
 
