@@ -403,6 +403,7 @@ describe('package exports', () => {
     expect(rootManifest.scripts['test:run']).toContain(
       "--exclude 'src/__tests__/package-*.test.ts'",
     );
+    expect(rootManifest.scripts['test:run']).toContain('--maxWorkers=1');
     expect(rootManifest.scripts['test:package']).toBe(
       "MOCK_OUTBOUND=true vitest run --maxWorkers=1 " +
       'src/__tests__/package-install.e2e.test.ts ' +
@@ -415,9 +416,8 @@ describe('package exports', () => {
     expect(workflow).toContain('npm run lint');
     expect(workflow).toContain('npm run type-check');
     expect(workflow).toContain('npm run architecture:check');
-    expect(workflow).toContain(
-      'MOCK_OUTBOUND=true npm run test:run -- --maxWorkers=1',
-    );
+    expect(workflow).toContain('MOCK_OUTBOUND=true npm run test:run');
+    expect(workflow).not.toContain('npm run test:run -- --maxWorkers=1');
     expect(workflow).toContain('npm run test:e2e');
     expect(workflow).toContain(
       'MOCK_OUTBOUND=true npm run test:package',

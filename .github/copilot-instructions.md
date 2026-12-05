@@ -28,6 +28,11 @@
 - Review only `<previous-sha>...HEAD`. Resolve findings addressed by that new diff, carry unresolved findings forward, and report only unresolved or newly introduced regressions.
 - Carry accepted architecture semantics forward as constraints. Reconsider one only when the new diff changes that boundary or regresses it.
 
+### Boundary-sensitive reviews
+- Before accepting a service-level precondition, determine whether the requirement names CLI or Client Project behavior or changes an Engine contract.
+- For CLI or Client Project behavior, prefer enforcement at that composition boundary unless the Engine contract itself changes. Verify every public call site and focused test for the affected service.
+- Treat this as a review judgement call, not a prohibition on Engine-level constraints.
+
 ## Tech Stack & Architecture
 - **Runtime:** Node.js (`>=22.18.0`) with strict TypeScript (`target: "ES2024"`, `strict: true`, `module: "NodeNext"`, `moduleResolution: "NodeNext"`) running as **ES Modules (`"type": "module"`)**. Always use `import`/`export` syntax with `.js` extensions on relative imports; **NEVER** use CommonJS `require()` or `module.exports`.
 - **HTTP Server:** Fastify v5 for webhook ingestion.
@@ -41,6 +46,7 @@
 - **Worker Isolation:** Bree workers must catch all unhandled errors, log a `FAILED` state, and exit cleanly without crashing the parent process.
 
 ## Testing & Database Rules
+- **Test-root discovery:** Before confirming test seams or creating the first red test in an unfamiliar package, inspect its authoritative test-runner configuration or package scripts. Record the applicable roots from `vitest.config.*` or package-level configuration and place the test under a configured root.
 - **ES Modules Only in Tests:** NEVER use `require()` inside `.test.ts` files. Do not rely on implicit Vitest globals—explicitly import only the Vitest helpers actually used in the file (e.g., `import { describe, it, expect } from 'vitest'`), with zero unused imports.
 - **Dynamic Imports & Mocking:** To load a module *after* mocking `process.env` or dependencies, call `vi.resetModules()` and use dynamic `await import('./path')` instead of `require()`. Use `vi.mock()` or `vi.spyOn()` for mocks.
 - **Type-Checking & Linting:** `tsconfig.json` excludes `**/*.test.ts`, so `npm run type-check` skips test files. Always verify tests with `MOCK_OUTBOUND=true npx vitest run <file>` and check code style/imports with `npm run lint`.
