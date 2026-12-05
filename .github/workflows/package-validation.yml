@@ -34,7 +34,7 @@ jobs:
         run: npm run architecture:check
 
       - name: Run unit and integration tests
-        run: MOCK_OUTBOUND=true npm run test:run -- --maxWorkers=1
+        run: MOCK_OUTBOUND=true npm run test:run
 
       - name: Run E2E tests
         run: npm run test:e2e
