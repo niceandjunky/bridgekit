@@ -67,6 +67,69 @@ function extractImports(contents: string): string[] {
   return [...imports];
 }
 
+function hasPrimitiveSyncContributionDispatch(contents: string): boolean {
+  const sourceFile = ts.createSourceFile(
+    'sync-contribution.ts',
+    contents,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const allowedKinds = new Set<ts.StringLiteral>();
+
+  function collectRegistrationKinds(node: ts.Node): void {
+    if (
+      ts.isCallExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'defineSyncPersistenceContribution'
+    ) {
+      const definition = node.arguments[0];
+      if (definition !== undefined && ts.isObjectLiteralExpression(definition)) {
+        const kind = definition.properties.find(
+          (property): property is ts.PropertyAssignment =>
+            ts.isPropertyAssignment(property)
+            && ts.isIdentifier(property.name)
+            && property.name.text === 'kind',
+        )?.initializer;
+        if (
+          kind !== undefined
+          && ts.isStringLiteral(kind)
+          && kind.text.startsWith('APPLY_SYNC_')
+        ) {
+          allowedKinds.add(kind);
+        }
+      }
+    }
+    ts.forEachChild(node, collectRegistrationKinds);
+  }
+
+  collectRegistrationKinds(sourceFile);
+
+  let found = false;
+  function inspectDispatches(node: ts.Node): void {
+    if (
+      ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === 'applyContribution'
+    ) {
+      found = true;
+      return;
+    }
+    if (
+      ts.isStringLiteral(node)
+      && node.text.startsWith('APPLY_SYNC_')
+      && !allowedKinds.has(node)
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, inspectDispatches);
+  }
+
+  inspectDispatches(sourceFile);
+  return found;
+}
+
 function relative(filePath: string, relativeRoot = sourceRoot): string {
   return path.relative(relativeRoot, filePath).split(path.sep).join('/');
 }
@@ -519,14 +582,12 @@ describe('architecture boundaries', () => {
     );
     const primitiveCommandImports =
       /import[\s\S]*?\b(?:\w*Sync\w*Command|\w*PersistenceCommand)\b[\s\S]*?from\s+['"]@niceandjunky\/bridgekit-engine['"]/;
-    const primitiveCommandEmission =
-      /(?:\.sync\.applyContribution\s*\(|\bkind:\s*['"](?:BEGIN_|COMPLETE_|FAIL_|UPSERT_|MARK_|REPLACE_|ARCHIVE_|LINK_|SET_|RECORD_))/;
     const violations = contributionModules
       .flatMap(({ relativePath, contents }) => [
         ...(primitiveCommandImports.test(contents)
           ? [`${relativePath} imports a primitive Sync command type`]
           : []),
-        ...(primitiveCommandEmission.test(contents)
+        ...(hasPrimitiveSyncContributionDispatch(contents)
           ? [`${relativePath} emits a primitive Sync command`]
           : []),
       ]);
