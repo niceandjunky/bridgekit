@@ -178,13 +178,13 @@ export class SyncBootstrapOperatorService {
   public async refresh(
     processName: string,
     snapshot: 'source' | 'target',
-    options: SyncBootstrapInspectionOptions = {},
+    options: SyncBootstrapCommandOptions = {},
   ): Promise<SyncBootstrapRefresh> {
     const before = this.inspect(processName, options);
     const after = await this.persistence.refreshBootstrap({
         processName,
       bootstrapRunId: before.bootstrapRunId,
-      expectedRevision: before.revision,
+      expectedRevision: options.expectedRevision ?? before.revision,
       snapshot,
     });
     return {
@@ -261,12 +261,18 @@ export class SyncBootstrapOperatorService {
     options: SyncBootstrapInspectionOptions,
   ): SyncPersistenceBootstrapInspection {
     try {
-      return this.persistence.inspectBootstrap({
+      const inspection = this.persistence.inspectBootstrap({
         processName,
         ...(options.bootstrapRunId === undefined
           ? {}
           : { bootstrapRunId: options.bootstrapRunId }),
       });
+      if (!inspection.schedule.registered) {
+        throw new SyncBootstrapInspectionError(
+          `Sync process ${processName} is not registered`,
+        );
+      }
+      return inspection;
     } catch (error) {
       if (error instanceof Error) {
         if (

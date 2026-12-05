@@ -308,6 +308,14 @@ describe('SyncBootstrapOperatorService', () => {
       },
     );
     database.exec(`
+      INSERT INTO sync_schedules (
+        process_name, source_system, event_type, recurrence,
+        time_zone, enabled, next_due_at
+      ) VALUES (
+        'orders-to-fulfillment', 'orders', 'sync-schedule',
+        '{"type":"hourly","minute":0}', 'UTC', 1,
+        '2026-01-11T01:00:00.000Z'
+      );
       INSERT INTO sync_bootstrap_runs (
         id, process_name, source_system_id, target_system_id, entity_id,
         sync_run_id, source_polling_run_id, target_polling_run_id, status
@@ -363,6 +371,14 @@ describe('SyncBootstrapOperatorService', () => {
       },
     );
     database.exec(`
+      INSERT INTO sync_schedules (
+        process_name, source_system, event_type, recurrence,
+        time_zone, enabled, next_due_at
+      ) VALUES (
+        'orders-to-fulfillment', 'orders', 'sync-schedule',
+        '{"type":"hourly","minute":0}', 'UTC', 1,
+        '2026-01-11T01:00:00.000Z'
+      );
       INSERT INTO sync_bootstrap_runs (
         id, process_name, source_system_id, target_system_id, entity_id,
         sync_run_id, source_polling_run_id, target_polling_run_id,

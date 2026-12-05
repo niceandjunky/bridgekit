@@ -6,15 +6,7 @@ import type {
   SyncScheduleInspection,
 } from '../contracts/sync-persistence.js';
 
-export interface SyncScheduleInspectionOptions {
-  now?: Date;
-}
-
-export interface SyncScheduleEnableOptions {
-  now?: Date;
-}
-
-export interface SyncScheduleRunNowOptions {
+export interface SyncScheduleOptions {
   now?: Date;
 }
 
@@ -23,7 +15,7 @@ export class SyncScheduleOperatorService {
 
   public inspect(
     processName: string,
-    options: SyncScheduleInspectionOptions = {},
+    options: SyncScheduleOptions = {},
   ): SyncScheduleInspection {
     this.assertProcessName(processName);
     return this.persistence.inspectSyncSchedule({
@@ -34,7 +26,7 @@ export class SyncScheduleOperatorService {
 
   public enable(
     processName: string,
-    options: SyncScheduleEnableOptions = {},
+    options: SyncScheduleOptions = {},
   ): SyncScheduleInspection {
     this.assertProcessName(processName);
     this.persistence.enableSyncSchedule({
@@ -52,7 +44,7 @@ export class SyncScheduleOperatorService {
 
   public runNow(
     processName: string,
-    options: SyncScheduleRunNowOptions = {},
+    options: SyncScheduleOptions = {},
   ): AcceptedManualSyncRunRequest {
     this.assertProcessName(processName);
     const result = this.persistence.requestManualSyncRun({

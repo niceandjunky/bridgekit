@@ -74,6 +74,7 @@ function insertBootstrapRun(
 
 function createFileDatabase(
   withEmployeePersistence = false,
+  registerProcess = true,
 ): {
   databasePath: string;
   database: DatabaseConnection;
@@ -81,7 +82,7 @@ function createFileDatabase(
   const directory = mkdtempSync(path.join(tmpdir(), 'bootstrap-cli-'));
   directories.push(directory);
   const databasePath = path.join(directory, 'app.db');
-  return {
+  const result = {
     databasePath,
     database: withEmployeePersistence
       ? initializeDatabase(
@@ -91,6 +92,17 @@ function createFileDatabase(
         )
       : initializeDatabase(databasePath),
   };
+  if (registerProcess) {
+    result.database.prepare(`
+      INSERT INTO sync_schedules (
+        process_name, source_system, event_type, recurrence,
+        time_zone, enabled, next_due_at
+      ) VALUES ('hr-employees-learning', 'hr', 'sync-schedule',
+        '{"type":"hourly","minute":15}', 'UTC', 1,
+        '2026-01-01T00:15:00.000Z')
+    `).run();
+  }
+  return result;
 }
 
 function createIo(): {
@@ -187,7 +199,7 @@ describe('Bootstrap CLI', () => {
   });
 
   it('reports schedule inspection as structured JSON', async () => {
-    const { databasePath, database } = createFileDatabase();
+    const { databasePath, database } = createFileDatabase(false, false);
     database.prepare(`
       INSERT INTO sync_schedules (
         process_name, source_system, event_type, recurrence,
@@ -221,7 +233,7 @@ describe('Bootstrap CLI', () => {
   });
 
   it('controls schedules and reports actionable run-now failures', async () => {
-    const { databasePath, database } = createFileDatabase();
+    const { databasePath, database } = createFileDatabase(false, false);
     database.prepare(`
       INSERT INTO sync_schedules (
         process_name, source_system, event_type, recurrence,
@@ -309,6 +321,23 @@ describe('Bootstrap CLI', () => {
     });
   });
 
+  it('rejects Bootstrap commands for an unregistered process', async () => {
+    const { databasePath, database } = createFileDatabase(false, false);
+    insertBootstrapRun(database, { id: 'unregistered-run' });
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    expect(await runBootstrapCli(
+      ['status'],
+      cliEnv(databasePath),
+      io,
+    )).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr.join('\n')).toContain(
+      'Sync process hr-employees-learning is not registered',
+    );
+  });
+
   it('prints operator-readable status for the implicit latest run', async () => {
     const { databasePath, database } = createFileDatabase(true);
     insertBootstrapRun(database, {
@@ -328,12 +357,11 @@ describe('Bootstrap CLI', () => {
       scheduleWasEnabled: 1,
     });
     database.prepare(`
-      INSERT INTO sync_schedules (
-        process_name, source_system, event_type, recurrence,
-        time_zone, enabled, next_due_at
-      ) VALUES ('hr-employees-learning', 'hr', 'sync-schedule',
-        '{"type":"daily","localTime":"01:00"}', 'UTC', 0,
-        '2026-01-11 01:00:00')
+      UPDATE sync_schedules
+      SET recurrence = '{"type":"daily","localTime":"01:00"}',
+          enabled = 0,
+          next_due_at = '2026-01-11 01:00:00'
+      WHERE process_name = 'hr-employees-learning'
     `).run();
     database.close();
     const { io, stdout, stderr } = createIo();
@@ -565,8 +593,8 @@ describe('Bootstrap CLI', () => {
     expect(output).toContain(`Trigger ID:       ${report.bootstrapRunId}`);
     expect(output).toContain('Action count:     1');
     expect(output).toContain('Bootstrap delivery: PENDING');
-    expect(output).toContain('Schedule enabled: (not registered)');
-    expect(output).toContain('Next due at:      (unknown)');
+    expect(output).toContain('Schedule enabled: yes');
+    expect(output).toContain('Next due at:      2026-01-01T00:15:00.000Z');
 
     const activated = new Database(databasePath);
     expect(activated.prepare(`
@@ -1145,6 +1173,22 @@ describe('Bootstrap CLI', () => {
     hr.prepare('UPDATE employees SET department = ?').run('Engineering');
     hr.close();
     const { io, stdout, stderr } = createIo();
+
+    const staleIo = createIo();
+    expect(await runBootstrapCli([
+      'refresh',
+      '--source',
+      '--revision',
+      'stale-refresh-revision',
+    ], {
+      ...cliEnv(databasePath),
+      HR_CONNECTION_TYPE: 'sqlite',
+      HR_CONNECTION_STRING: hrPath,
+      LEARNING_CONNECTION_TYPE: 'sqlite',
+      LEARNING_CONNECTION_STRING: learningPath,
+    }, staleIo.io)).toBe(1);
+    expect(staleIo.stdout).toEqual([]);
+    expect(staleIo.stderr.join('\n')).toContain('stale revision');
 
     const exitCode = await runBootstrapCli(['refresh', '--source'], {
       ...cliEnv(databasePath),

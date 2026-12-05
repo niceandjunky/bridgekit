@@ -73,7 +73,7 @@ const activationCliSchema = z.object({
     .refine(Number.isSafeInteger, 'Maximum snapshot age is too large'),
 }).superRefine(validateReviewIdentity);
 
-export interface BootstrapCliIo {
+export interface SyncCliIo {
   out(text: string): void;
   error(text: string): void;
 }
@@ -261,7 +261,7 @@ function formatScheduleInspection(result: SyncScheduleInspection): string {
 }
 
 function emitSuccess(
-  io: BootstrapCliIo,
+  io: SyncCliIo,
   json: boolean,
   command: string,
   processName: string,
@@ -274,7 +274,7 @@ function emitSuccess(
 }
 
 function emitFailure(
-  io: BootstrapCliIo,
+  io: SyncCliIo,
   json: boolean,
   error: unknown,
   command?: string,
@@ -310,7 +310,7 @@ function refreshSystemRegistry(snapshot: 'source' | 'target') {
 export async function runSyncCli(
   argv: readonly string[],
   environment: Readonly<Record<string, string | undefined>>,
-  io: BootstrapCliIo,
+  io: SyncCliIo,
 ): Promise<number> {
   let group: string | undefined;
   let command: string | undefined;
@@ -327,7 +327,7 @@ export async function runSyncCli(
   let sourceSnapshotId: string | undefined;
   let targetSnapshotId: string | undefined;
   let maximumSnapshotAgeMs: string | undefined;
-  let confirmApply: boolean;
+  let confirmed: boolean;
   let jsonOutput = argv.includes('--json');
   try {
     const parsed = parseArgs({
@@ -367,7 +367,7 @@ export async function runSyncCli(
     sourceSnapshotId = parsed.values['source-snapshot-id'];
     targetSnapshotId = parsed.values['target-snapshot-id'];
     maximumSnapshotAgeMs = parsed.values['maximum-snapshot-age-ms'];
-    confirmApply = parsed.values.confirm === true;
+    confirmed = parsed.values.confirm === true;
     reviewer = parsed.values.reviewer;
     reason = parsed.values.reason;
     classification = parsed.values.classification;
@@ -401,21 +401,29 @@ export async function runSyncCli(
     );
     return 1;
   }
-  const selectedProcess = processName?.trim();
-  if (selectedProcess === undefined || selectedProcess.length === 0) {
+  const routeResult = z.object({
+    group: z.enum(['schedule', 'bootstrap']),
+    command: z.string().trim().min(1),
+    process: z.string().trim().min(
+      1,
+      `sync ${group} ${command} requires --process <name>`,
+    ),
+  }).safeParse({ group, command, process: processName ?? '' });
+  if (!routeResult.success) {
     emitFailure(
       io,
       jsonOutput,
-      `sync ${group} ${command} requires --process <name>`,
+      routeResult.error.issues[0]?.message ?? 'Invalid sync command input',
     );
     return 1;
   }
+  const selectedProcess = routeResult.data.process;
   const commandName = `${group} ${command}`;
-  if (group === 'bootstrap' && command === 'apply' && !confirmApply) {
+  if (group === 'bootstrap' && command === 'apply' && !confirmed) {
     emitFailure(io, jsonOutput, 'bootstrap apply requires --confirm');
     return 1;
   }
-  if (group === 'schedule' && command === 'disable' && !confirmApply) {
+  if (group === 'schedule' && command === 'disable' && !confirmed) {
     emitFailure(io, jsonOutput, 'schedule disable requires --confirm');
     return 1;
   }
@@ -439,32 +447,12 @@ export async function runSyncCli(
       });
       try {
         const service = new SyncScheduleOperatorService(persistence);
-        if (command === 'inspect') {
-          const result = service.inspect(selectedProcess);
-          emitSuccess(
-            io,
-            jsonOutput,
-            commandName,
-            selectedProcess,
-            result,
-            formatScheduleInspection(result),
-          );
-          return 0;
-        }
-        if (command === 'enable') {
-          const result = service.enable(selectedProcess);
-          emitSuccess(
-            io,
-            jsonOutput,
-            commandName,
-            selectedProcess,
-            result,
-            formatScheduleInspection(result),
-          );
-          return 0;
-        }
-        if (command === 'disable') {
-          const result = service.disable(selectedProcess);
+        if (command !== 'run-now') {
+          const result = command === 'enable'
+            ? service.enable(selectedProcess)
+            : command === 'disable'
+              ? service.disable(selectedProcess)
+              : service.inspect(selectedProcess);
           emitSuccess(
             io,
             jsonOutput,
@@ -678,7 +666,7 @@ export async function runSyncCli(
         const result = await service.refresh(
           selectedProcess,
           snapshot,
-          selectedRunOptions,
+          selectedCommandOptions,
         );
         emitSuccess(
           io,
