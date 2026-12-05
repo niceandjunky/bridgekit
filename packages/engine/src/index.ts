@@ -95,7 +95,6 @@ export {
   openSyncPersistence,
 } from './persistence/database.js';
 export type {
-  DatabaseConnection,
   OpenedSyncPersistence,
 } from './persistence/database.js';
 

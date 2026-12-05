@@ -26,8 +26,6 @@ import {
 } from '../contracts/action-operation.js';
 import {
   createContractRegistry,
-  getEntityPersistenceContribution,
-  getSyncPersistenceContributionsFactory,
   validateHostContribution,
   type HostContributionInput,
   type RegistryConfiguration,
@@ -40,16 +38,11 @@ import {
 } from '../contracts/contract-schemas.js';
 import {
   createEntityPersistenceContribution,
-  mergeEntityPersistenceContributions,
-  type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
-import type {
-  SyncPersistenceContributionsFactory,
-} from '../contracts/sync-persistence.js';
 import {
-  composeSyncPersistenceContributionFactories,
-} from '../contracts/sync-persistence.js';
+  composeWorkerContributions,
+} from '../worker-contribution-composition.js';
 
 export interface ProcessingWorkerData {
   dbPath: string;
@@ -106,10 +99,6 @@ async function runProcessingWorker(
       registryModule.default,
     );
   }
-  let entityPersistence: EntityPersistenceContribution =
-    createEntityPersistenceContribution({
-      mappingSystemIds: config.mappingSystemIds,
-    });
   for (const modulePath of config.processReactionModules) {
     const contributionModule = await import(modulePath) as {
       default: HostContributionInput;
@@ -123,24 +112,19 @@ async function runProcessingWorker(
       registryConfiguration,
       contribution,
     );
-    entityPersistence = mergeEntityPersistenceContributions(
-      entityPersistence,
-      getEntityPersistenceContribution(contribution),
-    );
   }
   const contractRegistry = createContractRegistry(registryConfiguration);
-  const syncPersistenceContributions: SyncPersistenceContributionsFactory[] =
-    contributions.flatMap((contribution) => {
-      const factory = getSyncPersistenceContributionsFactory(contribution);
-      return factory === undefined ? [] : [factory];
-    });
+  const composed = composeWorkerContributions(
+    contributions,
+    createEntityPersistenceContribution({
+      mappingSystemIds: config.mappingSystemIds,
+    }),
+  );
   const db = initializeAppPersistence({
     connection: config.dbPath,
     driver: config.driver,
-    entityPersistence,
-    syncContributions: composeSyncPersistenceContributionFactories(
-      syncPersistenceContributions,
-    ),
+    entityPersistence: composed.entityPersistence,
+    syncContributions: composed.syncContributions,
   }, contractRegistry);
   try {
     const processReactionRegistry = new ProcessReactionRegistry();
@@ -151,14 +135,14 @@ async function runProcessingWorker(
       );
     }
     const processor = new TriggerProcessor(db, {
-      appClient: new AppDatabaseClient(db, entityPersistence),
+      appClient: new AppDatabaseClient(db, composed.entityPersistence),
       maxAttempts: config.triggerProcessingMaxAttempts,
       claimTimeoutMs: config.stuckThresholdSeconds * 1000,
       processReactionRegistry,
       operationRegistry: ActionOperationRegistry.deserialize(
         config.operationContracts,
       ),
-      entityPersistence,
+      entityPersistence: composed.entityPersistence,
     });
     const processed = await processor.processPending();
     console.log(`[processing-worker] Processed ${processed} trigger(s)`);

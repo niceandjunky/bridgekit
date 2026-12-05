@@ -19,24 +19,17 @@ import {
   type SerializableActionOperationContract,
 } from '../contracts/action-operation.js';
 import {
-  getEntityPersistenceContribution,
-  getSyncPersistenceContributionsFactory,
   type HostContribution,
   validateHostDriverContributions,
 } from '../contracts/host-contribution.js';
 import {
   createEntityPersistenceContribution,
-  mergeEntityPersistenceContributions,
-  type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
-import type {
-  SyncPersistenceContributionsFactory,
-} from '../contracts/sync-persistence.js';
-import {
-  composeSyncPersistenceContributionFactories,
-} from '../contracts/sync-persistence.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';
+import {
+  composeWorkerContributions,
+} from '../worker-contribution-composition.js';
 
 export interface ActionDeliveryWorkerData {
   dbPath: string;
@@ -96,53 +89,37 @@ export async function runActionDeliveryWorker(
     config.systemConnections,
     config.mockOutbound,
   );
-  let entityPersistence: EntityPersistenceContribution =
-    createEntityPersistenceContribution({
-      mappingSystemIds: config.mappingSystemIds,
-    });
-  const syncPersistenceContributions: SyncPersistenceContributionsFactory[] = [];
   const hostContributions: HostContribution[] = [];
   for (const modulePath of config.hostContributionModules) {
     const contributionModule = await import(modulePath) as {
       default: HostContribution;
     };
     hostContributions.push(contributionModule.default);
-    entityPersistence = mergeEntityPersistenceContributions(
-      entityPersistence,
-      getEntityPersistenceContribution(contributionModule.default),
-    );
-    const factory = getSyncPersistenceContributionsFactory(
-      contributionModule.default,
-    );
-    if (factory !== undefined) syncPersistenceContributions.push(factory);
   }
+  const composed = composeWorkerContributions(
+    hostContributions,
+    createEntityPersistenceContribution({
+      mappingSystemIds: config.mappingSystemIds,
+    }),
+  );
   const db = initializeAppPersistence(
     {
       connection: config.dbPath,
       driver: config.driver,
-      entityPersistence: syncPersistenceContributions.length === 0
+      entityPersistence: !composed.hasSyncContributions
         ? createEntityPersistenceContribution({
             mappingSystemIds: config.mappingSystemIds,
           })
-        : entityPersistence,
-      syncContributions: composeSyncPersistenceContributionFactories(
-        syncPersistenceContributions,
-      ),
+        : composed.entityPersistence,
+      syncContributions: composed.syncContributions,
     },
-    syncPersistenceContributions.length === 0
+    !composed.hasSyncContributions
       ? undefined
-      : createContractRegistry({
-          systems: hostContributions.flatMap(({ systems }) => systems),
-          canonicalEntities:
-            hostContributions.flatMap(({ canonicalEntities }) =>
-              canonicalEntities),
-          contracts: hostContributions.flatMap(({ contracts }) => contracts),
-          transforms: hostContributions.flatMap(({ transforms }) => transforms),
-        }),
+      : createContractRegistry(composed.registryConfiguration),
   );
   try {
     const delivery = new ActionDelivery(db, {
-      appClient: new AppDatabaseClient(db, entityPersistence),
+      appClient: new AppDatabaseClient(db, composed.entityPersistence),
       mockOutbound: config.mockOutbound,
       connectionTypes,
       connectionAvailability:

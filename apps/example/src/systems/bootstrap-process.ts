@@ -5,9 +5,6 @@ import type {
   SyncBootstrapRefreshProcess,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
-import type {
-  EntityPersistenceDatabase,
-} from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
 import { SqliteHrEmployeeSnapshotSource } from '../drivers/sqlite/hr-employee-snapshot-source.js';
 import { SqliteLearningEmployeeSnapshotSource } from '../drivers/sqlite/learning-employee-snapshot-source.js';
@@ -19,7 +16,7 @@ import {
 const PROCESS_NAME = 'hr-employees-learning';
 
 export async function processSyncBootstrap(
-  database: SyncPersistenceConnection & EntityPersistenceDatabase,
+  database: Pick<SyncPersistenceConnection, 'sync'>,
   connections: SystemConnections,
 ): Promise<void> {
   const previous = database.sync.getLatestBootstrapRun(
