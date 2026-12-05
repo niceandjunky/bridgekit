@@ -174,8 +174,11 @@ HTTP ingestion -> APP Database
 - One source Business Event may select multiple destination Process Reactions,
   each producing zero or more Actions through the existing TAR lifecycle.
 - Webhook and scheduled polling inputs converge on the same validated System
-  representation before canonical mapping. The concrete HR Employee schedule is
-  Current; generic Polling remains Planned. The accepted target model is the
+  representation before canonical mapping. The generic Sync lifecycle is
+  Current and Engine-owned under
+  [ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). Concrete Polling
+  Drivers, Poll Mappers, policies, and bootstrap behavior are Client Project
+  contributions. The runtime behavior is described in the
   [Poll & Sync specification](./polling-and-sync.md), including two-sided
   bootstrap before the first real delivery.
 
@@ -215,8 +218,8 @@ is never published separately.
 | Connection Type | The selected transport or persistence mode, currently `api` or `sqlite` |
 | Adapter | Deterministically translates a Trigger into a destination Action after required identity preparation |
 | Action Delivery Driver | Performs one Action operation for a destination System and Connection Type |
-| Polling Driver | **Current for HR SQLite sync; Planned generically:** reads external-system snapshots for polling |
-| Poll Mapper | **Planned:** converts a polled external record into the canonical polling model |
+| Polling Driver | Client Project contribution that reads an external-system snapshot for one registered Sync Process |
+| Poll Mapper | Client Project contribution that converts a polled external record into the registered canonical polling model |
 
 A System Connection does not perform domain transformation. An Adapter does not own HTTP or database delivery. The Action Delivery registry selects a driver by destination System and Connection Type.
 
@@ -302,7 +305,8 @@ Direct SQL is allowed only at the authoritative APP persistence boundary (TAR, A
 - [ADR-0004](../adr/0004-webhook-handler-decomposition.md): webhook decomposition.
 - [ADR-0006](../adr/0006-async-trigger-processing-and-adapter-preparation.md): asynchronous processing and retry ownership.
 - [ADR-0007](../adr/0007-system-connections-and-delivery-drivers.md): System Connections, Action Delivery Drivers, and the Direct-SQL boundary.
-- [ADR-0005](../adr/0005-pluggable-multi-system-architecture.md): Planned polling and reconciliation design.
+- [ADR-0005](../adr/0005-pluggable-multi-system-architecture.md): distinct
+  Planned multi-System identity and administration design.
 - [ADR-0009](../adr/0009-engine-systems-and-drivers-ownership.md): engine, System,
   and Driver ownership plus host contribution and startup seams.
 

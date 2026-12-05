@@ -40,7 +40,10 @@ An Adapter has:
 - asynchronous `prepare(trigger, context)`;
 - synchronous deterministic `transform(trigger, prepared, context)`.
 
-The Current registry contains HR `new-employee-joins` and `employee-updated` to Learning. Registry lookup is implemented by `findAdapters`; Current registrations are declared in the registry module.
+As a concrete Client Project example, its Current registry contains HR
+`new-employee-joins` and `employee-updated` to Learning. This is not an Engine
+policy: registry lookup is implemented by `findAdapters`, and Client Project
+registrations are supplied through the contribution seam.
 
 ## Retry and idempotency
 
@@ -52,7 +55,8 @@ Trigger Processing and Action Delivery have independent configured caps and coun
 - One Trigger can create multiple independent Actions without partial persistence.
 - One Action's delivery retries do not restart another Action or the Trigger.
 - The APP Database is authoritative for the complete local lifecycle.
-- Polling and reconciliation are Planned extensions, not implied by this ADR as Current workers.
+- ADR-0012 owns the accepted Sync lifecycle. This ADR remains limited to TAR
+  Trigger Processing and Action Delivery and does not duplicate that lifecycle.
 - Generic system support must be implemented and registered before it is advertised as Current.
 
 ## Related decisions
@@ -61,3 +65,5 @@ Trigger Processing and Action Delivery have independent configured caps and coun
 - [ADR-0004](./0004-webhook-handler-decomposition.md): HTTP and ingestion decomposition.
 - [ADR-0005](./0005-pluggable-multi-system-architecture.md): Planned multi-system design.
 - [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): preparation and retry ownership.
+- [ADR-0012](./0012-engine-owned-sync-lifecycle.md): Engine-owned Sync
+  lifecycle and its boundary with Client Project contributions.

@@ -13,7 +13,9 @@
 
 Bridgekit must route one durable Action to a configured external System without coupling Adapters or retry orchestration to transport details. A System can expose one or more Connection Types, while the APP Database has a separate, narrower SQLite requirement.
 
-The runtime also reserves tables and process concepts for future polling and reconciliation. Those Planned concepts must not be confused with Current Action Delivery.
+The accepted Sync lifecycle is distinct from Action Delivery. Polling and
+reconciliation contributions supply snapshot and reconciliation semantics,
+while ADR-0012 defines the Engine-owned coordination and TAR boundary.
 
 ## Decision
 
@@ -32,10 +34,11 @@ The APP System is not an interchangeable external connection. `APP_CONNECTION_TY
 
 An Action Delivery Driver executes one operation for exactly one destination System and Connection Type. The Action Delivery registry selects the driver by `(targetSystem, connectionType)`.
 
-Current Learning Action Delivery supports:
+An installed Client Project may contribute separate drivers for the same
+System and different Connection Types, for example:
 
-- `learning/api`;
-- `learning/sqlite`.
+- `<system>/api`;
+- `<system>/sqlite`.
 
 Drivers return transport-neutral `success`, `retryable_failure`, or `terminal_failure` outcomes. They may include transport metadata for the Result, but they do not own durable Action claims, attempt counters, mapping persistence, or retry scheduling.
 
@@ -48,11 +51,17 @@ Direct SQL is permitted only:
 1. inside the APP persistence implementation for TAR, mapping, retry, cleanup, and APP-owned operational records;
 2. inside a system-specific SQLite driver for that external System's owned schema.
 
-Generic orchestration, webhook handlers, Adapters, and system-independent drivers do not execute SQL. A Learning SQLite driver may use Learning's canonical `employees` contract, but Bridgekit does not create or migrate that external schema.
+Generic orchestration, webhook handlers, Adapters, and system-independent
+drivers do not execute SQL. A system-specific SQLite driver may use that
+System's declared external contract, but Bridgekit does not create or migrate
+the external schema.
 
-### Polling remains Planned
+### Sync polling is not Action Delivery
 
-Polling Drivers and Poll Mappers are Planned inbound capabilities. They do not participate in Current Action Delivery worker selection, and polling-related configuration does not imply that a polling worker is running.
+Polling Drivers and Poll Mappers are inbound Sync contributions. They do not
+participate in Action Delivery worker selection. Registering them does not
+change the Action Delivery registry or its retry policy; their lifecycle
+coordination is governed by ADR-0012.
 
 ## Consequences
 
@@ -60,9 +69,14 @@ Polling Drivers and Poll Mappers are Planned inbound capabilities. They do not p
 - API and SQLite branches fail during configuration when their required values are absent.
 - Offline mock mode runs after a durable Action exists and records a simulated Result; it does not bypass Action construction or APP persistence.
 - Current Result behavior is independent of transport: API delivery may include HTTP status metadata, while SQLite delivery records no HTTP status.
-- Polling and reconciliation remain Planned until dedicated drivers, workers, and acceptance coverage are implemented.
+- The generic Sync lifecycle is Current under ADR-0012, while each concrete
+  Polling Driver and Poll Mapper remains an explicit Client Project
+  contribution with its own acceptance coverage.
 - APP persistence and external System SQLite persistence remain deliberately separate direct-SQL ownership boundaries.
 
 ## Verification
 
-Focused tests verify configuration validation and driver classification. Runtime E2E coverage proves HR-to-Learning routing through both `api` and `sqlite`, persisted Result behavior, and startup rejection of incomplete target configuration.
+Focused tests verify configuration validation and driver classification.
+Runtime E2E coverage proves Client Project routing through both `api` and
+`sqlite`, persisted Result behavior, and startup rejection of incomplete
+destination configuration.

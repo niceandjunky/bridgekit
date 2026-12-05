@@ -107,6 +107,9 @@ The registry validates expected APP tables and columns but never creates or alte
 
 ### Current implementation slice
 
+> **Concrete Client Project example:** The following implementation details
+> demonstrate the generic registry contract and are not reusable Engine policy.
+
 The Current implementation provides:
 
 - `Person` and `Employee` composition;
@@ -119,7 +122,10 @@ The Current implementation provides:
 
 The current HR/Learning flow consumes this registry rather than maintaining a parallel implementation.
 
-Automatic REST route generation, arbitrary SQL generation, automatic migration generation, and scheduled Poll & Sync orchestration are deferred to separate designs. The reconciliation helpers and polling-specific code currently present do not by themselves make the Planned reconciliation lifecycle or scheduled Poll & Sync process Current.
+Automatic REST route generation, arbitrary SQL generation, and automatic
+migration generation remain deferred. Scheduled Poll & Sync orchestration is
+Current under ADR-0012; concrete registry contributions select the entities,
+fields, matching rules, and lifecycle behavior for a Client Project.
 
 ## Rejected alternatives
 
@@ -146,7 +152,9 @@ Rejected because these hide constraints, complicate migration review, weaken rel
 - New adapters must consume validated canonical/system contracts rather than silently inventing field mappings.
 - External system schemas remain owned by those systems; Bridgekit validates what it accesses without creating or migrating external tables.
 - Runtime work remains governed by TAR, System Connection, Trigger Processing, and Action Delivery ADRs.
-- The canonical APP entity tables and registry are Current implementation. Scheduled polling, reconciliation as an end-to-end lifecycle, and automatic route or migration generation are not.
+- The canonical APP entity tables and registry are Current implementation.
+  Scheduled Sync orchestration is also Current under ADR-0012. Automatic route
+  or migration generation remains outside the Current boundary.
 
 ## Verification
 
@@ -164,6 +172,9 @@ Future entity definitions and contract extensions must preserve these checks and
 ## Related decisions
 
 - [ADR-0002](./0002-sqlite-primary-logging-architecture.md): APP persistence authority and SQLite scope.
-- [ADR-0005](./0005-pluggable-multi-system-architecture.md): Planned multi-system identity, polling, and reconciliation.
+- [ADR-0005](./0005-pluggable-multi-system-architecture.md): distinct Planned
+  multi-System identity and administration target.
 - [ADR-0007](./0007-system-connections-and-delivery-drivers.md): System Connections, drivers, and Direct-SQL ownership.
+- [ADR-0012](./0012-engine-owned-sync-lifecycle.md): Engine-owned Sync
+  lifecycle and Client Project contributions.
 - [Glossary](../../GLOSSARY.md): canonical domain terminology.
