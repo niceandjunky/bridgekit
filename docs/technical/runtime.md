@@ -118,13 +118,15 @@ Pending migrations run at startup. Migration 12 removed obsolete Core shipping m
 
 ## Sync Bootstrap operator review
 
-**Current for HR Employee sync; Planned generically.** Sync Bootstrap is
+**Current:** the Engine owns the generic Sync Bootstrap lifecycle under
+[ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). Sync Bootstrap is
 completed through application services: inspect, refresh, review/classify, and
-apply. Operators must not perform these transitions through direct Bootstrap
-status updates, hand-written SQL, or fabricated TAR rows. The temporary
-operator CLI is a presentation adapter over those supported services, not a
-permanent architectural boundary. A future UI must preserve the same service
-contracts and safety checks.
+apply. A Client Project contributes the registered process and domain-specific
+review or activation semantics. Operators must not perform these transitions
+through direct Bootstrap status updates, hand-written SQL, or fabricated TAR
+rows. The temporary operator CLI is a presentation adapter over those supported
+services, not a permanent architectural boundary. A future UI must preserve
+the same service contracts and safety checks.
 
 Inspection and mutation share one revision-bearing Sync persistence state
 owner. Operator services inspect authoritative state, then submit explicit

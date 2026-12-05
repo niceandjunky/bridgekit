@@ -69,8 +69,9 @@ Exit SQLite:
 ## Current Poll & Sync queries
 
 The concrete `hr-employees-learning` HR-to-Learning process is Current after
-bootstrap activation. Generic Poll & Sync process management remains Planned;
-these queries describe the implemented process and schema.
+bootstrap activation. The generic Engine-owned Poll & Sync lifecycle is Current
+under [ADR-0012](../adr/0012-engine-owned-sync-lifecycle.md). These queries
+describe the implemented occurrence and schedule schema.
 
 Inspect schedule state:
 
