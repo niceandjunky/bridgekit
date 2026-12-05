@@ -889,8 +889,14 @@ export interface RejectedManualSyncRunRequest {
   accepted: false;
   status: 'REJECTED';
   processName: string;
-  reason: 'SCHEDULE_DISABLED' | 'BOOTSTRAP_REQUIRED' | 'ACTIVE_RUN';
+  reason:
+    | 'SCHEDULE_NOT_REGISTERED'
+    | 'SCHEDULE_DISABLED'
+    | 'BOOTSTRAP_REQUIRED'
+    | 'ACTIVE_RUN'
+    | 'OCCURRENCE_EXISTS';
   activeRunId?: string;
+  existingRunId?: string;
 }
 
 export type ManualSyncRunRequest =
@@ -1033,9 +1039,6 @@ export interface SyncPersistenceContributions {
 
 export interface SyncPersistenceModule {
   requestManualSyncRun(
-    input: RequestManualSyncRunInput,
-  ): ManualSyncRunRequest;
-  requestSyncRun(
     input: RequestManualSyncRunInput,
   ): ManualSyncRunRequest;
   resolveCanonicalIdentity(

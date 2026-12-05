@@ -636,6 +636,82 @@ describe('SyncScheduleService', () => {
     });
   });
 
+  it('rejects a completed occurrence identity without reactivating it', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    service.register({
+      processName: 'manual-completed-conflict',
+      sourceSystem: 'source',
+      recurrence: {
+        type: 'daily',
+        localTime: '01:00',
+      },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+    const requestedAt = new Date('2026-01-10T00:30:00.000Z');
+    const accepted = database.sync.requestManualSyncRun({
+      processName: 'manual-completed-conflict',
+      requestedAt,
+    });
+    if (!accepted.accepted) {
+      throw new Error('Expected the manual request to be accepted');
+    }
+    database.prepare(`
+      UPDATE sync_runs
+      SET completed_at = ?
+      WHERE id = ?
+    `).run(
+      '2026-01-10T00:31:00.000Z',
+      accepted.runId,
+    );
+    database.prepare(`
+      UPDATE sync_schedules
+      SET active_run_id = NULL,
+          lease_owner = NULL,
+          lease_expires_at = NULL
+      WHERE process_name = ?
+    `).run(
+      'manual-completed-conflict',
+    );
+
+    expect(database.sync.requestManualSyncRun({
+      processName: 'manual-completed-conflict',
+      requestedAt,
+    })).toEqual({
+      accepted: false,
+      status: 'REJECTED',
+      processName: 'manual-completed-conflict',
+      reason: 'OCCURRENCE_EXISTS',
+      existingRunId: accepted.runId,
+    });
+    expect(database.prepare(`
+      SELECT completed_at
+      FROM sync_runs
+      WHERE id = ?
+    `).get(accepted.runId)).toEqual({
+      completed_at: '2026-01-10T00:31:00.000Z',
+    });
+  });
+
+  it('rejects an unregistered manual request without changing state', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+
+    expect(database.sync.requestManualSyncRun({
+      processName: 'manual-unregistered',
+    })).toEqual({
+      accepted: false,
+      status: 'REJECTED',
+      processName: 'manual-unregistered',
+      reason: 'SCHEDULE_NOT_REGISTERED',
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_runs
+    `).get()).toEqual({ count: 0 });
+  });
+
   it('does not transfer a fresh run-now claim to another owner', () => {
     const service = createService();
     service.register({

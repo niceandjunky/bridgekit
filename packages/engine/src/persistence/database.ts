@@ -1276,12 +1276,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     );
   }
 
-  public requestSyncRun(
-    input: RequestManualSyncRunInput,
-  ): ManualSyncRunRequest {
-    return this.requestManualSyncRun(input);
-  }
-
   public applyReconciliationContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,

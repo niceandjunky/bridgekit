@@ -11,7 +11,6 @@ import {
 } from '../contracts/sync-schedule.js';
 import type {
   ManualSyncRunRequest,
-  RequestManualSyncRunInput,
 } from '../contracts/sync-persistence.js';
 
 interface ScheduleRow {
@@ -214,7 +213,15 @@ export class SyncScheduleService {
     now = new Date(),
   ): ManualSyncRunRequest {
     return this.database.transaction(() => {
-      const schedule = this.loadScheduleOrThrow(processName);
+      const schedule = this.loadSchedule(processName);
+      if (schedule === undefined) {
+        return {
+          accepted: false,
+          status: 'REJECTED',
+          processName,
+          reason: 'SCHEDULE_NOT_REGISTERED',
+        };
+      }
       if (this.requiresBootstrap(processName)) {
         return {
           accepted: false,
@@ -242,6 +249,21 @@ export class SyncScheduleService {
       }
 
       const occurrenceAt = now.toISOString();
+      const existingRun = this.database.prepare(`
+        SELECT id
+        FROM sync_runs
+        WHERE process_name = ?
+          AND scheduled_occurrence_at = ?
+      `).get<{ id: string }>(processName, occurrenceAt);
+      if (existingRun !== undefined) {
+        return {
+          accepted: false,
+          status: 'REJECTED',
+          processName,
+          reason: 'OCCURRENCE_EXISTS',
+          existingRunId: existingRun.id,
+        };
+      }
       const run = this.persistOccurrence(schedule, {
         occurrenceAt,
         sourceKind: 'manual',
@@ -255,15 +277,6 @@ export class SyncScheduleService {
         scheduledOccurrenceAt: run.scheduled_occurrence_at,
       };
     })();
-  }
-
-  public requestRun(
-    input: RequestManualSyncRunInput,
-  ): ManualSyncRunRequest {
-    return this.requestManualRun(
-      input.processName,
-      input.requestedAt,
-    );
   }
 
   public runNow(
