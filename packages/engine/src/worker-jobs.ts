@@ -89,6 +89,7 @@ export function createEngineWorkerJobs(
           systemConnections: options.systemConnections,
           actionDeliveryDriverModules: options.actionDeliveryDriverModules,
           hostContributionModules: options.hostContributionModules,
+          registryConfiguration: options.registryConfiguration,
           mockOutbound: policy.mockOutbound,
           operationContracts: options.operationContracts,
           actionDeliveryMaxAttempts: policy.actionDeliveryMaxAttempts,
@@ -130,9 +131,11 @@ export function createEngineWorkerJobs(
         workerData: {
           dbPath: options.appDatabase.connectionString,
           schedules: options.syncSchedules,
+          hostContributionModules: options.hostContributionModules,
           systemConnections: options.systemConnections,
           bootstrapProcessModule: options.syncBootstrapProcessModule,
           syncProcessModule: options.syncProcessModule,
+          registryConfiguration: options.registryConfiguration,
         },
       },
     });

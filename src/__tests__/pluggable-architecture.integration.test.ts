@@ -34,6 +34,7 @@ import {
   bootstrap,
 } from '../../apps/example/test/support/compatibility-bootstrap.js';
 import {
+  bridgekitSystemContribution,
   createBridgekitProcessReactionRegistry,
 } from '../../apps/example/src/systems/contribution.js';
 import hostProcessContribution from './fixtures/host-process-contribution.js';
@@ -51,6 +52,10 @@ function initializeDatabase(dbPath?: string): DatabaseConnection {
     dbPath,
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
+    (context) =>
+      bridgekitSystemContribution.syncPersistenceContributions!(
+        context,
+      ),
   );
 }
 
@@ -667,7 +672,10 @@ describe('pluggable architecture integration', () => {
 
     const learningClient = new InMemoryLearningClient('learning-employee-42');
     const logTrigger = vi.spyOn(TARLogger.prototype, 'logTrigger');
-    const logActionSet = vi.spyOn(TARLogger.prototype, 'logActionSet');
+    const completeTriggerProcessing = vi.spyOn(
+      TARLogger.prototype,
+      'completeTriggerProcessing',
+    );
     const recordDeliveryAttempt = vi.spyOn(
       TARLogger.prototype,
       'recordDeliveryAttempt',
@@ -830,9 +838,9 @@ describe('pluggable architecture integration', () => {
       results: 1,
     });
     expect(logTrigger.mock.invocationCallOrder[0]).toBeLessThan(
-      logActionSet.mock.invocationCallOrder[0],
+      completeTriggerProcessing.mock.invocationCallOrder[0],
     );
-    expect(logActionSet.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(completeTriggerProcessing.mock.invocationCallOrder[0]).toBeLessThan(
       recordDeliveryAttempt.mock.invocationCallOrder[0],
     );
 

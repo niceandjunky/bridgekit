@@ -15,12 +15,17 @@ import {
 import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
+import {
+  bridgekitSystemContribution,
+} from '../../contribution.js';
 
 function initializeDatabase(dbPath?: string): DatabaseConnection {
   return initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
+    (context) =>
+      bridgekitSystemContribution.syncPersistenceContributions!(context),
   );
 }
 
@@ -52,21 +57,23 @@ function insertReconciliationFixture(
   `).run('fixture-learning-snapshot', 'system-learning');
 }
 
-function publishHrSnapshot(
+async function publishHrSnapshot(
   database: DatabaseConnection,
   snapshotId: string,
   records: ReadonlyArray<{
     externalId: string;
     payload: Record<string, unknown>;
   }>,
-): void {
-  database.beginPollingRun(snapshotId, 'system-hr', 'entity-employee');
-  database.completePollingRun(
-    snapshotId,
-    'system-hr',
-    'entity-employee',
-    `sync-${snapshotId}`,
-    records.map((record, index) => ({
+): Promise<void> {
+  await database.sync.acquirePolling({
+    pollingRunId: snapshotId,
+    system: { id: 'system-hr', name: 'HR', connectionType: 'postgres' },
+    entity: { id: 'entity-employee', name: 'Employee', schema: {} },
+    syncRunId: `sync-${snapshotId}`,
+    failureName: 'Polling failed',
+    emptySnapshotMessage: 'Polling was empty',
+    allowEmptySnapshot: true,
+    loadRecords: async () => records.map((record, index) => ({
       id: `${snapshotId}-${index}`,
       externalId: record.externalId,
       identifier:
@@ -84,7 +91,7 @@ function publishHrSnapshot(
       sourceRepresentation: record.payload,
       observationMetadata: {},
     })),
-  );
+  });
 }
 
 function insertCanonicalEmployee(
@@ -183,7 +190,7 @@ describe('employee reconciliation process', () => {
   });
 
   it('materializes a complete HR snapshot into durable desired state', async () => {
-    publishHrSnapshot(appDb, 'snapshot-create', [{
+    await publishHrSnapshot(appDb, 'snapshot-create', [{
       externalId: 'hr-record-1',
       payload: {
         id: 1,
@@ -238,7 +245,7 @@ describe('employee reconciliation process', () => {
   });
 
   it('persists reconciliation lifecycle through the Sync command module', async () => {
-    publishHrSnapshot(appDb, 'snapshot-command', [{
+    await publishHrSnapshot(appDb, 'snapshot-command', [{
       externalId: 'hr-record-command',
       payload: {
         id: 1,
@@ -290,7 +297,7 @@ describe('employee reconciliation process', () => {
   });
 
   it('updates desired state for the same HR external ID', async () => {
-    publishHrSnapshot(appDb, 'snapshot-initial', [{
+    await publishHrSnapshot(appDb, 'snapshot-initial', [{
       externalId: 'hr-stable-id',
       payload: {
         id: 1,
@@ -310,7 +317,7 @@ describe('employee reconciliation process', () => {
       SELECT internal_id FROM mappings WHERE external_id = 'hr-stable-id'
     `).get() as { internal_id: string };
 
-    publishHrSnapshot(appDb, 'snapshot-update', [{
+    await publishHrSnapshot(appDb, 'snapshot-update', [{
       externalId: 'hr-stable-id',
       payload: {
         id: 1,
@@ -353,7 +360,7 @@ describe('employee reconciliation process', () => {
   });
 
   it('records absence and reactivates the prior identity on reappearance', async () => {
-    publishHrSnapshot(appDb, 'snapshot-present', [{
+    await publishHrSnapshot(appDb, 'snapshot-present', [{
       externalId: 'hr-returning-id',
       payload: {
         id: 7,
@@ -374,7 +381,7 @@ describe('employee reconciliation process', () => {
       WHERE system_id = 'system-hr' AND external_id = 'hr-returning-id'
     `).get() as { internal_id: string };
 
-    publishHrSnapshot(appDb, 'snapshot-absent', []);
+    await publishHrSnapshot(appDb, 'snapshot-absent', []);
     await reconcileEmployeeRecords({
       appDatabase: appDb,
       sourceSystemId: 'system-hr',
@@ -400,7 +407,7 @@ describe('employee reconciliation process', () => {
       SELECT deleted_at FROM employees WHERE id = ?
     `).get(original.internal_id)).toEqual({ deleted_at: null });
 
-    publishHrSnapshot(appDb, 'snapshot-reappeared', [{
+    await publishHrSnapshot(appDb, 'snapshot-reappeared', [{
       externalId: 'hr-returning-id',
       payload: {
         id: 7,
@@ -436,11 +443,10 @@ describe('employee reconciliation process', () => {
     appDb.prepare(`
       DELETE FROM polling_runs WHERE id = 'fixture-hr-snapshot'
     `).run();
-    appDb.beginPollingRun(
-      'snapshot-incomplete',
-      'system-hr',
-      'entity-employee',
-    );
+    appDb.prepare(`
+      INSERT INTO polling_runs (id, system_id, entity_id, status)
+      VALUES ('snapshot-incomplete', 'system-hr', 'entity-employee', 'RUNNING')
+    `).run();
 
     await expect(reconcileEmployeeRecords({
       appDatabase: appDb,
@@ -469,7 +475,7 @@ describe('employee reconciliation process', () => {
   });
 
   it('rolls back source materialization and retries the snapshot atomically', async () => {
-    publishHrSnapshot(appDb, 'snapshot-retry', [{
+    await publishHrSnapshot(appDb, 'snapshot-retry', [{
       externalId: 'hr-retry-id',
       payload: {
         id: 9,

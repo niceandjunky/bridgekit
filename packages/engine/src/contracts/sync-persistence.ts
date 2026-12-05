@@ -1,23 +1,70 @@
 // SPDX-License-Identifier: Apache-2.0
-import type {
-  PollingPersistence,
-  PollingRecord,
-} from './polling-persistence.js';
-import type {
-  PersistedSyncLog,
-  ReconciliationDesiredProjection,
-  ReconciliationMappingUpdate,
-  ReconciliationPersistence,
-  ReconciliationState,
-} from './reconciliation-persistence.js';
 import type { MappingIntent } from './process-reaction.js';
+import type { ZodType } from 'zod';
 import type { ActionOperation } from './action-operation.js';
 import type {
   DesireActionIdentity,
   DesireObservation,
   DesireObservationResult,
-  DesireGenerationPersistence,
 } from './desire-generation.js';
+import type {
+  BoundEntityPersistenceRegistry,
+} from './entity-persistence.js';
+
+export interface PollingRecord {
+  id: string;
+  externalId: string;
+  identifier: string | null;
+  mappingExternalIdAliases: readonly string[];
+  identityProjection: Readonly<Record<string, unknown>>;
+  transferProjection: Readonly<Record<string, unknown>>;
+  sourceRepresentation: unknown;
+  observationMetadata: Readonly<Record<string, unknown>>;
+}
+
+export interface PollingSystemRegistration {
+  readonly id: string;
+  readonly name: string;
+  readonly connectionType: string;
+}
+
+export interface PollingEntityRegistration {
+  readonly id: string;
+  readonly name: string;
+  readonly schema: unknown;
+}
+
+export type ReconciliationState =
+  | 'UNMAPPED'
+  | 'PENDING_MANUAL_REVIEW'
+  | 'MAPPED';
+
+export interface PersistedSyncLog {
+  id: string;
+  system_id: string;
+  external_id: string;
+  identifier: string | null;
+  payload: string;
+  transfer_projection: string;
+  observation_metadata?: string | null;
+  polling_run_id: string;
+}
+
+export interface ReconciliationMappingUpdate {
+  log: PersistedSyncLog;
+  internalId: string;
+  state: ReconciliationState;
+}
+
+export interface ReconciliationDesiredProjection {
+  log: PersistedSyncLog;
+  internalId: string;
+  targetSystemId: string;
+  projection: Readonly<Record<string, unknown>>;
+  deliveredProjection?: Readonly<Record<string, unknown>>;
+  sourcePresent: boolean;
+  desireGeneration?: number;
+}
 
 export class SyncBootstrapInspectionError extends Error {
   public override readonly name = 'SyncBootstrapInspectionError';
@@ -226,25 +273,6 @@ export interface SyncBootstrapInspectionSchedule {
   nextDueAt: string;
 }
 
-export interface SyncBootstrapInspectionPersistence {
-  getBootstrapRun(
-    bootstrapRunId: string,
-  ): SyncBootstrapInspectionRun | undefined;
-  getLatestBootstrapRun(
-    processName: string,
-  ): SyncBootstrapInspectionRun | undefined;
-  getBootstrapReviewCounts(
-    bootstrapRunId: string,
-  ): SyncBootstrapInspectionReviewCounts;
-  listCurrentBootstrapReviewCases(
-    bootstrapRunId: string,
-  ): SyncBootstrapInspectionReviewCase[];
-  getSyncSchedule(
-    processName: string,
-  ): SyncBootstrapInspectionSchedule | undefined;
-  close(): void;
-}
-
 export interface BeginSyncBootstrapInput {
   bootstrapRunId: string;
   processName: string;
@@ -252,57 +280,6 @@ export interface BeginSyncBootstrapInput {
   targetSystemId: string;
   entityId: string;
   syncRunId: string;
-}
-
-export interface SyncBootstrapPersistence
-  extends PollingPersistence, ReconciliationPersistence {
-  resolveCanonicalIdentity(
-    entityId: string,
-    systemId: string,
-    externalId: string,
-  ): string | undefined;
-  replaceMapping(
-    entityId: string,
-    internalId: string,
-    systemId: string,
-    externalId: string,
-  ): void;
-  listSyncLogsForPollingRun(
-    pollingRunId: string,
-    systemId: string,
-    entityId: string,
-  ): PersistedSyncLog[];
-  beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
-  completeSyncBootstrap(report: SyncBootstrapReport): void;
-  failSyncBootstrap(bootstrapRunId: string, message: string): void;
-  getLatestSyncBootstrapRun(
-    processName: string,
-  ): PersistedSyncBootstrapRun | undefined;
-  getSyncBootstrapSnapshots(
-    bootstrapRunId: string,
-  ): PersistedSyncBootstrapSnapshots | undefined;
-  isSyncBootstrapRequired(processName: string): boolean;
-  resolveSyncBootstrapPairing(
-    input: ApproveBootstrapMappingInput,
-    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
-  ): BootstrapMappingDecisionResult;
-  classifySyncBootstrapTargetOnly(
-    input: ClassifyBootstrapTargetOnlyInput,
-  ): void;
-  activateSyncBootstrapReview(
-    input: ActivateBootstrapReviewInput,
-  ): ActivatedBootstrapReview;
-  getSyncBootstrapActivationPlan(
-    bootstrapRunId: string,
-  ): SyncBootstrapActivationPlan;
-  recordSyncBootstrapActivation(
-    input: RecordSyncBootstrapActivationInput,
-  ): SyncBootstrapActivationRecordResult;
-}
-
-export interface SyncBootstrapCommandPersistence
-  extends SyncBootstrapPersistence {
-  readonly sync: SyncPersistenceModule;
 }
 
 export interface RecordSyncProcessInput extends TriggerProvenance {
@@ -313,27 +290,6 @@ export interface RecordSyncProcessInput extends TriggerProvenance {
 
 export interface CompleteSyncProcessInput {
   transactionId: string;
-}
-
-export interface SyncProcessPersistence
-  extends SyncBootstrapPersistence, DesireGenerationPersistence {
-  setSyncProcessPhase(
-    input: {
-      syncRunId: string;
-      leaseOwner: string;
-      phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-    },
-  ): void;
-  getMappedTargetState(
-    entityId: string,
-    internalId: string,
-    targetSystemId: string,
-  ): {
-    externalId: string;
-    deliveredProjection: Record<string, unknown> | undefined;
-  } | undefined;
-  recordSyncProcess(input: RecordSyncProcessInput): void;
-  completeSyncProcess(input: CompleteSyncProcessInput): void;
 }
 
 export interface BootstrapMappingDecisionResult
@@ -389,14 +345,14 @@ export interface ClassifySyncBootstrapTargetOnlyCommand
   kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY';
 }
 
-export interface BeginPollingCommand {
+interface BeginPollingCommand {
   kind: 'BEGIN_POLLING';
   pollingRunId: string;
   systemId: string;
   entityId: string;
 }
 
-export interface CompletePollingCommand {
+interface CompletePollingCommand {
   kind: 'COMPLETE_POLLING';
   pollingRunId: string;
   systemId: string;
@@ -404,6 +360,18 @@ export interface CompletePollingCommand {
   syncRunId: string;
   records: readonly PollingRecord[];
   options?: { preserveMappings?: boolean };
+}
+
+export interface AcquirePollingInput {
+  pollingRunId: string;
+  system: PollingSystemRegistration;
+  entity: PollingEntityRegistration;
+  syncRunId: string;
+  failureName: string;
+  loadRecords(): Promise<readonly PollingRecord[]>;
+  emptySnapshotMessage: string;
+  allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
 }
 
 export interface BeginReconciliationCommand {
@@ -428,7 +396,273 @@ export interface CompleteReconciliationCommand {
   };
 }
 
-export interface FailPollingCommand {
+export interface CompleteSyncClaimCommand {
+  kind: 'COMPLETE_SYNC_CLAIM';
+  syncRunId: string;
+  leaseOwner: string;
+  pollingRunId: string;
+  reconciliationRunId: string;
+  sourceSystemId: string;
+  targetSystemId: string;
+  entityId: string;
+  result: CompleteReconciliationCommand['result'];
+}
+
+export type ApplySyncContributionCommandKind =
+  | 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION'
+  | 'APPLY_SYNC_PROCESS_CONTRIBUTION'
+  | 'APPLY_SYNC_FINALIZATION_CONTRIBUTION';
+
+export interface ApplySyncContributionCommand<Input = unknown> {
+  kind: ApplySyncContributionCommandKind;
+  occurrenceId: string;
+  contribution: string;
+  input: Input;
+}
+
+export interface SyncPersistenceContributionOutcome {
+  state: string;
+  invariant: Readonly<Record<string, unknown>>;
+  effects?: {
+    completeReconciliation?: {
+      reconciliationRunId: string;
+      result: CompleteReconciliationCommand['result'];
+    };
+    recordSyncProcess?: Omit<RecordSyncProcessCommand, 'kind'>;
+  };
+}
+
+export interface SyncPersistenceContributionPlan {
+  beginReconciliation?: Omit<BeginReconciliationCommand, 'kind'>;
+  finalizeDesiredAbsence?: Omit<FinalizeDesiredAbsenceCommand, 'kind'>;
+}
+
+const syncPersistenceContributionRegistrationBrand = Symbol.for(
+  '@niceandjunky/bridgekit-engine:SyncPersistenceContributionRegistration',
+);
+
+export interface SyncPersistenceContributionRegistration {
+  readonly [syncPersistenceContributionRegistrationBrand]: true;
+  readonly kind: ApplySyncContributionCommandKind;
+  readonly name: string;
+  plan(input: unknown): SyncPersistenceContributionPlan;
+  apply(input: unknown): SyncPersistenceContributionExecution;
+}
+
+export interface SyncPersistenceContributionContext {
+  readonly sync: SyncPersistenceModule;
+  readonly entities: BoundEntityPersistenceRegistry;
+}
+
+export type SyncPersistenceContributionsFactory = (
+  context: SyncPersistenceContributionContext,
+) => SyncPersistenceContributions;
+
+export function composeSyncPersistenceContributionFactories(
+  factories: readonly SyncPersistenceContributionsFactory[],
+): SyncPersistenceContributionsFactory {
+  return (context) => {
+    const contributions = factories.map((factory) =>
+      factory(context));
+    const bootstrapActivations = contributions.flatMap((composition) => {
+      const contribution = composition.bootstrapActivation;
+      return contribution === undefined ? [] : [contribution];
+    });
+    const bootstrapRefreshes = contributions.flatMap((composition) => {
+      const contribution = composition.bootstrapRefresh;
+      return contribution === undefined ? [] : [contribution];
+    });
+    if (bootstrapActivations.length > 1 || bootstrapRefreshes.length > 1) {
+      throw new Error(
+        'Only one Sync Bootstrap contribution may be registered per role',
+      );
+    }
+    return {
+      ...(bootstrapActivations[0] === undefined
+        ? {}
+        : { bootstrapActivation: bootstrapActivations[0] }),
+      ...(bootstrapRefreshes[0] === undefined
+        ? {}
+        : { bootstrapRefresh: bootstrapRefreshes[0] }),
+      contributions: contributions.flatMap(
+        (composition) => composition.contributions ?? [],
+      ),
+    };
+  };
+}
+
+export type SyncPersistenceContributionEffect =
+  | (Omit<RecordDesireObservationCommand, 'kind'> & {
+      effect: 'observeDesire';
+    })
+  | (Omit<MarkDesiredProjectionsAbsentCommand, 'kind'> & {
+      effect: 'markDesiredProjectionsAbsent';
+    })
+  | (Omit<UpsertDesiredProjectionCommand, 'kind'> & {
+      effect: 'upsertDesiredProjection';
+    })
+  | (Omit<UpsertReconciliationMappingCommand, 'kind'> & {
+      effect: 'upsertReconciliationMapping';
+    })
+  | (Omit<ReplaceReconciliationMappingCommand, 'kind'> & {
+      effect: 'replaceReconciliationMapping';
+    })
+  | (Omit<ArchiveSupersededReconciliationMappingsCommand, 'kind'> & {
+      effect: 'archiveSupersededReconciliationMappings';
+    })
+  | (Omit<MarkSyncLogsStateCommand, 'kind'> & {
+      effect: 'markSyncLogsState';
+    })
+  | (Omit<ReplaceMappingCommand, 'kind'> & {
+      effect: 'replaceMapping';
+    });
+
+export type SyncPersistenceContributionEffectResult =
+  | SyncPersistenceDesireObservationResult
+  | SyncPersistenceAbsentProjectionsResult
+  | SyncPersistenceOccurrenceResult;
+
+export type SyncPersistenceContributionPlanIterator = Generator<
+  SyncPersistenceContributionEffect,
+  SyncPersistenceContributionOutcome,
+  SyncPersistenceContributionEffectResult
+>;
+
+export type SyncPersistenceContributionExecution =
+  | SyncPersistenceContributionOutcome
+  | SyncPersistenceContributionPlanIterator;
+
+export interface SyncPersistenceContributionDefinition<
+  Input,
+  State extends string,
+  Invariant extends Readonly<Record<string, unknown>>,
+> {
+  kind: ApplySyncContributionCommandKind;
+  name: string;
+  inputSchema: ZodType<Input>;
+  outcomeSchema: ZodType<{
+    state: State;
+    invariant: Invariant;
+    effects?: SyncPersistenceContributionOutcome['effects'];
+  }>;
+  plan?(input: Input): SyncPersistenceContributionPlan;
+  verify(input: Input, outcome: {
+    state: State;
+    invariant: Invariant;
+    effects?: SyncPersistenceContributionOutcome['effects'];
+  }): void;
+  contribute(input: Input):
+    | {
+        state: State;
+        invariant: Invariant;
+        effects?: SyncPersistenceContributionOutcome['effects'];
+      }
+    | Generator<
+        SyncPersistenceContributionEffect,
+        {
+          state: State;
+          invariant: Invariant;
+          effects?: SyncPersistenceContributionOutcome['effects'];
+        },
+        SyncPersistenceContributionEffectResult
+      >;
+}
+
+export interface SyncPersistenceContribution<Input>
+  extends SyncPersistenceContributionRegistration {
+  command(
+    occurrenceId: string,
+    input: Input,
+  ): ApplySyncContributionCommand<Input> & {
+    readonly contribution: string;
+    readonly input: Input;
+  };
+}
+
+export function defineSyncPersistenceContribution<
+  Input,
+  State extends string,
+  Invariant extends Readonly<Record<string, unknown>>,
+>(
+  definition: SyncPersistenceContributionDefinition<Input, State, Invariant>,
+): SyncPersistenceContribution<Input> {
+  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(definition.name)) {
+    throw new Error(
+      `Sync contribution name ${JSON.stringify(definition.name)} is invalid`,
+    );
+  }
+  return {
+    [syncPersistenceContributionRegistrationBrand]: true,
+    kind: definition.kind,
+    name: definition.name,
+    plan: (input) => definition.plan?.(definition.inputSchema.parse(input)) ?? {},
+    command: (occurrenceId, input) => ({
+      kind: definition.kind,
+      occurrenceId,
+      contribution: definition.name,
+      input,
+    }),
+    apply: (input) => {
+      const parsedInput = definition.inputSchema.parse(input);
+      const verifyOutcome = (
+        contributionOutcome: {
+          state: State;
+          invariant: Invariant;
+          effects?: SyncPersistenceContributionOutcome['effects'];
+        },
+      ): SyncPersistenceContributionOutcome => {
+        const outcome = definition.outcomeSchema.parse(contributionOutcome);
+        definition.verify(parsedInput, outcome);
+        return outcome;
+      };
+      const contribution = definition.contribute(parsedInput);
+      if (!isSyncPersistenceContributionPlanIterator(contribution)) {
+        return verifyOutcome(contribution);
+      }
+      return (function* () {
+        const outcome = yield* contribution;
+        return verifyOutcome(outcome);
+      })();
+    },
+  };
+}
+
+function isSyncPersistenceContributionPlanIterator(
+  value: unknown,
+): value is SyncPersistenceContributionPlanIterator {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Symbol.iterator in value &&
+    typeof (value as Partial<Generator>).next === 'function'
+  );
+}
+
+export function isSyncPersistenceContributionRegistration(
+  value: unknown,
+): value is SyncPersistenceContributionRegistration {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !(
+      syncPersistenceContributionRegistrationBrand in value
+    )
+  ) {
+    return false;
+  }
+  const contribution = value as SyncPersistenceContributionRegistration;
+  return contribution[syncPersistenceContributionRegistrationBrand] === true &&
+    /^[A-Za-z][A-Za-z0-9_-]*$/.test(contribution.name) &&
+    typeof contribution.plan === 'function' &&
+    typeof contribution.apply === 'function' &&
+    (
+      contribution.kind === 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION' ||
+      contribution.kind === 'APPLY_SYNC_PROCESS_CONTRIBUTION' ||
+      contribution.kind === 'APPLY_SYNC_FINALIZATION_CONTRIBUTION'
+    );
+}
+
+interface FailPollingCommand {
   kind: 'FAIL_POLLING';
   pollingRunId: string;
   message: string;
@@ -563,11 +797,10 @@ export type SyncPersistenceBootstrapCommand =
   | ClassifySyncBootstrapTargetOnlyCommand;
 
 export type SyncPersistenceLifecycleCommand =
-  | BeginPollingCommand
-  | CompletePollingCommand
-  | FailPollingCommand
   | BeginReconciliationCommand
   | CompleteReconciliationCommand
+  | CompleteSyncClaimCommand
+  | ApplySyncContributionCommand
   | FailReconciliationCommand
   | SetSyncProcessPhaseCommand
   | RecordSyncProcessCommand
@@ -651,7 +884,11 @@ export interface InspectSyncBootstrapInput {
 }
 
 export interface SyncPersistenceOccurrenceResult {
-  kind: SyncPersistenceLifecycleCommand['kind'];
+  kind:
+    | SyncPersistenceLifecycleCommand['kind']
+    | BeginPollingCommand['kind']
+    | CompletePollingCommand['kind']
+    | FailPollingCommand['kind'];
   occurrenceType:
     | 'POLLING_RUN'
     | 'RECONCILIATION_RUN'
@@ -663,10 +900,19 @@ export interface SyncPersistenceOccurrenceResult {
     | 'RECONCILIATION_MAPPING'
     | 'SYNC_LOG'
     | 'MAPPING'
-    | 'ACTION_SET';
+    | 'ACTION_SET'
+    | 'SYNC_CONTRIBUTION';
   occurrenceId: string;
   state: string;
   revision: string;
+}
+
+export interface SyncPersistenceContributionCommandResult<
+  Invariant extends Readonly<Record<string, unknown>> =
+    Readonly<Record<string, unknown>>,
+>
+  extends SyncPersistenceOccurrenceResult {
+  invariant: Invariant;
 }
 
 export interface SyncPersistenceDesireObservationResult
@@ -679,6 +925,24 @@ export interface SyncPersistencePollingResult
   extends SyncPersistenceOccurrenceResult {
   occurrenceType: 'POLLING_RUN';
   recordCount: number;
+}
+
+export interface SyncProcessContributionEvidence {
+  transactionId: string;
+  processName: string;
+  syncRunId: string;
+  state: 'COMPLETE' | 'PARTIAL';
+  recordCount: number;
+  reviewCount: number;
+}
+
+export interface ReconciliationContributionEvidence {
+  reconciliationRunId: string;
+  state: 'SUCCESS' | 'PARTIAL';
+  matchedCount: number;
+  unmappedCount: number;
+  pendingManualReviewCount: number;
+  policySatisfied: boolean;
 }
 
 export interface SyncPersistenceAbsentProjection {
@@ -699,12 +963,38 @@ export interface SyncPersistenceFinalizedAbsenceResult
   hasActiveMappings: boolean;
 }
 
+export type SyncTriggerDesireEffect =
+  | {
+      observed: true;
+      actionIndex: number;
+      identity: Omit<DesireActionIdentity, 'transactionId' | 'actionIndex'>;
+    }
+  | {
+      observed: false;
+      actionIndex: number;
+      entityId: string;
+      internalId: string;
+      targetSystemId: string;
+    };
+
+export interface CompleteSyncTriggerProcessingInput {
+  transactionId: string;
+  mappings: readonly Omit<ReplaceMappingCommand, 'kind'>[];
+  actions: RecordSyncActionSetCommand['actions'];
+  desires: readonly SyncTriggerDesireEffect[];
+}
+
 export interface SyncBootstrapActivationContributionEffects {
   sourceSystem: string;
   eventType: string;
   sourceId: string;
   payload: unknown;
   actions: readonly SyncBootstrapActivationAction[];
+  mappingEffects?: readonly Omit<ReplaceMappingCommand, 'kind'>[];
+  desiredProjectionEffects?: readonly Omit<
+    UpsertDesiredProjectionCommand,
+    'kind'
+  >[];
 }
 
 export interface SyncBootstrapActivationContribution {
@@ -724,10 +1014,75 @@ export interface SyncBootstrapActivationContributionContext {
 export interface SyncPersistenceContributions {
   readonly bootstrapActivation?: SyncBootstrapActivationContribution;
   readonly bootstrapRefresh?: SyncBootstrapRefreshProcess;
+  readonly contributions?: readonly SyncPersistenceContributionRegistration[];
 }
 
 export interface SyncPersistenceModule {
-  executeAtomically<Result>(operation: () => Result): Result;
+  resolveCanonicalIdentity(
+    entityId: string,
+    systemId: string,
+    externalId: string,
+  ): string | undefined;
+  applyContribution<
+    Input,
+    Invariant extends Readonly<Record<string, unknown>>,
+  >(
+    kind: ApplySyncContributionCommandKind,
+    contribution: string,
+    occurrenceId: string,
+    input: Input,
+  ): SyncPersistenceContributionCommandResult<Invariant>;
+  observeDesire(
+    observation: DesireObservation,
+  ): SyncPersistenceDesireObservationResult;
+  completeTriggerProcessing(
+    input: CompleteSyncTriggerProcessingInput,
+  ): void;
+  acquirePolling(input: AcquirePollingInput): Promise<
+    SyncPersistencePollingResult
+  >;
+  getSyncProcessContributionEvidence(
+    transactionId: string,
+  ): SyncProcessContributionEvidence;
+  getReconciliationContributionEvidence(
+    reconciliationRunId: string,
+  ): ReconciliationContributionEvidence;
+  getLatestBootstrapRun(
+    processName: string,
+  ): PersistedSyncBootstrapRun | undefined;
+  getBootstrapSnapshots(
+    bootstrapRunId: string,
+  ): PersistedSyncBootstrapSnapshots | undefined;
+  isBootstrapRequired(processName: string): boolean;
+  getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): { pollingRunId: string; recordCount: number } | undefined;
+  getLatestCompletePollingRunId(
+    systemId: string,
+    entityId: string,
+  ): string | undefined;
+  listLatestSyncLogs(systemId: string, entityId: string): PersistedSyncLog[];
+  listSyncLogsForPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): PersistedSyncLog[];
+  findReconciliationIdentity(
+    entityId: string,
+    log: PersistedSyncLog,
+    state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
+  ): string | undefined;
+  countExclusiveMappingViolations(entityId: string): number;
+  hasOtherMappedExternalRecord(
+    entityId: string,
+    log: PersistedSyncLog,
+    internalId: string,
+  ): boolean;
+  hasActiveSyncMapping(entityId: string, internalId: string): boolean;
+  isActionEligibleForDelivery(actionId: string): boolean;
+  updateDeliveryStatus(transactionId: string): void;
   getMappedTargetState(
     entityId: string,
     internalId: string,
@@ -739,33 +1094,38 @@ export interface SyncPersistenceModule {
   inspectBootstrap(
     input: InspectSyncBootstrapInput,
   ): SyncPersistenceBootstrapInspection;
-  execute(
-    command: ImmediateSyncBootstrapCommand,
+  beginBootstrap(
+    input: Omit<BeginSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection;
-  execute(
-    command: CompletePollingCommand,
-  ): SyncPersistencePollingResult;
-  execute(
-    command: MarkDesiredProjectionsAbsentCommand,
-  ): SyncPersistenceAbsentProjectionsResult;
-  execute(
-    command: FinalizeDesiredAbsenceCommand,
-  ): SyncPersistenceFinalizedAbsenceResult;
-  execute(
-    command: RecordDesireObservationCommand,
-  ): SyncPersistenceDesireObservationResult;
-  execute(
-    command: Exclude<
-      SyncPersistenceLifecycleCommand,
-      | CompletePollingCommand
-      | MarkDesiredProjectionsAbsentCommand
-      | FinalizeDesiredAbsenceCommand
-      | RecordDesireObservationCommand
-    >,
-  ): SyncPersistenceOccurrenceResult;
-  execute(
-    command: RefreshSyncBootstrapCommand,
+  completeBootstrap(
+    input: Omit<CompleteSyncBootstrapCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  failBootstrap(
+    input: Omit<FailSyncBootstrapCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  activateBootstrap(
+    input: Omit<ActivateSyncBootstrapCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  refreshBootstrap(
+    input: Omit<RefreshSyncBootstrapCommand, 'kind'>,
   ): Promise<SyncPersistenceBootstrapRefreshInspection>;
+  reviewBootstrapPairing(
+    input: ReviewSyncBootstrapPairingCommand,
+  ): SyncPersistenceBootstrapInspection;
+  classifyBootstrapTargetOnly(
+    input: Omit<ClassifySyncBootstrapTargetOnlyCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  completeSyncClaim(
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+}
+
+export interface SyncPersistenceConnection {
+  readonly open: boolean;
+  readonly sync: SyncPersistenceModule;
 }
 
 export interface SyncPersistenceBootstrapRefreshInspection

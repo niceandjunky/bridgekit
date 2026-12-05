@@ -19,16 +19,21 @@ import {
   type SerializableActionOperationContract,
 } from '../contracts/action-operation.js';
 import {
-  getEntityPersistenceContribution,
-  type HostContribution,
   validateHostDriverContributions,
 } from '../contracts/host-contribution.js';
 import {
   createEntityPersistenceContribution,
-  mergeEntityPersistenceContributions,
-  type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
+import { createContractRegistry } from '../contracts/contract-registry.js';
+import type {
+  RegistryConfiguration,
+} from '../contracts/host-contribution.js';
+import {
+  composeWorkerContributions,
+  loadWorkerHostContributions,
+  workerRegistryConfigurationSchema,
+} from '../worker-contribution-composition.js';
 
 export interface ActionDeliveryWorkerData {
   dbPath: string;
@@ -41,6 +46,7 @@ export interface ActionDeliveryWorkerData {
   stuckThresholdSeconds: number;
   systemConnectionAvailability: SystemConnectionAvailability;
   mappingSystemIds: Readonly<Record<string, string>>;
+  registryConfiguration?: RegistryConfiguration;
   operationContracts: readonly SerializableActionOperationContract[];
 }
 
@@ -49,6 +55,7 @@ const actionDeliveryWorkerDataSchema = z.object({
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
   systemConnections: systemConnectionsSchema,
   mappingSystemIds: z.record(z.string(), z.string()),
+  registryConfiguration: workerRegistryConfigurationSchema.optional(),
   actionDeliveryDriverModules: z.array(z.string().min(1)).min(1),
   hostContributionModules: z.array(z.string().min(1)),
   mockOutbound: z.boolean(),
@@ -88,26 +95,35 @@ export async function runActionDeliveryWorker(
     config.systemConnections,
     config.mockOutbound,
   );
-  let entityPersistence: EntityPersistenceContribution =
+  const hostContributions = await loadWorkerHostContributions(
+    config.hostContributionModules,
+    config.registryConfiguration,
+  );
+  const composed = composeWorkerContributions(
+    hostContributions,
     createEntityPersistenceContribution({
       mappingSystemIds: config.mappingSystemIds,
-    });
-  for (const modulePath of config.hostContributionModules) {
-    const contributionModule = await import(modulePath) as {
-      default: HostContribution;
-    };
-    entityPersistence = mergeEntityPersistenceContributions(
-      entityPersistence,
-      getEntityPersistenceContribution(contributionModule.default),
-    );
-  }
-  const db = initializeAppPersistence({
-    connection: config.dbPath,
-    driver: config.driver,
-  });
+    }),
+    config.registryConfiguration,
+  );
+  const db = initializeAppPersistence(
+    {
+      connection: config.dbPath,
+      driver: config.driver,
+      entityPersistence: !composed.hasSyncContributions
+        ? createEntityPersistenceContribution({
+            mappingSystemIds: config.mappingSystemIds,
+          })
+        : composed.entityPersistence,
+      syncContributions: composed.syncContributions,
+    },
+    !composed.hasSyncContributions
+      ? undefined
+      : createContractRegistry(composed.registryConfiguration),
+  );
   try {
     const delivery = new ActionDelivery(db, {
-      appClient: new AppDatabaseClient(db, entityPersistence),
+      appClient: new AppDatabaseClient(db, composed.entityPersistence),
       mockOutbound: config.mockOutbound,
       connectionTypes,
       connectionAvailability:

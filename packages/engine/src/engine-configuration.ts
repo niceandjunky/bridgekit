@@ -49,7 +49,8 @@ type CallbackContribution =
   | 'drivers'
   | 'entityRepositories'
   | 'migrations'
-  | 'materializers';
+  | 'materializers'
+  | 'syncPersistenceContributions';
 
 export type SerializableIntegrationDefinitionInput =
   & Omit<IntegrationDefinitionInput, CallbackContribution>

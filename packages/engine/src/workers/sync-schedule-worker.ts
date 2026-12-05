@@ -5,6 +5,9 @@ import { randomUUID } from 'crypto';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import type { SystemConnections } from '../contracts/action-delivery-driver.js';
+import type {
+  SyncPersistenceConnection,
+} from '../contracts/sync-persistence.js';
 import {
   syncScheduleDefinitionSchema,
   type SyncClaimProcessResult,
@@ -14,6 +17,15 @@ import {
 import { initializeDatabase } from '../persistence/database.js';
 import { SyncScheduleService } from '../sync/schedule.js';
 import { errorCategory } from '../error-category.js';
+import { createContractRegistry } from '../contracts/contract-registry.js';
+import type {
+  RegistryConfiguration,
+} from '../contracts/host-contribution.js';
+import {
+  composeWorkerContributions,
+  loadWorkerHostContributions,
+  workerRegistryConfigurationSchema,
+} from '../worker-contribution-composition.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 
@@ -37,6 +49,8 @@ export interface SyncScheduleWorkerData {
   systemConnections?: SystemConnections;
   bootstrapProcessModule?: string;
   syncProcessModule?: string;
+  registryConfiguration?: RegistryConfiguration;
+  hostContributionModules?: readonly string[];
 }
 
 const syncScheduleWorkerDataSchema = z.object({
@@ -57,6 +71,8 @@ const syncScheduleWorkerDataSchema = z.object({
   ])).optional(),
   bootstrapProcessModule: z.string().min(1).optional(),
   syncProcessModule: z.string().min(1).optional(),
+  registryConfiguration: workerRegistryConfigurationSchema.optional(),
+  hostContributionModules: z.array(z.string().min(1)).optional(),
 });
 
 export class SyncScheduleWorker {
@@ -180,14 +196,28 @@ export async function runSyncScheduleWorker(
         path.dirname(fileURLToPath(import.meta.url)),
         '../../../.data/app.db',
       );
-    database = initializeDatabase(dbPath);
+    const hostContributions = await loadWorkerHostContributions(
+      data?.hostContributionModules ?? [],
+      data?.registryConfiguration,
+    );
+    const composed = composeWorkerContributions(
+      hostContributions,
+      undefined,
+      data?.registryConfiguration,
+    );
+    database = initializeDatabase(
+      dbPath,
+      createContractRegistry(composed.registryConfiguration),
+      composed.entityPersistence,
+      composed.syncContributions,
+    );
     const processBootstrap =
       data?.systemConnections === undefined ||
       data.bootstrapProcessModule === undefined
         ? undefined
         : await loadBootstrapProcessor(
             data.bootstrapProcessModule,
-            database,
+            { sync: database.sync },
             data.systemConnections,
           );
     const processClaim =
@@ -196,7 +226,7 @@ export async function runSyncScheduleWorker(
         ? undefined
         : await loadClaimProcessor(
             data.syncProcessModule,
-            database,
+            { sync: database.sync },
             data.systemConnections,
           );
     return await new SyncScheduleWorker(
@@ -223,7 +253,7 @@ export async function runSyncScheduleWorker(
 
 async function loadClaimProcessor(
   moduleReference: string,
-  database: ReturnType<typeof initializeDatabase>,
+  persistence: Pick<SyncPersistenceConnection, 'sync'>,
   connections: SystemConnections,
 ): Promise<SyncScheduleWorkerOptions['processClaim']> {
   const imported: Record<string, unknown> = await import(moduleReference);
@@ -234,18 +264,18 @@ async function loadClaimProcessor(
     );
   }
   const processor = imported.processSyncClaim as (
-    database: ReturnType<typeof initializeDatabase>,
+    persistence: Pick<SyncPersistenceConnection, 'sync'>,
     connections: SystemConnections,
     claim: SyncRunClaim,
     signal: AbortSignal,
   ) => Promise<SyncClaimProcessResult | undefined>;
   return (claim, signal) =>
-    processor(database, connections, claim, signal);
+    processor(persistence, connections, claim, signal);
 }
 
 async function loadBootstrapProcessor(
   moduleReference: string,
-  database: ReturnType<typeof initializeDatabase>,
+  persistence: Pick<SyncPersistenceConnection, 'sync'>,
   connections: SystemConnections,
 ): Promise<() => Promise<void>> {
   const imported: Record<string, unknown> = await import(moduleReference);
@@ -256,10 +286,10 @@ async function loadBootstrapProcessor(
     );
   }
   const processor = imported.processSyncBootstrap as (
-    database: ReturnType<typeof initializeDatabase>,
+    persistence: Pick<SyncPersistenceConnection, 'sync'>,
     connections: SystemConnections,
   ) => Promise<void>;
-  return () => processor(database, connections);
+  return () => processor(persistence, connections);
 }
 
 if (parentPort) {

@@ -157,19 +157,13 @@ describe('polling processes', () => {
       appDatabase: appDb,
       hrEmployeeSource: {
         listEmployees: () => {
-          appDb.beginPollingRun(
-            authoritativePollingRunId,
-            'system-hr',
-            'entity-employee',
-          );
-          appDb.completePollingRun(
-            authoritativePollingRunId,
-            'system-hr',
-            'entity-employee',
-            syncRunId,
-            [],
-            { preserveMappings: false },
-          );
+          appDb.prepare(`
+            INSERT INTO polling_runs (
+              id, system_id, entity_id, sync_run_id,
+              completed_at, status, record_count
+            ) VALUES (?, 'system-hr', 'entity-employee', ?,
+              CURRENT_TIMESTAMP, 'SUCCESS', 0)
+          `).run(authoritativePollingRunId, syncRunId);
           return [{
             id: 1,
             email: 'jane@example.com',
@@ -320,7 +314,7 @@ describe('polling processes', () => {
     expect(appDb.prepare(
       'SELECT COUNT(*) AS count FROM sync_logs WHERE sync_run_id = ?',
     ).get(syncRunId)).toEqual({ count: 1 });
-    expect(appDb.listLatestSyncLogs(
+    expect(appDb.sync.listLatestSyncLogs(
       'system-hr',
       'entity-employee',
     ).map(({ external_id }) => external_id)).toEqual(['1']);
@@ -515,11 +509,15 @@ describe('polling processes', () => {
   });
 
   it('does not expose collecting Poll Run rows to reconciliation', () => {
-    appDb.beginPollingRun(
-      'polling-run-incomplete',
-      'system-hr',
-      'entity-employee',
-    );
+    appDb.prepare(`
+      INSERT INTO polling_runs (id, system_id, entity_id, status)
+      VALUES (
+        'polling-run-incomplete',
+        'system-hr',
+        'entity-employee',
+        'RUNNING'
+      )
+    `).run();
     appDb.prepare(`
       INSERT INTO sync_logs (
         id, system_id, entity_id, external_id, identifier, payload,
@@ -541,19 +539,18 @@ describe('polling processes', () => {
       'polling-run-incomplete',
     );
 
-    expect(appDb.listLatestSyncLogs(
+    expect(appDb.sync.listLatestSyncLogs(
       'system-hr',
       'entity-employee',
     )).toEqual([]);
   });
 
-  it('replaces collected rows when the same incomplete run is resumed', () => {
+  it('replaces collected rows when the same incomplete run is resumed', async () => {
     const pollingRunId = 'polling-run-resumed';
-    appDb.beginPollingRun(
-      pollingRunId,
-      'system-hr',
-      'entity-employee',
-    );
+    appDb.prepare(`
+      INSERT INTO polling_runs (id, system_id, entity_id, status)
+      VALUES (?, 'system-hr', 'entity-employee', 'RUNNING')
+    `).run(pollingRunId);
     appDb.prepare(`
       INSERT INTO sync_logs (
         id, system_id, entity_id, external_id, identifier, payload,
@@ -575,17 +572,14 @@ describe('polling processes', () => {
       pollingRunId,
     );
 
-    appDb.beginPollingRun(
+    await appDb.sync.acquirePolling({
       pollingRunId,
-      'system-hr',
-      'entity-employee',
-    );
-    appDb.completePollingRun(
-      pollingRunId,
-      'system-hr',
-      'entity-employee',
-      'sync-run-resumed',
-      [{
+      system: { id: 'system-hr', name: 'HR', connectionType: 'postgres' },
+      entity: { id: 'entity-employee', name: 'Employee', schema: {} },
+      syncRunId: 'sync-run-resumed',
+      failureName: 'Polling failed',
+      emptySnapshotMessage: 'Polling was empty',
+      loadRecords: async () => [{
         id: 'sync-log-current',
         externalId: '12',
         identifier: 'current@example.com',
@@ -595,9 +589,9 @@ describe('polling processes', () => {
         sourceRepresentation: { id: 12, email: 'current@example.com' },
         observationMetadata: { observedAt: '2026-11-29T00:00:00Z' },
       }],
-    );
+    });
 
-    expect(appDb.listLatestSyncLogs(
+    expect(appDb.sync.listLatestSyncLogs(
       'system-hr',
       'entity-employee',
     ).map(({ external_id }) => external_id)).toEqual(['12']);

@@ -36,7 +36,7 @@ describe('bootstrap review', () => {
     );
     Object.assign(contributions, {
       bootstrapActivation:
-        createEmployeeBootstrapActivationContribution(database),
+        createEmployeeBootstrapActivationContribution(database.syncContext),
     });
     databases.push(database);
     return database;

@@ -127,9 +127,8 @@ export class SyncBootstrapOperatorService {
   ): void {
     const inspection = this.inspect(processName, options);
     this.executeOperatorCommand(inspection, () =>
-      this.persistence.execute({
-        kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
-        processName,
+      this.persistence.classifyBootstrapTargetOnly({
+            processName,
         bootstrapRunId: inspection.bootstrapRunId,
         expectedRevision:
           options.expectedRevision ?? inspection.revision,
@@ -144,9 +143,8 @@ export class SyncBootstrapOperatorService {
   ): SyncBootstrapOperatorActivation {
     const inspection = this.inspect(processName, options);
     const result = this.executeOperatorCommand(inspection, () =>
-      this.persistence.execute({
-        kind: 'ACTIVATE_BOOTSTRAP',
-        processName,
+      this.persistence.activateBootstrap({
+            processName,
         bootstrapRunId: inspection.bootstrapRunId,
         expectedRevision:
           options.expectedRevision ?? inspection.revision,
@@ -183,9 +181,8 @@ export class SyncBootstrapOperatorService {
     options: SyncBootstrapInspectionOptions = {},
   ): Promise<SyncBootstrapRefresh> {
     const before = this.inspect(processName, options);
-    const after = await this.persistence.execute({
-      kind: 'REFRESH_BOOTSTRAP',
-      processName,
+    const after = await this.persistence.refreshBootstrap({
+        processName,
       bootstrapRunId: before.bootstrapRunId,
       expectedRevision: before.revision,
       snapshot,
@@ -216,7 +213,7 @@ export class SyncBootstrapOperatorService {
   ): BootstrapMappingDecisionResult {
     const before = this.inspect(processName, options);
     const after = this.executeOperatorCommand(before, () =>
-      this.persistence.execute({
+      this.persistence.reviewBootstrapPairing({
       kind,
       processName,
       bootstrapRunId: before.bootstrapRunId,

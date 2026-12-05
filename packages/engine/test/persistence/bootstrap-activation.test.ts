@@ -68,8 +68,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.execute({
-      kind: 'BEGIN_BOOTSTRAP',
+    expect(() => database.sync.beginBootstrap({
       bootstrapRunId: 'replacement-run',
       processName: 'orders-to-fulfillment',
       sourceSystemId: 'orders',
@@ -79,8 +78,7 @@ describe('Sync Bootstrap activation persistence', () => {
     })).toThrowError(expect.objectContaining({
       code: 'INVALID_PHASE',
     }));
-    expect(() => database.sync.execute({
-      kind: 'FAIL_BOOTSTRAP',
+    expect(() => database.sync.failBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -93,8 +91,7 @@ describe('Sync Bootstrap activation persistence', () => {
       SET status = 'BOOTSTRAPPING'
       WHERE id = 'bootstrap-run-3'
     `).run();
-    expect(() => database.sync.execute({
-      kind: 'BEGIN_BOOTSTRAP',
+    expect(() => database.sync.beginBootstrap({
       bootstrapRunId: 'replacement-run',
       processName: 'orders-to-fulfillment',
       sourceSystemId: 'orders',
@@ -129,8 +126,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.execute({
-      kind: 'ACTIVATE_BOOTSTRAP',
+    expect(() => database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-missing',
       expectedRevision: inspection.revision,
@@ -175,8 +171,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const result = database.sync.execute({
-      kind: 'ACTIVATE_BOOTSTRAP',
+    const result = database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -229,8 +224,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.execute({
-      kind: 'ACTIVATE_BOOTSTRAP',
+    expect(() => database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -286,8 +280,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const result = database.sync.execute({
-      kind: 'ACTIVATE_BOOTSTRAP',
+    const result = database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -338,8 +331,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.execute({
-      kind: 'ACTIVATE_BOOTSTRAP',
+    expect(() => database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -383,8 +375,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.execute({
-      kind: 'ACTIVATE_BOOTSTRAP',
+    expect(() => database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -433,8 +424,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.execute({
-      kind: 'ACTIVATE_BOOTSTRAP',
+    expect(() => database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -451,25 +441,20 @@ describe('Sync Bootstrap activation persistence', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
 
-    const result = database.recordSyncBootstrapActivation({
-      transactionId: 'bootstrap-run-1',
-      sourceSystem: 'orders',
-      eventType: 'orders-bootstrap-activated',
-      sourceId: 'order-activation-1',
-      actions: [{
+    database.tar.logTrigger(
+      'bootstrap-run-1',
+      'orders',
+      'orders-bootstrap-activated',
+      'order-activation-1',
+      { bootstrapRunId: 'bootstrap-run-1' },
+    );
+    const actions = [{
         actionIndex: 0,
         targetSystem: 'fulfillment',
         transformedPayload: { orderId: 'order-1' },
         operation: 'fulfillment.createOrder',
-      }],
-      payload: { bootstrapRunId: 'bootstrap-run-1' },
-    });
-
-    expect(result).toEqual({
-      triggerId: 'bootstrap-run-1',
-      actionCount: 1,
-      deliveryStatus: 'PENDING',
-    });
+      }];
+    database.tar.logActionSet('bootstrap-run-1', actions);
     expect(database.prepare(`
       SELECT source_system, event_type, source_id, status
       FROM triggers
@@ -478,12 +463,31 @@ describe('Sync Bootstrap activation persistence', () => {
       source_system: 'orders',
       event_type: 'orders-bootstrap-activated',
       source_id: 'order-activation-1',
-      status: 'processed',
+      status: 'pending',
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM actions
+      WHERE transaction_id = ?
+    `).get('bootstrap-run-1')).toEqual({
+      count: 1,
     });
   });
 
   it('reports missing approved records with generic activation terminology', () => {
-    const database = initializeDatabase(':memory:');
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapActivation: {
+          processName: 'orders-to-fulfillment',
+          contribute: () => {
+            throw new Error('missing approved records must fail first');
+          },
+        },
+      },
+    );
     databases.push(database);
     database.exec(`
       INSERT INTO systems (id, name, type)
@@ -503,7 +507,7 @@ describe('Sync Bootstrap activation persistence', () => {
       ) VALUES (
         'bootstrap-run-2', 'orders-to-fulfillment',
         'system-source', 'system-target', 'entity-order', 'sync-run-2',
-        'poll-source', 'poll-target', 'SUCCESS'
+        'poll-source', 'poll-target', 'AWAITING_ACTIVATION'
       );
       INSERT INTO sync_logs (
         id, system_id, entity_id, external_id, payload, identity_projection,
@@ -522,10 +526,22 @@ describe('Sync Bootstrap activation persistence', () => {
       );
     `);
 
-    expect(() => database.getSyncBootstrapActivationPlan('bootstrap-run-2'))
-      .toThrow(
+    const inspection = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+    expect(() => database.sync.activateBootstrap({
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-run-2',
+      expectedRevision: inspection.revision,
+      expectedSourcePollingRunId: 'poll-source',
+      expectedTargetPollingRunId: 'poll-target',
+      reviewer: 'operator@example.test',
+      reason: 'activate missing target',
+      maximumSnapshotAgeMs: 60_000,
+      now: new Date(),
+    })).toThrow(
         'Approved Target System Record missing-target-record was not found ' +
           'in the Canonical Entity snapshot',
-      );
+    );
   });
 });

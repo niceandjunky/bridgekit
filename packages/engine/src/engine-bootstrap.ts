@@ -9,6 +9,7 @@ import {
 } from './contracts/contract-registry.js';
 import {
   getEntityPersistenceContribution,
+  getSyncPersistenceContributionsFactory,
   validateHostContribution,
   type HostContribution,
   type HostContributionInput,
@@ -122,6 +123,9 @@ export async function bootstrapEngine(
         contribution,
       )),
       getEntityPersistenceContribution(contribution),
+      contribution.syncPersistenceContributions === undefined
+        ? {}
+        : getSyncPersistenceContributionsFactory(contribution)!,
     );
     checkAppPersistenceHealth(database);
   } catch (error) {
@@ -151,7 +155,9 @@ export async function bootstrapEngine(
         ? [moduleReference]
         : [],
     hostContributionModules:
-      processingModuleRequired && moduleReference !== undefined
+      (processingModuleRequired ||
+        contribution.syncPersistenceContributions !== undefined) &&
+      moduleReference !== undefined
         ? [moduleReference]
         : [],
     syncSchedules,
@@ -392,6 +398,9 @@ function mergeContributions(
       loaded.syncSchedules ?? [],
       ({ processName }) => processName,
     ),
+    syncPersistenceContributions:
+      loaded.syncPersistenceContributions ??
+      declared.syncPersistenceContributions,
     mappingSystemIds: {
       ...(loaded.mappingSystemIds ?? {}),
       ...declared.mappingSystemIds,

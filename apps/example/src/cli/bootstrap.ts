@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
-  openSyncBootstrapOperatorPersistence,
+  openSyncPersistence,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
   type SyncBootstrapOperatorActivation,
@@ -361,19 +361,19 @@ export async function runBootstrapCli(
         reviewer,
         reason,
       });
-      const persistence = openSyncBootstrapOperatorPersistence(
-        appDatabaseOptions,
+      const persistence = openSyncPersistence(
+        {
+          ...appDatabaseOptions,
+          entityPersistence: personEmployeeEntityPersistence,
+        },
         getPersonEmployeeRegistry(),
-        personEmployeeEntityPersistence,
-        (operator) => ({
+        (context) => ({
           bootstrapActivation:
-            createEmployeeBootstrapActivationContribution(operator),
+            createEmployeeBootstrapActivationContribution(context),
         }),
       );
       try {
-        const service = new SyncBootstrapOperatorService(
-          persistence.operator.sync,
-        );
+        const service = new SyncBootstrapOperatorService(persistence);
         io.out(formatBootstrapActivation(
           service.activate(PROCESS_NAME, input, selectedCommandOptions),
         ));
@@ -408,15 +408,15 @@ export async function runBootstrapCli(
               reason,
             }),
           };
-      const persistence = openSyncBootstrapOperatorPersistence(
-        appDatabaseOptions,
+      const persistence = openSyncPersistence(
+        {
+          ...appDatabaseOptions,
+          entityPersistence: personEmployeeEntityPersistence,
+        },
         getPersonEmployeeRegistry(),
-        personEmployeeEntityPersistence,
       );
       try {
-        const service = new SyncBootstrapOperatorService(
-          persistence.operator.sync,
-        );
+        const service = new SyncBootstrapOperatorService(persistence);
         let bootstrapRunIdAfterReview: string;
         if (parsedReview.kind === 'classification') {
           const input = parsedReview.input;
@@ -482,10 +482,12 @@ export async function runBootstrapCli(
         environment,
         refreshSystemRegistry(snapshot),
       );
-      const persistence = openSyncBootstrapOperatorPersistence(
-        appDatabaseOptions,
+      const persistence = openSyncPersistence(
+        {
+          ...appDatabaseOptions,
+          entityPersistence: personEmployeeEntityPersistence,
+        },
         getPersonEmployeeRegistry(),
-        personEmployeeEntityPersistence,
         (operator) => ({
           bootstrapRefresh: createSyncBootstrapRefreshProcess(
             operator,
@@ -494,9 +496,7 @@ export async function runBootstrapCli(
         }),
       );
       try {
-        const service = new SyncBootstrapOperatorService(
-          persistence.operator.sync,
-        );
+        const service = new SyncBootstrapOperatorService(persistence);
         io.out(formatBootstrapRefresh(await service.refresh(
           PROCESS_NAME,
           snapshot,
@@ -507,15 +507,16 @@ export async function runBootstrapCli(
         persistence.close();
       }
     }
-    const persistence = openSyncBootstrapOperatorPersistence(
-      appDatabaseOptions,
+    const persistence = openSyncPersistence(
+      {
+        ...appDatabaseOptions,
+        readonly: true,
+        entityPersistence: personEmployeeEntityPersistence,
+      },
       getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
     );
     try {
-      const service = new SyncBootstrapOperatorService(
-        persistence.operator.sync,
-      );
+      const service = new SyncBootstrapOperatorService(persistence);
       if (command === 'status') {
         io.out(formatBootstrapStatus(
           service.getStatus(PROCESS_NAME, selectedRunOptions),

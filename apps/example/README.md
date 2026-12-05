@@ -25,14 +25,17 @@ The reusable boundary is Engine-owned:
 
 - `SyncBootstrapOperatorService` owns process-parameterized run selection and
   status/case composition.
-- `SyncBootstrapInspectionPersistence` exposes purpose-specific operator DTOs.
+- `SyncPersistenceModule` exposes inspection and mutation through one
+  revision-bearing command seam.
 - The Engine SQLite Persistence Adapter owns all SQL, schema knowledge, and
-  read-only connection construction (`readonly` and `fileMustExist`).
+  connection construction.
 
-The read-only inspection factory never runs migrations or creates a missing
-database. It accepts no raw SQL or broad database handle, and the CLI never
-imports a database driver. A future frontend can reuse the Operator Service and
-Persistence Port without reusing terminal formatting or APP Database details.
+The generic persistence opener can select a read-only connection for
+inspection; that mode never runs migrations or creates a missing database. It
+returns the same Sync persistence seam and accepts no raw SQL or broad database
+handle. The CLI never imports a database driver. A future frontend can reuse the
+Operator Service and Sync persistence module without reusing terminal
+formatting or APP Database details.
 
 Build the workspace, then point the CLI at the engine's APP Database:
 

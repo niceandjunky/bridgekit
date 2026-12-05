@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import {
   initializeDatabase,
-  openReadOnlySyncBootstrapInspection,
+  openSyncPersistence,
 } from '../../src/persistence/database.js';
 import {
   SyncBootstrapOperatorService,
@@ -64,8 +64,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const after = await database.sync.execute({
-      kind: 'REFRESH_BOOTSTRAP',
+    const after = await database.sync.refreshBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-refresh-command',
       expectedRevision: before.revision,
@@ -137,8 +136,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.execute({
-      kind: 'REFRESH_BOOTSTRAP',
+    await expect(database.sync.refreshBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-racing-command',
       expectedRevision: before.revision,
@@ -195,8 +193,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.execute({
-      kind: 'REFRESH_BOOTSTRAP',
+    await expect(database.sync.refreshBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-identity-command',
       expectedRevision: before.revision,
@@ -440,8 +437,12 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     `).run();
     database.close();
 
-    const persistence = initializeDatabase(databasePath);
-    const service = new SyncBootstrapOperatorService(persistence.sync);
+    const persistence = openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+      readonly: true,
+    });
+    const service = new SyncBootstrapOperatorService(persistence);
 
     const status = service.getStatus('orders-to-fulfillment');
     const cases = service.listCases('orders-to-fulfillment');
@@ -476,7 +477,7 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       }],
     });
     expect(JSON.stringify(cases)).not.toContain('redact-me');
-    expect(() => persistence.sync.inspectBootstrap({
+    expect(() => persistence.inspectBootstrap({
       processName: 'orders-to-fulfillment',
     }))
       .toThrow(/not open/);
@@ -490,9 +491,10 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     directories.push(directory);
     const databasePath = path.join(directory, 'missing.db');
 
-    expect(() => openReadOnlySyncBootstrapInspection({
+    expect(() => openSyncPersistence({
       driver: 'sqlite',
       connection: databasePath,
+      readonly: true,
     })).toThrow(/Unable to open the APP Database.*missing\.db/);
   });
 
@@ -520,8 +522,12 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
         '[]', 'OPEN', 1, 'CURRENT', 'not-json')
     `).run();
     database.close();
-    const persistence = initializeDatabase(databasePath);
-    const service = new SyncBootstrapOperatorService(persistence.sync);
+    const persistence = openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+      readonly: true,
+    });
+    const service = new SyncBootstrapOperatorService(persistence);
 
     expect(() => service.listCases('orders-to-fulfillment'))
       .toThrow(/Review case case-bad.*malformed/);
@@ -540,9 +546,10 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     database.close();
     const originalContents = readFileSync(databasePath);
 
-    const persistence = openReadOnlySyncBootstrapInspection({
+    const persistence = openSyncPersistence({
       driver: 'sqlite',
       connection: databasePath,
+      readonly: true,
     });
     persistence.close();
 

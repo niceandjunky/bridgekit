@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
 import {
   createEntityPersistenceContribution,
+  defineSyncPersistenceContribution,
   type EntityMaterializationContext,
   type EntityMaterializationIntent,
   type EntityDeliveryStateRepository,
   type EntityRepository,
   type EntityPersistenceDatabase,
+  type SyncPersistenceContribution,
+  type SyncPersistenceContributionContext,
   type SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -60,15 +64,38 @@ export interface EmployeeAbsence {
   targetExternalId: string;
 }
 
+const employeeAbsenceContributionInputSchema = z.object({
+  internalId: z.string().min(1),
+  sourceExternalId: z.string().min(1),
+  targetExternalId: z.string(),
+}).strict();
+const employeeAbsenceContributionOutcomeSchema = z.object({
+  state: z.enum(['RETAINED', 'ALREADY_FINALIZED', 'FINALIZED']),
+  invariant: z.object({
+    hasActiveMappings: z.boolean(),
+    hasActiveRole: z.boolean(),
+  }).strict(),
+}).strict();
+type EmployeeAbsenceInvariant = z.infer<
+  typeof employeeAbsenceContributionOutcomeSchema
+>['invariant'];
 export interface EmployeeRepository extends EntityRepository<
   CanonicalEmployee,
   EmployeeProjection,
   Partial<EmployeeProjection>
 >, EntityDeliveryStateRepository {
+  updateCanonicalProjection(
+    database: unknown,
+    internalId: string,
+    projection: EmployeeDesiredProjection,
+  ): void;
   finalizeEmployeeAbsence(
     database: unknown,
     absence: EmployeeAbsence,
   ): void;
+  hasActiveManagedEmployee(database: unknown, internalId: string): boolean;
+  finalizeCanonicalIdentity(database: unknown, internalId: string):
+    'FINALIZED' | 'ALREADY_FINALIZED';
   reactivateEmployeeIdentity(database: unknown, internalId: string): void;
 }
 
@@ -358,8 +385,62 @@ const employeeRepository: EmployeeRepository = {
       }
     })();
   },
+  updateCanonicalProjection(database, internalId, projection) {
+    const employee = employeeRepository.load(database, internalId);
+    if (employee === null) {
+      throw new Error(`Active Employee ${internalId} was not found`);
+    }
+    personRepository.update(database, employee.personId, {
+      ...(projection.firstName === undefined
+        ? {}
+        : { firstName: projection.firstName }),
+      ...(projection.lastName === undefined
+        ? {}
+        : { lastName: projection.lastName }),
+      ...(projection.email === undefined ? {} : { email: projection.email }),
+    });
+    employeeRepository.update(database, internalId, {
+      ...(projection.employeeId === undefined
+        ? {}
+        : { employeeId: projection.employeeId }),
+    });
+  },
   finalizeEmployeeAbsence(database, absence) {
-    finalizeEmployeeAbsence(sqliteDatabase(database), absence);
+    requestEmployeeAbsenceFinalization(sqliteDatabase(database), absence);
+  },
+  hasActiveManagedEmployee(database, internalId) {
+    return sqliteDatabase(database).prepare(`
+      SELECT 1
+      FROM employees
+      WHERE manager_employee_id = ? AND deleted_at IS NULL
+      LIMIT 1
+    `).get(internalId) !== undefined;
+  },
+  finalizeCanonicalIdentity(database, internalId) {
+    const sqlite = sqliteDatabase(database);
+    const employee = sqlite.prepare(`
+      SELECT person_id
+      FROM employees
+      WHERE id = ? AND deleted_at IS NULL
+    `).get(internalId) as { person_id: string } | undefined;
+    if (employee === undefined) return 'ALREADY_FINALIZED';
+    sqlite.prepare(`
+      UPDATE employees
+      SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND deleted_at IS NULL
+    `).run(internalId);
+    sqlite.prepare(`
+      UPDATE people
+      SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND deleted_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1
+          FROM employees
+          WHERE person_id = people.id AND deleted_at IS NULL
+        )
+    `).run(employee.person_id);
+    return 'FINALIZED';
   },
   reactivateEmployeeIdentity(database, internalId) {
     const sqlite = sqliteDatabase(database);
@@ -394,7 +475,7 @@ const employeeRepository: EmployeeRepository = {
         'APP_CLIENT: Deactivation requires source mapping identity',
       );
     }
-    finalizeEmployeeAbsence(sqliteDatabase(database), {
+    requestEmployeeAbsenceFinalization(sqliteDatabase(database), {
       internalId: input.internalId,
       sourceExternalId: input.sourceExternalId,
       targetExternalId: input.externalId,
@@ -541,31 +622,18 @@ export function updateCanonicalEmployeeProjection(
   internalId: string,
   projection: EmployeeDesiredProjection,
 ): void {
-  const employee = employeeRepository.load(database, internalId);
-  if (employee === null) {
-    throw new Error(`Active Employee ${internalId} was not found`);
-  }
-  personRepository.update(database, employee.personId, {
-    ...(projection.firstName === undefined
-      ? {}
-      : { firstName: projection.firstName }),
-    ...(projection.lastName === undefined
-      ? {}
-      : { lastName: projection.lastName }),
-    ...(projection.email === undefined ? {} : { email: projection.email }),
-  });
-  employeeRepository.update(database, internalId, {
-    ...(projection.employeeId === undefined
-      ? {}
-      : { employeeId: projection.employeeId }),
-  });
+  employeeRepository.updateCanonicalProjection(
+    database,
+    internalId,
+    projection,
+  );
 }
 
 function sqliteDatabase(database: unknown): EntityPersistenceDatabase {
   return database as EntityPersistenceDatabase;
 }
 
-function finalizeEmployeeAbsence(
+function requestEmployeeAbsenceFinalization(
   database: EntityPersistenceDatabase,
   input: {
     internalId: string;
@@ -573,47 +641,82 @@ function finalizeEmployeeAbsence(
     targetExternalId: string;
   },
 ): void {
-  (database as EmployeeSyncDatabase).sync.executeAtomically(() => {
-    const { hasActiveMappings } = (
-      database as EmployeeSyncDatabase
-    ).sync.execute({
-      kind: 'FINALIZE_DESIRED_ABSENCE',
-      entityId: 'entity-employee',
-      internalId: input.internalId,
-      sourceSystemId: 'system-hr',
-      sourceExternalId: input.sourceExternalId,
-      targetSystemId: 'system-learning',
-      targetExternalId: input.targetExternalId,
-    });
-    const remainingRole = database.prepare(`
-      SELECT 1
-      FROM employees
-      WHERE manager_employee_id = ? AND deleted_at IS NULL
-      LIMIT 1
-    `).get(input.internalId);
-    if (hasActiveMappings || remainingRole !== undefined) return;
-    const employee = database.prepare(`
-      SELECT person_id
-      FROM employees
-      WHERE id = ? AND deleted_at IS NULL
-    `).get(input.internalId) as { person_id: string } | undefined;
-    if (employee === undefined) return;
-    database.prepare(`
-      UPDATE employees
-      SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND deleted_at IS NULL
-    `).run(input.internalId);
-    database.prepare(`
-      UPDATE people
-      SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-        AND deleted_at IS NULL
-        AND NOT EXISTS (
-          SELECT 1
-          FROM employees
-          WHERE person_id = people.id AND deleted_at IS NULL
-        )
-    `).run(employee.person_id);
+  const sync = (database as EmployeeSyncDatabase).sync;
+  sync.applyContribution<EmployeeAbsence, EmployeeAbsenceInvariant>(
+    'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
+    'employee-absence-finalization',
+    input.sourceExternalId,
+    input,
+  );
+}
+
+export function createEmployeeAbsenceFinalizationContribution(
+  context: SyncPersistenceContributionContext,
+): SyncPersistenceContribution<EmployeeAbsence> {
+  const employee = context.entities.getRepository<EmployeeRepository>(
+    'EmployeeRepository',
+  );
+  return defineSyncPersistenceContribution({
+    kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
+    name: 'employee-absence-finalization',
+    inputSchema: employeeAbsenceContributionInputSchema,
+    outcomeSchema: employeeAbsenceContributionOutcomeSchema,
+    plan: (input) => ({
+      finalizeDesiredAbsence: {
+        entityId: 'entity-employee',
+        internalId: input.internalId,
+        sourceSystemId: 'system-hr',
+        sourceExternalId: input.sourceExternalId,
+        targetSystemId: 'system-learning',
+        targetExternalId: input.targetExternalId,
+      },
+    }),
+    verify: (contributionInput, outcome) => {
+      const hasActiveMappings =
+        context.sync.hasActiveSyncMapping(
+          'entity-employee',
+          contributionInput.internalId,
+        );
+      const hasActiveRole =
+        employee.hasActiveManagedEmployee(contributionInput.internalId);
+      if (
+        hasActiveMappings !== outcome.invariant.hasActiveMappings ||
+        hasActiveRole !== outcome.invariant.hasActiveRole
+      ) {
+        throw new Error(
+          'Employee absence contribution outcome did not match durable state',
+        );
+      }
+    },
+    contribute: (contributionInput) => {
+    const hasActiveMappings = context.sync.hasActiveSyncMapping(
+      'entity-employee',
+      contributionInput.internalId,
+    );
+    const hasActiveRole =
+      employee.hasActiveManagedEmployee(contributionInput.internalId);
+    if (hasActiveMappings || hasActiveRole) {
+      return {
+        state: 'RETAINED',
+        invariant: {
+          hasActiveMappings,
+          hasActiveRole,
+        },
+      };
+    }
+    const state =
+      employee.finalizeCanonicalIdentity(contributionInput.internalId);
+    if (state === 'ALREADY_FINALIZED') {
+      return {
+        state: 'ALREADY_FINALIZED',
+        invariant: { hasActiveMappings, hasActiveRole: false },
+      };
+    }
+    return {
+      state: 'FINALIZED',
+      invariant: { hasActiveMappings, hasActiveRole: false },
+    };
+    },
   });
 }
 

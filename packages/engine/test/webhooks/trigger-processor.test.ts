@@ -294,17 +294,17 @@ describe('TriggerProcessor', () => {
         };
       },
     });
-    db.recordDesireObservation({
-      entityId: 'entity-profile',
-      internalId: 'profile-402',
-      sourceSystemId: 'origin',
-      sourceExternalId: '402',
-      targetSystemId: 'destination',
-      observedAt: '2026-11-30T06:00:00.000Z',
-      completeSnapshot: true,
-      desiredSignature: JSON.stringify({
-        email: 'snapshot@example.com',
-      }),
+    db.sync.observeDesire({
+        entityId: 'entity-profile',
+        internalId: 'profile-402',
+        sourceSystemId: 'origin',
+        sourceExternalId: '402',
+        targetSystemId: 'destination',
+        observedAt: '2026-11-30T06:00:00.000Z',
+        completeSnapshot: true,
+        desiredSignature: JSON.stringify({
+          email: 'snapshot@example.com',
+        }),
     });
     const transactionId = insertTrigger('origin', event, {
       data: { id: 402, email: 'webhook@example.com' },
@@ -326,32 +326,36 @@ describe('TriggerProcessor', () => {
   });
 
   it('rejects an incomparable version-kind change for one source record', () => {
-    expect(db.recordDesireObservation({
-      entityId: 'entity-profile',
-      internalId: 'profile-409',
-      sourceSystemId: 'origin',
-      sourceExternalId: '409',
-      targetSystemId: 'destination',
-      sourceVersion: { kind: 'integer', value: '5' },
-      observedAt: '2026-11-29T06:00:00.000Z',
-      completeSnapshot: false,
-      desiredSignature: 'integer-version',
-    }).accepted).toBe(true);
+    expect(db.sync.observeDesire({
+        entityId: 'entity-profile',
+        internalId: 'profile-409',
+        sourceSystemId: 'origin',
+        sourceExternalId: '409',
+        targetSystemId: 'destination',
+        sourceVersion: { kind: 'integer', value: '5' },
+        observedAt: '2026-11-29T06:00:00.000Z',
+        completeSnapshot: false,
+        desiredSignature: 'integer-version',
+      }).desireObservation.accepted).toBe(true);
 
-    expect(db.recordDesireObservation({
-      entityId: 'entity-profile',
-      internalId: 'profile-409',
-      sourceSystemId: 'origin',
-      sourceExternalId: '409',
-      targetSystemId: 'destination',
-      sourceVersion: {
-        kind: 'timestamp',
-        value: '2026-11-30T06:00:00.000Z',
-      },
-      observedAt: '2026-11-30T06:00:00.000Z',
-      completeSnapshot: false,
-      desiredSignature: 'timestamp-version',
-    })).toEqual({ accepted: false, generation: 1, superseded: false });
+    expect(db.sync.observeDesire({
+        entityId: 'entity-profile',
+        internalId: 'profile-409',
+        sourceSystemId: 'origin',
+        sourceExternalId: '409',
+        targetSystemId: 'destination',
+        sourceVersion: {
+          kind: 'timestamp',
+          value: '2026-11-30T06:00:00.000Z',
+        },
+        observedAt: '2026-11-30T06:00:00.000Z',
+        completeSnapshot: false,
+        desiredSignature: 'timestamp-version',
+      }).desireObservation).toEqual({
+      accepted: false,
+      generation: 1,
+      superseded: false,
+    });
     expect(db.prepare(`
       SELECT source_version_kind, source_version
       FROM desire_observations
@@ -689,7 +693,7 @@ describe('TriggerProcessor', () => {
     });
 
     const brokenLogger = new TARLogger();
-    brokenLogger.logActionSet = () => {
+    brokenLogger.completeTriggerProcessing = () => {
       throw new Error('Action persistence unavailable');
     };
 

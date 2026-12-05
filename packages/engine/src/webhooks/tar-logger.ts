@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { AppPersistence } from '../persistence/database.js';
+import type {
+  CompleteSyncTriggerProcessingInput,
+} from '../contracts/sync-persistence.js';
 import {
   TriggerLogError,
   type ActionDefinition,
@@ -40,11 +43,14 @@ export class TARLogger {
     transactionId: string,
     actions: readonly ActionDefinition[],
   ): void {
-    db.sync.execute({
-      kind: 'RECORD_SYNC_ACTION_SET',
-      transactionId,
-      actions,
-    });
+    db.tar.logActionSet(transactionId, actions);
+  }
+
+  public completeTriggerProcessing(
+    db: AppPersistence,
+    input: CompleteSyncTriggerProcessingInput,
+  ): void {
+    db.sync.completeTriggerProcessing(input);
   }
 
   public logTrigger(

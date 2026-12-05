@@ -29,6 +29,9 @@ import {
 } from './entity-persistence.js';
 import { functionSchema } from './schema-helpers.js';
 import { syncScheduleDefinitionSchema } from './sync-schedule.js';
+import type {
+  SyncPersistenceContributionsFactory,
+} from './sync-persistence.js';
 
 export * from './contract-registry.js';
 export * from './contract-schemas.js';
@@ -150,6 +153,10 @@ const hostContributionSchema = z
     syncBootstrapProcessModule: z.string().trim().min(1).optional(),
     syncProcessModule: z.string().trim().min(1).optional(),
     syncSchedules: z.array(syncScheduleDefinitionSchema).readonly().optional(),
+    syncPersistenceContributions:
+      functionSchema<SyncPersistenceContributionsFactory>(
+        'must be a function',
+      ).optional(),
     mappingSystemIds: z.record(nameSchema, nameSchema).default({}),
   })
   .strict();
@@ -223,6 +230,12 @@ export function getEntityPersistenceContribution(
     materializers: contribution.materializers,
     mappingSystemIds: contribution.mappingSystemIds,
   });
+}
+
+export function getSyncPersistenceContributionsFactory(
+  contribution: HostContribution,
+): SyncPersistenceContributionsFactory | undefined {
+  return contribution.syncPersistenceContributions;
 }
 
 function validateContributionReferences(

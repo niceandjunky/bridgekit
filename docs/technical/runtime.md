@@ -132,12 +132,14 @@ review, refresh, or activation intent with that revision and the exact Poll Run
 evidence identities; stale operator work is rejected rather than reconciled by
 the presentation layer.
 
-Normal Sync Processes use the same state owner for Poll Run,
+Normal Sync Processes use the same Sync persistence module for Poll Run,
 Reconciliation Run, desired projection, Action-desire linkage, Trigger
-recording, phase, and completion intent. Client Project code retains concrete
-identity and mapping semantics and submits their required lifecycle intent
-through explicit Sync commands. It does not coordinate inherited persistence
-lifecycle primitives for those operations.
+recording, phase, and completion intent. The module owns primitive
+coordination, durable-state checks, and revisioned command results. Client
+Project code retains concrete identity and mapping semantics and submits the
+required lifecycle intent through explicit Sync commands or focused module
+reads. It does not coordinate lifecycle primitives or hold separate polling,
+reconciliation, Bootstrap, or Sync Process persistence ports.
 
 ### Select the run and snapshots
 
@@ -282,7 +284,10 @@ preserves operator enablement intent across policy and Bootstrap transitions.
 The Engine owns this generic policy contract and gate; a Client Project owns the
 concrete Sync Process, policy selection, and entity-specific activation
 contribution. The concrete HR Employee process declares `required-once` and
-consumes its claim with an HR-only snapshot; duplicate-safe reconciliation
+consumes its claim with an HR-only snapshot. Its aggregate reconciliation,
+Sync Process, and absence-finalization operations enter through registered,
+typed contributions; each returns semantic state and durable invariants verified
+by the one Sync persistence module. Duplicate-safe reconciliation
 completes a run as `COMPLETE` or `PARTIAL` according to planned Actions and
 manual-review outcomes.
 

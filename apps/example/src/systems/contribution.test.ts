@@ -18,6 +18,40 @@ const personEmployeeRegistry = createContractRegistry(
 );
 
 describe('System contribution registry', () => {
+  it('declares all domain Sync persistence contributions once', () => {
+    const sync = {};
+    const entities = {
+      getRepository: () => ({}),
+    };
+    const context = { sync, entities } as never;
+    const composition =
+      bridgekitSystemContribution.syncPersistenceContributions!(
+        context,
+      );
+
+    expect(Object.keys(context)).toEqual(['sync', 'entities']);
+    expect(context).not.toHaveProperty('prepare');
+    expect(context).not.toHaveProperty('exec');
+    expect(context).not.toHaveProperty('transaction');
+    expect(composition.contributions?.map(({ kind, name }) => ({
+      kind,
+      name,
+    }))).toEqual([
+      {
+        kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+        name: 'employee-reconciliation',
+      },
+      {
+        kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
+        name: 'hr-employees-learning-process',
+      },
+      {
+        kind: 'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
+        name: 'employee-absence-finalization',
+      },
+    ]);
+  });
+
   it('requires update payloads after worker contract serialization', () => {
     const operationRegistry = createPersonEmployeeActionOperationRegistry();
     const registries = [

@@ -78,26 +78,97 @@ export {
   validateHostDriverContributions,
 } from './contracts/host-contribution.js';
 export type * from './contracts/host-contribution.js';
-export type * from './contracts/polling-persistence.js';
 
 export {
   ProcessReactionRegistry,
   registerProcessReactionContributions,
 } from './contracts/process-reaction.js';
 export type * from './contracts/process-reaction.js';
-export type * from './contracts/reconciliation-persistence.js';
 export {
+  defineSyncPersistenceContribution,
   SyncBootstrapInspectionError,
   SyncPersistenceCommandError,
 } from './contracts/sync-persistence.js';
-export type * from './contracts/sync-persistence.js';
+export type {
+  PollingRecord,
+  PollingSystemRegistration,
+  PollingEntityRegistration,
+  ReconciliationState,
+  PersistedSyncLog,
+  ReconciliationMappingUpdate,
+  ReconciliationDesiredProjection,
+  SyncBootstrapOutcome,
+  SyncBootstrapRecordOutcome,
+  SyncBootstrapCounts,
+  SyncBootstrapReviewDecision,
+  SyncBootstrapReviewContext,
+  SyncBootstrapPairing,
+  ApproveBootstrapMappingInput,
+  ClassifyBootstrapTargetOnlyInput,
+  ActivateBootstrapReviewInput,
+  ActivatedBootstrapReview,
+  SyncBootstrapDeliveryStatus,
+  SyncBootstrapActivationRecordResult,
+  SyncBootstrapActivationResult,
+  SyncBootstrapActivationProcess,
+  SyncBootstrapActivationRecord,
+  SyncBootstrapActivationPlan,
+  SyncBootstrapActivationAction,
+  TriggerProvenance,
+  RecordSyncBootstrapActivationInput,
+  SyncBootstrapReport,
+  SyncBootstrapRefreshInput,
+  SyncBootstrapRefreshProcess,
+  PersistedSyncBootstrapRun,
+  PersistedSyncBootstrapSnapshots,
+  SyncBootstrapInspectionRun,
+  SyncBootstrapInspectionReviewCounts,
+  SyncBootstrapInspectionReviewCase,
+  SyncBootstrapInspectionSchedule,
+  BeginSyncBootstrapInput,
+  BootstrapMappingDecisionResult,
+  AcquirePollingInput,
+  ApplySyncContributionCommandKind,
+  ApplySyncContributionCommand,
+  SyncPersistenceContributionOutcome,
+  SyncPersistenceContributionPlan,
+  SyncPersistenceContributionRegistration,
+  SyncPersistenceContributionContext,
+  SyncPersistenceContributionsFactory,
+  SyncPersistenceContributionEffect,
+  SyncPersistenceContributionEffectResult,
+  SyncPersistenceContributionPlanIterator,
+  SyncPersistenceContributionExecution,
+  SyncPersistenceContributionDefinition,
+  SyncPersistenceContribution,
+  SyncPersistenceCommandErrorCode,
+  SyncPersistenceBootstrapInspection,
+  InspectSyncBootstrapInput,
+  SyncPersistenceOccurrenceResult,
+  SyncPersistenceContributionCommandResult,
+  SyncPersistenceDesireObservationResult,
+  SyncPersistencePollingResult,
+  SyncProcessContributionEvidence,
+  ReconciliationContributionEvidence,
+  SyncPersistenceAbsentProjection,
+  SyncPersistenceAbsentProjectionsResult,
+  SyncPersistenceFinalizedAbsenceResult,
+  SyncTriggerDesireEffect,
+  CompleteSyncTriggerProcessingInput,
+  SyncBootstrapActivationContributionEffects,
+  SyncBootstrapActivationContribution,
+  SyncBootstrapActivationContributionContext,
+  SyncPersistenceContributions,
+  SyncPersistenceModule,
+  SyncPersistenceConnection,
+  SyncPersistenceBootstrapRefreshInspection,
+} from './contracts/sync-persistence.js';
 
 export {
-  openReadOnlySyncBootstrapInspection,
-  openSyncBootstrapOperatorPersistence,
+  openSyncPersistence,
 } from './persistence/database.js';
 export type {
-  SyncBootstrapOperatorPersistence,
+  OpenedSyncPersistence,
 } from './persistence/database.js';
 
 export {

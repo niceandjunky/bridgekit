@@ -28,6 +28,7 @@ import {
   bridgekitSyncSchedules,
 } from '../../registry.js';
 import {
+  bridgekitSystemContribution,
   createBridgekitProcessReactionRegistry,
 } from '../../contribution.js';
 import {
@@ -56,9 +57,13 @@ function initializeDatabase(
     databasePath,
     contractRegistry,
     entityPersistence,
-    (database) => ({
+    (context) => ({
       bootstrapActivation:
-        createEmployeeBootstrapActivationContribution(database),
+        createEmployeeBootstrapActivationContribution(context),
+      contributions:
+        bridgekitSystemContribution.syncPersistenceContributions!(
+          context,
+        ).contributions,
     }),
   );
 }
@@ -1435,7 +1440,7 @@ describe('HR Employee bootstrap activation', () => {
         SET status = 'SUCCESS'
         WHERE transaction_id = ?
       `).run(triggerId);
-      database.updateSyncProcessDeliveryStatus(triggerId);
+      database.sync.updateDeliveryStatus(triggerId);
       expect(database.prepare(`
         SELECT phase
         FROM sync_runs

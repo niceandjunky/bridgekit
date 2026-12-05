@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ZodError } from 'zod';
 import type { AppPersistence } from '../persistence/database.js';
+import type {
+  CompleteSyncTriggerProcessingInput,
+  SyncTriggerDesireEffect,
+} from '../contracts/sync-persistence.js';
 import { isAppClientError, type AppClient } from './app-client.js';
 import { TARLogger } from './tar-logger.js';
 import type {
@@ -169,6 +173,9 @@ export class TriggerProcessor {
     }
 
     this.db.transaction(() => {
+      const mappings: Array<
+        CompleteSyncTriggerProcessingInput['mappings'][number]
+      > = [];
       const persistedActions = actions.flatMap(({ operation, ...action }) => {
         const {
           projectionIntent,
@@ -222,8 +229,7 @@ export class TriggerProcessor {
         if (desire?.accepted === false) return [];
 
         for (const intent of mappingRekeyIntents ?? []) {
-          this.db.sync.execute({
-            kind: 'REPLACE_MAPPING',
+          mappings.push({
             entityId: String(intent.entityId),
             internalId: String(intent.internalId),
             systemId: this.entityPersistence.mappingSystemId(intent.system),
@@ -232,8 +238,7 @@ export class TriggerProcessor {
         }
         if (persistableOperation.materializationIntent && internalId) {
           const intent = persistableOperation.materializationIntent;
-          this.db.sync.execute({
-            kind: 'REPLACE_MAPPING',
+          mappings.push({
             entityId: intent.entityId,
             internalId,
             systemId: this.entityPersistence.mappingSystemId(
@@ -261,46 +266,42 @@ export class TriggerProcessor {
           },
         }];
       });
-      this.tarLogger.logActionSet(
-        this.db,
-        trigger.transactionId,
-        persistedActions.map(({
-          operation,
-          ...action
-        }) => ({
-          ...action,
-          operation: operation.operation,
-          transformedPayload: operation.payload,
-          ...(operation.targetId !== undefined
-            ? { targetId: operation.targetId }
-            : {}),
-          ...(operation.mappingIntent &&
-          'internalId' in operation.mappingIntent
-            ? { mappingIntent: operation.mappingIntent }
-            : {}),
-          ...(operation.dependencyActionIndexes
-            ? {
-                dependencyActionIndexes:
-                  operation.dependencyActionIndexes,
-              }
-            : {}),
-        })),
-      );
+      const actionSet = persistedActions.map(({
+        operation,
+        ...action
+      }) => ({
+        ...action,
+        operation: operation.operation,
+        transformedPayload: operation.payload,
+        ...(operation.targetId !== undefined
+          ? { targetId: operation.targetId }
+          : {}),
+        ...(operation.mappingIntent &&
+        'internalId' in operation.mappingIntent
+          ? { mappingIntent: operation.mappingIntent }
+          : {}),
+        ...(operation.dependencyActionIndexes
+          ? {
+              dependencyActionIndexes:
+                operation.dependencyActionIndexes,
+            }
+          : {}),
+      }));
+      const desires: SyncTriggerDesireEffect[] = [];
       for (const action of persistedActions) {
         if (action.desire === undefined) continue;
         if (action.desire.observed) {
-          this.db.sync.execute({
-            kind: 'LINK_ACTION_TO_DESIRE',
+          desires.push({
+            observed: true,
+            actionIndex: action.actionIndex,
             identity: {
-              transactionId: trigger.transactionId,
-              actionIndex: action.actionIndex,
               ...action.desire,
+              internalId: action.desire.internalId as string,
             },
           });
         } else {
-          this.db.sync.execute({
-            kind: 'LINK_ACTION_TO_CURRENT_DESIRE',
-            transactionId: trigger.transactionId,
+          desires.push({
+            observed: false,
             actionIndex: action.actionIndex,
             entityId: action.desire.entityId,
             internalId: action.desire.internalId,
@@ -308,14 +309,11 @@ export class TriggerProcessor {
           });
         }
       }
-      this.tarLogger.updateTriggerStatus(
-        this.db,
-        trigger.transactionId,
-        'processed',
-      );
-      this.db.sync.execute({
-        kind: 'COMPLETE_SYNC_PROCESS',
+      this.tarLogger.completeTriggerProcessing(this.db, {
         transactionId: trigger.transactionId,
+        mappings,
+        actions: actionSet,
+        desires,
       });
     })();
   }
@@ -372,9 +370,7 @@ export class TriggerProcessor {
     }
     const targetSystemId =
       this.entityPersistence.mappingSystemId(action.targetSystem);
-    const { desireObservation: observed } = this.db.sync.execute({
-      kind: 'RECORD_DESIRE_OBSERVATION',
-      observation: {
+    const { desireObservation: observed } = this.db.sync.observeDesire({
         entityId,
         internalId,
         sourceSystemId,
@@ -386,8 +382,7 @@ export class TriggerProcessor {
         observedAt: new Date().toISOString(),
         completeSnapshot: false,
         desiredSignature: JSON.stringify(trigger.payload),
-      },
-    });
+      });
     return {
       ...observed,
       observed: true,
