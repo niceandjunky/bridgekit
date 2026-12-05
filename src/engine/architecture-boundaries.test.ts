@@ -22,14 +22,6 @@ const syncPersistenceContractPath = path.join(
   enginePackageSourceRoot,
   'contracts/sync-persistence.ts',
 );
-const primitiveSyncCommandKinds = collectPrimitiveSyncCommandKinds(
-  readFileSync(syncPersistenceContractPath, 'utf8'),
-);
-const primitiveSyncCommandPrefixes = [
-  'APPLY_',
-  ...[...primitiveSyncCommandKinds].map((kind) =>
-    `${kind.split('_')[0]!}_`),
-];
 
 interface SourceModule {
   relativePath: string;
@@ -161,43 +153,56 @@ function hasPrimitiveSyncContributionDispatch(contents: string): boolean {
   return found;
 }
 
-function collectPrimitiveSyncCommandKinds(contents: string): Set<string> {
-  const sourceFile = ts.createSourceFile(
-    'sync-persistence.ts',
-    contents,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
+function collectPrimitiveSyncCommandKinds(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+): Set<string> {
+  const sourceFile = program.getSourceFile(syncPersistenceContractPath);
+  if (sourceFile === undefined) {
+    throw new Error('Missing Sync persistence contract source');
+  }
+  const commandAlias = sourceFile.statements.find(
+    (statement): statement is ts.TypeAliasDeclaration =>
+      ts.isTypeAliasDeclaration(statement)
+      && statement.name.text === 'SyncPersistenceCommand',
   );
+  if (commandAlias === undefined) {
+    throw new Error('Missing SyncPersistenceCommand type');
+  }
+  const commandType = checker.getTypeFromTypeNode(commandAlias.type);
   const kinds = new Set<string>();
 
-  function visit(node: ts.Node): void {
-    if (
-      ts.isPropertySignature(node)
-      && ts.isIdentifier(node.name)
-      && node.name.text === 'kind'
-      && node.type !== undefined
-    ) {
-      collectStringLiterals(node.type);
+  for (const member of commandType.isUnion()
+    ? commandType.types
+    : [commandType]) {
+    const kindProperty = checker.getPropertyOfType(member, 'kind');
+    if (kindProperty === undefined) {
+      throw new Error('Sync persistence command has no kind discriminant');
     }
-    ts.forEachChild(node, visit);
+    const kindType = checker.getTypeOfSymbolAtLocation(
+      kindProperty,
+      commandAlias,
+    );
+    collectStringLiteralTypes(kindType);
   }
 
-  function collectStringLiterals(node: ts.Node): void {
-    if (ts.isIndexedAccessTypeNode(node)) {
+  function collectStringLiteralTypes(type: ts.Type): void {
+    if (type.isUnion()) {
+      for (const member of type.types) {
+        collectStringLiteralTypes(member);
+      }
       return;
     }
-    if (
-      ts.isLiteralTypeNode(node)
-      && ts.isStringLiteral(node.literal)
-    ) {
-      kinds.add(node.literal.text);
+    if (type.flags & ts.TypeFlags.StringLiteral) {
+      kinds.add((type as ts.StringLiteralType).value);
       return;
     }
-    ts.forEachChild(node, collectStringLiterals);
+    throw new Error(
+      `Sync persistence command kind is not a string literal: ` +
+        checker.typeToString(type),
+    );
   }
 
-  visit(sourceFile);
   return kinds;
 }
 
@@ -326,6 +331,15 @@ const engineTypeScriptProgram = ts.createProgram(
   parsedEngineConfiguration.options,
 );
 const engineTypeScriptChecker = engineTypeScriptProgram.getTypeChecker();
+const primitiveSyncCommandKinds = collectPrimitiveSyncCommandKinds(
+  engineTypeScriptProgram,
+  engineTypeScriptChecker,
+);
+const primitiveSyncCommandPrefixes = [
+  'APPLY_',
+  ...[...primitiveSyncCommandKinds].map((kind) =>
+    `${kind.split('_')[0]!}_`),
+];
 
 beforeAll(() => {
   execFileSync(
