@@ -6,10 +6,13 @@ import { z } from 'zod';
 import {
   openSyncPersistence,
   SyncBootstrapOperatorService,
+  SyncScheduleOperatorService,
   type SyncBootstrapCases,
+  type BootstrapMappingDecisionResult,
   type SyncBootstrapOperatorActivation,
   type SyncBootstrapRefresh,
   type SyncBootstrapStatus,
+  type SyncScheduleInspection,
 } from '@niceandjunky/bridgekit-engine';
 import {
   validateAppSqliteConnection,
@@ -31,7 +34,6 @@ import {
   createEmployeeBootstrapActivationContribution,
 } from '../systems/app/sync/employee-bootstrap.js';
 
-const PROCESS_NAME = 'hr-employees-learning';
 const selectedRunOptionsSchema = z.object({
   bootstrapRunId: z.string().trim().min(1).optional(),
   revision: z.string().trim().min(1).optional(),
@@ -77,38 +79,38 @@ export interface BootstrapCliIo {
 }
 
 const USAGE = [
-  'Usage: bootstrap <command> [--bootstrap-run-id <id>]',
-  '       bootstrap refresh (--source | --target) ' +
-    '[--bootstrap-run-id <id>]',
-  '       bootstrap apply --source-snapshot-id <id> ' +
+  'Usage: sync schedule (inspect | enable | disable | run-now) ' +
+    '--process <name> [--json]',
+  '       sync schedule disable --process <name> --confirm [--json]',
+  '       sync bootstrap (status | cases) --process <name> ' +
+    '[--bootstrap-run-id <id>] [--json]',
+  '       sync bootstrap refresh --process <name> (--source | --target) ' +
+    '[--bootstrap-run-id <id>] [--json]',
+  '       sync bootstrap apply --process <name> --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --maximum-snapshot-age-ms <ms> ' +
     '--reviewer <identity> --reason <text> --confirm ' +
     '[--revision <revision>] ' +
-    '[--bootstrap-run-id <id>]',
-  '       bootstrap approve --source-system-record-id <id> ' +
+    '[--bootstrap-run-id <id>] [--json]',
+  '       sync bootstrap approve --process <name> ' +
+    '--source-system-record-id <id> ' +
     '--target-system-record-id <id> --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
-    '[--revision <revision>]',
-  '       bootstrap reject --source-system-record-id <id> ' +
+    '[--revision <revision>] [--json]',
+  '       sync bootstrap reject --process <name> ' +
+    '--source-system-record-id <id> ' +
     '--target-system-record-id <id> --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
-    '[--revision <revision>]',
-  '       bootstrap classify --target-system-record-id <id> ' +
+    '[--revision <revision>] [--json]',
+  '       sync bootstrap classify --process <name> ' +
+    '--target-system-record-id <id> ' +
     '--classification UNMANAGED --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
-    '[--revision <revision>]',
+    '[--revision <revision>] [--json]',
   '',
-  'Commands:',
-  '  status  Show the selected Sync Bootstrap run',
-  '  cases   List the selected run\'s current review cases',
-  '  refresh Repoll one snapshot and recalculate the selected run',
-  '  apply   Activate the selected run after explicit confirmation',
-  '  approve Approve an exact source-to-target pairing',
-  '  reject  Reject an exact source-to-target pairing',
-  '  classify Mark a target-only record as UNMANAGED',
-  '',
-  'Without --bootstrap-run-id the latest hr-employees-learning run',
-  '(by started_at, then row order) is selected.',
+  'Schedule commands inspect, enable, disable, or durably request work for ' +
+    'the explicitly named registered process.',
+  'Bootstrap commands require the same explicit process name. Without ' +
+    '--bootstrap-run-id, the latest run for that process is selected.',
 ].join('\n');
 
 function errorMessage(error: unknown): string {
@@ -241,6 +243,55 @@ function formatBootstrapActivation(
   ].join('\n');
 }
 
+function formatScheduleInspection(result: SyncScheduleInspection): string {
+  const recurrence = result.recurrence.type === 'hourly'
+    ? `hourly at minute ${result.recurrence.minute}`
+    : `daily at ${result.recurrence.localTime}`;
+  return [
+    `Sync Schedule ${result.processName}`,
+    `  Enabled:          ${result.enabled ? 'yes' : 'no'}`,
+    `  Recurrence:       ${recurrence} (${result.timeZone})`,
+    `  Due:              ${result.due ? 'yes' : 'no'}`,
+    `  Next due at:      ${result.nextDueAt}`,
+    `  Active Sync Run:  ${result.activeRunId ?? '(none)'}`,
+    `  Bootstrap gate:   ${result.bootstrapGate.required
+      ? `${result.bootstrapGate.policy} (required)`
+      : `${result.bootstrapGate.policy} (clear)`}`,
+  ].join('\n');
+}
+
+function emitSuccess(
+  io: BootstrapCliIo,
+  json: boolean,
+  command: string,
+  processName: string,
+  result: unknown,
+  human: string,
+): void {
+  io.out(json
+    ? JSON.stringify({ ok: true, command, processName, result })
+    : human);
+}
+
+function emitFailure(
+  io: BootstrapCliIo,
+  json: boolean,
+  error: unknown,
+  command?: string,
+): void {
+  const message = errorMessage(error);
+  io.error(json
+    ? JSON.stringify({
+        ok: false,
+        ...(command === undefined ? {} : { command }),
+        error: message,
+      })
+    : message);
+  if (!json) {
+    io.error(USAGE);
+  }
+}
+
 function refreshSystemRegistry(snapshot: 'source' | 'target') {
   const systemName = snapshot === 'source' ? 'hr' : 'learning';
   const app = bridgekitSystemRegistry.app;
@@ -256,12 +307,14 @@ function refreshSystemRegistry(snapshot: 'source' | 'target') {
   };
 }
 
-export async function runBootstrapCli(
+export async function runSyncCli(
   argv: readonly string[],
   environment: Readonly<Record<string, string | undefined>>,
   io: BootstrapCliIo,
 ): Promise<number> {
+  let group: string | undefined;
   let command: string | undefined;
+  let processName: string | undefined;
   let bootstrapRunId: string | undefined;
   let revision: string | undefined;
   let refreshSource: boolean;
@@ -275,6 +328,7 @@ export async function runBootstrapCli(
   let targetSnapshotId: string | undefined;
   let maximumSnapshotAgeMs: string | undefined;
   let confirmApply: boolean;
+  let jsonOutput = argv.includes('--json');
   try {
     const parsed = parseArgs({
       args: [...argv],
@@ -292,10 +346,18 @@ export async function runBootstrapCli(
         reviewer: { type: 'string' },
         reason: { type: 'string' },
         classification: { type: 'string' },
+        process: { type: 'string' },
+        json: { type: 'boolean' },
       },
       allowPositionals: true,
     });
-    command = parsed.positionals[0];
+    group = parsed.positionals[0];
+    command = parsed.positionals[1];
+    if (parsed.positionals.length > 2) {
+      throw new Error(`Unexpected argument: ${parsed.positionals[2]}`);
+    }
+    processName = parsed.values.process;
+    jsonOutput = parsed.values.json === true;
     bootstrapRunId = parsed.values['bootstrap-run-id'];
     revision = parsed.values.revision;
     refreshSource = parsed.values.source === true;
@@ -310,36 +372,125 @@ export async function runBootstrapCli(
     reason = parsed.values.reason;
     classification = parsed.values.classification;
   } catch (error) {
-    io.error(errorMessage(error));
-    io.error(USAGE);
+    emitFailure(io, jsonOutput, error);
     return 1;
   }
-  if (command !== 'status' &&
-      command !== 'cases' &&
-      command !== 'refresh' &&
-      command !== 'apply' &&
-      command !== 'approve' &&
-      command !== 'reject' &&
-      command !== 'classify') {
-    io.error(command === undefined
-      ? 'A command is required'
-      : `Unknown command: ${command}`);
-    io.error(USAGE);
+  if (group !== 'schedule' && group !== 'bootstrap') {
+    emitFailure(
+      io,
+      jsonOutput,
+      group === undefined
+        ? 'A schedule or bootstrap command group is required'
+        : `Unknown command group: ${group}; expected schedule or bootstrap`,
+    );
     return 1;
   }
-  if (command === 'apply' && !confirmApply) {
-    io.error('bootstrap apply requires --confirm');
-    io.error(USAGE);
+  const validCommands = group === 'schedule'
+    ? ['inspect', 'enable', 'disable', 'run-now']
+    : [
+        'status', 'cases', 'refresh', 'apply', 'approve', 'reject',
+        'classify',
+      ];
+  if (command === undefined || !validCommands.includes(command)) {
+    emitFailure(
+      io,
+      jsonOutput,
+      command === undefined
+        ? `A ${group} command is required`
+        : `Unknown ${group} command: ${command}`,
+    );
     return 1;
   }
-  if (command === 'refresh' && refreshSource === refreshTarget) {
-    io.error('bootstrap refresh requires exactly one of --source or --target');
-    io.error(USAGE);
+  const selectedProcess = processName?.trim();
+  if (selectedProcess === undefined || selectedProcess.length === 0) {
+    emitFailure(
+      io,
+      jsonOutput,
+      `sync ${group} ${command} requires --process <name>`,
+    );
+    return 1;
+  }
+  const commandName = `${group} ${command}`;
+  if (group === 'bootstrap' && command === 'apply' && !confirmApply) {
+    emitFailure(io, jsonOutput, 'bootstrap apply requires --confirm');
+    return 1;
+  }
+  if (group === 'schedule' && command === 'disable' && !confirmApply) {
+    emitFailure(io, jsonOutput, 'schedule disable requires --confirm');
+    return 1;
+  }
+  if (group === 'bootstrap' &&
+      command === 'refresh' &&
+      refreshSource === refreshTarget) {
+    emitFailure(
+      io,
+      jsonOutput,
+      'bootstrap refresh requires exactly one of --source or --target',
+    );
     return 1;
   }
 
   try {
     const appDatabaseOptions = resolveAppDatabaseOptions(environment);
+    if (group === 'schedule') {
+      const persistence = openSyncPersistence({
+        ...appDatabaseOptions,
+        readonly: command === 'inspect',
+      });
+      try {
+        const service = new SyncScheduleOperatorService(persistence);
+        if (command === 'inspect') {
+          const result = service.inspect(selectedProcess);
+          emitSuccess(
+            io,
+            jsonOutput,
+            commandName,
+            selectedProcess,
+            result,
+            formatScheduleInspection(result),
+          );
+          return 0;
+        }
+        if (command === 'enable') {
+          const result = service.enable(selectedProcess);
+          emitSuccess(
+            io,
+            jsonOutput,
+            commandName,
+            selectedProcess,
+            result,
+            formatScheduleInspection(result),
+          );
+          return 0;
+        }
+        if (command === 'disable') {
+          const result = service.disable(selectedProcess);
+          emitSuccess(
+            io,
+            jsonOutput,
+            commandName,
+            selectedProcess,
+            result,
+            formatScheduleInspection(result),
+          );
+          return 0;
+        }
+        const result = service.runNow(selectedProcess);
+        emitSuccess(
+          io,
+          jsonOutput,
+          commandName,
+          selectedProcess,
+          result,
+          `Accepted Sync Run ${result.runId}\n` +
+            `  Trigger:      ${result.triggerId}\n` +
+            `  Occurrence:   ${result.scheduledOccurrenceAt}`,
+        );
+        return 0;
+      } finally {
+        persistence.close();
+      }
+    }
     const selectedRun = selectedRunOptionsSchema.parse({
       bootstrapRunId,
       revision,
@@ -374,9 +525,19 @@ export async function runBootstrapCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        io.out(formatBootstrapActivation(
-          service.activate(PROCESS_NAME, input, selectedCommandOptions),
-        ));
+        const result = service.activate(
+          selectedProcess,
+          input,
+          selectedCommandOptions,
+        );
+        emitSuccess(
+          io,
+          jsonOutput,
+          commandName,
+          selectedProcess,
+          result,
+          formatBootstrapActivation(result),
+        );
         return 0;
       } finally {
         persistence.close();
@@ -418,59 +579,76 @@ export async function runBootstrapCli(
       try {
         const service = new SyncBootstrapOperatorService(persistence);
         let bootstrapRunIdAfterReview: string;
+        let reviewResult: BootstrapMappingDecisionResult | undefined;
         if (parsedReview.kind === 'classification') {
           const input = parsedReview.input;
           service.classifyTargetOnly(
-            PROCESS_NAME,
+            selectedProcess,
             input,
             selectedCommandOptions,
           );
-          const status = service.getStatus(PROCESS_NAME, selectedRunOptions);
-          bootstrapRunIdAfterReview = status.bootstrapRunId;
-          io.out(
-            `Classified target-only record ${input.targetSystemRecordId} ` +
-              'as UNMANAGED',
+          const status = service.getStatus(
+            selectedProcess,
+            selectedRunOptions,
           );
+          bootstrapRunIdAfterReview = status.bootstrapRunId;
         } else {
           const input = parsedReview.input;
-          const result = command === 'approve'
+          reviewResult = command === 'approve'
             ? service.approvePairing(
-                PROCESS_NAME,
+                selectedProcess,
                 input,
                 selectedCommandOptions,
               )
             : service.rejectPairing(
-                PROCESS_NAME,
+                selectedProcess,
                 input,
                 selectedCommandOptions,
               );
           bootstrapRunIdAfterReview = service.getStatus(
-            PROCESS_NAME,
+            selectedProcess,
             selectedRunOptions,
           ).bootstrapRunId;
-          io.out(
-            `${command === 'approve' ? 'Approved' : 'Rejected'} pairing ` +
-              `${result.sourceSystemRecordId} -> ` +
-              result.targetSystemRecordId,
-          );
-          for (const pairing of result.remainingPairings) {
-            io.out(
-              `Pairing decision required: ` +
-                `${pairing.sourceSystemRecordId} -> ` +
-                pairing.targetSystemRecordId,
-            );
-          }
         }
-        io.out(formatBootstrapStatus(
-          service.getStatus(PROCESS_NAME, {
-            bootstrapRunId: bootstrapRunIdAfterReview,
-          }),
-        ));
-        io.out(formatBootstrapCases(
-          service.listCases(PROCESS_NAME, {
-            bootstrapRunId: bootstrapRunIdAfterReview,
-          }),
-        ));
+        const status = service.getStatus(selectedProcess, {
+          bootstrapRunId: bootstrapRunIdAfterReview,
+        });
+        const cases = service.listCases(selectedProcess, {
+          bootstrapRunId: bootstrapRunIdAfterReview,
+        });
+        const humanLines = parsedReview.kind === 'classification'
+          ? [
+              `Classified target-only record ` +
+                `${parsedReview.input.targetSystemRecordId} as UNMANAGED`,
+              formatBootstrapStatus(status),
+              formatBootstrapCases(cases),
+            ]
+          : [
+              `${command === 'approve' ? 'Approved' : 'Rejected'} pairing ` +
+                `${parsedReview.input.sourceSystemRecordId} -> ` +
+                parsedReview.input.targetSystemRecordId,
+                ...(reviewResult === undefined
+                  ? []
+                  : reviewResult.remainingPairings.map((pairing) =>
+                      `Pairing decision required: ` +
+                        `${pairing.sourceSystemRecordId} -> ` +
+                        pairing.targetSystemRecordId)),
+              formatBootstrapStatus(status),
+              formatBootstrapCases(cases),
+            ];
+        emitSuccess(
+          io,
+          jsonOutput,
+          commandName,
+          selectedProcess,
+          {
+            review: parsedReview.input,
+            ...(reviewResult === undefined ? {} : { reviewResult }),
+            status,
+            cases,
+          },
+          humanLines.join('\n'),
+        );
         return 0;
       } finally {
         persistence.close();
@@ -497,11 +675,19 @@ export async function runBootstrapCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        io.out(formatBootstrapRefresh(await service.refresh(
-          PROCESS_NAME,
+        const result = await service.refresh(
+          selectedProcess,
           snapshot,
           selectedRunOptions,
-        )));
+        );
+        emitSuccess(
+          io,
+          jsonOutput,
+          commandName,
+          selectedProcess,
+          result,
+          formatBootstrapRefresh(result),
+        );
         return 0;
       } finally {
         persistence.close();
@@ -518,20 +704,43 @@ export async function runBootstrapCli(
     try {
       const service = new SyncBootstrapOperatorService(persistence);
       if (command === 'status') {
-        io.out(formatBootstrapStatus(
-          service.getStatus(PROCESS_NAME, selectedRunOptions),
-        ));
+        const result = service.getStatus(
+          selectedProcess,
+          selectedRunOptions,
+        );
+        emitSuccess(
+          io,
+          jsonOutput,
+          commandName,
+          selectedProcess,
+          result,
+          formatBootstrapStatus(result),
+        );
       } else {
-        io.out(formatBootstrapCases(
-          service.listCases(PROCESS_NAME, selectedRunOptions),
-        ));
+        const result = service.listCases(
+          selectedProcess,
+          selectedRunOptions,
+        );
+        emitSuccess(
+          io,
+          jsonOutput,
+          commandName,
+          selectedProcess,
+          result,
+          formatBootstrapCases(result),
+        );
       }
       return 0;
     } finally {
       persistence.close();
     }
   } catch (error) {
-    io.error(`bootstrap ${command} failed: ${errorMessage(error)}`);
+    emitFailure(
+      io,
+      jsonOutput,
+      `${commandName} failed: ${errorMessage(error)}`,
+      commandName,
+    );
     return 1;
   }
 }
@@ -539,7 +748,7 @@ export async function runBootstrapCli(
 const executedScript = process.argv[1];
 if (executedScript !== undefined &&
     import.meta.url === pathToFileURL(realpathSync(executedScript)).href) {
-  void runBootstrapCli(process.argv.slice(2), process.env, {
+  void runSyncCli(process.argv.slice(2), process.env, {
     out: (text) => process.stdout.write(`${text}\n`),
     error: (text) => process.stderr.write(`${text}\n`),
   }).then((exitCode) => {
