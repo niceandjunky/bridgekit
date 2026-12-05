@@ -5,10 +5,12 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import {
-  executeSyncPersistenceCommand,
   initializeDatabase,
   openSyncPersistence,
 } from '../../src/persistence/database.js';
+import {
+  executeSyncPersistenceTestCommand,
+} from '../support/sync-command.js';
 import {
   SyncBootstrapOperatorService,
 } from '../../src/sync/bootstrap-operator.js';
@@ -65,7 +67,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const after = await executeSyncPersistenceCommand(database.sync, {
+    const after = await executeSyncPersistenceTestCommand(database.sync, {
       kind: 'REFRESH_BOOTSTRAP',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-refresh-command',
@@ -138,7 +140,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(executeSyncPersistenceCommand(database.sync, {
+    await expect(executeSyncPersistenceTestCommand(database.sync, {
       kind: 'REFRESH_BOOTSTRAP',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-racing-command',
@@ -196,7 +198,7 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(executeSyncPersistenceCommand(database.sync, {
+    await expect(executeSyncPersistenceTestCommand(database.sync, {
       kind: 'REFRESH_BOOTSTRAP',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-identity-command',

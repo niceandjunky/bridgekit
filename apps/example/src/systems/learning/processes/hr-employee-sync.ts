@@ -28,8 +28,10 @@ import type {
   SyncPersistenceDesireObservationResult,
   SyncPersistenceContributionEffect,
   SyncPersistenceContributionEffectResult,
-  MarkSyncLogsStateCommand,
 } from '@niceandjunky/bridgekit-engine';
+import {
+  markSyncLogsStateEffect,
+} from '../../app/sync/effects.js';
 import {
   pollHrEmployees,
   type HrEmployeeSource,
@@ -362,7 +364,7 @@ export function createHrEmployeeSyncContribution(
           sourcePayload,
           [],
         );
-        yield markSyncLogsState(
+        yield markSyncLogsStateEffect(
           [sourceLog],
           'PENDING_MANUAL_REVIEW',
         );
@@ -388,7 +390,7 @@ export function createHrEmployeeSyncContribution(
             sourcePayload,
             [],
           );
-          yield markSyncLogsState(
+          yield markSyncLogsStateEffect(
             [sourceLog],
             'PENDING_MANUAL_REVIEW',
           );
@@ -456,7 +458,7 @@ export function createHrEmployeeSyncContribution(
               internalId,
             };
             targetLog = archivedTarget;
-            yield markSyncLogsState(
+            yield markSyncLogsStateEffect(
               [sourceLog, archivedTarget],
               'MAPPED',
             );
@@ -482,7 +484,7 @@ export function createHrEmployeeSyncContribution(
               sourcePayload,
               competingMatches.map(({ log }) => log),
             );
-            yield markSyncLogsState(
+            yield markSyncLogsStateEffect(
               competingMatches.map(({ log }) => log),
               'PENDING_MANUAL_REVIEW',
             );
@@ -522,7 +524,7 @@ export function createHrEmployeeSyncContribution(
                 sourcePayload,
                 [],
               );
-              yield markSyncLogsState(
+              yield markSyncLogsStateEffect(
                 [sourceLog],
                 'PENDING_MANUAL_REVIEW',
               );
@@ -537,7 +539,7 @@ export function createHrEmployeeSyncContribution(
                 sourcePayload,
                 matches.map(({ log }) => log),
               );
-              yield markSyncLogsState(
+              yield markSyncLogsStateEffect(
                 [sourceLog, ...matches.map(({ log }) => log)],
                 'PENDING_MANUAL_REVIEW',
               );
@@ -560,7 +562,7 @@ export function createHrEmployeeSyncContribution(
           sourcePayload,
           matches.map(({ log }) => log),
         );
-        yield markSyncLogsState(
+        yield markSyncLogsStateEffect(
           [sourceLog, ...matches.map(({ log }) => log)],
           'PENDING_MANUAL_REVIEW',
         );
@@ -596,7 +598,7 @@ export function createHrEmployeeSyncContribution(
           systemId: 'system-hr',
           externalId: sourceLog.external_id,
         };
-        yield markSyncLogsState(
+        yield markSyncLogsStateEffect(
           [sourceLog, targetLog],
           'MAPPED',
         );
@@ -619,7 +621,7 @@ export function createHrEmployeeSyncContribution(
           systemId: 'system-hr',
           externalId: sourceLog.external_id,
         };
-        yield markSyncLogsState(
+        yield markSyncLogsStateEffect(
           [sourceLog],
           'MAPPED',
         );
@@ -636,7 +638,7 @@ export function createHrEmployeeSyncContribution(
           sourcePayload,
           targetLog === undefined ? [] : [targetLog],
         );
-        yield markSyncLogsState(
+        yield markSyncLogsStateEffect(
           targetLog === undefined ? [sourceLog] : [sourceLog, targetLog],
           'PENDING_MANUAL_REVIEW',
         );
@@ -865,17 +867,6 @@ function* materializeReviewIdentity(
     };
   }
   return internalId;
-}
-
-function markSyncLogsState(
-  logs: readonly PersistedSyncLog[],
-  state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
-): MarkSyncLogsStateCommand {
-  return {
-    kind: 'MARK_SYNC_LOGS_STATE',
-    logs,
-    state,
-  };
 }
 
 const activationRecordSchema = z.object({

@@ -105,6 +105,8 @@ import type {
   ReconciliationContributionEvidence,
   SyncProcessContributionEvidence,
   SyncPersistenceContributionsFactory,
+  CompleteSyncTriggerProcessingInput,
+  RecordSyncActionSetCommand,
 } from '../contracts/sync-persistence.js';
 import {
   isSyncPersistenceContributionRegistration,
@@ -1187,22 +1189,6 @@ interface SyncPersistenceStorage {
   ): void;
 }
 
-type InternalSyncPersistenceResult =
-  | SyncPersistenceBootstrapInspection
-  | SyncPersistenceOccurrenceResult
-  | SyncPersistencePollingResult
-  | SyncPersistenceAbsentProjectionsResult
-  | SyncPersistenceFinalizedAbsenceResult
-  | SyncPersistenceDesireObservationResult
-  | SyncPersistenceContributionCommandResult
-  | SyncPersistenceBootstrapRefreshInspection
-  | Promise<SyncPersistenceBootstrapRefreshInspection>;
-
-const internalSyncPersistenceExecutors = new WeakMap<
-  object,
-  (command: SyncPersistenceCommand) => InternalSyncPersistenceResult
->();
-
 function isSyncPersistenceContributionEffect(
   value: unknown,
 ): value is SyncPersistenceContributionEffect {
@@ -1222,47 +1208,6 @@ function isSyncPersistenceContributionEffect(
   }
 }
 
-export function executeSyncPersistenceCommand(
-  persistence: SyncPersistenceModule,
-  command: MarkDesiredProjectionsAbsentCommand,
-): SyncPersistenceAbsentProjectionsResult;
-export function executeSyncPersistenceCommand(
-  persistence: SyncPersistenceModule,
-  command: FinalizeDesiredAbsenceCommand,
-): SyncPersistenceFinalizedAbsenceResult;
-export function executeSyncPersistenceCommand(
-  persistence: SyncPersistenceModule,
-  command: RecordDesireObservationCommand,
-): SyncPersistenceDesireObservationResult;
-export function executeSyncPersistenceCommand(
-  persistence: SyncPersistenceModule,
-  command: ImmediateSyncBootstrapCommand,
-): SyncPersistenceBootstrapInspection;
-export function executeSyncPersistenceCommand(
-  persistence: SyncPersistenceModule,
-  command: RefreshSyncBootstrapCommand,
-): Promise<SyncPersistenceBootstrapRefreshInspection>;
-export function executeSyncPersistenceCommand(
-  persistence: SyncPersistenceModule,
-  command: Exclude<
-    SyncPersistenceLifecycleCommand,
-    | MarkDesiredProjectionsAbsentCommand
-    | FinalizeDesiredAbsenceCommand
-    | RecordDesireObservationCommand
-    | ApplySyncContributionCommand
-  >,
-): SyncPersistenceOccurrenceResult;
-export function executeSyncPersistenceCommand(
-  persistence: SyncPersistenceModule,
-  command: SyncPersistenceCommand,
-): InternalSyncPersistenceResult {
-  const execute = internalSyncPersistenceExecutors.get(persistence);
-  if (execute === undefined) {
-    throw new Error('Sync persistence command execution is not available');
-  }
-  return execute(command);
-}
-
 class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   readonly #database: Database.Database;
   readonly #persistence: AppPersistence & SyncPersistenceStorage;
@@ -1280,10 +1225,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ) {
     this.#database = database;
     this.#persistence = persistence;
-    internalSyncPersistenceExecutors.set(
-      this,
-      (command) => this.#execute(command),
-    );
     const contributions = typeof contributionsProvider === 'function'
       ? contributionsProvider({
           sync: this,
@@ -1316,6 +1257,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         `No ${kind} contribution is registered as ${contribution}`,
       );
     }
+
     const plan = registration.plan(input);
     const reconciliation = plan.beginReconciliation;
     if (
@@ -1370,6 +1312,70 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       }
       throw error;
     }
+  }
+
+  public observeDesire(
+    observation: DesireObservation,
+  ): SyncPersistenceDesireObservationResult {
+    return this.#execute({
+      kind: 'RECORD_DESIRE_OBSERVATION',
+      observation,
+    });
+  }
+
+  public recordActionSet(
+    transactionId: string,
+    actions: RecordSyncActionSetCommand['actions'],
+  ): SyncPersistenceOccurrenceResult {
+    return this.#execute({
+      kind: 'RECORD_SYNC_ACTION_SET',
+      transactionId,
+      actions,
+    });
+  }
+
+  public completeTriggerProcessing(
+    input: CompleteSyncTriggerProcessingInput,
+  ): void {
+    this.#database.transaction(() => {
+      for (const mapping of input.mappings) {
+        this.#execute({ kind: 'REPLACE_MAPPING', ...mapping });
+      }
+      this.#execute({
+        kind: 'RECORD_SYNC_ACTION_SET',
+        transactionId: input.transactionId,
+        actions: input.actions,
+      });
+      for (const desire of input.desires) {
+        if (desire.observed) {
+          this.#execute({
+            kind: 'LINK_ACTION_TO_DESIRE',
+            identity: {
+              ...desire.identity,
+              transactionId: input.transactionId,
+              actionIndex: desire.actionIndex,
+            },
+          });
+        } else {
+          this.#execute({
+            kind: 'LINK_ACTION_TO_CURRENT_DESIRE',
+            transactionId: input.transactionId,
+            actionIndex: desire.actionIndex,
+            entityId: desire.entityId,
+            internalId: desire.internalId,
+            targetSystemId: desire.targetSystemId,
+          });
+        }
+      }
+      this.#persistence.tar.updateTriggerStatus(
+        input.transactionId,
+        'processed',
+      );
+      this.#execute({
+        kind: 'COMPLETE_SYNC_PROCESS',
+        transactionId: input.transactionId,
+      });
+    })();
   }
 
   #registerContribution(

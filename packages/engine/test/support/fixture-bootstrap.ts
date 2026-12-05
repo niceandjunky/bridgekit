@@ -9,8 +9,8 @@ import type {
 } from '../../src/contracts/sync-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import {
-  executeSyncPersistenceCommand,
-} from '../../src/persistence/database.js';
+  executeSyncPersistenceTestCommand,
+} from './sync-command.js';
 
 interface FixtureSnapshotRecord {
   id: string | number;
@@ -50,7 +50,7 @@ export async function runFixtureBootstrap(
   ) {
     throw new Error('Fixture snapshot cannot be empty');
   }
-  const started = executeSyncPersistenceCommand(database.sync, {
+  const started = executeSyncPersistenceTestCommand(database.sync, {
     kind: 'BEGIN_BOOTSTRAP',
     bootstrapRunId,
     syncRunId,
@@ -143,7 +143,7 @@ export async function runFixtureBootstrap(
       pendingManualReview: 0,
     },
   };
-  executeSyncPersistenceCommand(database.sync, {
+  executeSyncPersistenceTestCommand(database.sync, {
     kind: 'COMPLETE_BOOTSTRAP',
     processName: report.processName,
     bootstrapRunId: report.bootstrapRunId,
@@ -161,7 +161,7 @@ export function activateFixtureBootstrap(
     processName: 'fixture-source-target',
     bootstrapRunId: input.bootstrapRunId,
   });
-  const result = executeSyncPersistenceCommand(database.sync, {
+  const result = executeSyncPersistenceTestCommand(database.sync, {
     kind: 'ACTIVATE_BOOTSTRAP',
     processName: 'fixture-source-target',
     bootstrapRunId: input.bootstrapRunId,

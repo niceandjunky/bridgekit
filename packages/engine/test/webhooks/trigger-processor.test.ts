@@ -13,10 +13,12 @@ import {
   type ProcessReaction,
 } from '../../src/contracts/process-reaction.js';
 import {
-  executeSyncPersistenceCommand,
   initializeDatabase,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
+import {
+  executeSyncPersistenceTestCommand,
+} from '../support/sync-command.js';
 import {
   AppDatabaseClient,
   AppClientError,
@@ -295,7 +297,7 @@ describe('TriggerProcessor', () => {
         };
       },
     });
-    executeSyncPersistenceCommand(db.sync, {
+    executeSyncPersistenceTestCommand(db.sync, {
       kind: 'RECORD_DESIRE_OBSERVATION',
       observation: {
         entityId: 'entity-profile',
@@ -330,7 +332,7 @@ describe('TriggerProcessor', () => {
   });
 
   it('rejects an incomparable version-kind change for one source record', () => {
-    expect(executeSyncPersistenceCommand(db.sync, {
+    expect(executeSyncPersistenceTestCommand(db.sync, {
       kind: 'RECORD_DESIRE_OBSERVATION',
       observation: {
         entityId: 'entity-profile',
@@ -345,7 +347,7 @@ describe('TriggerProcessor', () => {
       },
     }).desireObservation.accepted).toBe(true);
 
-    expect(executeSyncPersistenceCommand(db.sync, {
+    expect(executeSyncPersistenceTestCommand(db.sync, {
       kind: 'RECORD_DESIRE_OBSERVATION',
       observation: {
         entityId: 'entity-profile',

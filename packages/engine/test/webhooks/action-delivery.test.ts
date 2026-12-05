@@ -8,10 +8,12 @@ import path from 'node:path';
 import { z } from 'zod';
 import { ActionOperationRegistry } from '../../src/contracts/action-operation.js';
 import {
-  executeSyncPersistenceCommand,
   initializeDatabase,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
+import {
+  executeSyncPersistenceTestCommand,
+} from '../support/sync-command.js';
 import {
   ActionDeliveryDriverRegistry,
   createActionDeliveryDriverRegistry,
@@ -71,17 +73,33 @@ describe('ActionDelivery', () => {
   });
 
   function recordDesireObservation(observation: DesireObservation) {
-    return executeSyncPersistenceCommand(db.sync, {
+    return executeSyncPersistenceTestCommand(db.sync, {
       kind: 'RECORD_DESIRE_OBSERVATION',
       observation,
     }).desireObservation;
   }
 
   function linkActionToDesire(identity: DesireActionIdentity) {
-    executeSyncPersistenceCommand(db.sync, {
-      kind: 'LINK_ACTION_TO_DESIRE',
-      identity,
-    });
+    db.prepare(`
+      UPDATE actions
+      SET
+        desire_entity_id = ?,
+        desire_internal_id = ?,
+        desire_source_system_id = ?,
+        desire_source_external_id = ?,
+        desire_target_system_id = ?,
+        desire_generation = ?
+      WHERE transaction_id = ? AND action_index = ?
+    `).run(
+      identity.entityId,
+      identity.internalId,
+      identity.sourceSystemId,
+      identity.sourceExternalId,
+      identity.targetSystemId,
+      identity.generation,
+      identity.transactionId,
+      identity.actionIndex,
+    );
   }
 
   function addAction(

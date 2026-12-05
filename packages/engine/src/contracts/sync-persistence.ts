@@ -947,6 +947,27 @@ export interface SyncPersistenceFinalizedAbsenceResult
   hasActiveMappings: boolean;
 }
 
+export type SyncTriggerDesireEffect =
+  | {
+      observed: true;
+      actionIndex: number;
+      identity: Omit<DesireActionIdentity, 'transactionId' | 'actionIndex'>;
+    }
+  | {
+      observed: false;
+      actionIndex: number;
+      entityId: string;
+      internalId: string;
+      targetSystemId: string;
+    };
+
+export interface CompleteSyncTriggerProcessingInput {
+  transactionId: string;
+  mappings: readonly Omit<ReplaceMappingCommand, 'kind'>[];
+  actions: RecordSyncActionSetCommand['actions'];
+  desires: readonly SyncTriggerDesireEffect[];
+}
+
 export interface SyncBootstrapActivationContributionEffects {
   sourceSystem: string;
   eventType: string;
@@ -995,6 +1016,16 @@ export interface SyncPersistenceModule {
     occurrenceId: string,
     input: Input,
   ): SyncPersistenceContributionCommandResult<Invariant>;
+  observeDesire(
+    observation: DesireObservation,
+  ): SyncPersistenceDesireObservationResult;
+  recordActionSet(
+    transactionId: string,
+    actions: RecordSyncActionSetCommand['actions'],
+  ): SyncPersistenceOccurrenceResult;
+  completeTriggerProcessing(
+    input: CompleteSyncTriggerProcessingInput,
+  ): void;
   acquirePolling(input: AcquirePollingInput): Promise<
     SyncPersistencePollingResult
   >;

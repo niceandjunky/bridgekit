@@ -9,7 +9,6 @@ import type {
   SyncPersistenceModule,
   UpsertReconciliationMappingCommand,
   ArchiveSupersededReconciliationMappingsCommand,
-  MarkSyncLogsStateCommand,
 } from '@niceandjunky/bridgekit-engine';
 import {
   defineSyncPersistenceContribution,
@@ -39,6 +38,9 @@ import {
   normaliseIdentityValue,
   type EmployeeDesiredProjection,
 } from './employee.js';
+import {
+  markSyncLogsStateEffect,
+} from '../sync/effects.js';
 
 const EmployeeSchema = hrEmployeeRecordSchema;
 const DesiredEmployeeProjectionSchema = EmployeeSchema.omit({
@@ -834,7 +836,7 @@ export function createEmployeeReconciliationContribution(
         : 'SUCCESS';
 
       for (const parsed of allRecords) {
-        yield markSyncLogsState(
+        yield markSyncLogsStateEffect(
           [parsed.log],
           outcomes.get(parsed.log.id) ?? 'UNMAPPED',
         );
@@ -1277,17 +1279,6 @@ function hasOtherMappedExternalRecord(
     log,
     internalId,
   );
-}
-
-function markSyncLogsState(
-  logs: PersistedSyncLog[],
-  state: 'MAPPED' | 'PENDING_MANUAL_REVIEW' | 'UNMAPPED',
-): MarkSyncLogsStateCommand {
-  return {
-    kind: 'MARK_SYNC_LOGS_STATE',
-    logs,
-    state,
-  };
 }
 
 function validateReconciliationInterval(intervalMs: number): void {
