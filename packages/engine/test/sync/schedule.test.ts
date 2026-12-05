@@ -490,6 +490,228 @@ describe('SyncScheduleService', () => {
     });
   });
 
+  it('durably requests a manual run for a normal worker to claim', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    service.register({
+      processName: 'manual-request',
+      sourceSystem: 'source',
+      recurrence: {
+        type: 'daily',
+        localTime: '01:00',
+      },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+
+    const request = database.sync.requestManualSyncRun({
+      processName: 'manual-request',
+      requestedAt: new Date('2026-01-10T00:30:00.000Z'),
+    });
+
+    expect(request).toMatchObject({
+      accepted: true,
+      status: 'ACCEPTED',
+      processName: 'manual-request',
+      scheduledOccurrenceAt: '2026-01-10T00:30:00.000Z',
+    });
+    const run = request.accepted ? request : undefined;
+    if (run === undefined) {
+      throw new Error('Expected the manual request to be accepted');
+    }
+    expect(database.prepare(`
+      SELECT attempts, lease_owner, lease_expires_at
+      FROM sync_runs
+      WHERE id = ?
+    `).get(run.runId)).toEqual({
+      attempts: 0,
+      lease_owner: null,
+      lease_expires_at: null,
+    });
+
+    expect(service.claimDue('manual-request', {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T00:31:00.000Z'),
+    })).toMatchObject({
+      id: run.runId,
+      triggerId: run.triggerId,
+      attempts: 1,
+      leaseOwner: 'worker-a',
+    });
+  });
+
+  it('rejects a Bootstrap-gated manual request without changing state', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    service.register({
+      processName: 'manual-bootstrap-gate',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'required-once',
+      recurrence: {
+        type: 'daily',
+        localTime: '01:00',
+      },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+    const before = service.getSchedule('manual-bootstrap-gate');
+
+    expect(database.sync.requestManualSyncRun({
+      processName: 'manual-bootstrap-gate',
+      requestedAt: new Date('2026-01-10T00:30:00.000Z'),
+    })).toEqual({
+      accepted: false,
+      status: 'REJECTED',
+      processName: 'manual-bootstrap-gate',
+      reason: 'BOOTSTRAP_REQUIRED',
+    });
+    expect(service.getSchedule('manual-bootstrap-gate')).toEqual(before);
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_runs
+    `).get()).toEqual({ count: 0 });
+  });
+
+  it('rejects a disabled schedule manual request without changing state', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    service.register({
+      processName: 'manual-disabled',
+      sourceSystem: 'source',
+      recurrence: {
+        type: 'daily',
+        localTime: '01:00',
+      },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+    service.disable('manual-disabled');
+    const before = service.getSchedule('manual-disabled');
+
+    expect(database.sync.requestManualSyncRun({
+      processName: 'manual-disabled',
+    })).toEqual({
+      accepted: false,
+      status: 'REJECTED',
+      processName: 'manual-disabled',
+      reason: 'SCHEDULE_DISABLED',
+    });
+    expect(service.getSchedule('manual-disabled')).toEqual(before);
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_runs
+    `).get()).toEqual({ count: 0 });
+  });
+
+  it('rejects a repeated manual request with the active run identity', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    service.register({
+      processName: 'manual-conflict',
+      sourceSystem: 'source',
+      recurrence: {
+        type: 'daily',
+        localTime: '01:00',
+      },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+    const accepted = database.sync.requestManualSyncRun({
+      processName: 'manual-conflict',
+      requestedAt: new Date('2026-01-10T00:30:00.000Z'),
+    });
+    if (!accepted.accepted) {
+      throw new Error('Expected the first manual request to be accepted');
+    }
+
+    expect(database.sync.requestManualSyncRun({
+      processName: 'manual-conflict',
+      requestedAt: new Date('2026-01-10T00:31:00.000Z'),
+    })).toEqual({
+      accepted: false,
+      status: 'REJECTED',
+      processName: 'manual-conflict',
+      reason: 'ACTIVE_RUN',
+      activeRunId: accepted.runId,
+    });
+  });
+
+  it('rejects a completed occurrence identity without reactivating it', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    service.register({
+      processName: 'manual-completed-conflict',
+      sourceSystem: 'source',
+      recurrence: {
+        type: 'daily',
+        localTime: '01:00',
+      },
+      timeZone: 'UTC',
+    }, new Date('2026-01-10T00:00:00.000Z'));
+    const requestedAt = new Date('2026-01-10T00:30:00.000Z');
+    const accepted = database.sync.requestManualSyncRun({
+      processName: 'manual-completed-conflict',
+      requestedAt,
+    });
+    if (!accepted.accepted) {
+      throw new Error('Expected the manual request to be accepted');
+    }
+    database.prepare(`
+      UPDATE sync_runs
+      SET completed_at = ?
+      WHERE id = ?
+    `).run(
+      '2026-01-10T00:31:00.000Z',
+      accepted.runId,
+    );
+    database.prepare(`
+      UPDATE sync_schedules
+      SET active_run_id = NULL,
+          lease_owner = NULL,
+          lease_expires_at = NULL
+      WHERE process_name = ?
+    `).run(
+      'manual-completed-conflict',
+    );
+
+    expect(database.sync.requestManualSyncRun({
+      processName: 'manual-completed-conflict',
+      requestedAt,
+    })).toEqual({
+      accepted: false,
+      status: 'REJECTED',
+      processName: 'manual-completed-conflict',
+      reason: 'OCCURRENCE_EXISTS',
+      existingRunId: accepted.runId,
+    });
+    expect(database.prepare(`
+      SELECT completed_at
+      FROM sync_runs
+      WHERE id = ?
+    `).get(accepted.runId)).toEqual({
+      completed_at: '2026-01-10T00:31:00.000Z',
+    });
+  });
+
+  it('rejects an unregistered manual request without changing state', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+
+    expect(database.sync.requestManualSyncRun({
+      processName: 'manual-unregistered',
+    })).toEqual({
+      accepted: false,
+      status: 'REJECTED',
+      processName: 'manual-unregistered',
+      reason: 'SCHEDULE_NOT_REGISTERED',
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_runs
+    `).get()).toEqual({ count: 0 });
+  });
+
   it('does not transfer a fresh run-now claim to another owner', () => {
     const service = createService();
     service.register({

@@ -106,6 +106,8 @@ import type {
   SyncProcessContributionEvidence,
   SyncPersistenceContributionsFactory,
   CompleteSyncTriggerProcessingInput,
+  RequestManualSyncRunInput,
+  ManualSyncRunRequest,
 } from '../contracts/sync-persistence.js';
 import {
   isSyncPersistenceContributionRegistration,
@@ -123,6 +125,7 @@ import { SqliteTarRepository } from './sqlite-tar-repository.js';
 import {
   validateActionDependencies,
 } from '../contracts/action-dependency.js';
+import { SyncScheduleService } from '../sync/schedule.js';
 
 type WithoutDatabase<F> = F extends (
   database: Database.Database,
@@ -1235,7 +1238,7 @@ function commandForSyncPersistenceContributionEffect(
 
 class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   readonly #database: Database.Database;
-  readonly #persistence: AppPersistence & SyncPersistenceStorage;
+  readonly #persistence: DatabaseConnection & SyncPersistenceStorage;
   private readonly contributions: SyncPersistenceContributions;
   private readonly domainContributions = new Map<
     string,
@@ -1244,7 +1247,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
 
   public constructor(
     database: Database.Database,
-    persistence: AppPersistence & SyncPersistenceStorage,
+    persistence: DatabaseConnection & SyncPersistenceStorage,
     entityPersistence: EntityPersistenceContribution,
     contributionsProvider: SyncPersistenceContributionsProvider,
   ) {
@@ -1262,6 +1265,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     for (const contribution of contributions.contributions ?? []) {
       this.#registerContribution(contribution);
     }
+  }
+
+  public requestManualSyncRun(
+    input: RequestManualSyncRunInput,
+  ): ManualSyncRunRequest {
+    return new SyncScheduleService(this.#persistence).requestManualRun(
+      input.processName,
+      input.requestedAt,
+    );
   }
 
   public applyReconciliationContribution<
