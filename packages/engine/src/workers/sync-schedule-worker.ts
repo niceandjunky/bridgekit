@@ -19,8 +19,19 @@ import { SyncScheduleService } from '../sync/schedule.js';
 import { errorCategory } from '../error-category.js';
 import {
   type HostContribution,
+  type HostContributionInput,
+  validateHostContribution,
 } from '../contracts/host-contribution.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';
+import {
+  canonicalEntityDefinitionSchema,
+  mappingTransformDefinitionSchema,
+  systemDefinitionSchema,
+  systemEntityContractSchema,
+} from '../contracts/contract-schemas.js';
+import type {
+  RegistryConfiguration,
+} from '../contracts/host-contribution.js';
 import {
   composeWorkerContributions,
 } from '../worker-contribution-composition.js';
@@ -47,6 +58,7 @@ export interface SyncScheduleWorkerData {
   systemConnections?: SystemConnections;
   bootstrapProcessModule?: string;
   syncProcessModule?: string;
+  registryConfiguration?: RegistryConfiguration;
   hostContributionModules?: readonly string[];
 }
 
@@ -68,6 +80,12 @@ const syncScheduleWorkerDataSchema = z.object({
   ])).optional(),
   bootstrapProcessModule: z.string().min(1).optional(),
   syncProcessModule: z.string().min(1).optional(),
+  registryConfiguration: z.object({
+    systems: z.array(systemDefinitionSchema),
+    canonicalEntities: z.array(canonicalEntityDefinitionSchema),
+    contracts: z.array(systemEntityContractSchema),
+    transforms: z.array(mappingTransformDefinitionSchema),
+  }).strict().optional(),
   hostContributionModules: z.array(z.string().min(1)).optional(),
 });
 
@@ -195,9 +213,12 @@ export async function runSyncScheduleWorker(
     const hostContributions: HostContribution[] = [];
     for (const moduleReference of data?.hostContributionModules ?? []) {
       const imported = await import(moduleReference) as {
-        default: HostContribution;
+        default: unknown;
       };
-      hostContributions.push(imported.default);
+      hostContributions.push(validateHostContribution(
+        imported.default as HostContributionInput,
+        data?.registryConfiguration,
+      ));
     }
     const composed = composeWorkerContributions(hostContributions);
     database = initializeDatabase(

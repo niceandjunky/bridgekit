@@ -705,7 +705,7 @@ describe('TriggerProcessor', () => {
     });
 
     const brokenLogger = new TARLogger();
-    brokenLogger.logActionSet = () => {
+    brokenLogger.completeTriggerProcessing = () => {
       throw new Error('Action persistence unavailable');
     };
 

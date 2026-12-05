@@ -20,13 +20,24 @@ import {
 } from '../contracts/action-operation.js';
 import {
   type HostContribution,
+  type HostContributionInput,
   validateHostDriverContributions,
+  validateHostContribution,
 } from '../contracts/host-contribution.js';
 import {
   createEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';
+import {
+  canonicalEntityDefinitionSchema,
+  mappingTransformDefinitionSchema,
+  systemDefinitionSchema,
+  systemEntityContractSchema,
+} from '../contracts/contract-schemas.js';
+import type {
+  RegistryConfiguration,
+} from '../contracts/host-contribution.js';
 import {
   composeWorkerContributions,
 } from '../worker-contribution-composition.js';
@@ -42,6 +53,7 @@ export interface ActionDeliveryWorkerData {
   stuckThresholdSeconds: number;
   systemConnectionAvailability: SystemConnectionAvailability;
   mappingSystemIds: Readonly<Record<string, string>>;
+  registryConfiguration?: RegistryConfiguration;
   operationContracts: readonly SerializableActionOperationContract[];
 }
 
@@ -50,6 +62,12 @@ const actionDeliveryWorkerDataSchema = z.object({
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
   systemConnections: systemConnectionsSchema,
   mappingSystemIds: z.record(z.string(), z.string()),
+  registryConfiguration: z.object({
+    systems: z.array(systemDefinitionSchema),
+    canonicalEntities: z.array(canonicalEntityDefinitionSchema),
+    contracts: z.array(systemEntityContractSchema),
+    transforms: z.array(mappingTransformDefinitionSchema),
+  }).strict().optional(),
   actionDeliveryDriverModules: z.array(z.string().min(1)).min(1),
   hostContributionModules: z.array(z.string().min(1)),
   mockOutbound: z.boolean(),
@@ -92,9 +110,12 @@ export async function runActionDeliveryWorker(
   const hostContributions: HostContribution[] = [];
   for (const modulePath of config.hostContributionModules) {
     const contributionModule = await import(modulePath) as {
-      default: HostContribution;
+      default: unknown;
     };
-    hostContributions.push(contributionModule.default);
+    hostContributions.push(validateHostContribution(
+      contributionModule.default as HostContributionInput,
+      config.registryConfiguration,
+    ));
   }
   const composed = composeWorkerContributions(
     hostContributions,

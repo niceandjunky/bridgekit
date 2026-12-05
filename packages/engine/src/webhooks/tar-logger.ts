@@ -50,11 +50,7 @@ export class TARLogger {
     db: AppPersistence,
     input: CompleteSyncTriggerProcessingInput,
   ): void {
-    this.logActionSet(db, input.transactionId, input.actions);
-    db.sync.completeTriggerProcessing({
-      ...input,
-      actions: [],
-    });
+    db.sync.completeTriggerProcessing(input);
   }
 
   public logTrigger(
