@@ -14,8 +14,7 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 - **Current boundary:** the Bridgekit Engine owns Fastify and Bree as private
   runtime dependencies, and the public composition/export boundaries are
   host-neutral. The runtime and contracts are physically published as separate
-  packages; see the
-  [ownership inventory](./docs/technical/engine-ownership-inventory.md).
+  packages; see the [technical architecture](./docs/technical/architecture.md).
 
 ## Status language
 
@@ -24,10 +23,10 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 ## Documentation
 
 - [Business outcomes and safeguards](./docs/business/overview.md)
-- [Technical architecture](./docs/technical/architecture.md) and [runtime operations](./docs/technical/runtime.md)
-- [Engine ownership inventory and Phase 2 handover](./docs/technical/engine-ownership-inventory.md)
+- [Technical architecture and package ownership](./docs/technical/architecture.md)
+- [Runtime operations](./docs/technical/runtime.md)
 - [Documentation ownership index](./docs/README.md)
-- [Package release, installation, and compatibility migration](./docs/technical/package-release.md)
+- [Package release and installation](./docs/technical/package-release.md)
 - [Architecture decisions](./docs/adr/README.md)
 - [Contributor guide](./CONTRIBUTING.md)
 - [Agent workflow guidance](./docs/agents/README.md)
@@ -35,21 +34,21 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 
 ## Packages and ownership
 
-Bridgekit requires Node.js 22.18.0 or newer. The coordinated `0.2.0` release
-contains:
+Bridgekit requires Node.js 22.18.0 or newer. The coordinated `0.2.0` release contains two public packages:
 
 | Package | Public API | Owner |
 | --- | --- | --- |
 | `@niceandjunky/bridgekit-engine` | Runtime lifecycle, configuration, persistence, contribution contracts, and registries from the package root | Reusable Engine |
 | `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives from the package root | Reusable Baseline |
-| `bridgekit` | Legacy compatibility facade for the old combined root imports; the HR/Learning Client Project is bundled privately | Compatibility host |
-| `@niceandjunky/bridgekit-example` | Private workspace; not published | HR/Learning Client Project |
+
+The `@niceandjunky/bridgekit-example` workspace is the private HR/Learning
+Client Project. It is not published.
 
 The dependency direction is:
 
 ```text
 Client Project -> Baseline -> Engine
-compatibility bridgekit -> Client Project, Baseline, Engine
+Client Project -> Engine
 ```
 
 Engine never depends on Baseline or the Client Project. New Client Projects
@@ -64,18 +63,10 @@ npm install @niceandjunky/bridgekit-engine@0.2.0 \
   @niceandjunky/bridgekit-baseline@0.2.0
 ```
 
-Existing consumers of the combined `bridgekit` package can remain on the
-compatibility facade temporarily:
-
-```bash
-npm install bridgekit@0.2.0
-```
-
-The root package remains compatible throughout the `0.2.x` line. It will not
-be removed in a patch release. Removal requires a documented deprecation
-notice and at least one published compatibility release before the first
-release in the removal line; migrate imports to the scoped package roots
-before that point.
+The repository root and `@niceandjunky/bridgekit-example` are private. They
+provide the concrete local example runtime but are not public package surfaces.
+New Client Projects install the two scoped packages and compose their own
+Integration Definition.
 
 For repository development:
 

@@ -39,16 +39,14 @@ Project and Vendor Drivers into the private
 `@niceandjunky/bridgekit-example` workspace and generic transport
 primitives into `@niceandjunky/bridgekit-baseline`. The production Engine
 imports are host-neutral, and the package roots enforce the composition
-boundary. The coordinated public release is described in the
-[package release guide](./package-release.md). The current file-by-file
-ownership record and any independent future repository work are in the
-[Engine ownership inventory](./engine-ownership-inventory.md).
+boundary. The component map and generic process are described in the
+[technical architecture](./architecture.md), and coordinated public release
+policy is described in the [package release guide](./package-release.md).
 
 External Client Projects require Node.js 22.18.0 or newer and install the scoped
-Engine and Baseline package roots. The legacy root `bridgekit` package is a
-compatibility window, not the preferred extension interface. It retains the
-current private HR/Learning composition while new Client Projects install the
-public packages directly.
+Engine and Baseline package roots. The private repository root composes the
+current HR/Learning example for local operation. New Client Projects install
+and compose the public scoped packages directly.
 
 Fastify and Bree are owned by the Engine. Client Projects do not install them,
 receive framework-owned runtime objects, attach unrelated HTTP routes, or
@@ -68,8 +66,8 @@ explicit module references so the configuration remains serializable. Explicit
 composition retains unavailable external destinations as runtime states rather
 than rejecting the Integration Definition.
 
-The runtime compatibility entry point still maps environment variables at startup. Start
-from `.env.example` and supply:
+The private local runtime maps environment variables at startup. Start from
+`.env.example` and supply:
 
 | Variable | Current default | Ownership |
 | --- | --- | --- |
@@ -100,7 +98,16 @@ The selected branch is exclusive. Variables for the other Connection Type must b
 
 The configured APP Database is authoritative for Triggers, Actions, Results, mappings, retry state, and operational history. Webhook ingestion writes a pending Trigger before returning `202`; Trigger Processing later atomically creates a complete Action set; Action Delivery records target outcomes independently.
 
-The host-owned compatibility contribution materialises separate `Person` and `Employee` records with APP-owned UUIDs, lifecycle timestamps, and soft deletion. Only the registry-declared persistent Person projection and Employee relationships are stored; inherited Person fields are not copied into the Employee table. Client Project migrations have independent versions recorded in the entity schema version table, while legacy name-only records are upgraded in place. Startup rejects duplicate client migration versions, changed persisted versions, missing dependencies, and schema drift, and adopts the prior engine-owned migration 14 marker on upgraded databases. Startup fails when these tables drift from the registry or their required foreign keys are missing.
+The example Client Project materialises separate `Person` and `Employee` records
+with APP-owned UUIDs, lifecycle timestamps, and soft deletion. Only the
+registry-declared persistent Person projection and Employee relationships are
+stored; inherited Person fields are not copied into the Employee table. Client
+Project migrations have independent versions recorded in the entity schema
+version table, while legacy name-only records are upgraded in place. Startup
+rejects duplicate client migration versions, changed persisted versions, missing
+dependencies, and schema drift, and adopts the prior engine-owned migration 14
+marker on upgraded databases. Startup fails when these tables drift from the
+registry or their required foreign keys are missing.
 
 Entity repositories and materializers are registered alongside those reviewed migrations. Trigger Processing invokes the registered materializer and AppClient invokes the registered repositories; neither public seam embeds new host-specific SQL. APP remains the platform-owned canonical projection and cannot be registered as an external peer System.
 
@@ -379,7 +386,7 @@ The delivery worker claims durable Actions independently and owns each attempt a
   Connections, Driver contribution modules, operation contracts, retry policy,
   and Mock Outbound Mode. Missing or malformed Driver contribution data fails
   before an Action is claimed.
-- Learning API and SQLite Driver factories remain compatibility registrations;
+- Learning API and SQLite Driver factories are Client Project registrations;
   their credentials and paths are carried only as generic System Connections.
 - The same registered operation contract validates the durable Driver input before transport dispatch, including inside isolated workers. Unregistered operations and invalid driver payloads produce terminal contract Results.
 - Drivers return transport-neutral success, retryable failure, or terminal failure outcomes; HTTP details remain optional transport metadata.

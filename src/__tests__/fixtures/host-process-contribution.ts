@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import type {
   HostContributionInput,
-} from '../../index.js';
+} from '@niceandjunky/bridgekit-engine';
 
 const contribution: HostContributionInput = {
   operations: [{

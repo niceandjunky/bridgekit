@@ -40,11 +40,12 @@ For broader changes, run `MOCK_OUTBOUND=true npm run test:run` as well. Before s
 
 ## Package release
 
-The root `bridgekit`, `@niceandjunky/bridgekit-engine`, and
-`@niceandjunky/bridgekit-baseline` versions must match exactly. Baseline pins
-the matching Engine version, and the private HR/Learning workspace pins both
-scoped packages. Do not use a workspace or package-rename fallback to bypass a
-scope, ownership, or authorization error.
+The root, `@niceandjunky/bridgekit-engine`,
+`@niceandjunky/bridgekit-baseline`, and private HR/Learning workspace versions
+must match exactly. Baseline pins the matching Engine version, and the private
+Client Project pins both scoped packages. The root and Client Project are
+private; only Engine and Baseline are published. Do not use a workspace or
+package-rename fallback to bypass a scope, ownership, or authorization error.
 
 Run the package-specific proof before proposing a release:
 
@@ -64,9 +65,8 @@ The `Package Release` workflow can be dispatched manually only as a
 non-publishing dry run. Publication is triggered only by publishing a reviewed
 GitHub Release whose tag exactly matches `v<package version>`. It publishes
 Engine, verifies registry availability, publishes Baseline, repeats the
-availability and clean-install checks, and then publishes the compatibility
-facade with npm provenance under the explicit `compatibility` dist-tag.
-Pull-request package validation never publishes.
+availability and clean-install checks. Pull-request package validation never
+publishes.
 
 ## SPDX header policy
 

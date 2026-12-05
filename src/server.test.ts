@@ -25,14 +25,14 @@ import { PayloadValidator } from '../packages/engine/src/webhooks/payload-valida
 import { DeduplicationEngine } from '../packages/engine/src/webhooks/deduplication-engine.js';
 import { TARLogger } from '../packages/engine/src/webhooks/tar-logger.js';
 import {
-  createCompatibilityEngineConfiguration,
+  createExampleEngineConfiguration,
   createEngine,
   main,
 } from './server.js';
 import {
   defineEngineConfiguration,
   type EngineConfigurationInput,
-} from './engine/engine-configuration.js';
+} from '@niceandjunky/bridgekit-engine';
 import fs from 'fs';
 import path from 'path';
 
@@ -517,8 +517,8 @@ describe('Server Bootstrap', () => {
   });
 
   describe('Bootstrap Main Function', () => {
-    it('maps the compatibility environment to explicit Engine Configuration', () => {
-      const configuration = createCompatibilityEngineConfiguration({
+    it('maps the example environment to explicit Engine Configuration', () => {
+      const configuration = createExampleEngineConfiguration({
         HMAC_VERIFY: 'false',
         APP_CONNECTION_TYPE: 'sqlite',
         APP_CONNECTION_STRING: ':memory:',

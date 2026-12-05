@@ -17,7 +17,7 @@ import { WebhookHandler } from '../../../../packages/engine/src/webhooks/handler
 import { PayloadValidator } from '../../../../packages/engine/src/webhooks/payload-validator.js';
 import { TARLogger } from '../../../../packages/engine/src/webhooks/tar-logger.js';
 import { TriggerProcessor } from '../../../../packages/engine/src/webhooks/trigger-processor.js';
-import { bootstrap, type BootstrapContext } from '../../test/support/compatibility-bootstrap.js';
+import { bootstrap, type BootstrapContext } from '../../test/support/example-bootstrap.js';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
 import {
   createBridgekitProcessReactionRegistry,

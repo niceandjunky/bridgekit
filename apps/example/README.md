@@ -2,18 +2,17 @@
 
 This private npm workspace owns the HR/Learning Integration Definition, Client
 Project behavior, APP repositories and migrations, environment composition, and
-example Action Delivery Drivers used by the root Bridgekit compatibility
-entry point.
+example Action Delivery Drivers used by the repository's local runtime.
 
 It is intentionally not published. Client Project production modules consume
 only `@niceandjunky/bridgekit-engine` and
 `@niceandjunky/bridgekit-baseline`; Engine and Baseline do not depend on this
 workspace.
 
-The workspace participates in the coordinated `0.2.0` build. The root
-`bridgekit` compatibility package bundles it so existing HR/Learning runtime
-consumers continue to work. Other Client Projects install and compose the public
-Engine and Baseline package roots directly.
+The workspace participates in the coordinated `0.2.0` build. The private root
+application composes it for local operation and end-to-end verification. Other
+Client Projects install and compose the public Engine and Baseline package roots
+directly.
 
 ## Concrete Sync Process
 

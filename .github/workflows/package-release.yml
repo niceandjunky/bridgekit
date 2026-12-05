@@ -96,7 +96,6 @@ jobs:
             --pack-destination release-artifacts
           npm pack --workspace @niceandjunky/bridgekit-baseline \
             --pack-destination release-artifacts
-          npm pack --pack-destination release-artifacts
           find release-artifacts -maxdepth 1 -type f -name '*.tgz' -print \
             | sort \
             | while read -r archive; do
@@ -154,8 +153,6 @@ jobs:
               "import('@niceandjunky/bridgekit-engine'); import('@niceandjunky/bridgekit-baseline')"
           )
 
-          npm publish --provenance --access public --tag compatibility
-
       - name: Simulate publication without publishing
         if: steps.release-metadata.outputs.publish == 'false'
         run: |
@@ -164,4 +161,3 @@ jobs:
             --provenance --access public --dry-run
           npm publish --workspace @niceandjunky/bridgekit-baseline \
             --provenance --access public --dry-run
-          npm publish --provenance --access public --tag compatibility --dry-run

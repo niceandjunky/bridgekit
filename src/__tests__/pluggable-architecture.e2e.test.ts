@@ -14,7 +14,7 @@ import {
 import {
   createEngine,
   type Engine,
-} from '../index.js';
+} from '@niceandjunky/bridgekit-engine';
 import {
   defineEngineConfiguration,
   type ContractRegistry,

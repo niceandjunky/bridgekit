@@ -147,13 +147,14 @@ describe('external consumer imports', () => {
 });
 
 describe('coordinated release manifests', () => {
-  it('pins every release artifact to the same public version', () => {
+  it('pins the published packages and private example to one version', () => {
     const rootManifest = packageManifest('.');
     const engineManifest = packageManifest('packages/engine');
     const baselineManifest = packageManifest('packages/baseline');
     const clientManifest = packageManifest('apps/example');
     const releaseVersion = rootManifest.version;
 
+    expect(rootManifest.private).toBe(true);
     expect(releaseVersion).toBe('0.2.0');
     expect([
       engineManifest.version,
@@ -198,9 +199,8 @@ describe('package release policy', () => {
     expect(workflow).toMatch(
       /npm publish --workspace @niceandjunky\/bridgekit-baseline --provenance --access public/,
     );
-    expect(workflow).toMatch(
-      /npm publish --provenance --access public --tag compatibility/,
-    );
+    expect(workflow).not.toContain('--tag compatibility');
+    expect(workflow).not.toMatch(/npm publish\s+--provenance\s+--access public(?!\s+--workspace)/);
 
     const enginePublish = workflow.indexOf(
       'npm publish --workspace @niceandjunky/bridgekit-engine --provenance --access public',
@@ -214,15 +214,11 @@ describe('package release policy', () => {
     const baselineAvailability = workflow.indexOf(
       'wait-for-package @niceandjunky/bridgekit-baseline',
     );
-    const facadePublish = workflow.lastIndexOf(
-      'npm publish --provenance --access public',
-    );
 
     expect(enginePublish).toBeGreaterThan(-1);
     expect(engineAvailability).toBeGreaterThan(enginePublish);
     expect(baselinePublish).toBeGreaterThan(engineAvailability);
     expect(baselineAvailability).toBeGreaterThan(baselinePublish);
-    expect(facadePublish).toBeGreaterThan(baselineAvailability);
   });
 });
 
@@ -231,11 +227,13 @@ function packageManifest(
 ): {
   version: string;
   dependencies: Record<string, string>;
+  private?: boolean;
 } {
   return JSON.parse(
     readFileSync(path.join(repositoryRoot, directory, 'package.json'), 'utf8'),
   ) as {
     version: string;
     dependencies: Record<string, string>;
+    private?: boolean;
   };
 }

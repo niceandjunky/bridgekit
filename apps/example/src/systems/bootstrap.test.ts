@@ -5,7 +5,7 @@ import type { DatabaseConnection } from '../../../../packages/engine/src/persist
 import { personEmployeeRegistryConfiguration } from './contracts/person-employee.registry.js';
 import { createContractRegistry } from '@niceandjunky/bridgekit-engine';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
-import { bootstrap, getSystemConnection } from '../../test/support/compatibility-bootstrap.js';
+import { bootstrap, getSystemConnection } from '../../test/support/example-bootstrap.js';
 
 describe('bootstrap', () => {
   it('constructs a domain-neutral Engine from explicit configuration', async () => {
@@ -290,7 +290,7 @@ describe('bootstrap', () => {
 
     try {
       const { bootstrap: bootstrapExplicit } = await import(
-        '../../test/support/compatibility-bootstrap.js'
+        '../../test/support/example-bootstrap.js'
       );
       const database = {
         checkHealth: vi.fn(),

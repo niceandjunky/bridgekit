@@ -32,10 +32,10 @@ function configuration(): EngineConfigurationInput {
 }
 
 describe('Engine lifecycle', () => {
-  it('loads the public Engine lifecycle without compatibility modules', async () => {
+  it('loads the public Engine lifecycle without Client Project modules', async () => {
     vi.resetModules();
     vi.doMock('../../../src/env.js', () => {
-      throw new Error('compatibility environment was loaded');
+      throw new Error('Client Project environment was loaded');
     });
     vi.doMock('./support/fixture-contribution.js', () => {
       throw new Error('package-local contribution was loaded');

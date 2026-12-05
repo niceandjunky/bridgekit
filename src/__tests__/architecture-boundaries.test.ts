@@ -382,6 +382,19 @@ describe('package exports', () => {
     expect(Object.keys(manifest.exports)).toEqual(['.']);
   });
 
+  it('keeps the repository runtime private and non-packagable as an API', () => {
+    const manifest = JSON.parse(readFileSync(
+      path.join(repositoryRoot, 'package.json'),
+      'utf8',
+    )) as Record<string, unknown>;
+
+    expect(manifest.private).toBe(true);
+    expect(manifest.exports).toBeUndefined();
+    expect(manifest.main).toBeUndefined();
+    expect(manifest.types).toBeUndefined();
+    expect(manifest.bundleDependencies).toBeUndefined();
+  });
+
   it('wires packed package validation without publishing', () => {
     const rootManifest = JSON.parse(readFileSync(
       path.join(repositoryRoot, 'package.json'),
@@ -448,86 +461,6 @@ describe('package exports', () => {
     )).toEqual([]);
   });
 
-  it('bundles the private Client Project for the compatibility CLI', () => {
-    const manifest = JSON.parse(readFileSync(
-      path.join(repositoryRoot, 'package.json'),
-      'utf8',
-    )) as {
-      bundleDependencies?: readonly string[];
-    };
-    const packOutput = JSON.parse(execFileSync(
-      'npm',
-      ['pack', '--dry-run', '--json', '--ignore-scripts'],
-      {
-        cwd: repositoryRoot,
-        encoding: 'utf8',
-      },
-    )) as Array<{ files: Array<{ path: string }> }>;
-    const files = packOutput[0]?.files.map(({ path: filePath }) => filePath)
-      ?? [];
-
-    expect(manifest.bundleDependencies).toContain(
-      '@niceandjunky/bridgekit-example',
-    );
-    expect(files).toContain(
-      'node_modules/@niceandjunky/bridgekit-example/dist/index.js',
-    );
-  }, 30_000);
-
-  it('keeps the built runtime root limited to Engine-owned APIs', async () => {
-    const packageRoot = await import('bridgekit');
-    const exportNames = Object.keys(packageRoot);
-    const expectedExportNames = [
-      'ActionDeliveryDriverRegistry',
-      'ActionOperationContractError',
-      'ActionOperationRegistry',
-      'ApiDriver',
-      'classifyHttpStatus',
-      'EntityPersistenceRegistry',
-      'Engine',
-      'ProcessReactionRegistry',
-      'SqliteDriver',
-      'classifySqliteFailure',
-      'createActionDeliveryDriverRegistry',
-      'createContractRegistry',
-      'createEngine',
-      'createEntityPersistenceContribution',
-      'defineCanonicalEntity',
-      'defineEngineConfiguration',
-      'defineHostContribution',
-      'defineIntegrationDefinition',
-      'defineMappingTransform',
-      'defineSystem',
-      'defineSystemEntityContract',
-      'extractApiRetryHint',
-      'getEntityPersistenceContribution',
-      'isSuccessHttpStatus',
-      'mergeEntityPersistenceContributions',
-      'nextLinkPagination',
-      'oauthAuthentication',
-      'offsetLimitPagination',
-      'pageNumberPagination',
-      'runEntityPersistenceMigrations',
-      'shouldMockApiOutbound',
-      'staticBearerAuthentication',
-      'validateEngineConfiguration',
-      'validateHostContribution',
-      'validateHostDriverContributions',
-    ];
-
-    expect(exportNames.sort()).toEqual(expectedExportNames.sort());
-  });
-
-  it('keeps client-owned and implementation modules out of root declarations', () => {
-    const declarations = readFileSync(
-      path.join(repositoryRoot, 'dist/index.d.ts'),
-      'utf8',
-    );
-
-    expect(declarations).not.toMatch(
-      /systems\/|drivers\/cornerstone|engine\/webhooks|fastify|bree/i,
-    );
-  });
 });
 
 describe('architecture boundaries', () => {
@@ -573,25 +506,17 @@ describe('architecture boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('keeps compatibility roots free of Baseline implementations', () => {
+  it('keeps removed root shims from reappearing', () => {
     const duplicateImplementations = modules
       .filter(({ relativePath }) =>
         relativePath === 'drivers/sqlite/sqlite-driver.ts'
         || relativePath.startsWith('drivers/api/'))
       .map(({ relativePath }) => relativePath);
-    const baselineDelegationImports = modules
-      .filter(({ relativePath }) =>
-        relativePath === 'index.ts' || relativePath === 'engine/index.ts')
-      .flatMap(({ relativePath, imports }) => imports
-        .filter((specifier) =>
-          specifier === '@niceandjunky/bridgekit-baseline')
-        .map(() => relativePath));
+    const removedShimPaths = ['index.ts', 'engine/index.ts'];
 
     expect(duplicateImplementations).toEqual([]);
-    expect(baselineDelegationImports.sort()).toEqual([
-      'engine/index.ts',
-      'index.ts',
-    ]);
+    expect(removedShimPaths.filter((shim) => moduleByPath.has(shim)))
+      .toEqual([]);
   });
 
   it('keeps the Engine contract package independent of Client Business and Vendor Drivers', () => {
@@ -847,7 +772,7 @@ describe('architecture boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('keeps engine production modules off compatibility composition', () => {
+  it('keeps engine production modules off client composition', () => {
     const forbiddenCompositionPaths =
       /^(?:env|systems\/(?:bootstrap|contribution|registry))\.ts$/;
     const violations = enginePackageModules
@@ -948,24 +873,24 @@ describe('architecture boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('contains no migration compatibility forms', () => {
-    const compatibilityPattern =
+  it('contains no legacy API forms', () => {
+    const legacyApiPattern =
       /registerCompatibility|legacyCompatibility|compatibilityActionDeliveryDriverContributions|createProcessReactionRegistry|registerAdapter\(/;
-    const compatibilityModules = modules
-      .filter(({ contents }) => compatibilityPattern.test(contents))
+    const legacyApiModules = modules
+      .filter(({ contents }) => legacyApiPattern.test(contents))
       .map(({ relativePath }) => relativePath);
 
-    expect(compatibilityModules).toEqual([]);
+    expect(legacyApiModules).toEqual([]);
   });
 
   it('removes client-owned contract shims after migration', () => {
-    const compatibilityShims = [
+    const legacyShims = [
       'systems/contracts/types.ts',
       'systems/contracts/registry.ts',
       'systems/contracts/schemas.ts',
     ];
 
-    expect(compatibilityShims.filter((shim) => moduleByPath.has(shim)))
+    expect(legacyShims.filter((shim) => moduleByPath.has(shim)))
       .toEqual([]);
   });
 

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ProcessReactionRegistry,
   type ProcessReaction,
-} from '../engine/contracts/process-reaction.js';
+} from '@niceandjunky/bridgekit-engine';
 import {
   createBridgekitProcessReactionRegistry,
 } from '../../apps/example/src/systems/contribution.js';

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  ApiDriver,
   defineHostContribution,
+} from '@niceandjunky/bridgekit-engine';
+import {
+  ApiDriver,
   staticBearerAuthentication,
-} from '../../index.js';
+} from '@niceandjunky/bridgekit-baseline';
 import { z } from 'zod';
 
 const recordPayloadSchema = z.object({

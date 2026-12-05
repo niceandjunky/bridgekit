@@ -77,9 +77,9 @@ src/
   server.ts
 ```
 
-The root `env.ts` and `server.ts` modules are compatibility facades. Exact
-filenames may change. Directories must not be created merely to reserve
-unimplemented Planned capabilities.
+The root `env.ts` and `server.ts` modules are private local composition entry
+points for the example Client Project. Exact filenames may change. Directories
+must not be created merely to reserve unimplemented Planned capabilities.
 
 ### Public contribution seam
 
@@ -172,9 +172,9 @@ The Engine and Client Project remain in one repository but are separate
 workspace packages. The Phase 1 dependency boundaries and migrations are
 implemented, as are the Phase 2.3 physical runtime move, Phase 2.5 Client
 Project and Vendor Driver move, and Phase 2.7 package publication. The future
-repository boundary remains independent. The complete
-module assignment is recorded in the
-[Engine ownership inventory](../technical/engine-ownership-inventory.md).
+repository boundary remains independent. The current component map and generic
+process are maintained in the
+[technical architecture](../technical/architecture.md).
 
 `npm run architecture:check` enforces these rules over direct and transitive
 production imports. The Bridgekit composition root contributes its System,
@@ -213,15 +213,14 @@ later moves persistence, TAR processing, webhook hosting, workers, schedules,
 cleanup, Fastify, and Bree into that package while keeping implementation
 objects private. Phase 2.5 moves the existing HR/Learning Client Business and
 Vendor Drivers into a private Client Project workspace and leaves the root
-application as a compatibility facade.
+application as a private local example composition.
 
-Phase 2.7 coordinates the `0.2.0` publication of Engine, Baseline, and the root
-compatibility facade. A reviewed GitHub Release is the publication gate.
-Publication uses npm provenance, public access for scoped packages, strict
+Phase 2.7 coordinates the `0.2.0` publication of Engine and Baseline. A
+reviewed GitHub Release is the publication gate. Publication uses npm
+provenance, public access for scoped packages, strict
 Engine-before-Baseline dependency order, registry availability checks, and a
 clean published-package install. Manual workflow dispatch is always a dry run.
-The HR/Learning workspace remains private and is bundled only by the
-compatibility facade. See the [package release
+The HR/Learning workspace and root application remain private. See the [package release
 guide](../technical/package-release.md).
 
 ## Alternatives considered
@@ -283,8 +282,7 @@ limiting. Small composable capabilities provide localized overrides.
   register concrete Polling Drivers, Poll Mappers, Sync Process Definitions,
   and domain reconciliation or activation contributions without owning the
   generic schedule, transaction, revision, TAR, or completion sequence.
-- The Engine runtime is reusable from its published package. The compatibility
-  root package is retained for a documented migration window, while new Client
+- The Engine runtime is reusable from its published package, and Client
   Projects use the Engine and Baseline package roots. Any future repository
   split remains a separate decision.
 
