@@ -5,10 +5,16 @@ import type {
   SyncPersistenceModule,
   SyncScheduleInspection,
 } from '../contracts/sync-persistence.js';
+import { z } from 'zod';
 
 export interface SyncScheduleOptions {
   now?: Date;
 }
+
+const syncProcessNameSchema = z.string().trim().min(
+  1,
+  'Sync process name is required',
+);
 
 export class SyncScheduleOperatorService {
   public constructor(private readonly persistence: SyncPersistenceModule) {}
@@ -17,9 +23,9 @@ export class SyncScheduleOperatorService {
     processName: string,
     options: SyncScheduleOptions = {},
   ): SyncScheduleInspection {
-    this.assertProcessName(processName);
+    const selectedProcess = syncProcessNameSchema.parse(processName);
     return this.persistence.inspectSyncSchedule({
-      processName,
+      processName: selectedProcess,
       ...(options.now === undefined ? {} : { now: options.now }),
     });
   }
@@ -28,39 +34,33 @@ export class SyncScheduleOperatorService {
     processName: string,
     options: SyncScheduleOptions = {},
   ): SyncScheduleInspection {
-    this.assertProcessName(processName);
+    const selectedProcess = syncProcessNameSchema.parse(processName);
     this.persistence.enableSyncSchedule({
-      processName,
+      processName: selectedProcess,
       ...(options.now === undefined ? {} : { now: options.now }),
     });
-    return this.inspect(processName, options);
+    return this.inspect(selectedProcess, options);
   }
 
   public disable(processName: string): SyncScheduleInspection {
-    this.assertProcessName(processName);
-    this.persistence.disableSyncSchedule({ processName });
-    return this.inspect(processName);
+    const selectedProcess = syncProcessNameSchema.parse(processName);
+    this.persistence.disableSyncSchedule({ processName: selectedProcess });
+    return this.inspect(selectedProcess);
   }
 
   public runNow(
     processName: string,
     options: SyncScheduleOptions = {},
   ): AcceptedManualSyncRunRequest {
-    this.assertProcessName(processName);
+    const selectedProcess = syncProcessNameSchema.parse(processName);
     const result = this.persistence.requestManualSyncRun({
-      processName,
+      processName: selectedProcess,
       ...(options.now === undefined ? {} : { requestedAt: options.now }),
     });
     if (!result.accepted) {
       throw new Error(this.rejectionMessage(result));
     }
     return result;
-  }
-
-  private assertProcessName(processName: string): void {
-    if (processName.trim().length === 0) {
-      throw new Error('Sync process name is required');
-    }
   }
 
   private rejectionMessage(result: ManualSyncRunRequest): string {

@@ -6,13 +6,11 @@ import { z } from 'zod';
 import {
   openSyncPersistence,
   SyncBootstrapOperatorService,
-  SyncScheduleOperatorService,
   type SyncBootstrapCases,
   type BootstrapMappingDecisionResult,
   type SyncBootstrapOperatorActivation,
   type SyncBootstrapRefresh,
   type SyncBootstrapStatus,
-  type SyncScheduleInspection,
 } from '@niceandjunky/bridgekit-engine';
 import {
   validateAppSqliteConnection,
@@ -33,6 +31,9 @@ import {
 import {
   createEmployeeBootstrapActivationContribution,
 } from '../systems/app/sync/employee-bootstrap.js';
+import {
+  executeSyncScheduleCommand,
+} from './sync-schedule-command.js';
 
 const selectedRunOptionsSchema = z.object({
   bootstrapRunId: z.string().trim().min(1).optional(),
@@ -72,6 +73,63 @@ const activationCliSchema = z.object({
     .transform(Number)
     .refine(Number.isSafeInteger, 'Maximum snapshot age is too large'),
 }).superRefine(validateReviewIdentity);
+const syncCliRouteSchema = z.object({
+  group: z.string().optional(),
+  command: z.string().optional(),
+  process: z.string().optional(),
+}).superRefine((input, context) => {
+  if (input.group !== 'schedule' && input.group !== 'bootstrap') {
+    context.addIssue({
+      code: 'custom',
+      path: ['group'],
+      message: input.group === undefined
+        ? 'A schedule or bootstrap command group is required'
+        : `Unknown command group: ${input.group}; ` +
+          'expected schedule or bootstrap',
+    });
+    return;
+  }
+  const commands = input.group === 'schedule'
+    ? ['inspect', 'enable', 'disable', 'run-now']
+    : [
+        'status', 'cases', 'refresh', 'apply', 'approve', 'reject',
+        'classify',
+      ];
+  if (input.command === undefined || !commands.includes(input.command)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['command'],
+      message: input.command === undefined
+        ? `A ${input.group} command is required`
+        : `Unknown ${input.group} command: ${input.command}`,
+    });
+  }
+  if (input.process === undefined || input.process.trim().length === 0) {
+    context.addIssue({
+      code: 'custom',
+      path: ['process'],
+      message: `sync ${input.group} ${input.command ?? '<command>'} ` +
+        'requires --process <name>',
+    });
+  }
+}).transform((input) => {
+  const processName = z.string().trim().parse(input.process);
+  return input.group === 'schedule'
+    ? {
+        group: z.literal('schedule').parse(input.group),
+        command: z.enum(['inspect', 'enable', 'disable', 'run-now'])
+          .parse(input.command),
+        process: processName,
+      }
+    : {
+        group: z.literal('bootstrap').parse(input.group),
+        command: z.enum([
+          'status', 'cases', 'refresh', 'apply', 'approve', 'reject',
+          'classify',
+        ]).parse(input.command),
+        process: processName,
+      };
+});
 
 export interface SyncCliIo {
   out(text: string): void;
@@ -243,23 +301,6 @@ function formatBootstrapActivation(
   ].join('\n');
 }
 
-function formatScheduleInspection(result: SyncScheduleInspection): string {
-  const recurrence = result.recurrence.type === 'hourly'
-    ? `hourly at minute ${result.recurrence.minute}`
-    : `daily at ${result.recurrence.localTime}`;
-  return [
-    `Sync Schedule ${result.processName}`,
-    `  Enabled:          ${result.enabled ? 'yes' : 'no'}`,
-    `  Recurrence:       ${recurrence} (${result.timeZone})`,
-    `  Due:              ${result.due ? 'yes' : 'no'}`,
-    `  Next due at:      ${result.nextDueAt}`,
-    `  Active Sync Run:  ${result.activeRunId ?? '(none)'}`,
-    `  Bootstrap gate:   ${result.bootstrapGate.required
-      ? `${result.bootstrapGate.policy} (required)`
-      : `${result.bootstrapGate.policy} (clear)`}`,
-  ].join('\n');
-}
-
 function emitSuccess(
   io: SyncCliIo,
   json: boolean,
@@ -375,40 +416,11 @@ export async function runSyncCli(
     emitFailure(io, jsonOutput, error);
     return 1;
   }
-  if (group !== 'schedule' && group !== 'bootstrap') {
-    emitFailure(
-      io,
-      jsonOutput,
-      group === undefined
-        ? 'A schedule or bootstrap command group is required'
-        : `Unknown command group: ${group}; expected schedule or bootstrap`,
-    );
-    return 1;
-  }
-  const validCommands = group === 'schedule'
-    ? ['inspect', 'enable', 'disable', 'run-now']
-    : [
-        'status', 'cases', 'refresh', 'apply', 'approve', 'reject',
-        'classify',
-      ];
-  if (command === undefined || !validCommands.includes(command)) {
-    emitFailure(
-      io,
-      jsonOutput,
-      command === undefined
-        ? `A ${group} command is required`
-        : `Unknown ${group} command: ${command}`,
-    );
-    return 1;
-  }
-  const routeResult = z.object({
-    group: z.enum(['schedule', 'bootstrap']),
-    command: z.string().trim().min(1),
-    process: z.string().trim().min(
-      1,
-      `sync ${group} ${command} requires --process <name>`,
-    ),
-  }).safeParse({ group, command, process: processName ?? '' });
+  const routeResult = syncCliRouteSchema.safeParse({
+    group,
+    command,
+    process: processName,
+  });
   if (!routeResult.success) {
     emitFailure(
       io,
@@ -417,6 +429,8 @@ export async function runSyncCli(
     );
     return 1;
   }
+  group = routeResult.data.group;
+  command = routeResult.data.command;
   const selectedProcess = routeResult.data.process;
   const commandName = `${group} ${command}`;
   if (group === 'bootstrap' && command === 'apply' && !confirmed) {
@@ -441,43 +455,20 @@ export async function runSyncCli(
   try {
     const appDatabaseOptions = resolveAppDatabaseOptions(environment);
     if (group === 'schedule') {
-      const persistence = openSyncPersistence({
-        ...appDatabaseOptions,
-        readonly: command === 'inspect',
+      const output = executeSyncScheduleCommand({
+        command,
+        processName: selectedProcess,
+        appDatabase: appDatabaseOptions,
       });
-      try {
-        const service = new SyncScheduleOperatorService(persistence);
-        if (command !== 'run-now') {
-          const result = command === 'enable'
-            ? service.enable(selectedProcess)
-            : command === 'disable'
-              ? service.disable(selectedProcess)
-              : service.inspect(selectedProcess);
-          emitSuccess(
-            io,
-            jsonOutput,
-            commandName,
-            selectedProcess,
-            result,
-            formatScheduleInspection(result),
-          );
-          return 0;
-        }
-        const result = service.runNow(selectedProcess);
-        emitSuccess(
-          io,
-          jsonOutput,
-          commandName,
-          selectedProcess,
-          result,
-          `Accepted Sync Run ${result.runId}\n` +
-            `  Trigger:      ${result.triggerId}\n` +
-            `  Occurrence:   ${result.scheduledOccurrenceAt}`,
-        );
-        return 0;
-      } finally {
-        persistence.close();
-      }
+      emitSuccess(
+        io,
+        jsonOutput,
+        commandName,
+        selectedProcess,
+        output.result,
+        output.human,
+      );
+      return 0;
     }
     const selectedRun = selectedRunOptionsSchema.parse({
       bootstrapRunId,
