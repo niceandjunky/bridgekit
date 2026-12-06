@@ -1270,6 +1270,7 @@ describe('bootstrap', () => {
       driver: 'sqlite',
       retentionDays: 30,
       syncRetentionDays: 30,
+      workerInfoLogsEnabled: true,
     });
   });
 
