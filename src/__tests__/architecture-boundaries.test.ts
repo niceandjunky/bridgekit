@@ -395,6 +395,18 @@ describe('package exports', () => {
     expect(manifest.bundleDependencies).toBeUndefined();
   });
 
+  it('wires the canonical Example template consistency gate', () => {
+    const manifest = JSON.parse(readFileSync(
+      path.join(repositoryRoot, 'package.json'),
+      'utf8',
+    )) as { scripts: Readonly<Record<string, string>> };
+
+    expect(manifest.scripts['template:check'])
+      .toBe('node scripts/template-source-check.mjs');
+    expect(manifest.scripts['architecture:check'])
+      .toMatch(/^npm run template:check(?: && |$)/);
+  });
+
   it('wires packed package validation without publishing', () => {
     const rootManifest = JSON.parse(readFileSync(
       path.join(repositoryRoot, 'package.json'),

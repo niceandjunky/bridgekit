@@ -26,11 +26,12 @@
     "test:e2e": "npm run build:engine && npm run build:baseline && MOCK_OUTBOUND=true vitest run src/__tests__/pluggable-architecture.e2e.test.ts",
     "package:smoke": "node scripts/package-smoke.ts",
     "package:genericity": "node scripts/package-genericity-check.mjs",
+    "template:check": "node scripts/template-source-check.mjs",
     "test:ui": "vitest --ui",
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
-    "architecture:check": "npm run package:genericity && npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/__tests__/architecture-boundaries.test.ts",
-    "lint": "eslint src scripts/package-smoke.ts scripts/package-genericity-check.mjs scripts/package-genericity-check.test.ts apps/example/src apps/example/test packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
+    "architecture:check": "npm run template:check && npm run package:genericity && npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/__tests__/architecture-boundaries.test.ts",
+    "lint": "eslint src scripts/package-smoke.ts scripts/package-genericity-check.mjs scripts/package-genericity-check.test.ts scripts/template-source-check.mjs scripts/template-source-check.test.ts apps/example/src apps/example/test packages/create-bridgekit-project/templates/example/src packages/create-bridgekit-project/templates/example/vitest.config.ts packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
     "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && tsc --noEmit && tsc -p tsconfig.scripts.json"
   },
   "keywords": [

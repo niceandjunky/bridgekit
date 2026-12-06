@@ -1,11 +1,17 @@
 # Bridgekit HR/Learning Client Project
 
-This private npm workspace owns the HR/Learning Integration Definition, Client
-Project behavior, APP repositories and migrations, environment composition, and
-example Action Delivery Drivers used by the repository's local runtime.
+This private npm workspace owns a verified mirror of the HR/Learning
+Integration Definition, Client Project behavior, APP repositories and
+migrations, environment composition, and example Action Delivery Drivers used
+by the repository's local runtime.
 
-It is intentionally not published. Client Project production modules consume
-only `@niceandjunky/bridgekit-engine` and
+It is intentionally not published. The canonical standalone source lives under
+[`packages/create-bridgekit-project/templates/example`](../../packages/create-bridgekit-project/templates/example),
+and `npm run template:check` rejects production-source drift, unsafe imports,
+credentials, generated output, or local databases in that template.
+
+Client Project production modules consume only
+`@niceandjunky/bridgekit-engine` and
 `@niceandjunky/bridgekit-baseline`; Engine and Baseline do not depend on this
 workspace.
 
