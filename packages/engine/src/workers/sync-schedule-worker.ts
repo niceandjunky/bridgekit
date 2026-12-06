@@ -109,8 +109,21 @@ export class SyncScheduleWorker {
 
   public async run(): Promise<number> {
     let actionsReady = 0;
+    const registeredDefinitions: SyncScheduleDefinition[] = [];
+    const registrationTime = this.clock();
+    for (const definition of this.definitions) {
+      try {
+        this.schedules.register(definition, registrationTime);
+        registeredDefinitions.push(definition);
+      } catch (error) {
+        this.logger.error(
+          `[sync-schedule-worker] FAILED for ${definition.processName}; ` +
+            `reason=${errorCategory(error)}`,
+        );
+      }
+    }
     if (this.processBootstrap !== undefined) {
-      for (const definition of this.definitions) {
+      for (const definition of registeredDefinitions) {
         if (
           this.schedules.isBootstrapAwaitingStart(definition.processName)
         ) {

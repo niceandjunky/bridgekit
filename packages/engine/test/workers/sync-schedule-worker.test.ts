@@ -238,6 +238,28 @@ describe('SyncScheduleWorker', () => {
     });
   });
 
+  it('persists operator admission before the first contribution pass', async () => {
+    const { database, service } = createContext();
+    const requiredDefinition = {
+      ...definition,
+      processName: 'worker-first-pass-bootstrap',
+      bootstrapPolicy: 'required-once' as const,
+    };
+    const processBootstrap = vi.fn();
+
+    await expect(new SyncScheduleWorker(service, [requiredDefinition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processBootstrap,
+      processClaim: vi.fn(),
+    }).run()).resolves.toBe(0);
+
+    expect(processBootstrap).not.toHaveBeenCalled();
+    expect(database.sync.inspectBootstrap({
+      processName: requiredDefinition.processName,
+    }).phase).toBe('AWAITING_START');
+  });
+
   it('resumes a durably started Bootstrap after a worker restart', async () => {
     const directory = mkdtempSync(path.join(
       tmpdir(),
