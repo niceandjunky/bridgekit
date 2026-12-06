@@ -36,6 +36,9 @@ import {
   assertSyncProcessRegistered,
   executeSyncScheduleCommand,
 } from './sync-schedule-command.js';
+import {
+  formatBootstrapStartCommand,
+} from './bootstrap-start-guidance.js';
 
 const selectedRunOptionsSchema = z.object({
   bootstrapRunId: z.string().trim().min(1).optional(),
@@ -216,16 +219,13 @@ function formatBootstrapStatus(status: SyncBootstrapStatus): string {
   }
   if (status.phase === 'AWAITING_START') {
     lines.push(
-      `  Operator action:  ${formatBootstrapStartCommand(status)}`,
+      `  Operator action:  ${formatBootstrapStartCommand(
+        status.processName,
+        status.bootstrapRunId,
+      )}`,
     );
   }
   return lines.join('\n');
-}
-
-function formatBootstrapStartCommand(status: SyncBootstrapStatus): string {
-  return 'sync bootstrap start ' +
-    `--process ${status.processName} ` +
-    `--bootstrap-run-id ${status.bootstrapRunId}`;
 }
 
 function presentBootstrapStatus(status: SyncBootstrapStatus):
@@ -240,7 +240,10 @@ function presentBootstrapStatus(status: SyncBootstrapStatus):
     ...status,
     guidance: {
       action: 'START',
-      command: formatBootstrapStartCommand(status),
+      command: formatBootstrapStartCommand(
+        status.processName,
+        status.bootstrapRunId,
+      ),
     },
   };
 }

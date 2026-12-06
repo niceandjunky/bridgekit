@@ -6,6 +6,9 @@ import {
   type SyncScheduleInspection,
 } from '@niceandjunky/bridgekit-engine';
 import { z } from 'zod';
+import {
+  formatBootstrapStartCommand,
+} from './bootstrap-start-guidance.js';
 
 export type SyncScheduleCommand =
   | 'inspect'
@@ -134,9 +137,10 @@ function presentScheduleInspection(
   latestBootstrap: PersistedSyncBootstrapRun | undefined,
 ): PresentedSyncScheduleInspection {
   if (latestBootstrap?.status !== 'AWAITING_START') return inspection;
-  const command = 'sync bootstrap start ' +
-    `--process ${inspection.processName} ` +
-    `--bootstrap-run-id ${latestBootstrap.id}`;
+  const command = formatBootstrapStartCommand(
+    inspection.processName,
+    latestBootstrap.id,
+  );
   return {
     ...inspection,
     bootstrapGate: {
