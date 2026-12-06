@@ -5,12 +5,13 @@
 
 ## Published packages
 
-The coordinated release publishes two packages:
+The coordinated release publishes three packages:
 
 | Package | Purpose | Supported import |
 | --- | --- | --- |
 | `@niceandjunky/bridgekit-engine` | Runtime lifecycle, persistence, public configuration, contracts, and registries | `@niceandjunky/bridgekit-engine` |
 | `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives | `@niceandjunky/bridgekit-baseline` |
+| `@niceandjunky/create-bridgekit-project` | Standalone Blank Starter initializer | `npm create @niceandjunky/bridgekit-project` |
 
 The `@niceandjunky/bridgekit-example` workspace is private. It supplies the
 concrete HR/Learning Client Project but is not independently installable. The
@@ -18,7 +19,8 @@ repository root is also private and provides the local example server; it is
 not an npm compatibility facade.
 
 All packages require Node.js 22.18.0 or newer. Published packages and the
-private workspaces use one coordinated development version. Internal
+private workspaces use one coordinated development version. Initializer
+templates pin Engine and Baseline exactly to the initializer version. Internal
 dependencies are pinned to preserve that relationship:
 
 ```text
@@ -29,6 +31,15 @@ Engine does not depend on Baseline or the Client Project. Consumers import only
 the supported package roots; implementation paths are not public.
 
 ## Installation
+
+Create a standalone Blank Starter with one non-interactive command:
+
+```bash
+npm create @niceandjunky/bridgekit-project@0.2.0 -- \
+  ./my-bridgekit-project \
+  --name @acme/my-bridgekit-project \
+  --display-name "My Bridgekit Project"
+```
 
 Client Projects install the scoped packages:
 
@@ -65,10 +76,10 @@ Before publication, the workflow:
 
 1. validates that the Engine, Baseline, root, and private example manifests use
    the same coordinated version;
-2. installs from the lockfile and runs package, architecture, type, lint,
+2. installs from the lockfile and runs package, initializer, architecture, type, lint,
    license, build, and smoke checks;
-3. packs Engine and Baseline and validates each archive;
-4. stores the two archives as workflow artifacts.
+3. packs Engine, Baseline, and the initializer and validates each archive;
+4. stores the three archives as workflow artifacts.
 
 Only the published-release event proceeds to npm. The registry steps are:
 
@@ -77,8 +88,9 @@ Only the published-release event proceeds to npm. The registry steps are:
 2. verify that exact Engine version is available;
 3. publish `@niceandjunky/bridgekit-baseline` with provenance and public
    access;
-4. verify that exact Baseline version is available and perform a clean install
-   of both scoped packages.
+4. publish `@niceandjunky/create-bridgekit-project` with provenance and public
+   access after both runtime packages are available;
+5. verify exact versions and exercise a clean public-package install.
 
 Each step uses an explicit package name and `set -euo pipefail`. Scope,
 authorization, package-availability, version, or install failure stops the job.
@@ -86,6 +98,6 @@ The workflow never renames, redirects, or silently substitutes a package.
 
 ## Maintainer dry run
 
-Dispatch **Package Release** from the GitHub Actions UI and inspect its two
+Dispatch **Package Release** from the GitHub Actions UI and inspect its three
 uploaded tarballs. The dispatch run performs `npm publish --dry-run` for both
-public packages and cannot enter the publication step.
+runtime packages and the initializer, and cannot enter the publication step.

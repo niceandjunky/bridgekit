@@ -34,12 +34,13 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 
 ## Packages and ownership
 
-Bridgekit requires Node.js 22.18.0 or newer. The coordinated `0.2.0` release contains two public packages:
+Bridgekit requires Node.js 22.18.0 or newer. The coordinated `0.2.0` release contains three public packages:
 
 | Package | Public API | Owner |
 | --- | --- | --- |
 | `@niceandjunky/bridgekit-engine` | Runtime lifecycle, configuration, persistence, contribution contracts, and registries from the package root | Reusable Engine |
 | `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives from the package root | Reusable Baseline |
+| `@niceandjunky/create-bridgekit-project` | Non-interactive generator for a standalone Blank Starter | Project initializer |
 
 The `@niceandjunky/bridgekit-example` workspace is the private HR/Learning
 Client Project. It is not published.
@@ -55,6 +56,19 @@ Engine never depends on Baseline or the Client Project. New Client Projects
 must import only package roots; deep imports are unsupported.
 
 ## Install
+
+Create a standalone Blank Starter:
+
+```bash
+npm create @niceandjunky/bridgekit-project@0.2.0 -- \
+  ./my-bridgekit-project \
+  --name @acme/my-bridgekit-project \
+  --display-name "My Bridgekit Project"
+```
+
+The initializer requires a missing or empty directory, pins Engine and
+Baseline to `0.2.0`, and installs a lockfile by default. Add `--no-install` to
+defer dependency installation.
 
 Install the reusable Engine and Baseline from npm:
 

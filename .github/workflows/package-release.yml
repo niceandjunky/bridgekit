@@ -52,11 +52,12 @@ jobs:
           version=$(npm pkg get version | tr -d '"')
           engine_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-engine | tr -d '"')
           baseline_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-baseline | tr -d '"')
+          initializer_version=$(npm pkg get version --workspace @niceandjunky/create-bridgekit-project | tr -d '"')
           client_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-example | tr -d '"')
 
-          for package_version in "$engine_version" "$baseline_version" "$client_version"; do
+          for package_version in "$engine_version" "$baseline_version" "$initializer_version" "$client_version"; do
             if [[ "$package_version" != "$version" ]]; then
-              echo "Release versions are not coordinated: $version, $engine_version, $baseline_version, $client_version" >&2
+              echo "Release versions are not coordinated: $version, $engine_version, $baseline_version, $initializer_version, $client_version" >&2
               exit 1
             fi
           done
@@ -95,6 +96,8 @@ jobs:
           npm pack --workspace @niceandjunky/bridgekit-engine \
             --pack-destination release-artifacts
           npm pack --workspace @niceandjunky/bridgekit-baseline \
+            --pack-destination release-artifacts
+          npm pack --workspace @niceandjunky/create-bridgekit-project \
             --pack-destination release-artifacts
           find release-artifacts -maxdepth 1 -type f -name '*.tgz' -print \
             | sort \
@@ -140,6 +143,9 @@ jobs:
           npm publish --workspace @niceandjunky/bridgekit-baseline --provenance --access public
           wait-for-package @niceandjunky/bridgekit-baseline
 
+          npm publish --workspace @niceandjunky/create-bridgekit-project --provenance --access public
+          wait-for-package @niceandjunky/create-bridgekit-project
+
           consumer_directory=$(mktemp -d)
           trap 'rm -rf "$consumer_directory"' EXIT
           npm init --yes --prefix "$consumer_directory" >/dev/null
@@ -160,4 +166,6 @@ jobs:
           npm publish --workspace @niceandjunky/bridgekit-engine \
             --provenance --access public --dry-run
           npm publish --workspace @niceandjunky/bridgekit-baseline \
+            --provenance --access public --dry-run
+          npm publish --workspace @niceandjunky/create-bridgekit-project \
             --provenance --access public --dry-run

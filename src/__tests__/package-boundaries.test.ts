@@ -65,6 +65,15 @@ beforeAll(() => {
       timeout: 120_000,
     },
   );
+  execFileSync(
+    'npm',
+    ['run', 'build:initializer'],
+    {
+      cwd: repositoryRoot,
+      stdio: 'pipe',
+      timeout: 120_000,
+    },
+  );
 }, 120_000);
 
 describe.each(packageWorkspaces)('$name package boundary', (workspace) => {
@@ -151,6 +160,9 @@ describe('coordinated release manifests', () => {
     const rootManifest = packageManifest('.');
     const engineManifest = packageManifest('packages/engine');
     const baselineManifest = packageManifest('packages/baseline');
+    const initializerManifest = packageManifest(
+      'packages/create-bridgekit-project',
+    );
     const clientManifest = packageManifest('apps/example');
     const releaseVersion = rootManifest.version;
 
@@ -159,8 +171,10 @@ describe('coordinated release manifests', () => {
     expect([
       engineManifest.version,
       baselineManifest.version,
+      initializerManifest.version,
       clientManifest.version,
     ]).toEqual([
+      releaseVersion,
       releaseVersion,
       releaseVersion,
       releaseVersion,
@@ -178,6 +192,64 @@ describe('coordinated release manifests', () => {
         '@niceandjunky/bridgekit-baseline': releaseVersion,
         '@niceandjunky/bridgekit-engine': releaseVersion,
       });
+    expect(initializerManifest.dependencies ?? {}).toEqual({});
+  });
+});
+
+describe('project initializer package', () => {
+  const initializerRoot = path.join(
+    repositoryRoot,
+    'packages/create-bridgekit-project',
+  );
+  const manifest = JSON.parse(readFileSync(
+    path.join(initializerRoot, 'package.json'),
+    'utf8',
+  )) as {
+    bin: Record<string, string>;
+    dependencies?: Record<string, string>;
+  };
+
+  it('publishes one executable with no runtime private workspace dependency', () => {
+    expect(Object.keys(manifest.bin)).toEqual([
+      'create-bridgekit-project',
+    ]);
+    expect(manifest.dependencies ?? {}).toEqual({});
+  });
+
+  it('packs the executable and complete Blank Starter assets', () => {
+    const [result] = JSON.parse(execFileSync(
+      'npm',
+      [
+        'pack',
+        '--workspace',
+        '@niceandjunky/create-bridgekit-project',
+        '--dry-run',
+        '--json',
+        '--ignore-scripts',
+      ],
+      {
+        cwd: repositoryRoot,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 60_000,
+      },
+    )) as PackResult[];
+    const packedPaths = result?.files.map(({ path: filePath }) => filePath)
+      ?? [];
+
+    expect(packedPaths).toContain('dist/index.js');
+    expect(packedPaths).toContain(
+      'templates/blank/src/entities/person.ts',
+    );
+    expect(packedPaths).toContain(
+      'templates/blank/test/persistence.test.ts',
+    );
+    expect(packedPaths).toContain('templates/blank/gitignore');
+    expect(packedPaths).toContain('templates/blank/.env.example');
+    expect(packedPaths).not.toContain('templates/example/src/index.ts');
+    expect(packedPaths.some((packedPath) =>
+      /(?:^|\/)(?:dist|node_modules|coverage)\/.+\.db$/u.test(packedPath),
+    )).toBe(false);
   });
 });
 
@@ -199,6 +271,9 @@ describe('package release policy', () => {
     expect(workflow).toMatch(
       /npm publish --workspace @niceandjunky\/bridgekit-baseline --provenance --access public/,
     );
+    expect(workflow).toMatch(
+      /npm publish --workspace @niceandjunky\/create-bridgekit-project --provenance --access public/,
+    );
     expect(workflow).not.toContain('--tag compatibility');
     expect(workflow).not.toMatch(/npm publish\s+--provenance\s+--access public(?!\s+--workspace)/);
 
@@ -214,11 +289,19 @@ describe('package release policy', () => {
     const baselineAvailability = workflow.indexOf(
       'wait-for-package @niceandjunky/bridgekit-baseline',
     );
+    const initializerPublish = workflow.indexOf(
+      'npm publish --workspace @niceandjunky/create-bridgekit-project --provenance --access public',
+    );
+    const initializerAvailability = workflow.indexOf(
+      'wait-for-package @niceandjunky/create-bridgekit-project',
+    );
 
     expect(enginePublish).toBeGreaterThan(-1);
     expect(engineAvailability).toBeGreaterThan(enginePublish);
     expect(baselinePublish).toBeGreaterThan(engineAvailability);
     expect(baselineAvailability).toBeGreaterThan(baselinePublish);
+    expect(initializerPublish).toBeGreaterThan(baselineAvailability);
+    expect(initializerAvailability).toBeGreaterThan(initializerPublish);
   });
 });
 
