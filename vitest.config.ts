@@ -22,6 +22,7 @@ export default defineConfig({
     environment: 'node',
     include: [
       'apps/example/src/**/*.test.ts',
+      'packages/create-bridgekit-project/templates/example/src/**/*.test.ts',
       'src/**/*.test.ts',
       'scripts/**/*.test.ts',
       'packages/engine/src/**/*.test.ts',

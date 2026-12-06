@@ -13,6 +13,8 @@ export default tseslint.config(
             'src/**/*.ts',
             'apps/example/src/**/*.ts',
             'apps/example/test/**/*.ts',
+            'packages/create-bridgekit-project/templates/example/src/**/*.ts',
+            'packages/create-bridgekit-project/templates/example/vitest.config.ts',
         ],
         rules: {
             '@typescript-eslint/no-unused-vars': [
@@ -27,6 +29,7 @@ export default tseslint.config(
             'src/**/*.test.ts',
             'apps/example/src/**/*.test.ts',
             'apps/example/test/**/*.test.ts',
+            'packages/create-bridgekit-project/templates/example/src/**/*.test.ts',
         ],
         rules: {
             '@typescript-eslint/no-explicit-any': 'off',

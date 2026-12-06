@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from 'crypto';
+import type {
+  PollingRecord,
+  SyncPersistenceModule,
+} from '@niceandjunky/bridgekit-engine';
+
+export interface EmployeeSnapshotSource {
+  listEmployees():
+    | readonly Record<string, unknown>[]
+    | Promise<readonly Record<string, unknown>[]>;
+}
+
+export interface EmployeeSnapshotPersistence
+{
+  readonly sync: SyncPersistenceModule;
+}
+
+export interface PollEmployeeSnapshotOptions {
+  appDatabase: EmployeeSnapshotPersistence;
+  source: EmployeeSnapshotSource;
+  systemId: string;
+  systemName: string;
+  connectionType: string;
+  entityId: string;
+  syncRunId: string;
+  failureName: string;
+  emptySnapshotMessage: string;
+  allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
+  mapRecords(rows: readonly Record<string, unknown>[]): PollingRecord[];
+}
+
+export interface EmployeeSnapshotResult {
+  pollingRunId: string;
+  recordCount: number;
+}
+
+export async function pollEmployeeSnapshot(
+  options: PollEmployeeSnapshotOptions,
+): Promise<EmployeeSnapshotResult> {
+  const pollingRunId = randomUUID();
+  const published = await options.appDatabase.sync.acquirePolling({
+    pollingRunId,
+    system: {
+        id: options.systemId,
+        name: options.systemName,
+        connectionType: options.connectionType,
+    },
+    entity: {
+        id: options.entityId,
+        name: 'Employee',
+        schema: {
+          identifierFields: ['employeeId', 'email'],
+          externalIdField: 'id',
+        },
+    },
+    syncRunId: options.syncRunId,
+    failureName: options.failureName,
+    emptySnapshotMessage: options.emptySnapshotMessage,
+    ...(options.allowEmptySnapshot === undefined
+      ? {}
+      : { allowEmptySnapshot: options.allowEmptySnapshot }),
+    ...(options.preserveMappings === undefined
+      ? {}
+      : { preserveMappings: options.preserveMappings }),
+    loadRecords: async () => {
+    const rows = await options.source.listEmployees();
+      return options.mapRecords(rows);
+    },
+  });
+  return {
+    pollingRunId: published.occurrenceId,
+    recordCount: published.recordCount,
+  };
+}
