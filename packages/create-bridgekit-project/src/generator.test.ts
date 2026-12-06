@@ -16,6 +16,11 @@ const initializerRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
 );
+const coordinatedVersion = (
+  JSON.parse(
+    readFileSync(path.join(initializerRoot, 'package.json'), 'utf8'),
+  ) as { version: string }
+).version;
 
 describe('create Bridgekit project executable', () => {
   it('generates a standalone Blank Starter with the requested identity', () => {
@@ -61,8 +66,8 @@ describe('create Bridgekit project executable', () => {
       '@niceandjunky/bridgekit-example',
     );
     expect(manifest.dependencies).toMatchObject({
-      '@niceandjunky/bridgekit-baseline': '0.2.0',
-      '@niceandjunky/bridgekit-engine': '0.2.0',
+      '@niceandjunky/bridgekit-baseline': coordinatedVersion,
+      '@niceandjunky/bridgekit-engine': coordinatedVersion,
     });
     expect(existsSync(path.join(targetDirectory, '.gitignore'))).toBe(true);
   });

@@ -34,6 +34,9 @@ const temporaryRoot = mkdtempSync(
 const consumerRoot = path.join(temporaryRoot, 'consumer');
 const initializerRoot = path.join(temporaryRoot, 'initializer');
 const generatedRoot = path.join(temporaryRoot, 'generated-project');
+const coordinatedVersion = parseJson<{ version: string }>(
+  readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
+).version;
 
 function run(
   command: string,
@@ -211,9 +214,12 @@ try {
     '@niceandjunky/bridgekit-engine',
     '@niceandjunky/bridgekit-baseline',
   ]) {
-    if (generatedManifest.dependencies?.[dependency] !== '0.2.0') {
+    if (
+      generatedManifest.dependencies?.[dependency] !== coordinatedVersion
+    ) {
       throw new Error(
-        `Generated dependency ${dependency} is not pinned to 0.2.0`,
+        `Generated dependency ${dependency} is not pinned to ` +
+          coordinatedVersion,
       );
     }
   }

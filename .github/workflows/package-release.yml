@@ -159,6 +159,20 @@ jobs:
               "import('@niceandjunky/bridgekit-engine'); import('@niceandjunky/bridgekit-baseline')"
           )
 
+          generated_directory="$consumer_directory/generated-blank"
+          npm exec --yes \
+            --package="@niceandjunky/create-bridgekit-project@$RELEASE_VERSION" \
+            -- create-bridgekit-project "$generated_directory" \
+              --name @bridgekit-release/blank-starter \
+              --display-name "Bridgekit Release Blank Starter"
+          test -f "$generated_directory/package-lock.json"
+          (
+            cd "$generated_directory"
+            node --input-type=module --eval \
+              "const p=JSON.parse(await (await import('node:fs/promises')).readFile('package.json','utf8')); for (const name of ['@niceandjunky/bridgekit-engine','@niceandjunky/bridgekit-baseline']) if (p.dependencies[name] !== '$RELEASE_VERSION') throw new Error(name + ' version mismatch')"
+            MOCK_OUTBOUND=true npm run verify
+          )
+
       - name: Simulate publication without publishing
         if: steps.release-metadata.outputs.publish == 'false'
         run: |

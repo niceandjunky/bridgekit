@@ -215,12 +215,13 @@ objects private. Phase 2.5 moves the existing HR/Learning Client Business and
 Vendor Drivers into a private Client Project workspace and leaves the root
 application as a private local example composition.
 
-Phase 2.7 coordinates the `0.2.0` publication of Engine and Baseline. A
-reviewed GitHub Release is the publication gate. Publication uses npm
-provenance, public access for scoped packages, strict
-Engine-before-Baseline dependency order, registry availability checks, and a
-clean published-package install. Manual workflow dispatch is always a dry run.
-The HR/Learning workspace and root application remain private. See the [package release
+Phase 2.7 coordinates the `0.2.0` publication of Engine, Baseline, and the
+Blank Starter initializer. A reviewed GitHub Release is the publication gate.
+Publication uses npm provenance, public access for scoped packages, strict
+Engine-before-Baseline dependency order, initializer publication after both
+runtime packages, registry availability checks, and clean published-package
+verification. Manual workflow dispatch is always a dry run. The HR/Learning
+workspace and root application remain private. See the [package release
 guide](../technical/package-release.md).
 
 ## Alternatives considered
