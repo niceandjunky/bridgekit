@@ -77,3 +77,53 @@ export interface SyncClaimProcessResult {
     policySatisfied: boolean;
   };
 }
+
+export interface SyncScheduleAdvancementOptions {
+  owner: string;
+  now?: Date;
+  clock?: () => Date;
+  leaseDurationMs?: number;
+  processClaim: (
+    claim: SyncRunClaim,
+    signal: AbortSignal,
+  ) => Promise<SyncClaimProcessResult | undefined>;
+}
+
+export type SyncScheduleAdvancementOutcome =
+  | {
+      status: 'IDLE';
+      processName: string;
+    }
+  | {
+      status: 'BOOTSTRAP_GATED';
+      processName: string;
+    }
+  | {
+      status: 'DOWNSTREAM_ACTIVE';
+      processName: string;
+      runId: string;
+      scheduledOccurrenceAt: string;
+      triggerId: string;
+    }
+  | {
+      status: 'ACTIONS_READY';
+      processName: string;
+      runId: string;
+      scheduledOccurrenceAt: string;
+      triggerId: string;
+      attempts: number;
+    }
+  | {
+      status: 'LEASE_LOST';
+      processName: string;
+      runId: string;
+    }
+  | {
+      status: 'RETRY_RELEASED';
+      processName: string;
+      runId: string;
+      scheduledOccurrenceAt: string;
+      triggerId: string;
+      attempts: number;
+      errorCategory: string;
+    };
