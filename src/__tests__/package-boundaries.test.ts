@@ -46,6 +46,98 @@ interface PackResult {
   files: PackFile[];
 }
 
+const reviewedInitializerPackPaths = [
+  'LICENSE',
+  'NOTICE',
+  'README.md',
+  'dist/cli.d.ts',
+  'dist/cli.d.ts.map',
+  'dist/cli.js',
+  'dist/cli.js.map',
+  'dist/generator.d.ts',
+  'dist/generator.d.ts.map',
+  'dist/generator.js',
+  'dist/generator.js.map',
+  'dist/index.d.ts',
+  'dist/index.d.ts.map',
+  'dist/index.js',
+  'dist/index.js.map',
+  'package.json',
+  'templates/blank/.env.example',
+  'templates/blank/gitignore',
+  'templates/blank/LICENSE',
+  'templates/blank/NOTICE',
+  'templates/blank/package.json',
+  'templates/blank/README.md',
+  'templates/blank/src/entities/organisation.ts',
+  'templates/blank/src/entities/person.ts',
+  'templates/blank/src/env.ts',
+  'templates/blank/src/index.ts',
+  'templates/blank/src/migrations/001_organisation.ts',
+  'templates/blank/src/migrations/002_person.ts',
+  'templates/blank/src/persistence.ts',
+  'templates/blank/src/server.ts',
+  'templates/blank/test/persistence.test.ts',
+  'templates/blank/test/runtime.test.ts',
+  'templates/blank/tsconfig.build.json',
+  'templates/blank/tsconfig.json',
+  'templates/blank/vitest.config.ts',
+  'templates/example/.env.example',
+  'templates/example/gitignore',
+  'templates/example/LICENSE',
+  'templates/example/NOTICE',
+  'templates/example/package.json',
+  'templates/example/README.md',
+  'templates/example/src/cli/bootstrap-start-guidance.ts',
+  'templates/example/src/cli/bootstrap.ts',
+  'templates/example/src/cli/sync-schedule-command.ts',
+  'templates/example/src/drivers/cornerstone/action-delivery-drivers.ts',
+  'templates/example/src/drivers/cornerstone/learning-client.test.ts',
+  'templates/example/src/drivers/cornerstone/learning-client.ts',
+  'templates/example/src/drivers/cornerstone/learning-employee-source.test.ts',
+  'templates/example/src/drivers/cornerstone/learning-employee-source.ts',
+  'templates/example/src/drivers/cornerstone/learning-operation.ts',
+  'templates/example/src/drivers/cornerstone/learning-sqlite-driver.test.ts',
+  'templates/example/src/drivers/cornerstone/learning-sqlite-driver.ts',
+  'templates/example/src/drivers/sqlite/hr-employee-snapshot-source.ts',
+  'templates/example/src/drivers/sqlite/hr-employee-source.ts',
+  'templates/example/src/drivers/sqlite/learning-employee-snapshot-source.ts',
+  'templates/example/src/env.test.ts',
+  'templates/example/src/env.ts',
+  'templates/example/src/index.ts',
+  'templates/example/src/server.ts',
+  'templates/example/src/systems/app/entities/employee-reconciliation.ts',
+  'templates/example/src/systems/app/entities/employee.test.ts',
+  'templates/example/src/systems/app/entities/employee.ts',
+  'templates/example/src/systems/app/entities/person.ts',
+  'templates/example/src/systems/app/entity-persistence.ts',
+  'templates/example/src/systems/app/migrations/014_canonical_person_employee.ts',
+  'templates/example/src/systems/app/migrations/015_canonical_employee_id.ts',
+  'templates/example/src/systems/app/processes.ts',
+  'templates/example/src/systems/app/sync/bootstrap-review.ts',
+  'templates/example/src/systems/app/sync/effects.ts',
+  'templates/example/src/systems/app/sync/employee-bootstrap.ts',
+  'templates/example/src/systems/app/sync/employee-snapshot.ts',
+  'templates/example/src/systems/bootstrap-process.ts',
+  'templates/example/src/systems/contracts/person-employee.registry.ts',
+  'templates/example/src/systems/contracts/registry.test.ts',
+  'templates/example/src/systems/contribution.test.ts',
+  'templates/example/src/systems/contribution.ts',
+  'templates/example/src/systems/hr/entities/employee.ts',
+  'templates/example/src/systems/hr/events/employee.ts',
+  'templates/example/src/systems/hr/sync/employee-polling.ts',
+  'templates/example/src/systems/learning/entities/employee.ts',
+  'templates/example/src/systems/learning/processes/hr-employee-identity.ts',
+  'templates/example/src/systems/learning/processes/hr-employee-sync.ts',
+  'templates/example/src/systems/learning/processes/hr-employee-updated.ts',
+  'templates/example/src/systems/learning/processes/hr-new-employee-joins.ts',
+  'templates/example/src/systems/registry.test.ts',
+  'templates/example/src/systems/registry.ts',
+  'templates/example/tsconfig.build.json',
+  'templates/example/tsconfig.json',
+  'templates/example/vitest.config.ts',
+] as const;
+
 beforeAll(() => {
   execFileSync(
     'npm',
@@ -257,19 +349,9 @@ describe('project initializer package', () => {
     const packedPaths = result?.files.map(({ path: filePath }) => filePath)
       ?? [];
 
-    expect(packedPaths).toContain(
-      'templates/blank/src/entities/person.ts',
+    expect([...packedPaths].sort()).toEqual(
+      [...reviewedInitializerPackPaths].sort(),
     );
-    expect(packedPaths).toContain(
-      'templates/example/src/systems/bootstrap-process.ts',
-    );
-    expect(packedPaths).toContain(
-      'templates/blank/.env.example',
-    );
-    expect(packedPaths).toContain(
-      'templates/example/.env.example',
-    );
-    expect(packedPaths).toContain('dist/index.js');
     const packedTemplatePaths = packedPaths
       .filter((packedPath) => packedPath.startsWith('templates/'));
     expect(packedTemplatePaths.some((packedPath) =>
