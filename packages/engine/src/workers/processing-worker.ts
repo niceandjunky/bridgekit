@@ -37,6 +37,7 @@ import {
   loadWorkerHostContributions,
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
+import { logWorkerInfo } from './worker-logger.js';
 
 export interface ProcessingWorkerData {
   dbPath: string;
@@ -125,7 +126,7 @@ async function runProcessingWorker(
       entityPersistence: composed.entityPersistence,
     });
     const processed = await processor.processPending();
-    console.log(`[processing-worker] Processed ${processed} trigger(s)`);
+    logWorkerInfo(`[processing-worker] Processed ${processed} trigger(s)`);
     return processed;
   } catch (error) {
     console.error(

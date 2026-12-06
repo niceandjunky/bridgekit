@@ -34,6 +34,7 @@ import {
   loadWorkerHostContributions,
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
+import { logWorkerInfo } from './worker-logger.js';
 
 export interface ActionDeliveryWorkerData {
   dbPath: string;
@@ -136,7 +137,9 @@ export async function runActionDeliveryWorker(
       ),
     });
     const delivered = await delivery.processPending();
-    console.log(`[action-delivery-worker] Completed ${delivered} Action attempt(s)`);
+    logWorkerInfo(
+      `[action-delivery-worker] Completed ${delivered} Action attempt(s)`,
+    );
     return delivered;
   } catch (error) {
     console.error(

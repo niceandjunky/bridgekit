@@ -19,6 +19,7 @@ import {
   type AppPersistence,
 } from '../persistence/database.js';
 import { errorCategory } from '../error-category.js';
+import { logWorkerInfo } from './worker-logger.js';
 
 export interface WorkerData {
   dbPath: string;
@@ -42,7 +43,7 @@ const cleanupWorkerDataSchema = z.object({
 async function runCleanupWorker(configData: WorkerData): Promise<void> {
   let db: AppPersistence | undefined;
   try {
-    console.log('[cleanup-worker] Starting cleanup worker');
+    logWorkerInfo('[cleanup-worker] Starting cleanup worker');
 
     const database = initializeAppPersistence({
       connection: configData.dbPath,
@@ -57,7 +58,7 @@ async function runCleanupWorker(configData: WorkerData): Promise<void> {
     const tarRowsDeleted =
       database.deleteExpiredRecords(configData.retentionDays);
 
-    console.log(
+    logWorkerInfo(
       `[cleanup-worker] Cleanup completed: deleted ${tarRowsDeleted} TAR ` +
       `record(s) and ${syncRowsDeleted} Poll & Sync record(s)`,
     );

@@ -26,6 +26,7 @@ import {
   loadWorkerHostContributions,
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
+import { logWorkerInfo } from './worker-logger.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 
@@ -176,8 +177,9 @@ export class SyncScheduleWorker {
         );
       }
     }
-    this.logger.info(
+    logWorkerInfo(
       `[sync-schedule-worker] Claimed ${claimed} schedule occurrence(s)`,
+      (message) => this.logger.info(message),
     );
     return claimed;
   }

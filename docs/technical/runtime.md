@@ -100,6 +100,10 @@ The private local runtime maps environment variables at startup. Start from
 | `SYNC_LOG_RETENTION_DAYS` | `30` | Poll & Sync snapshot and Sync Log retention |
 | `MOCK_OUTBOUND` | `false` | Simulated target delivery after Action persistence |
 
+When `NODE_ENV=production`, Engine workers suppress routine per-run
+informational messages. Startup summaries and warnings/errors remain visible;
+routine worker messages remain enabled in development and test.
+
 Webhook authentication variables and signature behavior are defined in the [webhook contract](./webhooks.md).
 
 Relative SQLite paths resolve from the process working directory. Bootstrap never creates external SQLite files or migrates external schemas. Configuring the `sqlite` branch requires only `<SYSTEM>_CONNECTION_STRING`; configuring the `api` branch requires only `<SYSTEM>_API_URL` and `<SYSTEM>_API_TOKEN`.
