@@ -90,7 +90,9 @@ heartbeat, phase, or retry-release steps.
 ### `schedule inspect`
 
 Report enabled state, recurrence and time zone, due state, next due time, active
-Sync Run, and Bootstrap gate for one registered process.
+Sync Run, and Bootstrap gate for one registered process. When the latest run is
+in `AWAITING_START`, human output and `--json` identify that phase and the exact
+`sync bootstrap start` command that releases it for later worker polling.
 
 ```bash
 APP_CONNECTION_TYPE=sqlite \
@@ -168,10 +170,12 @@ Bootstrap command output contains identifiers, counts, and state. It does not
 print raw Employee or external System payloads.
 
 The CLI is a presentation adapter over `SyncBootstrapOperatorService.execute`.
-It submits one typed status, cases, refresh, pairing review, target-only
+It submits one typed status, start, cases, refresh, pairing review, target-only
 classification, or activation command and preserves the Engine's tagged
 semantic outcome. Human-readable and JSON output include the same result;
-argument parsing and presentation do not reinterpret Bootstrap state.
+argument parsing and presentation do not reinterpret Bootstrap state. The
+Client Project's Bootstrap polling or activation contribution is not called by
+the presentation command.
 
 Unless `--bootstrap-run-id <id>` is supplied, `status` and `cases` select the
 latest run for the named process. Refresh, review, and apply operate on a
@@ -196,6 +200,48 @@ Optional options:
 
 - `--bootstrap-run-id <id>` selects one exact run
 - `--json`
+
+When the selected phase is `AWAITING_START`, the output includes an actionable
+start command.
+
+### `bootstrap start`
+
+Commit the selected `AWAITING_START` run's transition to `BOOTSTRAPPING` so an
+existing worker can perform polling later:
+
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap start --process hr-employees-learning \
+  --bootstrap-run-id 1a2b3c \
+  --revision d34db33f
+```
+
+Required options:
+
+- `--process <name>`
+
+Optional options:
+
+- `--bootstrap-run-id <id>` selects only that exact run
+- `--revision <revision>` guards the inspected state
+- `--json`
+
+Without `--bootstrap-run-id`, the latest run is selected. An explicit ID never
+silently retargets to a newer run. Invoking `start` is the confirmation; there
+is no `--confirm` option.
+
+Success exits zero and identifies the process, Bootstrap Run ID, previous
+phase, committed phase, and committed revision. JSON returns the same transition
+as one document:
+
+```json
+{"ok":true,"command":"bootstrap start","processName":"hr-employees-learning","result":{"previousPhase":"AWAITING_START","phase":"BOOTSTRAPPING","bootstrapRunId":"1a2b3c","revision":"a1b2c3d4"}}
+```
+
+Start fails closed with a tagged non-zero JSON failure for a missing,
+historical, stale-revision, concurrently changed, invalid-command, or
+wrong-phase request. It does not poll either System, invoke a Client Project
+contribution, or perform `BOOTSTRAPPING` work inline.
 
 ### `bootstrap cases`
 

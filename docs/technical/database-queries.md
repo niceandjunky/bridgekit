@@ -92,7 +92,8 @@ ORDER BY process_name;
 ```
 
 Use `sync schedule inspect --process <name>` for the operator-safe derived view
-of due state and the effective Bootstrap gate:
+of due state and the effective Bootstrap gate. When Bootstrap is waiting at
+`AWAITING_START`, this inspection also reports the exact start command.
 
 ```bash
 npm run sync --workspace @niceandjunky/bridgekit-example -- \
@@ -168,6 +169,18 @@ npm run sync --workspace @niceandjunky/bridgekit-example -- \
 npm run sync --workspace @niceandjunky/bridgekit-example -- \
   bootstrap cases --process hr-employees-learning
 ```
+
+If status or schedule inspection reports `AWAITING_START`, use the CLI to
+commit the operator-owned gate. Do not update `sync_bootstrap_runs` directly:
+
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap start --process hr-employees-learning \
+  --bootstrap-run-id bootstrap-run-id-here
+```
+
+The command changes only the durable start phase; Source System and Destination
+System polling remains worker-owned.
 
 Inspect recent Bootstrap occurrences:
 

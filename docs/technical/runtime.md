@@ -203,6 +203,21 @@ and reports the revision, process, Sync Run, source and target snapshot IDs,
 review counts, schedule state, and delivery status without raw external System
 records.
 
+An `AWAITING_START` status is an explicit operator gate. Start the selected run:
+
+```bash
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap start --process hr-employees-learning \
+  --bootstrap-run-id 1a2b3c
+```
+
+The command commits only `AWAITING_START` to `BOOTSTRAPPING`; it does not poll
+the Source System or Destination System inline. Without an explicit ID the
+latest run is selected. An exact ID never silently retargets, and
+`--revision <revision>` can prove that the command still matches a prior
+inspection. Invoking start is sufficient confirmation. `schedule inspect`
+reports the same waiting gate and executable guidance, including JSON output.
+
 ### Refresh and review Bootstrap evidence
 
 Refresh exactly one snapshot with its configured external connection:
@@ -507,9 +522,11 @@ ownership; Fastify and Bree remain Engine-owned dependencies.
 - Read startup validation errors before investigating downstream worker behavior.
 - Inspect workers' process output for Trigger Processing, Action Delivery, and Cleanup failures.
 - Use `sync schedule inspect` to distinguish enabled intent, due state, active
-  Sync Run, and Bootstrap gating.
+  Sync Run, and Bootstrap gating, including an `AWAITING_START` command.
 - Use `sync bootstrap status` and `sync bootstrap cases` to inspect current
   review evidence before a state-changing Bootstrap command.
+- Use `sync bootstrap start` to commit the waiting gate before a worker polls;
+  this command never performs polling inline.
 - Use [the read-only query guide](./database-queries.md) for Trigger, Action,
   Result, Poll Run, Sync Run, and review diagnostics. Do not use SQL to repair
   or advance state.
