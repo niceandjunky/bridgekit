@@ -262,10 +262,12 @@ inspection of the exact run.
 ### `bootstrap cases`
 
 List the selected run's current review cases, including state, reason, outcome,
-candidate record IDs, snapshot status, and proposal kind. Every case also has a
-stable `caseGroupId`. Cases that describe the same Source-to-Destination
-pairing from opposite System perspectives share that group ID, while remaining
-distinct case records.
+candidate record IDs, snapshot status, and proposal kind. Every case includes a
+`pairings` collection whose entries identify `sourceSystemRecordId` and
+`targetSystemRecordId` explicitly. A Destination-only case has an empty
+`pairings` collection. Every case also has a stable `caseGroupId`. Cases that
+describe the same Source-to-Destination pairing from opposite System
+perspectives share that group ID, while remaining distinct case records.
 
 ```bash
 npm run sync --workspace @niceandjunky/bridgekit-example -- \

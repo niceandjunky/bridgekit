@@ -7,6 +7,7 @@ import type {
   ClassifyBootstrapTargetOnlyInput,
   SyncBootstrapActivationResult,
   SyncBootstrapInspectionReviewCase,
+  SyncBootstrapPairing,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceModule,
 } from '../contracts/sync-persistence.js';
@@ -15,6 +16,7 @@ import {
   SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';
 import { z } from 'zod';
+import { resolveBootstrapPairing } from './bootstrap-pairing.js';
 
 export { SyncBootstrapInspectionError } from '../contracts/sync-persistence.js';
 
@@ -265,6 +267,7 @@ export interface SyncBootstrapCases {
 export interface SyncBootstrapOperatorReviewCase
   extends SyncBootstrapInspectionReviewCase {
   caseGroupId: string;
+  pairings: SyncBootstrapPairing[];
 }
 
 export interface SyncBootstrapRefresh {
@@ -858,6 +861,14 @@ export class SyncBootstrapOperatorService {
         caseGroupId:
           `case-group-${createHash('sha256').update(key).digest('hex')
             .slice(0, 16)}`,
+        pairings: reviewCase.candidateRecordIds.map((candidateRecordId) =>
+          resolveBootstrapPairing({
+            reviewCaseSystemId: reviewCase.systemId,
+            reviewCaseSystemRecordId: reviewCase.externalId,
+            candidateSystemRecordId: candidateRecordId,
+            sourceSystemId: inspection.sourceSystemId,
+          })
+        ),
       };
     });
   }
@@ -867,17 +878,17 @@ export class SyncBootstrapOperatorService {
     candidateRecordId: string,
     inspection: SyncPersistenceBootstrapInspection,
   ): string {
-    const sourceSystemRecordId =
-      reviewCase.systemId === inspection.sourceSystemId
-        ? reviewCase.externalId
-        : candidateRecordId;
-    const targetSystemRecordId =
-      reviewCase.systemId === inspection.targetSystemId
-        ? reviewCase.externalId
-        : candidateRecordId;
+    const { sourceSystemRecordId, targetSystemRecordId } =
+      resolveBootstrapPairing({
+        reviewCaseSystemId: reviewCase.systemId,
+        reviewCaseSystemRecordId: reviewCase.externalId,
+        candidateSystemRecordId: candidateRecordId,
+        sourceSystemId: inspection.sourceSystemId,
+      });
     return `pairing:${JSON.stringify([
       sourceSystemRecordId,
       targetSystemRecordId,
     ])}`;
   }
+
 }

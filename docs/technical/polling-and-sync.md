@@ -205,9 +205,11 @@ phases. The CLI neither polls inline nor restarts polling when inspected.
 Cases remain individual System-perspective records, but records connected by
 the same logical Source-to-Destination candidate relationship share a stable
 `caseGroupId`. One exact pairing decision can therefore resolve multiple linked
-cases; review output reports `resolvedCaseCount` explicitly. Operators still
-review exact candidate pairings and must not interpret group membership as an
-automatic approval.
+cases; review output reports `resolvedCaseCount` explicitly. Each review case
+also exposes role-aware pairings with explicit Source and Destination System
+Record IDs, while a Destination-only case has no invented Source pairing.
+Operators still review exact candidate pairings and must not interpret group
+membership as an automatic approval.
 
 Every decision carries:
 
