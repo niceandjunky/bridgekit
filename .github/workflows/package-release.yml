@@ -202,7 +202,18 @@ jobs:
           MOCK_OUTBOUND: 'true'
         run: |
           set -euo pipefail
-          npm run package:smoke
+          sleep 10
+          for attempt in 1 2 3 4; do
+            if npm run package:smoke; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 4 ]]; then
+              echo "package:smoke failed after 4 attempts" >&2
+              exit 1
+            fi
+            echo "Registry CDN still propagating (attempt $attempt/4), retrying in 15s..." >&2
+            sleep 15
+          done
 
       - name: Simulate publication without publishing
         if: steps.release-metadata.outputs.publish == 'false'
