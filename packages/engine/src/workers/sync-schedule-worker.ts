@@ -31,6 +31,7 @@ import { logWorkerInfo } from './worker-logger.js';
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 
 export interface SyncScheduleWorkerOptions {
+  workerInfoLogsEnabled?: boolean;
   owner?: string;
   now?: Date;
   clock?: () => Date;
@@ -43,6 +44,7 @@ export interface SyncScheduleWorkerOptions {
   logger?: ScheduleWorkerLogger;
 }
 export interface SyncScheduleWorkerData {
+  workerInfoLogsEnabled?: boolean;
   dbPath: string;
   schedules: readonly SyncScheduleDefinition[];
   owner?: string;
@@ -55,6 +57,7 @@ export interface SyncScheduleWorkerData {
 }
 
 const syncScheduleWorkerDataSchema = z.object({
+  workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   schedules: z.array(syncScheduleDefinitionSchema),
   owner: z.string().min(1).optional(),
@@ -85,6 +88,7 @@ export class SyncScheduleWorker {
     signal: AbortSignal,
   ) => Promise<SyncClaimProcessResult | undefined>;
   private readonly logger: ScheduleWorkerLogger;
+  private readonly workerInfoLogsEnabled: boolean;
   private readonly processBootstrap?: () => Promise<void>;
 
   public constructor(
@@ -99,6 +103,8 @@ export class SyncScheduleWorker {
     this.processClaim = options.processClaim ?? (async () => undefined);
     this.processBootstrap = options.processBootstrap;
     this.logger = options.logger ?? console;
+    this.workerInfoLogsEnabled =
+      options.workerInfoLogsEnabled ?? true;
   }
 
   public async run(): Promise<number> {
@@ -179,6 +185,7 @@ export class SyncScheduleWorker {
     }
     logWorkerInfo(
       `[sync-schedule-worker] Claimed ${claimed} schedule occurrence(s)`,
+      this.workerInfoLogsEnabled,
       (message) => this.logger.info(message),
     );
     return claimed;
@@ -235,6 +242,7 @@ export async function runSyncScheduleWorker(
       new SyncScheduleService(database),
       data?.schedules ?? [],
       {
+        workerInfoLogsEnabled: data?.workerInfoLogsEnabled ?? true,
         ...(data?.owner === undefined ? {} : { owner: data.owner }),
         ...(data?.leaseDurationMs === undefined
           ? {}

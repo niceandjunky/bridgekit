@@ -37,6 +37,7 @@ import {
 import { logWorkerInfo } from './worker-logger.js';
 
 export interface ActionDeliveryWorkerData {
+  workerInfoLogsEnabled?: boolean;
   dbPath: string;
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   systemConnections: SystemConnections;
@@ -52,6 +53,7 @@ export interface ActionDeliveryWorkerData {
 }
 
 const actionDeliveryWorkerDataSchema = z.object({
+  workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
   systemConnections: systemConnectionsSchema,
@@ -139,6 +141,7 @@ export async function runActionDeliveryWorker(
     const delivered = await delivery.processPending();
     logWorkerInfo(
       `[action-delivery-worker] Completed ${delivered} Action attempt(s)`,
+      config.workerInfoLogsEnabled,
     );
     return delivered;
   } catch (error) {

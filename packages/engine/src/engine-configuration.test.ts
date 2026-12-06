@@ -49,12 +49,22 @@ describe('defineEngineConfiguration', () => {
 
     expect(configuration.policy.processingIntervalSeconds).toBe(5);
     expect(configuration.policy.role).toBe('all');
+    expect(configuration.runtimeEnvironment).toBe('development');
     expect(configuration.appDatabase.connectionString).toBe(':memory:');
     expect(configuration.systemConnections.orderSource?.type).toBe('api');
     expect(configuration.integration.systems.map(({ name }) => name)).toEqual([
       'orderSource',
       'fulfillment',
     ]);
+  });
+
+  it('preserves the selected runtime environment', () => {
+    const input = validConfiguration();
+    input.runtimeEnvironment = 'production';
+
+    expect(
+      defineEngineConfiguration(input).runtimeEnvironment,
+    ).toBe('production');
   });
 
   it('preserves the selected runtime role', () => {

@@ -2,9 +2,10 @@
 
 export function logWorkerInfo(
   message: string,
+  enabled: boolean,
   log: (message: string) => void = (entry) => console.log(entry),
 ): void {
-  if (process.env.NODE_ENV !== 'production') {
+  if (enabled) {
     log(message);
   }
 }

@@ -140,6 +140,7 @@ export async function bootstrapEngine(
   const processingModuleRequired =
     contributionRequiresProcessingModule(contribution);
   const workers = createEngineWorkerJobs({
+    runtimeEnvironment: configuration.runtimeEnvironment,
     appDatabase: configuration.appDatabase,
     systemConnections: configuration.systemConnections,
     policy: configuration.policy,

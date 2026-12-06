@@ -100,9 +100,10 @@ The private local runtime maps environment variables at startup. Start from
 | `SYNC_LOG_RETENTION_DAYS` | `30` | Poll & Sync snapshot and Sync Log retention |
 | `MOCK_OUTBOUND` | `false` | Simulated target delivery after Action persistence |
 
-When `NODE_ENV=production`, Engine workers suppress routine per-run
-informational messages. Startup summaries and warnings/errors remain visible;
-routine worker messages remain enabled in development and test.
+Client Project composition maps `NODE_ENV` to the Engine Configuration
+`runtimeEnvironment`. When it is `production`, Engine workers suppress routine
+per-run informational messages. Startup summaries and warnings/errors remain
+visible; routine worker messages remain enabled in development and test.
 
 Webhook authentication variables and signature behavior are defined in the [webhook contract](./webhooks.md).
 

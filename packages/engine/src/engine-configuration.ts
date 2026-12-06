@@ -12,6 +12,11 @@ import {
 
 const positiveIntegerSchema = z.number().int().positive();
 const nameSchema = z.string().trim().min(1).regex(/^[A-Za-z][A-Za-z0-9_-]*$/);
+const runtimeEnvironmentSchema = z.enum([
+  'development',
+  'production',
+  'test',
+]).default('development');
 
 const engineRuntimePolicySchema = z.object({
   role: z.enum(['all', 'http', 'workers']).default('all'),
@@ -57,6 +62,7 @@ export type SerializableIntegrationDefinitionInput =
   & Partial<Record<CallbackContribution, never>>;
 
 const engineConfigurationSchema = z.object({
+  runtimeEnvironment: runtimeEnvironmentSchema,
   policy: engineRuntimePolicySchema,
   appDatabase: appDatabaseConfigurationSchema,
   systemConnections: z.record(nameSchema, systemConnectionSchema),
@@ -64,6 +70,9 @@ const engineConfigurationSchema = z.object({
 }).strict();
 
 export type EngineRuntimePolicy = z.output<typeof engineRuntimePolicySchema>;
+export type EngineRuntimeEnvironment = z.output<
+  typeof runtimeEnvironmentSchema
+>;
 export type AppDatabaseConfiguration = z.output<
   typeof appDatabaseConfigurationSchema
 >;
@@ -72,6 +81,7 @@ export type EngineConfigurationInput = z.input<
 >;
 
 export interface EngineConfiguration {
+  runtimeEnvironment: EngineRuntimeEnvironment;
   policy: EngineRuntimePolicy;
   appDatabase: AppDatabaseConfiguration;
   systemConnections: SystemConnections;
