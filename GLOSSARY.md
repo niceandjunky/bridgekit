@@ -347,14 +347,27 @@ baseline.
 
 One proposed association or exclusion that requires an operator judgement
 before a Sync Bootstrap Run can be activated. A case remains current only while
-the evidence and proposal from which it was produced remain current.
+the evidence and proposal from which it was produced remain current. An OPEN
+Destination-only `UNMANAGED` case is a proposed outcome, not an operator
+classification.
 
 ### Bootstrap Review Decision
 
 An accountable operator judgement for one Bootstrap Review Case. A decision
-identifies the reviewed candidate association or destination-only classification,
-the reviewer, the rationale, and the evidence on which the judgement was
-based.
+approves or rejects a proposed association, or classifies a Destination-only
+record. It resolves review; it does not perform Bootstrap Activation.
+
+### Bootstrap Review Approval
+
+An operator's explicit acceptance of one proposed Source-to-Destination
+association. It approves exactly that association and cannot resolve an
+unselected proposal by implication.
+
+### Bootstrap Destination Classification
+
+An operator's explicit classification of a Destination-only record. The Current
+`UNMANAGED` classification places the record outside the synchronization
+process's ownership.
 
 ### Unmanaged Destination Record
 
@@ -367,9 +380,18 @@ does not acquire a source association through Bootstrap.
 The explicit, gated application of a fully reviewed Sync Bootstrap Run. It
 establishes the approved baseline needed for normal synchronization and creates
 any approved destination work through the supported application lifecycle.
+Bootstrap Activation follows review resolution but is separate from Action
+Delivery completion.
 
 The operator lifecycle, review safeguards, and activation verification are
-defined in the [Sync Bootstrap operator lifecycle](./docs/technical/runtime.md#sync-bootstrap-operator-review).
+defined in the [Sync Bootstrap operator
+runbook](./docs/technical/runtime.md#sync-bootstrap-operator-runbook).
+
+### Action Delivery Completion
+
+The milestone at which the Actions created by an operation have reached their
+terminal delivery outcomes. For Sync Bootstrap, it is observed after Bootstrap
+Activation and does not change the fact that review was previously resolved.
 
 ### Desired Projection
 
