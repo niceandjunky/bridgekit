@@ -33,9 +33,9 @@ infers a process from a table name or a configured domain driver.
 
 ### Sync Schedule
 
-The persisted Sync Schedule records the registered recurrence, enabled intent,
-next recurrence boundary, active Sync Run, Bootstrap policy, and claim lease
-fields.
+The persisted Sync Schedule records the authoritative recurrence, enabled
+intent, intent revision, next recurrence boundary, active Sync Run, Bootstrap
+policy, and claim lease fields.
 
 Current recurrence shapes are:
 
@@ -44,8 +44,9 @@ Current recurrence shapes are:
 - an explicit IANA time zone.
 
 At registration, the Engine creates missing schedule state and calculates a
-future boundary. Registration preserves operator enablement and reconciles a
-changed Bootstrap policy without duplicating the occurrence.
+future boundary. Re-registration preserves persisted recurrence, time zone, and
+operator enablement, then reconciles a changed Bootstrap policy without
+duplicating the occurrence.
 
 ### Sync Run
 
@@ -118,6 +119,12 @@ Enable and disable express operator schedule intent. A `required-once`
 Bootstrap policy still blocks claims until Bootstrap succeeds, regardless of
 enabled intent. An active Bootstrap Run blocks claims independently while it is
 in progress.
+
+Sync Persistence exposes a revision-gated recurrence edit. The command validates
+the recurrence and IANA time zone, rejects stale schedule revisions before
+mutation, and recalculates the future `next_due_at` boundary from command time.
+An edit advances schedule intent without changing an active Sync Run or its
+Trigger.
 
 ### Durable run-now request
 

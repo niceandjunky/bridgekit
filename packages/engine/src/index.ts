@@ -150,6 +150,7 @@ export type {
   InspectSyncScheduleInput,
   EnableSyncScheduleInput,
   DisableSyncScheduleInput,
+  UpdateSyncScheduleRecurrenceInput,
   SyncScheduleInspection,
   SyncPersistenceOccurrenceResult,
   SyncPersistenceContributionCommandResult,

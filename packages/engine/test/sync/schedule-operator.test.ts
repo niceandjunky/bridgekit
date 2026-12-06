@@ -7,6 +7,7 @@ import {
   initializeDatabase,
   openSyncPersistence,
 } from '../../src/persistence/database.js';
+import { SyncPersistenceCommandError } from '../../src/contracts/sync-persistence.js';
 import { SyncScheduleOperatorService } from '../../src/sync/schedule-operator.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
 
@@ -41,10 +42,11 @@ describe('Sync Schedule operator service', () => {
 
     try {
       const operator = new SyncScheduleOperatorService(persistence);
-
-      expect(operator.inspect('accounts-hourly', {
+      const inspection = operator.inspect('accounts-hourly', {
         now: new Date('2026-01-01T00:20:00.000Z'),
-      })).toMatchObject({
+      });
+
+      expect(inspection).toMatchObject({
         processName: 'accounts-hourly',
         enabled: false,
         recurrence: { type: 'hourly', minute: 15 },
@@ -55,6 +57,10 @@ describe('Sync Schedule operator service', () => {
           required: true,
         },
       });
+      expect(inspection.revision).toMatch(/\S/);
+      expect(operator.inspect('accounts-hourly', {
+        now: new Date('2026-01-01T00:20:00.000Z'),
+      }).revision).toBe(inspection.revision);
       expect(operator.inspect('accounts-hourly').activeRunId).toBeUndefined();
     } finally {
       persistence.close();
@@ -86,6 +92,205 @@ describe('Sync Schedule operator service', () => {
         now: new Date('2026-01-01T00:20:00.000Z'),
       }).enabled).toBe(true);
       expect(operator.disable('accounts-hourly').enabled).toBe(false);
+    } finally {
+      persistence.close();
+    }
+  });
+
+  it('updates recurrence and time zone through Sync Persistence', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
+    directories.push(directory);
+    const databasePath = path.join(directory, 'app.db');
+    const database = initializeDatabase(databasePath);
+    new SyncScheduleService(database).register({
+      processName: 'accounts-hourly',
+      sourceSystem: 'accounts',
+      recurrence: { type: 'hourly', minute: 15 },
+      timeZone: 'UTC',
+      enabled: true,
+    }, new Date('2026-01-01T00:00:00.000Z'));
+    database.close();
+    const persistence = openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+    });
+
+    try {
+      const before = persistence.inspectSyncSchedule({
+        processName: 'accounts-hourly',
+      });
+      const updated = persistence.updateSyncScheduleRecurrence({
+        processName: 'accounts-hourly',
+        recurrence: { type: 'daily', localTime: '09:30' },
+        timeZone: 'America/New_York',
+        expectedRevision: before.revision,
+        now: new Date('2026-01-01T12:00:00.000Z'),
+      });
+
+      expect(updated).toMatchObject({
+        processName: 'accounts-hourly',
+        recurrence: { type: 'daily', localTime: '09:30' },
+        timeZone: 'America/New_York',
+        nextDueAt: '2026-01-01T14:30:00.000Z',
+      });
+      expect(updated.revision).not.toBe(before.revision);
+      expect(persistence.inspectSyncSchedule({
+        processName: 'accounts-hourly',
+      }).revision).toBe(updated.revision);
+    } finally {
+      persistence.close();
+    }
+  });
+
+  it('rejects a stale recurrence edit without changing schedule state', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
+    directories.push(directory);
+    const databasePath = path.join(directory, 'app.db');
+    const database = initializeDatabase(databasePath);
+    new SyncScheduleService(database).register({
+      processName: 'accounts-hourly',
+      sourceSystem: 'accounts',
+      recurrence: { type: 'hourly', minute: 15 },
+      timeZone: 'UTC',
+      enabled: true,
+    }, new Date('2026-01-01T00:00:00.000Z'));
+    database.close();
+    const persistence = openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+    });
+    const inspectionOptions = {
+      processName: 'accounts-hourly',
+      now: new Date('2026-01-01T00:20:00.000Z'),
+    };
+
+    try {
+      const before = persistence.inspectSyncSchedule(inspectionOptions);
+      let error: unknown;
+      try {
+        persistence.updateSyncScheduleRecurrence({
+          processName: 'accounts-hourly',
+          recurrence: { type: 'daily', localTime: '09:30' },
+          timeZone: 'America/New_York',
+          expectedRevision: 'stale-revision',
+          now: new Date('2026-01-01T12:00:00.000Z'),
+        });
+      } catch (caught) {
+        error = caught;
+      }
+
+      expect(error).toBeInstanceOf(SyncPersistenceCommandError);
+      expect(error).toMatchObject({ code: 'STALE_REVISION' });
+      expect(persistence.inspectSyncSchedule(inspectionOptions)).toEqual(before);
+    } finally {
+      persistence.close();
+    }
+  });
+
+  it('validates recurrence and time zone without changing schedule state', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
+    directories.push(directory);
+    const databasePath = path.join(directory, 'app.db');
+    const database = initializeDatabase(databasePath);
+    new SyncScheduleService(database).register({
+      processName: 'accounts-hourly',
+      sourceSystem: 'accounts',
+      recurrence: { type: 'hourly', minute: 15 },
+      timeZone: 'UTC',
+      enabled: true,
+    }, new Date('2026-01-01T00:00:00.000Z'));
+    database.close();
+    const persistence = openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+    });
+    const inspectionOptions = {
+      processName: 'accounts-hourly',
+      now: new Date('2026-01-01T00:20:00.000Z'),
+    };
+
+    try {
+      const before = persistence.inspectSyncSchedule(inspectionOptions);
+
+      expect(() => persistence.updateSyncScheduleRecurrence({
+        processName: 'accounts-hourly',
+        recurrence: { type: 'weekly' },
+        timeZone: 'UTC',
+        expectedRevision: before.revision,
+      })).toThrow();
+      expect(() => persistence.updateSyncScheduleRecurrence({
+        processName: 'accounts-hourly',
+        recurrence: { type: 'daily', localTime: '09:30' },
+        timeZone: 'Not/A_Time_Zone',
+        expectedRevision: before.revision,
+      })).toThrow('Invalid IANA time zone');
+      expect(persistence.inspectSyncSchedule(inspectionOptions)).toEqual(before);
+    } finally {
+      persistence.close();
+    }
+  });
+
+  it('preserves active occurrence and Trigger during a recurrence edit', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
+    directories.push(directory);
+    const databasePath = path.join(directory, 'app.db');
+    const database = initializeDatabase(databasePath);
+    new SyncScheduleService(database).register({
+      processName: 'accounts-daily',
+      sourceSystem: 'accounts',
+      recurrence: { type: 'daily', localTime: '01:00' },
+      timeZone: 'UTC',
+      enabled: true,
+    }, new Date('2026-01-01T00:00:00.000Z'));
+    database.close();
+    const persistenceBeforeClose = openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+    });
+    const accepted = persistenceBeforeClose.requestManualSyncRun({
+      processName: 'accounts-daily',
+      requestedAt: new Date('2026-01-01T00:30:00.000Z'),
+    });
+    persistenceBeforeClose.close();
+    if (!accepted.accepted) {
+      throw new Error('Expected manual run to be accepted');
+    }
+
+    const persistence = openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+    });
+    try {
+      const before = persistence.inspectSyncSchedule({
+        processName: 'accounts-daily',
+      });
+      const updated = persistence.updateSyncScheduleRecurrence({
+        processName: 'accounts-daily',
+        recurrence: { type: 'hourly', minute: 0 },
+        timeZone: 'UTC',
+        expectedRevision: before.revision,
+        now: new Date('2026-01-01T00:45:00.000Z'),
+      });
+
+      expect(updated).toMatchObject({
+        enabled: true,
+        activeRunId: accepted.runId,
+        lastOccurrenceAt: '2026-01-01T00:30:00.000Z',
+        nextDueAt: '2026-01-01T01:00:00.000Z',
+      });
+      const verification = initializeDatabase(databasePath);
+      try {
+        expect(verification.prepare(`
+          SELECT scheduled_occurrence_at, trigger_id
+          FROM sync_runs
+          WHERE id = ?
+        `).get(accepted.runId)).toEqual({
+          scheduled_occurrence_at: '2026-01-01T00:30:00.000Z',
+          trigger_id: accepted.triggerId,
+        });
+      } finally {
+        verification.close();
+      }
     } finally {
       persistence.close();
     }
