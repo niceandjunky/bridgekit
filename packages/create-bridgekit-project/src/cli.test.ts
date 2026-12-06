@@ -314,6 +314,10 @@ describe('create Bridgekit project CLI', () => {
       'rollback-permission-failure',
     );
     mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
+    writeFileSync(
+      path.join(targetDirectory, '.gitignore'),
+      Buffer.alloc(64 * 1024 * 1024, 'x'),
+    );
     writeFileSync(path.join(targetDirectory, 'LICENSE'), 'old license');
 
     const generation = runCli(
