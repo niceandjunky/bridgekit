@@ -309,16 +309,31 @@ describe('create Bridgekit project CLI', () => {
   });
 
   it('preserves recovery data when rollback filesystem operations fail', async () => {
+    const rootDirectory = temporaryDirectory();
     const targetDirectory = path.join(
-      temporaryDirectory(),
+      rootDirectory,
       'rollback-permission-failure',
     );
-    mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
+    const generatedRootFiles = readdirSync(
+      path.join(initializerRoot, 'templates/blank'),
+      { withFileTypes: true },
+    ).filter((entry) => entry.isFile()).map((entry) => outputName(
+      entry.name,
+    ));
+    const [observableFile, slowFile, failureFile] = generatedRootFiles;
+    if (
+      observableFile === undefined
+      || slowFile === undefined
+      || failureFile === undefined
+    ) {
+      throw new Error('Expected at least three initializer root files');
+    }
+    mkdirSync(targetDirectory);
     writeFileSync(
-      path.join(targetDirectory, '.gitignore'),
+      path.join(targetDirectory, slowFile),
       Buffer.alloc(64 * 1024 * 1024, 'x'),
     );
-    writeFileSync(path.join(targetDirectory, 'LICENSE'), 'old license');
+    mkdirSync(path.join(targetDirectory, failureFile));
 
     const generation = runCli(
       automationArguments(targetDirectory, '--no-install', '--force'),
@@ -327,14 +342,17 @@ describe('create Bridgekit project CLI', () => {
       () => undefined,
       (error: unknown) => error,
     );
-    await makeTargetReadOnlyDuringPublication(targetDirectory);
+    await makeTargetReadOnlyDuringPublication(
+      targetDirectory,
+      observableFile,
+    );
     const error = await generation;
 
     try {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toMatch(/recovery data/u);
       expect(existsSync(
-        path.join(targetDirectory, '.env.example'),
+        path.join(targetDirectory, observableFile),
       )).toBe(true);
       expect(
         readdirSync(targetDirectory).some((entry) =>
@@ -586,11 +604,12 @@ async function replacePublishedFiles(
 
 async function makeTargetReadOnlyDuringPublication(
   targetDirectory: string,
+  observableFile: string,
 ): Promise<void> {
-  const environmentPath = path.join(targetDirectory, '.env.example');
+  const observedPath = path.join(targetDirectory, observableFile);
   const deadline = Date.now() + 2_000;
   for (;;) {
-    if (existsSync(environmentPath)) {
+    if (existsSync(observedPath)) {
       chmodSync(targetDirectory, 0o500);
       return;
     }
@@ -601,4 +620,8 @@ async function makeTargetReadOnlyDuringPublication(
       setTimeout(resolve, 1);
     });
   }
+}
+
+function outputName(templateName: string): string {
+  return templateName === 'gitignore' ? '.gitignore' : templateName;
 }
