@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -249,6 +250,38 @@ describe('create Bridgekit project CLI', () => {
     expect(existsSync(path.join(targetDirectory, 'README.md'))).toBe(true);
   });
 
+  it('preserves a replacement created during failed force rollback', async () => {
+    const rootDirectory = temporaryDirectory();
+    const targetDirectory = path.join(rootDirectory, 'replacement-collision');
+    mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
+    writeFileSync(
+      path.join(targetDirectory, '.gitignore'),
+      Buffer.alloc(16 * 1024 * 1024, 'x'),
+    );
+    writeFileSync(path.join(targetDirectory, 'keep.txt'), 'keep me');
+
+    const generation = runCli(
+      automationArguments(targetDirectory, '--no-install', '--force'),
+      testRuntime(),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await replacePublishedEnvironment(targetDirectory);
+    const error = await generation;
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/Cannot overwrite non-file/u);
+    expect(readFileSync(
+      path.join(targetDirectory, '.env.example'),
+      'utf8',
+    )).toContain('replacement-owned-by-user');
+    expect(readFileSync(
+      path.join(targetDirectory, 'keep.txt'),
+      'utf8',
+    )).toBe('keep me');
+  });
+
   it('refuses the working tree even with force', async () => {
     await expect(runCli(
       automationArguments(process.cwd(), '--no-install', '--force'),
@@ -440,4 +473,31 @@ function spawnInitializer(...arguments_: string[]) {
     stderr: result.stderr,
     stdout: result.stdout,
   };
+}
+
+async function replacePublishedEnvironment(
+  targetDirectory: string,
+): Promise<void> {
+  const environmentPath = path.join(targetDirectory, '.env.example');
+  const movedGeneratedPath = path.join(
+    path.dirname(targetDirectory),
+    'generated-environment',
+  );
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    if (existsSync(environmentPath)) {
+      renameSync(environmentPath, movedGeneratedPath);
+      writeFileSync(
+        environmentPath,
+        'replacement-owned-by-user\n',
+      );
+      return;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error('Timed out waiting for initializer publication');
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
+  }
 }

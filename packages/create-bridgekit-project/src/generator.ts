@@ -281,13 +281,17 @@ interface PublishJournal {
   readonly backupDirectory: string;
   readonly createdDirectories: CreatedEntry[];
   readonly createdFiles: CreatedEntry[];
-  readonly overwrittenFiles: string[];
+  readonly overwrittenFiles: OverwrittenEntry[];
 }
 
 interface CreatedEntry {
   readonly device: number;
   readonly inode: number;
   readonly relativePath: string;
+}
+
+interface OverwrittenEntry extends CreatedEntry {
+  generatedIdentity?: CreatedEntry;
 }
 
 async function publishProject(
@@ -328,6 +332,7 @@ async function publishProject(
     createdFiles: [],
     overwrittenFiles: [],
   };
+  let preserveRollback = false;
   try {
     await publishEntries(
       stagingDirectory,
@@ -338,10 +343,18 @@ async function publishProject(
     );
     await verifyCreatedEntries(targetDirectory, journal);
   } catch (error) {
-    await rollbackPublish(targetDirectory, journal);
+    preserveRollback = await rollbackPublish(targetDirectory, journal);
+    if (preserveRollback) {
+      throw new Error(
+        'Generation failed and concurrent target changes were preserved for recovery',
+        { cause: error },
+      );
+    }
     throw error;
   } finally {
-    await rm(backupDirectory, { force: true, recursive: true });
+    if (!preserveRollback) {
+      await rm(backupDirectory, { force: true, recursive: true });
+    }
   }
 }
 
@@ -434,10 +447,11 @@ async function publishEntries(
           `Cannot overwrite non-file with generated file: ${relativePath}`,
         );
       }
-      const backup = path.join(journal.backupDirectory, relativePath);
+      const originalIdentity = await createdEntry(target, relativePath);
+      const backup = originalBackupPath(journal, relativePath);
       await mkdir(path.dirname(backup), { recursive: true });
       await cp(target, backup, { errorOnExist: true });
-      journal.overwrittenFiles.push(relativePath);
+      journal.overwrittenFiles.push(originalIdentity);
     } else {
       if (entry.isSymbolicLink()) {
         await symlink(await readlink(source), target);
@@ -464,6 +478,13 @@ async function publishEntries(
     if (entry.isSymbolicLink()) {
       await rm(target);
       await symlink(await readlink(source), target);
+      const overwritten = journal.overwrittenFiles.at(-1);
+      if (overwritten !== undefined) {
+        overwritten.generatedIdentity = await createdEntry(
+          target,
+          relativePath,
+        );
+      }
     } else {
       await cp(source, target, { force: true });
     }
@@ -473,33 +494,154 @@ async function publishEntries(
 async function rollbackPublish(
   targetDirectory: string,
   journal: PublishJournal,
-): Promise<void> {
+): Promise<boolean> {
+  let preserveRollback = false;
   for (const entry of journal.createdFiles.reverse()) {
-    const filePath = path.join(targetDirectory, entry.relativePath);
-    if (await matchesCreatedEntry(filePath, entry)) {
-      await rm(filePath, { force: true });
-    }
+    preserveRollback ||= await rollbackCreatedEntry(
+      targetDirectory,
+      journal,
+      entry,
+      false,
+    );
   }
-  for (const relativePath of journal.overwrittenFiles.reverse()) {
-    await cp(
-      path.join(journal.backupDirectory, relativePath),
-      path.join(targetDirectory, relativePath),
-      { force: true },
+  for (const entry of journal.overwrittenFiles.reverse()) {
+    preserveRollback ||= await rollbackCreatedEntry(
+      targetDirectory,
+      journal,
+      entry.generatedIdentity ?? entry,
+      true,
+      entry.relativePath,
     );
   }
   for (const entry of journal.createdDirectories.reverse()) {
-    const directory = path.join(targetDirectory, entry.relativePath);
-    if (!await matchesCreatedEntry(directory, entry)) {
-      continue;
+    preserveRollback ||= await rollbackCreatedEntry(
+      targetDirectory,
+      journal,
+      entry,
+      false,
+    );
+  }
+  return preserveRollback;
+}
+
+async function rollbackCreatedEntry(
+  targetDirectory: string,
+  journal: PublishJournal,
+  expected: CreatedEntry,
+  restoreOriginal: boolean,
+  originalRelativePath = expected.relativePath,
+): Promise<boolean> {
+  const livePath = path.join(targetDirectory, expected.relativePath);
+  const quarantinePath = path.join(
+    journal.backupDirectory,
+    'rollback',
+    expected.relativePath,
+  );
+  await mkdir(path.dirname(quarantinePath), { recursive: true });
+  try {
+    await rename(livePath, quarantinePath);
+  } catch (error) {
+    if (isFileSystemError(error, 'ENOENT')) {
+      if (!restoreOriginal) {
+        return false;
+      }
+      try {
+        await cp(
+          originalBackupPath(journal, originalRelativePath),
+          livePath,
+          {
+            errorOnExist: true,
+            force: false,
+          },
+        );
+        return false;
+      } catch (restoreError) {
+        if (isFileSystemError(restoreError, 'EEXIST')) {
+          return true;
+        }
+        throw restoreError;
+      }
     }
+    throw error;
+  }
+
+  if (!await matchesCreatedEntry(quarantinePath, expected)) {
+    return !(await restoreQuarantinedEntry(
+      quarantinePath,
+      livePath,
+    ));
+  }
+  if (!restoreOriginal) {
     try {
-      await rmdir(directory);
+      const stats = await lstat(quarantinePath);
+      if (stats.isDirectory()) {
+        await rmdir(quarantinePath);
+      } else {
+        await rm(quarantinePath);
+      }
+      return false;
     } catch (error) {
       if (!isFileSystemError(error, 'ENOTEMPTY')) {
         throw error;
       }
+      return !(await restoreQuarantinedEntry(
+        quarantinePath,
+        livePath,
+      ));
     }
   }
+
+  const backup = originalBackupPath(journal, originalRelativePath);
+  try {
+    await cp(backup, livePath, {
+      errorOnExist: true,
+      force: false,
+    });
+    await rm(quarantinePath);
+    return false;
+  } catch (error) {
+    const quarantinePreserved = !(await restoreQuarantinedEntry(
+      quarantinePath,
+      livePath,
+    ));
+    if (quarantinePreserved) {
+      return true;
+    }
+    throw error;
+  }
+}
+
+async function restoreQuarantinedEntry(
+  quarantinePath: string,
+  livePath: string,
+): Promise<boolean> {
+  if (await pathExists(livePath)) {
+    return false;
+  }
+  try {
+    await rename(quarantinePath, livePath);
+    return true;
+  } catch (error) {
+    if (
+      isFileSystemError(error, 'ENOENT')
+      || isFileSystemError(error, 'EEXIST')
+      || isFileSystemError(error, 'ENOTEMPTY')
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function originalBackupPath(
+  journal: PublishJournal,
+  relativePath: string,
+): string {
+  return path.join(
+    journal.backupDirectory,
+    'original',
+    relativePath,
+  );
 }
 
 async function verifyCreatedEntries(
