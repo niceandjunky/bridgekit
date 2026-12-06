@@ -8,6 +8,10 @@ Bridgekit welcomes contributions that improve its runtime, documentation, and op
 - Install dependencies with `npm ci`.
 - Copy `.env.example` when local runtime configuration is needed and keep secrets out of Git.
 
+See [Bridgekit installation](./docs/technical/installation.md) for the
+Debian/RHEL setup, monorepo package-development commands, and private Example
+Project service deployment.
+
 ## Issue and branch workflow
 
 Create or select an issue before beginning work. Keep the local default branch current, then create a focused branch named `feat/issue-<number>-<short-slug>` (for example, `feat/issue-105-apache-public-release`). Do not commit directly to `master` or `main`.

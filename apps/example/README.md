@@ -9,6 +9,16 @@ only `@niceandjunky/bridgekit-engine` and
 `@niceandjunky/bridgekit-baseline`; Engine and Baseline do not depend on this
 workspace.
 
+## Installation
+
+Example Project end users install this private workspace from the Bridgekit
+repository, not from npm. Follow the
+[Debian/RHEL installation and systemd guide](../../docs/technical/installation.md#install-the-example-project-for-an-end-user).
+
+Developers building their own Client Project should instead follow the
+[public package installation path](../../docs/technical/installation.md#install-public-packages-for-client-project-development)
+and compose the Engine and Baseline package roots in their own repository.
+
 The workspace participates in the coordinated `0.2.0` build. The private root
 application composes it for local operation and end-to-end verification. Other
 Client Projects install and compose the public Engine and Baseline package roots

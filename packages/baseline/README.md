@@ -13,6 +13,11 @@ npm install @niceandjunky/bridgekit-engine@0.2.0 \
   @niceandjunky/bridgekit-baseline@0.2.0
 ```
 
+Client Project installation and monorepo development have different setup
+paths. See the [Debian/RHEL installation guide](https://github.com/niceandjunky/bridgekit/blob/master/docs/technical/installation.md)
+for both, including the Engine/Baseline workspace prerequisites and
+verification commands.
+
 ## Supported import
 
 Import the supported API from the package root:

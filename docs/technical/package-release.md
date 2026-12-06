@@ -3,6 +3,10 @@
 > **Audience:** Maintainers publishing Bridgekit packages and integrators
 > installing the supported public APIs.
 
+For operating-system prerequisites, Example Project systemd deployment, and
+Client Project development setup, use the
+[installation guide](./installation.md).
+
 ## Published packages
 
 The coordinated release publishes two packages:

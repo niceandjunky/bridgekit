@@ -12,6 +12,7 @@ Agent documents define repository workflow. They link to canonical product and r
 | Business outcomes, safeguards, and escalation | [Business overview](../business/overview.md) |
 | Routes, webhook schemas, HMAC, deduplication, and HTTP responses | [Webhook runtime contract](../technical/webhooks.md) |
 | Startup, configuration, APP Database, worker lifecycle, retention, deployment, and debugging | [Runtime guide](../technical/runtime.md) |
+| Debian/RHEL installation, Client Project setup, and Engine/Baseline development | [Installation guide](../technical/installation.md) |
 | Sync operator commands, options, confirmation, JSON, and exit behavior | [Sync CLI reference](../technical/cli-commands.md) |
 | Read-only APP Database diagnosis | [APP Database query guide](../technical/database-queries.md) |
 | Architecture and integration mechanics | [Technical architecture](../technical/architecture.md) |

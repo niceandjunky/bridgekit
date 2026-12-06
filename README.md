@@ -56,7 +56,14 @@ must import only package roots; deep imports are unsupported.
 
 ## Install
 
-Install the reusable Engine and Baseline from npm:
+Choose the installation path for your audience:
+
+- [Example Project end users](./docs/technical/installation.md#install-the-example-project-for-an-end-user)
+  (including Debian, RHEL, and systemd setup);
+- [Client Project developers](./docs/technical/installation.md#install-public-packages-for-client-project-development);
+- [Engine and Baseline package developers](./docs/technical/installation.md#install-the-monorepo-for-engine-and-baseline-development).
+
+Client Projects install the reusable Engine and Baseline from npm:
 
 ```bash
 npm install @niceandjunky/bridgekit-engine@0.2.0 \
@@ -64,9 +71,9 @@ npm install @niceandjunky/bridgekit-engine@0.2.0 \
 ```
 
 The repository root and `@niceandjunky/bridgekit-example` are private. They
-provide the concrete local example runtime but are not public package surfaces.
-New Client Projects install the two scoped packages and compose their own
-Integration Definition.
+provide the concrete Example Project runtime but are not public package
+surfaces. New Client Projects install the two scoped packages and compose
+their own Integration Definition.
 
 For repository development:
 
