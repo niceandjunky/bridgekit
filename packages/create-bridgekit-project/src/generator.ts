@@ -215,31 +215,13 @@ async function replaceTemplateValues(
 }
 
 async function installDependencies(directory: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(
-      npmCommand(),
-      ['install', '--package-lock=true'],
-      {
-        cwd: directory,
-        env: process.env,
-        stdio: 'inherit',
-      },
-    );
-    child.once('error', (error) => {
-      reject(new Error('Unable to start npm install', { cause: error }));
-    });
-    child.once('exit', (code, signal) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      reject(new Error(
-        `npm install failed${signal === null
-          ? ` with exit code ${String(code)}`
-          : ` after signal ${signal}`}`,
-      ));
-    });
-  });
+  await runCommand(
+    npmCommand(),
+    ['install', '--package-lock=true'],
+    directory,
+    'inherit',
+    'npm install',
+  );
   try {
     await stat(path.join(directory, 'package-lock.json'));
   } catch (error) {
@@ -251,18 +233,34 @@ async function installDependencies(directory: string): Promise<void> {
 }
 
 async function initializeGit(directory: string): Promise<void> {
+  await runCommand(
+    'git',
+    ['init', '--quiet'],
+    directory,
+    'ignore',
+    'git init',
+  );
+}
+
+async function runCommand(
+  command: string,
+  arguments_: readonly string[],
+  directory: string,
+  stdio: 'ignore' | 'inherit',
+  label: string,
+): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
-      'git',
-      ['init', '--quiet'],
+      command,
+      arguments_,
       {
         cwd: directory,
         env: process.env,
-        stdio: 'ignore',
+        stdio,
       },
     );
     child.once('error', (error) => {
-      reject(new Error('Unable to start git init', { cause: error }));
+      reject(new Error(`Unable to start ${label}`, { cause: error }));
     });
     child.once('exit', (code, signal) => {
       if (code === 0) {
@@ -270,7 +268,7 @@ async function initializeGit(directory: string): Promise<void> {
         return;
       }
       reject(new Error(
-        `git init failed${signal === null
+        `${label} failed${signal === null
           ? ` with exit code ${String(code)}`
           : ` after signal ${signal}`}`,
       ));
@@ -291,26 +289,13 @@ async function publishProject(
   force: boolean,
 ): Promise<void> {
   const targetExists = await pathExists(targetDirectory);
-  if (!targetExists) {
-    await mkdir(path.dirname(targetDirectory), { recursive: true });
-    try {
-      await cp(stagingDirectory, targetDirectory, {
-        errorOnExist: true,
-        force: false,
-        recursive: true,
-      });
-      return;
-    } catch (error) {
-      await rm(targetDirectory, { force: true, recursive: true });
-      throw error;
+  if (targetExists) {
+    const targetEntries = await readdir(targetDirectory);
+    if (targetEntries.length > 0 && !force) {
+      throw new Error(
+        'Target directory is not empty; use --force to overwrite generated files',
+      );
     }
-  }
-
-  const targetEntries = await readdir(targetDirectory);
-  if (targetEntries.length > 0 && !force) {
-    throw new Error(
-      'Target directory is not empty; use --force to overwrite generated files',
-    );
   }
   const backupDirectory = await mkdtemp(
     path.join(tmpdir(), 'bridgekit-project-backup-'),
@@ -321,15 +306,25 @@ async function publishProject(
     createdFiles: [],
     overwrittenFiles: [],
   };
+  let createdTarget = false;
   try {
+    if (!targetExists) {
+      await mkdir(path.dirname(targetDirectory), { recursive: true });
+      await mkdir(targetDirectory);
+      createdTarget = true;
+    }
     await publishEntries(
       stagingDirectory,
       targetDirectory,
       '',
+      targetExists && force,
       journal,
     );
   } catch (error) {
     await rollbackPublish(targetDirectory, journal);
+    if (createdTarget) {
+      await tryRemoveEmptyDirectory(targetDirectory);
+    }
     throw error;
   } finally {
     await rm(backupDirectory, { force: true, recursive: true });
@@ -340,6 +335,7 @@ async function publishEntries(
   sourceDirectory: string,
   targetDirectory: string,
   relativeDirectory: string,
+  overwriteExisting: boolean,
   journal: PublishJournal,
 ): Promise<void> {
   const sourcePath = path.join(sourceDirectory, relativeDirectory);
@@ -355,6 +351,14 @@ async function publishEntries(
             `Cannot overwrite non-directory with generated directory: ${relativePath}`,
           );
         }
+        if (
+          !overwriteExisting
+          && !journal.createdDirectories.includes(relativePath)
+        ) {
+          throw new Error(
+            `Target changed during generation: ${relativePath}`,
+          );
+        }
       } else {
         await mkdir(target);
         journal.createdDirectories.push(relativePath);
@@ -363,6 +367,7 @@ async function publishEntries(
         sourceDirectory,
         targetDirectory,
         relativePath,
+        overwriteExisting,
         journal,
       );
       continue;
@@ -371,6 +376,11 @@ async function publishEntries(
       throw new Error(`Unsupported generated entry: ${relativePath}`);
     }
     if (await pathExists(target)) {
+      if (!overwriteExisting) {
+        throw new Error(
+          `Target changed during generation: ${relativePath}`,
+        );
+      }
       const targetStat = await lstat(target);
       if (!targetStat.isFile() || targetStat.isSymbolicLink()) {
         throw new Error(
@@ -382,13 +392,35 @@ async function publishEntries(
       await cp(target, backup, { errorOnExist: true });
       journal.overwrittenFiles.push(relativePath);
     } else {
+      if (entry.isSymbolicLink()) {
+        await symlink(await readlink(source), target);
+      } else {
+        await cp(source, target, {
+          errorOnExist: true,
+          force: false,
+        });
+      }
       journal.createdFiles.push(relativePath);
+      continue;
     }
     if (entry.isSymbolicLink()) {
-      await rm(target, { force: true });
+      await rm(target);
       await symlink(await readlink(source), target);
     } else {
       await cp(source, target, { force: true });
+    }
+  }
+}
+
+async function tryRemoveEmptyDirectory(directory: string): Promise<void> {
+  try {
+    await rmdir(directory);
+  } catch (error) {
+    if (
+      !isFileSystemError(error, 'ENOENT')
+      && !isFileSystemError(error, 'ENOTEMPTY')
+    ) {
+      throw error;
     }
   }
 }
@@ -444,9 +476,12 @@ function npmCommand(): string {
 function validatePackageName(packageName: string): void {
   const validPackageName =
     /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u;
+  const unscopedName = packageName.split('/').at(-1);
   if (
     packageName.length > 214 ||
-    !validPackageName.test(packageName)
+    !validPackageName.test(packageName) ||
+    unscopedName === 'node_modules' ||
+    unscopedName === 'favicon.ico'
   ) {
     throw new Error(`Invalid npm package name: ${packageName}`);
   }

@@ -33,7 +33,7 @@ unless `--force` is supplied. The generated project receives the requested npm
 package name and display name. By default it runs `npm install` and creates a
 lockfile.
 
-The default `blank` template creates a minimal Client Project. Use
+The `blank` template creates a minimal Client Project. Use
 `--template example` to generate the complete standalone HR/Learning Client
 Project:
 

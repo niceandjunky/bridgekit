@@ -281,6 +281,36 @@ describe('create Bridgekit project CLI', () => {
     expect(result.stderr).toMatch(/Invalid npm package name/u);
   });
 
+  it('rejects npm-reserved package names', () => {
+    const result = spawnInitializer(
+      path.join(temporaryDirectory(), 'reserved-package'),
+      '--template',
+      'blank',
+      '--name',
+      'node_modules',
+      '--display-name',
+      'Reserved Package',
+      '--no-install',
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/Invalid npm package name/u);
+  });
+
+  it('requires the template in non-interactive execution', () => {
+    const result = spawnInitializer(
+      path.join(temporaryDirectory(), 'missing-template'),
+      '--name',
+      '@acme/missing-template',
+      '--display-name',
+      'Missing Template',
+      '--no-install',
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/--template/u);
+  });
+
   it('returns non-zero and leaves no target after install failure', () => {
     const rootDirectory = temporaryDirectory();
     const binDirectory = path.join(rootDirectory, 'bin');

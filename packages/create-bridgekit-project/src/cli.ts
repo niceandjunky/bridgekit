@@ -133,11 +133,15 @@ function completeNonInteractively(
   if (displayName === undefined || displayName.trim().length === 0) {
     missing.push('--display-name');
   }
+  if (parsed.template === undefined) {
+    missing.push('--template');
+  }
   if (
     missing.length === 0
     && directory !== undefined
     && displayName !== undefined
     && packageName !== undefined
+    && parsed.template !== undefined
   ) {
     return {
       directory,
@@ -146,7 +150,7 @@ function completeNonInteractively(
       git: parsed.git,
       install: parsed.install,
       packageName,
-      template: parsed.template ?? 'blank',
+      template: parsed.template,
     };
   }
   throw new Error(
@@ -246,7 +250,7 @@ Options:
   --directory, --dir <path>  Target missing or empty directory
   --name <name>              Generated npm package name
   --display-name <name>      Human-readable project name
-  --template <template>      Template: blank or example (default: blank)
+  --template <template>      Template: blank or example
   --force                    Overwrite template-named files in an occupied target
   --no-install               Skip npm install and lockfile generation
   --install                  Run npm install and create package-lock.json
