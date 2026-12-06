@@ -1390,6 +1390,9 @@ describe('HR Employee bootstrap activation', () => {
           processClaim: async (claim, signal) => {
             syncRunId = claim.id;
             triggerId = claim.triggerId;
+            expect(claim.phase).toBe('POLLING');
+            expect(signal).toBeInstanceOf(AbortSignal);
+            expect(signal.aborted).toBe(false);
             return processHrEmployeeSyncClaim(
               database,
               {
