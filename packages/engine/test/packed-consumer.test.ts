@@ -65,6 +65,7 @@ const publicRuntimeExports = [
   'openSyncPersistence',
   'parseObservationMetadata',
   'registerActionOperationContributions',
+  'requireSyncBootstrapOperatorResult',
   'registerProcessReactionContributions',
   'runEntityPersistenceMigrations',
   'serializableActionOperationContractSchema',
@@ -132,8 +133,10 @@ beforeAll(() => {
     import {
       defineEngineConfiguration,
       defineHostContribution,
+      requireSyncBootstrapOperatorResult,
       createEngine,
       type EngineConfigurationInput,
+      type SyncBootstrapOperatorCommand,
     } from '@niceandjunky/bridgekit-engine';
 
     const contribution = defineHostContribution({
@@ -143,6 +146,17 @@ beforeAll(() => {
         role: 'source',
       }],
     });
+    const command = {
+      kind: 'STATUS',
+      processName: 'orders-to-fulfillment',
+    } satisfies SyncBootstrapOperatorCommand;
+    const operatorValue = requireSyncBootstrapOperatorResult({
+      ok: true,
+      result: command.processName,
+    });
+    if (operatorValue !== 'orders-to-fulfillment') {
+      throw new Error('Bootstrap operator result unwrap failed');
+    }
 
     const input: EngineConfigurationInput = {
       policy: {

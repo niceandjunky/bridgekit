@@ -63,6 +63,13 @@ The package does not publish or support deep import paths.
   `normalisationPolicies`, `compareSourceVersions`,
   `parseObservationMetadata`, `sourceVersionFromObservation`,
   `AppClientError`.
+- **Sync operators:** `SyncBootstrapOperatorService` and
+  `SyncScheduleOperatorService`. Bootstrap callers submit typed status, cases,
+  refresh, approve, reject, target-only classification, or activation commands
+  through `execute`. Successful outcomes are tagged by command; known failures
+  distinguish missing runs, stale revisions and evidence, over-age evidence,
+  unresolved review, and invalid phase, while unknown failures remain visible.
+  Method-specific Bootstrap methods remain compatibility delegates.
 
 The package also exports the TypeScript types associated with Engine
 Configuration, Host Contribution, definitions, registries, Process Reactions,
@@ -91,6 +98,28 @@ await engine.stop();
 Combined, HTTP-only, and worker-only roles use the same lifecycle. Startup is
 atomic: if any selected component fails, already initialized resources are
 closed before `start()` rejects.
+
+## Bootstrap operator
+
+```ts
+import {
+  requireSyncBootstrapOperatorResult,
+  SyncBootstrapOperatorService,
+  type SyncBootstrapOperatorCommand,
+} from '@niceandjunky/bridgekit-engine';
+
+const command = {
+  kind: 'STATUS',
+  processName: 'orders-to-fulfillment',
+} satisfies SyncBootstrapOperatorCommand;
+const operator = new SyncBootstrapOperatorService(persistence.sync);
+const status = requireSyncBootstrapOperatorResult(operator.execute(command));
+```
+
+`execute` keeps parsing, human-readable formatting, and JSON formatting outside
+the Engine. Refresh returns a promise; the other commands return immediately.
+Compatibility delegates still throw their original failure and retain their
+existing result shapes.
 
 ## Documentation
 

@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
   openSyncPersistence,
+  requireSyncBootstrapOperatorResult,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
   type BootstrapMappingDecisionResult,
@@ -464,11 +465,12 @@ export async function runSyncCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        const result = service.activate(
-          selectedProcess,
+        const result = requireSyncBootstrapOperatorResult(service.execute({
+          kind: 'ACTIVATE',
+          processName: selectedProcess,
           input,
-          selectedCommandOptions,
-        );
+          ...selectedCommandOptions,
+        }));
         emitSuccess(
           io,
           jsonOutput,
@@ -517,44 +519,33 @@ export async function runSyncCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        let bootstrapRunIdAfterReview: string;
+        let status: SyncBootstrapStatus;
+        let cases: SyncBootstrapCases;
         let reviewResult: BootstrapMappingDecisionResult | undefined;
         if (parsedReview.kind === 'classification') {
           const input = parsedReview.input;
-          service.classifyTargetOnly(
-            selectedProcess,
+          const result = requireSyncBootstrapOperatorResult(service.execute({
+            kind: 'CLASSIFY_TARGET_ONLY',
+            processName: selectedProcess,
             input,
-            selectedCommandOptions,
-          );
-          const status = service.getStatus(
-            selectedProcess,
-            selectedRunOptions,
-          );
-          bootstrapRunIdAfterReview = status.bootstrapRunId;
+            ...selectedCommandOptions,
+          }));
+          status = result.status;
+          cases = result.cases;
         } else {
           const input = parsedReview.input;
-          reviewResult = command === 'approve'
-            ? service.approvePairing(
-                selectedProcess,
-                input,
-                selectedCommandOptions,
-              )
-            : service.rejectPairing(
-                selectedProcess,
-                input,
-                selectedCommandOptions,
-              );
-          bootstrapRunIdAfterReview = service.getStatus(
-            selectedProcess,
-            selectedRunOptions,
-          ).bootstrapRunId;
+          const result = requireSyncBootstrapOperatorResult(service.execute({
+            kind: command === 'approve'
+              ? 'APPROVE_PAIRING'
+              : 'REJECT_PAIRING',
+            processName: selectedProcess,
+            input,
+            ...selectedCommandOptions,
+          }));
+          reviewResult = result.review;
+          status = result.status;
+          cases = result.cases;
         }
-        const status = service.getStatus(selectedProcess, {
-          bootstrapRunId: bootstrapRunIdAfterReview,
-        });
-        const cases = service.listCases(selectedProcess, {
-          bootstrapRunId: bootstrapRunIdAfterReview,
-        });
         const humanLines = parsedReview.kind === 'classification'
           ? [
               `Classified target-only record ` +
@@ -614,10 +605,13 @@ export async function runSyncCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        const result = await service.refresh(
-          selectedProcess,
-          snapshot,
-          selectedCommandOptions,
+        const result = requireSyncBootstrapOperatorResult(
+          await service.execute({
+            kind: 'REFRESH',
+            processName: selectedProcess,
+            snapshot,
+            ...selectedCommandOptions,
+          }),
         );
         emitSuccess(
           io,
@@ -643,10 +637,11 @@ export async function runSyncCli(
     try {
       const service = new SyncBootstrapOperatorService(persistence);
       if (command === 'status') {
-        const result = service.getStatus(
-          selectedProcess,
-          selectedRunOptions,
-        );
+        const result = requireSyncBootstrapOperatorResult(service.execute({
+          kind: 'STATUS',
+          processName: selectedProcess,
+          ...selectedRunOptions,
+        }));
         emitSuccess(
           io,
           jsonOutput,
@@ -656,10 +651,11 @@ export async function runSyncCli(
           formatBootstrapStatus(result),
         );
       } else {
-        const result = service.listCases(
-          selectedProcess,
-          selectedRunOptions,
-        );
+        const result = requireSyncBootstrapOperatorResult(service.execute({
+          kind: 'CASES',
+          processName: selectedProcess,
+          ...selectedRunOptions,
+        }));
         emitSuccess(
           io,
           jsonOutput,
