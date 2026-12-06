@@ -448,6 +448,194 @@ describe('bootstrap review', () => {
     });
   });
 
+  it('uses the matched source payload when a target ID collides with another source ID', async () => {
+    const database = createDatabase();
+    const initial = await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: 'target-id-collision-bootstrap',
+      syncRunId: 'target-id-collision-initial',
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 9,
+          employeeId: 'EMP-9',
+          firstName: 'Another',
+          lastName: 'Employee',
+          email: 'another@example.com',
+          department: 'Finance',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 9,
+          employeeId: 'EMP-15',
+          firstName: 'Kenji',
+          lastName: 'Watanabe',
+          email: 'kenji@example.com',
+          department: 'Legacy',
+        }],
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(database.prepare(`
+      SELECT state, required_for_activation, snapshot_status
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND system_id = 'system-learning'
+        AND external_id = '9'
+    `).get(initial.bootstrapRunId)).toEqual({
+      state: 'OPEN',
+      required_for_activation: 1,
+      snapshot_status: 'CURRENT',
+    });
+
+    database.prepare(`
+      UPDATE sync_bootstrap_runs
+      SET status = 'BOOTSTRAPPING', completed_at = NULL
+      WHERE id = ?
+    `).run(initial.bootstrapRunId);
+    const refreshed = await runEmployeeBootstrap({
+      appDatabase: database,
+      bootstrapRunId: initial.bootstrapRunId,
+      syncRunId: 'target-id-collision-refreshed',
+      refreshSnapshot: 'source',
+      hrEmployeeSource: {
+        listEmployees: () => [
+          {
+            id: 9,
+            employeeId: 'EMP-9',
+            firstName: 'Another',
+            lastName: 'Employee',
+            email: 'another@example.com',
+            department: 'Finance',
+          },
+          {
+            id: 15,
+            employeeId: 'EMP-15',
+            firstName: 'Kenji',
+            lastName: 'Watanabe',
+            email: 'kenji@example.com',
+            department: 'Engineering',
+          },
+        ],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => {
+          throw new Error('Learning should not be repolled');
+        },
+      },
+      contractRegistry: getPersonEmployeeRegistry(),
+    });
+
+    expect(refreshed.records).toEqual(expect.arrayContaining([
+      {
+        systemId: 'system-hr',
+        externalId: '15',
+        outcome: 'AUTO_MATCH',
+        reason: 'UNIQUE_FULL_MATCH',
+        candidateIds: ['9'],
+      },
+      {
+        systemId: 'system-learning',
+        externalId: '9',
+        outcome: 'AUTO_MATCH',
+        reason: 'UNIQUE_FULL_MATCH',
+        candidateIds: ['15'],
+      },
+    ]));
+    const proposals = database.prepare(`
+      SELECT system_id, external_id, proposal
+      FROM sync_bootstrap_outcomes
+      WHERE bootstrap_run_id = ?
+        AND (
+          (system_id = 'system-hr' AND external_id = '15')
+          OR (system_id = 'system-learning' AND external_id = '9')
+        )
+      ORDER BY system_id
+    `).all(initial.bootstrapRunId) as Array<{
+      system_id: string;
+      external_id: string;
+      proposal: string;
+    }>;
+    expect(proposals).toHaveLength(2);
+    for (const outcome of proposals) {
+      expect(JSON.parse(outcome.proposal)).toMatchObject({
+        kind: 'APPROVE_MAPPING',
+        sourceSystemRecordId: '15',
+        targetSystemRecordId: '9',
+        payload: {
+          employeeId: 'emp-15',
+          firstName: 'Kenji',
+          lastName: 'Watanabe',
+          email: 'kenji@example.com',
+          department: 'Engineering',
+        },
+      });
+    }
+    expect(database.prepare(`
+      SELECT state, required_for_activation, snapshot_status
+      FROM sync_bootstrap_review_cases
+      WHERE bootstrap_run_id = ?
+        AND system_id = 'system-learning'
+        AND external_id = '9'
+    `).get(initial.bootstrapRunId)).toEqual({
+      state: 'OPEN',
+      required_for_activation: 0,
+      snapshot_status: 'STALE',
+    });
+    expect(database.sync.inspectBootstrap({
+      processName: 'hr-employees-learning',
+      bootstrapRunId: initial.bootstrapRunId,
+    }).reviewCounts).toEqual({
+      current: 0,
+      open: 0,
+      resolved: 0,
+    });
+
+    expect(activateBootstrapReview(database, {
+      bootstrapRunId: initial.bootstrapRunId,
+      expectedSourcePollingRunId: refreshed.sourcePollingRunId,
+      expectedTargetPollingRunId: refreshed.targetPollingRunId,
+      reviewer: 'release-operator',
+      reason: 'Matched source record is correct.',
+      maximumSnapshotAgeMs: 60_000,
+      now: new Date(),
+    })).toMatchObject({
+      bootstrapRunId: initial.bootstrapRunId,
+      status: 'SUCCESS',
+    });
+    const actions = database.prepare(`
+      SELECT target_id, transformed_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).all(initial.bootstrapRunId) as Array<{
+      target_id: string | null;
+      transformed_payload: string;
+    }>;
+    expect(actions.find(({ target_id }) => target_id === '9'))
+      .toMatchObject({
+        transformed_payload: JSON.stringify({
+          department: 'Engineering',
+        }),
+      });
+    expect(JSON.parse((database.prepare(`
+      SELECT raw_payload
+      FROM triggers
+      WHERE id = ?
+    `).get(initial.bootstrapRunId) as { raw_payload: string }).raw_payload))
+      .toMatchObject({
+        records: expect.arrayContaining([expect.objectContaining({
+          sourceSystemRecordId: '15',
+          targetSystemRecordId: '9',
+          sourcePayload: expect.objectContaining({
+            employeeId: 'emp-15',
+            firstName: 'Kenji',
+            lastName: 'Watanabe',
+          }),
+        })]),
+      });
+  });
+
   it('refreshes Learning independently without repolling HR', async () => {
     const database = createDatabase();
     const initial = await runEmployeeBootstrap({
