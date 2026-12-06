@@ -13,6 +13,12 @@ npm install @niceandjunky/bridgekit-engine@0.2.0 \
   @niceandjunky/bridgekit-baseline@0.2.0
 ```
 
+Most Client Projects should start with the public
+[`npm create @niceandjunky/bridgekit-project@latest`](https://github.com/niceandjunky/bridgekit/blob/master/docs/technical/installation.md)
+initializer. Direct package installation is appropriate when you already own
+the Client Project structure. Monorepo cloning is reserved for Bridgekit
+contributors and package development.
+
 ## Supported import
 
 Import the supported API from the package root:

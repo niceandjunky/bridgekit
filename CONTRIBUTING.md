@@ -8,6 +8,13 @@ Bridgekit welcomes contributions that improve its runtime, documentation, and op
 - Install dependencies with `npm ci`.
 - Copy `.env.example` when local runtime configuration is needed and keep secrets out of Git.
 
+This repository is the contributor and package-development workspace. Public
+Client Projects start with `npm create @niceandjunky/bridgekit-project@latest`;
+they do not clone this monorepo. See the
+[installation guide](./docs/technical/installation.md) for the complete
+audience and ownership boundary, plus Debian/RHEL and generated-project
+deployment guidance.
+
 ## Issue and branch workflow
 
 Create or select an issue before beginning work. Keep the local default branch current, then create a focused branch named `feat/issue-<number>-<short-slug>` (for example, `feat/issue-105-apache-public-release`). Do not commit directly to `master` or `main`.

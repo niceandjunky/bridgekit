@@ -3,6 +3,11 @@
 > **Audience:** Maintainers publishing Bridgekit packages and integrators
 > installing the supported public APIs.
 
+Public Client Projects normally begin with the verified initializer documented
+in the [installation guide](./installation.md). This document owns publication
+and package-consumer boundaries, including how direct package consumers select
+the coordinated runtime version.
+
 ## Published packages
 
 The coordinated release publishes three packages:
@@ -11,7 +16,7 @@ The coordinated release publishes three packages:
 | --- | --- | --- |
 | `@niceandjunky/bridgekit-engine` | Runtime lifecycle, persistence, public configuration, contracts, and registries | `@niceandjunky/bridgekit-engine` |
 | `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives | `@niceandjunky/bridgekit-baseline` |
-| `@niceandjunky/create-bridgekit-project` | Standalone Blank Starter initializer | `npm create @niceandjunky/bridgekit-project` |
+| `@niceandjunky/create-bridgekit-project` | Blank Starter and HR/Learning Example initializer | `npm create @niceandjunky/bridgekit-project` |
 
 The `@niceandjunky/bridgekit-example` workspace is private. It supplies the
 concrete HR/Learning Client Project but is not independently installable. The
@@ -32,30 +37,33 @@ the supported package roots; implementation paths are not public.
 
 ## Installation
 
-Create a standalone Blank Starter with one non-interactive command:
+Create a Blank Starter interactively:
+
+```bash
+npm create @niceandjunky/bridgekit-project@latest
+```
+
+Choose **Blank Starter** or **HR/Learning Example**. For deterministic
+automation, pass the directory, names, and template. Use an exact initializer
+version instead of `@latest` to pin the release:
 
 ```bash
 npm create @niceandjunky/bridgekit-project@0.2.0 -- \
   ./my-bridgekit-project \
   --name @acme/my-bridgekit-project \
-  --display-name "My Bridgekit Project"
-```
-
-Use the Example template for the complete standalone HR/Learning Client
-Project:
-
-```bash
-npm create @niceandjunky/bridgekit-project@0.2.0 -- \
-  ./my-bridgekit-example \
-  --name @acme/my-bridgekit-example \
-  --display-name "My Bridgekit Example" \
-  --template example
+  --display-name "My Bridgekit Project" \
+  --template blank
 ```
 
 Both generated variants install only the supported public package roots at the
 initializer's coordinated version. The Example additionally retains the
 canonical webhook, TAR, Driver, APP persistence, Sync, schedule, Bootstrap,
 and operator CLI behavior with Mock Outbound enabled by default.
+
+Generated projects own their later upgrades; the initializer does not migrate
+an existing project. See the [installation guide](./installation.md) for all
+prompts, deterministic flags, lockfile behavior, and generated-project Linux
+operations.
 
 Client Projects install the scoped packages:
 

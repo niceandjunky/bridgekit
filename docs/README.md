@@ -16,11 +16,16 @@ Shared domain terminology belongs in the root [`GLOSSARY.md`](../GLOSSARY.md); i
 Human contributors should start with the root [`CONTRIBUTING.md`](../CONTRIBUTING.md) for setup, repository conventions, verification, and licensing requirements.
 
 Package maintainers and consumers moving from combined imports should use the
-[package release and installation guide](./technical/package-release.md).
+[package release guide](./technical/package-release.md). Public project
+creation and Linux deployment belong to the
+[installation guide](./technical/installation.md).
 
 ## Ownership rules
 
-- Keep product definition, the status-label vocabulary, navigation, and installation choice in the root [`README.md`](../README.md). Business documents apply that vocabulary to capabilities in their audience's context.
+- Keep product definition, the status-label vocabulary, navigation, and installation choice in the root [`README.md`](../README.md). The
+  [installation guide](./technical/installation.md) owns initializer behavior
+  and generated-project Linux deployment. Business documents apply the status
+  vocabulary in their audience's context.
 - Keep business documents free of schemas, TypeScript examples, environment-variable tables, and implementation troubleshooting unless a detail is essential to a business safeguard.
 - Put verified runtime facts in one technical document and link to that document from other audiences.
 - Put agent-specific policy in `agents/`; do not copy runtime or product claims there.

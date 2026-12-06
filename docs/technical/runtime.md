@@ -42,7 +42,7 @@ Engine Configuration policy selects a runtime role of `all`, `http`, or
 processes while retaining one package and one configuration model. Fastify
 and Bree objects remain private to the Engine, and combined startup cleans up
 all initialized resources if HTTP or worker startup fails.
-See the [standard runtime boundary](./architecture.md#standard-runtime-boundary)
+See the [standard runtime boundary](./architecture.md#runtime-boundary)
 for the accepted ownership model.
 
 Phase 2.3 physically moved the production Engine runtime into
@@ -496,7 +496,10 @@ curl http://localhost:3000/health
 
 ## Deployment
 
-**Current:** run Bridgekit as a long-lived Node.js 22.18.0+ process:
+**Current:** run Bridgekit as a long-lived Node.js 22.18.0+ process. New Client
+Projects should use the public initializer; the
+[installation guide](./installation.md) owns Linux prerequisites and
+copy-ready systemd, ingress, upgrade, and APP Database backup guidance:
 
 1. Install production dependencies.
 2. Provide the validated environment and system connection configuration.
