@@ -62,6 +62,7 @@ export function createExampleEngineConfiguration(
   }
 
   return defineEngineConfiguration({
+    runtimeEnvironment: parsed.NODE_ENV,
     policy: {
       role: 'all',
       processingIntervalSeconds: parsed.PROCESSING_INTERVAL_SECONDS,

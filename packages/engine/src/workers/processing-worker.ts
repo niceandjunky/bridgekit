@@ -37,8 +37,10 @@ import {
   loadWorkerHostContributions,
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
+import { logWorkerInfo } from './worker-logger.js';
 
 export interface ProcessingWorkerData {
+  workerInfoLogsEnabled?: boolean;
   dbPath: string;
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   processingIntervalSeconds: number;
@@ -52,6 +54,7 @@ export interface ProcessingWorkerData {
 }
 
 const processingWorkerDataSchema = z.object({
+  workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
   processingIntervalSeconds: z.number().int().positive(),
@@ -125,7 +128,10 @@ async function runProcessingWorker(
       entityPersistence: composed.entityPersistence,
     });
     const processed = await processor.processPending();
-    console.log(`[processing-worker] Processed ${processed} trigger(s)`);
+    logWorkerInfo(
+      `[processing-worker] Processed ${processed} trigger(s)`,
+      config.workerInfoLogsEnabled,
+    );
     return processed;
   } catch (error) {
     console.error(

@@ -23,6 +23,7 @@ export interface EngineWorkerJob {
 }
 
 export interface EngineWorkerJobOptions {
+  runtimeEnvironment: EngineConfiguration['runtimeEnvironment'];
   appDatabase: EngineConfiguration['appDatabase'];
   systemConnections: EngineConfiguration['systemConnections'];
   policy: EngineConfiguration['policy'];
@@ -50,6 +51,8 @@ export function createEngineWorkerJobs(
   options: EngineWorkerJobOptions,
 ): readonly EngineWorkerJob[] {
   const { policy } = options;
+  const workerInfoLogsEnabled =
+    options.runtimeEnvironment !== 'production';
   const jobs: EngineWorkerJob[] = [
     {
       name: 'processing-worker',
@@ -61,6 +64,7 @@ export function createEngineWorkerJobs(
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
+          workerInfoLogsEnabled,
           dbPath: options.appDatabase.connectionString,
           driver: options.appDatabase.type,
           processingIntervalSeconds: policy.processingIntervalSeconds,
@@ -84,6 +88,7 @@ export function createEngineWorkerJobs(
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
+          workerInfoLogsEnabled,
           dbPath: options.appDatabase.connectionString,
           driver: options.appDatabase.type,
           systemConnections: options.systemConnections,
@@ -110,6 +115,7 @@ export function createEngineWorkerJobs(
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
+          workerInfoLogsEnabled,
           dbPath: options.appDatabase.connectionString,
           driver: options.appDatabase.type,
           retentionDays: policy.retentionDays,
@@ -129,6 +135,7 @@ export function createEngineWorkerJobs(
       worker: {
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
+          workerInfoLogsEnabled,
           dbPath: options.appDatabase.connectionString,
           schedules: options.syncSchedules,
           hostContributionModules: options.hostContributionModules,

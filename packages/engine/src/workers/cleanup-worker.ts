@@ -19,8 +19,10 @@ import {
   type AppPersistence,
 } from '../persistence/database.js';
 import { errorCategory } from '../error-category.js';
+import { logWorkerInfo } from './worker-logger.js';
 
 export interface WorkerData {
+  workerInfoLogsEnabled?: boolean;
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   retentionDays: number;
@@ -28,6 +30,7 @@ export interface WorkerData {
 }
 
 const cleanupWorkerDataSchema = z.object({
+  workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
   retentionDays: z.number().int().positive(),
@@ -41,8 +44,12 @@ const cleanupWorkerDataSchema = z.object({
  */
 async function runCleanupWorker(configData: WorkerData): Promise<void> {
   let db: AppPersistence | undefined;
+  const workerInfoLogsEnabled = configData.workerInfoLogsEnabled ?? true;
   try {
-    console.log('[cleanup-worker] Starting cleanup worker');
+    logWorkerInfo(
+      '[cleanup-worker] Starting cleanup worker',
+      workerInfoLogsEnabled,
+    );
 
     const database = initializeAppPersistence({
       connection: configData.dbPath,
@@ -57,9 +64,10 @@ async function runCleanupWorker(configData: WorkerData): Promise<void> {
     const tarRowsDeleted =
       database.deleteExpiredRecords(configData.retentionDays);
 
-    console.log(
+    logWorkerInfo(
       `[cleanup-worker] Cleanup completed: deleted ${tarRowsDeleted} TAR ` +
       `record(s) and ${syncRowsDeleted} Poll & Sync record(s)`,
+      workerInfoLogsEnabled,
     );
 
   } catch (error) {

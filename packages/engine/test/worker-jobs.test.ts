@@ -7,6 +7,7 @@ import {
 } from '../src/worker-jobs.js';
 
 const configuration = defineEngineConfiguration({
+  runtimeEnvironment: 'production',
   policy: {
     role: 'all',
     processingIntervalSeconds: 5,
@@ -48,6 +49,7 @@ const registryConfiguration = {
 describe('Engine worker jobs', () => {
   it('creates one normalized definition for every worker', () => {
     const jobs = createEngineWorkerJobs({
+      runtimeEnvironment: configuration.runtimeEnvironment,
       appDatabase: configuration.appDatabase,
       systemConnections: configuration.systemConnections,
       policy: configuration.policy,
@@ -85,6 +87,9 @@ describe('Engine worker jobs', () => {
     ]);
     expect(jobs.every(({ path }) => path.startsWith(engineWorkerRoot)))
       .toBe(true);
+    expect(jobs.map(({ worker }) =>
+      worker?.workerData.workerInfoLogsEnabled,
+    )).toEqual([false, false, false, false]);
     expect(jobs[0]?.worker?.workerData).toMatchObject({
       dbPath: '/data/bridgekit.db',
       processReactionModules: ['file:///host/contribution.js'],
@@ -108,6 +113,7 @@ describe('Engine worker jobs', () => {
 
   it('omits the schedule worker when no schedules are configured', () => {
     const jobs = createEngineWorkerJobs({
+      runtimeEnvironment: configuration.runtimeEnvironment,
       appDatabase: configuration.appDatabase,
       systemConnections: configuration.systemConnections,
       policy: configuration.policy,

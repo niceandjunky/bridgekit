@@ -519,6 +519,7 @@ describe('Server Bootstrap', () => {
   describe('Bootstrap Main Function', () => {
     it('maps the example environment to explicit Engine Configuration', () => {
       const configuration = createExampleEngineConfiguration({
+        NODE_ENV: 'production',
         HMAC_VERIFY: 'false',
         APP_CONNECTION_TYPE: 'sqlite',
         APP_CONNECTION_STRING: ':memory:',
@@ -535,6 +536,7 @@ describe('Server Bootstrap', () => {
         MOCK_OUTBOUND: 'true',
       });
 
+      expect(configuration.runtimeEnvironment).toBe('production');
       expect(configuration.policy).toMatchObject({
         role: 'all',
         processingIntervalSeconds: 17,
