@@ -98,7 +98,7 @@ The private local runtime maps environment variables at startup. Start from
 | `CLEANUP_INTERVAL_SECONDS` | `3600` | Cleanup schedule, in seconds |
 | `RETENTION_DAYS` | `30` | APP history retention |
 | `SYNC_LOG_RETENTION_DAYS` | `30` | Poll & Sync snapshot and Sync Log retention |
-| `MOCK_OUTBOUND` | `false` | Simulated target delivery after Action persistence |
+| `MOCK_OUTBOUND` | `true` | Simulated target delivery after Action persistence; set `false` only for intentional live delivery |
 
 Client Project composition maps `NODE_ENV` to the Engine Configuration
 `runtimeEnvironment`. When it is `production`, Engine workers suppress routine

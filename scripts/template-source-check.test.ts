@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -43,10 +44,21 @@ function createFixture(): string {
     'apps/example/src/example.test.ts',
     "import { mode } from './example.js';\n\nexport { mode };\n",
   );
+  const privateTestContents =
+    "import { value } from '../../../../packages/engine/src/private.js';\n";
   writeFixtureFile(
     repositoryRoot,
     'apps/example/src/private.test.ts',
-    "import { value } from '../../../../packages/engine/src/private.js';\n",
+    privateTestContents,
+  );
+  writeFixtureFile(
+    repositoryRoot,
+    'scripts/template-private-source-digests.json',
+    JSON.stringify({
+      'apps/example/src/private.test.ts': createHash('sha256')
+        .update(privateTestContents)
+        .digest('hex'),
+    }),
   );
   writeFixtureFile(
     repositoryRoot,
@@ -193,6 +205,23 @@ describe('template source CLI', () => {
     expect(output).toContain('monorepo or private Engine import: src/private.ts');
     expect(output).toContain(
       'monorepo-only package configuration: package.json',
+    );
+  });
+
+  it('reports drift in private Example verification sources', () => {
+    const repositoryRoot = createFixture();
+    writeFixtureFile(
+      repositoryRoot,
+      'apps/example/src/private.test.ts',
+      "import { changed } from '../../../../packages/engine/src/private.js';\n",
+    );
+
+    const result = runTemplateSourceCheck(repositoryRoot);
+
+    expect(result.status).toBe(1);
+    expect(`${result.stdout}${result.stderr}`).toContain(
+      'private Example verification source differs: ' +
+        'apps/example/src/private.test.ts',
     );
   });
 });

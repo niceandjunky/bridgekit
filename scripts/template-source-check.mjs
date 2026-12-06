@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,8 @@ const EXAMPLE_SOURCE_ROOT = 'apps/example/src';
 const TEMPLATE_ROOT =
   'packages/create-bridgekit-project/templates/example';
 const TEMPLATE_SOURCE_ROOT = `${TEMPLATE_ROOT}/src`;
+const PRIVATE_SOURCE_DIGEST_PATH =
+  'scripts/template-private-source-digests.json';
 const REQUIRED_TEMPLATE_FILES = [
   '.env.example',
   'LICENSE',
@@ -84,6 +87,77 @@ function sourceMappings(repositoryRoot) {
     relativePath: 'server.ts',
   });
   return mappings;
+}
+
+function privateVerificationSourcePaths(repositoryRoot) {
+  const paths = [];
+  const exampleRoot = path.join(repositoryRoot, EXAMPLE_SOURCE_ROOT);
+  for (const sourcePath of walkFiles(exampleRoot)) {
+    if (
+      sourcePath.endsWith('.test.ts')
+      && MONOREPO_IMPORT_PATTERN.test(readFileSync(sourcePath, 'utf8'))
+    ) {
+      paths.push(relative(repositoryRoot, sourcePath));
+    }
+  }
+
+  for (const sourcePath of walkFiles(
+    path.join(repositoryRoot, 'apps/example/test'),
+  )) {
+    if (sourcePath.endsWith('.ts')) {
+      paths.push(relative(repositoryRoot, sourcePath));
+    }
+  }
+  return paths.sort();
+}
+
+function auditPrivateVerificationSources(repositoryRoot) {
+  const manifestPath = path.join(
+    repositoryRoot,
+    PRIVATE_SOURCE_DIGEST_PATH,
+  );
+  if (!existsSync(manifestPath)) {
+    return [`missing private verification manifest: ${PRIVATE_SOURCE_DIGEST_PATH}`];
+  }
+
+  let digests;
+  try {
+    digests = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return [
+        `invalid private verification manifest: ${PRIVATE_SOURCE_DIGEST_PATH}`,
+      ];
+    }
+    throw error;
+  }
+
+  const failures = [];
+  const actualPaths = privateVerificationSourcePaths(repositoryRoot);
+  const actualPathSet = new Set(actualPaths);
+  for (const sourcePath of Object.keys(digests)) {
+    if (!actualPathSet.has(sourcePath)) {
+      failures.push(`private Example verification source missing: ${sourcePath}`);
+    }
+  }
+  for (const sourcePath of actualPaths) {
+    const expectedDigest = digests[sourcePath];
+    if (expectedDigest === undefined) {
+      failures.push(
+        `unreviewed private Example verification source: ${sourcePath}`,
+      );
+      continue;
+    }
+    const actualDigest = createHash('sha256')
+      .update(readFileSync(path.join(repositoryRoot, sourcePath)))
+      .digest('hex');
+    if (actualDigest !== expectedDigest) {
+      failures.push(
+        `private Example verification source differs: ${sourcePath}`,
+      );
+    }
+  }
+  return failures;
 }
 
 function auditMirrors(repositoryRoot) {
@@ -207,6 +281,7 @@ function auditTemplate() {
   const repositoryRoot = process.cwd();
   return [
     ...auditMirrors(repositoryRoot),
+    ...auditPrivateVerificationSources(repositoryRoot),
     ...auditRequiredFiles(repositoryRoot),
     ...auditPackageManifest(repositoryRoot),
     ...auditSanitation(repositoryRoot),
