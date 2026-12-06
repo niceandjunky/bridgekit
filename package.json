@@ -5,6 +5,7 @@
   "description": "Webhook ingestion and event buffering middleware for multi-system integration",
   "workspaces": [
     "apps/example",
+    "packages/create-bridgekit-project",
     "packages/engine",
     "packages/baseline"
   ],
@@ -17,7 +18,8 @@
     "build:engine": "npm run build --workspace @niceandjunky/bridgekit-engine",
     "build:baseline": "npm run build --workspace @niceandjunky/bridgekit-baseline",
     "build:client": "npm run build --workspace @niceandjunky/bridgekit-example",
-    "build": "npm run clean && npm run build:engine && npm run build:baseline && npm run build:client && tsc -p tsconfig.build.json",
+    "build:initializer": "npm run build --workspace @niceandjunky/create-bridgekit-project",
+    "build": "npm run clean && npm run build:engine && npm run build:baseline && npm run build:client && npm run build:initializer && tsc -p tsconfig.build.json",
     "dev": "node --watch --env-file-if-exists=.env src/server.ts",
     "start": "node --env-file-if-exists=.env dist/server.js",
     "test": "npm run build:engine && npm run build:baseline && npm run build:client && vitest --exclude 'src/**/*.e2e.test.ts' --exclude 'src/__tests__/package-*.test.ts'",
@@ -31,8 +33,8 @@
     "license:check": "node scripts/license-headers.mjs --check",
     "license:fix": "node scripts/license-headers.mjs --write",
     "architecture:check": "npm run template:check && npm run package:genericity && npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/__tests__/architecture-boundaries.test.ts",
-    "lint": "eslint src scripts/package-smoke.ts scripts/package-genericity-check.mjs scripts/package-genericity-check.test.ts scripts/template-source-check.mjs scripts/template-source-check.test.ts apps/example/src apps/example/test packages/create-bridgekit-project/templates/example/src packages/create-bridgekit-project/templates/example/vitest.config.ts packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
-    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && tsc --noEmit && tsc -p tsconfig.scripts.json"
+    "lint": "eslint src scripts/package-smoke.ts scripts/package-genericity-check.mjs scripts/package-genericity-check.test.ts scripts/template-source-check.mjs scripts/template-source-check.test.ts apps/example/src apps/example/test packages/create-bridgekit-project/src packages/create-bridgekit-project/templates/example/src packages/create-bridgekit-project/templates/example/vitest.config.ts packages/create-bridgekit-project/templates/blank/src packages/create-bridgekit-project/templates/blank/test packages/create-bridgekit-project/templates/blank/vitest.config.ts packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
+    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && npm run type-check --workspace @niceandjunky/create-bridgekit-project && tsc --noEmit && tsc --noEmit -p packages/create-bridgekit-project/templates/blank/tsconfig.json && tsc -p tsconfig.scripts.json"
   },
   "keywords": [
     "webhook",
