@@ -17,11 +17,11 @@ import { z } from 'zod';
 
 export { SyncBootstrapInspectionError } from '../contracts/sync-persistence.js';
 
-export interface SyncBootstrapInspectionOptions {
+interface SyncBootstrapInspectionOptions {
   bootstrapRunId?: string;
 }
 
-export interface SyncBootstrapCommandOptions
+interface SyncBootstrapCommandOptions
   extends SyncBootstrapInspectionOptions {
   expectedRevision?: string;
 }
@@ -396,100 +396,6 @@ export class SyncBootstrapOperatorService {
     } catch (error) {
       return this.failure(validatedCommand.kind, error);
     }
-  }
-
-  public getStatus(
-    processName: string,
-    options: SyncBootstrapInspectionOptions = {},
-  ): SyncBootstrapStatus {
-    const outcome = this.execute({
-      kind: 'STATUS',
-      processName,
-      ...options,
-    });
-    return requireSyncBootstrapOperatorResult(outcome);
-  }
-
-  public listCases(
-    processName: string,
-    options: SyncBootstrapInspectionOptions = {},
-  ): SyncBootstrapCases {
-    const outcome = this.execute({
-      kind: 'CASES',
-      processName,
-      ...options,
-    });
-    return requireSyncBootstrapOperatorResult(outcome);
-  }
-
-  public approvePairing(
-    processName: string,
-    input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
-    options: SyncBootstrapCommandOptions = {},
-  ): BootstrapMappingDecisionResult {
-    const outcome = this.execute({
-      kind: 'APPROVE_PAIRING',
-      processName,
-      input,
-      ...options,
-    });
-    return requireSyncBootstrapOperatorResult(outcome).review;
-  }
-
-  public rejectPairing(
-    processName: string,
-    input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
-    options: SyncBootstrapCommandOptions = {},
-  ): BootstrapMappingDecisionResult {
-    const outcome = this.execute({
-      kind: 'REJECT_PAIRING',
-      processName,
-      input,
-      ...options,
-    });
-    return requireSyncBootstrapOperatorResult(outcome).review;
-  }
-
-  public classifyTargetOnly(
-    processName: string,
-    input: Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>,
-    options: SyncBootstrapCommandOptions = {},
-  ): void {
-    const outcome = this.execute({
-      kind: 'CLASSIFY_TARGET_ONLY',
-      processName,
-      input,
-      ...options,
-    });
-    requireSyncBootstrapOperatorResult(outcome);
-  }
-
-  public activate(
-    processName: string,
-    input: Omit<ActivateBootstrapReviewInput, 'bootstrapRunId'>,
-    options: SyncBootstrapCommandOptions = {},
-  ): SyncBootstrapOperatorActivation {
-    const outcome = this.execute({
-      kind: 'ACTIVATE',
-      processName,
-      input,
-      ...options,
-    });
-    return requireSyncBootstrapOperatorResult(outcome);
-  }
-
-  public async refresh(
-    processName: string,
-    snapshot: 'source' | 'target',
-    options: SyncBootstrapCommandOptions = {},
-  ): Promise<SyncBootstrapRefresh> {
-    const outcome = await this.execute({
-      kind: 'REFRESH',
-      processName,
-      snapshot,
-      ...options,
-    });
-    return requireSyncBootstrapOperatorResult(outcome);
   }
 
   private async executeRefresh(

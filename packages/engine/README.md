@@ -69,8 +69,7 @@ The package does not publish or support deep import paths.
   through `execute`. Successful outcomes are tagged by command; known failures
   distinguish invalid commands, missing runs, stale revisions and evidence,
   over-age evidence, unresolved review, and invalid phase, while unknown
-  failures remain visible. Method-specific Bootstrap methods remain
-  compatibility delegates.
+  failures remain visible. `execute` is the only Bootstrap operator entry point.
 
 The package also exports the TypeScript types associated with Engine
 Configuration, Host Contribution, definitions, registries, Process Reactions,
@@ -119,8 +118,9 @@ const status = requireSyncBootstrapOperatorResult(operator.execute(command));
 
 `execute` keeps parsing, human-readable formatting, and JSON formatting outside
 the Engine. Refresh returns a promise; the other commands return immediately.
-Compatibility delegates still throw their original failure and retain their
-existing result shapes.
+Callers consume tagged outcomes directly or use
+`requireSyncBootstrapOperatorResult` when an exceptional adapter boundary is
+desired.
 
 ## Documentation
 
