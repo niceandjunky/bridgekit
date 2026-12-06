@@ -2,6 +2,7 @@
 import {
   openSyncPersistence,
   type ManualSyncRunRequest,
+  type PersistedSyncBootstrapRun,
   type SyncScheduleInspection,
 } from '@niceandjunky/bridgekit-engine';
 import { z } from 'zod';
@@ -26,6 +27,17 @@ export interface SyncScheduleCommandOutput {
   result: unknown;
   human: string;
 }
+
+type PresentedSyncScheduleInspection = SyncScheduleInspection & {
+  bootstrapGate: SyncScheduleInspection['bootstrapGate'] & {
+    phase?: 'AWAITING_START';
+    bootstrapRunId?: string;
+    guidance?: {
+      action: 'START';
+      command: string;
+    };
+  };
+};
 
 export function assertSyncProcessRegistered(
   appDatabase: SyncScheduleCommandInput['appDatabase'],
@@ -78,9 +90,16 @@ export function executeSyncScheduleCommand(
     } else if (command === 'disable') {
       persistence.disableSyncSchedule({ processName: input.processName });
     }
-    const result = persistence.inspectSyncSchedule({
+    const inspection = persistence.inspectSyncSchedule({
       processName: input.processName,
     });
+    const latestBootstrap = persistence.getLatestBootstrapRun(
+      input.processName,
+    );
+    const result = presentScheduleInspection(
+      inspection,
+      latestBootstrap,
+    );
     return {
       result,
       human: formatScheduleInspection(result),
@@ -110,11 +129,35 @@ function formatScheduleRejection(result: ManualSyncRunRequest): string {
   }
 }
 
-function formatScheduleInspection(result: SyncScheduleInspection): string {
+function presentScheduleInspection(
+  inspection: SyncScheduleInspection,
+  latestBootstrap: PersistedSyncBootstrapRun | undefined,
+): PresentedSyncScheduleInspection {
+  if (latestBootstrap?.status !== 'AWAITING_START') return inspection;
+  const command = 'sync bootstrap start ' +
+    `--process ${inspection.processName} ` +
+    `--bootstrap-run-id ${latestBootstrap.id}`;
+  return {
+    ...inspection,
+    bootstrapGate: {
+      ...inspection.bootstrapGate,
+      phase: 'AWAITING_START',
+      bootstrapRunId: latestBootstrap.id,
+      guidance: {
+        action: 'START',
+        command,
+      },
+    },
+  };
+}
+
+function formatScheduleInspection(
+  result: PresentedSyncScheduleInspection,
+): string {
   const recurrence = result.recurrence.type === 'hourly'
     ? `hourly at minute ${result.recurrence.minute}`
     : `daily at ${result.recurrence.localTime}`;
-  return [
+  const lines = [
     `Sync Schedule ${result.processName}`,
     `  Enabled:          ${result.enabled ? 'yes' : 'no'}`,
     `  Recurrence:       ${recurrence} (${result.timeZone})`,
@@ -124,5 +167,12 @@ function formatScheduleInspection(result: SyncScheduleInspection): string {
     `  Bootstrap gate:   ${result.bootstrapGate.required
       ? `${result.bootstrapGate.policy} (required)`
       : `${result.bootstrapGate.policy} (clear)`}`,
-  ].join('\n');
+  ];
+  if (result.bootstrapGate.guidance !== undefined) {
+    lines.push(
+      `  Bootstrap phase:  ${result.bootstrapGate.phase}`,
+      `  Operator action:  ${result.bootstrapGate.guidance.command}`,
+    );
+  }
+  return lines.join('\n');
 }

@@ -406,6 +406,247 @@ describe('Bootstrap CLI', () => {
     );
   });
 
+  it('starts the latest awaiting Bootstrap run without inline polling', async () => {
+    const { databasePath, database } = createFileDatabase();
+    insertBootstrapRun(database, {
+      id: 'awaiting-start',
+      status: 'AWAITING_START',
+      startedAt: '2026-01-10 01:00:00',
+    });
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    const exitCode = await runBootstrapCli(
+      ['start', '--json'],
+      cliEnv(databasePath),
+      io,
+    );
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toEqual([]);
+    expect(JSON.parse(stdout[0] ?? '{}')).toMatchObject({
+      ok: true,
+      command: 'bootstrap start',
+      processName: 'hr-employees-learning',
+      result: {
+        processName: 'hr-employees-learning',
+        bootstrapRunId: 'awaiting-start',
+        previousPhase: 'AWAITING_START',
+        phase: 'BOOTSTRAPPING',
+        revision: expect.any(String),
+      },
+    });
+    const started = new Database(databasePath);
+    expect(started.prepare(`
+      SELECT status
+      FROM sync_bootstrap_runs
+      WHERE id = 'awaiting-start'
+    `).get()).toEqual({ status: 'BOOTSTRAPPING' });
+    started.close();
+  });
+
+  it('guides operators to start an awaiting Bootstrap run', async () => {
+    const { databasePath, database } = createFileDatabase();
+    insertBootstrapRun(database, {
+      id: 'guidance-waiting',
+      status: 'AWAITING_START',
+    });
+    database.close();
+
+    const human = createIo();
+    expect(await runBootstrapCli(
+      ['status'],
+      cliEnv(databasePath),
+      human.io,
+    )).toBe(0);
+    expect(human.stdout.join('\n')).toContain(
+      'sync bootstrap start --process hr-employees-learning ' +
+        '--bootstrap-run-id guidance-waiting',
+    );
+
+    const json = createIo();
+    expect(await runBootstrapCli(
+      ['status', '--json'],
+      cliEnv(databasePath),
+      json.io,
+    )).toBe(0);
+    expect(JSON.parse(json.stdout[0] ?? '{}')).toMatchObject({
+      result: {
+        phase: 'AWAITING_START',
+        guidance: {
+          action: 'START',
+          command: 'sync bootstrap start --process hr-employees-learning ' +
+            '--bootstrap-run-id guidance-waiting',
+        },
+      },
+    });
+  });
+
+  it('tags invalid Bootstrap start arguments as command failures', async () => {
+    const { databasePath, database } = createFileDatabase();
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    expect(await runBootstrapCli(
+      ['start', '--revision', '', '--json'],
+      cliEnv(databasePath),
+      io,
+    )).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(JSON.parse(stderr[0] ?? '{}')).toMatchObject({
+      ok: false,
+      command: 'bootstrap start',
+      failure: 'INVALID_COMMAND',
+    });
+  });
+
+  it('starts an exact Bootstrap run with a committed revision', async () => {
+    const { databasePath, database } = createFileDatabase();
+    insertBootstrapRun(database, {
+      id: 'exact-start',
+      status: 'AWAITING_START',
+    });
+    database.close();
+    const inspectionIo = createIo();
+    expect(await runBootstrapCli(
+      ['status', '--bootstrap-run-id', 'exact-start', '--json'],
+      cliEnv(databasePath),
+      inspectionIo.io,
+    )).toBe(0);
+    const revision = (
+      JSON.parse(inspectionIo.stdout[0] ?? '{}') as {
+        result: { revision: string };
+      }
+    ).result.revision;
+    const { io, stdout, stderr } = createIo();
+
+    expect(await runBootstrapCli([
+      'start',
+      '--bootstrap-run-id',
+      'exact-start',
+      '--revision',
+      revision,
+    ], cliEnv(databasePath), io)).toBe(0);
+
+    expect(stderr).toEqual([]);
+    expect(stdout.join('\n')).toContain(
+      'Started Bootstrap for process hr-employees-learning',
+    );
+    expect(stdout.join('\n')).toContain('Bootstrap run:    exact-start');
+    expect(stdout.join('\n')).toContain('Previous phase:   AWAITING_START');
+    expect(stdout.join('\n')).toContain('New phase:        BOOTSTRAPPING');
+    expect(stdout.join('\n')).toMatch(/Revision:\s+\S+/);
+  });
+
+  it('fails closed for missing, historical, stale, and wrong-phase starts',
+    async () => {
+      const missingFixture = createFileDatabase();
+      missingFixture.database.close();
+      const missing = createIo();
+      expect(await runBootstrapCli(
+        ['start', '--json'],
+        cliEnv(missingFixture.databasePath),
+        missing.io,
+      )).toBe(1);
+      expect(JSON.parse(missing.stderr[0] ?? '{}')).toMatchObject({
+        failure: 'MISSING_RUN',
+      });
+
+      const historicalFixture = createFileDatabase();
+      insertBootstrapRun(historicalFixture.database, {
+        id: 'historical-waiting',
+        status: 'SUCCESS',
+        startedAt: '2026-01-09 01:00:00',
+      });
+      insertBootstrapRun(historicalFixture.database, {
+        id: 'current-waiting',
+        status: 'AWAITING_START',
+        startedAt: '2026-01-10 01:00:00',
+      });
+      historicalFixture.database.close();
+      const historical = createIo();
+      expect(await runBootstrapCli([
+        'start',
+        '--bootstrap-run-id',
+        'historical-waiting',
+        '--json',
+      ], cliEnv(historicalFixture.databasePath), historical.io)).toBe(1);
+      expect(JSON.parse(historical.stderr[0] ?? '{}')).toMatchObject({
+        failure: 'STALE_EVIDENCE',
+      });
+      const unchangedHistorical = new Database(
+        historicalFixture.databasePath,
+      );
+      expect(unchangedHistorical.prepare(`
+        SELECT id, status
+        FROM sync_bootstrap_runs
+        ORDER BY started_at DESC, rowid DESC
+      `).all()).toEqual([
+        { id: 'current-waiting', status: 'AWAITING_START' },
+        { id: 'historical-waiting', status: 'SUCCESS' },
+      ]);
+      unchangedHistorical.close();
+
+      const staleRevisionFixture = createFileDatabase();
+      insertBootstrapRun(staleRevisionFixture.database, {
+        id: 'stale-revision',
+        status: 'AWAITING_START',
+      });
+      staleRevisionFixture.database.close();
+      const staleRevision = createIo();
+      expect(await runBootstrapCli([
+        'start',
+        '--revision',
+        'not-the-current-revision',
+        '--json',
+      ], cliEnv(staleRevisionFixture.databasePath), staleRevision.io)).toBe(1);
+      expect(JSON.parse(staleRevision.stderr[0] ?? '{}')).toMatchObject({
+        failure: 'STALE_REVISION',
+      });
+
+      const wrongPhaseFixture = createFileDatabase();
+      insertBootstrapRun(wrongPhaseFixture.database, {
+        id: 'already-started',
+        status: 'BOOTSTRAPPING',
+      });
+      wrongPhaseFixture.database.close();
+      const wrongPhase = createIo();
+      expect(await runBootstrapCli(
+        ['start', '--json'],
+        cliEnv(wrongPhaseFixture.databasePath),
+        wrongPhase.io,
+      )).toBe(1);
+      expect(JSON.parse(wrongPhase.stderr[0] ?? '{}')).toMatchObject({
+        failure: 'INVALID_PHASE',
+      });
+    });
+
+  it('fails a concurrent or repeated Bootstrap start with a tagged error',
+    async () => {
+      const { databasePath, database } = createFileDatabase();
+      insertBootstrapRun(database, {
+        id: 'single-start',
+        status: 'AWAITING_START',
+      });
+      database.close();
+      const first = createIo();
+      expect(await runBootstrapCli(
+        ['start', '--json'],
+        cliEnv(databasePath),
+        first.io,
+      )).toBe(0);
+
+      const second = createIo();
+      expect(await runBootstrapCli(
+        ['start', '--json'],
+        cliEnv(databasePath),
+        second.io,
+      )).toBe(1);
+      expect(JSON.parse(second.stderr[0] ?? '{}')).toMatchObject({
+        failure: 'INVALID_PHASE',
+      });
+    });
+
   it('prints operator-readable status for the implicit latest run', async () => {
     const { databasePath, database } = createFileDatabase(true);
     insertBootstrapRun(database, {

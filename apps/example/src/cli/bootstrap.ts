@@ -88,7 +88,8 @@ const syncCliRouteSchema = z.discriminatedUnion('group', [
   z.object({
     group: z.literal('bootstrap'),
     command: z.enum([
-      'status', 'cases', 'refresh', 'apply', 'approve', 'reject', 'classify',
+      'status', 'start', 'cases', 'refresh', 'apply', 'approve', 'reject',
+      'classify',
     ]),
     process: processArgumentSchema,
   }),
@@ -105,6 +106,8 @@ const USAGE = [
   '       sync schedule disable --process <name> --confirm [--json]',
   '       sync bootstrap (status | cases) --process <name> ' +
     '[--bootstrap-run-id <id>] [--json]',
+  '       sync bootstrap start --process <name> ' +
+    '[--bootstrap-run-id <id>] [--revision <revision>] [--json]',
   '       sync bootstrap refresh --process <name> (--source | --target) ' +
     '[--bootstrap-run-id <id>] [--revision <revision>] [--json]',
   '       sync bootstrap apply --process <name> --source-snapshot-id <id> ' +
@@ -211,7 +214,47 @@ function formatBootstrapStatus(status: SyncBootstrapStatus): string {
   } else {
     lines.push('  Schedule:         (not registered)');
   }
+  if (status.phase === 'AWAITING_START') {
+    lines.push(
+      `  Operator action:  ${formatBootstrapStartCommand(status)}`,
+    );
+  }
   return lines.join('\n');
+}
+
+function formatBootstrapStartCommand(status: SyncBootstrapStatus): string {
+  return 'sync bootstrap start ' +
+    `--process ${status.processName} ` +
+    `--bootstrap-run-id ${status.bootstrapRunId}`;
+}
+
+function presentBootstrapStatus(status: SyncBootstrapStatus):
+  SyncBootstrapStatus & {
+    guidance?: {
+      action: 'START';
+      command: string;
+    };
+  } {
+  if (status.phase !== 'AWAITING_START') return status;
+  return {
+    ...status,
+    guidance: {
+      action: 'START',
+      command: formatBootstrapStartCommand(status),
+    },
+  };
+}
+
+function formatBootstrapStart(
+  result: SyncBootstrapStatus & { previousPhase: 'AWAITING_START' },
+): string {
+  return [
+    `Started Bootstrap for process ${result.processName}`,
+    `  Bootstrap run:    ${result.bootstrapRunId}`,
+    `  Previous phase:   ${result.previousPhase}`,
+    `  New phase:        ${result.phase}`,
+    `  Revision:         ${result.revision}`,
+  ].join('\n');
 }
 
 function formatBootstrapCases(result: SyncBootstrapCases): string {
@@ -299,10 +342,12 @@ function emitFailure(
   json: boolean,
   error: unknown,
   command?: string,
+  failure?: SyncBootstrapCommandFailure['kind'],
 ): void {
   const operatorFailure = error instanceof SyncBootstrapCliCommandError
     ? error.outcome
     : undefined;
+  const failureKind = operatorFailure?.kind ?? failure;
   const message = operatorFailure === undefined
     ? command === undefined
       ? errorMessage(error)
@@ -312,9 +357,9 @@ function emitFailure(
     ? JSON.stringify({
         ok: false,
         ...(command === undefined ? {} : { command }),
-        ...(operatorFailure === undefined
+        ...(failureKind === undefined
           ? {}
-          : { failure: operatorFailure.kind }),
+          : { failure: failureKind }),
         error: message,
       })
     : message);
@@ -403,7 +448,18 @@ export async function runSyncCli(
     reason = parsed.values.reason;
     classification = parsed.values.classification;
   } catch (error) {
-    emitFailure(io, jsonOutput, error);
+    const attemptedBootstrapCommand =
+      argv[0] === 'bootstrap' &&
+      typeof argv[1] === 'string'
+        ? `bootstrap ${argv[1]}`
+        : undefined;
+    emitFailure(
+      io,
+      jsonOutput,
+      error,
+      attemptedBootstrapCommand,
+      attemptedBootstrapCommand === undefined ? undefined : 'INVALID_COMMAND',
+    );
     return 1;
   }
   const routeResult = syncCliRouteSchema.safeParse({
@@ -416,6 +472,10 @@ export async function runSyncCli(
       io,
       jsonOutput,
       routeResult.error.issues[0]?.message ?? 'Invalid sync command input',
+      group === 'bootstrap' && typeof command === 'string'
+        ? `bootstrap ${command}`
+        : undefined,
+      group === 'bootstrap' ? 'INVALID_COMMAND' : undefined,
     );
     return 1;
   }
@@ -471,6 +531,32 @@ export async function runSyncCli(
         ? {}
         : { expectedRevision: selectedRun.revision }),
     };
+    if (command === 'start') {
+      const persistence = openSyncPersistence(appDatabaseOptions);
+      try {
+        const service = new SyncBootstrapOperatorService(persistence);
+        const started = requireCliOperatorResult(service.execute({
+          kind: 'START',
+          processName: selectedProcess,
+          ...selectedCommandOptions,
+        }));
+        const result = {
+          previousPhase: 'AWAITING_START' as const,
+          ...started,
+        };
+        emitSuccess(
+          io,
+          jsonOutput,
+          commandName,
+          selectedProcess,
+          result,
+          formatBootstrapStart(result),
+        );
+        return 0;
+      } finally {
+        persistence.close();
+      }
+    }
     if (command === 'apply') {
       const input = activationCliSchema.parse({
         expectedSourcePollingRunId: sourceSnapshotId,
@@ -669,13 +755,14 @@ export async function runSyncCli(
           processName: selectedProcess,
           ...selectedRunOptions,
         }));
+        const presented = presentBootstrapStatus(result);
         emitSuccess(
           io,
           jsonOutput,
           commandName,
           selectedProcess,
-          result,
-          formatBootstrapStatus(result),
+          presented,
+          formatBootstrapStatus(presented),
         );
       } else {
         const result = requireCliOperatorResult(service.execute({
@@ -702,6 +789,9 @@ export async function runSyncCli(
       jsonOutput,
       error,
       commandName,
+      group === 'bootstrap' && error instanceof z.ZodError
+        ? 'INVALID_COMMAND'
+        : undefined,
     );
     return 1;
   }
