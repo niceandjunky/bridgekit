@@ -50,6 +50,22 @@ const generatedExampleRoot = path.join(
 const coordinatedVersion = parseJson<{ version: string }>(
   readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
 ).version;
+const packageSource = process.env.BRIDGEKIT_PACKAGE_SOURCE ?? 'local';
+if (packageSource !== 'local' && packageSource !== 'registry') {
+  throw new Error(
+    `Unsupported BRIDGEKIT_PACKAGE_SOURCE: ${packageSource}`,
+  );
+}
+const releaseVersion = process.env.BRIDGEKIT_PACKAGE_VERSION;
+if (
+  packageSource === 'registry'
+  && releaseVersion !== coordinatedVersion
+) {
+  throw new Error(
+    'BRIDGEKIT_PACKAGE_VERSION must exactly match the coordinated version ' +
+      `for registry smoke tests: ${releaseVersion ?? '<missing>'}`,
+  );
+}
 const expectedRuntimeDependencies = [
   '@niceandjunky/bridgekit-baseline',
   '@niceandjunky/bridgekit-engine',
@@ -162,18 +178,18 @@ interface GeneratedManifest {
   scripts?: Record<string, string>;
 }
 
-function runPackedInitializer(
-  archive: string,
+function runInitializer(
+  packageReference: string,
   directory: string,
   template: 'blank' | 'example',
   packageName: string,
   displayName: string,
 ): void {
-  run('npm', [
+  const args = [
     'exec',
     '--yes',
-    '--offline',
-    `--package=${archive}`,
+    ...(packageSource === 'local' ? ['--offline'] : []),
+    `--package=${packageReference}`,
     '--',
     'create-bridgekit-project',
     directory,
@@ -184,7 +200,8 @@ function runPackedInitializer(
     '--display-name',
     displayName,
     '--no-install',
-  ], {
+  ];
+  run('npm', args, {
     cwd: externalRoot,
     env: {
       ...process.env,
@@ -234,14 +251,14 @@ function verifyGeneratedManifest(
 
 function installGeneratedProject(
   directory: string,
-  runtimeArchives: readonly string[],
+  runtimePackages: readonly string[],
 ): void {
   const manifestPath = path.join(directory, 'package.json');
   const manifest = readFileSync(manifestPath, 'utf8');
   try {
     run('npm', [
       'install',
-      ...runtimeArchives,
+      ...runtimePackages,
       '--package-lock=true',
       '--no-audit',
       '--no-fund',
@@ -264,7 +281,7 @@ function verifyGeneratedProject(
   packageName: string,
   displayName: string,
   template: 'blank' | 'example',
-  runtimeArchives: readonly string[],
+  runtimePackages: readonly string[],
 ): void {
   verifyGeneratedManifest(directory, packageName, displayName);
   verifySupportedImports(directory);
@@ -279,7 +296,7 @@ function verifyGeneratedProject(
   if (template === 'example' && !/^MOCK_OUTBOUND=true$/mu.test(envExample)) {
     throw new Error('Generated Example did not default to Mock Outbound Mode');
   }
-  installGeneratedProject(directory, runtimeArchives);
+  installGeneratedProject(directory, runtimePackages);
   verifyGeneratedManifest(directory, packageName, displayName);
   const manifest = readManifest(directory);
   if (
@@ -734,38 +751,44 @@ function runSyncCommand(
 }
 
 try {
-  const engineArchive = packPackage('@niceandjunky/bridgekit-engine');
-  const baselineArchive = packPackage('@niceandjunky/bridgekit-baseline');
-  const initializerArchive = packPackage(
-    '@niceandjunky/create-bridgekit-project',
-  );
-  verifyInitializerArchive(initializerArchive);
-  const runtimeArchives = [
-    engineArchive,
-    baselineArchive,
+  let enginePackage: string;
+  let baselinePackage: string;
+  let initializerPackage: string;
+  if (packageSource === 'registry') {
+    enginePackage =
+      `@niceandjunky/bridgekit-engine@${releaseVersion}`;
+    baselinePackage =
+      `@niceandjunky/bridgekit-baseline@${releaseVersion}`;
+    initializerPackage =
+      `@niceandjunky/create-bridgekit-project@${releaseVersion}`;
+  } else {
+    enginePackage = packPackage('@niceandjunky/bridgekit-engine');
+    baselinePackage = packPackage('@niceandjunky/bridgekit-baseline');
+    initializerPackage = packPackage(
+      '@niceandjunky/create-bridgekit-project',
+    );
+    verifyInitializerArchive(initializerPackage);
+  }
+  const runtimePackages = [
+    enginePackage,
+    baselinePackage,
   ] as const;
 
   mkdirSync(externalRoot, { recursive: true });
-  runPackedInitializer(
-    initializerArchive,
+  runInitializer(
+    initializerPackage,
     generatedRoot,
     'blank',
     '@example/bridgekit-blank',
     'Example Bridgekit Blank',
   );
-  runPackedInitializer(
-    initializerArchive,
+  runInitializer(
+    initializerPackage,
     generatedExampleRoot,
     'example',
     '@example/bridgekit-learning',
     'Example Bridgekit Learning',
   );
-
-  const archives = [
-    engineArchive,
-    baselineArchive,
-    initializerArchive,
-  ];
 
   cpSync(
     path.join(repositoryRoot, 'tests/package-smoke'),
@@ -774,7 +797,7 @@ try {
   );
   run('npm', [
     'install',
-    ...archives.slice(0, 2),
+    ...runtimePackages,
     '--no-audit',
     '--no-fund',
   ], {
@@ -825,7 +848,7 @@ try {
     '@example/bridgekit-blank',
     'Example Bridgekit Blank',
     'blank',
-    runtimeArchives,
+    runtimePackages,
   );
   await verifyServerLifecycle(generatedRoot);
 
@@ -834,7 +857,7 @@ try {
     '@example/bridgekit-learning',
     'Example Bridgekit Learning',
     'example',
-    runtimeArchives,
+    runtimePackages,
   );
   await verifyExampleBehavior(generatedExampleRoot);
 

@@ -68,7 +68,9 @@ The `Package Release` workflow can be dispatched manually only as a
 non-publishing dry run. Publication is triggered only by publishing a reviewed
 GitHub Release whose tag exactly matches `v<package version>`. It publishes
 Engine, verifies registry availability, publishes Baseline, then publishes and
-exercises the initializer before repeating the clean-install checks.
+exercises the initializer before repeating the clean-install checks. After all
+three packages are available, the workflow reruns the package smoke boundary
+against their exact registry versions and validates both generated templates.
 Pull-request package validation never publishes.
 
 ## SPDX header policy
