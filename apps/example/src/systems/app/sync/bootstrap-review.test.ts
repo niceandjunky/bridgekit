@@ -2,6 +2,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
 import { initializeDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
+import {
+  SyncBootstrapOperatorService,
+} from '../../../../../../packages/engine/src/sync/bootstrap-operator.js';
 import { personEmployeeEntityPersistence } from '../entity-persistence.js';
 import {
   getPersonEmployeeRegistry,
@@ -40,6 +43,28 @@ describe('bootstrap review', () => {
     });
     databases.push(database);
     return database;
+  }
+
+  function authorizeReplacementBootstrap(
+    database: DatabaseConnection,
+    bootstrapRunId: string,
+    syncRunId: string,
+  ): void {
+    const waiting = database.sync.beginBootstrap({
+      bootstrapRunId,
+      syncRunId,
+      processName: 'hr-employees-learning',
+      sourceSystemId: 'system-hr',
+      targetSystemId: 'system-learning',
+      entityId: 'entity-employee',
+    });
+    const outcome = new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'START',
+      processName: waiting.processName,
+      bootstrapRunId: waiting.bootstrapRunId,
+      expectedRevision: waiting.revision,
+    });
+    if (!outcome.ok) throw outcome.error;
   }
 
   it('atomically approves an exact generated-record mapping with an audit trail', async () => {
@@ -350,6 +375,7 @@ describe('bootstrap review', () => {
     `).run(initial.bootstrapRunId);
     const unrelated = await runEmployeeBootstrap({
       appDatabase: database,
+      processName: 'unrelated-bootstrap-process',
       bootstrapRunId: 'unrelated-bootstrap',
       syncRunId: 'unrelated-sync',
       hrEmployeeSource: {
@@ -814,6 +840,11 @@ describe('bootstrap review', () => {
       SET status = 'FAILED', completed_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(historical.bootstrapRunId);
+    authorizeReplacementBootstrap(
+      database,
+      'current-reviewable-run',
+      'current-reviewable-sync',
+    );
     await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: 'current-reviewable-run',

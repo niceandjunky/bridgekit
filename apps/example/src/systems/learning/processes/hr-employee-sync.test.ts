@@ -25,6 +25,9 @@ import {
   SyncScheduleWorker,
 } from '../../../../../../packages/engine/src/workers/sync-schedule-worker.js';
 import {
+  SyncBootstrapOperatorService,
+} from '../../../../../../packages/engine/src/sync/bootstrap-operator.js';
+import {
   bridgekitSyncSchedules,
 } from '../../registry.js';
 import {
@@ -1332,8 +1335,20 @@ describe('HR Employee bootstrap activation', () => {
     const [schedule] = bridgekitSyncSchedules;
     if (schedule === undefined) throw new Error('Missing Bridgekit schedule');
     schedules.register(schedule, new Date('2026-01-10T00:00:00.000Z'));
+    const waiting = database.sync.inspectBootstrap({
+      processName: schedule.processName,
+    });
+    const start = new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'START',
+      processName: schedule.processName,
+      bootstrapRunId: waiting.bootstrapRunId,
+      expectedRevision: waiting.revision,
+    });
+    if (!start.ok) throw start.error;
     const report = await runEmployeeBootstrap({
       appDatabase: database,
+      bootstrapRunId: waiting.bootstrapRunId,
+      syncRunId: waiting.syncRunId,
       hrEmployeeSource: {
         listEmployees: () => [{
           id: 206,

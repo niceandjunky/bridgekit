@@ -30,6 +30,7 @@ function commandFailureAdapter(
 ): SyncBootstrapOperatorPersistence {
   return {
     inspectBootstrap: (input) => persistence.inspectBootstrap(input),
+    startBootstrap: (input) => persistence.startBootstrap(input),
     reviewBootstrapPairing: () => {
       throw failure;
     },
@@ -73,6 +74,187 @@ describe('SyncBootstrapOperatorService', () => {
         bootstrapRunId: 'run-command',
         phase: 'AWAITING_REVIEW',
       },
+    });
+    database.close();
+  });
+
+  it('starts the latest waiting Bootstrap run without polling', () => {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_schedules (
+        process_name, source_system, event_type, bootstrap_policy,
+        recurrence, time_zone, enabled, next_due_at
+      ) VALUES (
+        'orders-to-fulfillment', 'orders', 'sync-schedule', 'required-once',
+        '{"type":"hourly","minute":0}', 'UTC', 0,
+        '2026-01-11T01:00:00.000Z'
+      );
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, sync_run_id, status
+      ) VALUES (
+        'run-start', 'orders-to-fulfillment', 'orders', 'sync-start',
+        'AWAITING_START'
+      );
+    `);
+    const before = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+    const service = new SyncBootstrapOperatorService(database.sync);
+
+    const outcome = service.execute({
+      kind: 'START',
+      processName: 'orders-to-fulfillment',
+      expectedRevision: before.revision,
+    } as unknown as SyncBootstrapOperatorCommand);
+    if (!outcome.ok) throw outcome.error;
+
+    expect(outcome).toMatchObject({
+      ok: true,
+      kind: 'START',
+      result: {
+        bootstrapRunId: 'run-start',
+        phase: 'BOOTSTRAPPING',
+        revision: expect.not.stringMatching(before.revision),
+      },
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM polling_runs
+      WHERE sync_run_id = 'sync-start'
+    `).get()).toEqual({ count: 0 });
+    database.close();
+  });
+
+  it('allows only one of two starts sharing a revision', () => {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, sync_run_id, status
+      ) VALUES (
+        'run-concurrent', 'concurrent-bootstrap', 'source', 'sync-concurrent',
+        'AWAITING_START'
+      );
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
+    const before = database.sync.inspectBootstrap({
+      processName: 'concurrent-bootstrap',
+    });
+    const command = {
+      kind: 'START' as const,
+      processName: 'concurrent-bootstrap',
+      expectedRevision: before.revision,
+    };
+
+    const outcomes = [service.execute(command), service.execute(command)];
+
+    expect(outcomes.filter(({ ok }) => ok)).toHaveLength(1);
+    expect(outcomes.filter(({ ok }) => !ok)).toMatchObject([
+      {
+        ok: false,
+        kind: 'STALE_REVISION',
+        command: 'START',
+      },
+    ]);
+    expect(database.sync.inspectBootstrap({
+      processName: 'concurrent-bootstrap',
+    }).phase).toBe('BOOTSTRAPPING');
+    database.close();
+  });
+
+  it('rejects starting a historical Bootstrap run', () => {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, sync_run_id, status, started_at
+      ) VALUES
+        (
+          'run-historical', 'historical-bootstrap', 'source', 'sync-old',
+          'FAILED', '2026-01-09 01:00:00'
+        ),
+        (
+          'run-current', 'historical-bootstrap', 'source', 'sync-current',
+          'AWAITING_START', '2026-01-10 01:00:00'
+        );
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
+    const historical = database.sync.inspectBootstrap({
+      processName: 'historical-bootstrap',
+      bootstrapRunId: 'run-historical',
+    });
+
+    expect(service.execute({
+      kind: 'START',
+      processName: 'historical-bootstrap',
+      bootstrapRunId: historical.bootstrapRunId,
+      expectedRevision: historical.revision,
+    })).toMatchObject({
+      ok: false,
+      kind: 'STALE_EVIDENCE',
+      command: 'START',
+    });
+    expect(database.sync.inspectBootstrap({
+      processName: 'historical-bootstrap',
+      bootstrapRunId: historical.bootstrapRunId,
+    })).toEqual(historical);
+    database.close();
+  });
+
+  it.each([
+    'BOOTSTRAPPING',
+    'AWAITING_REVIEW',
+    'AWAITING_ACTIVATION',
+    'SUCCESS',
+    'FAILED',
+  ] as const)('rejects START from the %s phase without mutation', (status) => {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status
+      ) VALUES (
+        'run-phase', 'phase-bootstrap', 'source', 'target', 'entity',
+        'sync-phase', '${status}'
+      );
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
+    const before = database.sync.inspectBootstrap({
+      processName: 'phase-bootstrap',
+    });
+
+    expect(service.execute({
+      kind: 'START',
+      processName: 'phase-bootstrap',
+      expectedRevision: before.revision,
+    })).toMatchObject({
+      ok: false,
+      kind: 'INVALID_PHASE',
+      command: 'START',
+    });
+    expect(database.sync.inspectBootstrap({
+      processName: 'phase-bootstrap',
+    })).toEqual(before);
+    database.close();
+  });
+
+  it('tags missing and invalid START commands', () => {
+    const database = initializeDatabase(':memory:');
+    const service = new SyncBootstrapOperatorService(database.sync);
+
+    expect(service.execute({
+      kind: 'START',
+      processName: 'missing-start',
+    })).toMatchObject({
+      ok: false,
+      kind: 'MISSING_RUN',
+      command: 'START',
+    });
+    expect(service.execute({
+      kind: 'START',
+      processName: '   ',
+    } as unknown as SyncBootstrapOperatorCommand)).toMatchObject({
+      ok: false,
+      kind: 'INVALID_COMMAND',
+      command: 'START',
     });
     database.close();
   });

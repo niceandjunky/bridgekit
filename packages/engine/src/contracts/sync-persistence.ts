@@ -219,6 +219,7 @@ export interface PersistedSyncBootstrapRun {
   id: string;
   syncRunId: string;
   status:
+    | 'AWAITING_START'
     | 'BOOTSTRAPPING'
     | 'AWAITING_REVIEW'
     | 'AWAITING_ACTIVATION'
@@ -235,6 +236,7 @@ export interface SyncBootstrapInspectionRun {
   id: string;
   processName: string;
   status:
+    | 'AWAITING_START'
     | 'BOOTSTRAPPING'
     | 'AWAITING_REVIEW'
     | 'AWAITING_ACTIVATION'
@@ -245,7 +247,7 @@ export interface SyncBootstrapInspectionRun {
   completedAt: string | undefined;
   errorMessage: string | undefined;
   sourceSystemId: string;
-  targetSystemId: string;
+  targetSystemId: string | undefined;
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
   scheduleWasEnabled: boolean | undefined;
@@ -317,6 +319,11 @@ export interface FailSyncBootstrapCommand
   extends SyncBootstrapCommandContext {
   kind: 'FAIL_BOOTSTRAP';
   message: string;
+}
+
+export interface StartSyncBootstrapCommand
+  extends SyncBootstrapCommandContext {
+  kind: 'START_BOOTSTRAP';
 }
 
 export interface CompleteSyncBootstrapCommand
@@ -761,6 +768,7 @@ export interface RecordSyncActionSetCommand {
 
 export type SyncPersistenceBootstrapCommand =
   | BeginSyncBootstrapCommand
+  | StartSyncBootstrapCommand
   | CompleteSyncBootstrapCommand
   | FailSyncBootstrapCommand
   | ActivateSyncBootstrapCommand
@@ -834,7 +842,7 @@ export interface SyncPersistenceBootstrapInspection {
   completedAt: string | undefined;
   errorMessage: string | undefined;
   sourceSystemId: string;
-  targetSystemId: string;
+  targetSystemId: string | undefined;
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
   deliveryStatus?: SyncBootstrapDeliveryStatus;
@@ -1172,6 +1180,9 @@ export interface SyncPersistenceModule {
   ): SyncPersistenceBootstrapInspection;
   beginBootstrap(
     input: Omit<BeginSyncBootstrapCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection;
+  startBootstrap(
+    input: Omit<StartSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection;
   completeBootstrap(
     input: Omit<CompleteSyncBootstrapCommand, 'kind'>,

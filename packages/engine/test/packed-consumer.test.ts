@@ -190,6 +190,9 @@ beforeAll(() => {
           wasEnabledBeforeBootstrap: true,
         },
       }),
+      startBootstrap: () => {
+        throw new Error('not used');
+      },
       reviewBootstrapPairing: () => {
         throw new Error('not used');
       },

@@ -119,6 +119,7 @@ export type {
   SyncBootstrapReport,
   SyncBootstrapRefreshInput,
   SyncBootstrapRefreshProcess,
+  StartSyncBootstrapCommand,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
   SyncBootstrapInspectionRun,

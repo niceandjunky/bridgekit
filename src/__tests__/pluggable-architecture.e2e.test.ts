@@ -20,6 +20,7 @@ import {
   type ContractRegistry,
 } from '@niceandjunky/bridgekit-engine';
 import { SyncScheduleService } from '../../packages/engine/src/sync/schedule.js';
+import { SyncBootstrapOperatorService } from '../../packages/engine/src/sync/bootstrap-operator.js';
 import { runCleanupWorker } from '../../packages/engine/src/workers/cleanup-worker.js';
 import { SyncScheduleWorker } from '../../packages/engine/src/workers/sync-schedule-worker.js';
 import {
@@ -188,8 +189,10 @@ async function configureIdentityMappings(
   const learningEmployees = await learningResponse.json() as Array<
     Record<string, unknown>
   >;
+  const authorized = authorizeWaitingBootstrap(database);
   const report = await runEmployeeBootstrap({
     appDatabase: database,
+    ...authorized,
     hrEmployeeSource: {
       listEmployees: () => hrEmployees,
     },
@@ -206,6 +209,26 @@ async function configureIdentityMappings(
     reviewer: 'e2e-operator',
     reason: `Activate ${String(employee.id)} for runtime testing.`,
   });
+}
+
+function authorizeWaitingBootstrap(database: DatabaseConnection): {
+  bootstrapRunId: string;
+  syncRunId: string;
+} {
+  const waiting = database.sync.inspectBootstrap({
+    processName: 'hr-employees-learning',
+  });
+  const outcome = new SyncBootstrapOperatorService(database.sync).execute({
+    kind: 'START',
+    processName: waiting.processName,
+    bootstrapRunId: waiting.bootstrapRunId,
+    expectedRevision: waiting.revision,
+  });
+  if (!outcome.ok) throw outcome.error;
+  return {
+    bootstrapRunId: waiting.bootstrapRunId,
+    syncRunId: waiting.syncRunId,
+  };
 }
 
 describe('pluggable architecture runtime e2e', () => {
@@ -350,8 +373,10 @@ describe('pluggable architecture runtime e2e', () => {
     learning: TestServer,
   ): Promise<DatabaseConnection> {
     const database = runtimeDatabase();
+    const authorized = authorizeWaitingBootstrap(database);
     const bootstrap = await runEmployeeBootstrap({
       appDatabase: database,
+      ...authorized,
       hrEmployeeSource: {
         listEmployees: () => [lifecycleManager],
       },
@@ -1382,6 +1407,7 @@ describe('pluggable architecture runtime e2e', () => {
     const learning = await startLifecycleServer();
     const initialRuntime = await startLifecycleRuntime();
     let database = runtimeDatabase();
+    const authorized = authorizeWaitingBootstrap(database);
     const bootstrapPollingStarted = deferred();
     const releaseBootstrapPolling = deferred();
     const interruptedBootstrap = runEmployeeBootstrap({
@@ -1399,8 +1425,7 @@ describe('pluggable architecture runtime e2e', () => {
           return await response.json() as Array<Record<string, unknown>>;
         },
       },
-      bootstrapRunId: 'e2e-bootstrap-restart',
-      syncRunId: 'e2e-bootstrap-sync-restart',
+      ...authorized,
       contractRegistry: getPersonEmployeeRegistry(),
     });
     await bootstrapPollingStarted.promise;
@@ -1423,8 +1448,7 @@ describe('pluggable architecture runtime e2e', () => {
           return await response.json() as Array<Record<string, unknown>>;
         },
       },
-      bootstrapRunId: 'e2e-bootstrap-restart',
-      syncRunId: 'e2e-bootstrap-sync-restart',
+      ...authorized,
       contractRegistry: getPersonEmployeeRegistry(),
     });
     expect(bootstrap.records.filter(

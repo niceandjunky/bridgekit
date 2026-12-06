@@ -105,6 +105,30 @@ export class SyncScheduleService {
         definition.bootstrapPolicy,
         definition.processName,
       );
+      if (
+        definition.bootstrapPolicy === 'required-once' &&
+        this.database.sync.getLatestBootstrapRun(
+          definition.processName,
+        ) === undefined
+      ) {
+        const scheduleWasEnabled = this.database.prepare(`
+          SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
+          FROM sync_schedules
+          WHERE process_name = ?
+        `).get(definition.processName) as { enabled: number };
+        this.database.prepare(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, sync_run_id, status,
+            schedule_was_enabled
+          ) VALUES (?, ?, ?, ?, 'AWAITING_START', ?)
+        `).run(
+          randomUUID(),
+          definition.processName,
+          definition.sourceSystem,
+          randomUUID(),
+          scheduleWasEnabled.enabled,
+        );
+      }
       const bootstrapRequired = this.requiresBootstrap(definition.processName);
       this.database.prepare(`
         UPDATE sync_schedules

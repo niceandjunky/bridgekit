@@ -11,6 +11,9 @@ import {
   initializeDatabase,
 } from '../../../../packages/engine/src/persistence/database.js';
 import {
+  SyncBootstrapOperatorService,
+} from '../../../../packages/engine/src/sync/bootstrap-operator.js';
+import {
   AppDatabaseClient,
 } from '../../../../packages/engine/src/webhooks/app-client.js';
 import {
@@ -42,6 +45,28 @@ interface BootstrapRunFixture {
 }
 
 const directories: string[] = [];
+
+function authorizeReplacementBootstrap(
+  database: DatabaseConnection,
+  bootstrapRunId: string,
+  syncRunId: string,
+): void {
+  const waiting = database.sync.beginBootstrap({
+    bootstrapRunId,
+    syncRunId,
+    processName: 'hr-employees-learning',
+    sourceSystemId: 'system-hr',
+    targetSystemId: 'system-learning',
+    entityId: 'entity-employee',
+  });
+  const outcome = new SyncBootstrapOperatorService(database.sync).execute({
+    kind: 'START',
+    processName: waiting.processName,
+    bootstrapRunId: waiting.bootstrapRunId,
+    expectedRevision: waiting.revision,
+  });
+  if (!outcome.ok) throw outcome.error;
+}
 
 afterEach(() => {
   for (const directory of directories.splice(0)) {
@@ -1160,6 +1185,7 @@ describe('Bootstrap CLI', () => {
         email: 'target-only@example.com',
       },
     ]);
+    authorizeReplacementBootstrap(database, 'cli-refresh', 'cli-refresh-initial');
     const initial = await runEmployeeBootstrap({
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),

@@ -242,13 +242,14 @@ authoritative inspection revision. Supply the displayed `--revision` when the
 command must also prove it was based on that earlier terminal inspection.
 
 Programmatic callers use the same Engine-owned command path:
-`SyncBootstrapOperatorService.execute` accepts typed Bootstrap status, cases,
-refresh, approve, reject, target-only classification, and activation commands.
-The public boundary validates command payloads with Zod. It returns
-command-tagged success results or explicit semantic failure kinds.
-`execute` is the only public operator entry point. Client Project helpers
-delegate to it without recomputing lifecycle state, while CLI parsing and output
-formatting stay in the adapter.
+`SyncBootstrapOperatorService.execute` accepts typed Bootstrap status, start,
+cases, refresh, approve, reject, target-only classification, and activation
+commands. Start authorizes the current `AWAITING_START` run for later worker
+polling without performing that polling inline. The public boundary validates
+command payloads with Zod. It returns command-tagged success results or explicit
+semantic failure kinds. `execute` is the only public operator entry point.
+Client Project helpers delegate to it without recomputing lifecycle state,
+while CLI parsing and output formatting stay in the adapter.
 
 ### Apply and verify Bootstrap activation
 

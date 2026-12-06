@@ -7,6 +7,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
 import { initializeDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
 import { SyncScheduleService } from '../../../../../../packages/engine/src/sync/schedule.js';
+import {
+  SyncBootstrapOperatorService,
+} from '../../../../../../packages/engine/src/sync/bootstrap-operator.js';
 import { personEmployeeEntityPersistence } from '../entity-persistence.js';
 import {
   getPersonEmployeeRegistry,
@@ -43,6 +46,26 @@ describe('employee Sync Bootstrap', () => {
     );
     databases.push(database);
     return database;
+  }
+
+  function authorizeWaitingBootstrap(database: DatabaseConnection): {
+    bootstrapRunId: string;
+    syncRunId: string;
+  } {
+    const inspection = database.sync.inspectBootstrap({
+      processName: 'hr-employees-learning',
+    });
+    const outcome = new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'START',
+      processName: 'hr-employees-learning',
+      bootstrapRunId: inspection.bootstrapRunId,
+      expectedRevision: inspection.revision,
+    });
+    if (!outcome.ok) throw outcome.error;
+    return {
+      bootstrapRunId: inspection.bootstrapRunId,
+      syncRunId: inspection.syncRunId,
+    };
   }
 
   it('executes startup and completion through the Sync command module', async () => {
@@ -104,6 +127,7 @@ describe('employee Sync Bootstrap', () => {
 
     const report = await runEmployeeBootstrap({
       appDatabase: database,
+      ...authorizeWaitingBootstrap(database),
       hrEmployeeSource: {
         listEmployees: () => [
           {
@@ -602,8 +626,33 @@ describe('employee Sync Bootstrap', () => {
         WHERE process_name = 'hr-employees-learning'
     `).run();
 
+    const replacement = await runEmployeeBootstrap({
+      ...options,
+      skipWhenIneligible: true,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          employeeId: 'EMP-1-CHANGED',
+          firstName: 'New',
+          lastName: 'Source',
+          email: 'new-source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          employeeId: 'EMP-1-TARGET',
+          firstName: 'Other',
+          lastName: 'Target',
+          email: 'other-target@example.com',
+        }],
+      },
+    });
+    expect(replacement).toBeUndefined();
+    const authorized = authorizeWaitingBootstrap(database);
     const report = await runEmployeeBootstrap({
       ...options,
+      ...authorized,
       hrEmployeeSource: {
         listEmployees: () => [{
           id: 1,
@@ -901,6 +950,7 @@ describe('employee Sync Bootstrap', () => {
 
     await runEmployeeBootstrap({
       appDatabase: database,
+      ...authorizeWaitingBootstrap(database),
       contractRegistry: getPersonEmployeeRegistry(),
       hrEmployeeSource: {
         listEmployees: () => [{
@@ -940,6 +990,7 @@ describe('employee Sync Bootstrap', () => {
     ): void => {};
     const bootstrap = runEmployeeBootstrap({
       appDatabase: database,
+      ...authorizeWaitingBootstrap(database),
       contractRegistry: getPersonEmployeeRegistry(),
       hrEmployeeSource: {
         listEmployees: () => new Promise((resolve) => {
@@ -1129,6 +1180,7 @@ describe('employee Sync Bootstrap', () => {
     expect(database.sync.inspectSyncSchedule({
       processName: 'hr-employees-learning',
     }).enabled).toBe(false);
+    authorizeWaitingBootstrap(database);
     await processSyncBootstrap(database, connections);
 
     const first = database.prepare(`

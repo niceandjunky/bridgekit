@@ -47,6 +47,111 @@ describe('Sync persistence commands', () => {
     })).toEqual(result);
   });
 
+  it('refuses to begin a waiting run before operator authorization', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, sync_run_id, status
+      ) VALUES (
+        'bootstrap-waiting', 'orders-to-fulfillment', 'orders',
+        'sync-waiting', 'AWAITING_START'
+      );
+    `);
+
+    const before = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-waiting',
+    });
+    const result = database.sync.beginBootstrap({
+      bootstrapRunId: 'bootstrap-waiting',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'sync-waiting',
+    });
+
+    expect(result).toEqual(before);
+    expect(database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-waiting',
+    }).phase).toBe('AWAITING_START');
+  });
+
+  it('queues a replacement run for START after Bootstrap failure', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status, started_at
+      ) VALUES (
+        'bootstrap-failed', 'orders-to-fulfillment', 'orders',
+        'fulfillment', 'order', 'sync-failed', 'FAILED',
+        '2026-01-10 01:00:00'
+      );
+    `);
+
+    const waiting = database.sync.beginBootstrap({
+      bootstrapRunId: 'bootstrap-replacement',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'sync-replacement',
+    });
+
+    expect(waiting).toMatchObject({
+      bootstrapRunId: 'bootstrap-replacement',
+      phase: 'AWAITING_START',
+    });
+    expect(database.prepare(`
+      SELECT id, status
+      FROM sync_bootstrap_runs
+      ORDER BY started_at, rowid
+    `).all()).toEqual([{
+      id: 'bootstrap-failed',
+      status: 'FAILED',
+    }, {
+      id: 'bootstrap-replacement',
+      status: 'AWAITING_START',
+    }]);
+  });
+
+  it('preserves successful Bootstrap history when a new ID is attempted', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status, started_at
+      ) VALUES (
+        'bootstrap-success', 'orders-to-fulfillment', 'orders',
+        'fulfillment', 'order', 'sync-success', 'SUCCESS',
+        '2026-01-10 01:00:00'
+      );
+    `);
+
+    expect(() => database.sync.beginBootstrap({
+      bootstrapRunId: 'bootstrap-after-success',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'sync-after-success',
+    })).toThrow(expect.objectContaining({
+      code: 'INVALID_PHASE',
+    }));
+    expect(database.prepare(`
+      SELECT id, status
+      FROM sync_bootstrap_runs
+    `).all()).toEqual([{
+      id: 'bootstrap-success',
+      status: 'SUCCESS',
+    }]);
+  });
+
   it('rejects a Bootstrap command made from a stale revision', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
