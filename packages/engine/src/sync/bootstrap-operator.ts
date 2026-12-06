@@ -244,7 +244,7 @@ export interface SyncBootstrapStatus {
   completedAt: string | undefined;
   errorMessage: string | undefined;
   sourceSystemId: string;
-  targetSystemId: string;
+  targetSystemId: string | undefined;
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
   deliveryStatus?: SyncBootstrapActivationResult['deliveryStatus'];

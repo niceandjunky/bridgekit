@@ -626,8 +626,33 @@ describe('employee Sync Bootstrap', () => {
         WHERE process_name = 'hr-employees-learning'
     `).run();
 
+    const replacement = await runEmployeeBootstrap({
+      ...options,
+      skipWhenIneligible: true,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          employeeId: 'EMP-1-CHANGED',
+          firstName: 'New',
+          lastName: 'Source',
+          email: 'new-source@example.com',
+        }],
+      },
+      learningEmployeeSource: {
+        listEmployees: () => [{
+          id: 'learning-1',
+          employeeId: 'EMP-1-TARGET',
+          firstName: 'Other',
+          lastName: 'Target',
+          email: 'other-target@example.com',
+        }],
+      },
+    });
+    expect(replacement).toBeUndefined();
+    const authorized = authorizeWaitingBootstrap(database);
     const report = await runEmployeeBootstrap({
       ...options,
+      ...authorized,
       hrEmployeeSource: {
         listEmployees: () => [{
           id: 1,

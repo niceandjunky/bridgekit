@@ -1221,6 +1221,7 @@ interface SyncPersistenceStorage {
     },
   ): void;
   beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
+  awaitSyncBootstrap(input: BeginSyncBootstrapInput): void;
   completeSyncBootstrap(report: SyncBootstrapReport): void;
   failSyncBootstrap(bootstrapRunId: string, message: string): void;
   getLatestSyncBootstrapRun(
@@ -2224,14 +2225,30 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       }
       if (
         latest !== undefined &&
-        latest.id !== command.bootstrapRunId &&
-        latest.status !== 'FAILED'
+        latest.id !== command.bootstrapRunId
       ) {
-        throw new SyncPersistenceCommandError(
-          'INVALID_PHASE',
-          `Sync Bootstrap run ${latest.id} has phase ${latest.status} ` +
-            'and cannot be replaced',
-        );
+        if (
+          latest.status !== 'FAILED' &&
+          latest.status !== 'SUCCESS'
+        ) {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Bootstrap run ${latest.id} has phase ${latest.status} ` +
+              'and cannot be replaced',
+          );
+        }
+        this.#persistence.awaitSyncBootstrap({
+          bootstrapRunId: command.bootstrapRunId,
+          processName: command.processName,
+          sourceSystemId: command.sourceSystemId,
+          targetSystemId: command.targetSystemId,
+          entityId: command.entityId,
+          syncRunId: command.syncRunId,
+        });
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
       }
       this.#persistence.beginSyncBootstrap({
         bootstrapRunId: command.bootstrapRunId,
@@ -4415,6 +4432,30 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         SET enabled = 0, updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
       `).run(input.processName);
+    })();
+  }
+
+  public awaitSyncBootstrap(input: BeginSyncBootstrapInput): void {
+    this.database.transaction(() => {
+      const schedule = this.database.prepare(`
+        SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
+        FROM sync_schedules
+        WHERE process_name = ?
+      `).get(input.processName) as { enabled: number } | undefined;
+      this.database.prepare(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id,
+          entity_id, sync_run_id, status, schedule_was_enabled
+        ) VALUES (?, ?, ?, ?, ?, ?, 'AWAITING_START', ?)
+      `).run(
+        input.bootstrapRunId,
+        input.processName,
+        input.sourceSystemId,
+        input.targetSystemId,
+        input.entityId,
+        input.syncRunId,
+        schedule?.enabled ?? null,
+      );
     })();
   }
 

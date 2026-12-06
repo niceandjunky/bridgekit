@@ -79,6 +79,46 @@ describe('Sync persistence commands', () => {
     }).phase).toBe('AWAITING_START');
   });
 
+  it('queues a replacement run for START after Bootstrap failure', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status, started_at
+      ) VALUES (
+        'bootstrap-failed', 'orders-to-fulfillment', 'orders',
+        'fulfillment', 'order', 'sync-failed', 'FAILED',
+        '2026-01-10 01:00:00'
+      );
+    `);
+
+    const waiting = database.sync.beginBootstrap({
+      bootstrapRunId: 'bootstrap-replacement',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'sync-replacement',
+    });
+
+    expect(waiting).toMatchObject({
+      bootstrapRunId: 'bootstrap-replacement',
+      phase: 'AWAITING_START',
+    });
+    expect(database.prepare(`
+      SELECT id, status
+      FROM sync_bootstrap_runs
+      ORDER BY started_at, rowid
+    `).all()).toEqual([{
+      id: 'bootstrap-failed',
+      status: 'FAILED',
+    }, {
+      id: 'bootstrap-replacement',
+      status: 'AWAITING_START',
+    }]);
+  });
+
   it('rejects a Bootstrap command made from a stale revision', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
