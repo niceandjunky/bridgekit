@@ -1,20 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   cp,
+  link,
+  lstat,
   mkdir,
+  mkdtemp,
+  open,
   readFile,
+  readlink,
   readdir,
+  realpath,
   rename,
+  rm,
+  rmdir,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 export interface GenerateProjectOptions {
   readonly directory: string;
   readonly displayName: string;
+  readonly force?: boolean;
+  readonly git?: boolean;
   readonly install: boolean;
   readonly packageName: string;
   readonly template?: ProjectTemplate;
@@ -46,35 +58,86 @@ export async function generateProject(
     await readFile(path.join(packageRoot, 'package.json'), 'utf8'),
   ) as { version: string };
 
-  await assertEmptyTarget(targetDirectory);
-  await mkdir(targetDirectory, { recursive: true });
-  await cp(templateRoot, targetDirectory, {
-    force: false,
-    recursive: true,
-  });
-  await replaceTemplateValues(targetDirectory, {
-    __BRIDGEKIT_VERSION__: packageManifest.version,
-    __DISPLAY_NAME__: displayName,
-    __PACKAGE_NAME__: options.packageName,
-  });
-  await rename(
-    path.join(targetDirectory, 'gitignore'),
-    path.join(targetDirectory, '.gitignore'),
+  await assertSafeTarget(
+    targetDirectory,
+    packageRoot,
+    options.force === true,
+    options.git === true,
   );
+  const stagingDirectory = await mkdtemp(
+    path.join(tmpdir(), 'bridgekit-project-stage-'),
+  );
+  try {
+    await cp(templateRoot, stagingDirectory, {
+      force: false,
+      recursive: true,
+    });
+    await replaceTemplateValues(stagingDirectory, {
+      __BRIDGEKIT_VERSION__: packageManifest.version,
+      __DISPLAY_NAME__: displayName,
+      __PACKAGE_NAME__: options.packageName,
+    });
+    await rename(
+      path.join(stagingDirectory, 'gitignore'),
+      path.join(stagingDirectory, '.gitignore'),
+    );
 
-  if (options.install) {
-    await installDependencies(targetDirectory);
+    if (options.install) {
+      await installDependencies(stagingDirectory);
+    }
+    if (options.git === true) {
+      await initializeGit(stagingDirectory);
+    }
+    await publishProject(
+      stagingDirectory,
+      targetDirectory,
+      options.force === true,
+    );
+  } finally {
+    await rm(stagingDirectory, { force: true, recursive: true });
   }
 }
 
-async function assertEmptyTarget(targetDirectory: string): Promise<void> {
+async function assertSafeTarget(
+  targetDirectory: string,
+  packageRoot: string,
+  force: boolean,
+  git: boolean,
+): Promise<void> {
+  const cwd = await realpath(process.cwd());
+  const resolvedPackageRoot = await realpath(packageRoot);
+  const lexicalTarget = path.resolve(targetDirectory);
+  const resolvedTarget = await resolveExistingAncestor(lexicalTarget);
+  if (
+    isSameOrAncestor(resolvedTarget, cwd)
+    || isSameOrAncestor(resolvedTarget, resolvedPackageRoot)
+    || (
+      !isSameOrAncestor(cwd, lexicalTarget)
+      && isSameOrAncestor(cwd, resolvedTarget)
+    )
+  ) {
+    throw new Error(
+      'Refusing to generate into the working tree or one of its parent directories',
+    );
+  }
+
   try {
-    const targetStat = await stat(targetDirectory);
-    if (!targetStat.isDirectory()) {
-      throw new Error(`Target is not a directory: ${targetDirectory}`);
+    const targetStat = await lstat(targetDirectory);
+    if (targetStat.isSymbolicLink()) {
+      throw new Error('Target directory must not be a symbolic link');
     }
-    if ((await readdir(targetDirectory)).length > 0) {
-      throw new Error(`Target directory is not empty: ${targetDirectory}`);
+    if (!targetStat.isDirectory()) {
+      throw new Error('Target exists and is not a directory');
+    }
+    if (!force && (await readdir(targetDirectory)).length > 0) {
+      throw new Error(
+        'Target directory is not empty; use --force to overwrite generated files',
+      );
+    }
+    if (git && await pathExists(path.join(targetDirectory, '.git'))) {
+      throw new Error(
+        'Target directory already contains Git metadata; --git will not modify it',
+      );
     }
   } catch (error) {
     if (
@@ -88,6 +151,41 @@ async function assertEmptyTarget(targetDirectory: string): Promise<void> {
   }
 }
 
+async function resolveExistingAncestor(
+  filePath: string,
+): Promise<string> {
+  let current = path.resolve(filePath);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      const existing = await realpath(current);
+      return path.join(existing, ...missing.reverse());
+    } catch (error) {
+      if (!isFileSystemError(error, 'ENOENT')) {
+        throw error;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        throw error;
+      }
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function isSameOrAncestor(
+  candidate: string,
+  descendant: string,
+): boolean {
+  const relative = path.relative(candidate, descendant);
+  return relative === '' || (
+    relative !== '..'
+    && !relative.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relative)
+  );
+}
+
 async function replaceTemplateValues(
   directory: string,
   replacements: Readonly<Record<string, string>>,
@@ -99,7 +197,9 @@ async function replaceTemplateValues(
       continue;
     }
     if (!entry.isFile()) {
-      throw new Error(`Unsupported template entry: ${entryPath}`);
+      throw new Error(
+        `Unsupported template entry: ${path.relative(directory, entryPath)}`,
+      );
     }
 
     const original = await readFile(entryPath, 'utf8');
@@ -117,29 +217,13 @@ async function replaceTemplateValues(
 }
 
 async function installDependencies(directory: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(
-      npmCommand(),
-      ['install', '--package-lock=true'],
-      {
-        cwd: directory,
-        env: process.env,
-        stdio: 'inherit',
-      },
-    );
-    child.once('error', reject);
-    child.once('exit', (code, signal) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      reject(new Error(
-        `npm install failed${signal === null
-          ? ` with exit code ${String(code)}`
-          : ` after signal ${signal}`}`,
-      ));
-    });
-  });
+  await runCommand(
+    npmCommand(),
+    ['install', '--package-lock=true'],
+    directory,
+    'inherit',
+    'npm install',
+  );
   try {
     await stat(path.join(directory, 'package-lock.json'));
   } catch (error) {
@@ -150,6 +234,527 @@ async function installDependencies(directory: string): Promise<void> {
   }
 }
 
+async function initializeGit(directory: string): Promise<void> {
+  await runCommand(
+    'git',
+    ['init', '--quiet'],
+    directory,
+    'ignore',
+    'git init',
+  );
+}
+
+async function runCommand(
+  command: string,
+  arguments_: readonly string[],
+  directory: string,
+  stdio: 'ignore' | 'inherit',
+  label: string,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(
+      command,
+      arguments_,
+      {
+        cwd: directory,
+        env: process.env,
+        stdio,
+      },
+    );
+    child.once('error', (error) => {
+      reject(new Error(`Unable to start ${label}`, { cause: error }));
+    });
+    child.once('exit', (code, signal) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      reject(new Error(
+        `${label} failed${signal === null
+          ? ` with exit code ${String(code)}`
+          : ` after signal ${signal}`}`,
+      ));
+    });
+  });
+}
+
+interface PublishJournal {
+  readonly backupDirectory: string;
+  readonly createdDirectories: CreatedEntry[];
+  readonly createdFiles: CreatedEntry[];
+  readonly overwrittenFiles: OverwrittenEntry[];
+}
+
+interface CreatedEntry {
+  readonly device: number;
+  readonly inode: number;
+  readonly relativePath: string;
+}
+
+interface OverwrittenEntry extends CreatedEntry {
+  generatedIdentity?: CreatedEntry;
+}
+
+interface RollbackResult {
+  readonly error?: Error;
+  readonly preserve: boolean;
+}
+
+async function publishProject(
+  stagingDirectory: string,
+  targetDirectory: string,
+  force: boolean,
+): Promise<void> {
+  const targetExists = await pathExists(targetDirectory);
+  if (targetExists) {
+    const targetEntries = await readdir(targetDirectory);
+    if (targetEntries.length > 0 && !force) {
+      throw new Error(
+        'Target directory is not empty; use --force to overwrite generated files',
+      );
+    }
+    if (targetEntries.length === 0) {
+      await publishCompleteTarget(
+        stagingDirectory,
+        targetDirectory,
+        true,
+      );
+      return;
+    }
+  } else {
+    await publishCompleteTarget(
+      stagingDirectory,
+      targetDirectory,
+      false,
+    );
+    return;
+  }
+  const backupDirectory = await mkdtemp(
+    path.join(targetDirectory, '.bridgekit-rollback-'),
+  );
+  const journal: PublishJournal = {
+    backupDirectory,
+    createdDirectories: [],
+    createdFiles: [],
+    overwrittenFiles: [],
+  };
+  let preserveRollback = false;
+  try {
+    await publishEntries(
+      stagingDirectory,
+      targetDirectory,
+      '',
+      targetExists && force,
+      journal,
+    );
+    await verifyCreatedEntries(targetDirectory, journal);
+  } catch (error) {
+    const rollback = await rollbackPublish(targetDirectory, journal);
+    preserveRollback = rollback.preserve;
+    if (preserveRollback) {
+      throw new Error(
+        `Generation failed; recovery data remains in a hidden .bridgekit-rollback-* directory inside the target${rollback.error === undefined
+          ? ''
+          : ` (${rollback.error.message})`}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  } finally {
+    if (!preserveRollback) {
+      await rm(backupDirectory, { force: true, recursive: true });
+    }
+  }
+}
+
+async function publishCompleteTarget(
+  stagingDirectory: string,
+  targetDirectory: string,
+  targetExists: boolean,
+): Promise<void> {
+  await mkdir(path.dirname(targetDirectory), { recursive: true });
+  const publicationDirectory = await mkdtemp(
+    path.join(path.dirname(targetDirectory), '.bridgekit-publish-'),
+  );
+  let committed = false;
+  try {
+    await cp(stagingDirectory, publicationDirectory, {
+      recursive: true,
+    });
+    if (targetExists) {
+      await rmdir(targetDirectory);
+    }
+    await rename(publicationDirectory, targetDirectory);
+    committed = true;
+  } finally {
+    if (!committed) {
+      await rm(publicationDirectory, {
+        force: true,
+        recursive: true,
+      });
+    }
+  }
+}
+
+async function publishEntries(
+  sourceDirectory: string,
+  targetDirectory: string,
+  relativeDirectory: string,
+  overwriteExisting: boolean,
+  journal: PublishJournal,
+): Promise<void> {
+  const sourcePath = path.join(sourceDirectory, relativeDirectory);
+  for (const entry of await readdir(sourcePath, { withFileTypes: true })) {
+    const relativePath = path.join(relativeDirectory, entry.name);
+    const source = path.join(sourceDirectory, relativePath);
+    const target = path.join(targetDirectory, relativePath);
+    if (entry.isDirectory()) {
+      if (await pathExists(target)) {
+        const targetStat = await lstat(target);
+        if (!targetStat.isDirectory() || targetStat.isSymbolicLink()) {
+          throw new Error(
+            `Cannot overwrite non-directory with generated directory: ${relativePath}`,
+          );
+        }
+        if (
+          !overwriteExisting
+          && !journal.createdDirectories.some(
+            (entry) => entry.relativePath === relativePath,
+          )
+        ) {
+          throw new Error(
+            `Target changed during generation: ${relativePath}`,
+          );
+        }
+      } else {
+        await mkdir(target);
+        journal.createdDirectories.push(
+          await createdEntry(target, relativePath),
+        );
+      }
+      await publishEntries(
+        sourceDirectory,
+        targetDirectory,
+        relativePath,
+        overwriteExisting,
+        journal,
+      );
+      continue;
+    }
+    if (!entry.isFile() && !entry.isSymbolicLink()) {
+      throw new Error(`Unsupported generated entry: ${relativePath}`);
+    }
+    if (await pathExists(target)) {
+      if (!overwriteExisting) {
+        throw new Error(
+          `Target changed during generation: ${relativePath}`,
+        );
+      }
+      const targetStat = await lstat(target);
+      if (!targetStat.isFile() || targetStat.isSymbolicLink()) {
+        throw new Error(
+          `Cannot overwrite non-file with generated file: ${relativePath}`,
+        );
+      }
+      const originalIdentity = await createdEntry(target, relativePath);
+      const backup = originalBackupPath(journal, relativePath);
+      await mkdir(path.dirname(backup), { recursive: true });
+      await cp(target, backup, { errorOnExist: true });
+      journal.overwrittenFiles.push(originalIdentity);
+    } else {
+      if (entry.isSymbolicLink()) {
+        await symlink(await readlink(source), target);
+        journal.createdFiles.push(
+          await createdEntry(target, relativePath),
+        );
+      } else {
+        const reservedFile = await open(target, 'wx');
+        const reservedStats = await reservedFile.stat();
+        journal.createdFiles.push({
+          device: reservedStats.dev,
+          inode: reservedStats.ino,
+          relativePath,
+        });
+        try {
+          await reservedFile.chmod((await stat(source)).mode);
+          await reservedFile.writeFile(await readFile(source));
+        } finally {
+          await reservedFile.close();
+        }
+      }
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      await rm(target);
+      await symlink(await readlink(source), target);
+      const overwritten = journal.overwrittenFiles.at(-1);
+      if (overwritten !== undefined) {
+        overwritten.generatedIdentity = await createdEntry(
+          target,
+          relativePath,
+        );
+      }
+    } else {
+      await cp(source, target, { force: true });
+    }
+  }
+}
+
+async function rollbackPublish(
+  targetDirectory: string,
+  journal: PublishJournal,
+): Promise<RollbackResult> {
+  let preserveRollback = false;
+  let recoveryError: Error | undefined;
+  for (const entry of journal.createdFiles.reverse()) {
+    const attempt = await attemptRollback(() => rollbackCreatedEntry(
+      targetDirectory,
+      journal,
+      entry,
+      false,
+    ));
+    preserveRollback = attempt.preserve || preserveRollback;
+    recoveryError ??= attempt.error;
+  }
+  for (const entry of journal.overwrittenFiles.reverse()) {
+    const attempt = await attemptRollback(() => rollbackCreatedEntry(
+      targetDirectory,
+      journal,
+      entry.generatedIdentity ?? entry,
+      true,
+      entry.relativePath,
+    ));
+    preserveRollback = attempt.preserve || preserveRollback;
+    recoveryError ??= attempt.error;
+  }
+  for (const entry of journal.createdDirectories.reverse()) {
+    const attempt = await attemptRollback(() => rollbackCreatedEntry(
+      targetDirectory,
+      journal,
+      entry,
+      false,
+    ));
+    preserveRollback = attempt.preserve || preserveRollback;
+    recoveryError ??= attempt.error;
+  }
+  return {
+    ...(recoveryError === undefined ? {} : { error: recoveryError }),
+    preserve: preserveRollback,
+  };
+}
+
+async function attemptRollback(
+  rollback: () => Promise<boolean>,
+): Promise<RollbackResult> {
+  try {
+    return { preserve: await rollback() };
+  } catch (error) {
+    return {
+      error: error instanceof Error
+        ? error
+        : new Error(String(error)),
+      preserve: true,
+    };
+  }
+}
+
+async function rollbackCreatedEntry(
+  targetDirectory: string,
+  journal: PublishJournal,
+  expected: CreatedEntry,
+  restoreOriginal: boolean,
+  originalRelativePath = expected.relativePath,
+): Promise<boolean> {
+  const livePath = path.join(targetDirectory, expected.relativePath);
+  const quarantinePath = path.join(
+    journal.backupDirectory,
+    'rollback',
+    expected.relativePath,
+  );
+  await mkdir(path.dirname(quarantinePath), { recursive: true });
+  try {
+    await rename(livePath, quarantinePath);
+  } catch (error) {
+    if (isFileSystemError(error, 'ENOENT')) {
+      if (!restoreOriginal) {
+        return false;
+      }
+      try {
+        await cp(
+          originalBackupPath(journal, originalRelativePath),
+          livePath,
+          {
+            errorOnExist: true,
+            force: false,
+          },
+        );
+        return false;
+      } catch (restoreError) {
+        if (isFileSystemError(restoreError, 'EEXIST')) {
+          return true;
+        }
+        throw restoreError;
+      }
+    }
+    throw error;
+  }
+
+  if (!await matchesCreatedEntry(quarantinePath, expected)) {
+    const restored = await restoreQuarantinedEntry(
+      quarantinePath,
+      livePath,
+    );
+    return restoreOriginal || !restored;
+  }
+  if (!restoreOriginal) {
+    try {
+      const stats = await lstat(quarantinePath);
+      if (stats.isDirectory()) {
+        await rmdir(quarantinePath);
+      } else {
+        await rm(quarantinePath);
+      }
+      return false;
+    } catch (error) {
+      if (!isFileSystemError(error, 'ENOTEMPTY')) {
+        throw error;
+      }
+      return !(await restoreQuarantinedEntry(
+        quarantinePath,
+        livePath,
+      ));
+    }
+  }
+
+  const backup = originalBackupPath(journal, originalRelativePath);
+  try {
+    await cp(backup, livePath, {
+      errorOnExist: true,
+      force: false,
+    });
+    await rm(quarantinePath);
+    return false;
+  } catch (error) {
+    const quarantinePreserved = !(await restoreQuarantinedEntry(
+      quarantinePath,
+      livePath,
+    ));
+    if (quarantinePreserved) {
+      return true;
+    }
+    throw error;
+  }
+}
+
+async function restoreQuarantinedEntry(
+  quarantinePath: string,
+  livePath: string,
+): Promise<boolean> {
+  try {
+    const quarantinedStats = await lstat(quarantinePath);
+    if (quarantinedStats.isDirectory()) {
+      await mkdir(livePath);
+      await cp(quarantinePath, livePath, {
+        errorOnExist: true,
+        force: false,
+        recursive: true,
+      });
+      await rm(quarantinePath, { recursive: true });
+    } else {
+      await link(quarantinePath, livePath);
+      await rm(quarantinePath);
+    }
+    return true;
+  } catch (error) {
+    if (
+      isFileSystemError(error, 'ENOENT')
+      || isFileSystemError(error, 'EEXIST')
+      || isFileSystemError(error, 'ENOTEMPTY')
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function originalBackupPath(
+  journal: PublishJournal,
+  relativePath: string,
+): string {
+  return path.join(
+    journal.backupDirectory,
+    'original',
+    relativePath,
+  );
+}
+
+async function verifyCreatedEntries(
+  targetDirectory: string,
+  journal: PublishJournal,
+): Promise<void> {
+  const entries = [
+    ...journal.createdFiles,
+    ...journal.createdDirectories,
+  ];
+  for (const entry of entries) {
+    if (!await matchesCreatedEntry(
+      path.join(targetDirectory, entry.relativePath),
+      entry,
+    )) {
+      throw new Error(
+        `Target changed during generation: ${entry.relativePath}`,
+      );
+    }
+  }
+}
+
+async function createdEntry(
+  filePath: string,
+  relativePath: string,
+): Promise<CreatedEntry> {
+  const entryStats = await lstat(filePath);
+  return {
+    device: entryStats.dev,
+    inode: entryStats.ino,
+    relativePath,
+  };
+}
+
+async function matchesCreatedEntry(
+  filePath: string,
+  expected: CreatedEntry,
+): Promise<boolean> {
+  try {
+    const entryStats = await lstat(filePath);
+    return entryStats.dev === expected.device
+      && entryStats.ino === expected.inode;
+  } catch (error) {
+    if (isFileSystemError(error, 'ENOENT')) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await lstat(filePath);
+    return true;
+  } catch (error) {
+    if (isFileSystemError(error, 'ENOENT')) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function isFileSystemError(
+  error: unknown,
+  code: string,
+): error is NodeJS.ErrnoException {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
 function npmCommand(): string {
   return process.platform === 'win32' ? 'npm.cmd' : 'npm';
 }
@@ -157,9 +762,12 @@ function npmCommand(): string {
 function validatePackageName(packageName: string): void {
   const validPackageName =
     /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u;
+  const unscopedName = packageName.split('/').at(-1);
   if (
     packageName.length > 214 ||
-    !validPackageName.test(packageName)
+    !validPackageName.test(packageName) ||
+    unscopedName === 'node_modules' ||
+    unscopedName === 'favicon.ico'
   ) {
     throw new Error(`Invalid npm package name: ${packageName}`);
   }

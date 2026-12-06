@@ -303,6 +303,8 @@ try {
   run(process.execPath, [
     path.join(initializerRoot, 'package/dist/index.js'),
     generatedRoot,
+    '--template',
+    'blank',
     '--name',
     '@example/bridgekit-blank',
     '--display-name',

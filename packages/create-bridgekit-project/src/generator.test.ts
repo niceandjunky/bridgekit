@@ -41,6 +41,8 @@ describe('create Bridgekit project executable', () => {
         '@acme/bridgekit-project',
         '--display-name',
         'Acme Bridgekit Project',
+        '--template',
+        'blank',
         '--no-install',
       ],
       {
@@ -156,6 +158,8 @@ function runInitializer(
       '@acme/bridgekit-project',
       '--display-name',
       'Acme Bridgekit Project',
+      '--template',
+      'blank',
       ...arguments_,
     ],
     {
