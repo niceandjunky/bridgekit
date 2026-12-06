@@ -21,12 +21,12 @@ describe('packed package consumer', () => {
           ...process.env,
           MOCK_OUTBOUND: 'true',
         },
-        timeout: 300_000,
+        timeout: 600_000,
       },
     );
 
     expect(output.trim().split('\n')).toContain(
       'Bridgekit package smoke passed.',
     );
-  }, 300_000);
+  }, 600_000);
 });

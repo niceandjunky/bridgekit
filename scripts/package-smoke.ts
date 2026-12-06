@@ -7,6 +7,7 @@ import {
 import type { Readable } from 'node:stream';
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -15,9 +16,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import Database from 'better-sqlite3';
 
 interface RunOptions {
   cwd?: string;
@@ -38,7 +41,7 @@ const temporaryRoot = mkdtempSync(
   path.join(tmpdir(), 'bridgekit-package-smoke-'),
 );
 const consumerRoot = path.join(temporaryRoot, 'consumer');
-const initializerRoot = path.join(temporaryRoot, 'initializer');
+const externalRoot = path.join(temporaryRoot, 'external');
 const generatedRoot = path.join(temporaryRoot, 'generated-project');
 const generatedExampleRoot = path.join(
   temporaryRoot,
@@ -47,6 +50,10 @@ const generatedExampleRoot = path.join(
 const coordinatedVersion = parseJson<{ version: string }>(
   readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
 ).version;
+const expectedRuntimeDependencies = [
+  '@niceandjunky/bridgekit-baseline',
+  '@niceandjunky/bridgekit-engine',
+] as const;
 type ChildProcessWithPipedOutput = ChildProcessByStdio<
   null,
   Readable,
@@ -90,6 +97,224 @@ function packPackage(workspace: string): string {
 
 function parseJson<T>(value: string): T {
   return JSON.parse(value) as T;
+}
+
+interface GeneratedManifest {
+  name: string;
+  description: string;
+  dependencies?: Record<string, string>;
+  scripts?: Record<string, string>;
+}
+
+function runPackedInitializer(
+  archive: string,
+  directory: string,
+  template: 'blank' | 'example',
+  packageName: string,
+  displayName: string,
+): void {
+  run('npm', [
+    'exec',
+    '--yes',
+    '--offline',
+    `--package=${archive}`,
+    '--',
+    'create-bridgekit-project',
+    directory,
+    '--template',
+    template,
+    '--name',
+    packageName,
+    '--display-name',
+    displayName,
+    '--no-install',
+  ], {
+    cwd: externalRoot,
+    env: {
+      ...process.env,
+      npm_config_audit: 'false',
+      npm_config_fund: 'false',
+    },
+    timeout: 300_000,
+  });
+}
+
+function readManifest(directory: string): GeneratedManifest {
+  return parseJson<GeneratedManifest>(
+    readFileSync(path.join(directory, 'package.json'), 'utf8'),
+  );
+}
+
+function verifyGeneratedManifest(
+  directory: string,
+  packageName: string,
+  displayName: string,
+): void {
+  const manifest = readManifest(directory);
+  if (
+    manifest.name !== packageName
+    || manifest.description !== displayName
+  ) {
+    throw new Error(
+      `Packed initializer did not substitute project identity in ${directory}`,
+    );
+  }
+  for (const dependency of expectedRuntimeDependencies) {
+    if (manifest.dependencies?.[dependency] !== coordinatedVersion) {
+      throw new Error(
+        `Generated dependency ${dependency} is not pinned to ` +
+          `${coordinatedVersion} in ${directory}`,
+      );
+    }
+  }
+  if (
+    manifest.dependencies?.[
+      '@niceandjunky/bridgekit-example'
+    ] !== undefined
+  ) {
+    throw new Error(`Generated project retained a private dependency in ${directory}`);
+  }
+}
+
+function installGeneratedProject(
+  directory: string,
+  runtimeArchives: readonly string[],
+): void {
+  const manifestPath = path.join(directory, 'package.json');
+  const manifest = readFileSync(manifestPath, 'utf8');
+  try {
+    run('npm', [
+      'install',
+      ...runtimeArchives,
+      '--package-lock=true',
+      '--no-audit',
+      '--no-fund',
+    ], {
+      cwd: directory,
+      timeout: 300_000,
+    });
+  } finally {
+    writeFileSync(manifestPath, manifest);
+  }
+  if (!existsSync(path.join(directory, 'package-lock.json'))) {
+    throw new Error(`Generated project did not create a lockfile: ${directory}`);
+  }
+  verifyLockfile(directory);
+}
+
+function verifyGeneratedProject(
+  directory: string,
+  packageName: string,
+  displayName: string,
+  template: 'blank' | 'example',
+  runtimeArchives: readonly string[],
+): void {
+  verifyGeneratedManifest(directory, packageName, displayName);
+  verifySupportedImports(directory);
+  const gitignore = readFileSync(path.join(directory, '.gitignore'), 'utf8');
+  if (!gitignore.includes('node_modules/')) {
+    throw new Error('Packed initializer did not restore the generated gitignore');
+  }
+  const envExample = readFileSync(
+    path.join(directory, '.env.example'),
+    'utf8',
+  );
+  if (template === 'example' && !/^MOCK_OUTBOUND=true$/mu.test(envExample)) {
+    throw new Error('Generated Example did not default to Mock Outbound Mode');
+  }
+  installGeneratedProject(directory, runtimeArchives);
+  verifyGeneratedManifest(directory, packageName, displayName);
+  const manifest = readManifest(directory);
+  if (
+    template === 'example'
+    && !manifest.scripts?.sync?.includes('dist/cli/bootstrap.js')
+  ) {
+    throw new Error('Generated Example is missing the Sync CLI');
+  }
+  run('npm', ['run', 'verify'], {
+    cwd: directory,
+    env: {
+      ...process.env,
+      MOCK_OUTBOUND: 'true',
+    },
+    timeout: 300_000,
+  });
+}
+
+function verifyLockfile(directory: string): void {
+  const manifest = readManifest(directory);
+  const lockfile = parseJson<{
+    name?: string;
+    packages?: Record<string, {
+      name?: string;
+      dependencies?: Record<string, string>;
+      version?: string;
+    }>;
+  }>(
+    readFileSync(path.join(directory, 'package-lock.json'), 'utf8'),
+  );
+  const lockedRoot = lockfile.packages?.[''];
+  if (
+    lockfile.name !== manifest.name
+    || lockedRoot?.name !== manifest.name
+  ) {
+    throw new Error(`Generated lockfile is not rooted at ${manifest.name}`);
+  }
+  for (const dependency of expectedRuntimeDependencies) {
+    const lockedPackage = lockfile.packages?.[
+      `node_modules/${dependency}`
+    ];
+    if (lockedPackage?.version !== coordinatedVersion) {
+      throw new Error(
+        `Generated lockfile does not resolve ${dependency} to ` +
+          coordinatedVersion,
+      );
+    }
+  }
+}
+
+function verifySupportedImports(directory: string): void {
+  const sourceFiles = projectSourceFiles(directory);
+  for (const sourceFile of sourceFiles) {
+    const source = readFileSync(sourceFile, 'utf8');
+    const imports = [...source.matchAll(/from\s+['"]([^'"]+)['"]/gu)]
+      .map((match) => match[1]);
+    for (const specifier of imports) {
+      if (
+        specifier === undefined
+        || !specifier.startsWith('@niceandjunky/bridgekit')
+      ) {
+        continue;
+      }
+      if (
+        specifier !== '@niceandjunky/bridgekit-engine'
+        && specifier !== '@niceandjunky/bridgekit-baseline'
+      ) {
+        throw new Error(
+          `Generated source used unsupported Bridgekit import ${specifier} ` +
+            `in ${path.relative(directory, sourceFile)}`,
+        );
+      }
+    }
+  }
+}
+
+function projectSourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    if (
+      entry.isDirectory()
+      && ['dist', 'node_modules', 'coverage'].includes(entry.name)
+    ) {
+      return [];
+    }
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      return projectSourceFiles(entryPath);
+    }
+    return entry.isFile() && /\.(?:[cm]?js|tsx?)$/u.test(entry.name)
+      ? [entryPath]
+      : [];
+  });
 }
 
 function expectInvalidImport(specifier: string): void {
@@ -200,7 +425,15 @@ function waitForExit(
   });
 }
 
-async function verifyServerLifecycle(directory: string): Promise<void> {
+interface ServerLifecycleOptions {
+  environment?: NodeJS.ProcessEnv;
+  onStarted?(port: number): Promise<void>;
+}
+
+async function verifyServerLifecycle(
+  directory: string,
+  options: ServerLifecycleOptions = {},
+): Promise<void> {
   const port = await availablePort();
   const child = spawn(process.execPath, ['dist/server.js'], {
     cwd: directory,
@@ -211,12 +444,15 @@ async function verifyServerLifecycle(directory: string): Promise<void> {
       HMAC_VERIFY: 'false',
       MOCK_OUTBOUND: 'true',
       PORT: String(port),
+      PROCESSING_INTERVAL_SECONDS: '1',
+      ...options.environment,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
   try {
     await waitForOutput(child, 'Fastify server listening');
+    await options.onStarted?.(port);
     child.kill('SIGTERM');
     const { code, signal } = await waitForExit(child);
     if (code !== 0 || signal !== null) {
@@ -232,11 +468,215 @@ async function verifyServerLifecycle(directory: string): Promise<void> {
   }
 }
 
+interface TarSmokeRow {
+  triggerStatus: string;
+  actionStatus: string;
+  operation: string;
+  resultStatus: string;
+  httpStatus: number;
+  resultMessage: string | null;
+}
+
+async function verifyExampleBehavior(directory: string): Promise<void> {
+  await verifyServerLifecycle(directory, {
+    environment: {
+      LEARNING_CONNECTION_TYPE: 'api',
+      LEARNING_API_URL: 'https://learning.package-smoke.invalid/api',
+      LEARNING_API_TOKEN: 'package-smoke-only',
+    },
+    onStarted: async (port) => {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/webhooks/hr/new-employee-joins`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            specversion: '1.0',
+            type: 'com.example.hr.employee.joined',
+            source: 'package-smoke',
+            id: 'package-smoke-employee-joined',
+            data: {
+              id: 343,
+              employeeId: 'SMOKE-343',
+              firstName: 'Package',
+              lastName: 'Smoke',
+              email: 'package-smoke@example.test',
+            },
+          }),
+        },
+      );
+      const body = await response.json() as {
+        accepted?: boolean;
+        transactionId?: string;
+      };
+      if (
+        response.status !== 202
+        || body.accepted !== true
+        || body.transactionId === undefined
+      ) {
+        throw new Error(
+          `Generated webhook was not accepted: ${response.status} ` +
+            `${JSON.stringify(body)}`,
+        );
+      }
+      await verifyTarLifecycle(
+        path.join(directory, '.data/app.db'),
+        body.transactionId,
+      );
+    },
+  });
+  verifySyncBootstrap(directory);
+}
+
+async function verifyTarLifecycle(
+  databasePath: string,
+  transactionId: string,
+): Promise<void> {
+  const database = new Database(databasePath, {
+    fileMustExist: true,
+    readonly: true,
+  });
+  try {
+    const statement = database.prepare(`
+      SELECT
+        triggers.status AS triggerStatus,
+        actions.status AS actionStatus,
+        actions.operation AS operation,
+        results.status AS resultStatus,
+        results.http_status AS httpStatus,
+        results.message AS resultMessage
+      FROM triggers
+      JOIN actions ON actions.transaction_id = triggers.id
+      JOIN results ON
+        results.transaction_id = actions.transaction_id
+        AND results.action_index = actions.action_index
+      WHERE triggers.id = ?
+      ORDER BY results.created_at DESC
+      LIMIT 1
+    `);
+    let lastState: TarSmokeRow | undefined;
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      lastState = statement.get(transactionId) as TarSmokeRow | undefined;
+      if (
+        lastState?.triggerStatus === 'processed'
+        && lastState.actionStatus === 'SUCCESS'
+        && lastState.operation === 'learning.createEmployee'
+        && lastState.resultStatus === 'SUCCESS'
+        && lastState.httpStatus === 200
+      ) {
+        return;
+      }
+      await delay(100);
+    }
+    throw new Error(
+      `Generated TAR lifecycle did not complete for ${transactionId}: ` +
+        JSON.stringify(lastState ?? null),
+    );
+  } finally {
+    database.close();
+  }
+}
+
+function verifySyncBootstrap(directory: string): void {
+  const environment = generatedEnvironment(directory);
+  const inspect = runSyncCommand(directory, environment, [
+    'schedule',
+    'inspect',
+    '--process',
+    'hr-employees-learning',
+    '--json',
+  ]);
+  if (inspect.ok !== true) {
+    throw new Error('Generated schedule inspect did not succeed');
+  }
+  const status = runSyncCommand(directory, environment, [
+    'bootstrap',
+    'status',
+    '--process',
+    'hr-employees-learning',
+    '--json',
+  ]);
+  if (status.ok !== true) {
+    throw new Error('Generated Bootstrap status did not succeed');
+  }
+  const start = runSyncCommand(directory, environment, [
+    'bootstrap',
+    'start',
+    '--process',
+    'hr-employees-learning',
+    '--json',
+  ]);
+  if (
+    start.ok !== true
+    || (start.result as { phase?: string } | undefined)?.phase
+      !== 'BOOTSTRAPPING'
+  ) {
+    throw new Error(
+      `Generated Bootstrap did not enter BOOTSTRAPPING: ${JSON.stringify(start)}`,
+    );
+  }
+}
+
+function generatedEnvironment(directory: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    APP_CONNECTION_TYPE: 'sqlite',
+    APP_CONNECTION_STRING: path.join(directory, '.data/app.db'),
+    HMAC_VERIFY: 'false',
+    MOCK_OUTBOUND: 'true',
+  };
+}
+
+function runSyncCommand(
+  directory: string,
+  environment: NodeJS.ProcessEnv,
+  arguments_: readonly string[],
+): { ok?: boolean; result?: unknown } {
+  const output = run(
+    'npm',
+    ['run', '--silent', 'sync', '--', ...arguments_],
+    {
+      cwd: directory,
+      env: environment,
+      timeout: 60_000,
+    },
+  );
+  return parseJson<{ ok?: boolean; result?: unknown }>(output.trim());
+}
+
 try {
+  const engineArchive = packPackage('@niceandjunky/bridgekit-engine');
+  const baselineArchive = packPackage('@niceandjunky/bridgekit-baseline');
+  const initializerArchive = packPackage(
+    '@niceandjunky/create-bridgekit-project',
+  );
+  const runtimeArchives = [
+    engineArchive,
+    baselineArchive,
+  ] as const;
+
+  mkdirSync(externalRoot, { recursive: true });
+  runPackedInitializer(
+    initializerArchive,
+    generatedRoot,
+    'blank',
+    '@example/bridgekit-blank',
+    'Example Bridgekit Blank',
+  );
+  runPackedInitializer(
+    initializerArchive,
+    generatedExampleRoot,
+    'example',
+    '@example/bridgekit-learning',
+    'Example Bridgekit Learning',
+  );
+
   const archives = [
-    packPackage('@niceandjunky/bridgekit-engine'),
-    packPackage('@niceandjunky/bridgekit-baseline'),
-    packPackage('@niceandjunky/create-bridgekit-project'),
+    engineArchive,
+    baselineArchive,
+    initializerArchive,
   ];
 
   cpSync(
@@ -259,11 +699,10 @@ try {
     readFileSync(path.join(consumerRoot, 'package.json'), 'utf8'),
   );
   const directDependencies = Object.keys(manifest.dependencies ?? {}).sort();
-  const expectedDirectDependencies = [
-    '@niceandjunky/bridgekit-baseline',
-    '@niceandjunky/bridgekit-engine',
-  ];
-  if (JSON.stringify(directDependencies) !== JSON.stringify(expectedDirectDependencies)) {
+  if (
+    JSON.stringify(directDependencies)
+    !== JSON.stringify([...expectedRuntimeDependencies])
+  ) {
     throw new Error(
       `Consumer installed unexpected direct dependencies: ${directDependencies.join(', ')}`,
     );
@@ -293,163 +732,23 @@ try {
   expectInvalidImport('@niceandjunky/bridgekit-engine/dist/engine-runtime.js');
   expectInvalidImport('@niceandjunky/bridgekit-example');
 
-  mkdirSync(initializerRoot, { recursive: true });
-  run('tar', [
-    '-xzf',
-    archives[2]!,
-    '-C',
-    initializerRoot,
-  ]);
-  run(process.execPath, [
-    path.join(initializerRoot, 'package/dist/index.js'),
+  verifyGeneratedProject(
     generatedRoot,
-    '--template',
-    'blank',
-    '--name',
     '@example/bridgekit-blank',
-    '--display-name',
     'Example Bridgekit Blank',
-    '--no-install',
-  ]);
-
-  const generatedManifest = parseJson<{
-    name: string;
-    description: string;
-    dependencies?: Record<string, string>;
-    devDependencies?: Record<string, string>;
-  }>(
-    readFileSync(path.join(generatedRoot, 'package.json'), 'utf8'),
+    'blank',
+    runtimeArchives,
   );
-  if (
-    generatedManifest.name !== '@example/bridgekit-blank' ||
-    generatedManifest.description !== 'Example Bridgekit Blank'
-  ) {
-    throw new Error('Packed initializer did not substitute project identity');
-  }
-  for (const dependency of [
-    '@niceandjunky/bridgekit-engine',
-    '@niceandjunky/bridgekit-baseline',
-  ]) {
-    if (
-      generatedManifest.dependencies?.[dependency] !== coordinatedVersion
-    ) {
-      throw new Error(
-        `Generated dependency ${dependency} is not pinned to ` +
-          coordinatedVersion,
-      );
-    }
-  }
-  if (
-    generatedManifest.dependencies?.[
-      '@niceandjunky/bridgekit-example'
-    ] !== undefined
-  ) {
-    throw new Error('Generated project retained a private dependency');
-  }
-  if (!readFileSync(path.join(generatedRoot, '.gitignore'), 'utf8')
-    .includes('node_modules/')) {
-    throw new Error('Packed initializer did not restore the generated gitignore');
-  }
+  await verifyServerLifecycle(generatedRoot);
 
-  run('npm', [
-    'install',
-    archives[0]!,
-    archives[1]!,
-    '--no-audit',
-    '--no-fund',
-  ], {
-    cwd: generatedRoot,
-    timeout: 300_000,
-  });
-  run('npm', ['run', 'verify'], {
-    cwd: generatedRoot,
-    env: {
-      ...process.env,
-      MOCK_OUTBOUND: 'true',
-    },
-    timeout: 300_000,
-  });
-
-  run(process.execPath, [
-    path.join(initializerRoot, 'package/dist/index.js'),
+  verifyGeneratedProject(
     generatedExampleRoot,
-    '--name',
     '@example/bridgekit-learning',
-    '--display-name',
     'Example Bridgekit Learning',
-    '--template',
     'example',
-    '--no-install',
-  ]);
-
-  const generatedExampleManifest = parseJson<{
-    name: string;
-    description: string;
-    dependencies?: Record<string, string>;
-    scripts?: Record<string, string>;
-  }>(
-    readFileSync(
-      path.join(generatedExampleRoot, 'package.json'),
-      'utf8',
-    ),
+    runtimeArchives,
   );
-  if (
-    generatedExampleManifest.name !== '@example/bridgekit-learning'
-    || generatedExampleManifest.description !== 'Example Bridgekit Learning'
-  ) {
-    throw new Error('Packed initializer did not substitute Example identity');
-  }
-  for (const dependency of [
-    '@niceandjunky/bridgekit-engine',
-    '@niceandjunky/bridgekit-baseline',
-  ]) {
-    if (
-      generatedExampleManifest.dependencies?.[dependency] !== coordinatedVersion
-    ) {
-      throw new Error(
-        `Generated Example dependency ${dependency} is not pinned to ` +
-          coordinatedVersion,
-      );
-    }
-  }
-  if (
-    generatedExampleManifest.dependencies?.[
-      '@niceandjunky/bridgekit-example'
-    ] !== undefined
-  ) {
-    throw new Error('Generated Example retained a private dependency');
-  }
-  if (!generatedExampleManifest.scripts?.sync?.includes(
-    'dist/cli/bootstrap.js',
-  )) {
-    throw new Error('Generated Example is missing the Sync CLI');
-  }
-  if (!readFileSync(
-    path.join(generatedExampleRoot, '.env.example'),
-    'utf8',
-  ).match(/^MOCK_OUTBOUND=true$/mu)) {
-    throw new Error('Generated Example did not default to Mock Outbound Mode');
-  }
-
-  run('npm', [
-    'install',
-    archives[0]!,
-    archives[1]!,
-    '--no-audit',
-    '--no-fund',
-  ], {
-    cwd: generatedExampleRoot,
-    timeout: 300_000,
-  });
-  run('npm', ['run', 'verify'], {
-    cwd: generatedExampleRoot,
-    env: {
-      ...process.env,
-      MOCK_OUTBOUND: 'true',
-    },
-    timeout: 300_000,
-  });
-  await verifyServerLifecycle(generatedExampleRoot);
+  await verifyExampleBehavior(generatedExampleRoot);
 
   process.stdout.write('Bridgekit package smoke passed.\n');
 } finally {

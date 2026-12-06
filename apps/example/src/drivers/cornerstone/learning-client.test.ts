@@ -470,6 +470,34 @@ describe('HttpLearningClient', () => {
     expect(fetchRequest).not.toHaveBeenCalled();
   });
 
+  it('records a simulated 200 outcome for Action Delivery', async () => {
+    const fetchRequest = vi.fn<typeof fetch>();
+    const driver = new LearningApiDriver({
+      baseUrl: 'https://learning.example.test/api',
+      mockOutbound: true,
+      fetch: fetchRequest,
+    });
+
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.createEmployee',
+      payload: { employeeId: 'employee-42' },
+      idempotencyKey: 'transaction-1#0',
+    })).resolves.toEqual({
+      status: 'success',
+      externalId: 'mock-transaction-1#0',
+      transportMetadata: {
+        transport: 'mock',
+        httpStatus: 200,
+        body: {
+          id: 'mock-transaction-1#0',
+          mock: true,
+        },
+      },
+    });
+    expect(fetchRequest).not.toHaveBeenCalled();
+  });
+
   it('allows controlled loopback boundaries in mock mode', async () => {
     const fetchRequest = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(

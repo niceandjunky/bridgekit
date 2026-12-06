@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -193,6 +193,17 @@ describe('coordinated release manifests', () => {
         '@niceandjunky/bridgekit-engine': releaseVersion,
       });
     expect(initializerManifest.dependencies ?? {}).toEqual({});
+    for (const template of ['blank', 'example']) {
+      const templateManifest = packageManifest(
+        `packages/create-bridgekit-project/templates/${template}`,
+      );
+      expect(templateManifest.dependencies).toMatchObject({
+        '@niceandjunky/bridgekit-baseline': '__BRIDGEKIT_VERSION__',
+        '@niceandjunky/bridgekit-engine': '__BRIDGEKIT_VERSION__',
+      });
+      expect(templateManifest.dependencies)
+        .not.toHaveProperty('@niceandjunky/bridgekit-example');
+    }
   });
 });
 
@@ -207,6 +218,7 @@ describe('project initializer package', () => {
   )) as {
     bin: Record<string, string>;
     dependencies?: Record<string, string>;
+    files: string[];
   };
 
   it('publishes one executable with no runtime private workspace dependency', () => {
@@ -214,9 +226,17 @@ describe('project initializer package', () => {
       'create-bridgekit-project',
     ]);
     expect(manifest.dependencies ?? {}).toEqual({});
+    expect([...manifest.files].sort()).toEqual([
+      'LICENSE',
+      'NOTICE',
+      'README.md',
+      'dist',
+      'templates/blank',
+      'templates/example',
+    ].sort());
   });
 
-  it('packs the executable and complete Blank Starter assets', () => {
+  it('packs both complete template trees without generated leakage', () => {
     const [result] = JSON.parse(execFileSync(
       'npm',
       [
@@ -237,25 +257,24 @@ describe('project initializer package', () => {
     const packedPaths = result?.files.map(({ path: filePath }) => filePath)
       ?? [];
 
+    const templatePaths = ['blank', 'example'].flatMap((template) =>
+      listFiles(path.join(initializerRoot, 'templates', template))
+        .map((file) => `templates/${template}/${file}`),
+    );
+
+    expect(
+      packedPaths.filter((packedPath) =>
+        packedPath.startsWith('templates/'),
+      ).sort(),
+    ).toEqual(templatePaths.sort());
     expect(packedPaths).toContain('dist/index.js');
-    expect(packedPaths).toContain(
-      'templates/blank/src/entities/person.ts',
-    );
-    expect(packedPaths).toContain(
-      'templates/blank/test/persistence.test.ts',
-    );
-    expect(packedPaths).toContain('templates/blank/gitignore');
-    expect(packedPaths).toContain('templates/blank/.env.example');
-    expect(packedPaths).toContain(
-      'templates/example/src/systems/bootstrap-process.ts',
-    );
-    expect(packedPaths).toContain(
-      'templates/example/src/cli/bootstrap.ts',
-    );
-    expect(packedPaths).toContain('templates/example/gitignore');
-    expect(packedPaths).toContain('templates/example/.env.example');
-    expect(packedPaths.some((packedPath) =>
-      /(?:^|\/)(?:dist|node_modules|coverage)\/.+\.db$/u.test(packedPath),
+    const packedTemplatePaths = packedPaths
+      .filter((packedPath) => packedPath.startsWith('templates/'));
+    expect(packedTemplatePaths.some((packedPath) =>
+      /(?:^|\/)(?:dist|node_modules|coverage|\.cache)(?:\/|$)/u.test(packedPath)
+      || /(?:^|\/)\.env$/u.test(packedPath)
+      || /(?:^|\/)(?:\.git|\.npmrc)(?:\/|$)/u.test(packedPath)
+      || /\.(?:db|sqlite|pem|key)(?:-[a-z]+)?$/u.test(packedPath),
     )).toBe(false);
   });
 });
@@ -326,4 +345,13 @@ function packageManifest(
     dependencies: Record<string, string>;
     private?: boolean;
   };
+}
+
+function listFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const entryPath = path.join(directory, entry.name);
+    return entry.isDirectory()
+      ? listFiles(entryPath).map((nested) => `${entry.name}/${nested}`)
+      : [entry.name];
+  });
 }
