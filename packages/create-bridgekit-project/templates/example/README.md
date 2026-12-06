@@ -1,6 +1,6 @@
-# Bridgekit HR/Learning Client Project
+# __DISPLAY_NAME__
 
-This template is a standalone HR/Learning Client Project composed from the
+This standalone HR/Learning Client Project is composed from the
 public Bridgekit Engine and Baseline package roots. It demonstrates a complete
 HR-to-Learning integration without publishing a private runtime package.
 

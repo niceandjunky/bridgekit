@@ -246,7 +246,14 @@ describe('project initializer package', () => {
     );
     expect(packedPaths).toContain('templates/blank/gitignore');
     expect(packedPaths).toContain('templates/blank/.env.example');
-    expect(packedPaths).not.toContain('templates/example/src/index.ts');
+    expect(packedPaths).toContain(
+      'templates/example/src/systems/bootstrap-process.ts',
+    );
+    expect(packedPaths).toContain(
+      'templates/example/src/cli/bootstrap.ts',
+    );
+    expect(packedPaths).toContain('templates/example/gitignore');
+    expect(packedPaths).toContain('templates/example/.env.example');
     expect(packedPaths.some((packedPath) =>
       /(?:^|\/)(?:dist|node_modules|coverage)\/.+\.db$/u.test(packedPath),
     )).toBe(false);

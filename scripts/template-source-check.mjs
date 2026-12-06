@@ -14,6 +14,7 @@ const PRIVATE_SOURCE_DIGEST_PATH =
   'scripts/template-private-source-digests.json';
 const REQUIRED_TEMPLATE_FILES = [
   '.env.example',
+  'gitignore',
   'LICENSE',
   'NOTICE',
   'README.md',

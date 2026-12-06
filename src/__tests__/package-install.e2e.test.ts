@@ -10,7 +10,7 @@ const repositoryRoot = path.resolve(
 );
 
 describe('packed package consumer', () => {
-  it('installs and runs both public packages outside the workspace', () => {
+  it('installs and verifies public packages plus generated Blank and Example projects', () => {
     const output = execFileSync(
       'npm',
       ['run', 'package:smoke', '--silent'],

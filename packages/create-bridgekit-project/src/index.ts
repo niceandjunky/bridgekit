@@ -2,17 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { generateProject } from './generator.js';
+import {
+  generateProject,
+  type ProjectTemplate,
+} from './generator.js';
 
 interface CommandLineOptions {
   readonly directory: string;
   readonly displayName?: string;
   readonly install: boolean;
   readonly packageName: string;
+  readonly template: ProjectTemplate;
 }
 
 export { generateProject } from './generator.js';
-export type { GenerateProjectOptions } from './generator.js';
+export type {
+  GenerateProjectOptions,
+  ProjectTemplate,
+} from './generator.js';
 
 async function main(arguments_: readonly string[]): Promise<void> {
   if (arguments_.includes('--help') || arguments_.includes('-h')) {
@@ -28,6 +35,7 @@ async function main(arguments_: readonly string[]): Promise<void> {
       displayNameFromPackage(options.packageName),
     install: options.install,
     packageName: options.packageName,
+    template: options.template,
   });
   process.stdout.write(
     `Created ${options.packageName} in ${path.resolve(options.directory)}\n`,
@@ -39,6 +47,7 @@ function parseArguments(arguments_: readonly string[]): CommandLineOptions {
   let displayName: string | undefined;
   let install = true;
   let packageName: string | undefined;
+  let template: ProjectTemplate = 'blank';
   const positional: string[] = [];
 
   for (let index = 0; index < arguments_.length; index += 1) {
@@ -56,6 +65,11 @@ function parseArguments(arguments_: readonly string[]): CommandLineOptions {
       install = false;
     } else if (argument === '--install') {
       install = true;
+    } else if (argument === '--template') {
+      template = parseTemplate(
+        requireValue(arguments_, index, argument),
+      );
+      index += 1;
     } else if (argument?.startsWith('-')) {
       throw new Error(`Unknown option: ${argument}`);
     } else if (argument !== undefined) {
@@ -81,7 +95,15 @@ function parseArguments(arguments_: readonly string[]): CommandLineOptions {
     ...(displayName === undefined ? {} : { displayName }),
     install,
     packageName,
+    template,
   };
+}
+
+function parseTemplate(value: string): ProjectTemplate {
+  if (value === 'blank' || value === 'example') {
+    return value;
+  }
+  throw new Error(`Unknown template: ${value}`);
 }
 
 function requireValue(
@@ -113,6 +135,7 @@ Options:
   --directory, --dir <path>  Target missing or empty directory
   --name <name>              Generated npm package name
   --display-name <name>      Human-readable project name
+  --template <template>      Template to generate: blank or example (default: blank)
   --no-install               Generate without running npm install
   --install                  Run npm install and create package-lock.json
   --help, -h                 Show this help
