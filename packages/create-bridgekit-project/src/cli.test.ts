@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -258,6 +259,8 @@ describe('create Bridgekit project CLI', () => {
       path.join(targetDirectory, '.gitignore'),
       Buffer.alloc(16 * 1024 * 1024, 'x'),
     );
+    writeFileSync(path.join(targetDirectory, 'LICENSE'), 'old license');
+    writeFileSync(path.join(targetDirectory, 'NOTICE'), 'old notice');
     writeFileSync(path.join(targetDirectory, 'keep.txt'), 'keep me');
 
     const generation = runCli(
@@ -267,11 +270,11 @@ describe('create Bridgekit project CLI', () => {
       () => undefined,
       (error: unknown) => error,
     );
-    await replacePublishedEnvironment(targetDirectory);
+    await replacePublishedFiles(targetDirectory);
     const error = await generation;
 
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toMatch(/Cannot overwrite non-file/u);
+    expect((error as Error).message).toMatch(/recovery data/u);
     expect(readFileSync(
       path.join(targetDirectory, '.env.example'),
       'utf8',
@@ -282,6 +285,26 @@ describe('create Bridgekit project CLI', () => {
     )).toBe('keep me');
     expect(readFileSync(
       path.join(targetDirectory, '.gitignore'),
+      'utf8',
+    )).toContain('replacement-owned-by-user');
+    expect(readFileSync(
+      path.join(targetDirectory, 'LICENSE'),
+      'utf8',
+    )).toBe('old license');
+    expect(readFileSync(
+      path.join(targetDirectory, 'NOTICE'),
+      'utf8',
+    )).toBe('old notice');
+    const recoveryDirectory = readdirSync(rootDirectory)
+      .find((entry) => entry.startsWith('.bridgekit-rollback-'));
+    expect(recoveryDirectory).toBeDefined();
+    expect(readFileSync(
+      path.join(
+        rootDirectory,
+        recoveryDirectory as string,
+        'original',
+        '.gitignore',
+      ),
     ).byteLength).toBe(16 * 1024 * 1024);
   });
 
@@ -478,23 +501,42 @@ function spawnInitializer(...arguments_: string[]) {
   };
 }
 
-async function replacePublishedEnvironment(
+async function replacePublishedFiles(
   targetDirectory: string,
 ): Promise<void> {
   const environmentPath = path.join(targetDirectory, '.env.example');
+  const gitignorePath = path.join(targetDirectory, '.gitignore');
   const movedGeneratedPath = path.join(
     path.dirname(targetDirectory),
     'generated-environment',
   );
+  const movedGeneratedGitignorePath = path.join(
+    path.dirname(targetDirectory),
+    'generated-gitignore',
+  );
+  let replacedEnvironment = false;
+  let replacedGitignore = false;
   const deadline = Date.now() + 2_000;
-  for (;;) {
-    if (existsSync(environmentPath)) {
+  while (!replacedEnvironment || !replacedGitignore) {
+    if (!replacedEnvironment && existsSync(environmentPath)) {
       renameSync(environmentPath, movedGeneratedPath);
       writeFileSync(
         environmentPath,
         'replacement-owned-by-user\n',
       );
-      return;
+      replacedEnvironment = true;
+    }
+    if (
+      !replacedGitignore
+      && existsSync(gitignorePath)
+      && readFileSync(gitignorePath).byteLength < 16 * 1024 * 1024
+    ) {
+      renameSync(gitignorePath, movedGeneratedGitignorePath);
+      writeFileSync(
+        gitignorePath,
+        'replacement-owned-by-user\n',
+      );
+      replacedGitignore = true;
     }
     if (Date.now() >= deadline) {
       throw new Error('Timed out waiting for initializer publication');

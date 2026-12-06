@@ -295,6 +295,11 @@ interface OverwrittenEntry extends CreatedEntry {
   generatedIdentity?: CreatedEntry;
 }
 
+interface RollbackResult {
+  readonly error?: Error;
+  readonly preserve: boolean;
+}
+
 async function publishProject(
   stagingDirectory: string,
   targetDirectory: string,
@@ -344,10 +349,13 @@ async function publishProject(
     );
     await verifyCreatedEntries(targetDirectory, journal);
   } catch (error) {
-    preserveRollback = await rollbackPublish(targetDirectory, journal);
+    const rollback = await rollbackPublish(targetDirectory, journal);
+    preserveRollback = rollback.preserve;
     if (preserveRollback) {
       throw new Error(
-        'Generation failed; recovery data remains in a hidden .bridgekit-rollback-* directory beside the target',
+        `Generation failed; recovery data remains in a hidden .bridgekit-rollback-* directory beside the target${rollback.error === undefined
+          ? ''
+          : ` (${rollback.error.message})`}`,
         { cause: error },
       );
     }
@@ -495,37 +503,59 @@ async function publishEntries(
 async function rollbackPublish(
   targetDirectory: string,
   journal: PublishJournal,
-): Promise<boolean> {
+): Promise<RollbackResult> {
   let preserveRollback = false;
+  let recoveryError: Error | undefined;
   for (const entry of journal.createdFiles.reverse()) {
-    const rollbackPreserved = await rollbackCreatedEntry(
+    const attempt = await attemptRollback(() => rollbackCreatedEntry(
       targetDirectory,
       journal,
       entry,
       false,
-    );
-    preserveRollback = rollbackPreserved || preserveRollback;
+    ));
+    preserveRollback = attempt.preserve || preserveRollback;
+    recoveryError ??= attempt.error;
   }
   for (const entry of journal.overwrittenFiles.reverse()) {
-    const rollbackPreserved = await rollbackCreatedEntry(
+    const attempt = await attemptRollback(() => rollbackCreatedEntry(
       targetDirectory,
       journal,
       entry.generatedIdentity ?? entry,
       true,
       entry.relativePath,
-    );
-    preserveRollback = rollbackPreserved || preserveRollback;
+    ));
+    preserveRollback = attempt.preserve || preserveRollback;
+    recoveryError ??= attempt.error;
   }
   for (const entry of journal.createdDirectories.reverse()) {
-    const rollbackPreserved = await rollbackCreatedEntry(
+    const attempt = await attemptRollback(() => rollbackCreatedEntry(
       targetDirectory,
       journal,
       entry,
       false,
-    );
-    preserveRollback = rollbackPreserved || preserveRollback;
+    ));
+    preserveRollback = attempt.preserve || preserveRollback;
+    recoveryError ??= attempt.error;
   }
-  return preserveRollback;
+  return {
+    ...(recoveryError === undefined ? {} : { error: recoveryError }),
+    preserve: preserveRollback,
+  };
+}
+
+async function attemptRollback(
+  rollback: () => Promise<boolean>,
+): Promise<RollbackResult> {
+  try {
+    return { preserve: await rollback() };
+  } catch (error) {
+    return {
+      error: error instanceof Error
+        ? error
+        : new Error(String(error)),
+      preserve: true,
+    };
+  }
 }
 
 async function rollbackCreatedEntry(
