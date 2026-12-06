@@ -64,6 +64,7 @@ import type {
   PersistedSyncLog,
   ReconciliationDesiredProjection,
   ReconciliationMappingUpdate,
+  CompleteReconciliationCommand,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
   CompleteSyncProcessInput,
@@ -565,13 +566,7 @@ interface CompleteSyncClaimCommand {
   sourceSystemId: string;
   targetSystemId: string;
   entityId: string;
-  result: {
-    matchedCount: number;
-    unmappedCount: number;
-    pendingManualReviewCount: number;
-    status: 'SUCCESS' | 'PARTIAL';
-    policySatisfied: boolean;
-  };
+  result: CompleteReconciliationCommand['result'];
 }
 
 type InternalSyncPersistenceLifecycleCommand =

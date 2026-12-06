@@ -1691,18 +1691,41 @@ describe('pluggable architecture runtime e2e', () => {
       definition,
       new Date('2026-01-10T09:30:00.000Z'),
     );
-    const firstClaim = schedule.claimDue(definition.processName, {
+    let now = claimedAt;
+    let firstClaimId: string | undefined;
+    let finishInitialClaim!: () => void;
+    let markInitialClaimStarted!: () => void;
+    const initialClaimFinished = new Promise<void>((resolve) => {
+      finishInitialClaim = resolve;
+    });
+    const initialClaimStarted = new Promise<void>((resolve) => {
+      markInitialClaimStarted = resolve;
+    });
+    const initialWorker = new SyncScheduleWorker(schedule, [definition], {
       owner: 'e2e-worker-a',
-      now: claimedAt,
+      clock: () => now,
       leaseDurationMs: 1_000,
+      processClaim: async (claim) => {
+        firstClaimId = claim.id;
+        markInitialClaimStarted();
+        await initialClaimFinished;
+        throw new Error('simulated process restart');
+      },
     });
-    const competingClaim = schedule.claimDue(definition.processName, {
+    const initialRun = initialWorker.run();
+    await initialClaimStarted;
+    await expect(schedule.advance(definition, {
       owner: 'e2e-worker-b',
-      now: claimedAt,
+      clock: () => now,
       leaseDurationMs: 1_000,
+      processClaim: vi.fn(),
+    })).resolves.toEqual({
+      status: 'IDLE',
+      processName: definition.processName,
     });
-    expect(firstClaim).toBeDefined();
-    expect(competingClaim).toBeUndefined();
+    now = new Date(claimedAt.getTime() + 2_000);
+    finishInitialClaim();
+    await expect(initialRun).resolves.toBe(0);
     initialDatabase.close();
 
     const recoveredDatabase = initializeDatabase(
@@ -1715,20 +1738,6 @@ describe('pluggable architecture runtime e2e', () => {
         ),
     );
     const recoveredSchedule = new SyncScheduleService(recoveredDatabase);
-    const recoveredClaim = recoveredSchedule.claimDue(
-      definition.processName,
-      {
-        owner: 'e2e-restarted-worker',
-        now: new Date(claimedAt.getTime() + 2_000),
-        leaseDurationMs: 1_000,
-      },
-    );
-    expect(recoveredClaim?.id).toBe(firstClaim?.id);
-    recoveredSchedule.releaseForRetry(
-      recoveredClaim!.id,
-      'e2e-restarted-worker',
-      new Error('simulated restart handoff'),
-    );
     const resumedClaims: string[] = [];
     const resumedWorker = new SyncScheduleWorker(
       recoveredSchedule,
@@ -1766,12 +1775,12 @@ describe('pluggable architecture runtime e2e', () => {
       },
     );
     await resumedWorker.run();
-    expect(resumedClaims).toEqual([firstClaim?.id]);
+    expect(resumedClaims).toEqual([firstClaimId]);
     expect(recoveredDatabase.prepare(`
       SELECT phase
       FROM sync_runs
       WHERE id = ?
-    `).get(firstClaim!.id)).toEqual({ phase: 'ACTIONS_READY' });
+    `).get(firstClaimId)).toEqual({ phase: 'ACTIONS_READY' });
     recoveredDatabase.close();
 
     const cleanupProbeDatabase = initializeDatabase(databasePath);
