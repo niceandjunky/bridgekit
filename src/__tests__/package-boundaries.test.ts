@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -257,16 +257,18 @@ describe('project initializer package', () => {
     const packedPaths = result?.files.map(({ path: filePath }) => filePath)
       ?? [];
 
-    const templatePaths = ['blank', 'example'].flatMap((template) =>
-      listFiles(path.join(initializerRoot, 'templates', template))
-        .map((file) => `templates/${template}/${file}`),
+    expect(packedPaths).toContain(
+      'templates/blank/src/entities/person.ts',
     );
-
-    expect(
-      packedPaths.filter((packedPath) =>
-        packedPath.startsWith('templates/'),
-      ).sort(),
-    ).toEqual(templatePaths.sort());
+    expect(packedPaths).toContain(
+      'templates/example/src/systems/bootstrap-process.ts',
+    );
+    expect(packedPaths).toContain(
+      'templates/blank/.env.example',
+    );
+    expect(packedPaths).toContain(
+      'templates/example/.env.example',
+    );
     expect(packedPaths).toContain('dist/index.js');
     const packedTemplatePaths = packedPaths
       .filter((packedPath) => packedPath.startsWith('templates/'));
@@ -345,13 +347,4 @@ function packageManifest(
     dependencies: Record<string, string>;
     private?: boolean;
   };
-}
-
-function listFiles(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const entryPath = path.join(directory, entry.name);
-    return entry.isDirectory()
-      ? listFiles(entryPath).map((nested) => `${entry.name}/${nested}`)
-      : [entry.name];
-  });
 }

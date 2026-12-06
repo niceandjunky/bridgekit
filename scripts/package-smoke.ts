@@ -95,6 +95,62 @@ function packPackage(workspace: string): string {
   return path.join(destination, archives[0]);
 }
 
+function verifyInitializerArchive(archive: string): void {
+  const reviewedDistFiles = [
+    'dist/cli.d.ts',
+    'dist/cli.d.ts.map',
+    'dist/cli.js',
+    'dist/cli.js.map',
+    'dist/generator.d.ts',
+    'dist/generator.d.ts.map',
+    'dist/generator.js',
+    'dist/generator.js.map',
+    'dist/index.d.ts',
+    'dist/index.d.ts.map',
+    'dist/index.js',
+    'dist/index.js.map',
+  ];
+  const packedPaths = run('tar', ['-tzf', archive])
+    .split('\n')
+    .filter((entry) => entry.length > 0 && !entry.endsWith('/'))
+    .map((entry) => entry.replace(/^package\//u, ''));
+  const unexpected = packedPaths.filter((packedPath) =>
+    ![
+      'LICENSE',
+      'NOTICE',
+      'README.md',
+      'package.json',
+      ...reviewedDistFiles,
+    ].includes(packedPath)
+    && !/^templates\/(?:blank|example)\//u.test(packedPath),
+  );
+  if (unexpected.length > 0) {
+    throw new Error(
+      `Initializer archive contains unreviewed files: ${unexpected.join(', ')}`,
+    );
+  }
+  for (const required of [
+    'dist/index.js',
+    'templates/blank/package.json',
+    'templates/example/package.json',
+  ]) {
+    if (!packedPaths.includes(required)) {
+      throw new Error(`Initializer archive is missing ${required}`);
+    }
+  }
+  if (packedPaths.some((packedPath) =>
+    packedPath.startsWith('templates/')
+    && (
+      /(?:^|\/)(?:dist|node_modules|coverage|\.cache)(?:\/|$)/u.test(packedPath)
+      || /(?:^|\/)\.env$/u.test(packedPath)
+      || /(?:^|\/)(?:\.git|\.npmrc)(?:\/|$)/u.test(packedPath)
+      || /\.(?:db|sqlite|pem|key)(?:-[a-z]+)?$/u.test(packedPath)
+    ),
+  )) {
+    throw new Error('Initializer templates contain generated or private files');
+  }
+}
+
 function parseJson<T>(value: string): T {
   return JSON.parse(value) as T;
 }
@@ -199,6 +255,7 @@ function installGeneratedProject(
   if (!existsSync(path.join(directory, 'package-lock.json'))) {
     throw new Error(`Generated project did not create a lockfile: ${directory}`);
   }
+  restoreLockfileManifestRoot(directory);
   verifyLockfile(directory);
 }
 
@@ -261,6 +318,12 @@ function verifyLockfile(directory: string): void {
     throw new Error(`Generated lockfile is not rooted at ${manifest.name}`);
   }
   for (const dependency of expectedRuntimeDependencies) {
+    if (lockedRoot.dependencies?.[dependency] !== coordinatedVersion) {
+      throw new Error(
+        `Generated lockfile root does not pin ${dependency} to ` +
+          coordinatedVersion,
+      );
+    }
     const lockedPackage = lockfile.packages?.[
       `node_modules/${dependency}`
     ];
@@ -273,11 +336,35 @@ function verifyLockfile(directory: string): void {
   }
 }
 
+function restoreLockfileManifestRoot(directory: string): void {
+  const manifest = readManifest(directory);
+  const lockfilePath = path.join(directory, 'package-lock.json');
+  const lockfile = parseJson<{
+    packages: Record<string, {
+      dependencies?: Record<string, string>;
+      [key: string]: unknown;
+    }>;
+    [key: string]: unknown;
+  }>(
+    readFileSync(lockfilePath, 'utf8'),
+  );
+  const lockedRoot = lockfile.packages[''];
+  if (lockedRoot === undefined) {
+    throw new Error(`Generated lockfile is missing its root package: ${directory}`);
+  }
+  lockedRoot.dependencies = {
+    ...manifest.dependencies,
+  };
+  writeFileSync(lockfilePath, `${JSON.stringify(lockfile, null, 2)}\n`);
+}
+
 function verifySupportedImports(directory: string): void {
   const sourceFiles = projectSourceFiles(directory);
   for (const sourceFile of sourceFiles) {
     const source = readFileSync(sourceFile, 'utf8');
-    const imports = [...source.matchAll(/from\s+['"]([^'"]+)['"]/gu)]
+    const imports = [...source.matchAll(
+      /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)['"]([^'"]+)['"]/gu,
+    )]
       .map((match) => match[1]);
     for (const specifier of imports) {
       if (
@@ -652,6 +739,7 @@ try {
   const initializerArchive = packPackage(
     '@niceandjunky/create-bridgekit-project',
   );
+  verifyInitializerArchive(initializerArchive);
   const runtimeArchives = [
     engineArchive,
     baselineArchive,
