@@ -54,7 +54,7 @@ export const envSchema = z
       .default('development'),
     MOCK_OUTBOUND: z
       .enum(['true', 'false'])
-      .default('false'),
+      .default('true'),
     APP_CONNECTION_TYPE: z
       .literal('sqlite')
       .optional(),
