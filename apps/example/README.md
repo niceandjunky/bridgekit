@@ -10,15 +10,22 @@ It is intentionally not published. The canonical standalone source lives under
 and `npm run template:check` rejects production-source drift, unsafe imports,
 credentials, generated output, or local databases in that template.
 
+For public installation, generate an independently owned copy with
+`npm create @niceandjunky/bridgekit-project@latest` and choose
+**HR/Learning Example**. Do not install this private workspace from npm or
+clone the monorepo as an end-user path. See the
+[installation guide](../../docs/technical/installation.md).
+
 Client Project production modules consume only
 `@niceandjunky/bridgekit-engine` and
 `@niceandjunky/bridgekit-baseline`; Engine and Baseline do not depend on this
 workspace.
 
 The workspace participates in the coordinated `0.2.0` build. The private root
-application composes it for local operation and end-to-end verification. Other
-Client Projects install and compose the public Engine and Baseline package roots
-directly.
+application composes it for contributor operation and end-to-end verification.
+This README and workspace are maintained as the source of the generated
+Example, while standalone projects install and compose the public Engine and
+Baseline package roots directly.
 
 ## Concrete Sync Process
 

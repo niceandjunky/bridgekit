@@ -24,9 +24,10 @@ Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhook
 
 - [Business outcomes and safeguards](./docs/business/overview.md)
 - [Technical architecture and package ownership](./docs/technical/architecture.md)
+- [Installation and Linux deployment](./docs/technical/installation.md)
 - [Runtime operations](./docs/technical/runtime.md)
 - [Documentation ownership index](./docs/README.md)
-- [Package release and installation](./docs/technical/package-release.md)
+- [Package release](./docs/technical/package-release.md)
 - [Architecture decisions](./docs/adr/README.md)
 - [Contributor guide](./CONTRIBUTING.md)
 - [Agent workflow guidance](./docs/agents/README.md)
@@ -57,32 +58,41 @@ must import only package roots; deep imports are unsupported.
 
 ## Install
 
-Create a standalone Blank Starter:
+Start a standalone Client Project with the public initializer:
 
 ```bash
-npm create @niceandjunky/bridgekit-project@0.2.0 -- \
+npm create @niceandjunky/bridgekit-project@latest
+```
+
+It interactively prompts for the target directory, npm package name, display
+name, and one of these templates:
+
+- **Blank Starter**: the minimal Client Project for an integration you own.
+- **HR/Learning Example**: the complete standalone HR-to-Learning example,
+  still under the generated project's ownership.
+
+For automation, specify every project value and the template explicitly:
+
+```bash
+npm create @niceandjunky/bridgekit-project@latest -- \
   ./my-bridgekit-project \
   --name @acme/my-bridgekit-project \
-  --display-name "My Bridgekit Project"
+  --display-name "My Bridgekit Project" \
+  --template blank
 ```
 
-Or generate the complete standalone HR/Learning Example:
+Replace `blank` with `example` for the HR/Learning Example. The initializer
+pins the Engine and Baseline versions to its coordinated release and generates
+a lockfile by default. Use an exact initializer version such as `@0.2.0`
+instead of `@latest` when reproducibility matters.
 
-```bash
-npm create @niceandjunky/bridgekit-project@0.2.0 -- \
-  ./my-bridgekit-example \
-  --name @acme/my-bridgekit-example \
-  --display-name "My Bridgekit Example" \
-  --template example
-```
+Generated-project ownership and upgrade policy are documented in the
+[installation guide](./docs/technical/installation.md)
+for deterministic flags, Debian/RHEL prerequisites, and copy-ready systemd,
+firewall, upgrade, and backup operations.
 
-The initializer requires a missing or empty directory, pins Engine and
-Baseline to `0.2.0`, and installs a lockfile by default. Add `--no-install` to
-defer dependency installation. The Example includes the complete HR/Learning
-webhook, persistence, Driver, Sync, schedule, Bootstrap, and operator CLI
-capabilities while remaining Mock Outbound by default.
-
-Install the reusable Engine and Baseline from npm:
+Package consumers that already own a Node.js project can install the reusable
+Engine and Baseline directly:
 
 ```bash
 npm install @niceandjunky/bridgekit-engine@0.2.0 \
@@ -90,11 +100,10 @@ npm install @niceandjunky/bridgekit-engine@0.2.0 \
 ```
 
 The repository root and `@niceandjunky/bridgekit-example` are private. They
-provide the concrete local example runtime but are not public package surfaces.
-New Client Projects install the two scoped packages and compose their own
-Integration Definition.
+are contributor surfaces for local development and package verification, not
+the public installation path. Do not install the private Example package.
 
-For repository development:
+Contributors and Engine or Baseline maintainers clone the monorepo:
 
 ```bash
 git clone https://github.com/niceandjunky/bridgekit.git

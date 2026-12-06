@@ -3,6 +3,11 @@
 > **Audience:** Maintainers publishing Bridgekit packages and integrators
 > installing the supported public APIs.
 
+Public Client Projects normally begin with the verified initializer documented
+in the [installation guide](./installation.md). This document owns publication
+and package-consumer boundaries, including how direct package consumers select
+the coordinated runtime version.
+
 ## Published packages
 
 The coordinated release publishes three packages:
@@ -11,7 +16,7 @@ The coordinated release publishes three packages:
 | --- | --- | --- |
 | `@niceandjunky/bridgekit-engine` | Runtime lifecycle, persistence, public configuration, contracts, and registries | `@niceandjunky/bridgekit-engine` |
 | `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives | `@niceandjunky/bridgekit-baseline` |
-| `@niceandjunky/create-bridgekit-project` | Standalone Blank Starter initializer | `npm create @niceandjunky/bridgekit-project` |
+| `@niceandjunky/create-bridgekit-project` | Blank Starter and HR/Learning Example initializer | `npm create @niceandjunky/bridgekit-project` |
 
 The `@niceandjunky/bridgekit-example` workspace is private. It supplies the
 concrete HR/Learning Client Project but is not independently installable. The
@@ -32,30 +37,14 @@ the supported package roots; implementation paths are not public.
 
 ## Installation
 
-Create a standalone Blank Starter with one non-interactive command:
-
-```bash
-npm create @niceandjunky/bridgekit-project@0.2.0 -- \
-  ./my-bridgekit-project \
-  --name @acme/my-bridgekit-project \
-  --display-name "My Bridgekit Project"
-```
-
-Use the Example template for the complete standalone HR/Learning Client
-Project:
-
-```bash
-npm create @niceandjunky/bridgekit-project@0.2.0 -- \
-  ./my-bridgekit-example \
-  --name @acme/my-bridgekit-example \
-  --display-name "My Bridgekit Example" \
-  --template example
-```
+The [installation guide](./installation.md) owns initializer prompts,
+templates, deterministic flags, lockfile behavior, generated-project upgrade
+ownership, and Linux operations. It also distinguishes generated Client
+Projects from direct package consumers and monorepo contributors.
 
 Both generated variants install only the supported public package roots at the
-initializer's coordinated version. The Example additionally retains the
-canonical webhook, TAR, Driver, APP persistence, Sync, schedule, Bootstrap,
-and operator CLI behavior with Mock Outbound enabled by default.
+initializer's coordinated version. The Example remains Mock Outbound by
+default.
 
 Client Projects install the scoped packages:
 

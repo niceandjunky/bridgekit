@@ -114,5 +114,12 @@ This generated project is independent. Upgrades to Engine, Baseline, migrations,
 or project behavior are owned by its maintainer; rerunning the initializer is
 not an automatic migration mechanism.
 
+For Debian/RHEL prerequisites and copy-ready systemd, environment-file, APP
+Database permission, ingress, backup, shutdown, and upgrade procedures, use the
+[Bridgekit installation guide](https://github.com/niceandjunky/bridgekit/blob/master/docs/technical/installation.md).
+Use a dedicated operating-system account and make the APP Database directory
+writable only to that account. A service deployment must send `SIGTERM` and
+stop the service before taking a closed-database backup.
+
 The copied Bridgekit starter files retain Apache-2.0 licensing. Licensing and
 ownership of your own integration additions remain your responsibility.
