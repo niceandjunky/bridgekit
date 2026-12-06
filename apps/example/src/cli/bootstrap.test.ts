@@ -433,6 +433,17 @@ describe('Bootstrap CLI', () => {
         bootstrapRunId: 'awaiting-start',
         previousPhase: 'AWAITING_START',
         phase: 'BOOTSTRAPPING',
+        guidance: {
+          action: 'WAIT_FOR_WORKER',
+          transitionComplete: true,
+          workerOwnsPolling: true,
+          inlinePolling: false,
+          nextPhases: [
+            'AWAITING_REVIEW',
+            'AWAITING_ACTIVATION',
+            'FAILED',
+          ],
+        },
         revision: expect.any(String),
       },
     });
@@ -443,6 +454,15 @@ describe('Bootstrap CLI', () => {
       WHERE id = 'awaiting-start'
     `).get()).toEqual({ status: 'BOOTSTRAPPING' });
     started.close();
+    const humanStart = createIo();
+    expect(await runBootstrapCli(
+      ['status', '--bootstrap-run-id', 'awaiting-start'],
+      cliEnv(databasePath),
+      humanStart.io,
+    )).toBe(0);
+    expect(humanStart.stdout.join('\n')).toContain(
+      'existing worker owns polling',
+    );
   });
 
   it('guides operators to start an awaiting Bootstrap run', async () => {
@@ -481,6 +501,63 @@ describe('Bootstrap CLI', () => {
       },
     });
   });
+
+  it('guides operators while an existing worker owns Bootstrap polling',
+    async () => {
+      const { databasePath, database } = createFileDatabase();
+      insertBootstrapRun(database, {
+        id: 'worker-owned-bootstrap',
+        status: 'BOOTSTRAPPING',
+      });
+      database.close();
+
+      const human = createIo();
+      expect(await runBootstrapCli(
+        ['status', '--bootstrap-run-id', 'worker-owned-bootstrap'],
+        cliEnv(databasePath),
+        human.io,
+      )).toBe(0);
+      const humanOutput = human.stdout.join('\n');
+      expect(humanOutput).toContain('existing worker owns polling');
+      expect(humanOutput).toContain('CLI did not poll inline');
+      expect(humanOutput).toContain(
+        'sync bootstrap status --process hr-employees-learning ' +
+          '--bootstrap-run-id worker-owned-bootstrap',
+      );
+      expect(humanOutput).toContain('AWAITING_REVIEW');
+      expect(humanOutput).toContain('AWAITING_ACTIVATION');
+      expect(humanOutput).toContain('FAILED');
+
+      const json = createIo();
+      expect(await runBootstrapCli([
+        'status',
+        '--bootstrap-run-id',
+        'worker-owned-bootstrap',
+        '--json',
+      ], cliEnv(databasePath), json.io)).toBe(0);
+      expect(JSON.parse(json.stdout[0] ?? '{}')).toMatchObject({
+        result: {
+          phase: 'BOOTSTRAPPING',
+          guidance: {
+            action: 'WAIT_FOR_WORKER',
+            message:
+              'Bootstrap start is complete; an existing worker owns ' +
+              'polling; the CLI did not poll inline.',
+            transitionComplete: true,
+            workerOwnsPolling: true,
+            inlinePolling: false,
+            command:
+              'sync bootstrap status --process hr-employees-learning ' +
+              '--bootstrap-run-id worker-owned-bootstrap',
+            nextPhases: [
+              'AWAITING_REVIEW',
+              'AWAITING_ACTIVATION',
+              'FAILED',
+            ],
+          },
+        },
+      });
+    });
 
   it('tags invalid Bootstrap start arguments as command failures', async () => {
     const { databasePath, database } = createFileDatabase();
@@ -733,7 +810,23 @@ describe('Bootstrap CLI', () => {
     expect(output).toContain('learning-1');
     expect(output).toContain('CURRENT');
     expect(output).toContain('REVIEW_MAPPING');
+    expect(output).toMatch(/Case group:\s+case-group-[a-f0-9]{16}/);
     expect(output).not.toContain('ada@example.com');
+
+    const json = createIo();
+    expect(await runBootstrapCli(
+      ['cases', '--bootstrap-run-id', 'run-old', '--json'],
+      cliEnv(databasePath),
+      json.io,
+    )).toBe(0);
+    expect(JSON.parse(json.stdout[0] ?? '{}')).toMatchObject({
+      result: {
+        cases: [{
+          caseId: 'case-old',
+          caseGroupId: expect.stringMatching(/^case-group-[a-f0-9]{16}$/),
+        }],
+      },
+    });
   });
 
   it('approves an exact pairing and reports activation readiness', async () => {
@@ -787,6 +880,7 @@ describe('Bootstrap CLI', () => {
     expect(stdout.join('\n')).toContain(
       'Approved pairing 21 -> learning-generated-21',
     );
+    expect(stdout.join('\n')).toContain('Resolved linked cases: 2');
     const statusIo = createIo();
     expect(await runBootstrapCli(
       ['status', '--bootstrap-run-id', report.bootstrapRunId],
@@ -905,6 +999,42 @@ describe('Bootstrap CLI', () => {
     expect(output).toContain('Schedule enabled: yes');
     expect(output).toContain('Next due at:      2026-01-01T00:15:00.000Z');
 
+    const pendingStatus = createIo();
+    expect(await runBootstrapCli(
+      ['status', '--bootstrap-run-id', report.bootstrapRunId],
+      cliEnv(databasePath),
+      pendingStatus.io,
+    )).toBe(0);
+    const pendingOutput = pendingStatus.stdout.join('\n');
+    expect(pendingOutput).toContain(
+      `Trigger ID:       ${report.bootstrapRunId}`,
+    );
+    expect(pendingOutput).toContain('Action count:     1');
+    expect(pendingOutput).toContain('PENDING: 1');
+    expect(pendingOutput).toContain('PROCESSING: 0');
+    expect(pendingOutput).toContain('SUCCESS: 0');
+    expect(pendingOutput).toContain('FAILED: 0');
+    const pendingJson = createIo();
+    expect(await runBootstrapCli([
+      'status',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--json',
+    ], cliEnv(databasePath), pendingJson.io)).toBe(0);
+    expect(JSON.parse(pendingJson.stdout[0] ?? '{}')).toMatchObject({
+      result: {
+        triggerId: report.bootstrapRunId,
+        actionCount: 1,
+        actionCounts: {
+          pending: 1,
+          processing: 0,
+          success: 0,
+          failed: 0,
+        },
+        deliveryStatus: 'PENDING',
+      },
+    });
+
     const activated = new Database(databasePath);
     expect(activated.prepare(`
       SELECT status, activated_source_polling_run_id,
@@ -972,6 +1102,24 @@ describe('Bootstrap CLI', () => {
     )).toBe(0);
     expect(status.stdout.join('\n'))
       .toContain('Bootstrap delivery: SUCCESS');
+    const successJson = createIo();
+    expect(await runBootstrapCli([
+      'status',
+      '--bootstrap-run-id',
+      report.bootstrapRunId,
+      '--json',
+    ], cliEnv(databasePath), successJson.io)).toBe(0);
+    expect(JSON.parse(successJson.stdout[0] ?? '{}')).toMatchObject({
+      result: {
+        actionCounts: {
+          pending: 0,
+          processing: 0,
+          success: 1,
+          failed: 0,
+        },
+        deliveryStatus: 'SUCCESS',
+      },
+    });
     const repeated = createIo();
     expect(await runBootstrapCli(
       [...applyArguments, '--confirm'],

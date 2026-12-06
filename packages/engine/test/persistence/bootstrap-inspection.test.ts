@@ -327,6 +327,60 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
+  it('groups mirrored cases by the stable logical pairing they represent',
+    () => {
+      const database = initializeDatabase(':memory:');
+      database.exec(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id, entity_id,
+          sync_run_id, status
+        ) VALUES (
+          'run-linked-cases', 'orders-to-fulfillment', 'orders',
+          'fulfillment', 'order', 'sync-linked-cases', 'AWAITING_REVIEW'
+        );
+        INSERT INTO sync_bootstrap_review_cases (
+          id, bootstrap_run_id, system_id, external_id, reason,
+          candidate_ids, state, required_for_activation, snapshot_status,
+          proposal
+        ) VALUES
+          (
+            'case-source', 'run-linked-cases', 'orders', 'order-1',
+            'AMBIGUOUS', '["fulfillment-1"]', 'OPEN', 1, 'CURRENT',
+            '{"kind":"REVIEW_MAPPING"}'
+          ),
+          (
+            'case-target', 'run-linked-cases', 'fulfillment',
+            'fulfillment-1', 'AMBIGUOUS', '["order-1"]', 'OPEN', 1, 'CURRENT',
+            '{"kind":"REVIEW_MAPPING"}'
+          );
+      `);
+      const service = new SyncBootstrapOperatorService(database.sync);
+
+      const first = service.execute({
+        kind: 'CASES',
+        processName: 'orders-to-fulfillment',
+      });
+      const second = service.execute({
+        kind: 'CASES',
+        processName: 'orders-to-fulfillment',
+      });
+      if (!first.ok || !second.ok) throw new Error('Expected CASES success');
+
+      expect(first.result.cases).toHaveLength(2);
+      expect(first.result.cases.map(({ caseId }) => caseId)).toEqual([
+        'case-source',
+        'case-target',
+      ]);
+      expect(first.result.cases[0]?.caseGroupId).toEqual(
+        expect.any(String),
+      );
+      expect(first.result.cases[0]?.caseGroupId).toBe(
+        first.result.cases[1]?.caseGroupId,
+      );
+      expect(first.result.cases).toEqual(second.result.cases);
+      database.close();
+    });
+
   it.each([
     ['STALE_REVISION', 'stale revision', 'STALE_REVISION'],
     ['INVALID_PHASE', 'invalid phase', 'INVALID_PHASE'],

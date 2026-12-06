@@ -8,3 +8,12 @@ export function formatBootstrapStartCommand(
     `--process ${processName} ` +
     `--bootstrap-run-id ${bootstrapRunId}`;
 }
+
+export function formatBootstrapStatusCommand(
+  processName: string,
+  bootstrapRunId: string,
+): string {
+  return 'sync bootstrap status ' +
+    `--process ${processName} ` +
+    `--bootstrap-run-id ${bootstrapRunId}`;
+}
