@@ -279,9 +279,15 @@ async function runCommand(
 
 interface PublishJournal {
   readonly backupDirectory: string;
-  readonly createdDirectories: string[];
-  readonly createdFiles: string[];
+  readonly createdDirectories: CreatedEntry[];
+  readonly createdFiles: CreatedEntry[];
   readonly overwrittenFiles: string[];
+}
+
+interface CreatedEntry {
+  readonly device: number;
+  readonly inode: number;
+  readonly relativePath: string;
 }
 
 async function publishProject(
@@ -308,11 +314,16 @@ async function publishProject(
     overwrittenFiles: [],
   };
   let createdTarget = false;
+  let createdTargetIdentity: CreatedEntry | undefined;
   try {
     if (!targetExists) {
       await mkdir(path.dirname(targetDirectory), { recursive: true });
       await mkdir(targetDirectory);
       createdTarget = true;
+      createdTargetIdentity = await createdEntry(
+        targetDirectory,
+        '',
+      );
     }
     await publishEntries(
       stagingDirectory,
@@ -321,10 +332,14 @@ async function publishProject(
       targetExists && force,
       journal,
     );
+    await verifyCreatedEntries(targetDirectory, journal);
   } catch (error) {
     await rollbackPublish(targetDirectory, journal);
     if (createdTarget) {
-      await tryRemoveEmptyDirectory(targetDirectory);
+      await tryRemoveEmptyDirectory(
+        targetDirectory,
+        createdTargetIdentity,
+      );
     }
     throw error;
   } finally {
@@ -354,7 +369,9 @@ async function publishEntries(
         }
         if (
           !overwriteExisting
-          && !journal.createdDirectories.includes(relativePath)
+          && !journal.createdDirectories.some(
+            (entry) => entry.relativePath === relativePath,
+          )
         ) {
           throw new Error(
             `Target changed during generation: ${relativePath}`,
@@ -362,7 +379,9 @@ async function publishEntries(
         }
       } else {
         await mkdir(target);
-        journal.createdDirectories.push(relativePath);
+        journal.createdDirectories.push(
+          await createdEntry(target, relativePath),
+        );
       }
       await publishEntries(
         sourceDirectory,
@@ -395,12 +414,23 @@ async function publishEntries(
     } else {
       if (entry.isSymbolicLink()) {
         await symlink(await readlink(source), target);
-        journal.createdFiles.push(relativePath);
+        journal.createdFiles.push(
+          await createdEntry(target, relativePath),
+        );
       } else {
         const reservedFile = await open(target, 'wx');
-        journal.createdFiles.push(relativePath);
-        await reservedFile.close();
-        await cp(source, target, { force: true });
+        const reservedStats = await reservedFile.stat();
+        journal.createdFiles.push({
+          device: reservedStats.dev,
+          inode: reservedStats.ino,
+          relativePath,
+        });
+        try {
+          await reservedFile.chmod((await stat(source)).mode);
+          await reservedFile.writeFile(await readFile(source));
+        } finally {
+          await reservedFile.close();
+        }
       }
       continue;
     }
@@ -413,7 +443,16 @@ async function publishEntries(
   }
 }
 
-async function tryRemoveEmptyDirectory(directory: string): Promise<void> {
+async function tryRemoveEmptyDirectory(
+  directory: string,
+  expected?: CreatedEntry,
+): Promise<void> {
+  if (
+    expected !== undefined
+    && !await matchesCreatedEntry(directory, expected)
+  ) {
+    return;
+  }
   try {
     await rmdir(directory);
   } catch (error) {
@@ -430,8 +469,11 @@ async function rollbackPublish(
   targetDirectory: string,
   journal: PublishJournal,
 ): Promise<void> {
-  for (const relativePath of journal.createdFiles.reverse()) {
-    await rm(path.join(targetDirectory, relativePath), { force: true });
+  for (const entry of journal.createdFiles.reverse()) {
+    const filePath = path.join(targetDirectory, entry.relativePath);
+    if (await matchesCreatedEntry(filePath, entry)) {
+      await rm(filePath, { force: true });
+    }
   }
   for (const relativePath of journal.overwrittenFiles.reverse()) {
     await cp(
@@ -440,14 +482,66 @@ async function rollbackPublish(
       { force: true },
     );
   }
-  for (const relativePath of journal.createdDirectories.reverse()) {
+  for (const entry of journal.createdDirectories.reverse()) {
+    const directory = path.join(targetDirectory, entry.relativePath);
+    if (!await matchesCreatedEntry(directory, entry)) {
+      continue;
+    }
     try {
-      await rmdir(path.join(targetDirectory, relativePath));
+      await rmdir(directory);
     } catch (error) {
       if (!isFileSystemError(error, 'ENOTEMPTY')) {
         throw error;
       }
     }
+  }
+}
+
+async function verifyCreatedEntries(
+  targetDirectory: string,
+  journal: PublishJournal,
+): Promise<void> {
+  const entries = [
+    ...journal.createdFiles,
+    ...journal.createdDirectories,
+  ];
+  for (const entry of entries) {
+    if (!await matchesCreatedEntry(
+      path.join(targetDirectory, entry.relativePath),
+      entry,
+    )) {
+      throw new Error(
+        `Target changed during generation: ${entry.relativePath}`,
+      );
+    }
+  }
+}
+
+async function createdEntry(
+  filePath: string,
+  relativePath: string,
+): Promise<CreatedEntry> {
+  const entryStats = await lstat(filePath);
+  return {
+    device: entryStats.dev,
+    inode: entryStats.ino,
+    relativePath,
+  };
+}
+
+async function matchesCreatedEntry(
+  filePath: string,
+  expected: CreatedEntry,
+): Promise<boolean> {
+  try {
+    const entryStats = await lstat(filePath);
+    return entryStats.dev === expected.device
+      && entryStats.ino === expected.inode;
+  } catch (error) {
+    if (isFileSystemError(error, 'ENOENT')) {
+      return false;
+    }
+    throw error;
   }
 }
 
