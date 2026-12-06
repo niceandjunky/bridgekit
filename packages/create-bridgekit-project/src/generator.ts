@@ -22,6 +22,13 @@ export interface GenerateProjectOptions {
 
 export type ProjectTemplate = 'blank' | 'example';
 
+export function parseProjectTemplate(value: string): ProjectTemplate {
+  if (value === 'blank' || value === 'example') {
+    return value;
+  }
+  throw new Error(`Unknown template: ${value}`);
+}
+
 export async function generateProject(
   options: GenerateProjectOptions,
 ): Promise<void> {
@@ -32,7 +39,7 @@ export async function generateProject(
     path.dirname(fileURLToPath(import.meta.url)),
     '..',
   );
-  const template = validateProjectTemplate(options.template ?? 'blank');
+  const template = parseProjectTemplate(options.template ?? 'blank');
   const templateRoot = path.join(packageRoot, `templates/${template}`);
   const targetDirectory = path.resolve(options.directory);
   const packageManifest = JSON.parse(
@@ -58,13 +65,6 @@ export async function generateProject(
   if (options.install) {
     await installDependencies(targetDirectory);
   }
-}
-
-function validateProjectTemplate(value: string): ProjectTemplate {
-  if (value === 'blank' || value === 'example') {
-    return value;
-  }
-  throw new Error(`Unknown template: ${value}`);
 }
 
 async function assertEmptyTarget(targetDirectory: string): Promise<void> {

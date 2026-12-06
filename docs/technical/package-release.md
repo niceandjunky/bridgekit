@@ -41,6 +41,22 @@ npm create @niceandjunky/bridgekit-project@0.2.0 -- \
   --display-name "My Bridgekit Project"
 ```
 
+Use the Example template for the complete standalone HR/Learning Client
+Project:
+
+```bash
+npm create @niceandjunky/bridgekit-project@0.2.0 -- \
+  ./my-bridgekit-example \
+  --name @acme/my-bridgekit-example \
+  --display-name "My Bridgekit Example" \
+  --template example
+```
+
+Both generated variants install only the supported public package roots at the
+initializer's coordinated version. The Example additionally retains the
+canonical webhook, TAR, Driver, APP persistence, Sync, schedule, Bootstrap,
+and operator CLI behavior with Mock Outbound enabled by default.
+
 Client Projects install the scoped packages:
 
 ```bash

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   generateProject,
+  parseProjectTemplate,
   type ProjectTemplate,
 } from './generator.js';
 
@@ -66,7 +67,7 @@ function parseArguments(arguments_: readonly string[]): CommandLineOptions {
     } else if (argument === '--install') {
       install = true;
     } else if (argument === '--template') {
-      template = parseTemplate(
+      template = parseProjectTemplate(
         requireValue(arguments_, index, argument),
       );
       index += 1;
@@ -97,13 +98,6 @@ function parseArguments(arguments_: readonly string[]): CommandLineOptions {
     packageName,
     template,
   };
-}
-
-function parseTemplate(value: string): ProjectTemplate {
-  if (value === 'blank' || value === 'example') {
-    return value;
-  }
-  throw new Error(`Unknown template: ${value}`);
 }
 
 function requireValue(
