@@ -430,6 +430,23 @@ describe('package release policy', () => {
     );
     expect(registrySmoke).toBeGreaterThan(initializerAvailability);
   });
+
+  it('validates each packed artifact scope and coordinated version', () => {
+    const workflow = readFileSync(
+      path.join(repositoryRoot, '.github/workflows/package-release.yml'),
+      'utf8',
+    );
+
+    expect(workflow).toContain(
+      'tar -xOf "$archive" package/package.json',
+    );
+    expect(workflow).toContain(
+      '[[ "$package_version" != "$RELEASE_VERSION" ]]',
+    );
+    expect(workflow).toContain(
+      '[[ -n "${validated_packages[$package_name]+x}" ]]',
+    );
+  });
 });
 
 function packageManifest(
