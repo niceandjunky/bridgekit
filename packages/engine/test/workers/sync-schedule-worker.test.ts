@@ -87,6 +87,33 @@ const definition = {
 };
 
 describe('SyncScheduleWorker', () => {
+  it('keeps cohesive advancement beside the legacy Worker composition', async () => {
+    const { database, service } = createContext();
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+
+    const outcome = await service.advance(definition, {
+      owner: 'cohesive-worker',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async (claim) => (
+        completeClaimLifecycle(database, claim, 'cohesive-worker')
+      ),
+    });
+    const legacyProcessClaim = vi.fn();
+
+    await expect(new SyncScheduleWorker(service, [definition], {
+      owner: 'legacy-worker',
+      now: new Date('2026-01-10T11:02:00.000Z'),
+      processClaim: legacyProcessClaim,
+    }).run()).resolves.toBe(0);
+
+    expect(outcome.status).toBe('ACTIONS_READY');
+    expect(legacyProcessClaim).not.toHaveBeenCalled();
+    expect(database.prepare(`
+      SELECT phase
+      FROM sync_runs
+    `).get()).toEqual({ phase: 'ACTIONS_READY' });
+  });
+
   it('claims and processes a durably requested manual occurrence', async () => {
     const { database, service } = createContext();
     service.register(definition, new Date('2026-01-10T10:00:00.000Z'));

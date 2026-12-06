@@ -2,13 +2,17 @@
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   initializeDatabase,
   openSyncPersistence,
 } from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
+import type {
+  SyncClaimProcessResult,
+  SyncRunClaim,
+} from '../../src/contracts/sync-schedule.js';
 import {
   syncScheduleDefinitionSchema,
 } from '../../src/contracts/sync-schedule.js';
@@ -47,6 +51,54 @@ function recordBootstrapRun(
     ) VALUES (?, ?, 'system-source', 'system-target',
       'entity-record', ?, ?)
   `).run(id, processName, `sync-${id}`, status);
+}
+
+async function publishProcessingEvidence(
+  database: DatabaseConnection,
+  claim: SyncRunClaim,
+  pollingRunId: string,
+): Promise<SyncClaimProcessResult> {
+  database.exec(`
+    INSERT INTO systems (id, name, type)
+    VALUES
+      ('schedule-source', 'Schedule Source', 'api'),
+      ('schedule-target', 'Schedule Target', 'api')
+    ON CONFLICT(id) DO NOTHING;
+    INSERT INTO entities (id, name, zod_schema)
+    VALUES ('schedule-entity', 'Schedule Entity', '{}')
+    ON CONFLICT(id) DO NOTHING;
+  `);
+  await database.sync.acquirePolling({
+    pollingRunId,
+    system: {
+      id: 'schedule-source',
+      name: 'Schedule Source',
+      connectionType: 'api',
+    },
+    entity: {
+      id: 'schedule-entity',
+      name: 'Schedule Entity',
+      schema: {},
+    },
+    syncRunId: claim.id,
+    failureName: 'Polling failed',
+    emptySnapshotMessage: 'Polling was empty',
+    allowEmptySnapshot: true,
+    loadRecords: async () => [],
+  });
+  return {
+    pollingRunId,
+    reconciliation: {
+      sourceSystemId: 'schedule-source',
+      targetSystemId: 'schedule-target',
+      entityId: 'schedule-entity',
+      matchedCount: 0,
+      unmappedCount: 0,
+      pendingManualReviewCount: 0,
+      status: 'SUCCESS',
+      policySatisfied: true,
+    },
+  };
 }
 
 describe('SyncScheduleService', () => {
@@ -437,6 +489,469 @@ describe('SyncScheduleService', () => {
       nextDueAt: '2026-01-10T14:15:00.000Z',
       activeRunId: first?.id,
     });
+  });
+
+  it('advances the latest due occurrence through one public operation', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    database.exec(`
+      INSERT INTO systems (id, name, type)
+      VALUES
+        ('schedule-source', 'Schedule Source', 'api'),
+        ('schedule-target', 'Schedule Target', 'api');
+      INSERT INTO entities (id, name, zod_schema)
+      VALUES ('schedule-entity', 'Schedule Entity', '{}');
+    `);
+    const definition = {
+      processName: 'cohesive-schedule',
+      sourceSystem: 'source',
+      recurrence: {
+        type: 'hourly' as const,
+        minute: 15,
+      },
+      timeZone: 'UTC',
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+
+    const outcome = await service.advance(
+      definition,
+      {
+        owner: 'worker-a',
+        now: new Date('2026-01-10T13:20:00.000Z'),
+        processClaim: async (claim) => {
+          expect(database.prepare(`
+            SELECT phase
+            FROM sync_runs
+            WHERE id = ?
+          `).get(claim.id)).toEqual({ phase: 'POLLING' });
+          return await publishProcessingEvidence(
+            database,
+            claim,
+            'cohesive-poll',
+          );
+        },
+      },
+    );
+
+    expect(outcome).toMatchObject({
+      status: 'ACTIONS_READY',
+      processName: 'cohesive-schedule',
+      scheduledOccurrenceAt: '2026-01-10T13:15:00.000Z',
+      attempts: 1,
+    });
+    expect(database.prepare(`
+      SELECT phase, completed_at
+      FROM sync_runs
+    `).get()).toEqual({
+      phase: 'ACTIONS_READY',
+      completed_at: null,
+    });
+  });
+
+  it('returns typed idle data when no occurrence is due', async () => {
+    const service = createService();
+    const definition = {
+      processName: 'cohesive-idle',
+      sourceSystem: 'source',
+      recurrence: { type: 'hourly' as const, minute: 15 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T10:00:00.000Z'));
+    const processClaim = vi.fn();
+
+    await expect(service.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T10:10:00.000Z'),
+      processClaim,
+    })).resolves.toEqual({
+      status: 'IDLE',
+      processName: 'cohesive-idle',
+    });
+    expect(processClaim).not.toHaveBeenCalled();
+  });
+
+  it('returns typed Bootstrap-gated data before claiming work', async () => {
+    const service = createService();
+    const processClaim = vi.fn();
+
+    await expect(service.advance({
+      processName: 'cohesive-bootstrap-gate',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'required-once',
+      recurrence: { type: 'hourly', minute: 0 },
+      timeZone: 'UTC',
+    }, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:00:00.000Z'),
+      processClaim,
+    })).resolves.toEqual({
+      status: 'BOOTSTRAP_GATED',
+      processName: 'cohesive-bootstrap-gate',
+    });
+    expect(processClaim).not.toHaveBeenCalled();
+  });
+
+  it('returns downstream-active without reclaiming an actions-ready run', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'cohesive-downstream',
+      sourceSystem: 'source',
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    const first = await service.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async (claim) => publishProcessingEvidence(
+        database,
+        claim,
+        'downstream-poll',
+      ),
+    });
+    const processClaim = vi.fn();
+
+    const second = await service.advance(definition, {
+      owner: 'worker-b',
+      now: new Date('2026-01-11T12:00:00.000Z'),
+      processClaim,
+    });
+
+    expect(first.status).toBe('ACTIONS_READY');
+    expect(second).toEqual({
+      status: 'DOWNSTREAM_ACTIVE',
+      processName: definition.processName,
+      runId: first.runId,
+      scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      triggerId: first.triggerId,
+    });
+    expect(processClaim).not.toHaveBeenCalled();
+  });
+
+  it('releases processing failure for a sanitized same-occurrence retry', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'cohesive-retry',
+      sourceSystem: 'source',
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+
+    const released = await service.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async () => {
+        throw new Error(
+          'Jane Doe at jane.doe@example.test sent token secret-123',
+        );
+      },
+    });
+    if (released.status !== 'RETRY_RELEASED') {
+      throw new Error(`Expected retry release, received ${released.status}`);
+    }
+    expect(database.prepare(`
+      SELECT phase, attempts, lease_owner, lease_expires_at, error_message
+      FROM sync_runs
+      WHERE id = ?
+    `).get(released.runId)).toEqual({
+      phase: 'PENDING_POLL',
+      attempts: 1,
+      lease_owner: null,
+      lease_expires_at: null,
+      error_message: 'UNEXPECTED_ERROR',
+    });
+
+    const retried = await service.advance(definition, {
+      owner: 'worker-b',
+      now: new Date('2026-01-10T11:02:00.000Z'),
+      processClaim: async (claim) => publishProcessingEvidence(
+        database,
+        claim,
+        'cohesive-retry-poll',
+      ),
+    });
+
+    expect(retried).toMatchObject({
+      status: 'ACTIONS_READY',
+      runId: released.runId,
+      scheduledOccurrenceAt: released.scheduledOccurrenceAt,
+      triggerId: released.triggerId,
+      attempts: 2,
+    });
+    expect(database.prepare(`
+      SELECT error_message
+      FROM sync_runs
+      WHERE id = ?
+    `).get(released.runId)).toEqual({
+      error_message: 'UNEXPECTED_ERROR',
+    });
+  });
+
+  it('does not overwrite another owner when processing finishes late', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'cohesive-owner-race',
+      sourceSystem: 'source',
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+
+    const outcome = await service.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async (claim) => {
+        const processing = await publishProcessingEvidence(
+          database,
+          claim,
+          'late-owner-poll',
+        );
+        database.prepare(`
+          UPDATE sync_runs
+          SET lease_owner = 'worker-b',
+              lease_expires_at = '2026-01-10T11:10:00.000Z'
+          WHERE id = ?
+        `).run(claim.id);
+        database.prepare(`
+          UPDATE sync_schedules
+          SET lease_owner = 'worker-b',
+              lease_expires_at = '2026-01-10T11:10:00.000Z'
+          WHERE active_run_id = ?
+        `).run(claim.id);
+        return processing;
+      },
+    });
+
+    if (outcome.status !== 'LEASE_LOST') {
+      throw new Error(`Expected lease loss, received ${outcome.status}`);
+    }
+    expect(database.prepare(`
+      SELECT phase, lease_owner, lease_expires_at, error_message
+      FROM sync_runs
+      WHERE id = ?
+    `).get(outcome.runId)).toEqual({
+      phase: 'POLLING',
+      lease_owner: 'worker-b',
+      lease_expires_at: '2026-01-10T11:10:00.000Z',
+      error_message: null,
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM reconciliation_runs
+    `).get()).toEqual({ count: 0 });
+  });
+
+  it('fences handoff after lease expiry without replacement ownership', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'cohesive-expiry',
+      sourceSystem: 'source',
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    let currentTime = new Date('2026-01-10T11:01:00.000Z');
+
+    const outcome = await service.advance(definition, {
+      owner: 'worker-a',
+      clock: () => new Date(currentTime),
+      leaseDurationMs: 1_000,
+      processClaim: async (claim) => {
+        const processing = await publishProcessingEvidence(
+          database,
+          claim,
+          'expired-handoff-poll',
+        );
+        currentTime = new Date('2026-01-10T11:01:02.000Z');
+        return processing;
+      },
+    });
+
+    expect(outcome.status).toBe('LEASE_LOST');
+    expect(database.prepare(`
+      SELECT phase, lease_owner, error_message
+      FROM sync_runs
+    `).get()).toEqual({
+      phase: 'POLLING',
+      lease_owner: 'worker-a',
+      error_message: null,
+    });
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM reconciliation_runs
+    `).get()).toEqual({ count: 0 });
+  });
+
+  it('returns lease-lost when the claim expires before polling starts', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'cohesive-initial-expiry',
+      sourceSystem: 'source',
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    let clockReads = 0;
+    const processClaim = vi.fn();
+
+    const outcome = await service.advance(definition, {
+      owner: 'worker-a',
+      clock: () => {
+        clockReads += 1;
+        return new Date(
+          clockReads === 1
+            ? '2026-01-10T11:01:00.000Z'
+            : '2026-01-10T11:01:02.000Z',
+        );
+      },
+      leaseDurationMs: 1_000,
+      processClaim,
+    });
+
+    expect(outcome).toMatchObject({
+      status: 'LEASE_LOST',
+      processName: definition.processName,
+    });
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(database.prepare(`
+      SELECT phase
+      FROM sync_runs
+    `).get()).toEqual({ phase: 'PENDING_POLL' });
+  });
+
+  it('aborts processing when heartbeat renewal loses the lease', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-10T11:01:00.000Z'));
+      const database = initializeDatabase(':memory:');
+      databases.push(database);
+      const service = new SyncScheduleService(database);
+      const definition = {
+        processName: 'cohesive-heartbeat',
+        sourceSystem: 'source',
+        recurrence: { type: 'hourly' as const, minute: 0 },
+        timeZone: 'UTC',
+      };
+      service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+      let signalWasAborted = false;
+
+      const running = service.advance(definition, {
+        owner: 'worker-a',
+        clock: () => new Date(),
+        leaseDurationMs: 1_000,
+        processClaim: async (_claim, signal) => {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => {
+              signalWasAborted = true;
+              resolve();
+            }, { once: true });
+          });
+          return undefined;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const claim = database.prepare(`
+        SELECT id
+        FROM sync_runs
+      `).get<{ id: string }>();
+      if (claim === undefined) {
+        throw new Error('Expected the heartbeat test to claim a run');
+      }
+      database.prepare(`
+        UPDATE sync_runs
+        SET lease_owner = 'worker-b',
+            lease_expires_at = '2026-01-10T11:10:00.000Z'
+        WHERE id = ?
+      `).run(claim.id);
+      database.prepare(`
+        UPDATE sync_schedules
+        SET lease_owner = 'worker-b',
+            lease_expires_at = '2026-01-10T11:10:00.000Z'
+        WHERE active_run_id = ?
+      `).run(claim.id);
+
+      await vi.advanceTimersByTimeAsync(400);
+      await expect(running).resolves.toEqual({
+        status: 'LEASE_LOST',
+        processName: definition.processName,
+        runId: claim.id,
+      });
+      expect(signalWasAborted).toBe(true);
+      expect(database.prepare(`
+        SELECT phase, lease_owner
+        FROM sync_runs
+        WHERE id = ?
+      `).get(claim.id)).toEqual({
+        phase: 'POLLING',
+        lease_owner: 'worker-b',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('renews the lease while contribution processing remains active', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-10T11:01:00.000Z'));
+      const database = initializeDatabase(':memory:');
+      databases.push(database);
+      const service = new SyncScheduleService(database);
+      const definition = {
+        processName: 'cohesive-heartbeat-renewal',
+        sourceSystem: 'source',
+        recurrence: { type: 'hourly' as const, minute: 0 },
+        timeZone: 'UTC',
+      };
+      service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+      let finish!: () => void;
+      const processing = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      const running = service.advance(definition, {
+        owner: 'worker-a',
+        clock: () => new Date(),
+        leaseDurationMs: 1_000,
+        processClaim: async (claim) => {
+          await processing;
+          return await publishProcessingEvidence(
+            database,
+            claim,
+            'heartbeat-renewal-poll',
+          );
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1_200);
+      const competingClaim = service.claimDue(definition.processName, {
+        owner: 'worker-b',
+        now: new Date(),
+        leaseDurationMs: 1_000,
+      });
+      finish();
+
+      await expect(running).resolves.toMatchObject({
+        status: 'ACTIONS_READY',
+      });
+      expect(competingClaim).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reclaims an expired lease on the existing durable occurrence', () => {
