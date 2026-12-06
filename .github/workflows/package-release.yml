@@ -49,11 +49,19 @@ jobs:
         run: |
           set -euo pipefail
 
-          version=$(npm pkg get version | tr -d '"')
-          engine_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-engine | tr -d '"')
-          baseline_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-baseline | tr -d '"')
-          initializer_version=$(npm pkg get version --workspace @niceandjunky/create-bridgekit-project | tr -d '"')
-          client_version=$(npm pkg get version --workspace @niceandjunky/bridgekit-example | tr -d '"')
+          get_version() {
+            npm pkg get version "$@" | node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              const data = JSON.parse(readFileSync(0, "utf8"));
+              process.stdout.write(typeof data === "string" ? data : Object.values(data)[0]);
+            '
+          }
+
+          version=$(get_version)
+          engine_version=$(get_version --workspace @niceandjunky/bridgekit-engine)
+          baseline_version=$(get_version --workspace @niceandjunky/bridgekit-baseline)
+          initializer_version=$(get_version --workspace @niceandjunky/create-bridgekit-project)
+          client_version=$(get_version --workspace @niceandjunky/bridgekit-example)
 
           for package_version in "$engine_version" "$baseline_version" "$initializer_version" "$client_version"; do
             if [[ "$package_version" != "$version" ]]; then
