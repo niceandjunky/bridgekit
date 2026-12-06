@@ -166,6 +166,12 @@ Run.
 
 ## Bootstrap commands
 
+Follow the [Sync Bootstrap operator
+runbook](./runtime.md#sync-bootstrap-operator-runbook) for workflow order from
+initial inspection through terminal Action Delivery observation. This
+reference remains authoritative for each command's options, confirmation, JSON,
+and exit behavior.
+
 Bootstrap command output contains identifiers, counts, and state. It does not
 print raw Employee or external System payloads.
 
@@ -207,7 +213,8 @@ includes `WAIT_FOR_WORKER` guidance: the start transition is complete, an
 existing worker owns polling, and the CLI did not poll inline. The guidance
 contains the exact `bootstrap status` command for the same run and identifies
 the expected next review-ready or failure phases. Poll `status` until that
-phase changes; running `bootstrap start` again is not recovery behavior.
+phase changes at `PROCESSING_INTERVAL_SECONDS` (10 seconds by default); running
+`bootstrap start` again is not recovery behavior.
 
 After activation, `status` includes `triggerId`, `actionCount`, `actionCounts`,
 and `deliveryStatus`. The `actionCounts` object always reports `pending`,
@@ -271,7 +278,9 @@ Destination-only `UNMANAGED` outcome is labeled as proposed; an explicitly
 classified case is no longer labeled proposed. Every case also has a stable
 `caseGroupId`. Cases that describe the same Source-to-Destination pairing from
 opposite System perspectives share that group ID, while remaining distinct case
-records.
+records. Resolve mapping conflicts from the explicit Source-to-Destination
+pairing summary, not by inferring Source or Destination roles from candidate
+IDs or case-group membership.
 
 ```bash
 npm run sync --workspace @niceandjunky/bridgekit-example -- \
@@ -392,7 +401,9 @@ It uses the same required and optional options as `bootstrap approve`.
 ### `bootstrap classify`
 
 Classify a Destination-only record. The only Current classification is
-`UNMANAGED`.
+`UNMANAGED`. An OPEN Destination-only `UNMANAGED` case is proposed until this
+command explicitly records the classification; it is not a completed Bootstrap
+Review Decision merely because the proposal is present.
 
 ```bash
 npm run sync --workspace @niceandjunky/bridgekit-example -- \
@@ -472,8 +483,10 @@ materialized in one Engine-owned transaction. Action Delivery can still be
 `PENDING`, `FAILED`, or require worker retry. Re-run `bootstrap status` for the
 same run to observe the persisted Trigger ID, total and per-status Action
 counts, and aggregate delivery status until delivery reaches a terminal state.
-The successful activation result and a successful delivery result are separate
-milestones.
+Poll at `PROCESSING_INTERVAL_SECONDS` (10 seconds by default) and use the exact
+status command returned for the run. The successful Bootstrap Activation
+result, Bootstrap Review Approval or Classification, and terminal Action
+Delivery result are separate milestones.
 
 ## Review safety
 
