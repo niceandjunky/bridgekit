@@ -140,6 +140,12 @@ beforeAll(() => {
       type SyncBootstrapOperatorCommand,
       type SyncBootstrapOperatorPersistence,
     } from '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error Removed with the method-specific operator contract.
+    import type { SyncBootstrapCommandOptions } from
+      '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error Removed with the method-specific operator contract.
+    import type { SyncBootstrapInspectionOptions } from
+      '@niceandjunky/bridgekit-engine';
 
     const contribution = defineHostContribution({
       systems: [{
@@ -189,6 +195,20 @@ beforeAll(() => {
       },
     } satisfies SyncBootstrapOperatorPersistence;
     const operator = new SyncBootstrapOperatorService(operatorPersistence);
+    type Equal<Left, Right> =
+      (<Value>() => Value extends Left ? 1 : 2) extends
+        (<Value>() => Value extends Right ? 1 : 2)
+        ? true
+        : false;
+    type Assert<Condition extends true> = Condition;
+    type SyncBootstrapOperatorContractIsUnified = Assert<
+      Equal<keyof SyncBootstrapOperatorService, 'execute'>
+    >;
+    const syncBootstrapOperatorContractIsUnified:
+      SyncBootstrapOperatorContractIsUnified = true;
+    if (!syncBootstrapOperatorContractIsUnified) {
+      throw new Error('Bootstrap operator contract is not unified');
+    }
     const operatorValue = requireSyncBootstrapOperatorResult(
       operator.execute(command),
     );

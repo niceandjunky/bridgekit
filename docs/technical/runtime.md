@@ -242,9 +242,9 @@ Programmatic callers use the same Engine-owned command path:
 refresh, approve, reject, target-only classification, and activation commands.
 The public boundary validates command payloads with Zod. It returns
 command-tagged success results or explicit semantic failure kinds.
-The method-specific operator methods remain compatibility delegates over this
-interface. Client Project helpers delegate to it without recomputing lifecycle
-state, while CLI parsing and output formatting stay in the adapter.
+`execute` is the only public operator entry point. Client Project helpers
+delegate to it without recomputing lifecycle state, while CLI parsing and output
+formatting stay in the adapter.
 
 ### Apply and verify Bootstrap activation
 

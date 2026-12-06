@@ -440,9 +440,14 @@ describe('SyncBootstrapOperatorService', () => {
       );
     `);
     const service = new SyncBootstrapOperatorService(database.sync);
-    const status = service.getStatus('orders-to-fulfillment', {
+    const outcome = service.execute({
+      kind: 'STATUS',
+      processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-old',
     });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw new Error(outcome.message);
+    const status = outcome.result;
 
     expect(status).toMatchObject({
       bootstrapRunId: 'run-old',
@@ -485,12 +490,16 @@ describe('SyncBootstrapOperatorService', () => {
     `);
     const service = new SyncBootstrapOperatorService(database.sync);
 
-    expect(() => service.getStatus('orders-to-fulfillment', {
+    expect(service.execute({
+      kind: 'STATUS',
+      processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-other',
-    })).toThrow(
-      'Bootstrap run run-other belongs to inventory-to-warehouse, ' +
-        'not orders-to-fulfillment',
-    );
+    })).toMatchObject({
+      ok: false,
+      message:
+        'Bootstrap run run-other belongs to inventory-to-warehouse, ' +
+          'not orders-to-fulfillment',
+    });
     database.close();
   });
 
@@ -614,17 +623,30 @@ describe('SyncBootstrapOperatorService', () => {
     `);
     const service = new SyncBootstrapOperatorService(database.sync);
 
-    await expect(service.refresh('orders-to-fulfillment', 'source', {
+    await expect(service.execute({
+      kind: 'REFRESH',
+      processName: 'orders-to-fulfillment',
+      snapshot: 'source',
       bootstrapRunId: 'run-old',
-    })).rejects.toThrow(/not the latest/);
+    })).resolves.toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/not the latest/),
+    });
 
     database.prepare(`
       UPDATE sync_bootstrap_runs
       SET status = 'SUCCESS'
       WHERE id = 'run-latest'
     `).run();
-    await expect(service.refresh('orders-to-fulfillment', 'target'))
-      .rejects.toThrow(/SUCCESS.*cannot be refreshed/);
+    await expect(service.execute({
+      kind: 'REFRESH',
+      processName: 'orders-to-fulfillment',
+      snapshot: 'target',
+    })).resolves.toMatchObject({
+      ok: false,
+      kind: 'INVALID_PHASE',
+      message: expect.stringMatching(/SUCCESS.*cannot be refreshed/),
+    });
     database.close();
   });
 });
@@ -681,11 +703,23 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     });
     const service = new SyncBootstrapOperatorService(persistence);
 
-    const status = service.getStatus('orders-to-fulfillment');
-    const cases = service.listCases('orders-to-fulfillment');
+    const statusOutcome = service.execute({
+      kind: 'STATUS',
+      processName: 'orders-to-fulfillment',
+    });
+    const casesOutcome = service.execute({
+      kind: 'CASES',
+      processName: 'orders-to-fulfillment',
+    });
     persistence.close();
     persistence.close();
 
+    expect(statusOutcome.ok).toBe(true);
+    expect(casesOutcome.ok).toBe(true);
+    if (!statusOutcome.ok) throw new Error(statusOutcome.message);
+    if (!casesOutcome.ok) throw new Error(casesOutcome.message);
+    const status = statusOutcome.result;
+    const cases = casesOutcome.result;
     expect(status.bootstrapRunId).toBe('run-latest');
     expect(status.schedule).toEqual({
       registered: true,
@@ -766,8 +800,13 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     });
     const service = new SyncBootstrapOperatorService(persistence);
 
-    expect(() => service.listCases('orders-to-fulfillment'))
-      .toThrow(/Review case case-bad.*malformed/);
+    expect(service.execute({
+      kind: 'CASES',
+      processName: 'orders-to-fulfillment',
+    })).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/Review case case-bad.*malformed/),
+    });
     persistence.close();
   });
 
