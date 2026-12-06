@@ -148,6 +148,10 @@ export type TarPersistence = {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+class BootstrapActivationEvidenceAgeError extends Error {
+  public override readonly name = 'BootstrapActivationEvidenceAgeError';
+}
+
 export interface PersistenceRunResult {
   changes: number;
   lastInsertRowid: number | bigint;
@@ -2291,13 +2295,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             now: command.now,
           });
         } catch (error) {
-          if (
-            error instanceof Error &&
-            error.message ===
-              'Bootstrap activation exceeds the snapshot maximum age'
-          ) {
+          if (error instanceof BootstrapActivationEvidenceAgeError) {
             throw new SyncPersistenceCommandError(
-              'STALE_EVIDENCE',
+              'OVER_AGE_EVIDENCE',
               error.message,
               { cause: error },
             );
@@ -4857,7 +4857,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             input.maximumSnapshotAgeMs
         )
       ) {
-        throw new Error(
+        throw new BootstrapActivationEvidenceAgeError(
           'Bootstrap activation exceeds the snapshot maximum age',
         );
       }

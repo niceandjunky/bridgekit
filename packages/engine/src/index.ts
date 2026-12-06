@@ -179,6 +179,7 @@ export type {
 } from './persistence/database.js';
 
 export {
+  requireSyncBootstrapOperatorResult,
   SyncBootstrapOperatorService,
 } from './sync/bootstrap-operator.js';
 export type * from './sync/bootstrap-operator.js';

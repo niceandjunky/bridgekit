@@ -65,6 +65,7 @@ const publicRuntimeExports = [
   'openSyncPersistence',
   'parseObservationMetadata',
   'registerActionOperationContributions',
+  'requireSyncBootstrapOperatorResult',
   'registerProcessReactionContributions',
   'runEntityPersistenceMigrations',
   'serializableActionOperationContractSchema',
@@ -132,8 +133,12 @@ beforeAll(() => {
     import {
       defineEngineConfiguration,
       defineHostContribution,
+      requireSyncBootstrapOperatorResult,
+      SyncBootstrapOperatorService,
       createEngine,
       type EngineConfigurationInput,
+      type SyncBootstrapOperatorCommand,
+      type SyncBootstrapOperatorPersistence,
     } from '@niceandjunky/bridgekit-engine';
 
     const contribution = defineHostContribution({
@@ -143,6 +148,53 @@ beforeAll(() => {
         role: 'source',
       }],
     });
+    const command = {
+      kind: 'STATUS',
+      processName: 'orders-to-fulfillment',
+    } satisfies SyncBootstrapOperatorCommand;
+    const operatorPersistence = {
+      inspectBootstrap: () => ({
+        revision: 'revision-1',
+        bootstrapRunId: 'run-1',
+        processName: 'orders-to-fulfillment',
+        phase: 'AWAITING_REVIEW',
+        syncRunId: 'sync-1',
+        startedAt: '2026-01-10 01:00:00',
+        completedAt: undefined,
+        errorMessage: undefined,
+        sourceSystemId: 'orders',
+        targetSystemId: 'fulfillment',
+        sourceSnapshotId: 'source-1',
+        targetSnapshotId: 'target-1',
+        reviewCounts: { current: 0, open: 0, resolved: 0 },
+        cases: [],
+        schedule: {
+          registered: true,
+          enabled: true,
+          nextDueAt: undefined,
+          wasEnabledBeforeBootstrap: true,
+        },
+      }),
+      reviewBootstrapPairing: () => {
+        throw new Error('not used');
+      },
+      classifyBootstrapTargetOnly: () => {
+        throw new Error('not used');
+      },
+      activateBootstrap: () => {
+        throw new Error('not used');
+      },
+      refreshBootstrap: async () => {
+        throw new Error('not used');
+      },
+    } satisfies SyncBootstrapOperatorPersistence;
+    const operator = new SyncBootstrapOperatorService(operatorPersistence);
+    const operatorValue = requireSyncBootstrapOperatorResult(
+      operator.execute(command),
+    );
+    if (operatorValue.bootstrapRunId !== 'run-1') {
+      throw new Error('Bootstrap operator command failed');
+    }
 
     const input: EngineConfigurationInput = {
       policy: {

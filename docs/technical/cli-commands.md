@@ -163,6 +163,12 @@ Run.
 Bootstrap command output contains identifiers, counts, and state. It does not
 print raw Employee or external System payloads.
 
+The CLI is a presentation adapter over `SyncBootstrapOperatorService.execute`.
+It submits one typed status, cases, refresh, pairing review, target-only
+classification, or activation command and preserves the Engine's tagged
+semantic outcome. Human-readable and JSON output include the same result;
+argument parsing and presentation do not reinterpret Bootstrap state.
+
 Unless `--bootstrap-run-id <id>` is supplied, `status` and `cases` select the
 latest run for the named process. Refresh, review, and apply operate on a
 selected current run and reject a historical or stale selection. Inspect the
@@ -371,9 +377,18 @@ Optional options:
 
 Apply fails closed for unresolved cases, stale revision or snapshot IDs,
 over-age evidence, an inapplicable phase, or a run that is not the latest active
-Bootstrap Run. A successful result means the approved aggregate and TAR Trigger
-were durably materialized. Action Delivery can still be `PENDING`, `FAILED`, or
-require worker retry.
+Bootstrap Run. The typed operator outcomes distinguish `MISSING_RUN`,
+`INVALID_COMMAND`, `STALE_REVISION`, `STALE_EVIDENCE`, `OVER_AGE_EVIDENCE`,
+`UNRESOLVED_REVIEW`, `INVALID_PHASE`, and `UNKNOWN_FAILURE`; the CLI maps
+every failed outcome to a non-zero exit and includes its `failure` tag in JSON
+output. Unknown failures retain their original message and error rather than
+becoming a successful or zero-change result.
+
+A successful activation result means the approved aggregate and durable TAR
+Trigger are present, includes the Action count, source and target snapshot
+IDs, delivery status, and restored schedule, and means those values were
+materialized in one Engine-owned transaction. Action Delivery can still be
+`PENDING`, `FAILED`, or require worker retry.
 
 ## Review safety
 

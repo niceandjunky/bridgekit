@@ -8,6 +8,7 @@ import type {
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
+  requireSyncBootstrapOperatorResult,
   SyncBootstrapOperatorService,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -31,15 +32,15 @@ export function approveBootstrapMapping(
   expectedRevision?: string,
 ): BootstrapMappingDecisionResult {
   const { bootstrapRunId, ...intent } = input;
-  return new SyncBootstrapOperatorService(database.sync)
-    .approvePairing(
-      PROCESS_NAME,
-      intent,
-      {
-        bootstrapRunId,
-        ...(expectedRevision === undefined ? {} : { expectedRevision }),
-      },
-    );
+  return requireSyncBootstrapOperatorResult(
+    new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'APPROVE_PAIRING',
+      processName: PROCESS_NAME,
+      input: intent,
+      bootstrapRunId,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    }),
+  ).review;
 }
 
 export function rejectBootstrapPairing(
@@ -48,15 +49,15 @@ export function rejectBootstrapPairing(
   expectedRevision?: string,
 ): BootstrapMappingDecisionResult {
   const { bootstrapRunId, ...intent } = input;
-  return new SyncBootstrapOperatorService(database.sync)
-    .rejectPairing(
-      PROCESS_NAME,
-      intent,
-      {
-        bootstrapRunId,
-        ...(expectedRevision === undefined ? {} : { expectedRevision }),
-      },
-    );
+  return requireSyncBootstrapOperatorResult(
+    new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'REJECT_PAIRING',
+      processName: PROCESS_NAME,
+      input: intent,
+      bootstrapRunId,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    }),
+  ).review;
 }
 
 export function classifyBootstrapTargetOnly(
@@ -65,15 +66,15 @@ export function classifyBootstrapTargetOnly(
   expectedRevision?: string,
 ): void {
   const { bootstrapRunId, ...intent } = input;
-  new SyncBootstrapOperatorService(database.sync)
-    .classifyTargetOnly(
-      PROCESS_NAME,
-      intent,
-      {
-        bootstrapRunId,
-        ...(expectedRevision === undefined ? {} : { expectedRevision }),
-      },
-    );
+  requireSyncBootstrapOperatorResult(
+    new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'CLASSIFY_TARGET_ONLY',
+      processName: PROCESS_NAME,
+      input: intent,
+      bootstrapRunId,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    }),
+  );
 }
 
 export function activateBootstrapReview(
@@ -82,15 +83,15 @@ export function activateBootstrapReview(
   expectedRevision?: string,
 ): ActivatedBootstrapReview {
   const { bootstrapRunId, ...intent } = input;
-  const result = new SyncBootstrapOperatorService(database.sync)
-    .activate(
-      PROCESS_NAME,
-      intent,
-      {
-        bootstrapRunId,
-        ...(expectedRevision === undefined ? {} : { expectedRevision }),
-      },
-    );
+  const result = requireSyncBootstrapOperatorResult(
+    new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'ACTIVATE',
+      processName: PROCESS_NAME,
+      input: intent,
+      bootstrapRunId,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    }),
+  );
   return {
     bootstrapRunId: result.bootstrapRunId,
     status: result.status,

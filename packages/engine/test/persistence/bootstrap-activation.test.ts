@@ -355,7 +355,7 @@ describe('Sync Bootstrap activation persistence', () => {
     `).get()).toEqual({ count: 0 });
   });
 
-  it('reports over-aged activation evidence as stale', () => {
+  it('reports over-aged activation evidence explicitly', () => {
     const database = initializeDatabase(
       ':memory:',
       undefined,
@@ -386,7 +386,7 @@ describe('Sync Bootstrap activation persistence', () => {
       maximumSnapshotAgeMs: 0,
       now: new Date(Date.now() + 120_000),
     })).toThrowError(expect.objectContaining({
-      code: 'STALE_EVIDENCE',
+      code: 'OVER_AGE_EVIDENCE',
     }));
   });
 

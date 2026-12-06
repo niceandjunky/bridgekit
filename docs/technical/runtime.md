@@ -237,6 +237,15 @@ snapshot IDs, reviewer, and reason. The Operator Service always submits an
 authoritative inspection revision. Supply the displayed `--revision` when the
 command must also prove it was based on that earlier terminal inspection.
 
+Programmatic callers use the same Engine-owned command path:
+`SyncBootstrapOperatorService.execute` accepts typed Bootstrap status, cases,
+refresh, approve, reject, target-only classification, and activation commands.
+The public boundary validates command payloads with Zod. It returns
+command-tagged success results or explicit semantic failure kinds.
+The method-specific operator methods remain compatibility delegates over this
+interface. Client Project helpers delegate to it without recomputing lifecycle
+state, while CLI parsing and output formatting stay in the adapter.
+
 ### Apply and verify Bootstrap activation
 
 Apply is a state-changing activation command and therefore requires
@@ -258,7 +267,11 @@ Apply fails for unresolved cases, stale revision or snapshots, over-age
 evidence, an invalid phase, or a historical run. A successful result proves the
 approved identities, mappings, desired state, activation Trigger, Actions, and
 schedule restoration were durably materialized in the Engine-owned transaction.
-It does not prove external Action Delivery succeeded.
+It cannot report activation success unless the durable Trigger, Action count,
+delivery status, source and target snapshot IDs, and schedule data are all
+present. Unknown failures remain observable and are not converted into
+successful or zero-change outcomes. Success does not prove external Action
+Delivery succeeded.
 
 Inspect the Bootstrap result until delivery reports `PENDING`, `SUCCESS`, or
 `FAILED` through normal worker processing. Then inspect the resulting schedule

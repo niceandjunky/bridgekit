@@ -1354,6 +1354,26 @@ describe('Bootstrap CLI', () => {
       .toContain('No hr-employees-learning Bootstrap run exists yet');
   });
 
+  it('preserves semantic failure tags in JSON output', async () => {
+    const { databasePath, database } = createFileDatabase();
+    database.close();
+    const { io, stdout, stderr } = createIo();
+
+    const exitCode = await runBootstrapCli(
+      ['status', '--json'],
+      cliEnv(databasePath),
+      io,
+    );
+
+    expect(exitCode).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(JSON.parse(stderr[0] ?? '{}')).toMatchObject({
+      ok: false,
+      command: 'bootstrap status',
+      failure: 'MISSING_RUN',
+    });
+  });
+
   it('fails actionably on malformed Bootstrap data', async () => {
     const { databasePath, database } = createFileDatabase();
     insertBootstrapRun(database, { id: 'run-latest' });
