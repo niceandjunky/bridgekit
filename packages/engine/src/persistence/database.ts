@@ -36,6 +36,9 @@ import {
   migrateSyncScheduleBootstrapPolicy,
 } from './migrations/022_sync_schedule_bootstrap_policy.js';
 import {
+  migrateSyncScheduleRevision,
+} from './migrations/023_sync_schedule_revision.js';
+import {
   compareSourceVersions,
   parseObservationMetadata,
   sourceVersionFromObservation,
@@ -112,6 +115,7 @@ import type {
   SyncScheduleInspection,
   EnableSyncScheduleInput,
   DisableSyncScheduleInput,
+  UpdateSyncScheduleRecurrenceInput,
 } from '../contracts/sync-persistence.js';
 import {
   isSyncPersistenceContributionRegistration,
@@ -1321,6 +1325,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return new SyncScheduleService(this.#persistence).disable(
       input.processName,
     );
+  }
+
+  public updateSyncScheduleRecurrence(
+    input: UpdateSyncScheduleRecurrenceInput,
+  ): SyncScheduleInspection {
+    return new SyncScheduleService(this.#persistence).updateRecurrence(input);
   }
 
   public applyReconciliationContribution<
@@ -6309,6 +6319,11 @@ function runMigrations(
       version: 22,
       name: 'Persist Sync Schedule Bootstrap Policy',
       fn: migrateSyncScheduleBootstrapPolicy,
+    },
+    {
+      version: 23,
+      name: 'Persist Sync Schedule revision',
+      fn: migrateSyncScheduleRevision,
     },
   ];
 

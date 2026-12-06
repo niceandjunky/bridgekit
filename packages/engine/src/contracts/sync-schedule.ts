@@ -37,6 +37,7 @@ export interface SyncScheduleRegistration {
   sourceSystem: string;
   eventType: string;
   bootstrapPolicy: 'none' | 'required-once';
+  revision: string;
   recurrence: SyncRecurrence;
   timeZone: string;
   enabled: boolean;

@@ -12,6 +12,11 @@ import {
 import type {
   ManualSyncRunRequest,
   SyncScheduleInspection,
+  UpdateSyncScheduleRecurrenceInput,
+} from '../contracts/sync-persistence.js';
+import {
+  SyncPersistenceCommandError,
+  updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
 
 interface ScheduleRow {
@@ -19,6 +24,7 @@ interface ScheduleRow {
   source_system: string;
   event_type: string;
   bootstrap_policy: SyncScheduleRegistration['bootstrapPolicy'];
+  revision: number;
   recurrence: string;
   time_zone: string;
   enabled: number;
@@ -85,9 +91,17 @@ export class SyncScheduleService {
       this.database.prepare(`
         UPDATE sync_schedules
         SET bootstrap_policy = ?,
+            revision = revision + CASE
+              WHEN bootstrap_policy != ? THEN 1
+              ELSE 0
+            END,
             updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
-      `).run(definition.bootstrapPolicy, definition.processName);
+      `).run(
+        definition.bootstrapPolicy,
+        definition.bootstrapPolicy,
+        definition.processName,
+      );
       const bootstrapRequired = this.requiresBootstrap(definition.processName);
       this.database.prepare(`
         UPDATE sync_schedules
@@ -191,6 +205,7 @@ export class SyncScheduleService {
     const schedule = this.loadScheduleOrThrow(processName);
     return {
       processName: schedule.processName,
+      revision: schedule.revision,
       enabled: schedule.enabled,
       recurrence: schedule.recurrence,
       timeZone: schedule.timeZone,
@@ -207,6 +222,52 @@ export class SyncScheduleService {
         required: this.requiresBootstrap(processName),
       },
     };
+  }
+
+  public updateRecurrence(
+    input: UpdateSyncScheduleRecurrenceInput,
+  ): SyncScheduleInspection {
+    const command = updateSyncScheduleRecurrenceInputSchema.parse(input);
+    this.assertTimeZone(command.timeZone);
+    const now = command.now ?? new Date();
+
+    this.database.transaction(() => {
+      const schedule = this.loadScheduleOrThrow(command.processName);
+      if (schedule.revision !== command.expectedRevision) {
+        throw new SyncPersistenceCommandError(
+          'STALE_REVISION',
+          `Sync Schedule ${command.processName} has a stale revision`,
+        );
+      }
+      const recurrenceChanged =
+        JSON.stringify(schedule.recurrence) !==
+        JSON.stringify(command.recurrence);
+      const timeZoneChanged = schedule.timeZone !== command.timeZone;
+      if (!recurrenceChanged && !timeZoneChanged) {
+        return;
+      }
+      const nextDueAt = nextOccurrence(
+        command.recurrence,
+        command.timeZone,
+        now,
+      );
+      this.database.prepare(`
+        UPDATE sync_schedules
+        SET recurrence = ?,
+            time_zone = ?,
+            next_due_at = ?,
+            revision = revision + 1,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ?
+      `).run(
+        JSON.stringify(command.recurrence),
+        command.timeZone,
+        nextDueAt.toISOString(),
+        command.processName,
+      );
+    })();
+
+    return this.inspect(command.processName, now);
   }
 
   public disable(processName: string): SyncScheduleRegistration {
@@ -482,7 +543,7 @@ export class SyncScheduleService {
     const row = this.database.prepare(`
       SELECT process_name, source_system, event_type, recurrence, time_zone,
              bootstrap_policy, enabled, next_due_at, last_occurrence_at,
-             active_run_id
+             active_run_id, revision
       FROM sync_schedules
       WHERE process_name = ?
     `).get<ScheduleRow>(processName);
@@ -503,6 +564,16 @@ export class SyncScheduleService {
   ): SyncScheduleRegistration {
     this.loadScheduleOrThrow(processName);
     const bootstrapRequired = this.requiresBootstrap(processName);
+    const state = this.database.prepare(`
+      SELECT enabled, bootstrap_was_enabled
+      FROM sync_schedules
+      WHERE process_name = ?
+    `).get(processName) as {
+      enabled: number;
+      bootstrap_was_enabled: number | null;
+    };
+    const previousIntent = state.bootstrap_was_enabled ?? state.enabled;
+    const revisionIncrement = previousIntent === (enabled ? 1 : 0) ? 0 : 1;
     this.database.prepare(`
       UPDATE sync_schedules
       SET bootstrap_was_enabled = CASE
@@ -513,6 +584,7 @@ export class SyncScheduleService {
             WHEN ? THEN 0
             ELSE ?
           END,
+          revision = revision + ?,
           updated_at = CURRENT_TIMESTAMP
       WHERE process_name = ?
     `).run(
@@ -520,6 +592,7 @@ export class SyncScheduleService {
       enabled ? 1 : 0,
       bootstrapRequired ? 1 : 0,
       enabled ? 1 : 0,
+      revisionIncrement,
       processName,
     );
     return this.loadScheduleOrThrow(processName);
@@ -531,6 +604,7 @@ export class SyncScheduleService {
       sourceSystem: row.source_system,
       eventType: row.event_type,
       bootstrapPolicy: row.bootstrap_policy,
+      revision: String(row.revision),
       recurrence: JSON.parse(row.recurrence) as SyncRecurrence,
       timeZone: row.time_zone,
       enabled: row.enabled === 1,

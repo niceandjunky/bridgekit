@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { MappingIntent } from './process-reaction.js';
-import type { ZodType } from 'zod';
+import { z, type ZodType } from 'zod';
 import type { ActionOperation } from './action-operation.js';
 import type {
   DesireActionIdentity,
@@ -14,6 +14,7 @@ import type {
   SyncRecurrence,
   SyncScheduleRegistration,
 } from './sync-schedule.js';
+import { syncRecurrenceSchema } from './sync-schedule.js';
 
 export interface PollingRecord {
   id: string;
@@ -895,8 +896,21 @@ export interface DisableSyncScheduleInput {
   processName: string;
 }
 
+export const updateSyncScheduleRecurrenceInputSchema = z.object({
+  processName: z.string().min(1),
+  recurrence: syncRecurrenceSchema,
+  timeZone: z.string().min(1),
+  expectedRevision: z.string().min(1),
+  now: z.date().optional(),
+});
+
+export type UpdateSyncScheduleRecurrenceInput = z.infer<
+  typeof updateSyncScheduleRecurrenceInputSchema
+>;
+
 export interface SyncScheduleInspection {
   processName: string;
+  revision: string;
   enabled: boolean;
   recurrence: SyncRecurrence;
   timeZone: string;
@@ -1081,6 +1095,9 @@ export interface SyncPersistenceModule {
   disableSyncSchedule(
     input: DisableSyncScheduleInput,
   ): SyncScheduleRegistration;
+  updateSyncScheduleRecurrence(
+    input: UpdateSyncScheduleRecurrenceInput,
+  ): SyncScheduleInspection;
   requestManualSyncRun(
     input: RequestManualSyncRunInput,
   ): ManualSyncRunRequest;

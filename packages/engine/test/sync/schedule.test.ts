@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  initializeDatabase,
+  openSyncPersistence,
+} from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
 import {
@@ -224,6 +227,59 @@ describe('SyncScheduleService', () => {
       enabled: false,
       nextDueAt: initial.nextDueAt,
     });
+    expect(restarted.revision).not.toBe(initial.revision);
+  });
+
+  it('preserves persisted intent when a definition is re-registered', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-schedule-'));
+    directories.push(directory);
+    const databasePath = path.join(directory, 'app.db');
+    const definition = {
+      processName: 'authoritative-schedule',
+      sourceSystem: 'source',
+      recurrence: { type: 'hourly' as const, minute: 15 },
+      timeZone: 'UTC',
+      enabled: true,
+    };
+    const first = initializeDatabase(databasePath);
+    new SyncScheduleService(first).register(
+      definition,
+      new Date('2026-01-01T00:00:00.000Z'),
+    );
+    first.close();
+    const persistence = openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+    });
+    const updated = persistence.updateSyncScheduleRecurrence({
+      processName: definition.processName,
+      recurrence: { type: 'daily', localTime: '09:30' },
+      timeZone: 'America/New_York',
+      expectedRevision: persistence.inspectSyncSchedule({
+        processName: definition.processName,
+      }).revision,
+      now: new Date('2026-01-01T12:00:00.000Z'),
+    });
+    const disabled = persistence.disableSyncSchedule({
+      processName: definition.processName,
+    });
+    persistence.close();
+
+    const second = initializeDatabase(databasePath);
+    databases.push(second);
+    const restarted = new SyncScheduleService(second).register(
+      definition,
+      new Date('2026-01-02T12:00:00.000Z'),
+    );
+
+    expect(restarted).toMatchObject({
+      recurrence: { type: 'daily', localTime: '09:30' },
+      timeZone: 'America/New_York',
+      enabled: false,
+      nextDueAt: updated.nextDueAt,
+      revision: disabled.revision,
+    });
+    expect(disabled.revision).not.toBe(updated.revision);
   });
 
   it('blocks manual runs for every active Sync Bootstrap state', () => {
