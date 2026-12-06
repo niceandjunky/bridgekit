@@ -39,7 +39,6 @@ const publicRuntimeExports = [
   'ProcessReactionRegistry',
   'SyncBootstrapInspectionError',
   'SyncBootstrapOperatorService',
-  'SyncScheduleOperatorService',
   'SyncPersistenceCommandError',
   'canonicalEntityDefinitionSchema',
   'canonicalFieldSchema',
@@ -139,12 +138,22 @@ beforeAll(() => {
       type EngineConfigurationInput,
       type SyncBootstrapOperatorCommand,
       type SyncBootstrapOperatorPersistence,
+      type SyncPersistenceModule,
     } from '@niceandjunky/bridgekit-engine';
     // @ts-expect-error Removed with the method-specific operator contract.
     import type { SyncBootstrapCommandOptions } from
       '@niceandjunky/bridgekit-engine';
     // @ts-expect-error Removed with the method-specific operator contract.
     import type { SyncBootstrapInspectionOptions } from
+      '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error The schedule operator facade is no longer public.
+    import { SyncScheduleOperatorService } from
+      '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error Sync claim completion is Engine-internal.
+    import type { CompleteSyncClaimCommand } from
+      '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error Sync phase transitions are Engine-internal.
+    import type { SetSyncProcessPhaseCommand } from
       '@niceandjunky/bridgekit-engine';
 
     const contribution = defineHostContribution({
@@ -204,10 +213,22 @@ beforeAll(() => {
     type SyncBootstrapOperatorContractIsUnified = Assert<
       Equal<keyof SyncBootstrapOperatorService, 'execute'>
     >;
+    type SyncPersistenceLifecycleIsCohesive = Assert<Equal<
+      Extract<
+        keyof SyncPersistenceModule,
+        'advanceSyncProcess' | 'completeSyncClaim'
+      >,
+      never
+    >>;
     const syncBootstrapOperatorContractIsUnified:
       SyncBootstrapOperatorContractIsUnified = true;
     if (!syncBootstrapOperatorContractIsUnified) {
       throw new Error('Bootstrap operator contract is not unified');
+    }
+    const syncPersistenceLifecycleIsCohesive:
+      SyncPersistenceLifecycleIsCohesive = true;
+    if (!syncPersistenceLifecycleIsCohesive) {
+      throw new Error('Sync lifecycle port is not cohesive');
     }
     const operatorValue = requireSyncBootstrapOperatorResult(
       operator.execute(command),

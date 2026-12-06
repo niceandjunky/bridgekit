@@ -90,13 +90,17 @@ describe('employee Sync Bootstrap', () => {
   it('persists a dry-run report and blocks normal claims', async () => {
     const database = createDatabase();
     const schedules = new SyncScheduleService(database);
-    schedules.register({
+    const scheduleDefinition = {
       processName: 'hr-employees-learning',
       sourceSystem: 'hr',
-      bootstrapPolicy: 'required-once',
-      recurrence: { type: 'daily', localTime: '01:00' },
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'daily' as const, localTime: '01:00' },
       timeZone: 'UTC',
-    }, new Date('2026-01-10T00:00:00.000Z'));
+    };
+    schedules.register(
+      scheduleDefinition,
+      new Date('2026-01-10T00:00:00.000Z'),
+    );
 
     const report = await runEmployeeBootstrap({
       appDatabase: database,
@@ -212,11 +216,17 @@ describe('employee Sync Bootstrap', () => {
       report.sourcePollingRunId,
       report.targetPollingRunId,
     )).toEqual({ count: 5 });
-    expect(schedules.claimDue('hr-employees-learning', {
+    await expect(schedules.advance(scheduleDefinition, {
       owner: 'normal-worker',
       now: new Date('2026-01-10T02:00:00.000Z'),
-    })).toBeUndefined();
-    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(false);
+      processClaim: vi.fn(),
+    })).resolves.toEqual({
+      status: 'BOOTSTRAP_GATED',
+      processName: 'hr-employees-learning',
+    });
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'hr-employees-learning',
+    }).enabled).toBe(false);
     expect(database.prepare(`
       SELECT status, report
       FROM sync_bootstrap_runs
@@ -850,21 +860,29 @@ describe('employee Sync Bootstrap', () => {
       },
     });
     const schedules = new SyncScheduleService(database);
-    schedules.register({
+    const scheduleDefinition = {
       processName: 'hr-employees-learning',
       sourceSystem: 'hr',
-      bootstrapPolicy: 'required-once',
-      recurrence: { type: 'hourly', minute: 0 },
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
       timeZone: 'UTC',
-    }, new Date('2026-01-10T10:30:00.000Z'));
-
-    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
-      false,
+    };
+    schedules.register(
+      scheduleDefinition,
+      new Date('2026-01-10T10:30:00.000Z'),
     );
-    expect(schedules.claimDue('hr-employees-learning', {
+
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'hr-employees-learning',
+    }).enabled).toBe(false);
+    await expect(schedules.advance(scheduleDefinition, {
       owner: 'worker',
       now: new Date('2026-01-10T12:00:00.000Z'),
-    })).toBeUndefined();
+      processClaim: vi.fn(),
+    })).resolves.toEqual({
+      status: 'BOOTSTRAP_GATED',
+      processName: 'hr-employees-learning',
+    });
   });
 
   it('preserves an operator disable after bootstrap succeeds', async () => {
@@ -877,7 +895,9 @@ describe('employee Sync Bootstrap', () => {
       recurrence: { type: 'hourly', minute: 0 },
       timeZone: 'UTC',
     }, new Date('2026-01-10T10:30:00.000Z'));
-    schedules.disable('hr-employees-learning');
+    database.sync.disableSyncSchedule({
+      processName: 'hr-employees-learning',
+    });
 
     await runEmployeeBootstrap({
       appDatabase: database,
@@ -900,9 +920,9 @@ describe('employee Sync Bootstrap', () => {
       },
     });
 
-    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
-      false,
-    );
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'hr-employees-learning',
+    }).enabled).toBe(false);
   });
 
   it('preserves an operator disable made during bootstrap', async () => {
@@ -936,7 +956,9 @@ describe('employee Sync Bootstrap', () => {
       },
     });
 
-    schedules.disable('hr-employees-learning');
+    database.sync.disableSyncSchedule({
+      processName: 'hr-employees-learning',
+    });
     releaseEmployees([{
       id: 1,
       firstName: 'Ada',
@@ -949,13 +971,13 @@ describe('employee Sync Bootstrap', () => {
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
       maximumSnapshotAgeMs: 60_000,
-      reviewer: 'schedule-operator',
+      reviewer: 'bootstrap-reviewer',
       reason: 'Preserve the disable made during bootstrap.',
     });
 
-    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
-      false,
-    );
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'hr-employees-learning',
+    }).enabled).toBe(false);
   });
 
   it('activates through the Sync command module', async () => {
@@ -1093,16 +1115,20 @@ describe('employee Sync Bootstrap', () => {
       learning: { type: 'sqlite', connectionString: learningPath },
     } as const;
     const schedules = new SyncScheduleService(database);
-    schedules.register({
+    const scheduleDefinition = {
       processName: 'hr-employees-learning',
       sourceSystem: 'hr',
-      bootstrapPolicy: 'required-once',
-      recurrence: { type: 'hourly', minute: 0 },
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
       timeZone: 'UTC',
-    }, new Date('2026-01-10T10:30:00.000Z'));
-    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
-      false,
+    };
+    schedules.register(
+      scheduleDefinition,
+      new Date('2026-01-10T10:30:00.000Z'),
     );
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'hr-employees-learning',
+    }).enabled).toBe(false);
     await processSyncBootstrap(database, connections);
 
     const first = database.prepare(`
@@ -1137,12 +1163,16 @@ describe('employee Sync Bootstrap', () => {
       sync_run_id: first.sync_run_id,
       status: 'AWAITING_ACTIVATION',
     });
-    expect(schedules.getSchedule('hr-employees-learning')?.enabled).toBe(
-      false,
-    );
-    expect(schedules.claimDue('hr-employees-learning', {
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'hr-employees-learning',
+    }).enabled).toBe(false);
+    await expect(schedules.advance(scheduleDefinition, {
       owner: 'worker',
       now: new Date('2026-01-10T12:00:00.000Z'),
-    })).toBeUndefined();
+      processClaim: vi.fn(),
+    })).resolves.toEqual({
+      status: 'BOOTSTRAP_GATED',
+      processName: 'hr-employees-learning',
+    });
   });
 });

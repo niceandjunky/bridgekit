@@ -182,6 +182,10 @@ The command's exit confirms acceptance, not Sync Run or delivery completion.
 Disabled, Bootstrap-gated, missing, or already-active schedules are rejected
 without state changes.
 
+These commands call the public Sync Persistence schedule commands directly.
+The CLI owns confirmation and presentation only; schedule lifecycle
+advancement stays inside the Engine.
+
 ### Inspect Sync Bootstrap
 
 Select the latest Bootstrap Run for an explicit process:
@@ -360,15 +364,27 @@ ID. Null or blank HR manager references clear the Learning relationship, while
 a non-empty reference missing from the snapshot creates review only for that
 dependent Employee.
 
-### Sync Schedule claiming
+### Sync Schedule advancement
 
-Schedule registration creates a missing durable schedule state with its next
-future IANA wall-clock boundary. The scheduling worker atomically coalesces due
-slots and creates at most one scheduled Trigger and Sync Run per process and
-occurrence. Claims use renewable owner leases: failures release the occurrence
-for retry, and expired leases resume the same durable run. Enable, disable, and
-run-now operations never create a second active occurrence. Schedule claims are
-Current. A schedule may declare `bootstrapPolicy: none | required-once`;
+Schedule registration creates missing durable schedule state with its next
+future IANA wall-clock boundary. Afterward, persisted recurrence, time zone,
+enabled intent, and Bootstrap state are authoritative across restarts.
+Registration never overwrites operator recurrence or enablement edits. A
+revision-gated recurrence command recalculates `next_due_at` without changing an
+active Sync Run.
+
+The schedule worker performs one cohesive advancement call per definition.
+That call atomically coalesces due slots, applies the Bootstrap gate, creates or
+resumes at most one Trigger and Sync Run, and fences the owner lease. Polling,
+heartbeat renewal, phase changes, `ACTIONS_READY`, and retry release are
+private implementation steps of that operation rather than caller-composed
+Persistence methods. Its typed outcome distinguishes idle, Bootstrap-gated,
+downstream-active, retry-released, lease-lost, and actions-ready state.
+
+Failures release the occurrence for retry, while expired leases resume the
+same durable run. Enable, disable, and run-now operations never create a second
+active occurrence. A schedule may declare
+`bootstrapPolicy: none | required-once`;
 omitted policy defaults to `none`. `required-once` blocks claims until a
 successful Sync Bootstrap exists, while active Bootstrap Runs block claims
 regardless of policy. Registration reconciles persisted policy idempotently and
@@ -380,8 +396,8 @@ consumes its claim with an HR-only snapshot. Its aggregate reconciliation,
 Sync Process, and absence-finalization operations enter through registered,
 typed contributions; each returns semantic state and durable invariants verified
 by the one Sync persistence module. Duplicate-safe reconciliation
-completes a run as `COMPLETE` or `PARTIAL` according to planned Actions and
-manual-review outcomes.
+reaches `ACTIONS_READY`; independent downstream processing and Action Delivery
+complete the run as `COMPLETE`, `PARTIAL`, or `FAILED`.
 
 ### Trigger Processing
 

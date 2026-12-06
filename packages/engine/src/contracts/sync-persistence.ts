@@ -401,19 +401,6 @@ export interface CompleteReconciliationCommand {
   };
 }
 
-export interface CompleteSyncClaimCommand {
-  kind: 'COMPLETE_SYNC_CLAIM';
-  syncRunId: string;
-  leaseOwner: string;
-  leaseFenceAt?: string;
-  pollingRunId: string;
-  reconciliationRunId: string;
-  sourceSystemId: string;
-  targetSystemId: string;
-  entityId: string;
-  result: CompleteReconciliationCommand['result'];
-}
-
 export type SyncPersistenceContributionKind =
   | 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION'
   | 'APPLY_SYNC_PROCESS_CONTRIBUTION'
@@ -668,16 +655,6 @@ export interface FailReconciliationCommand {
   message: string;
 }
 
-export interface SetSyncProcessPhaseCommand {
-  kind: 'SET_SYNC_PROCESS_PHASE';
-  syncRunId: string;
-  leaseOwner: string;
-  leaseFenceAt?: string;
-  phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-  pollingRunId?: string;
-  reconciliationRunId?: string;
-}
-
 export interface RecordSyncProcessCommand extends RecordSyncProcessInput {
   kind: 'RECORD_SYNC_PROCESS';
 }
@@ -794,10 +771,8 @@ export type SyncPersistenceBootstrapCommand =
 export type SyncPersistenceLifecycleCommand =
   | BeginReconciliationCommand
   | CompleteReconciliationCommand
-  | CompleteSyncClaimCommand
   | ApplySyncContributionCommand
   | FailReconciliationCommand
-  | SetSyncProcessPhaseCommand
   | RecordSyncProcessCommand
   | CompleteSyncProcessCommand
   | UpsertDesiredProjectionCommand
@@ -1216,12 +1191,6 @@ export interface SyncPersistenceModule {
   classifyBootstrapTargetOnly(
     input: Omit<ClassifySyncBootstrapTargetOnlyCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection;
-  advanceSyncProcess(
-    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-  completeSyncClaim(
-    input: Omit<CompleteSyncClaimCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
 }
 
 export interface SyncPersistenceConnection {

@@ -368,7 +368,7 @@ describe('SyncScheduleWorker', () => {
     expect(logger.error).toHaveBeenCalledOnce();
   });
 
-  it('requires completed reconciliation before actions are ready', async () => {
+  it('requires completed polling evidence before actions are ready', async () => {
     const { database, service } = createContext();
     service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
     const logger = {
@@ -379,42 +379,19 @@ describe('SyncScheduleWorker', () => {
       owner: 'worker-a',
       now: new Date('2026-01-10T11:01:00.000Z'),
       logger,
-      processClaim: async (claim) => {
-        database.exec(`
-          INSERT INTO systems (id, name, type)
-          VALUES ('worker-source', 'Worker Source', 'api')
-          ON CONFLICT(id) DO NOTHING;
-          INSERT INTO entities (id, name, zod_schema)
-          VALUES ('worker-entity', 'Worker Entity', '{}')
-          ON CONFLICT(id) DO NOTHING;
-        `);
-        await database.sync.acquirePolling({
-          pollingRunId: 'actions-worker-poll',
-          system: {
-            id: 'worker-source',
-            name: 'Worker Source',
-            connectionType: 'api',
-          },
-          entity: { id: 'worker-entity', name: 'Worker Entity', schema: {} },
-          syncRunId: claim.id,
-          failureName: 'Polling failed',
-          emptySnapshotMessage: 'Polling was empty',
-          allowEmptySnapshot: true,
-          loadRecords: async () => [],
-        });
-        database.sync.advanceSyncProcess({
-          syncRunId: claim.id,
-          leaseOwner: claim.leaseOwner,
-          phase: 'RECONCILING',
-          pollingRunId: 'actions-worker-poll',
-        });
-        database.sync.advanceSyncProcess({
-          syncRunId: claim.id,
-          leaseOwner: claim.leaseOwner,
-          phase: 'ACTIONS_READY',
-          pollingRunId: 'actions-worker-poll',
-        });
-      },
+      processClaim: async () => ({
+        pollingRunId: 'missing-actions-worker-poll',
+        reconciliation: {
+          sourceSystemId: 'worker-source',
+          targetSystemId: 'worker-target',
+          entityId: 'worker-entity',
+          matchedCount: 0,
+          unmappedCount: 0,
+          pendingManualReviewCount: 0,
+          status: 'SUCCESS',
+          policySatisfied: true,
+        },
+      }),
     });
 
     await expect(worker.run()).resolves.toBe(0);
@@ -564,26 +541,26 @@ describe('SyncScheduleWorker', () => {
 
     const result = worker.run();
     await vi.advanceTimersByTimeAsync(1_200);
-    const competingClaim = service.claimDue(definition.processName, {
+    const competing = service.advance(definition, {
       owner: 'worker-b',
       now: new Date(),
       leaseDurationMs: 1_000,
+      processClaim: vi.fn(),
+    });
+    await expect(competing).resolves.toEqual({
+      status: 'IDLE',
+      processName: definition.processName,
     });
     finish();
     await result;
     vi.useRealTimers();
-
-    expect(competingClaim).toBeUndefined();
   });
 
   it('aborts processing when it loses the durable lease', async () => {
     vi.useFakeTimers();
-    const { service } = createContext();
+    const { database, service } = createContext();
     service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
     vi.setSystemTime(new Date('2026-01-10T11:01:00.000Z'));
-    vi.spyOn(service, 'renewLease').mockImplementation(() => {
-      throw new Error('lease lost');
-    });
     let processAborted = false;
     const worker = new SyncScheduleWorker(service, [definition], {
       owner: 'worker-a',
@@ -601,6 +578,16 @@ describe('SyncScheduleWorker', () => {
     });
 
     const result = worker.run();
+    database.prepare(`
+      UPDATE sync_runs
+      SET lease_owner = 'worker-b',
+          lease_expires_at = '2026-01-10T11:06:00.000Z'
+    `).run();
+    database.prepare(`
+      UPDATE sync_schedules
+      SET lease_owner = 'worker-b',
+          lease_expires_at = '2026-01-10T11:06:00.000Z'
+    `).run();
     await vi.advanceTimersByTimeAsync(400);
     await result;
     vi.useRealTimers();

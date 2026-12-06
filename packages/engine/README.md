@@ -63,13 +63,15 @@ The package does not publish or support deep import paths.
   `normalisationPolicies`, `compareSourceVersions`,
   `parseObservationMetadata`, `sourceVersionFromObservation`,
   `AppClientError`.
-- **Sync operators:** `SyncBootstrapOperatorService` and
-  `SyncScheduleOperatorService`. Bootstrap callers submit typed status, cases,
+- **Sync operator:** `SyncBootstrapOperatorService`. Bootstrap callers submit
+  typed status, cases,
   refresh, approve, reject, target-only classification, or activation commands
   through `execute`. Successful outcomes are tagged by command; known failures
   distinguish invalid commands, missing runs, stale revisions and evidence,
   over-age evidence, unresolved review, and invalid phase, while unknown
   failures remain visible. `execute` is the only Bootstrap operator entry point.
+  Schedule commands use the public Sync Persistence module directly; schedule
+  claim and lease advancement stays private to the Engine.
 
 The package also exports the TypeScript types associated with Engine
 Configuration, Host Contribution, definitions, registries, Process Reactions,

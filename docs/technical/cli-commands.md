@@ -83,6 +83,10 @@ precondition, or ineligible operation into a success-shaped no-op.
 
 ## Schedule commands
 
+Schedule commands are a presentation boundary over the public Sync Persistence
+schedule operations. They do not construct a worker lease or compose claim,
+heartbeat, phase, or retry-release steps.
+
 ### `schedule inspect`
 
 Report enabled state, recurrence and time zone, due state, next due time, active

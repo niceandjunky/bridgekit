@@ -186,11 +186,6 @@ export {
 export type * from './sync/bootstrap-operator.js';
 
 export {
-  SyncScheduleOperatorService,
-} from './sync/schedule-operator.js';
-export type * from './sync/schedule-operator.js';
-
-export {
   syncRecurrenceSchema,
   syncScheduleDefinitionSchema,
 } from './contracts/sync-schedule.js';
