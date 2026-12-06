@@ -8,10 +8,30 @@ import {
   openSyncPersistence,
 } from '../../src/persistence/database.js';
 import { SyncPersistenceCommandError } from '../../src/contracts/sync-persistence.js';
+import type { SyncScheduleDefinition } from '../../src/contracts/sync-schedule.js';
 import { SyncScheduleOperatorService } from '../../src/sync/schedule-operator.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
 
 const directories: string[] = [];
+
+function openRegisteredSchedule(
+  definition: SyncScheduleDefinition,
+  registeredAt: Date,
+) {
+  const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
+  directories.push(directory);
+  const databasePath = path.join(directory, 'app.db');
+  const database = initializeDatabase(databasePath);
+  new SyncScheduleService(database).register(definition, registeredAt);
+  database.close();
+  return {
+    databasePath,
+    persistence: openSyncPersistence({
+      driver: 'sqlite',
+      connection: databasePath,
+    }),
+  };
+}
 
 afterEach(() => {
   for (const directory of directories.splice(0)) {
@@ -98,22 +118,13 @@ describe('Sync Schedule operator service', () => {
   });
 
   it('updates recurrence and time zone through Sync Persistence', () => {
-    const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
-    directories.push(directory);
-    const databasePath = path.join(directory, 'app.db');
-    const database = initializeDatabase(databasePath);
-    new SyncScheduleService(database).register({
+    const { persistence } = openRegisteredSchedule({
       processName: 'accounts-hourly',
       sourceSystem: 'accounts',
       recurrence: { type: 'hourly', minute: 15 },
       timeZone: 'UTC',
       enabled: true,
     }, new Date('2026-01-01T00:00:00.000Z'));
-    database.close();
-    const persistence = openSyncPersistence({
-      driver: 'sqlite',
-      connection: databasePath,
-    });
 
     try {
       const before = persistence.inspectSyncSchedule({
@@ -143,22 +154,13 @@ describe('Sync Schedule operator service', () => {
   });
 
   it('rejects a stale recurrence edit without changing schedule state', () => {
-    const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
-    directories.push(directory);
-    const databasePath = path.join(directory, 'app.db');
-    const database = initializeDatabase(databasePath);
-    new SyncScheduleService(database).register({
+    const { persistence } = openRegisteredSchedule({
       processName: 'accounts-hourly',
       sourceSystem: 'accounts',
       recurrence: { type: 'hourly', minute: 15 },
       timeZone: 'UTC',
       enabled: true,
     }, new Date('2026-01-01T00:00:00.000Z'));
-    database.close();
-    const persistence = openSyncPersistence({
-      driver: 'sqlite',
-      connection: databasePath,
-    });
     const inspectionOptions = {
       processName: 'accounts-hourly',
       now: new Date('2026-01-01T00:20:00.000Z'),
@@ -188,22 +190,13 @@ describe('Sync Schedule operator service', () => {
   });
 
   it('validates recurrence and time zone without changing schedule state', () => {
-    const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
-    directories.push(directory);
-    const databasePath = path.join(directory, 'app.db');
-    const database = initializeDatabase(databasePath);
-    new SyncScheduleService(database).register({
+    const { persistence } = openRegisteredSchedule({
       processName: 'accounts-hourly',
       sourceSystem: 'accounts',
       recurrence: { type: 'hourly', minute: 15 },
       timeZone: 'UTC',
       enabled: true,
     }, new Date('2026-01-01T00:00:00.000Z'));
-    database.close();
-    const persistence = openSyncPersistence({
-      driver: 'sqlite',
-      connection: databasePath,
-    });
     const inspectionOptions = {
       processName: 'accounts-hourly',
       now: new Date('2026-01-01T00:20:00.000Z'),
@@ -231,35 +224,22 @@ describe('Sync Schedule operator service', () => {
   });
 
   it('preserves active occurrence and Trigger during a recurrence edit', () => {
-    const directory = mkdtempSync(path.join(tmpdir(), 'schedule-operator-'));
-    directories.push(directory);
-    const databasePath = path.join(directory, 'app.db');
-    const database = initializeDatabase(databasePath);
-    new SyncScheduleService(database).register({
+    const { databasePath, persistence } = openRegisteredSchedule({
       processName: 'accounts-daily',
       sourceSystem: 'accounts',
       recurrence: { type: 'daily', localTime: '01:00' },
       timeZone: 'UTC',
       enabled: true,
     }, new Date('2026-01-01T00:00:00.000Z'));
-    database.close();
-    const persistenceBeforeClose = openSyncPersistence({
-      driver: 'sqlite',
-      connection: databasePath,
-    });
-    const accepted = persistenceBeforeClose.requestManualSyncRun({
+    const accepted = persistence.requestManualSyncRun({
       processName: 'accounts-daily',
       requestedAt: new Date('2026-01-01T00:30:00.000Z'),
     });
-    persistenceBeforeClose.close();
     if (!accepted.accepted) {
+      persistence.close();
       throw new Error('Expected manual run to be accepted');
     }
 
-    const persistence = openSyncPersistence({
-      driver: 'sqlite',
-      connection: databasePath,
-    });
     try {
       const before = persistence.inspectSyncSchedule({
         processName: 'accounts-daily',
