@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { runCli } from './cli.js';
 
 export { generateProject } from './generator.js';
@@ -12,7 +13,8 @@ export type {
 
 if (
   process.argv[1] !== undefined &&
-  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url
+  realpathSync(path.resolve(process.argv[1]))
+    === realpathSync(fileURLToPath(import.meta.url))
 ) {
   runCli(process.argv.slice(2), {
     cwd: process.cwd(),

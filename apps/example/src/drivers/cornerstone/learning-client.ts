@@ -112,6 +112,7 @@ export class LearningApiDriver implements LearningClient {
         ...(externalId ? { externalId } : {}),
         transportMetadata: {
           transport: 'mock',
+          httpStatus: 200,
           body: { id: externalId, mock: true },
         },
       };
