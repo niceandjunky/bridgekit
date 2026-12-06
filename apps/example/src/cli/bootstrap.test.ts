@@ -435,6 +435,9 @@ describe('Bootstrap CLI', () => {
         phase: 'BOOTSTRAPPING',
         guidance: {
           action: 'WAIT_FOR_WORKER',
+          transitionComplete: true,
+          workerOwnsPolling: true,
+          inlinePolling: false,
           nextPhases: [
             'AWAITING_REVIEW',
             'AWAITING_ACTIVATION',
@@ -537,6 +540,12 @@ describe('Bootstrap CLI', () => {
           phase: 'BOOTSTRAPPING',
           guidance: {
             action: 'WAIT_FOR_WORKER',
+            message:
+              'Bootstrap start is complete; an existing worker owns ' +
+              'polling; the CLI did not poll inline.',
+            transitionComplete: true,
+            workerOwnsPolling: true,
+            inlinePolling: false,
             command:
               'sync bootstrap status --process hr-employees-learning ' +
               '--bootstrap-run-id worker-owned-bootstrap',

@@ -188,6 +188,10 @@ type BootstrapStatusGuidance =
     }
   | {
       action: 'WAIT_FOR_WORKER';
+      message: string;
+      transitionComplete: true;
+      workerOwnsPolling: true;
+      inlinePolling: false;
       command: string;
       nextPhases: readonly [
         'AWAITING_REVIEW',
@@ -199,6 +203,10 @@ type BootstrapStatusGuidance =
 type PresentedBootstrapStatus = SyncBootstrapStatus & {
   guidance?: BootstrapStatusGuidance;
 };
+
+const WAIT_FOR_WORKER_MESSAGE =
+  'Bootstrap start is complete; an existing worker owns polling; ' +
+  'the CLI did not poll inline.';
 
 function formatBootstrapStatus(status: PresentedBootstrapStatus): string {
   const lines = [
@@ -258,8 +266,7 @@ function formatBootstrapStatus(status: PresentedBootstrapStatus): string {
     );
   } else if (status.guidance?.action === 'WAIT_FOR_WORKER') {
     lines.push(
-      '  Operator guidance: Bootstrap start is complete; an existing ' +
-        'worker owns polling; the CLI did not poll inline.',
+      `  Operator guidance: ${status.guidance.message}`,
       `  Operator action:  ${status.guidance.command}`,
       `  Next phases:      ${status.guidance.nextPhases.join(', ')}`,
     );
@@ -287,6 +294,10 @@ function presentBootstrapStatus(
       ...status,
       guidance: {
         action: 'WAIT_FOR_WORKER',
+        message: WAIT_FOR_WORKER_MESSAGE,
+        transitionComplete: true,
+        workerOwnsPolling: true,
+        inlinePolling: false,
         command: formatBootstrapStatusCommand(
           status.processName,
           status.bootstrapRunId,
@@ -314,8 +325,7 @@ function formatBootstrapStart(
   ];
   if (result.guidance?.action === 'WAIT_FOR_WORKER') {
     lines.push(
-      '  Operator guidance: Bootstrap start is complete; an existing ' +
-        'worker owns polling; the CLI did not poll inline.',
+      `  Operator guidance: ${result.guidance.message}`,
       `  Operator action:  ${result.guidance.command}`,
       `  Next phases:      ${result.guidance.nextPhases.join(', ')}`,
     );
