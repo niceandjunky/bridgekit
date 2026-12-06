@@ -336,6 +336,13 @@ One durable occurrence of Sync Bootstrap. It associates the compared source
 and destination evidence, the resulting review cases and decisions, and the final
 activation outcome for one Sync Process.
 
+### Bootstrap Start
+
+The explicit operator authorization for one Sync Bootstrap Run to acquire its
+source and Destination System evidence. Bootstrap Start admits compute and
+external polling; it does not approve review cases or activate the resulting
+baseline.
+
 ### Bootstrap Review Case
 
 One proposed association or exclusion that requires an operator judgement

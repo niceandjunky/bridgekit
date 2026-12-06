@@ -16,6 +16,7 @@
 - [ADR-0009](./0009-engine-systems-and-drivers-ownership.md): accepted Engine, Engine Baseline, Client Business, and Vendor Driver ownership, including coordinated package publication.
 - [ADR-0011](./0011-reusable-package-genericity.md): enforceable genericity of reusable Engine and Baseline package trees.
 - [ADR-0012](./0012-engine-owned-sync-lifecycle.md): Engine-owned Sync lifecycle commands, revision protection, transactional completion, and Client Project contributions.
+- [ADR-0013](./0013-operator-started-sync-bootstrap.md): explicit operator admission of Sync Bootstrap polling.
 
 ## Planned design
 
