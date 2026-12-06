@@ -202,7 +202,19 @@ Optional options:
 - `--json`
 
 When the selected phase is `AWAITING_START`, the output includes an actionable
-start command.
+start command. When the selected phase is `BOOTSTRAPPING`, the output instead
+includes `WAIT_FOR_WORKER` guidance: the start transition is complete, an
+existing worker owns polling, and the CLI did not poll inline. The guidance
+contains the exact `bootstrap status` command for the same run and identifies
+the expected next review-ready or failure phases. Poll `status` until that
+phase changes; running `bootstrap start` again is not recovery behavior.
+
+After activation, `status` includes the durable Trigger ID, total Action count,
+per-status Action counts, and aggregate delivery status. These fields provide
+one operator-safe summary from durable Action creation through worker delivery.
+`PENDING` means activation persisted work for a later delivery attempt;
+`SUCCESS` means the recorded Actions completed successfully; `FAILED` keeps the
+failure visible for normal worker recovery and diagnosis.
 
 ### `bootstrap start`
 
@@ -241,12 +253,17 @@ as one document:
 Start fails closed with a tagged non-zero JSON failure for a missing,
 historical, stale-revision, concurrently changed, invalid-command, or
 wrong-phase request. It does not poll either System, invoke a Client Project
-contribution, or perform `BOOTSTRAPPING` work inline.
+contribution, or perform `BOOTSTRAPPING` work inline. A successful start
+returns actionable `BOOTSTRAPPING` guidance for subsequent `bootstrap status`
+inspection of the exact run.
 
 ### `bootstrap cases`
 
 List the selected run's current review cases, including state, reason, outcome,
-candidate record IDs, snapshot status, and proposal kind.
+candidate record IDs, snapshot status, and proposal kind. Every case also has a
+stable `caseGroupId`. Cases that describe the same Source-to-Destination
+pairing from opposite System perspectives share that group ID, while remaining
+distinct case records.
 
 ```bash
 npm run sync --workspace @niceandjunky/bridgekit-example -- \
@@ -338,6 +355,12 @@ Optional options:
 - `--bootstrap-run-id <id>`
 - `--revision <revision>`
 - `--json`
+
+A successful approval or rejection reports `resolvedCaseCount`. This count can
+be greater than one when the exact pairing decision resolves multiple linked
+case records in the same group; it is a resolution summary, not permission to
+approve additional candidate pairings. Multi-candidate cases still require at
+most one approval and rejection of every unselected candidate.
 
 ### `bootstrap reject`
 
@@ -438,7 +461,11 @@ A successful activation result means the approved aggregate and durable TAR
 Trigger are present, includes the Action count, source and target snapshot
 IDs, delivery status, and restored schedule, and means those values were
 materialized in one Engine-owned transaction. Action Delivery can still be
-`PENDING`, `FAILED`, or require worker retry.
+`PENDING`, `FAILED`, or require worker retry. Re-run `bootstrap status` for the
+same run to observe the persisted Trigger ID, total and per-status Action
+counts, and aggregate delivery status until delivery reaches a terminal state.
+The successful activation result and a successful delivery result are separate
+milestones.
 
 ## Review safety
 
