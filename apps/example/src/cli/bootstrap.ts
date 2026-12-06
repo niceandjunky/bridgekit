@@ -346,12 +346,19 @@ function formatBootstrapCases(result: SyncBootstrapCases): string {
     `  Revision:         ${result.revision}`,
   ];
   for (const reviewCase of result.cases) {
+    const proposedOutcomeSuffix =
+      reviewCase.state === 'OPEN' &&
+      reviewCase.proposalKind === 'CLASSIFY_TARGET' &&
+      reviewCase.outcome === 'UNMANAGED'
+        ? ' (proposed)'
+        : '';
     lines.push(
       `- ${reviewCase.caseId} [${reviewCase.state}] ` +
         `${reviewCase.systemId}/${reviewCase.externalId}`,
       `    Case group:  ${reviewCase.caseGroupId}`,
       `    Reason:      ${reviewCase.reason}`,
-      `    Outcome:     ${reviewCase.outcome ?? '(none)'}`,
+      `    Outcome:     ${reviewCase.outcome ?? '(none)'}` +
+        proposedOutcomeSuffix,
       `    Candidates:  ${reviewCase.candidateRecordIds.length === 0
         ? '(none)'
         : reviewCase.candidateRecordIds.join(', ')}`,
@@ -359,8 +366,8 @@ function formatBootstrapCases(result: SyncBootstrapCases): string {
         ? '(none)'
         : reviewCase.pairings
           .map(({ sourceSystemRecordId, targetSystemRecordId }) =>
-            `Source ${sourceSystemRecordId} -> ` +
-            `Destination ${targetSystemRecordId}`
+            `Source System record ID ${sourceSystemRecordId} \u2194 ` +
+            `Destination System record ID ${targetSystemRecordId}`
           )
           .join('; ')}`,
       `    Snapshot:    ${reviewCase.snapshotStatus}`,

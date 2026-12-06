@@ -782,13 +782,18 @@ describe('Bootstrap CLI', () => {
         snapshot_status, proposal
       ) VALUES
         ('case-old', 'run-old', 'system-hr', '7',
-         'AMBIGUOUS_MATCH', '["learning-1"]', 'OPEN',
+         'AMBIGUOUS_MATCH', '["learning-1","learning-2"]', 'OPEN',
          'PENDING_MANUAL_REVIEW', 1, 'CURRENT',
          '{"kind":"REVIEW_MAPPING","payload":{"email":"ada@example.com"}}'),
         ('case-stale', 'run-old', 'system-hr', '8',
          'AMBIGUOUS_MATCH', '[]', 'OPEN',
          'PENDING_MANUAL_REVIEW', 1, 'STALE',
-         '{"kind":"REVIEW_MAPPING"}')
+         '{"kind":"REVIEW_MAPPING"}'),
+        ('case-target-only', 'run-old', 'system-learning', 'learning-only-1',
+         'TARGET_ONLY', '[]', 'OPEN',
+         'UNMANAGED', 1, 'CURRENT',
+         '{"kind":"CLASSIFY_TARGET",
+           "payload":{"email":"target-only@example.com"}}')
     `).run();
     database.close();
     const { io, stdout, stderr } = createIo();
@@ -808,11 +813,23 @@ describe('Bootstrap CLI', () => {
     expect(output).toContain('PENDING_MANUAL_REVIEW');
     expect(output).toContain('OPEN');
     expect(output).toContain('learning-1');
-    expect(output).toContain('Source 7 -> Destination learning-1');
+    expect(output).toContain(
+      'Source System record ID 7 \u2194 ' +
+        'Destination System record ID learning-1',
+    );
+    expect(output).toContain(
+      'Source System record ID 7 \u2194 ' +
+        'Destination System record ID learning-2',
+    );
     expect(output).toContain('CURRENT');
     expect(output).toContain('REVIEW_MAPPING');
     expect(output).toMatch(/Case group:\s+case-group-[a-f0-9]{16}/);
+    expect(output).toContain('case-target-only');
+    expect(output).toContain('Outcome:     UNMANAGED (proposed)');
+    expect(output).toContain('Pairings:    (none)');
+    expect(output).toContain('CLASSIFY_TARGET');
     expect(output).not.toContain('ada@example.com');
+    expect(output).not.toContain('target-only@example.com');
 
     const json = createIo();
     expect(await runBootstrapCli(
@@ -822,14 +839,36 @@ describe('Bootstrap CLI', () => {
     )).toBe(0);
     expect(JSON.parse(json.stdout[0] ?? '{}')).toMatchObject({
       result: {
-        cases: [{
-          caseId: 'case-old',
-          caseGroupId: expect.stringMatching(/^case-group-[a-f0-9]{16}$/),
-          pairings: [{
-            sourceSystemRecordId: '7',
-            targetSystemRecordId: 'learning-1',
-          }],
-        }],
+        cases: [
+          {
+            caseId: 'case-old',
+            caseGroupId: expect.stringMatching(/^case-group-[a-f0-9]{16}$/),
+            state: 'OPEN',
+            reason: 'AMBIGUOUS_MATCH',
+            outcome: 'PENDING_MANUAL_REVIEW',
+            candidateRecordIds: ['learning-1', 'learning-2'],
+            snapshotStatus: 'CURRENT',
+            proposalKind: 'REVIEW_MAPPING',
+            pairings: [{
+              sourceSystemRecordId: '7',
+              targetSystemRecordId: 'learning-1',
+            }, {
+              sourceSystemRecordId: '7',
+              targetSystemRecordId: 'learning-2',
+            }],
+          },
+          {
+            caseId: 'case-target-only',
+            caseGroupId: expect.stringMatching(/^case-group-[a-f0-9]{16}$/),
+            state: 'OPEN',
+            reason: 'TARGET_ONLY',
+            outcome: 'UNMANAGED',
+            candidateRecordIds: [],
+            snapshotStatus: 'CURRENT',
+            proposalKind: 'CLASSIFY_TARGET',
+            pairings: [],
+          },
+        ],
       },
     });
   });
@@ -1251,6 +1290,7 @@ describe('Bootstrap CLI', () => {
       'Classified target-only record learning-only-23 as UNMANAGED',
     );
     expect(output).toContain('AWAITING_ACTIVATION');
+    expect(output).not.toContain('UNMANAGED (proposed)');
   });
 
   it('rejects a review decision made against stale snapshots', async () => {
