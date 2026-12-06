@@ -38,6 +38,7 @@ import {
 } from './sync-schedule-command.js';
 import {
   formatBootstrapStartCommand,
+  formatBootstrapStatusCommand,
 } from './bootstrap-start-guidance.js';
 
 const selectedRunOptionsSchema = z.object({
@@ -180,7 +181,26 @@ function resolveAppDatabaseOptions(
   };
 }
 
-function formatBootstrapStatus(status: SyncBootstrapStatus): string {
+type BootstrapStatusGuidance =
+  | {
+      action: 'START';
+      command: string;
+    }
+  | {
+      action: 'WAIT_FOR_WORKER';
+      command: string;
+      nextPhases: readonly [
+        'AWAITING_REVIEW',
+        'AWAITING_ACTIVATION',
+        'FAILED',
+      ];
+    };
+
+type PresentedBootstrapStatus = SyncBootstrapStatus & {
+  guidance?: BootstrapStatusGuidance;
+};
+
+function formatBootstrapStatus(status: PresentedBootstrapStatus): string {
   const lines = [
     `Bootstrap run ${status.bootstrapRunId}`,
     `  Revision:         ${status.revision}`,
@@ -197,6 +217,21 @@ function formatBootstrapStatus(status: SyncBootstrapStatus): string {
       `(${status.reviewCounts.open} open, ` +
       `${status.reviewCounts.resolved} resolved)`,
   ];
+  if (status.triggerId !== undefined) {
+    lines.push(`  Trigger ID:       ${status.triggerId}`);
+  }
+  if (status.actionCount !== undefined) {
+    lines.push(`  Action count:     ${status.actionCount}`);
+  }
+  if (status.actionCounts !== undefined) {
+    lines.push(
+      '  Actions by status:',
+      `    PENDING: ${status.actionCounts.pending}`,
+      `    PROCESSING: ${status.actionCounts.processing}`,
+      `    SUCCESS: ${status.actionCounts.success}`,
+      `    FAILED: ${status.actionCounts.failed}`,
+    );
+  }
   lines.push(
     `  Bootstrap delivery: ${status.deliveryStatus ?? '(not activated)'}`,
   );
@@ -217,47 +252,75 @@ function formatBootstrapStatus(status: SyncBootstrapStatus): string {
   } else {
     lines.push('  Schedule:         (not registered)');
   }
-  if (status.phase === 'AWAITING_START') {
+  if (status.guidance?.action === 'START') {
     lines.push(
-      `  Operator action:  ${formatBootstrapStartCommand(
-        status.processName,
-        status.bootstrapRunId,
-      )}`,
+      `  Operator action:  ${status.guidance.command}`,
+    );
+  } else if (status.guidance?.action === 'WAIT_FOR_WORKER') {
+    lines.push(
+      '  Operator guidance: Bootstrap start is complete; an existing ' +
+        'worker owns polling; the CLI did not poll inline.',
+      `  Operator action:  ${status.guidance.command}`,
+      `  Next phases:      ${status.guidance.nextPhases.join(', ')}`,
     );
   }
   return lines.join('\n');
 }
 
-function presentBootstrapStatus(status: SyncBootstrapStatus):
-  SyncBootstrapStatus & {
-    guidance?: {
-      action: 'START';
-      command: string;
+function presentBootstrapStatus(
+  status: SyncBootstrapStatus,
+): PresentedBootstrapStatus {
+  if (status.phase === 'AWAITING_START') {
+    return {
+      ...status,
+      guidance: {
+        action: 'START',
+        command: formatBootstrapStartCommand(
+          status.processName,
+          status.bootstrapRunId,
+        ),
+      },
     };
-  } {
-  if (status.phase !== 'AWAITING_START') return status;
-  return {
-    ...status,
-    guidance: {
-      action: 'START',
-      command: formatBootstrapStartCommand(
-        status.processName,
-        status.bootstrapRunId,
-      ),
-    },
-  };
+  }
+  if (status.phase === 'BOOTSTRAPPING') {
+    return {
+      ...status,
+      guidance: {
+        action: 'WAIT_FOR_WORKER',
+        command: formatBootstrapStatusCommand(
+          status.processName,
+          status.bootstrapRunId,
+        ),
+        nextPhases: [
+          'AWAITING_REVIEW',
+          'AWAITING_ACTIVATION',
+          'FAILED',
+        ],
+      },
+    };
+  }
+  return status;
 }
 
 function formatBootstrapStart(
-  result: SyncBootstrapStatus & { previousPhase: 'AWAITING_START' },
+  result: PresentedBootstrapStatus & { previousPhase: 'AWAITING_START' },
 ): string {
-  return [
+  const lines = [
     `Started Bootstrap for process ${result.processName}`,
     `  Bootstrap run:    ${result.bootstrapRunId}`,
     `  Previous phase:   ${result.previousPhase}`,
     `  New phase:        ${result.phase}`,
     `  Revision:         ${result.revision}`,
-  ].join('\n');
+  ];
+  if (result.guidance?.action === 'WAIT_FOR_WORKER') {
+    lines.push(
+      '  Operator guidance: Bootstrap start is complete; an existing ' +
+        'worker owns polling; the CLI did not poll inline.',
+      `  Operator action:  ${result.guidance.command}`,
+      `  Next phases:      ${result.guidance.nextPhases.join(', ')}`,
+    );
+  }
+  return lines.join('\n');
 }
 
 function formatBootstrapCases(result: SyncBootstrapCases): string {
@@ -276,6 +339,7 @@ function formatBootstrapCases(result: SyncBootstrapCases): string {
     lines.push(
       `- ${reviewCase.caseId} [${reviewCase.state}] ` +
         `${reviewCase.systemId}/${reviewCase.externalId}`,
+      `    Case group:  ${reviewCase.caseGroupId}`,
       `    Reason:      ${reviewCase.reason}`,
       `    Outcome:     ${reviewCase.outcome ?? '(none)'}`,
       `    Candidates:  ${reviewCase.candidateRecordIds.length === 0
@@ -545,7 +609,7 @@ export async function runSyncCli(
         }));
         const result = {
           previousPhase: 'AWAITING_START' as const,
-          ...started,
+          ...presentBootstrapStatus(started),
         };
         emitSuccess(
           io,
@@ -673,6 +737,12 @@ export async function runSyncCli(
               `${command === 'approve' ? 'Approved' : 'Rejected'} pairing ` +
                 `${parsedReview.input.sourceSystemRecordId} -> ` +
                 parsedReview.input.targetSystemRecordId,
+              ...(reviewResult === undefined
+                ? []
+                : [
+                    `Resolved linked cases: ` +
+                      reviewResult.resolvedCaseCount,
+                  ]),
                 ...(reviewResult === undefined
                   ? []
                   : reviewResult.remainingPairings.map((pairing) =>

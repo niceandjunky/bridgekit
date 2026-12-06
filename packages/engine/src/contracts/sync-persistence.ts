@@ -254,6 +254,14 @@ export interface SyncBootstrapInspectionRun {
   deliveryStatus?: SyncBootstrapDeliveryStatus;
   triggerId?: string;
   actionCount?: number;
+  actionCounts?: SyncBootstrapActionCounts;
+}
+
+export interface SyncBootstrapActionCounts {
+  pending: number;
+  processing: number;
+  success: number;
+  failed: number;
 }
 
 export interface SyncBootstrapInspectionReviewCounts {
@@ -848,6 +856,7 @@ export interface SyncPersistenceBootstrapInspection {
   deliveryStatus?: SyncBootstrapDeliveryStatus;
   triggerId?: string;
   actionCount?: number;
+  actionCounts?: SyncBootstrapActionCounts;
   reviewCounts: SyncBootstrapInspectionReviewCounts;
   cases: SyncBootstrapInspectionReviewCase[];
   schedule: {

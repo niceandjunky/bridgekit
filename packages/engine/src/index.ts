@@ -123,6 +123,7 @@ export type {
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
   SyncBootstrapInspectionRun,
+  SyncBootstrapActionCounts,
   SyncBootstrapInspectionReviewCounts,
   SyncBootstrapInspectionReviewCase,
   SyncBootstrapInspectionSchedule,

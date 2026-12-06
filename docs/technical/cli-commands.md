@@ -209,12 +209,13 @@ contains the exact `bootstrap status` command for the same run and identifies
 the expected next review-ready or failure phases. Poll `status` until that
 phase changes; running `bootstrap start` again is not recovery behavior.
 
-After activation, `status` includes the durable Trigger ID, total Action count,
-per-status Action counts, and aggregate delivery status. These fields provide
-one operator-safe summary from durable Action creation through worker delivery.
-`PENDING` means activation persisted work for a later delivery attempt;
-`SUCCESS` means the recorded Actions completed successfully; `FAILED` keeps the
-failure visible for normal worker recovery and diagnosis.
+After activation, `status` includes `triggerId`, `actionCount`, `actionCounts`,
+and `deliveryStatus`. The `actionCounts` object always reports `pending`,
+`processing`, `success`, and `failed`. These fields provide one operator-safe
+summary from durable Action creation through worker delivery. `PENDING` means
+activation persisted work for a later delivery attempt; `SUCCESS` means the
+recorded Actions completed successfully; `FAILED` keeps the failure visible for
+normal worker recovery and diagnosis.
 
 ### `bootstrap start`
 
@@ -243,11 +244,12 @@ silently retargets to a newer run. Invoking `start` is the confirmation; there
 is no `--confirm` option.
 
 Success exits zero and identifies the process, Bootstrap Run ID, previous
-phase, committed phase, and committed revision. JSON returns the same transition
-as one document:
+phase, committed phase, and committed revision. It also returns
+`WAIT_FOR_WORKER` guidance with an exact `bootstrap status` command. JSON returns
+the same transition as one document:
 
 ```json
-{"ok":true,"command":"bootstrap start","processName":"hr-employees-learning","result":{"previousPhase":"AWAITING_START","phase":"BOOTSTRAPPING","bootstrapRunId":"1a2b3c","revision":"a1b2c3d4"}}
+{"ok":true,"command":"bootstrap start","processName":"hr-employees-learning","result":{"previousPhase":"AWAITING_START","phase":"BOOTSTRAPPING","bootstrapRunId":"1a2b3c","revision":"a1b2c3d4","guidance":{"action":"WAIT_FOR_WORKER","command":"sync bootstrap status --process hr-employees-learning --bootstrap-run-id 1a2b3c","nextPhases":["AWAITING_REVIEW","AWAITING_ACTIVATION","FAILED"]}}}
 ```
 
 Start fails closed with a tagged non-zero JSON failure for a missing,

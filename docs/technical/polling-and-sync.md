@@ -202,12 +202,12 @@ explains that an existing worker owns polling, provides the exact inspection
 command for the same run, and names the expected review-ready or terminal
 phases. The CLI neither polls inline nor restarts polling when inspected.
 
-Cases remain individual System-perspective records, but records that represent
-the same logical pairing share a stable case-group identifier. One exact
-pairing decision can therefore resolve multiple linked cases; review output
-reports that resolved-case count explicitly. Operators still review exact
-candidate pairings and must not interpret group membership as an automatic
-approval.
+Cases remain individual System-perspective records, but records connected by
+the same logical Source-to-Destination candidate relationship share a stable
+`caseGroupId`. One exact pairing decision can therefore resolve multiple linked
+cases; review output reports `resolvedCaseCount` explicitly. Operators still
+review exact candidate pairings and must not interpret group membership as an
+automatic approval.
 
 Every decision carries:
 
@@ -229,10 +229,10 @@ The Engine evaluates the Client Project activation contribution in one durable
 transaction, then records the Trigger before Actions and restores the prior
 schedule intent. A successful command confirms durable activation, not completed
 external delivery. After activation, `bootstrap status` summarizes the durable
-Trigger, total Action count, per-status Action counts, and aggregate delivery
-status. Operators can follow the same run from persisted `PENDING` delivery to
-terminal `SUCCESS` or `FAILED` without editing or replaying TAR state. Worker
-retry and recovery remain Engine-owned.
+Trigger, total Action count, `pending`/`processing`/`success`/`failed` Action
+counts, and aggregate delivery status. Operators can follow the same run from
+persisted `PENDING` delivery to terminal `SUCCESS` or `FAILED` without editing
+or replaying TAR state. Worker retry and recovery remain Engine-owned.
 
 Follow the [CLI workflow and exact options](./cli-commands.md#bootstrap-commands).
 Do not perform Bootstrap review or activation with SQL.

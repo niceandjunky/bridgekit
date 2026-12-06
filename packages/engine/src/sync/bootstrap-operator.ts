@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createHash } from 'node:crypto';
 import type {
   ActivateBootstrapReviewInput,
   ApproveBootstrapMappingInput,
@@ -248,6 +249,9 @@ export interface SyncBootstrapStatus {
   sourceSnapshotId: string | undefined;
   targetSnapshotId: string | undefined;
   deliveryStatus?: SyncBootstrapActivationResult['deliveryStatus'];
+  triggerId?: string;
+  actionCount?: number;
+  actionCounts?: SyncPersistenceBootstrapInspection['actionCounts'];
   reviewCounts: SyncPersistenceBootstrapInspection['reviewCounts'];
   schedule: SyncPersistenceBootstrapInspection['schedule'];
 }
@@ -255,7 +259,12 @@ export interface SyncBootstrapStatus {
 export interface SyncBootstrapCases {
   revision: string;
   bootstrapRunId: string;
-  cases: SyncBootstrapInspectionReviewCase[];
+  cases: SyncBootstrapOperatorReviewCase[];
+}
+
+export interface SyncBootstrapOperatorReviewCase
+  extends SyncBootstrapInspectionReviewCase {
+  caseGroupId: string;
 }
 
 export interface SyncBootstrapRefresh {
@@ -755,6 +764,15 @@ export class SyncBootstrapOperatorService {
       ...(inspection.deliveryStatus === undefined
         ? {}
         : { deliveryStatus: inspection.deliveryStatus }),
+      ...(inspection.triggerId === undefined
+        ? {}
+        : { triggerId: inspection.triggerId }),
+      ...(inspection.actionCount === undefined
+        ? {}
+        : { actionCount: inspection.actionCount }),
+      ...(inspection.actionCounts === undefined
+        ? {}
+        : { actionCounts: inspection.actionCounts }),
       reviewCounts: inspection.reviewCounts,
       schedule: inspection.schedule,
     };
@@ -763,10 +781,103 @@ export class SyncBootstrapOperatorService {
   private toCases(
     inspection: SyncPersistenceBootstrapInspection,
   ): SyncBootstrapCases {
+    const cases = this.groupCases(inspection);
     return {
       revision: inspection.revision,
       bootstrapRunId: inspection.bootstrapRunId,
-      cases: inspection.cases,
+      cases,
     };
+  }
+
+  private groupCases(
+    inspection: SyncPersistenceBootstrapInspection,
+  ): SyncBootstrapOperatorReviewCase[] {
+    const relationshipKeys = new Map<string, Set<string>>();
+    const casesByRelationship = new Map<string, Set<string>>();
+    for (const reviewCase of inspection.cases) {
+      const keys = new Set(
+        reviewCase.candidateRecordIds.map((candidateRecordId) =>
+          this.pairingKey(
+            reviewCase,
+            candidateRecordId,
+            inspection,
+          )
+        ),
+      );
+      if (keys.size === 0) {
+        keys.add(
+          `record:${reviewCase.systemId}:${reviewCase.externalId}`,
+        );
+      }
+      relationshipKeys.set(reviewCase.caseId, keys);
+      for (const key of keys) {
+        const related = casesByRelationship.get(key) ?? new Set<string>();
+        related.add(reviewCase.caseId);
+        casesByRelationship.set(key, related);
+      }
+    }
+
+    const parents = new Map(
+      inspection.cases.map(({ caseId }) => [caseId, caseId]),
+    );
+    const find = (caseId: string): string => {
+      const parent = parents.get(caseId) ?? caseId;
+      if (parent === caseId) return caseId;
+      const root = find(parent);
+      parents.set(caseId, root);
+      return root;
+    };
+    const union = (left: string, right: string) => {
+      const leftRoot = find(left);
+      const rightRoot = find(right);
+      if (leftRoot !== rightRoot) parents.set(rightRoot, leftRoot);
+    };
+    for (const caseIds of casesByRelationship.values()) {
+      const [first, ...rest] = caseIds;
+      if (first === undefined) continue;
+      for (const caseId of rest) union(first, caseId);
+    }
+
+    const componentKeys = new Map<string, Set<string>>();
+    for (const reviewCase of inspection.cases) {
+      const root = find(reviewCase.caseId);
+      const keys = componentKeys.get(root) ?? new Set<string>();
+      for (const key of relationshipKeys.get(reviewCase.caseId) ?? []) {
+        keys.add(key);
+      }
+      componentKeys.set(root, keys);
+    }
+    return inspection.cases.map((reviewCase) => {
+      const root = find(reviewCase.caseId);
+      const key = JSON.stringify({
+        bootstrapRunId: inspection.bootstrapRunId,
+        relationships: [...(componentKeys.get(root) ?? [])].sort(),
+      });
+      return {
+        ...reviewCase,
+        caseGroupId:
+          `case-group-${createHash('sha256').update(key).digest('hex')
+            .slice(0, 16)}`,
+      };
+    });
+  }
+
+  private pairingKey(
+    reviewCase: SyncBootstrapInspectionReviewCase,
+    candidateRecordId: string,
+    inspection: SyncPersistenceBootstrapInspection,
+  ): string {
+    const sourceSystemRecordId =
+      reviewCase.systemId === inspection.sourceSystemId
+        ? reviewCase.externalId
+        : candidateRecordId;
+    const targetSystemRecordId =
+      reviewCase.systemId === inspection.targetSystemId
+        ? reviewCase.externalId
+        : candidateRecordId;
+    return `pairing:${JSON.stringify([
+      sourceSystemRecordId,
+      targetSystemRecordId,
+    ])}`;
   }
 }

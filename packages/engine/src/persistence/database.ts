@@ -1996,13 +1996,32 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     const activation = this.#database.prepare(`
       SELECT
         triggers.id,
-        COUNT(actions.id) AS action_count
+        COUNT(actions.id) AS action_count,
+        COALESCE(SUM(
+          CASE WHEN actions.status = 'PENDING' THEN 1 ELSE 0 END
+        ), 0) AS pending_count,
+        COALESCE(SUM(
+          CASE WHEN actions.status = 'PROCESSING' THEN 1 ELSE 0 END
+        ), 0) AS processing_count,
+        COALESCE(SUM(
+          CASE WHEN actions.status = 'SUCCESS' THEN 1 ELSE 0 END
+        ), 0) AS success_count,
+        COALESCE(SUM(
+          CASE WHEN actions.status = 'FAILED' THEN 1 ELSE 0 END
+        ), 0) AS failed_count
       FROM triggers
       LEFT JOIN actions ON actions.transaction_id = triggers.id
       WHERE triggers.id = ?
       GROUP BY triggers.id
     `).get(run.id) as
-      | { id: string; action_count: number }
+      | {
+          id: string;
+          action_count: number;
+          pending_count: number;
+          processing_count: number;
+          success_count: number;
+          failed_count: number;
+        }
       | undefined;
     const revision = createHash('sha256')
       .update(JSON.stringify({ run, reviewRows, schedule, activation }))
@@ -2021,7 +2040,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       targetSystemId: run.target_system_id ?? undefined,
       sourceSnapshotId: run.source_polling_run_id ?? undefined,
       targetSnapshotId: run.target_polling_run_id ?? undefined,
-      ...(run.delivery_status === null
+      ...(run.delivery_status === null || activation === undefined
         ? {}
         : { deliveryStatus: run.delivery_status }),
       ...(activation === undefined
@@ -2029,6 +2048,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         : {
             triggerId: activation.id,
             actionCount: activation.action_count,
+            actionCounts: {
+              pending: activation.pending_count,
+              processing: activation.processing_count,
+              success: activation.success_count,
+              failed: activation.failed_count,
+            },
           }),
       reviewCounts: {
         current: cases.length,

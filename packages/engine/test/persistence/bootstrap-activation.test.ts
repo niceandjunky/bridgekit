@@ -2,6 +2,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  SyncBootstrapOperatorService,
+} from '../../src/sync/bootstrap-operator.js';
 
 const databases: DatabaseConnection[] = [];
 
@@ -187,6 +190,25 @@ describe('Sync Bootstrap activation persistence', () => {
       bootstrapRunId: 'bootstrap-run-3',
       phase: 'SUCCESS',
       deliveryStatus: 'PENDING',
+    });
+    const status = new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'STATUS',
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-run-3',
+    });
+    expect(status).toMatchObject({
+      ok: true,
+      result: {
+        triggerId: 'bootstrap-run-3',
+        actionCount: 1,
+        actionCounts: {
+          pending: 1,
+          processing: 0,
+          success: 0,
+          failed: 0,
+        },
+        deliveryStatus: 'PENDING',
+      },
     });
     expect(database.prepare(`
       SELECT source_system, event_type, status
