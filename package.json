@@ -1,6 +1,6 @@
 {
   "name": "bridgekit",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Webhook ingestion and event buffering middleware for multi-system integration",
   "workspaces": [
@@ -56,9 +56,9 @@
     "vitest": "^5.1.1"
   },
   "dependencies": {
-    "@niceandjunky/bridgekit-baseline": "0.2.0",
-    "@niceandjunky/bridgekit-engine": "0.2.0",
-    "@niceandjunky/bridgekit-example": "0.2.0",
+    "@niceandjunky/bridgekit-baseline": "1.0.0",
+    "@niceandjunky/bridgekit-engine": "1.0.0",
+    "@niceandjunky/bridgekit-example": "1.0.0",
     "better-sqlite3": "^13.2.0",
     "zod": "^4.6.7"
   }
