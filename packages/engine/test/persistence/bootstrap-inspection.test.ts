@@ -321,7 +321,13 @@ describe('SyncBootstrapOperatorService', () => {
       kind: 'CASES',
       result: {
         bootstrapRunId: 'run-cases',
-        cases: [{ caseId: 'case-command' }],
+        cases: [{
+          caseId: 'case-command',
+          pairings: [{
+            sourceSystemRecordId: 'order-1',
+            targetSystemRecordId: 'candidate-1',
+          }],
+        }],
       },
     });
     database.close();
@@ -380,6 +386,83 @@ describe('SyncBootstrapOperatorService', () => {
       expect(first.result.cases).toEqual(second.result.cases);
       database.close();
     });
+
+  it('exposes role-aware pairings for every review case orientation', () => {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status
+      ) VALUES (
+        'run-pairings', 'orders-to-fulfillment', 'orders', 'fulfillment',
+        'order', 'sync-pairings', 'AWAITING_REVIEW'
+      );
+      INSERT INTO sync_bootstrap_review_cases (
+        id, bootstrap_run_id, system_id, external_id, reason,
+        candidate_ids, state, required_for_activation, snapshot_status,
+        proposal
+      ) VALUES
+        (
+          'case-source-many', 'run-pairings', 'orders', 'order-1',
+          'AMBIGUOUS', '["fulfillment-1","fulfillment-2"]', 'OPEN', 1,
+          'CURRENT', '{"kind":"REVIEW_MAPPING"}'
+        ),
+        (
+          'case-target-many', 'run-pairings', 'fulfillment',
+          'fulfillment-3', 'AMBIGUOUS', '["order-2","order-3"]', 'OPEN', 1,
+          'CURRENT', '{"kind":"REVIEW_MAPPING"}'
+        ),
+        (
+          'case-target-only', 'run-pairings', 'fulfillment',
+          'fulfillment-only', 'TARGET_ONLY', '[]', 'OPEN', 1,
+          'CURRENT', '{"kind":"CLASSIFY_TARGET"}'
+        );
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
+
+    const outcome = service.execute({
+      kind: 'CASES',
+      processName: 'orders-to-fulfillment',
+    });
+    if (!outcome.ok) throw new Error(outcome.message);
+
+    expect(outcome.result.cases.map(({ caseId, pairings }) => ({
+      caseId,
+      pairings,
+    }))).toEqual([
+      {
+        caseId: 'case-source-many',
+        pairings: [
+          {
+            sourceSystemRecordId: 'order-1',
+            targetSystemRecordId: 'fulfillment-1',
+          },
+          {
+            sourceSystemRecordId: 'order-1',
+            targetSystemRecordId: 'fulfillment-2',
+          },
+        ],
+      },
+      {
+        caseId: 'case-target-many',
+        pairings: [
+          {
+            sourceSystemRecordId: 'order-2',
+            targetSystemRecordId: 'fulfillment-3',
+          },
+          {
+            sourceSystemRecordId: 'order-3',
+            targetSystemRecordId: 'fulfillment-3',
+          },
+        ],
+      },
+      {
+        caseId: 'case-target-only',
+        pairings: [],
+      },
+    ]);
+    database.close();
+  });
 
   it.each([
     ['STALE_REVISION', 'stale revision', 'STALE_REVISION'],

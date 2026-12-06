@@ -7,6 +7,7 @@ import type {
   ClassifyBootstrapTargetOnlyInput,
   SyncBootstrapActivationResult,
   SyncBootstrapInspectionReviewCase,
+  SyncBootstrapPairing,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceModule,
 } from '../contracts/sync-persistence.js';
@@ -265,6 +266,7 @@ export interface SyncBootstrapCases {
 export interface SyncBootstrapOperatorReviewCase
   extends SyncBootstrapInspectionReviewCase {
   caseGroupId: string;
+  pairings: SyncBootstrapPairing[];
 }
 
 export interface SyncBootstrapRefresh {
@@ -858,6 +860,13 @@ export class SyncBootstrapOperatorService {
         caseGroupId:
           `case-group-${createHash('sha256').update(key).digest('hex')
             .slice(0, 16)}`,
+        pairings: reviewCase.candidateRecordIds.map((candidateRecordId) =>
+          this.pairingForCandidate(
+            reviewCase,
+            candidateRecordId,
+            inspection,
+          )
+        ),
       };
     });
   }
@@ -867,17 +876,31 @@ export class SyncBootstrapOperatorService {
     candidateRecordId: string,
     inspection: SyncPersistenceBootstrapInspection,
   ): string {
-    const sourceSystemRecordId =
-      reviewCase.systemId === inspection.sourceSystemId
-        ? reviewCase.externalId
-        : candidateRecordId;
-    const targetSystemRecordId =
-      reviewCase.systemId === inspection.targetSystemId
-        ? reviewCase.externalId
-        : candidateRecordId;
+    const { sourceSystemRecordId, targetSystemRecordId } =
+      this.pairingForCandidate(
+        reviewCase,
+        candidateRecordId,
+        inspection,
+      );
     return `pairing:${JSON.stringify([
       sourceSystemRecordId,
       targetSystemRecordId,
     ])}`;
+  }
+
+  private pairingForCandidate(
+    reviewCase: SyncBootstrapInspectionReviewCase,
+    candidateRecordId: string,
+    inspection: SyncPersistenceBootstrapInspection,
+  ): SyncBootstrapPairing {
+    return reviewCase.systemId === inspection.sourceSystemId
+      ? {
+          sourceSystemRecordId: reviewCase.externalId,
+          targetSystemRecordId: candidateRecordId,
+        }
+      : {
+          sourceSystemRecordId: candidateRecordId,
+          targetSystemRecordId: reviewCase.externalId,
+        };
   }
 }

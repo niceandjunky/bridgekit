@@ -355,6 +355,14 @@ function formatBootstrapCases(result: SyncBootstrapCases): string {
       `    Candidates:  ${reviewCase.candidateRecordIds.length === 0
         ? '(none)'
         : reviewCase.candidateRecordIds.join(', ')}`,
+      `    Pairings:    ${reviewCase.pairings.length === 0
+        ? '(none)'
+        : reviewCase.pairings
+          .map(({ sourceSystemRecordId, targetSystemRecordId }) =>
+            `Source ${sourceSystemRecordId} -> ` +
+            `Destination ${targetSystemRecordId}`
+          )
+          .join('; ')}`,
       `    Snapshot:    ${reviewCase.snapshotStatus}`,
       `    Proposal:    ${reviewCase.proposalKind}`,
     );

@@ -808,6 +808,7 @@ describe('Bootstrap CLI', () => {
     expect(output).toContain('PENDING_MANUAL_REVIEW');
     expect(output).toContain('OPEN');
     expect(output).toContain('learning-1');
+    expect(output).toContain('Source 7 -> Destination learning-1');
     expect(output).toContain('CURRENT');
     expect(output).toContain('REVIEW_MAPPING');
     expect(output).toMatch(/Case group:\s+case-group-[a-f0-9]{16}/);
@@ -824,6 +825,10 @@ describe('Bootstrap CLI', () => {
         cases: [{
           caseId: 'case-old',
           caseGroupId: expect.stringMatching(/^case-group-[a-f0-9]{16}$/),
+          pairings: [{
+            sourceSystemRecordId: '7',
+            targetSystemRecordId: 'learning-1',
+          }],
         }],
       },
     });
