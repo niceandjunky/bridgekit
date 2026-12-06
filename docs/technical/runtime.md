@@ -188,9 +188,10 @@ advancement stays inside the Engine.
 
 ### Sync Bootstrap operator runbook
 
-This is the canonical end-to-end sequence for operators running Sync
-Bootstrap. It keeps review resolution, Bootstrap Activation, and Action
-Delivery completion as separate milestones.
+This is the canonical sequence for operators running Sync Bootstrap. It keeps
+review resolution, Bootstrap Activation, and Action Delivery completion as
+separate milestones. The [CLI reference](./cli-commands.md#bootstrap-commands)
+owns each command's options, confirmation, JSON, and exit behavior.
 
 1. **Inspect the schedule and selected Bootstrap Run.** Confirm the process,
    phase, run ID, revision, schedule state, and review counts:
@@ -209,14 +210,9 @@ Delivery completion as separate milestones.
 
 2. **Start the exact Bootstrap Run.** Bootstrap Start authorizes an existing
    worker to acquire both snapshots; it does not poll inline, resolve review,
-   or activate a baseline:
-
-   ```bash
-   npm run sync --workspace @niceandjunky/bridgekit-example -- \
-     bootstrap start --process hr-employees-learning \
-     --bootstrap-run-id 1a2b3c \
-     --revision d34db33f
-   ```
+   or activate a baseline. Run `bootstrap start` for the run and revision
+   displayed by inspection; see its [command
+   details](./cli-commands.md#bootstrap-start).
 
 3. **Wait for worker polling.** Workers poll every
    `PROCESSING_INTERVAL_SECONDS`; the default is 10 seconds. Reuse the exact
@@ -266,21 +262,10 @@ Delivery completion as separate milestones.
    `AWAITING_ACTIVATION` and reports no unresolved review cases.
 
 7. **Apply Bootstrap Activation.** Activate the fully reviewed snapshot pair
-   with explicit confirmation:
-
-   ```bash
-   npm run sync --workspace @niceandjunky/bridgekit-example -- \
-     bootstrap apply --process hr-employees-learning \
-     --bootstrap-run-id 1a2b3c \
-     --source-snapshot-id poll-source-123 \
-     --target-snapshot-id poll-target-456 \
-     --maximum-snapshot-age-ms 86400000 \
-     --reviewer operator@example.com \
-     --reason "Approved the reviewed snapshot pair." \
-     --confirm
-   ```
-
-   Successful `apply` proves Bootstrap Activation only: the approved
+   with `bootstrap apply --confirm`. See the [apply command
+   details](./cli-commands.md#bootstrap-apply) for the exact evidence and
+   accountability options. Successful `apply` performs Bootstrap Activation
+   only: the approved
    identities, mappings, desired state, activation Trigger and Actions, and
    restored schedule state were durably recorded. It does not prove external
    Action Delivery completed.
@@ -293,123 +278,23 @@ Delivery completion as separate milestones.
    counts for the delivered or failed Actions. Do not treat the successful
    activation result as a delivery result, and do not edit or replay TAR state.
 
-### Inspect Sync Bootstrap
+### Sync Bootstrap lifecycle contract
 
-Select the latest Bootstrap Run for an explicit process:
+Bootstrap Start is an Engine-owned lifecycle transition: it commits only the
+selected `AWAITING_START` run to `BOOTSTRAPPING`, leaving polling, retries, and
+recovery to an isolated worker. Refresh remains limited to the current run and
+invalidates affected review decisions when its evidence changes. Programmatic
+and CLI callers enter through `SyncBootstrapOperatorService.execute`; the
+public command boundary validates payloads and returns semantic outcomes
+without recomputing lifecycle state in a Client Project.
 
-```bash
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap status --process hr-employees-learning
-
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap cases --process hr-employees-learning
-```
-
-Use `--bootstrap-run-id <id>` to select an exact run. Inspection is read-only
-and reports the revision, process, Sync Run, source and target snapshot IDs,
-review counts, schedule state, and delivery status without raw external System
-records.
-
-An `AWAITING_START` status is an explicit operator gate. Start the selected run:
-
-```bash
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap start --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c
-```
-
-The command commits only `AWAITING_START` to `BOOTSTRAPPING`; it does not poll
-the Source System or Destination System inline. Without an explicit ID the
-latest run is selected. An exact ID never silently retargets, and
-`--revision <revision>` can prove that the command still matches a prior
-inspection. Invoking start is sufficient confirmation. `schedule inspect`
-reports the same waiting gate and executable guidance, including JSON output.
-
-### Refresh and review Bootstrap evidence
-
-Refresh exactly one snapshot with its configured external connection:
-
-```bash
-HR_CONNECTION_TYPE=sqlite \
-HR_CONNECTION_STRING=.data/hr.db \
-APP_CONNECTION_TYPE=sqlite \
-APP_CONNECTION_STRING=.data/app.db \
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap refresh --process hr-employees-learning --source
-```
-
-Refresh is limited to the latest run in `AWAITING_REVIEW` or
-`AWAITING_ACTIVATION`. A changed snapshot or proposal invalidates affected
-decisions. Inspect status and cases again before reviewing the new evidence.
-
-Review one exact candidate pairing:
-
-```bash
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap approve --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c \
-  --source-system-record-id 9 \
-  --target-system-record-id learning-generated-9 \
-  --source-snapshot-id poll-source-123 \
-  --target-snapshot-id poll-target-456 \
-  --reviewer operator@example.com \
-  --reason "Verified the generated record IDs."
-```
-
-For mapping conflicts, use the explicit Source-to-Destination pairing summary;
-do not derive a role from candidate IDs or case-group membership. Use
-`bootstrap reject` for every unselected candidate in a multi-candidate case.
-Use `bootstrap classify` with `--classification UNMANAGED` for an eligible
-Destination-only record. An OPEN `UNMANAGED` outcome is only proposed until
-that classification command resolves the case. Every review command requires
-the exact snapshot IDs, reviewer, and reason. The Operator Service always
-submits an authoritative inspection revision. Supply the displayed
-`--revision` when the command must also prove it was based on that earlier
-terminal inspection.
-
-Programmatic callers use the same Engine-owned command path:
-`SyncBootstrapOperatorService.execute` accepts typed Bootstrap status, start,
-cases, refresh, approve, reject, target-only classification, and activation
-commands. Start authorizes the current `AWAITING_START` run for later worker
-polling without performing that polling inline. The public boundary validates
-command payloads with Zod. It returns command-tagged success results or explicit
-semantic failure kinds. `execute` is the only public operator entry point.
-Client Project helpers delegate to it without recomputing lifecycle state,
-while CLI parsing and output formatting stay in the adapter.
-
-### Apply and verify Bootstrap activation
-
-Apply is a state-changing activation command and therefore requires
-`--confirm`:
-
-```bash
-npm run sync --workspace @niceandjunky/bridgekit-example -- \
-  bootstrap apply --process hr-employees-learning \
-  --bootstrap-run-id 1a2b3c \
-  --source-snapshot-id poll-source-123 \
-  --target-snapshot-id poll-target-456 \
-  --maximum-snapshot-age-ms 86400000 \
-  --reviewer operator@example.com \
-  --reason "Approved the reviewed snapshots." \
-  --confirm
-```
-
-Apply fails for unresolved cases, stale revision or snapshots, over-age
-evidence, an invalid phase, or a historical run. A successful result proves the
-approved identities, mappings, desired state, activation Trigger, Actions, and
-schedule restoration were durably materialized in the Engine-owned transaction.
-It cannot report activation success unless the durable Trigger, Action count,
-delivery status, source and target snapshot IDs, and schedule data are all
-present. Unknown failures remain observable and are not converted into
-successful or zero-change outcomes. Success does not prove external Action
-Delivery succeeded.
-
-Bootstrap Activation and Action Delivery completion are separate milestones.
-Inspect the Bootstrap result until delivery reaches terminal `SUCCESS` or
-`FAILED` through normal worker processing, polling at the configured
-`PROCESSING_INTERVAL_SECONDS` (10 seconds by default). Then inspect the
-resulting schedule and TAR state. Delivery retries, worker recovery, and lease
-renewal never move to operator ownership.
+Bootstrap Activation is one Engine-owned transaction. It fails closed for
+unresolved review, stale or over-age evidence, stale revision, wrong phase, or
+historical-run selection. Its success requires the approved aggregate, durable
+TAR Trigger and Actions, delivery summary, evidence IDs, and restored schedule
+state; it still does not report completed external Action Delivery. The
+[CLI reference](./cli-commands.md#bootstrap-commands) owns exact command
+options and outcome presentation.
 
 ## Worker lifecycle
 

@@ -166,11 +166,11 @@ Run.
 
 ## Bootstrap commands
 
-Follow the authoritative [Sync Bootstrap operator
-runbook](./runtime.md#sync-bootstrap-operator-runbook) for the ordered workflow
-from initial inspection through terminal Action Delivery observation. The
-sections below define each command's exact options and outcomes rather than
-repeating that sequence.
+Follow the [Sync Bootstrap operator
+runbook](./runtime.md#sync-bootstrap-operator-runbook) for workflow order from
+initial inspection through terminal Action Delivery observation. This
+reference remains authoritative for each command's options, confirmation, JSON,
+and exit behavior.
 
 Bootstrap command output contains identifiers, counts, and state. It does not
 print raw Employee or external System payloads.
