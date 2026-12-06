@@ -259,7 +259,7 @@ describe('coordinated release manifests', () => {
     const releaseVersion = rootManifest.version;
 
     expect(rootManifest.private).toBe(true);
-    expect(releaseVersion).toBe('0.2.0');
+    expect(releaseVersion).toBe('1.0.0');
     expect([
       engineManifest.version,
       baselineManifest.version,

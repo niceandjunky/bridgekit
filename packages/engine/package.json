@@ -1,6 +1,6 @@
 {
   "name": "@niceandjunky/bridgekit-engine",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Public configuration and contribution contracts for the Bridgekit Engine",
   "type": "module",
   "main": "./dist/index.js",

@@ -2,12 +2,13 @@
 
 ## Supported Versions
 
-During pre-release development (`0.x`), security updates are only provided for the **latest tagged version**. Older pre-release tags do not receive backported fixes.
+
+Security updates are provided for the **latest minor release** of the current major version. Older minor and pre-release versions do not receive backported fixes.
 
 | Version   | Supported          |
 | --------- | ------------------ |
-| 0.6.x     | :white_check_mark: |
-| < 0.6.0   | :x:                |
+| 1.x (latest) | :white_check_mark: |
+| < 1.0.0   | :x:                |
 
 ## Reporting a Vulnerability
 
