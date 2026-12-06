@@ -119,6 +119,39 @@ describe('Sync persistence commands', () => {
     }]);
   });
 
+  it('preserves successful Bootstrap history when a new ID is attempted', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status, started_at
+      ) VALUES (
+        'bootstrap-success', 'orders-to-fulfillment', 'orders',
+        'fulfillment', 'order', 'sync-success', 'SUCCESS',
+        '2026-01-10 01:00:00'
+      );
+    `);
+
+    expect(() => database.sync.beginBootstrap({
+      bootstrapRunId: 'bootstrap-after-success',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'sync-after-success',
+    })).toThrow(expect.objectContaining({
+      code: 'INVALID_PHASE',
+    }));
+    expect(database.prepare(`
+      SELECT id, status
+      FROM sync_bootstrap_runs
+    `).all()).toEqual([{
+      id: 'bootstrap-success',
+      status: 'SUCCESS',
+    }]);
+  });
+
   it('rejects a Bootstrap command made from a stale revision', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
