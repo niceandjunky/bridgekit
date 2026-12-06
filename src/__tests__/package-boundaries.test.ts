@@ -413,6 +413,23 @@ describe('package release policy', () => {
     expect(initializerPublish).toBeGreaterThan(baselineAvailability);
     expect(initializerAvailability).toBeGreaterThan(initializerPublish);
   });
+
+  it('repeats the consumer smoke test against published registry packages', () => {
+    const workflow = readFileSync(
+      path.join(repositoryRoot, '.github/workflows/package-release.yml'),
+      'utf8',
+    );
+    const initializerAvailability = workflow.indexOf(
+      'wait-for-package @niceandjunky/create-bridgekit-project',
+    );
+    const registrySmoke = workflow.lastIndexOf('npm run package:smoke');
+
+    expect(workflow).toContain('BRIDGEKIT_PACKAGE_SOURCE: registry');
+    expect(workflow).toContain(
+      'BRIDGEKIT_PACKAGE_VERSION: ${{ steps.release-metadata.outputs.version }}',
+    );
+    expect(registrySmoke).toBeGreaterThan(initializerAvailability);
+  });
 });
 
 function packageManifest(
