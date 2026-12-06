@@ -4,7 +4,7 @@
 
 Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhooks, records the Trigger-Action-Result (TAR) lifecycle in an authoritative APP Database, and delivers registered destination Actions asynchronously.
 
-[![npm version](https://img.shields.io/npm/v/@niceandjunky/bridgekit-engine.svg)]([https://npmjs.com](https://www.npmjs.com/package/@niceandjunky/bridgekit-engine))
+[![npm version](https://img.shields.io/npm/v/@niceandjunky/bridgekit-engine.svg)](https://www.npmjs.com/package/@niceandjunky/bridgekit-engine)
 
 ## Product status
 
