@@ -232,6 +232,49 @@ describe('Bootstrap CLI', () => {
     });
   });
 
+  it('translates schedule run-now rejection reasons at the CLI boundary',
+    async () => {
+      const { databasePath, database } = createFileDatabase(false, false);
+      const environment = cliEnv(databasePath);
+      const args = [
+        'schedule',
+        'run-now',
+        '--process',
+        'hr-employees-learning',
+        '--json',
+      ];
+
+      const unregistered = createIo();
+      expect(await runSyncCli(args, environment, unregistered.io)).toBe(1);
+      expect(JSON.parse(unregistered.stderr[0] ?? '{}')).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(
+          'Sync Schedule hr-employees-learning is not registered',
+        ),
+      });
+
+      database.prepare(`
+        INSERT INTO sync_schedules (
+          process_name, source_system, event_type, recurrence,
+          time_zone, bootstrap_policy, enabled, next_due_at
+        ) VALUES ('hr-employees-learning', 'hr', 'sync-schedule',
+          '{"type":"hourly","minute":15}', 'UTC', 'required-once', 1,
+          '2026-01-01T00:15:00.000Z')
+      `).run();
+      database.close();
+
+      const bootstrapRequired = createIo();
+      expect(await runSyncCli(
+        args,
+        environment,
+        bootstrapRequired.io,
+      )).toBe(1);
+      expect(JSON.parse(bootstrapRequired.stderr[0] ?? '{}')).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('complete Bootstrap'),
+      });
+    });
+
   it('controls schedules and reports actionable run-now failures', async () => {
     const { databasePath, database } = createFileDatabase(false, false);
     database.prepare(`

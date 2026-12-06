@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   openSyncPersistence,
-  SyncScheduleOperatorService,
+  type ManualSyncRunRequest,
   type SyncScheduleInspection,
 } from '@niceandjunky/bridgekit-engine';
 import { z } from 'zod';
@@ -36,7 +36,7 @@ export function assertSyncProcessRegistered(
     readonly: true,
   });
   try {
-    new SyncScheduleOperatorService(persistence).inspect(processName);
+    persistence.inspectSyncSchedule({ processName });
   } finally {
     persistence.close();
   }
@@ -57,9 +57,13 @@ export function executeSyncScheduleCommand(
     readonly: command === 'inspect',
   });
   try {
-    const operator = new SyncScheduleOperatorService(persistence);
     if (command === 'run-now') {
-      const result = operator.runNow(input.processName);
+      const result = persistence.requestManualSyncRun({
+        processName: input.processName,
+      });
+      if (!result.accepted) {
+        throw new Error(formatScheduleRejection(result));
+      }
       return {
         result,
         human: [
@@ -69,17 +73,40 @@ export function executeSyncScheduleCommand(
         ].join('\n'),
       };
     }
-    const result = command === 'enable'
-      ? operator.enable(input.processName)
-      : command === 'disable'
-        ? operator.disable(input.processName)
-        : operator.inspect(input.processName);
+    if (command === 'enable') {
+      persistence.enableSyncSchedule({ processName: input.processName });
+    } else if (command === 'disable') {
+      persistence.disableSyncSchedule({ processName: input.processName });
+    }
+    const result = persistence.inspectSyncSchedule({
+      processName: input.processName,
+    });
     return {
       result,
       human: formatScheduleInspection(result),
     };
   } finally {
     persistence.close();
+  }
+}
+
+function formatScheduleRejection(result: ManualSyncRunRequest): string {
+  if (result.accepted) return '';
+  switch (result.reason) {
+    case 'SCHEDULE_NOT_REGISTERED':
+      return `Sync Schedule ${result.processName} is not registered`;
+    case 'SCHEDULE_DISABLED':
+      return `Sync Schedule ${result.processName} is disabled; enable it ` +
+        'before requesting a run';
+    case 'BOOTSTRAP_REQUIRED':
+      return `Sync Schedule ${result.processName} is gated by Bootstrap; ` +
+        'complete Bootstrap before requesting a run';
+    case 'ACTIVE_RUN':
+      return `Sync Schedule ${result.processName} already has active ` +
+        `Sync Run ${result.activeRunId}`;
+    case 'OCCURRENCE_EXISTS':
+      return `A Sync Run already exists for the requested occurrence: ` +
+        result.existingRunId;
   }
 }
 
