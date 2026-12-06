@@ -9,6 +9,7 @@ import {
 } from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
+import { SyncBootstrapOperatorService } from '../../src/sync/bootstrap-operator.js';
 import type {
   SyncClaimProcessResult,
   SyncRunClaim,
@@ -175,6 +176,122 @@ describe('SyncScheduleService', () => {
       FROM sync_bootstrap_runs
       WHERE process_name = ?
     `).get(definition.processName)).toEqual({ count: 1 });
+  });
+
+  it('keeps enable and run-now from bypassing operator admission', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'operator-controls-awaiting',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+
+    const enabled = database.sync.enableSyncSchedule({
+      processName: definition.processName,
+      now: new Date('2026-01-10T10:30:00.000Z'),
+    });
+    const manual = database.sync.requestManualSyncRun({
+      processName: definition.processName,
+      requestedAt: new Date('2026-01-10T10:30:00.000Z'),
+    });
+
+    expect(enabled.enabled).toBe(false);
+    expect(manual).toMatchObject({
+      accepted: false,
+      reason: 'BOOTSTRAP_REQUIRED',
+    });
+    expect(database.sync.inspectBootstrap({
+      processName: definition.processName,
+    }).phase).toBe('AWAITING_START');
+  });
+
+  it('starts Bootstrap for a disabled schedule without enabling it', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'disabled-waiting-bootstrap',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+      enabled: false,
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    const waiting = database.sync.inspectBootstrap({
+      processName: definition.processName,
+    });
+
+    const outcome = new SyncBootstrapOperatorService(
+      database.sync,
+    ).execute({
+      kind: 'START',
+      processName: definition.processName,
+      bootstrapRunId: waiting.bootstrapRunId,
+      expectedRevision: waiting.revision,
+    });
+
+    expect(outcome).toMatchObject({ ok: true });
+    expect(database.sync.inspectBootstrap({
+      processName: definition.processName,
+    })).toMatchObject({
+      phase: 'BOOTSTRAPPING',
+      schedule: {
+        enabled: false,
+        wasEnabledBeforeBootstrap: false,
+      },
+    });
+  });
+
+  it('releases policy none without rewriting a waiting Bootstrap run', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'released-waiting-bootstrap',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    const waiting = database.sync.getLatestBootstrapRun(
+      definition.processName,
+    );
+    const processClaim = vi.fn();
+
+    service.register(
+      { ...definition, bootstrapPolicy: 'none' },
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+
+    expect(database.sync.getLatestBootstrapRun(definition.processName))
+      .toEqual(waiting);
+    await expect(service.advance(
+      { ...definition, bootstrapPolicy: 'none' },
+      {
+        owner: 'worker',
+        now: new Date('2026-01-10T11:01:00.000Z'),
+        processClaim,
+      },
+    )).resolves.toMatchObject({
+      status: 'RETRY_RELEASED',
+    });
+    expect(processClaim).toHaveBeenCalledOnce();
   });
 
   it('retains one waiting Bootstrap run across an Engine restart', () => {

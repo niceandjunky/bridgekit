@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   SyncClaimProcessResult,
@@ -7,15 +10,20 @@ import type {
 import { initializeDatabase } from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
+import { SyncBootstrapOperatorService } from '../../src/sync/bootstrap-operator.js';
 import { SyncScheduleWorker } from '../../src/workers/sync-schedule-worker.js';
 
 const databases: DatabaseConnection[] = [];
+const directories: string[] = [];
 
 afterEach(() => {
   for (const database of databases.splice(0)) {
     if (database.open) {
       database.close();
     }
+  }
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -192,6 +200,162 @@ describe('SyncScheduleWorker', () => {
     expect(logText).toContain('Bootstrap FAILED');
     expect(logText).toContain('UNEXPECTED_ERROR');
     expect(logText).not.toContain('jane.doe@example.test');
+  });
+
+  it('does not invoke Bootstrap work while operator start is pending', async () => {
+    const { database, service } = createContext();
+    const requiredDefinition = {
+      ...definition,
+      processName: 'worker-awaiting-bootstrap',
+      bootstrapPolicy: 'required-once' as const,
+    };
+    service.register(
+      requiredDefinition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+    const processBootstrap = vi.fn();
+    const processClaim = vi.fn();
+
+    await expect(new SyncScheduleWorker(service, [requiredDefinition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processBootstrap,
+      processClaim,
+    }).run()).resolves.toBe(0);
+
+    expect(processBootstrap).not.toHaveBeenCalled();
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(database.sync.inspectBootstrap({
+      processName: requiredDefinition.processName,
+    })).toMatchObject({
+      phase: 'AWAITING_START',
+    });
+    expect(database.sync.inspectSyncSchedule({
+      processName: requiredDefinition.processName,
+    }).bootstrapGate).toEqual({
+      policy: 'required-once',
+      required: true,
+    });
+  });
+
+  it('resumes a durably started Bootstrap after a worker restart', async () => {
+    const directory = mkdtempSync(path.join(
+      tmpdir(),
+      'bridgekit-worker-bootstrap-',
+    ));
+    directories.push(directory);
+    const databasePath = path.join(directory, 'app.db');
+    const requiredDefinition = {
+      ...definition,
+      processName: 'worker-restarted-bootstrap',
+      bootstrapPolicy: 'required-once' as const,
+    };
+    const firstDatabase = initializeDatabase(databasePath);
+    databases.push(firstDatabase);
+    new SyncScheduleService(firstDatabase).register(
+      requiredDefinition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+    const waiting = firstDatabase.sync.inspectBootstrap({
+      processName: requiredDefinition.processName,
+    });
+    const started = new SyncBootstrapOperatorService(
+      firstDatabase.sync,
+    ).execute({
+      kind: 'START',
+      processName: requiredDefinition.processName,
+      bootstrapRunId: waiting.bootstrapRunId,
+      expectedRevision: waiting.revision,
+    });
+    expect(started).toMatchObject({ ok: true });
+    firstDatabase.close();
+
+    const restartedDatabase = initializeDatabase(databasePath);
+    databases.push(restartedDatabase);
+    const restartedService = new SyncScheduleService(restartedDatabase);
+    const processBootstrap = vi.fn(async () => {
+      expect(restartedDatabase.sync.getLatestBootstrapRun(
+        requiredDefinition.processName,
+      )).toMatchObject({
+        id: waiting.bootstrapRunId,
+        status: 'BOOTSTRAPPING',
+      });
+    });
+    const processClaim = vi.fn();
+
+    await expect(new SyncScheduleWorker(
+      restartedService,
+      [requiredDefinition],
+      {
+        owner: 'worker-b',
+        now: new Date('2026-01-10T11:01:00.000Z'),
+        processBootstrap,
+        processClaim,
+      },
+    ).run()).resolves.toBe(0);
+
+    expect(processBootstrap).toHaveBeenCalledOnce();
+    expect(processClaim).not.toHaveBeenCalled();
+  });
+
+  it('retries an already-authorized Bootstrap without another start', async () => {
+    const { database, service } = createContext();
+    const requiredDefinition = {
+      ...definition,
+      processName: 'worker-retry-bootstrap',
+      bootstrapPolicy: 'required-once' as const,
+    };
+    service.register(
+      requiredDefinition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+    const waiting = database.sync.inspectBootstrap({
+      processName: requiredDefinition.processName,
+    });
+    const started = new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'START',
+      processName: requiredDefinition.processName,
+      bootstrapRunId: waiting.bootstrapRunId,
+      expectedRevision: waiting.revision,
+    });
+    if (!started.ok) throw started.error;
+    const processBootstrap = vi.fn()
+      .mockImplementationOnce(async () => {
+        const admitted = database.sync.inspectBootstrap({
+          processName: requiredDefinition.processName,
+        });
+        database.sync.failBootstrap({
+          processName: requiredDefinition.processName,
+          bootstrapRunId: admitted.bootstrapRunId,
+          expectedRevision: admitted.revision,
+          message: 'retryable Bootstrap failure',
+        });
+        throw new Error('retryable Bootstrap failure');
+      })
+      .mockResolvedValueOnce(undefined);
+    const processClaim = vi.fn();
+
+    await new SyncScheduleWorker(service, [requiredDefinition], {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processBootstrap,
+      processClaim,
+    }).run();
+    await new SyncScheduleWorker(service, [requiredDefinition], {
+      owner: 'worker-b',
+      now: new Date('2026-01-10T11:02:00.000Z'),
+      processBootstrap,
+      processClaim,
+    }).run();
+
+    expect(processBootstrap).toHaveBeenCalledTimes(2);
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(database.sync.inspectBootstrap({
+      processName: requiredDefinition.processName,
+    })).toMatchObject({
+      bootstrapRunId: waiting.bootstrapRunId,
+      phase: 'FAILED',
+    });
   });
 
   it('claims and processes a durably requested manual occurrence', async () => {

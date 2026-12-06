@@ -402,6 +402,11 @@ export class SyncScheduleService {
     return this.loadSchedule(processName);
   }
 
+  public isBootstrapAwaitingStart(processName: string): boolean {
+    return this.database.sync.getLatestBootstrapRun(processName)?.status
+      === 'AWAITING_START';
+  }
+
   public inspect(
     processName: string,
     now = new Date(),

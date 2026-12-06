@@ -109,7 +109,13 @@ export class SyncScheduleWorker {
 
   public async run(): Promise<number> {
     let actionsReady = 0;
-    if (this.processBootstrap !== undefined) {
+    const bootstrapAwaitingStart = this.definitions.some((definition) =>
+      this.schedules.isBootstrapAwaitingStart(definition.processName)
+    );
+    if (
+      this.processBootstrap !== undefined &&
+      !bootstrapAwaitingStart
+    ) {
       try {
         await this.processBootstrap();
       } catch (error) {
