@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { execFileSync } from 'node:child_process';
+import {
+  execFileSync,
+  spawn,
+  type ChildProcessByStdio,
+} from 'node:child_process';
+import type { Readable } from 'node:stream';
 import {
   cpSync,
   mkdirSync,
@@ -12,6 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:net';
 
 interface RunOptions {
   cwd?: string;
@@ -34,9 +40,18 @@ const temporaryRoot = mkdtempSync(
 const consumerRoot = path.join(temporaryRoot, 'consumer');
 const initializerRoot = path.join(temporaryRoot, 'initializer');
 const generatedRoot = path.join(temporaryRoot, 'generated-project');
+const generatedExampleRoot = path.join(
+  temporaryRoot,
+  'generated-example-project',
+);
 const coordinatedVersion = parseJson<{ version: string }>(
   readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
 ).version;
+type ChildProcessWithPipedOutput = ChildProcessByStdio<
+  null,
+  Readable,
+  Readable
+>;
 
 function run(
   command: string,
@@ -46,7 +61,7 @@ function run(
   return execFileSync(command, args, {
     cwd: repositoryRoot,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     timeout: 180_000,
     ...options,
   });
@@ -116,6 +131,105 @@ function expectInvalidImport(specifier: string): void {
     return;
   }
   throw new Error(`Consumer unexpectedly resolved ${specifier}`);
+}
+
+function availablePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (address === null || typeof address === 'string') {
+        server.close();
+        reject(new Error('Unable to select an available server port'));
+        return;
+      }
+      const port = address.port;
+      server.close((error) => {
+        if (error === undefined) {
+          resolve(port);
+        } else {
+          reject(error);
+        }
+      });
+    });
+  });
+}
+
+function waitForOutput(
+  child: ChildProcessWithPipedOutput,
+  expected: string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => {
+      reject(new Error(`Generated server did not start:\n${output}`));
+    }, 30_000);
+    const capture = (chunk: Buffer | string): void => {
+      output += chunk.toString();
+      if (output.includes(expected)) {
+        clearTimeout(timer);
+        child.stdout.off('data', capture);
+        child.stderr.off('data', capture);
+        resolve();
+      }
+    };
+    child.stdout.on('data', capture);
+    child.stderr.on('data', capture);
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      reject(new Error(
+        `Generated server exited before startup (code ${String(code)}, ` +
+          `signal ${String(signal)}):\n${output}`,
+      ));
+    });
+  });
+}
+
+function waitForExit(
+  child: ChildProcessWithPipedOutput,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('Generated server did not stop after SIGTERM'));
+    }, 30_000);
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal });
+    });
+  });
+}
+
+async function verifyServerLifecycle(directory: string): Promise<void> {
+  const port = await availablePort();
+  const child = spawn(process.execPath, ['dist/server.js'], {
+    cwd: directory,
+    env: {
+      ...process.env,
+      APP_CONNECTION_STRING: path.join(directory, '.data/app.db'),
+      APP_CONNECTION_TYPE: 'sqlite',
+      HMAC_VERIFY: 'false',
+      MOCK_OUTBOUND: 'true',
+      PORT: String(port),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    await waitForOutput(child, 'Fastify server listening');
+    child.kill('SIGTERM');
+    const { code, signal } = await waitForExit(child);
+    if (code !== 0 || signal !== null) {
+      throw new Error(
+        `Generated server failed to stop cleanly (code ${String(code)}, ` +
+          `signal ${String(signal)})`,
+      );
+    }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+    }
+  }
 }
 
 try {
@@ -253,6 +367,87 @@ try {
     },
     timeout: 300_000,
   });
+
+  run(process.execPath, [
+    path.join(initializerRoot, 'package/dist/index.js'),
+    generatedExampleRoot,
+    '--name',
+    '@example/bridgekit-learning',
+    '--display-name',
+    'Example Bridgekit Learning',
+    '--template',
+    'example',
+    '--no-install',
+  ]);
+
+  const generatedExampleManifest = parseJson<{
+    name: string;
+    description: string;
+    dependencies?: Record<string, string>;
+    scripts?: Record<string, string>;
+  }>(
+    readFileSync(
+      path.join(generatedExampleRoot, 'package.json'),
+      'utf8',
+    ),
+  );
+  if (
+    generatedExampleManifest.name !== '@example/bridgekit-learning'
+    || generatedExampleManifest.description !== 'Example Bridgekit Learning'
+  ) {
+    throw new Error('Packed initializer did not substitute Example identity');
+  }
+  for (const dependency of [
+    '@niceandjunky/bridgekit-engine',
+    '@niceandjunky/bridgekit-baseline',
+  ]) {
+    if (
+      generatedExampleManifest.dependencies?.[dependency] !== coordinatedVersion
+    ) {
+      throw new Error(
+        `Generated Example dependency ${dependency} is not pinned to ` +
+          coordinatedVersion,
+      );
+    }
+  }
+  if (
+    generatedExampleManifest.dependencies?.[
+      '@niceandjunky/bridgekit-example'
+    ] !== undefined
+  ) {
+    throw new Error('Generated Example retained a private dependency');
+  }
+  if (!generatedExampleManifest.scripts?.sync?.includes(
+    'dist/cli/bootstrap.js',
+  )) {
+    throw new Error('Generated Example is missing the Sync CLI');
+  }
+  if (!readFileSync(
+    path.join(generatedExampleRoot, '.env.example'),
+    'utf8',
+  ).match(/^MOCK_OUTBOUND=true$/mu)) {
+    throw new Error('Generated Example did not default to Mock Outbound Mode');
+  }
+
+  run('npm', [
+    'install',
+    archives[0]!,
+    archives[1]!,
+    '--no-audit',
+    '--no-fund',
+  ], {
+    cwd: generatedExampleRoot,
+    timeout: 300_000,
+  });
+  run('npm', ['run', 'verify'], {
+    cwd: generatedExampleRoot,
+    env: {
+      ...process.env,
+      MOCK_OUTBOUND: 'true',
+    },
+    timeout: 300_000,
+  });
+  await verifyServerLifecycle(generatedExampleRoot);
 
   process.stdout.write('Bridgekit package smoke passed.\n');
 } finally {

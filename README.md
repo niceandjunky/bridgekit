@@ -66,9 +66,21 @@ npm create @niceandjunky/bridgekit-project@0.2.0 -- \
   --display-name "My Bridgekit Project"
 ```
 
+Or generate the complete standalone HR/Learning Example:
+
+```bash
+npm create @niceandjunky/bridgekit-project@0.2.0 -- \
+  ./my-bridgekit-example \
+  --name @acme/my-bridgekit-example \
+  --display-name "My Bridgekit Example" \
+  --template example
+```
+
 The initializer requires a missing or empty directory, pins Engine and
 Baseline to `0.2.0`, and installs a lockfile by default. Add `--no-install` to
-defer dependency installation.
+defer dependency installation. The Example includes the complete HR/Learning
+webhook, persistence, Driver, Sync, schedule, Bootstrap, and operator CLI
+capabilities while remaining Mock Outbound by default.
 
 Install the reusable Engine and Baseline from npm:
 

@@ -17,6 +17,16 @@ export interface GenerateProjectOptions {
   readonly displayName: string;
   readonly install: boolean;
   readonly packageName: string;
+  readonly template?: ProjectTemplate;
+}
+
+export type ProjectTemplate = 'blank' | 'example';
+
+export function parseProjectTemplate(value: string): ProjectTemplate {
+  if (value === 'blank' || value === 'example') {
+    return value;
+  }
+  throw new Error(`Unknown template: ${value}`);
 }
 
 export async function generateProject(
@@ -29,7 +39,8 @@ export async function generateProject(
     path.dirname(fileURLToPath(import.meta.url)),
     '..',
   );
-  const templateRoot = path.join(packageRoot, 'templates/blank');
+  const template = parseProjectTemplate(options.template ?? 'blank');
+  const templateRoot = path.join(packageRoot, `templates/${template}`);
   const targetDirectory = path.resolve(options.directory);
   const packageManifest = JSON.parse(
     await readFile(path.join(packageRoot, 'package.json'), 'utf8'),

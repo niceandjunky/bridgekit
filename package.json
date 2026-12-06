@@ -34,7 +34,7 @@
     "license:fix": "node scripts/license-headers.mjs --write",
     "architecture:check": "npm run template:check && npm run package:genericity && npm run build:engine && npm run build:baseline && npm run build:client && vitest run src/__tests__/architecture-boundaries.test.ts",
     "lint": "eslint src scripts/package-smoke.ts scripts/package-genericity-check.mjs scripts/package-genericity-check.test.ts scripts/template-source-check.mjs scripts/template-source-check.test.ts apps/example/src apps/example/test packages/create-bridgekit-project/src packages/create-bridgekit-project/templates/example/src packages/create-bridgekit-project/templates/example/vitest.config.ts packages/create-bridgekit-project/templates/blank/src packages/create-bridgekit-project/templates/blank/test packages/create-bridgekit-project/templates/blank/vitest.config.ts packages/engine/src packages/engine/test packages/baseline/src packages/baseline/test",
-    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && npm run type-check --workspace @niceandjunky/create-bridgekit-project && tsc --noEmit && tsc --noEmit -p packages/create-bridgekit-project/templates/blank/tsconfig.json && tsc -p tsconfig.scripts.json"
+    "type-check": "npm run build:engine && npm run build:baseline && npm run build:client && npm run type-check --workspace @niceandjunky/create-bridgekit-project && tsc --noEmit && tsc --noEmit -p packages/create-bridgekit-project/templates/blank/tsconfig.json && tsc --noEmit -p packages/create-bridgekit-project/templates/example/tsconfig.json && tsc -p tsconfig.scripts.json"
   },
   "keywords": [
     "webhook",

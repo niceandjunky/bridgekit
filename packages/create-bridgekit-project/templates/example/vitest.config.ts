@@ -6,5 +6,8 @@ export default defineConfig({
     globals: false,
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    env: {
+      HR_WEBHOOK_SECRET: 'test-secret-for-ci',
+    },
   },
 });

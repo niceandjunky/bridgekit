@@ -1,7 +1,7 @@
 # Create Bridgekit Project
 
-Create a standalone Bridgekit Blank Starter without cloning the Bridgekit
-repository.
+Create a standalone Bridgekit Blank Starter or complete HR/Learning Example
+without cloning the Bridgekit repository.
 
 ## Non-interactive usage
 
@@ -17,6 +17,18 @@ empty target directory and never overwrites an occupied directory. The
 generated project receives the requested npm package name and display name.
 By default it runs `npm install` and creates a lockfile.
 
+The default `blank` template creates a minimal Client Project. Use
+`--template example` to generate the complete standalone HR/Learning Client
+Project:
+
+```bash
+npm create @niceandjunky/bridgekit-project@0.2.0 -- \
+  ./my-bridgekit-example \
+  --name @acme/my-bridgekit-example \
+  --display-name "My Bridgekit Example" \
+  --template example
+```
+
 Use `--no-install` to inspect or version the generated files before installing:
 
 ```bash
@@ -27,7 +39,7 @@ npm create @niceandjunky/bridgekit-project@0.2.0 -- \
   --no-install
 ```
 
-The generated project contains:
+Both templates contain:
 
 - Person and Organisation Canonical Entity Definitions;
 - reviewed APP Database migrations and repositories;
@@ -35,8 +47,10 @@ The generated project contains:
 - strict TypeScript ESM build and test configuration;
 - `.env.example`, Apache-2.0 legal files, and operational guidance.
 
-It registers no external System Connections, Sync Schedules, Sync Processes,
-Events, or Action Delivery Drivers. It depends only on the supported public
+The Blank Starter registers no external System Connections, Sync Schedules,
+Sync Processes, Events, or Action Delivery Drivers. The Example includes the
+HR/Learning webhook, TAR, APP persistence, Drivers, Sync schedules, Bootstrap,
+Process Reactions, and operator CLI. Both depend only on the supported public
 Bridgekit Engine and Baseline package roots at the initializer's coordinated
 version.
 
@@ -48,5 +62,6 @@ npm run verify
 ```
 
 `npm run verify`, `npm run build`, and `npm start` are the supported local
-verification and runtime path. Live outbound work is disabled by default with
+verification and runtime path. The Example runs its focused Vitest suite from
+`npm run verify`. Live outbound work is disabled by default with
 `MOCK_OUTBOUND=true`.

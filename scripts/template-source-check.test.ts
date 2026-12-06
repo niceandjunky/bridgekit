@@ -87,6 +87,11 @@ function createFixture(): string {
   );
   writeFixtureFile(
     repositoryRoot,
+    'packages/create-bridgekit-project/templates/example/gitignore',
+    'node_modules/\n',
+  );
+  writeFixtureFile(
+    repositoryRoot,
     'packages/create-bridgekit-project/templates/example/README.md',
     '# Example\n',
   );
