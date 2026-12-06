@@ -18,9 +18,11 @@ const PROCESS_NAME = 'hr-employees-learning';
 export async function processSyncBootstrap(
   database: Pick<SyncPersistenceConnection, 'sync'>,
   connections: SystemConnections,
+  processName = PROCESS_NAME,
 ): Promise<void> {
+  if (processName !== PROCESS_NAME) return;
   const previous = database.sync.getLatestBootstrapRun(
-    PROCESS_NAME,
+    processName,
   );
 
   const hr = connections.hr;

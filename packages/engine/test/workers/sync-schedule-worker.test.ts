@@ -298,6 +298,55 @@ describe('SyncScheduleWorker', () => {
     expect(processClaim).not.toHaveBeenCalled();
   });
 
+  it('resumes admitted work without waiting for unrelated Bootstrap starts', async () => {
+    const { database, service } = createContext();
+    const admittedDefinition = {
+      ...definition,
+      processName: 'worker-admitted-bootstrap',
+      bootstrapPolicy: 'required-once' as const,
+    };
+    const waitingDefinition = {
+      ...definition,
+      processName: 'worker-unrelated-waiting-bootstrap',
+      bootstrapPolicy: 'required-once' as const,
+    };
+    service.register(
+      admittedDefinition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    service.register(
+      waitingDefinition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    const waiting = database.sync.inspectBootstrap({
+      processName: admittedDefinition.processName,
+    });
+    const started = new SyncBootstrapOperatorService(database.sync).execute({
+      kind: 'START',
+      processName: admittedDefinition.processName,
+      bootstrapRunId: waiting.bootstrapRunId,
+      expectedRevision: waiting.revision,
+    });
+    if (!started.ok) throw started.error;
+    const processBootstrap = vi.fn();
+
+    await new SyncScheduleWorker(
+      service,
+      [admittedDefinition, waitingDefinition],
+      {
+        owner: 'worker-a',
+        now: new Date('2026-01-10T11:01:00.000Z'),
+        processBootstrap,
+        processClaim: vi.fn(),
+      },
+    ).run();
+
+    expect(processBootstrap).toHaveBeenCalledOnce();
+    expect(processBootstrap).toHaveBeenCalledWith(
+      admittedDefinition.processName,
+    );
+  });
+
   it('retries an already-authorized Bootstrap without another start', async () => {
     const { database, service } = createContext();
     const requiredDefinition = {

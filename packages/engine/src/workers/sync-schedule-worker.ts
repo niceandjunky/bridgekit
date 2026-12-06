@@ -40,7 +40,7 @@ export interface SyncScheduleWorkerOptions {
     claim: SyncRunClaim,
     signal: AbortSignal,
   ) => Promise<SyncClaimProcessResult | undefined>;
-  processBootstrap?: () => Promise<void>;
+  processBootstrap?: (processName: string) => Promise<void>;
   logger?: ScheduleWorkerLogger;
 }
 export interface SyncScheduleWorkerData {
@@ -89,7 +89,7 @@ export class SyncScheduleWorker {
   ) => Promise<SyncClaimProcessResult | undefined>;
   private readonly logger: ScheduleWorkerLogger;
   private readonly workerInfoLogsEnabled: boolean;
-  private readonly processBootstrap?: () => Promise<void>;
+  private readonly processBootstrap?: (processName: string) => Promise<void>;
 
   public constructor(
     private readonly schedules: SyncScheduleService,
@@ -109,20 +109,21 @@ export class SyncScheduleWorker {
 
   public async run(): Promise<number> {
     let actionsReady = 0;
-    const bootstrapAwaitingStart = this.definitions.some((definition) =>
-      this.schedules.isBootstrapAwaitingStart(definition.processName)
-    );
-    if (
-      this.processBootstrap !== undefined &&
-      !bootstrapAwaitingStart
-    ) {
-      try {
-        await this.processBootstrap();
-      } catch (error) {
-        this.logger.error(
-          '[sync-schedule-worker] Bootstrap FAILED; ' +
-            `reason=${errorCategory(error)}`,
-        );
+    if (this.processBootstrap !== undefined) {
+      for (const definition of this.definitions) {
+        if (
+          this.schedules.isBootstrapAwaitingStart(definition.processName)
+        ) {
+          continue;
+        }
+        try {
+          await this.processBootstrap(definition.processName);
+        } catch (error) {
+          this.logger.error(
+            `[sync-schedule-worker] Bootstrap FAILED for ` +
+              `${definition.processName}; reason=${errorCategory(error)}`,
+          );
+        }
       }
     }
     for (const definition of this.definitions) {
@@ -258,7 +259,7 @@ async function loadBootstrapProcessor(
   moduleReference: string,
   persistence: Pick<SyncPersistenceConnection, 'sync'>,
   connections: SystemConnections,
-): Promise<() => Promise<void>> {
+): Promise<SyncScheduleWorkerOptions['processBootstrap']> {
   const imported: Record<string, unknown> = await import(moduleReference);
   if (typeof imported.processSyncBootstrap !== 'function') {
     throw new Error(
@@ -269,8 +270,10 @@ async function loadBootstrapProcessor(
   const processor = imported.processSyncBootstrap as (
     persistence: Pick<SyncPersistenceConnection, 'sync'>,
     connections: SystemConnections,
+    processName: string,
   ) => Promise<void>;
-  return () => processor(persistence, connections);
+  return (processName) =>
+    processor(persistence, connections, processName);
 }
 
 if (parentPort) {

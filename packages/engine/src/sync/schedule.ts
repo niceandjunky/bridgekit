@@ -173,7 +173,12 @@ export class SyncScheduleService {
     this.register(definition, now);
     const schedule = this.loadScheduleOrThrow(definition.processName);
     let claim: SyncRunClaim | undefined;
-    if (schedule.activeRunId !== undefined) {
+    if (this.requiresBootstrap(definition.processName)) {
+      return {
+        status: 'BOOTSTRAP_GATED',
+        processName: definition.processName,
+      };
+    } else if (schedule.activeRunId !== undefined) {
       const activeRun = this.loadRunOrThrow(schedule.activeRunId);
       if (activeRun.phase === 'ACTIONS_READY') {
         return {
@@ -193,11 +198,6 @@ export class SyncScheduleService {
           schedule.processName,
         )
       )();
-    } else if (this.requiresBootstrap(definition.processName)) {
-      return {
-        status: 'BOOTSTRAP_GATED',
-        processName: definition.processName,
-      };
     } else {
       claim = this.claimDue(definition.processName, {
         owner: options.owner,

@@ -213,6 +213,51 @@ describe('SyncScheduleService', () => {
     }).phase).toBe('AWAITING_START');
   });
 
+  it('gates an active normal run after required-once is adopted', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'policy-change-active-run',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'none' as const,
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    const active = database.sync.requestManualSyncRun({
+      processName: definition.processName,
+      requestedAt: new Date('2026-01-10T10:30:00.000Z'),
+    });
+    if (!active.accepted) {
+      throw new Error('Expected the normal manual run to exist');
+    }
+    service.register(
+      { ...definition, bootstrapPolicy: 'required-once' },
+      new Date('2026-01-10T10:45:00.000Z'),
+    );
+    const processClaim = vi.fn();
+
+    await expect(service.advance(
+      { ...definition, bootstrapPolicy: 'required-once' },
+      {
+        owner: 'worker',
+        now: new Date('2026-01-10T11:00:00.000Z'),
+        processClaim,
+      },
+    )).resolves.toEqual({
+      status: 'BOOTSTRAP_GATED',
+      processName: definition.processName,
+    });
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(database.sync.inspectSyncSchedule({
+      processName: definition.processName,
+    }).activeRunId).toBe(active.runId);
+  });
+
   it('starts Bootstrap for a disabled schedule without enabling it', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
