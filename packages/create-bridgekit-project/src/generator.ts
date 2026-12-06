@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readlink,
   readdir,
@@ -394,13 +395,13 @@ async function publishEntries(
     } else {
       if (entry.isSymbolicLink()) {
         await symlink(await readlink(source), target);
+        journal.createdFiles.push(relativePath);
       } else {
-        await cp(source, target, {
-          errorOnExist: true,
-          force: false,
-        });
+        const reservedFile = await open(target, 'wx');
+        journal.createdFiles.push(relativePath);
+        await reservedFile.close();
+        await cp(source, target, { force: true });
       }
-      journal.createdFiles.push(relativePath);
       continue;
     }
     if (entry.isSymbolicLink()) {
