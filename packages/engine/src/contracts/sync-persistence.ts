@@ -405,6 +405,7 @@ export interface CompleteSyncClaimCommand {
   kind: 'COMPLETE_SYNC_CLAIM';
   syncRunId: string;
   leaseOwner: string;
+  leaseFenceAt?: string;
   pollingRunId: string;
   reconciliationRunId: string;
   sourceSystemId: string;
@@ -671,6 +672,7 @@ export interface SetSyncProcessPhaseCommand {
   kind: 'SET_SYNC_PROCESS_PHASE';
   syncRunId: string;
   leaseOwner: string;
+  leaseFenceAt?: string;
   phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
   pollingRunId?: string;
   reconciliationRunId?: string;
@@ -827,6 +829,7 @@ export type ImmediateSyncBootstrapCommand = Exclude<
 export type SyncPersistenceCommandErrorCode =
   | 'STALE_REVISION'
   | 'INVALID_PHASE'
+  | 'LEASE_LOST'
   | 'MISSING_CONTRIBUTION'
   | 'STALE_EVIDENCE'
   | 'OVER_AGE_EVIDENCE'

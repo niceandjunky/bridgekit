@@ -1076,6 +1076,7 @@ interface SyncPersistenceStorage {
   setSyncProcessPhase(input: {
     syncRunId: string;
     leaseOwner: string;
+    leaseFenceAt?: string;
     phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
   }): void;
   ensurePollingEntities(
@@ -2037,13 +2038,67 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public advanceSyncProcess(
     input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
   ): SyncPersistenceOccurrenceResult {
-    return this.#execute({ kind: 'SET_SYNC_PROCESS_PHASE', ...input });
+    try {
+      return this.#execute({ kind: 'SET_SYNC_PROCESS_PHASE', ...input });
+    } catch (error) {
+      throw this.translateLeaseContention(error, input);
+    }
   }
 
   public completeSyncClaim(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): SyncPersistenceOccurrenceResult {
-    return this.#execute({ kind: 'COMPLETE_SYNC_CLAIM', ...input });
+    try {
+      return this.#execute({ kind: 'COMPLETE_SYNC_CLAIM', ...input });
+    } catch (error) {
+      throw this.translateLeaseContention(error, input);
+    }
+  }
+
+  private translateLeaseContention(
+    error: unknown,
+    input: {
+      syncRunId: string;
+      leaseOwner: string;
+      leaseFenceAt?: string;
+    },
+  ): unknown {
+    const code = (
+      typeof error === 'object' && error !== null
+        ? (error as { code?: unknown }).code
+        : undefined
+    );
+    if (
+      input.leaseFenceAt === undefined
+      || (code !== 'SQLITE_BUSY' && code !== 'SQLITE_BUSY_SNAPSHOT')
+    ) {
+      return error;
+    }
+    const run = this.#database.prepare(`
+      SELECT lease_owner, lease_expires_at, completed_at
+      FROM sync_runs
+      WHERE id = ?
+    `).get(input.syncRunId) as
+      | {
+          lease_owner: string | null;
+          lease_expires_at: string | null;
+          completed_at: string | null;
+        }
+      | undefined;
+    if (
+      run !== undefined
+      && run.completed_at === null
+      && run.lease_owner === input.leaseOwner
+      && run.lease_expires_at !== null
+      && run.lease_expires_at > input.leaseFenceAt
+    ) {
+      return error;
+    }
+    return new SyncPersistenceCommandError(
+      'LEASE_LOST',
+      `Sync Run ${input.syncRunId} lease is no longer active`,
+      { cause: error },
+    );
   }
 
   #execute(
@@ -2639,12 +2694,20 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         WHERE id = ?
           AND lease_owner = ?
           AND completed_at IS NULL
-      `).get(command.syncRunId, command.leaseOwner) as
+          AND (? IS NULL OR lease_expires_at > ?)
+      `).get(
+        command.syncRunId,
+        command.leaseOwner,
+        command.leaseFenceAt ?? null,
+        command.leaseFenceAt ?? null,
+      ) as
         | { phase: string }
         | undefined;
       if (activeRun === undefined) {
         throw new SyncPersistenceCommandError(
-          'INVALID_PHASE',
+          command.leaseFenceAt === undefined
+            ? 'INVALID_PHASE'
+            : 'LEASE_LOST',
           `Sync Run ${command.syncRunId} has no active lease for ` +
             command.leaseOwner,
         );
@@ -2719,6 +2782,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         syncRunId: command.syncRunId,
         leaseOwner: command.leaseOwner,
         phase: command.phase,
+        ...(command.leaseFenceAt === undefined
+          ? {}
+          : { leaseFenceAt: command.leaseFenceAt }),
       });
       return this.syncRunResult(command.kind, command.syncRunId);
     }
@@ -2728,6 +2794,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           kind: 'SET_SYNC_PROCESS_PHASE',
           syncRunId: command.syncRunId,
           leaseOwner: command.leaseOwner,
+          ...(command.leaseFenceAt === undefined
+            ? {}
+            : { leaseFenceAt: command.leaseFenceAt }),
           phase: 'RECONCILING',
           pollingRunId: command.pollingRunId,
         });
@@ -2749,6 +2818,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           kind: 'SET_SYNC_PROCESS_PHASE',
           syncRunId: command.syncRunId,
           leaseOwner: command.leaseOwner,
+          ...(command.leaseFenceAt === undefined
+            ? {}
+            : { leaseFenceAt: command.leaseFenceAt }),
           phase: 'ACTIONS_READY',
           pollingRunId: command.pollingRunId,
           reconciliationRunId: command.reconciliationRunId,
@@ -5184,6 +5256,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     input: {
       syncRunId: string;
       leaseOwner: string;
+      leaseFenceAt?: string;
       phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
     },
   ): void {
@@ -5199,9 +5272,19 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       WHERE id = ?
         AND lease_owner = ?
         AND completed_at IS NULL
-    `).run(input.phase, input.syncRunId, input.leaseOwner);
+        AND (? IS NULL OR lease_expires_at > ?)
+    `).run(
+      input.phase,
+      input.syncRunId,
+      input.leaseOwner,
+      input.leaseFenceAt ?? null,
+      input.leaseFenceAt ?? null,
+    );
     if (updated.changes !== 1) {
-      throw new Error(`Sync Run ${input.syncRunId} lease is no longer active`);
+      throw new SyncPersistenceCommandError(
+        input.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
+        `Sync Run ${input.syncRunId} lease is no longer active`,
+      );
     }
   }
 

@@ -795,6 +795,45 @@ describe('SyncScheduleService', () => {
     `).get()).toEqual({ count: 0 });
   });
 
+  it('returns lease-lost when the claim expires before polling starts', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'cohesive-initial-expiry',
+      sourceSystem: 'source',
+      recurrence: { type: 'hourly' as const, minute: 0 },
+      timeZone: 'UTC',
+    };
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    let clockReads = 0;
+    const processClaim = vi.fn();
+
+    const outcome = await service.advance(definition, {
+      owner: 'worker-a',
+      clock: () => {
+        clockReads += 1;
+        return new Date(
+          clockReads === 1
+            ? '2026-01-10T11:01:00.000Z'
+            : '2026-01-10T11:01:02.000Z',
+        );
+      },
+      leaseDurationMs: 1_000,
+      processClaim,
+    });
+
+    expect(outcome).toMatchObject({
+      status: 'LEASE_LOST',
+      processName: definition.processName,
+    });
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(database.prepare(`
+      SELECT phase
+      FROM sync_runs
+    `).get()).toEqual({ phase: 'PENDING_POLL' });
+  });
+
   it('aborts processing when heartbeat renewal loses the lease', async () => {
     vi.useFakeTimers();
     try {
