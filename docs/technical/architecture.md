@@ -174,23 +174,25 @@ ambiguous. Exact HTTP and TAR contracts are defined in the
 Scheduled integration uses the same TAR and delivery path but adds generic
 occurrence, evidence, and reconciliation controls.
 
-1. The Engine claims one registered Sync recurrence and creates a durable Sync
-   Run.
+1. The Engine cohesively advances one registered Sync recurrence and creates
+   or resumes a durable Sync Run under a fenced owner lease.
 2. A Client Project Polling Driver acquires and validates a complete Source
    System snapshot; the Engine does not publish a partial snapshot.
 3. Registered Client Project reconciliation contributions compare source
    evidence with persisted identity and delivered state.
-4. The Engine persists the resulting Trigger and complete Action plan.
+4. The Engine persists the resulting Trigger and complete Action plan, then
+   publishes an `ACTIONS_READY` handoff.
 5. Action Delivery handles external work through the normal Driver and Result
    lifecycle.
-6. The Engine records completion, partial completion, or failure and restores
-   schedule state.
+6. Independent downstream processing records completion, partial completion,
+   or failure; the schedule owner does not claim delivery completion.
 
-The Engine owns schedule claims, leases, recurrence, revisions, evidence
-freshness, Bootstrap gates, transaction boundaries, TAR persistence, and
-completion. The Client Project owns which Systems and entity are involved, how
-records are polled and matched, which state is desired, which review cases are
-possible, and what approved activation effects mean.
+The Engine owns the cohesive schedule advancement operation, private claim and
+lease mechanics, recurrence revisions, persisted schedule intent, evidence
+freshness, Bootstrap gates, transaction boundaries, TAR persistence, and the
+`ACTIONS_READY` handoff. The Client Project owns which Systems and entity are
+involved, how records are polled and matched, which state is desired, which
+review cases are possible, and what approved activation effects mean.
 
 Bootstrap is a gated first-use form of this process. It compares Client
 Project-provided snapshots and creates reviewable, revisioned evidence. The

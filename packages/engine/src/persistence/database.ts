@@ -68,7 +68,6 @@ import type {
   PersistedSyncBootstrapSnapshots,
   CompleteSyncProcessInput,
   CompleteSyncBootstrapCommand,
-  CompleteSyncClaimCommand,
   RecordSyncProcessInput,
   RecordSyncBootstrapActivationInput,
   SyncBootstrapInspectionReviewCase,
@@ -90,7 +89,6 @@ import type {
   SyncPersistenceModule,
   RefreshSyncBootstrapCommand,
   ReviewSyncBootstrapPairingCommand,
-  SetSyncProcessPhaseCommand,
   SyncPersistenceLifecycleCommand,
   SyncPersistenceOccurrenceResult,
   SyncPersistenceDesireObservationResult,
@@ -212,7 +210,7 @@ export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
   readonly tar: TarPersistence;
-  readonly sync: SyncPersistenceModule;
+  readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
   transaction<T>(operation: () => T): () => T;
   resolveCanonicalIdentity(
     entityId: string,
@@ -537,6 +535,53 @@ export interface AppPersistenceOptions {
 export interface OpenedSyncPersistence extends SyncPersistenceModule {
   close(): void;
 }
+
+interface InternalSyncSchedulePersistence {
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  completeSyncClaim(
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+}
+
+interface SetSyncProcessPhaseCommand {
+  kind: 'SET_SYNC_PROCESS_PHASE';
+  syncRunId: string;
+  leaseOwner: string;
+  leaseFenceAt?: string;
+  phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  pollingRunId?: string;
+  reconciliationRunId?: string;
+}
+
+interface CompleteSyncClaimCommand {
+  kind: 'COMPLETE_SYNC_CLAIM';
+  syncRunId: string;
+  leaseOwner: string;
+  leaseFenceAt?: string;
+  pollingRunId: string;
+  reconciliationRunId: string;
+  sourceSystemId: string;
+  targetSystemId: string;
+  entityId: string;
+  result: {
+    matchedCount: number;
+    unmappedCount: number;
+    pendingManualReviewCount: number;
+    status: 'SUCCESS' | 'PARTIAL';
+    policySatisfied: boolean;
+  };
+}
+
+type InternalSyncPersistenceLifecycleCommand =
+  | SyncPersistenceLifecycleCommand
+  | SetSyncProcessPhaseCommand
+  | CompleteSyncClaimCommand;
+
+type InternalSyncPersistenceCommand =
+  | SyncPersistenceCommand
+  | InternalSyncPersistenceLifecycleCommand;
 
 interface SyncBootstrapInspectionPersistence {
   getBootstrapRun(
@@ -2121,7 +2166,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ): SyncPersistenceContributionCommandResult<Invariant>;
   #execute(
     command: Exclude<
-      SyncPersistenceLifecycleCommand,
+      InternalSyncPersistenceLifecycleCommand,
       | MarkDesiredProjectionsAbsentCommand
       | FinalizeDesiredAbsenceCommand
       | RecordDesireObservationCommand
@@ -2131,7 +2176,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     command: RefreshSyncBootstrapCommand,
   ): Promise<SyncPersistenceBootstrapRefreshInspection>;
   #execute(
-    command: SyncPersistenceCommand,
+    command: InternalSyncPersistenceCommand,
   ):
     | SyncPersistenceBootstrapInspection
     | SyncPersistenceOccurrenceResult
@@ -3303,7 +3348,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 
   private pollingResult(
-    kind: SyncPersistenceLifecycleCommand['kind'],
+    kind: InternalSyncPersistenceLifecycleCommand['kind'],
     pollingRunId: string,
   ): SyncPersistencePollingResult {
     const row = this.#database.prepare(`
@@ -3338,7 +3383,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 
   private reconciliationResult(
-    kind: SyncPersistenceLifecycleCommand['kind'],
+    kind: InternalSyncPersistenceLifecycleCommand['kind'],
     reconciliationRunId: string,
   ): SyncPersistenceOccurrenceResult {
     const row = this.#database.prepare(`
@@ -3377,7 +3422,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 
   private syncRunResult(
-    kind: SyncPersistenceLifecycleCommand['kind'],
+    kind: InternalSyncPersistenceLifecycleCommand['kind'],
     syncRunId: string,
   ): SyncPersistenceOccurrenceResult {
     const row = this.#database.prepare(`
@@ -3403,7 +3448,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 
   private genericResult(
-    kind: SyncPersistenceLifecycleCommand['kind'],
+    kind: InternalSyncPersistenceLifecycleCommand['kind'],
     occurrenceType: SyncPersistenceOccurrenceResult['occurrenceType'],
     occurrenceId: string,
     state: string,
@@ -3430,7 +3475,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
 class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly driver = 'sqlite';
   public readonly tar: TarPersistence;
-  public readonly sync: SyncPersistenceModule;
+  public readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
   public readonly syncContext: SyncPersistenceContributionContext;
 
   public constructor(

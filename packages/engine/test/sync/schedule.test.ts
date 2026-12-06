@@ -112,28 +112,38 @@ describe('SyncScheduleService', () => {
     })).toThrow();
   });
 
-  it('blocks a required-once schedule before bootstrap succeeds', () => {
+  it('blocks a required-once schedule before bootstrap succeeds', async () => {
     const service = createService();
-
-    const schedule = service.register({
+    const processClaim = vi.fn();
+    const definition = {
       processName: 'generic-bootstrap-process',
       sourceSystem: 'source',
-      bootstrapPolicy: 'required-once',
-      recurrence: { type: 'daily', localTime: '01:00' },
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'daily' as const, localTime: '01:00' },
       timeZone: 'UTC',
-    }, new Date('2026-01-10T00:00:00.000Z'));
+    };
+
+    const schedule = service.register(
+      definition,
+      new Date('2026-01-10T00:00:00.000Z'),
+    );
 
     expect(schedule).toMatchObject({
       bootstrapPolicy: 'required-once',
       enabled: false,
     });
-    expect(service.claimDue('generic-bootstrap-process', {
+    await expect(service.advance(definition, {
       owner: 'worker',
       now: new Date('2026-01-10T02:00:00.000Z'),
-    })).toBeUndefined();
+      processClaim,
+    })).resolves.toEqual({
+      status: 'BOOTSTRAP_GATED',
+      processName: definition.processName,
+    });
+    expect(processClaim).not.toHaveBeenCalled();
   });
 
-  it('unblocks a required-once schedule after prior bootstrap success', () => {
+  it('unblocks a required-once schedule after prior bootstrap success', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
     const service = new SyncScheduleService(database);
@@ -154,13 +164,17 @@ describe('SyncScheduleService', () => {
     );
 
     expect(restarted.enabled).toBe(true);
-    expect(new SyncScheduleService(database).claimDue(definition.processName, {
+    await expect(new SyncScheduleService(database).advance(definition, {
       owner: 'worker',
       now: new Date('2026-01-10T02:00:00.000Z'),
-    })).toBeDefined();
+      processClaim: vi.fn().mockRejectedValue(new Error('stop after claim')),
+    })).resolves.toMatchObject({
+      status: 'RETRY_RELEASED',
+      processName: definition.processName,
+    });
   });
 
-  it('continues blocking when required-once history has only failures', () => {
+  it('continues blocking when required-once history has only failures', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
     const service = new SyncScheduleService(database);
@@ -180,10 +194,14 @@ describe('SyncScheduleService', () => {
     );
 
     expect(restarted.enabled).toBe(false);
-    expect(new SyncScheduleService(database).claimDue(definition.processName, {
+    await expect(new SyncScheduleService(database).advance(definition, {
       owner: 'worker',
       now: new Date('2026-01-10T02:00:00.000Z'),
-    })).toBeUndefined();
+      processClaim: vi.fn(),
+    })).resolves.toEqual({
+      status: 'BOOTSTRAP_GATED',
+      processName: definition.processName,
+    });
   });
 
   it('restores saved enablement when required-once is removed', () => {
@@ -224,7 +242,9 @@ describe('SyncScheduleService', () => {
       timeZone: 'UTC',
     };
     service.register(definition, new Date('2026-01-10T10:00:00.000Z'));
-    service.disable(definition.processName);
+    database.sync.disableSyncSchedule({
+      processName: definition.processName,
+    });
     recordBootstrapRun(
       database,
       definition.processName,
@@ -362,11 +382,15 @@ describe('SyncScheduleService', () => {
       ).run('bootstrap-gate');
       insert.run(`bootstrap-${status}`, `sync-${status}`, status);
 
-      expect(service.runNow(
-        'bootstrap-gate',
-        'operator',
-        new Date('2026-01-10T00:30:00.000Z'),
-      )).toBeUndefined();
+      expect(database.sync.requestManualSyncRun({
+        processName: 'bootstrap-gate',
+        requestedAt: new Date('2026-01-10T00:30:00.000Z'),
+      })).toEqual({
+        accepted: false,
+        status: 'REJECTED',
+        processName: 'bootstrap-gate',
+        reason: 'BOOTSTRAP_REQUIRED',
+      });
     }
   });
 
@@ -455,39 +479,67 @@ describe('SyncScheduleService', () => {
     expect(schedule.nextDueAt).toBe('2026-11-01T07:30:00.000Z');
   });
 
-  it('atomically coalesces missed hourly slots and prevents a second owner claiming them', () => {
-    const service = createService();
-    service.register({
+  it('coalesces missed hourly slots into one durable occurrence', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
       processName: 'hourly-records',
       sourceSystem: 'source',
       recurrence: {
-        type: 'hourly',
+        type: 'hourly' as const,
         minute: 15,
       },
       timeZone: 'UTC',
-    }, new Date('2026-01-10T10:00:00.000Z'));
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    const claims: SyncRunClaim[] = [];
+    const processClaim = vi.fn(async (claim: SyncRunClaim) => {
+      claims.push(claim);
+      throw new Error('release for a retry');
+    });
 
-    const first = service.claimDue('hourly-records', {
+    await expect(service.advance(definition, {
       owner: 'worker-a',
       now: new Date('2026-01-10T13:20:00.000Z'),
+      processClaim,
+    })).resolves.toMatchObject({
+      status: 'RETRY_RELEASED',
+      scheduledOccurrenceAt: '2026-01-10T13:15:00.000Z',
+      attempts: 1,
     });
-    const second = service.claimDue('hourly-records', {
+    await expect(service.advance(definition, {
       owner: 'worker-b',
       now: new Date('2026-01-10T13:20:00.000Z'),
+      processClaim,
+    })).resolves.toMatchObject({
+      status: 'RETRY_RELEASED',
+      scheduledOccurrenceAt: '2026-01-10T13:15:00.000Z',
+      attempts: 2,
     });
 
-    expect(first).toMatchObject({
+    expect(claims).toHaveLength(2);
+    expect(claims[0]).toMatchObject({
       processName: 'hourly-records',
       scheduledOccurrenceAt: '2026-01-10T13:15:00.000Z',
-      phase: 'PENDING_POLL',
+      phase: 'POLLING',
       attempts: 1,
       leaseOwner: 'worker-a',
     });
-    expect(second).toBeUndefined();
-    expect(service.getSchedule('hourly-records')).toMatchObject({
+    expect(claims[1]).toMatchObject({
+      id: claims[0]?.id,
+      attempts: 2,
+      leaseOwner: 'worker-b',
+    });
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'hourly-records',
+    })).toMatchObject({
       lastOccurrenceAt: '2026-01-10T13:15:00.000Z',
       nextDueAt: '2026-01-10T14:15:00.000Z',
-      activeRunId: first?.id,
+      activeRunId: claims[0]?.id,
     });
   });
 
@@ -938,42 +990,74 @@ describe('SyncScheduleService', () => {
         },
       });
       await vi.advanceTimersByTimeAsync(1_200);
-      const competingClaim = service.claimDue(definition.processName, {
+      const competing = service.advance(definition, {
         owner: 'worker-b',
         now: new Date(),
         leaseDurationMs: 1_000,
+        processClaim: vi.fn(),
       });
       finish();
 
+      await expect(competing).resolves.toEqual({
+        status: 'IDLE',
+        processName: definition.processName,
+      });
       await expect(running).resolves.toMatchObject({
         status: 'ACTIONS_READY',
       });
-      expect(competingClaim).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('reclaims an expired lease on the existing durable occurrence', () => {
-    const service = createService();
-    service.register({
+  it('reclaims an expired lease through cohesive advancement', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
       processName: 'lease-recovery',
       sourceSystem: 'source',
       recurrence: {
-        type: 'hourly',
+        type: 'hourly' as const,
         minute: 0,
       },
       timeZone: 'UTC',
-    }, new Date('2026-01-10T10:30:00.000Z'));
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+    let now = new Date('2026-01-10T11:01:00.000Z');
+    let abandoned: SyncRunClaim | undefined;
 
-    const abandoned = service.claimDue('lease-recovery', {
+    await expect(service.advance(definition, {
       owner: 'worker-a',
-      now: new Date('2026-01-10T11:01:00.000Z'),
+      clock: () => now,
       leaseDurationMs: 1_000,
+      processClaim: async (claim) => {
+        abandoned = claim;
+        database.prepare(`
+          UPDATE sync_runs
+          SET lease_expires_at = '2026-01-10T11:01:00.000Z'
+          WHERE id = ?
+        `).run(claim.id);
+        throw new Error('lease expired while processing');
+      },
+    })).resolves.toMatchObject({
+      status: 'LEASE_LOST',
     });
-    const resumed = service.claimDue('lease-recovery', {
+    now = new Date('2026-01-10T11:02:00.000Z');
+    let resumed: SyncRunClaim | undefined;
+
+    await expect(service.advance(definition, {
       owner: 'worker-b',
-      now: new Date('2026-01-10T11:02:00.000Z'),
+      clock: () => now,
+      processClaim: async (claim) => {
+        resumed = claim;
+        throw new Error('stop after reclaim');
+      },
+    })).resolves.toMatchObject({
+      status: 'RETRY_RELEASED',
     });
 
     expect(resumed).toMatchObject({
@@ -985,39 +1069,58 @@ describe('SyncScheduleService', () => {
     });
   });
 
-  it('rejects reconciliation before a Poll Run completes', () => {
-    const service = createService();
-    service.register({
+  it('releases a claim when polling evidence is incomplete', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
       processName: 'polling-gate',
       sourceSystem: 'source',
       recurrence: {
-        type: 'hourly',
+        type: 'hourly' as const,
         minute: 0,
       },
       timeZone: 'UTC',
-    }, new Date('2026-01-10T10:00:00.000Z'));
-    const claim = service.claimDue('polling-gate', {
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    const outcome = await service.advance(definition, {
       owner: 'worker-a',
       now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async () => ({
+        pollingRunId: 'missing-poll',
+        reconciliation: {
+          sourceSystemId: 'source',
+          targetSystemId: 'target',
+          entityId: 'entity',
+          matchedCount: 0,
+          unmappedCount: 0,
+          pendingManualReviewCount: 0,
+          status: 'SUCCESS',
+          policySatisfied: true,
+        },
+      }),
     });
-    if (claim === undefined) {
-      throw new Error('Expected polling-gate to produce a claim');
-    }
-    service.advancePhase(claim.id, claim.leaseOwner, 'POLLING');
 
-    expect(() => service.advancePhase(
-      claim.id,
-      claim.leaseOwner,
-      'RECONCILING',
-    )).toThrow(/before a Poll Run completes/);
-    expect(service.claimDue('polling-gate', {
-      owner: 'worker-a',
-      now: new Date('2026-01-10T11:01:30.000Z'),
-    })?.phase).toBe('POLLING');
+    expect(outcome).toMatchObject({
+      status: 'RETRY_RELEASED',
+      errorCategory: 'UNEXPECTED_ERROR',
+    });
+    expect(database.prepare(`
+      SELECT phase, lease_owner
+      FROM sync_runs
+    `).get()).toEqual({
+      phase: 'PENDING_POLL',
+      lease_owner: null,
+    });
   });
 
-  it('keeps one active occurrence across enable, disable, and run-now', () => {
-    const service = createService();
+  it('keeps one active occurrence across schedule persistence commands', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
     service.register({
       processName: 'operator-controls',
       sourceSystem: 'source',
@@ -1028,40 +1131,47 @@ describe('SyncScheduleService', () => {
       timeZone: 'UTC',
     }, new Date('2026-01-10T00:00:00.000Z'));
 
-    const manual = service.runNow(
-      'operator-controls',
-      'operator',
-      new Date('2026-01-10T00:30:00.000Z'),
-    );
-    service.disable('operator-controls');
-    const whileDisabled = service.claimDue('operator-controls', {
-      owner: 'worker-b',
-      now: new Date('2026-01-10T02:00:00.000Z'),
+    const manual = database.sync.requestManualSyncRun({
+      processName: 'operator-controls',
+      requestedAt: new Date('2026-01-10T00:30:00.000Z'),
     });
-    const repeatedManual = service.runNow(
-      'operator-controls',
-      'operator',
-      new Date('2026-01-10T02:00:00.000Z'),
-    );
-    if (manual === undefined || repeatedManual === undefined) {
+    database.sync.disableSyncSchedule({
+      processName: 'operator-controls',
+    });
+    const repeatedManual = database.sync.requestManualSyncRun({
+      processName: 'operator-controls',
+      requestedAt: new Date('2026-01-10T02:00:00.000Z'),
+    });
+    if (!manual.accepted) {
       throw new Error('Expected the operator to retain its manual claim');
     }
 
-    expect(whileDisabled).toBeUndefined();
-    expect(repeatedManual.id).toBe(manual.id);
-    expect(service.getSchedule('operator-controls')?.enabled).toBe(false);
+    expect(repeatedManual).toEqual({
+      accepted: false,
+      status: 'REJECTED',
+      processName: 'operator-controls',
+      reason: 'SCHEDULE_DISABLED',
+    });
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'operator-controls',
+    })).toMatchObject({
+      enabled: false,
+      activeRunId: manual.runId,
+    });
 
-    service.enable(
-      'operator-controls',
-      new Date('2026-01-11T00:00:00.000Z'),
-    );
-    expect(service.getSchedule('operator-controls')).toMatchObject({
+    database.sync.enableSyncSchedule({
+      processName: 'operator-controls',
+      now: new Date('2026-01-11T00:00:00.000Z'),
+    });
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'operator-controls',
+    })).toMatchObject({
       enabled: true,
-      activeRunId: manual.id,
+      activeRunId: manual.runId,
     });
   });
 
-  it('durably requests a manual run for a normal worker to claim', () => {
+  it('durably requests a manual run for a normal worker to claim', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
     const service = new SyncScheduleService(database);
@@ -1100,14 +1210,33 @@ describe('SyncScheduleService', () => {
       lease_expires_at: null,
     });
 
-    expect(service.claimDue('manual-request', {
+    const definition = {
+      processName: 'manual-request',
+      sourceSystem: 'source',
+      recurrence: { type: 'daily' as const, localTime: '01:00' },
+      timeZone: 'UTC',
+    };
+    await expect(service.advance(definition, {
       owner: 'worker-a',
       now: new Date('2026-01-10T00:31:00.000Z'),
-    })).toMatchObject({
-      id: run.runId,
+      processClaim: async (claim) => {
+        expect(claim).toMatchObject({
+          id: run.runId,
+          triggerId: run.triggerId,
+          attempts: 1,
+          leaseOwner: 'worker-a',
+        });
+        return await publishProcessingEvidence(
+          database,
+          claim,
+          'manual-request-poll',
+        );
+      },
+    })).resolves.toMatchObject({
+      status: 'ACTIONS_READY',
+      runId: run.runId,
       triggerId: run.triggerId,
       attempts: 1,
-      leaseOwner: 'worker-a',
     });
   });
 
@@ -1125,7 +1254,10 @@ describe('SyncScheduleService', () => {
       },
       timeZone: 'UTC',
     }, new Date('2026-01-10T00:00:00.000Z'));
-    const before = service.getSchedule('manual-bootstrap-gate');
+    const before = database.sync.inspectSyncSchedule({
+      processName: 'manual-bootstrap-gate',
+      now: new Date('2026-01-10T00:00:00.000Z'),
+    });
 
     expect(database.sync.requestManualSyncRun({
       processName: 'manual-bootstrap-gate',
@@ -1136,7 +1268,10 @@ describe('SyncScheduleService', () => {
       processName: 'manual-bootstrap-gate',
       reason: 'BOOTSTRAP_REQUIRED',
     });
-    expect(service.getSchedule('manual-bootstrap-gate')).toEqual(before);
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'manual-bootstrap-gate',
+      now: new Date('2026-01-10T00:00:00.000Z'),
+    })).toEqual(before);
     expect(database.prepare(`
       SELECT COUNT(*) AS count
       FROM sync_runs
@@ -1156,8 +1291,13 @@ describe('SyncScheduleService', () => {
       },
       timeZone: 'UTC',
     }, new Date('2026-01-10T00:00:00.000Z'));
-    service.disable('manual-disabled');
-    const before = service.getSchedule('manual-disabled');
+    database.sync.disableSyncSchedule({
+      processName: 'manual-disabled',
+    });
+    const before = database.sync.inspectSyncSchedule({
+      processName: 'manual-disabled',
+      now: new Date('2026-01-10T00:00:00.000Z'),
+    });
 
     expect(database.sync.requestManualSyncRun({
       processName: 'manual-disabled',
@@ -1167,7 +1307,10 @@ describe('SyncScheduleService', () => {
       processName: 'manual-disabled',
       reason: 'SCHEDULE_DISABLED',
     });
-    expect(service.getSchedule('manual-disabled')).toEqual(before);
+    expect(database.sync.inspectSyncSchedule({
+      processName: 'manual-disabled',
+      now: new Date('2026-01-10T00:00:00.000Z'),
+    })).toEqual(before);
     expect(database.prepare(`
       SELECT COUNT(*) AS count
       FROM sync_runs
@@ -1283,27 +1426,51 @@ describe('SyncScheduleService', () => {
     `).get()).toEqual({ count: 0 });
   });
 
-  it('does not transfer a fresh run-now claim to another owner', () => {
+  it('does not transfer an active advancement to another owner', async () => {
     const service = createService();
-    service.register({
+    const definition = {
       processName: 'manual-owner',
       sourceSystem: 'source',
       recurrence: {
-        type: 'daily',
+        type: 'daily' as const,
         localTime: '01:00',
       },
       timeZone: 'UTC',
-    }, new Date('2026-01-10T00:00:00.000Z'));
-    service.runNow(
-      'manual-owner',
-      'worker-a',
-      new Date('2026-01-10T00:30:00.000Z'),
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T00:00:00.000Z'),
     );
+    let finish!: () => void;
+    let markStarted!: () => void;
+    const processing = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const first = service.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T01:01:00.000Z'),
+      processClaim: async () => {
+        markStarted();
+        await processing;
+        throw new Error('stop after owner check');
+      },
+    });
+    await started;
 
-    expect(service.runNow(
-      'manual-owner',
-      'worker-b',
-      new Date('2026-01-10T00:31:00.000Z'),
-    )).toBeUndefined();
+    await expect(service.advance(definition, {
+      owner: 'worker-b',
+      now: new Date('2026-01-10T01:02:00.000Z'),
+      processClaim: vi.fn(),
+    })).resolves.toEqual({
+      status: 'IDLE',
+      processName: definition.processName,
+    });
+    finish();
+    await expect(first).resolves.toMatchObject({
+      status: 'RETRY_RELEASED',
+    });
   });
 });

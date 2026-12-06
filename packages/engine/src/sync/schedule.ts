@@ -47,7 +47,7 @@ interface RunRow {
   lease_expires_at: string | null;
 }
 
-export interface SyncScheduleClaimOptions {
+interface SyncScheduleClaimOptions {
   owner: string;
   now?: Date;
   leaseDurationMs?: number;
@@ -310,7 +310,7 @@ export class SyncScheduleService {
     }
   }
 
-  public claimDue(
+  private claimDue(
     processName: string,
     options: SyncScheduleClaimOptions,
   ): SyncRunClaim | undefined {
@@ -546,52 +546,7 @@ export class SyncScheduleService {
     })();
   }
 
-  public runNow(
-    processName: string,
-    owner: string,
-    now = new Date(),
-    leaseDurationMs = 5 * 60_000,
-  ): SyncRunClaim | undefined {
-    if (owner.trim().length === 0) {
-      throw new Error('Schedule lease owner is required');
-    }
-    if (!Number.isFinite(leaseDurationMs) || leaseDurationMs <= 0) {
-      throw new Error('Schedule lease duration must be positive');
-    }
-    const leaseExpiresAt = new Date(
-      now.getTime() + leaseDurationMs,
-    ).toISOString();
-
-    return this.database.transaction(() => {
-      const schedule = this.loadScheduleOrThrow(processName);
-      if (this.requiresBootstrap(processName)) {
-        return undefined;
-      }
-      if (schedule.activeRunId !== undefined) {
-        return this.resumeActiveRun(
-          schedule.activeRunId,
-          owner,
-          now,
-          leaseExpiresAt,
-          processName,
-        );
-      }
-
-      const occurrenceAt = now.toISOString();
-      const run = this.persistOccurrence(
-        schedule,
-        {
-          occurrenceAt,
-          sourceKind: 'manual',
-          owner,
-          leaseExpiresAt,
-        },
-      );
-      return this.toClaim(run);
-    })();
-  }
-
-  public renewLease(
+  private renewLease(
     runId: string,
     owner: string,
     now = new Date(),
@@ -633,7 +588,7 @@ export class SyncScheduleService {
     return this.toClaim(this.loadRunOrThrow(runId));
   }
 
-  public advancePhase(
+  private advancePhase(
     runId: string,
     owner: string,
     phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
@@ -654,7 +609,7 @@ export class SyncScheduleService {
     return this.toClaim(this.loadRunOrThrow(runId));
   }
 
-  public completeClaim(
+  private completeClaim(
     runId: string,
     owner: string,
     processing: SyncClaimProcessResult,
@@ -681,7 +636,7 @@ export class SyncScheduleService {
     return this.toClaim(this.loadRunOrThrow(runId));
   }
 
-  public releaseForRetry(
+  private releaseForRetry(
     runId: string,
     owner: string,
     error: unknown,

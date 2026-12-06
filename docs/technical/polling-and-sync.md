@@ -46,7 +46,8 @@ Current recurrence shapes are:
 At registration, the Engine creates missing schedule state and calculates a
 future boundary. Re-registration preserves persisted recurrence, time zone, and
 operator enablement, then reconciles a changed Bootstrap policy without
-duplicating the occurrence.
+duplicating the occurrence. Recurrence changes use a revision-checked Sync
+Persistence command; stale intent cannot overwrite newer operator edits.
 
 ### Sync Run
 
@@ -103,17 +104,23 @@ Actions.
 
 ### Worker claim
 
-The Sync Schedule Worker:
+The Sync Schedule Worker makes one cohesive advancement call for each
+definition. That operation:
 
-1. evaluates the persisted schedule, due state, and Bootstrap gate;
-2. atomically claims a due or overdue occurrence;
-3. creates or resumes one Trigger and Sync Run;
-4. advances the future recurrence boundary;
-5. associates the claim with a renewable lease owner.
+1. evaluates persisted schedule intent, due state, and the Bootstrap gate;
+2. atomically claims or resumes one due occurrence;
+3. strictly fences a renewable owner lease;
+4. advances polling through the internal phase and reconciliation boundary;
+5. returns a typed idle, gated, downstream-active, lease-lost, retry-released,
+   or `ACTIONS_READY` outcome.
 
 Only one active Sync Run may belong to one schedule. Missed recurrence slots
 coalesce to one latest overdue occurrence. An expired claim resumes the same
 durable occurrence rather than inventing a duplicate.
+
+Claim, heartbeat, phase, completion, and retry-release methods are private to
+the cohesive schedule operation. Client Projects and Sync Persistence consumers
+cannot compose a second lifecycle.
 
 Enable and disable express operator schedule intent. A `required-once`
 Bootstrap policy still blocks claims until Bootstrap succeeds, regardless of
@@ -159,9 +166,11 @@ After a worker claims an occurrence:
 5. **Plan:** create the complete valid destination Action set.
 6. **Persist TAR:** record the Trigger before its complete Action set, in the
    Engine-owned transaction boundary.
-7. **Deliver:** allow the independent Action Delivery Worker to claim eligible
+7. **Handoff:** leave the occurrence in `ACTIONS_READY` and release schedule
+   ownership to independent downstream processing.
+8. **Deliver:** allow the independent Action Delivery Worker to claim eligible
    Actions.
-8. **Complete:** aggregate Actions, review outcomes, and terminal failures into
+9. **Complete:** aggregate Actions, review outcomes, and terminal failures into
    `COMPLETE`, `PARTIAL`, or `FAILED`.
 
 Polling, schema, pagination, or transport failure never publishes an incomplete

@@ -75,9 +75,9 @@ sync bootstrap apply --confirm
 
 The `sync` CLI never imports a database driver into presentation code or edits
 Bootstrap, lease, mapping, TAR, retry, or delivery state directly.
-`SyncScheduleOperatorService` and `SyncBootstrapOperatorService` own the
-Engine-facing operations, while Client Project modules contribute concrete
-refresh and activation semantics.
+Schedule commands call the Sync Persistence module directly.
+`SyncBootstrapOperatorService` owns the Bootstrap operator operations, while
+Client Project modules contribute concrete refresh and activation semantics.
 
 Human-readable output is the default. Add `--json` to any command for structured
 success or failure output; failures still exit non-zero. `schedule run-now`
