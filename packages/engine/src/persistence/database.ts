@@ -125,6 +125,7 @@ import {
   SyncPersistenceCommandError,
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
+import { resolveBootstrapPairing } from '../sync/bootstrap-pairing.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
   emptyEntityPersistenceContribution,
@@ -306,15 +307,12 @@ function pairingForCandidate(
   candidateRecordId: string,
   run: ReviewableBootstrapRun,
 ): SyncBootstrapPairing {
-  return reviewCase.system_id === run.source_system_id
-    ? {
-        sourceSystemRecordId: reviewCase.external_id,
-        targetSystemRecordId: candidateRecordId,
-      }
-    : {
-        sourceSystemRecordId: candidateRecordId,
-        targetSystemRecordId: reviewCase.external_id,
-      };
+  return resolveBootstrapPairing({
+    reviewCaseSystemId: reviewCase.system_id,
+    reviewCaseSystemRecordId: reviewCase.external_id,
+    candidateSystemRecordId: candidateRecordId,
+    sourceSystemId: run.source_system_id,
+  });
 }
 
 function currentBootstrapPairingDecisions(

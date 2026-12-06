@@ -16,6 +16,7 @@ import {
   SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';
 import { z } from 'zod';
+import { resolveBootstrapPairing } from './bootstrap-pairing.js';
 
 export { SyncBootstrapInspectionError } from '../contracts/sync-persistence.js';
 
@@ -861,11 +862,12 @@ export class SyncBootstrapOperatorService {
           `case-group-${createHash('sha256').update(key).digest('hex')
             .slice(0, 16)}`,
         pairings: reviewCase.candidateRecordIds.map((candidateRecordId) =>
-          this.pairingForCandidate(
-            reviewCase,
-            candidateRecordId,
-            inspection,
-          )
+          resolveBootstrapPairing({
+            reviewCaseSystemId: reviewCase.systemId,
+            reviewCaseSystemRecordId: reviewCase.externalId,
+            candidateSystemRecordId: candidateRecordId,
+            sourceSystemId: inspection.sourceSystemId,
+          })
         ),
       };
     });
@@ -877,30 +879,16 @@ export class SyncBootstrapOperatorService {
     inspection: SyncPersistenceBootstrapInspection,
   ): string {
     const { sourceSystemRecordId, targetSystemRecordId } =
-      this.pairingForCandidate(
-        reviewCase,
-        candidateRecordId,
-        inspection,
-      );
+      resolveBootstrapPairing({
+        reviewCaseSystemId: reviewCase.systemId,
+        reviewCaseSystemRecordId: reviewCase.externalId,
+        candidateSystemRecordId: candidateRecordId,
+        sourceSystemId: inspection.sourceSystemId,
+      });
     return `pairing:${JSON.stringify([
       sourceSystemRecordId,
       targetSystemRecordId,
     ])}`;
   }
 
-  private pairingForCandidate(
-    reviewCase: SyncBootstrapInspectionReviewCase,
-    candidateRecordId: string,
-    inspection: SyncPersistenceBootstrapInspection,
-  ): SyncBootstrapPairing {
-    return reviewCase.systemId === inspection.sourceSystemId
-      ? {
-          sourceSystemRecordId: reviewCase.externalId,
-          targetSystemRecordId: candidateRecordId,
-        }
-      : {
-          sourceSystemRecordId: candidateRecordId,
-          targetSystemRecordId: reviewCase.externalId,
-        };
-  }
 }
