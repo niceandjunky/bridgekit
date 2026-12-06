@@ -330,7 +330,7 @@ async function publishProject(
     return;
   }
   const backupDirectory = await mkdtemp(
-    path.join(path.dirname(targetDirectory), '.bridgekit-rollback-'),
+    path.join(targetDirectory, '.bridgekit-rollback-'),
   );
   const journal: PublishJournal = {
     backupDirectory,
@@ -353,7 +353,7 @@ async function publishProject(
     preserveRollback = rollback.preserve;
     if (preserveRollback) {
       throw new Error(
-        `Generation failed; recovery data remains in a hidden .bridgekit-rollback-* directory beside the target${rollback.error === undefined
+        `Generation failed; recovery data remains in a hidden .bridgekit-rollback-* directory inside the target${rollback.error === undefined
           ? ''
           : ` (${rollback.error.message})`}`,
         { cause: error },

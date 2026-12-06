@@ -295,17 +295,50 @@ describe('create Bridgekit project CLI', () => {
       path.join(targetDirectory, 'NOTICE'),
       'utf8',
     )).toBe('old notice');
-    const recoveryDirectory = readdirSync(rootDirectory)
+    const recoveryDirectory = readdirSync(targetDirectory)
       .find((entry) => entry.startsWith('.bridgekit-rollback-'));
     expect(recoveryDirectory).toBeDefined();
     expect(readFileSync(
       path.join(
-        rootDirectory,
+        targetDirectory,
         recoveryDirectory as string,
         'original',
         '.gitignore',
       ),
     ).byteLength).toBe(16 * 1024 * 1024);
+  });
+
+  it('preserves recovery data when rollback filesystem operations fail', async () => {
+    const targetDirectory = path.join(
+      temporaryDirectory(),
+      'rollback-permission-failure',
+    );
+    mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
+    writeFileSync(path.join(targetDirectory, 'LICENSE'), 'old license');
+
+    const generation = runCli(
+      automationArguments(targetDirectory, '--no-install', '--force'),
+      testRuntime(),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await makeTargetReadOnlyDuringPublication(targetDirectory);
+    const error = await generation;
+
+    try {
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/recovery data/u);
+      expect(existsSync(
+        path.join(targetDirectory, '.env.example'),
+      )).toBe(true);
+      expect(
+        readdirSync(targetDirectory).some((entry) =>
+          entry.startsWith('.bridgekit-rollback-')),
+      ).toBe(true);
+    } finally {
+      chmodSync(targetDirectory, 0o700);
+    }
   });
 
   it('refuses the working tree even with force', async () => {
@@ -537,6 +570,25 @@ async function replacePublishedFiles(
         'replacement-owned-by-user\n',
       );
       replacedGitignore = true;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error('Timed out waiting for initializer publication');
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
+  }
+}
+
+async function makeTargetReadOnlyDuringPublication(
+  targetDirectory: string,
+): Promise<void> {
+  const environmentPath = path.join(targetDirectory, '.env.example');
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    if (existsSync(environmentPath)) {
+      chmodSync(targetDirectory, 0o500);
+      return;
     }
     if (Date.now() >= deadline) {
       throw new Error('Timed out waiting for initializer publication');
