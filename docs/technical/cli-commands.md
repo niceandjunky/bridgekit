@@ -265,9 +265,13 @@ List the selected run's current review cases, including state, reason, outcome,
 candidate record IDs, snapshot status, and proposal kind. Every case includes a
 `pairings` collection whose entries identify `sourceSystemRecordId` and
 `targetSystemRecordId` explicitly. A Destination-only case has an empty
-`pairings` collection. Every case also has a stable `caseGroupId`. Cases that
-describe the same Source-to-Destination pairing from opposite System
-perspectives share that group ID, while remaining distinct case records.
+`pairings` collection. Human-readable output renders every candidate pairing as
+an explicit Source System record ID and Destination System record ID. An OPEN
+Destination-only `UNMANAGED` outcome is labeled as proposed; an explicitly
+classified case is no longer labeled proposed. Every case also has a stable
+`caseGroupId`. Cases that describe the same Source-to-Destination pairing from
+opposite System perspectives share that group ID, while remaining distinct case
+records.
 
 ```bash
 npm run sync --workspace @niceandjunky/bridgekit-example -- \
