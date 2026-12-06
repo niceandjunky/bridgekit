@@ -188,22 +188,18 @@ export class SyncScheduleService {
         processName: definition.processName,
       };
     }
-    if (!this.ownsActiveLease(claim.id, options.owner, clock())) {
+    const pollingClaim = this.advancePhaseWithLease(
+      claim.id,
+      options.owner,
+      clock(),
+    );
+    if (pollingClaim === undefined) {
       return {
         status: 'LEASE_LOST',
         processName: definition.processName,
         runId: claim.id,
       };
     }
-
-    const pollingClaim = this.advancePhase(
-      claim.id,
-      options.owner,
-      'POLLING',
-      undefined,
-      undefined,
-      clock(),
-    );
     const controller = new AbortController();
     const heartbeat = setInterval(() => {
       try {
@@ -236,19 +232,19 @@ export class SyncScheduleService {
           `Sync Run ${claim.id} did not publish processing evidence`,
         );
       }
-      if (!this.ownsActiveLease(claim.id, options.owner, clock())) {
+      const completedClaim = this.completeClaimWithLease(
+        claim.id,
+        options.owner,
+        processing,
+        clock(),
+      );
+      if (completedClaim === undefined) {
         return {
           status: 'LEASE_LOST',
           processName: definition.processName,
           runId: claim.id,
         };
       }
-      this.completeClaim(
-        claim.id,
-        options.owner,
-        processing,
-        clock(),
-      );
       return {
         status: 'ACTIONS_READY',
         processName: definition.processName,
@@ -620,11 +616,7 @@ export class SyncScheduleService {
     phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
     pollingRunId?: string,
     reconciliationRunId?: string,
-    now?: Date,
   ): SyncRunClaim {
-    if (now !== undefined && !this.ownsActiveLease(runId, owner, now)) {
-      throw new Error(`Sync Run ${runId} lease is no longer active`);
-    }
     this.database.sync.advanceSyncProcess({
       syncRunId: runId,
       leaseOwner: owner,
@@ -641,11 +633,7 @@ export class SyncScheduleService {
     runId: string,
     owner: string,
     processing: SyncClaimProcessResult,
-    now?: Date,
   ): SyncRunClaim {
-    if (now !== undefined && !this.ownsActiveLease(runId, owner, now)) {
-      throw new Error(`Sync Run ${runId} lease is no longer active`);
-    }
     this.database.sync.completeSyncClaim({
       syncRunId: runId,
       leaseOwner: owner,
@@ -672,36 +660,38 @@ export class SyncScheduleService {
     error: unknown,
     now?: Date,
   ): void {
-    const message = errorCategory(error);
-    const expiryClause = now === undefined
-      ? ''
-      : 'AND lease_expires_at > ?';
-    const changed = this.database.prepare(`
-      UPDATE sync_runs
-      SET phase = 'PENDING_POLL',
-          error_message = ?,
-          lease_owner = NULL,
-          lease_expires_at = NULL,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-        AND completed_at IS NULL
-        AND lease_owner = ?
-        ${expiryClause}
-    `).run(
-      ...(now === undefined
-        ? [message, runId, owner]
-        : [message, runId, owner, now.toISOString()]),
-    );
-    if (changed.changes !== 1) {
-      return;
-    }
-    this.database.prepare(`
-      UPDATE sync_schedules
-      SET lease_owner = NULL,
-          lease_expires_at = NULL,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE active_run_id = ? AND lease_owner = ?
-    `).run(runId, owner);
+    this.database.transaction(() => {
+      const message = errorCategory(error);
+      const expiryClause = now === undefined
+        ? ''
+        : 'AND lease_expires_at > ?';
+      const changed = this.database.prepare(`
+        UPDATE sync_runs
+        SET phase = 'PENDING_POLL',
+            error_message = ?,
+            lease_owner = NULL,
+            lease_expires_at = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+          AND completed_at IS NULL
+          AND lease_owner = ?
+          ${expiryClause}
+      `).run(
+        ...(now === undefined
+          ? [message, runId, owner]
+          : [message, runId, owner, now.toISOString()]),
+      );
+      if (changed.changes !== 1) {
+        return;
+      }
+      this.database.prepare(`
+        UPDATE sync_schedules
+        SET lease_owner = NULL,
+            lease_expires_at = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE active_run_id = ? AND lease_owner = ?
+      `).run(runId, owner);
+    })();
   }
 
   private assertTimeZone(timeZone: string): void {
@@ -832,6 +822,33 @@ export class SyncScheduleService {
       now.toISOString(),
       owner,
     ) !== undefined;
+  }
+
+  private advancePhaseWithLease(
+    runId: string,
+    owner: string,
+    now: Date,
+  ): SyncRunClaim | undefined {
+    return this.database.transaction(() => {
+      if (!this.ownsActiveLease(runId, owner, now)) {
+        return undefined;
+      }
+      return this.advancePhase(runId, owner, 'POLLING');
+    })();
+  }
+
+  private completeClaimWithLease(
+    runId: string,
+    owner: string,
+    processing: SyncClaimProcessResult,
+    now: Date,
+  ): SyncRunClaim | undefined {
+    return this.database.transaction(() => {
+      if (!this.ownsActiveLease(runId, owner, now)) {
+        return undefined;
+      }
+      return this.completeClaim(runId, owner, processing);
+    })();
   }
 
   private ownsUnleasedRetry(runId: string): boolean {
