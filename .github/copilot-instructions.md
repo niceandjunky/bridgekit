@@ -7,8 +7,9 @@
 - Once all acceptance criteria and tests pass, push the branch and ensure a Pull Request exists with `Closes #<number>` in the description.
 
 ## GitHub CLI & Git Rules
-- Never attempt to sign comments, commits, or tags with GPG (`gpg` is not configured).
-- When commenting on GitHub issues or PRs via the terminal, always use `gh issue comment <number> --body "..."` directly without GPG signing flags or wrappers.
+- **No GPG signing:** Never attempt to sign commits, tags, or comments with GPG (`gpg` is not configured). Always pass `--no-gpg-sign` when running `git commit` or `git tag`.
+- **Direct GitHub CLI usage:** When creating PRs or commenting via the terminal, call `gh pr create`, `gh issue comment`, or `gh pr comment` directly without signing wrappers.
+- **Prevent shell expansion:** Never pass Markdown containing backticks or special characters inside double quotes (`--body "..."`). Always pass PR descriptions and comment bodies via a single-quoted heredoc (`--body-file - << 'EOF'`) and strip any ANSI escape codes or internal tool tags.
 
 ## Two-Axis Code Review Logging
 - Whenever `/implement` or `/code-review` completes its two-axis review (**Standards** and **Spec**), you MUST post a permanent audit comment on the active PR before ending your turn.
