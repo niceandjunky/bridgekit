@@ -275,13 +275,17 @@ particular execution.
 
 ### Sync Schedule
 
-The registered wall-clock recurrence and persisted scheduling state for a Sync
-Process Definition. One schedule occurrence produces at most one Sync Run.
+The registered wall-clock recurrence and persisted future intent for a Sync
+Process Definition. Its persisted intent remains authoritative after initial
+registration. One schedule occurrence produces at most one Sync Run, and missed
+occurrences may be coalesced into the latest due occurrence.
 
 ### Sync Run
 
 One immutable occurrence of a Sync Process Definition, identified by its
-schedule and scheduled instant.
+schedule and scheduled instant. Once created, later schedule intent changes do
+not alter, cancel, or replace it. A retry advances the same occurrence with new
+processing evidence.
 
 ### Sync Persistence Module
 
@@ -394,7 +398,8 @@ destination Actions.
 ### Sync Worker
 
 A worker that advances one leased Sync Run through polling, reconciliation,
-and durable Action-set creation. It does not perform Action Delivery.
+and an `ACTIONS_READY` handoff. It does not perform Action Delivery or final Sync
+Run completion.
 
 ### Reconciliation State
 
