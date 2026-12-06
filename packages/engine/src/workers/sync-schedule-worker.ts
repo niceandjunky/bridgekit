@@ -108,75 +108,39 @@ export class SyncScheduleWorker {
   }
 
   public async run(): Promise<number> {
-    let claimed = 0;
-    await this.processBootstrap?.();
-    for (const definition of this.definitions) {
-      let run: SyncRunClaim | undefined;
+    let actionsReady = 0;
+    if (this.processBootstrap !== undefined) {
       try {
-        const now = this.clock();
-        this.schedules.register(definition, now);
-        run = this.schedules.claimDue(definition.processName, {
-          owner: this.owner,
-          now,
-          leaseDurationMs: this.leaseDurationMs,
-        });
-        if (run === undefined) {
-          continue;
-        }
-        const claimedRun = this.schedules.advancePhase(
-          run.id,
-          this.owner,
-          'POLLING',
-        );
-        const controller = new AbortController();
-        const heartbeat = setInterval(() => {
-          try {
-            this.schedules.renewLease(
-              claimedRun.id,
-              this.owner,
-              this.clock(),
-              this.leaseDurationMs,
-            );
-          } catch (error) {
-            controller.abort(error);
-            this.logger.error(
-              `[sync-schedule-worker] FAILED to renew Sync Run ` +
-                `${claimedRun.id}; reason=${errorCategory(error)}`,
-            );
-          }
-        }, Math.max(1, Math.floor(this.leaseDurationMs / 3)));
-        heartbeat.unref();
-        try {
-          const processing =
-            await this.processClaim(claimedRun, controller.signal);
-          if (controller.signal.aborted) {
-            throw controller.signal.reason;
-          }
-          if (processing === undefined) {
-            throw new Error(
-              `Sync Run ${claimedRun.id} did not publish processing evidence`,
-            );
-          }
-          this.schedules.completeClaim(
-            claimedRun.id,
-            this.owner,
-            processing,
-          );
-        } finally {
-          clearInterval(heartbeat);
-        }
-        claimed += 1;
+        await this.processBootstrap();
       } catch (error) {
-        if (run !== undefined) {
-          try {
-            this.schedules.releaseForRetry(run.id, this.owner, error);
-          } catch (retryError) {
-            this.logger.error(
-              `[sync-schedule-worker] FAILED to release Sync Run ${run.id}; ` +
-                `reason=${errorCategory(retryError)}`,
-            );
-          }
+        this.logger.error(
+          '[sync-schedule-worker] Bootstrap FAILED; ' +
+            `reason=${errorCategory(error)}`,
+        );
+      }
+    }
+    for (const definition of this.definitions) {
+      try {
+        const outcome = await this.schedules.advance(definition, {
+          owner: this.owner,
+          clock: this.clock,
+          leaseDurationMs: this.leaseDurationMs,
+          processClaim: this.processClaim,
+        });
+        if (outcome.status === 'ACTIONS_READY') {
+          actionsReady += 1;
+        } else if (outcome.status === 'RETRY_RELEASED') {
+          this.logger.error(
+            `[sync-schedule-worker] FAILED RETRY_RELEASED for ` +
+              `${definition.processName}; reason=${outcome.errorCategory}`,
+          );
+        } else if (outcome.status === 'LEASE_LOST') {
+          this.logger.error(
+            `[sync-schedule-worker] LEASE_LOST for ` +
+              definition.processName,
+          );
         }
+      } catch (error) {
         this.logger.error(
           `[sync-schedule-worker] FAILED for ${definition.processName}; ` +
             `reason=${errorCategory(error)}`,
@@ -184,11 +148,12 @@ export class SyncScheduleWorker {
       }
     }
     logWorkerInfo(
-      `[sync-schedule-worker] Claimed ${claimed} schedule occurrence(s)`,
+      `[sync-schedule-worker] Advanced ${actionsReady} schedule occurrence(s) ` +
+        'to ACTIONS_READY',
       this.workerInfoLogsEnabled,
       (message) => this.logger.info(message),
     );
-    return claimed;
+    return actionsReady;
   }
 }
 

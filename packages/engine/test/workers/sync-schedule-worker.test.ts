@@ -87,31 +87,111 @@ const definition = {
 };
 
 describe('SyncScheduleWorker', () => {
-  it('keeps cohesive advancement beside the legacy Worker composition', async () => {
-    const { database, service } = createContext();
-    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+  it('advances every definition once and counts only actions-ready work', async () => {
+    const { service } = createContext();
+    const definitions = [
+      { ...definition, processName: 'retry-released' },
+      { ...definition, processName: 'lease-lost' },
+      { ...definition, processName: 'idle' },
+      { ...definition, processName: 'bootstrap-gated' },
+      { ...definition, processName: 'downstream-active' },
+      { ...definition, processName: 'actions-ready' },
+    ];
+    const advance = vi.spyOn(service, 'advance')
+      .mockResolvedValueOnce({
+        status: 'RETRY_RELEASED',
+        processName: 'retry-released',
+        runId: 'retry-run',
+        scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+        triggerId: 'retry-trigger',
+        attempts: 1,
+        errorCategory: 'UNEXPECTED_ERROR',
+      })
+      .mockResolvedValueOnce({
+        status: 'LEASE_LOST',
+        processName: 'lease-lost',
+        runId: 'lost-run',
+      })
+      .mockResolvedValueOnce({
+        status: 'IDLE',
+        processName: 'idle',
+      })
+      .mockResolvedValueOnce({
+        status: 'BOOTSTRAP_GATED',
+        processName: 'bootstrap-gated',
+      })
+      .mockResolvedValueOnce({
+        status: 'DOWNSTREAM_ACTIVE',
+        processName: 'downstream-active',
+        runId: 'downstream-run',
+        scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+        triggerId: 'downstream-trigger',
+      })
+      .mockResolvedValueOnce({
+        status: 'ACTIONS_READY',
+        processName: 'actions-ready',
+        runId: 'ready-run',
+        scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+        triggerId: 'ready-trigger',
+        attempts: 1,
+      });
 
-    const outcome = await service.advance(definition, {
-      owner: 'cohesive-worker',
+    await expect(new SyncScheduleWorker(service, definitions, {
+      owner: 'worker-a',
       now: new Date('2026-01-10T11:01:00.000Z'),
-      processClaim: async (claim) => (
-        completeClaimLifecycle(database, claim, 'cohesive-worker')
-      ),
+      processClaim: vi.fn(),
+    }).run()).resolves.toBe(1);
+
+    expect(advance).toHaveBeenCalledTimes(definitions.length);
+    for (const [index, scheduledDefinition] of definitions.entries()) {
+      expect(advance).toHaveBeenNthCalledWith(
+        index + 1,
+        scheduledDefinition,
+        expect.objectContaining({
+          owner: 'worker-a',
+          clock: expect.any(Function),
+          processClaim: expect.any(Function),
+        }),
+      );
+    }
+  });
+
+  it('isolates Bootstrap failure from later schedule advancement', async () => {
+    const { database, service } = createContext();
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    };
+    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
+    const processBootstrap = vi.fn(async () => {
+      throw new Error('Bootstrap leaked jane.doe@example.test');
     });
-    const legacyProcessClaim = vi.fn();
+    const processClaim = vi.fn(async (claim: SyncRunClaim) => {
+      expect(processBootstrap).toHaveBeenCalledOnce();
+      return await completeClaimLifecycle(
+        database,
+        claim,
+        'bootstrap-isolation',
+      );
+    });
 
     await expect(new SyncScheduleWorker(service, [definition], {
-      owner: 'legacy-worker',
-      now: new Date('2026-01-10T11:02:00.000Z'),
-      processClaim: legacyProcessClaim,
-    }).run()).resolves.toBe(0);
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processBootstrap,
+      processClaim,
+      logger,
+    }).run()).resolves.toBe(1);
 
-    expect(outcome.status).toBe('ACTIONS_READY');
-    expect(legacyProcessClaim).not.toHaveBeenCalled();
+    expect(processClaim).toHaveBeenCalledOnce();
     expect(database.prepare(`
       SELECT phase
       FROM sync_runs
     `).get()).toEqual({ phase: 'ACTIONS_READY' });
+    const logText = logger.error.mock.calls.flat().map(String).join(' ');
+    expect(logText).toContain('Bootstrap FAILED');
+    expect(logText).toContain('UNEXPECTED_ERROR');
+    expect(logText).not.toContain('jane.doe@example.test');
   });
 
   it('claims and processes a durably requested manual occurrence', async () => {
@@ -169,8 +249,11 @@ describe('SyncScheduleWorker', () => {
     const worker = new SyncScheduleWorker(service, [definition], {
       owner: 'worker-a',
       now: new Date('2026-01-10T11:01:00.000Z'),
-      processClaim: async (claim) => {
+      processClaim: async (claim, signal) => {
         claimedRunId = claim.id;
+        expect(claim.phase).toBe('POLLING');
+        expect(signal).toBeInstanceOf(AbortSignal);
+        expect(signal.aborted).toBe(false);
         expect(database.prepare(`
           SELECT phase
           FROM sync_runs
