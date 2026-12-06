@@ -13,6 +13,7 @@ import {
   SyncBootstrapInspectionError,
   SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';
+import { z } from 'zod';
 
 export { SyncBootstrapInspectionError } from '../contracts/sync-persistence.js';
 
@@ -72,6 +73,65 @@ export type SyncBootstrapOperatorCommand =
   | SyncBootstrapClassificationCommand
   | SyncBootstrapActivationCommand;
 
+const nonBlankString = z.string().min(1).refine(
+  (value) => value.trim().length > 0,
+  'Expected a non-blank string',
+);
+const commandSelection = {
+  processName: nonBlankString,
+  bootstrapRunId: nonBlankString.optional(),
+  expectedRevision: nonBlankString.optional(),
+};
+const reviewInput = {
+  expectedSourcePollingRunId: nonBlankString,
+  expectedTargetPollingRunId: nonBlankString,
+  reviewer: nonBlankString,
+  reason: nonBlankString,
+};
+const syncBootstrapOperatorCommandSchema =
+  z.discriminatedUnion('kind', [
+    z.object({
+      ...commandSelection,
+      kind: z.literal('STATUS'),
+    }),
+    z.object({
+      ...commandSelection,
+      kind: z.literal('CASES'),
+    }),
+    z.object({
+      ...commandSelection,
+      kind: z.literal('REFRESH'),
+      snapshot: z.enum(['source', 'target']),
+    }),
+    z.object({
+      ...commandSelection,
+      kind: z.enum(['APPROVE_PAIRING', 'REJECT_PAIRING']),
+      input: z.object({
+        ...reviewInput,
+        sourceSystemRecordId: nonBlankString,
+        targetSystemRecordId: nonBlankString,
+      }),
+    }),
+    z.object({
+      ...commandSelection,
+      kind: z.literal('CLASSIFY_TARGET_ONLY'),
+      input: z.object({
+        ...reviewInput,
+        targetSystemRecordId: nonBlankString,
+        classification: z.literal('UNMANAGED'),
+      }),
+    }),
+    z.object({
+      ...commandSelection,
+      kind: z.literal('ACTIVATE'),
+      input: z.object({
+        ...reviewInput,
+        maximumSnapshotAgeMs: z.number().int().nonnegative().safe(),
+        now: z.date().optional(),
+      }),
+    }),
+  ]) satisfies z.ZodType<SyncBootstrapOperatorCommand>;
+
 export interface SyncBootstrapStatusSuccess {
   ok: true;
   kind: 'STATUS';
@@ -123,13 +183,14 @@ export interface SyncBootstrapCommandFailure {
   ok: false;
   kind:
     | 'MISSING_RUN'
+    | 'INVALID_COMMAND'
     | 'STALE_REVISION'
     | 'STALE_EVIDENCE'
     | 'OVER_AGE_EVIDENCE'
     | 'UNRESOLVED_REVIEW'
     | 'INVALID_PHASE'
     | 'UNKNOWN_FAILURE';
-  command: SyncBootstrapOperatorCommand['kind'];
+  command: SyncBootstrapOperatorCommand['kind'] | 'UNKNOWN';
   message: string;
   error: unknown;
 }
@@ -203,8 +264,19 @@ export interface SyncBootstrapOperatorActivation
   schedule: SyncBootstrapStatus['schedule'];
 }
 
+export type SyncBootstrapOperatorPersistence = Pick<
+  SyncPersistenceModule,
+  | 'inspectBootstrap'
+  | 'reviewBootstrapPairing'
+  | 'classifyBootstrapTargetOnly'
+  | 'activateBootstrap'
+  | 'refreshBootstrap'
+>;
+
 export class SyncBootstrapOperatorService {
-  public constructor(private readonly persistence: SyncPersistenceModule) {}
+  public constructor(
+    private readonly persistence: SyncBootstrapOperatorPersistence,
+  ) {}
 
   public execute(
     command: SyncBootstrapRefreshCommand,
@@ -229,34 +301,65 @@ export class SyncBootstrapOperatorService {
   ):
     | SyncBootstrapImmediateOperatorOutcome
     | Promise<SyncBootstrapRefreshSuccess | SyncBootstrapCommandFailure> {
-    if (command.kind === 'REFRESH') {
-      return this.executeRefresh(command);
+    const rawKindCandidate = typeof command === 'object' &&
+        command !== null &&
+        'kind' in command &&
+        typeof command.kind === 'string'
+      ? command.kind
+      : 'UNKNOWN';
+    const rawKind = rawKindCandidate === 'STATUS' ||
+        rawKindCandidate === 'CASES' ||
+        rawKindCandidate === 'REFRESH' ||
+        rawKindCandidate === 'APPROVE_PAIRING' ||
+        rawKindCandidate === 'REJECT_PAIRING' ||
+        rawKindCandidate === 'CLASSIFY_TARGET_ONLY' ||
+        rawKindCandidate === 'ACTIVATE'
+      ? rawKindCandidate
+      : 'UNKNOWN';
+    const parsed = syncBootstrapOperatorCommandSchema.safeParse(command);
+    if (!parsed.success) {
+      const failure = this.failure(
+        rawKind,
+        parsed.error,
+        'INVALID_COMMAND',
+      );
+      return rawKind === 'REFRESH' ? Promise.resolve(failure) : failure;
+    }
+    const validatedCommand = parsed.data;
+    if (validatedCommand.kind === 'REFRESH') {
+      return this.executeRefresh(validatedCommand);
     }
     try {
-      switch (command.kind) {
+      switch (validatedCommand.kind) {
         case 'STATUS':
           return {
             ok: true,
             kind: 'STATUS',
-            result: this.getStatusResult(command.processName, command),
+            result: this.getStatusResult(
+              validatedCommand.processName,
+              validatedCommand,
+            ),
           };
         case 'CASES':
           return {
             ok: true,
             kind: 'CASES',
-            result: this.listCasesResult(command.processName, command),
+            result: this.listCasesResult(
+              validatedCommand.processName,
+              validatedCommand,
+            ),
           };
         case 'APPROVE_PAIRING':
         case 'REJECT_PAIRING': {
           const mutation = this.resolvePairing(
-            command.processName,
-            command.input,
-            command.kind,
-            command,
+            validatedCommand.processName,
+            validatedCommand.input,
+            validatedCommand.kind,
+            validatedCommand,
           );
           return {
             ok: true,
-            kind: command.kind,
+            kind: validatedCommand.kind,
             result: {
               review: mutation.review,
               status: this.toStatus(mutation.after),
@@ -266,9 +369,9 @@ export class SyncBootstrapOperatorService {
         }
         case 'CLASSIFY_TARGET_ONLY': {
           const after = this.classifyTargetOnlyResult(
-            command.processName,
-            command.input,
-            command,
+            validatedCommand.processName,
+            validatedCommand.input,
+            validatedCommand,
           );
           return {
             ok: true,
@@ -284,14 +387,14 @@ export class SyncBootstrapOperatorService {
             ok: true,
             kind: 'ACTIVATE',
             result: this.activateResult(
-              command.processName,
-              command.input,
-              command,
+              validatedCommand.processName,
+              validatedCommand.input,
+              validatedCommand,
             ),
           };
       }
     } catch (error) {
-      return this.failure(command, error);
+      return this.failure(validatedCommand.kind, error);
     }
   }
 
@@ -403,7 +506,7 @@ export class SyncBootstrapOperatorService {
         ),
       };
     } catch (error) {
-      return this.failure(command, error);
+      return this.failure(command.kind, error);
     }
   }
 
@@ -614,9 +717,10 @@ export class SyncBootstrapOperatorService {
       }
       if (
         error instanceof SyncPersistenceCommandError &&
-        error.code === 'STALE_EVIDENCE'
+        (error.code === 'STALE_EVIDENCE' ||
+          error.code === 'OVER_AGE_EVIDENCE')
       ) {
-        if (error.message.includes('snapshot maximum age')) {
+        if (error.code === 'OVER_AGE_EVIDENCE') {
           throw new SyncBootstrapInspectionError(error.message, {
             cause: error,
           });
@@ -632,13 +736,14 @@ export class SyncBootstrapOperatorService {
   }
 
   private failure(
-    command: SyncBootstrapOperatorCommand,
+    command: SyncBootstrapCommandFailure['command'],
     error: unknown,
+    kind = this.failureKind(error),
   ): SyncBootstrapCommandFailure {
     return {
       ok: false,
-      kind: this.failureKind(error),
-      command: command.kind,
+      kind,
+      command,
       message: error instanceof Error ? error.message : String(error),
       error,
     };
@@ -671,9 +776,10 @@ export class SyncBootstrapOperatorService {
         return 'INVALID_PHASE';
       }
       if (persistenceError.code === 'STALE_EVIDENCE') {
-        return persistenceError.message.includes('snapshot maximum age')
-          ? 'OVER_AGE_EVIDENCE'
-          : 'STALE_EVIDENCE';
+        return 'STALE_EVIDENCE';
+      }
+      if (persistenceError.code === 'OVER_AGE_EVIDENCE') {
+        return 'OVER_AGE_EVIDENCE';
       }
     }
     return 'UNKNOWN_FAILURE';

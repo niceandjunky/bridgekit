@@ -2297,7 +2297,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               'Bootstrap activation exceeds the snapshot maximum age'
           ) {
             throw new SyncPersistenceCommandError(
-              'STALE_EVIDENCE',
+              'OVER_AGE_EVIDENCE',
               error.message,
               { cause: error },
             );

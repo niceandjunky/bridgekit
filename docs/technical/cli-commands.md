@@ -378,10 +378,11 @@ Optional options:
 Apply fails closed for unresolved cases, stale revision or snapshot IDs,
 over-age evidence, an inapplicable phase, or a run that is not the latest active
 Bootstrap Run. The typed operator outcomes distinguish `MISSING_RUN`,
-`STALE_REVISION`, `STALE_EVIDENCE`, `OVER_AGE_EVIDENCE`,
+`INVALID_COMMAND`, `STALE_REVISION`, `STALE_EVIDENCE`, `OVER_AGE_EVIDENCE`,
 `UNRESOLVED_REVIEW`, `INVALID_PHASE`, and `UNKNOWN_FAILURE`; the CLI maps
-every failed outcome to a non-zero exit. Unknown failures retain their original
-message and error rather than becoming a successful or zero-change result.
+every failed outcome to a non-zero exit and includes its `failure` tag in JSON
+output. Unknown failures retain their original message and error rather than
+becoming a successful or zero-change result.
 
 A successful activation result means the approved aggregate and durable TAR
 Trigger are present, includes the Action count, source and target snapshot

@@ -828,6 +828,7 @@ export type SyncPersistenceCommandErrorCode =
   | 'INVALID_PHASE'
   | 'MISSING_CONTRIBUTION'
   | 'STALE_EVIDENCE'
+  | 'OVER_AGE_EVIDENCE'
   | 'UNRESOLVED_REVIEW'
   | 'CONTRIBUTION_FAILED'
   | 'CORRUPT_STATE';

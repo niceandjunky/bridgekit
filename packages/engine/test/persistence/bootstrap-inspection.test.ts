@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import {
   SyncPersistenceCommandError,
@@ -14,8 +14,31 @@ import {
 import {
   SyncBootstrapOperatorService,
 } from '../../src/sync/bootstrap-operator.js';
+import type {
+  SyncBootstrapOperatorCommand,
+  SyncBootstrapOperatorPersistence,
+} from '../../src/sync/bootstrap-operator.js';
+import type {
+  SyncPersistenceModule,
+} from '../../src/contracts/sync-persistence.js';
 
 const directories: string[] = [];
+
+function commandFailureAdapter(
+  persistence: SyncPersistenceModule,
+  failure: Error,
+): SyncBootstrapOperatorPersistence {
+  return {
+    inspectBootstrap: (input) => persistence.inspectBootstrap(input),
+    reviewBootstrapPairing: () => {
+      throw failure;
+    },
+    classifyBootstrapTargetOnly: (input) =>
+      persistence.classifyBootstrapTargetOnly(input),
+    activateBootstrap: (input) => persistence.activateBootstrap(input),
+    refreshBootstrap: (input) => persistence.refreshBootstrap(input),
+  };
+}
 
 afterEach(() => {
   for (const directory of directories.splice(0)) {
@@ -70,6 +93,22 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
+  it('validates command payloads at the operator boundary', () => {
+    const database = initializeDatabase(':memory:');
+    const service = new SyncBootstrapOperatorService(database.sync);
+    const invalidCommand = {
+      kind: 'STATUS',
+      processName: '   ',
+    } as unknown as SyncBootstrapOperatorCommand;
+
+    expect(service.execute(invalidCommand)).toMatchObject({
+      ok: false,
+      kind: 'INVALID_COMMAND',
+      command: 'STATUS',
+    });
+    database.close();
+  });
+
   it('returns current cases through the command interface', () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
@@ -116,7 +155,7 @@ describe('SyncBootstrapOperatorService', () => {
       'STALE_EVIDENCE',
     ],
     [
-      'STALE_EVIDENCE',
+      'OVER_AGE_EVIDENCE',
       'snapshot maximum age exceeded',
       'OVER_AGE_EVIDENCE',
     ],
@@ -133,11 +172,12 @@ describe('SyncBootstrapOperatorService', () => {
           'order', 'sync-failure', 'AWAITING_REVIEW'
         );
       `);
-      vi.spyOn(database.sync, 'reviewBootstrapPairing')
-        .mockImplementation(() => {
-          throw new SyncPersistenceCommandError(code, message);
-        });
-      const service = new SyncBootstrapOperatorService(database.sync);
+      const service = new SyncBootstrapOperatorService(
+        commandFailureAdapter(
+          database.sync,
+          new SyncPersistenceCommandError(code, message),
+        ),
+      );
 
       expect(service.execute({
         kind: 'APPROVE_PAIRING',
@@ -172,11 +212,9 @@ describe('SyncBootstrapOperatorService', () => {
       );
     `);
     const failure = new Error('unexpected contribution failure');
-    vi.spyOn(database.sync, 'reviewBootstrapPairing')
-      .mockImplementation(() => {
-        throw failure;
-      });
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = new SyncBootstrapOperatorService(
+      commandFailureAdapter(database.sync, failure),
+    );
 
     expect(service.execute({
       kind: 'REJECT_PAIRING',
@@ -505,30 +543,35 @@ describe('SyncBootstrapOperatorService', () => {
     `);
     const service = new SyncBootstrapOperatorService(database.sync);
 
-    const result = await service.refresh(
-      'orders-to-fulfillment',
-      'source',
-    );
-
-    expect(result).toMatchObject({
-      bootstrapRunId: 'run-current',
+    const outcome = await service.execute({
+      kind: 'REFRESH',
+      processName: 'orders-to-fulfillment',
       snapshot: 'source',
-      before: {
-        sourceSnapshotId: 'source-before',
-        targetSnapshotId: 'target-before',
-      },
-      after: {
-        phase: 'AWAITING_ACTIVATION',
-        sourceSnapshotId: 'source-after',
-        targetSnapshotId: 'target-before',
-      },
-      outcomes: {
-        total: 1,
-        autoMatches: 1,
-        pendingManualReview: 0,
-      },
-      cases: {
+    });
+
+    expect(outcome).toMatchObject({
+      ok: true,
+      kind: 'REFRESH',
+      result: {
         bootstrapRunId: 'run-current',
+        snapshot: 'source',
+        before: {
+          sourceSnapshotId: 'source-before',
+          targetSnapshotId: 'target-before',
+        },
+        after: {
+          phase: 'AWAITING_ACTIVATION',
+          sourceSnapshotId: 'source-after',
+          targetSnapshotId: 'target-before',
+        },
+        outcomes: {
+          total: 1,
+          autoMatches: 1,
+          pendingManualReview: 0,
+        },
+        cases: {
+          bootstrapRunId: 'run-current',
+        },
       },
     });
     database.close();

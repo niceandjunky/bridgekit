@@ -67,9 +67,10 @@ The package does not publish or support deep import paths.
   `SyncScheduleOperatorService`. Bootstrap callers submit typed status, cases,
   refresh, approve, reject, target-only classification, or activation commands
   through `execute`. Successful outcomes are tagged by command; known failures
-  distinguish missing runs, stale revisions and evidence, over-age evidence,
-  unresolved review, and invalid phase, while unknown failures remain visible.
-  Method-specific Bootstrap methods remain compatibility delegates.
+  distinguish invalid commands, missing runs, stale revisions and evidence,
+  over-age evidence, unresolved review, and invalid phase, while unknown
+  failures remain visible. Method-specific Bootstrap methods remain
+  compatibility delegates.
 
 The package also exports the TypeScript types associated with Engine
 Configuration, Host Contribution, definitions, registries, Process Reactions,

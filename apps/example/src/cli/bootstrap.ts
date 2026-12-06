@@ -5,10 +5,10 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
   openSyncPersistence,
-  requireSyncBootstrapOperatorResult,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
   type BootstrapMappingDecisionResult,
+  type SyncBootstrapCommandFailure,
   type SyncBootstrapOperatorActivation,
   type SyncBootstrapRefresh,
   type SyncBootstrapStatus,
@@ -136,6 +136,23 @@ const USAGE = [
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+class SyncBootstrapCliCommandError extends Error {
+  public override readonly name = 'SyncBootstrapCliCommandError';
+
+  public constructor(public readonly outcome: SyncBootstrapCommandFailure) {
+    super(outcome.message);
+  }
+}
+
+function requireCliOperatorResult<T>(
+  outcome:
+    | { ok: true; result: T }
+    | SyncBootstrapCommandFailure,
+): T {
+  if (outcome.ok) return outcome.result;
+  throw new SyncBootstrapCliCommandError(outcome);
 }
 
 function resolveAppDatabaseOptions(
@@ -283,11 +300,21 @@ function emitFailure(
   error: unknown,
   command?: string,
 ): void {
-  const message = errorMessage(error);
+  const operatorFailure = error instanceof SyncBootstrapCliCommandError
+    ? error.outcome
+    : undefined;
+  const message = operatorFailure === undefined
+    ? command === undefined
+      ? errorMessage(error)
+      : `${command} failed: ${errorMessage(error)}`
+    : `${command ?? 'Bootstrap command'} failed: ${operatorFailure.message}`;
   io.error(json
     ? JSON.stringify({
         ok: false,
         ...(command === undefined ? {} : { command }),
+        ...(operatorFailure === undefined
+          ? {}
+          : { failure: operatorFailure.kind }),
         error: message,
       })
     : message);
@@ -465,7 +492,7 @@ export async function runSyncCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        const result = requireSyncBootstrapOperatorResult(service.execute({
+        const result = requireCliOperatorResult(service.execute({
           kind: 'ACTIVATE',
           processName: selectedProcess,
           input,
@@ -524,7 +551,7 @@ export async function runSyncCli(
         let reviewResult: BootstrapMappingDecisionResult | undefined;
         if (parsedReview.kind === 'classification') {
           const input = parsedReview.input;
-          const result = requireSyncBootstrapOperatorResult(service.execute({
+          const result = requireCliOperatorResult(service.execute({
             kind: 'CLASSIFY_TARGET_ONLY',
             processName: selectedProcess,
             input,
@@ -534,7 +561,7 @@ export async function runSyncCli(
           cases = result.cases;
         } else {
           const input = parsedReview.input;
-          const result = requireSyncBootstrapOperatorResult(service.execute({
+          const result = requireCliOperatorResult(service.execute({
             kind: command === 'approve'
               ? 'APPROVE_PAIRING'
               : 'REJECT_PAIRING',
@@ -605,7 +632,7 @@ export async function runSyncCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        const result = requireSyncBootstrapOperatorResult(
+        const result = requireCliOperatorResult(
           await service.execute({
             kind: 'REFRESH',
             processName: selectedProcess,
@@ -637,7 +664,7 @@ export async function runSyncCli(
     try {
       const service = new SyncBootstrapOperatorService(persistence);
       if (command === 'status') {
-        const result = requireSyncBootstrapOperatorResult(service.execute({
+        const result = requireCliOperatorResult(service.execute({
           kind: 'STATUS',
           processName: selectedProcess,
           ...selectedRunOptions,
@@ -651,7 +678,7 @@ export async function runSyncCli(
           formatBootstrapStatus(result),
         );
       } else {
-        const result = requireSyncBootstrapOperatorResult(service.execute({
+        const result = requireCliOperatorResult(service.execute({
           kind: 'CASES',
           processName: selectedProcess,
           ...selectedRunOptions,
@@ -673,7 +700,7 @@ export async function runSyncCli(
     emitFailure(
       io,
       jsonOutput,
-      `${commandName} failed: ${errorMessage(error)}`,
+      error,
       commandName,
     );
     return 1;
