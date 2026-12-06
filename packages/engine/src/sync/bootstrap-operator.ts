@@ -41,6 +41,11 @@ export interface SyncBootstrapCasesCommand
   kind: 'CASES';
 }
 
+export interface SyncBootstrapStartCommand
+  extends SyncBootstrapOperatorCommandBase {
+  kind: 'START';
+}
+
 export interface SyncBootstrapRefreshCommand
   extends SyncBootstrapOperatorCommandBase {
   kind: 'REFRESH';
@@ -68,6 +73,7 @@ export interface SyncBootstrapActivationCommand
 export type SyncBootstrapOperatorCommand =
   | SyncBootstrapStatusCommand
   | SyncBootstrapCasesCommand
+  | SyncBootstrapStartCommand
   | SyncBootstrapRefreshCommand
   | SyncBootstrapPairingCommand
   | SyncBootstrapClassificationCommand
@@ -97,6 +103,10 @@ const syncBootstrapOperatorCommandSchema =
     z.object({
       ...commandSelection,
       kind: z.literal('CASES'),
+    }),
+    z.object({
+      ...commandSelection,
+      kind: z.literal('START'),
     }),
     z.object({
       ...commandSelection,
@@ -142,6 +152,12 @@ export interface SyncBootstrapCasesSuccess {
   ok: true;
   kind: 'CASES';
   result: SyncBootstrapCases;
+}
+
+export interface SyncBootstrapStartSuccess {
+  ok: true;
+  kind: 'START';
+  result: SyncBootstrapStatus;
 }
 
 export interface SyncBootstrapRefreshSuccess {
@@ -198,6 +214,7 @@ export interface SyncBootstrapCommandFailure {
 export type SyncBootstrapOperatorOutcome =
   | SyncBootstrapStatusSuccess
   | SyncBootstrapCasesSuccess
+  | SyncBootstrapStartSuccess
   | SyncBootstrapRefreshSuccess
   | SyncBootstrapPairingSuccess
   | SyncBootstrapClassificationSuccess
@@ -267,6 +284,7 @@ export interface SyncBootstrapOperatorActivation
 export type SyncBootstrapOperatorPersistence = Pick<
   SyncPersistenceModule,
   | 'inspectBootstrap'
+  | 'startBootstrap'
   | 'reviewBootstrapPairing'
   | 'classifyBootstrapTargetOnly'
   | 'activateBootstrap'
@@ -287,6 +305,9 @@ export class SyncBootstrapOperatorService {
   public execute(
     command: SyncBootstrapCasesCommand,
   ): SyncBootstrapCasesSuccess | SyncBootstrapCommandFailure;
+  public execute(
+    command: SyncBootstrapStartCommand,
+  ): SyncBootstrapStartSuccess | SyncBootstrapCommandFailure;
   public execute(
     command: SyncBootstrapPairingCommand,
   ): SyncBootstrapPairingSuccess | SyncBootstrapCommandFailure;
@@ -309,6 +330,7 @@ export class SyncBootstrapOperatorService {
       : 'UNKNOWN';
     const rawKind = rawKindCandidate === 'STATUS' ||
         rawKindCandidate === 'CASES' ||
+        rawKindCandidate === 'START' ||
         rawKindCandidate === 'REFRESH' ||
         rawKindCandidate === 'APPROVE_PAIRING' ||
         rawKindCandidate === 'REJECT_PAIRING' ||
@@ -345,6 +367,15 @@ export class SyncBootstrapOperatorService {
             ok: true,
             kind: 'CASES',
             result: this.listCasesResult(
+              validatedCommand.processName,
+              validatedCommand,
+            ),
+          };
+        case 'START':
+          return {
+            ok: true,
+            kind: 'START',
+            result: this.startResult(
               validatedCommand.processName,
               validatedCommand,
             ),
@@ -428,6 +459,20 @@ export class SyncBootstrapOperatorService {
     options: SyncBootstrapInspectionOptions,
   ): SyncBootstrapCases {
     return this.toCases(this.inspect(processName, options));
+  }
+
+  private startResult(
+    processName: string,
+    options: SyncBootstrapCommandOptions,
+  ): SyncBootstrapStatus {
+    const inspection = this.inspect(processName, options);
+    return this.toStatus(this.executeOperatorCommand(inspection, () =>
+      this.persistence.startBootstrap({
+        processName,
+        bootstrapRunId: inspection.bootstrapRunId,
+        expectedRevision:
+          options.expectedRevision ?? inspection.revision,
+      })));
   }
 
   private classifyTargetOnlyResult(

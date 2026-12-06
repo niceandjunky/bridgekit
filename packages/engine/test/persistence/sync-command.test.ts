@@ -47,6 +47,38 @@ describe('Sync persistence commands', () => {
     })).toEqual(result);
   });
 
+  it('refuses to begin a waiting run before operator authorization', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, sync_run_id, status
+      ) VALUES (
+        'bootstrap-waiting', 'orders-to-fulfillment', 'orders',
+        'sync-waiting', 'AWAITING_START'
+      );
+    `);
+
+    const before = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-waiting',
+    });
+    const result = database.sync.beginBootstrap({
+      bootstrapRunId: 'bootstrap-waiting',
+      processName: 'orders-to-fulfillment',
+      sourceSystemId: 'orders',
+      targetSystemId: 'fulfillment',
+      entityId: 'order',
+      syncRunId: 'sync-waiting',
+    });
+
+    expect(result).toEqual(before);
+    expect(database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-waiting',
+    }).phase).toBe('AWAITING_START');
+  });
+
   it('rejects a Bootstrap command made from a stale revision', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);

@@ -98,6 +98,95 @@ describe('Database Migrations', () => {
     });
   });
 
+  describe('Sync Bootstrap awaiting-start migration', () => {
+    it('accepts waiting starts and preserves existing Bootstrap phases', () => {
+      const current = initializeDatabase(testDbPath);
+      current.close();
+      const legacy = new Database(testDbPath);
+      legacy.pragma('foreign_keys = OFF');
+      legacy.exec(`
+        CREATE TABLE sync_bootstrap_runs_legacy (
+          id TEXT PRIMARY KEY,
+          process_name TEXT NOT NULL,
+          source_system_id TEXT NOT NULL,
+          target_system_id TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          sync_run_id TEXT NOT NULL,
+          schedule_was_enabled INTEGER,
+          source_polling_run_id TEXT,
+          target_polling_run_id TEXT,
+          status TEXT NOT NULL DEFAULT 'BOOTSTRAPPING',
+          report JSON,
+          error_message TEXT,
+          started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          completed_at TIMESTAMP,
+          activated_by TEXT,
+          activation_reason TEXT,
+          activated_source_polling_run_id TEXT,
+          activated_target_polling_run_id TEXT,
+          maximum_snapshot_age_ms INTEGER,
+          activated_at TIMESTAMP,
+          delivery_status TEXT NOT NULL DEFAULT 'PENDING',
+          delivery_error TEXT,
+          CHECK (
+            status IN (
+              'BOOTSTRAPPING',
+              'AWAITING_REVIEW',
+              'AWAITING_ACTIVATION',
+              'SUCCESS',
+              'FAILED'
+            )
+          ),
+          CHECK (
+            schedule_was_enabled IS NULL OR
+            schedule_was_enabled IN (0, 1)
+          )
+        );
+        INSERT INTO sync_bootstrap_runs_legacy (
+          id, process_name, source_system_id, target_system_id, entity_id,
+          sync_run_id, status
+        ) VALUES
+          ('run-bootstrapping', 'process-bootstrapping', 'source', 'target',
+            'entity', 'sync-bootstrapping', 'BOOTSTRAPPING'),
+          ('run-review', 'process-review', 'source', 'target', 'entity',
+            'sync-review', 'AWAITING_REVIEW'),
+          ('run-activation', 'process-activation', 'source', 'target',
+            'entity', 'sync-activation', 'AWAITING_ACTIVATION'),
+          ('run-success', 'process-success', 'source', 'target', 'entity',
+            'sync-success', 'SUCCESS'),
+          ('run-failed', 'process-failed', 'source', 'target', 'entity',
+            'sync-failed', 'FAILED');
+        DROP TABLE sync_bootstrap_runs;
+        ALTER TABLE sync_bootstrap_runs_legacy
+          RENAME TO sync_bootstrap_runs;
+        DELETE FROM _schema_version WHERE version = 24;
+      `);
+      legacy.close();
+
+      const migrated = initializeDatabase(testDbPath);
+
+      expect(migrated.prepare(`
+        SELECT id, status
+        FROM sync_bootstrap_runs
+        ORDER BY id
+      `).all()).toEqual([
+        { id: 'run-activation', status: 'AWAITING_ACTIVATION' },
+        { id: 'run-bootstrapping', status: 'BOOTSTRAPPING' },
+        { id: 'run-failed', status: 'FAILED' },
+        { id: 'run-review', status: 'AWAITING_REVIEW' },
+        { id: 'run-success', status: 'SUCCESS' },
+      ]);
+      expect(() => migrated.prepare(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, sync_run_id, status
+        ) VALUES (?, ?, ?, ?, 'AWAITING_START')
+      `).run('run-waiting', 'process-waiting', 'source', 'sync-waiting'))
+        .not.toThrow();
+      expect(migrated.pragma('foreign_key_check')).toEqual([]);
+      migrated.close();
+    });
+  });
+
   describe('triggers table', () => {
     it('should create triggers table with correct columns', () => {
       const db = initializeDatabase(testDbPath);

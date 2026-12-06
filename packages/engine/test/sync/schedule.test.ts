@@ -143,6 +143,143 @@ describe('SyncScheduleService', () => {
     expect(processClaim).not.toHaveBeenCalled();
   });
 
+  it('creates one durable waiting Bootstrap run for required-once schedules', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'awaiting-bootstrap',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'daily' as const, localTime: '01:00' },
+      timeZone: 'UTC',
+    };
+
+    service.register(
+      definition,
+      new Date('2026-01-10T00:00:00.000Z'),
+    );
+    const first = database.sync.getLatestBootstrapRun(definition.processName);
+    service.register(
+      definition,
+      new Date('2026-01-10T00:30:00.000Z'),
+    );
+    const second = database.sync.getLatestBootstrapRun(definition.processName);
+
+    expect(first).toMatchObject({
+      status: 'AWAITING_START',
+    });
+    expect(second).toEqual(first);
+    expect(database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+    `).get(definition.processName)).toEqual({ count: 1 });
+  });
+
+  it('retains one waiting Bootstrap run across an Engine restart', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-schedule-'));
+    directories.push(directory);
+    const databasePath = path.join(directory, 'app.db');
+    const definition = {
+      processName: 'restarted-awaiting-bootstrap',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'required-once' as const,
+      recurrence: { type: 'hourly' as const, minute: 15 },
+      timeZone: 'UTC',
+    };
+    const first = initializeDatabase(databasePath);
+    databases.push(first);
+    new SyncScheduleService(first).register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    const waiting = first.sync.getLatestBootstrapRun(definition.processName);
+    first.close();
+
+    const second = initializeDatabase(databasePath);
+    databases.push(second);
+    new SyncScheduleService(second).register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+
+    expect(second.sync.getLatestBootstrapRun(definition.processName))
+      .toEqual(waiting);
+    expect(second.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+    `).get(definition.processName)).toEqual({ count: 1 });
+  });
+
+  it.each([
+    'BOOTSTRAPPING',
+    'AWAITING_REVIEW',
+    'AWAITING_ACTIVATION',
+    'SUCCESS',
+    'FAILED',
+  ] as const)(
+    'preserves existing %s Bootstrap history during registration',
+    (status) => {
+      const database = initializeDatabase(':memory:');
+      databases.push(database);
+      const processName = `existing-${status.toLowerCase()}`;
+      recordBootstrapRun(database, processName, status, 'existing-run');
+      const definition = {
+        processName,
+        sourceSystem: 'source',
+        bootstrapPolicy: 'required-once' as const,
+        recurrence: { type: 'hourly' as const, minute: 0 },
+        timeZone: 'UTC',
+      };
+
+      new SyncScheduleService(database).register(
+        definition,
+        new Date('2026-01-10T00:00:00.000Z'),
+      );
+
+      expect(database.sync.getLatestBootstrapRun(processName)).toEqual({
+        id: 'existing-run',
+        syncRunId: 'sync-existing-run',
+        status,
+      });
+      expect(database.prepare(`
+        SELECT COUNT(*) AS count
+        FROM sync_bootstrap_runs
+        WHERE process_name = ?
+      `).get(processName)).toEqual({ count: 1 });
+    },
+  );
+
+  it('creates a waiting run when policy later changes from none to required-once', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const service = new SyncScheduleService(database);
+    const definition = {
+      processName: 'late-required-once',
+      sourceSystem: 'source',
+      bootstrapPolicy: 'none' as const,
+      recurrence: { type: 'hourly' as const, minute: 15 },
+      timeZone: 'UTC',
+    };
+    service.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+
+    expect(database.sync.getLatestBootstrapRun(definition.processName))
+      .toBeUndefined();
+
+    service.register(
+      { ...definition, bootstrapPolicy: 'required-once' },
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+
+    expect(database.sync.getLatestBootstrapRun(definition.processName))
+      .toMatchObject({ status: 'AWAITING_START' });
+  });
+
   it('unblocks a required-once schedule after prior bootstrap success', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);

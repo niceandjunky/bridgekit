@@ -39,6 +39,9 @@ import {
   migrateSyncScheduleRevision,
 } from './migrations/023_sync_schedule_revision.js';
 import {
+  migrateSyncBootstrapAwaitingStart,
+} from './migrations/024_sync_bootstrap_awaiting_start.js';
+import {
   compareSourceVersions,
   parseObservationMetadata,
   sourceVersionFromObservation,
@@ -67,6 +70,7 @@ import type {
   CompleteReconciliationCommand,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
+  StartSyncBootstrapCommand,
   CompleteSyncProcessInput,
   CompleteSyncBootstrapCommand,
   RecordSyncProcessInput,
@@ -819,6 +823,7 @@ const bootstrapInspectionRunSchema = z.object({
   id: z.string().min(1),
   process_name: z.string().min(1),
   status: z.enum([
+    'AWAITING_START',
     'BOOTSTRAPPING',
     'AWAITING_REVIEW',
     'AWAITING_ACTIVATION',
@@ -830,11 +835,23 @@ const bootstrapInspectionRunSchema = z.object({
   completed_at: optionalInspectionText,
   error_message: optionalInspectionText,
   source_system_id: z.string().min(1),
-  target_system_id: z.string().min(1),
+  target_system_id: optionalInspectionText,
   source_polling_run_id: optionalInspectionText,
   target_polling_run_id: optionalInspectionText,
   schedule_was_enabled: optionalInspectionFlag,
   delivery_status: z.enum(['PENDING', 'SUCCESS', 'FAILED']).nullable(),
+}).superRefine((run, context) => {
+  if (
+    run.status !== 'AWAITING_START' &&
+    run.status !== 'BOOTSTRAPPING' &&
+    run.target_system_id === undefined
+  ) {
+    context.addIssue({
+      code: 'custom',
+      path: ['target_system_id'],
+      message: 'Required after Bootstrap polling starts',
+    });
+  }
 });
 
 const bootstrapInspectionCountsSchema = z.object({
@@ -1892,7 +1909,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       completed_at: string | null;
       error_message: string | null;
       source_system_id: string;
-      target_system_id: string;
+      target_system_id: string | null;
       source_polling_run_id: string | null;
       target_polling_run_id: string | null;
       schedule_was_enabled: number | null;
@@ -2000,7 +2017,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       completedAt: run.completed_at ?? undefined,
       errorMessage: run.error_message ?? undefined,
       sourceSystemId: run.source_system_id,
-      targetSystemId: run.target_system_id,
+      targetSystemId: run.target_system_id ?? undefined,
       sourceSnapshotId: run.source_polling_run_id ?? undefined,
       targetSnapshotId: run.target_polling_run_id ?? undefined,
       ...(run.delivery_status === null
@@ -2034,6 +2051,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     input: Omit<BeginSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection {
     return this.#execute({ kind: 'BEGIN_BOOTSTRAP', ...input });
+  }
+
+  public startBootstrap(
+    input: Omit<StartSyncBootstrapCommand, 'kind'>,
+  ): SyncPersistenceBootstrapInspection {
+    return this.#execute({ kind: 'START_BOOTSTRAP', ...input });
   }
 
   public completeBootstrap(
@@ -2188,6 +2211,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         latest !== undefined &&
         latest.id === command.bootstrapRunId &&
         (
+          latest.status === 'AWAITING_START' ||
           latest.status === 'AWAITING_REVIEW' ||
           latest.status === 'AWAITING_ACTIVATION' ||
           latest.status === 'SUCCESS'
@@ -2221,6 +2245,47 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         processName: command.processName,
         bootstrapRunId: command.bootstrapRunId,
       });
+    }
+    if (command.kind === 'START_BOOTSTRAP') {
+      return this.#database.transaction(() => {
+        const inspection = this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+        this.assertRevision(inspection, command.expectedRevision);
+        const latest = this.#persistence.getLatestSyncBootstrapRun(
+          command.processName,
+        );
+        if (latest?.id !== command.bootstrapRunId) {
+          throw new SyncPersistenceCommandError(
+            'STALE_EVIDENCE',
+            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
+          );
+        }
+        if (inspection.phase !== 'AWAITING_START') {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
+              `${inspection.phase} and cannot start`,
+          );
+        }
+        const started = this.#database.prepare(`
+          UPDATE sync_bootstrap_runs
+          SET status = 'BOOTSTRAPPING'
+          WHERE id = ?
+            AND status = 'AWAITING_START'
+        `).run(command.bootstrapRunId);
+        if (started.changes !== 1) {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Bootstrap run ${command.bootstrapRunId} could not start`,
+          );
+        }
+        return this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+      })();
     }
     if (command.kind === 'COMPLETE_BOOTSTRAP') {
       return this.#database.transaction(() => {
@@ -4628,6 +4693,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   }
 
   public isSyncBootstrapRequired(processName: string): boolean {
+    const latest = this.getLatestSyncBootstrapRun(processName);
     const active = this.database.prepare(`
       SELECT 1
       FROM sync_bootstrap_runs
@@ -4639,12 +4705,15 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         )
       LIMIT 1
     `).get(processName);
-    if (active !== undefined) return true;
     const schedule = this.database.prepare(`
       SELECT bootstrap_policy
       FROM sync_schedules
       WHERE process_name = ?
     `).get(processName) as { bootstrap_policy: string } | undefined;
+    if (latest?.status === 'AWAITING_START') {
+      return schedule?.bootstrap_policy === 'required-once';
+    }
+    if (active !== undefined) return true;
     if (schedule?.bootstrap_policy !== 'required-once') return false;
     return this.database.prepare(`
       SELECT 1
@@ -6447,6 +6516,11 @@ function runMigrations(
       version: 23,
       name: 'Persist Sync Schedule revision',
       fn: migrateSyncScheduleRevision,
+    },
+    {
+      version: 24,
+      name: 'Persist awaiting Sync Bootstrap starts',
+      fn: migrateSyncBootstrapAwaitingStart,
     },
   ];
 
