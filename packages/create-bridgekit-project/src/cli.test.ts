@@ -310,57 +310,31 @@ describe('create Bridgekit project CLI', () => {
 
   it('preserves recovery data when rollback filesystem operations fail', async () => {
     const rootDirectory = temporaryDirectory();
-    const targetDirectory = path.join(
-      rootDirectory,
-      'rollback-permission-failure',
-    );
-    const generatedRootFiles = readdirSync(
-      path.join(initializerRoot, 'templates/blank'),
-      { withFileTypes: true },
-    ).filter((entry) => entry.isFile()).map((entry) => outputName(
-      entry.name,
-    ));
-    const [observableFile, slowFile, failureFile] = generatedRootFiles;
-    if (
-      observableFile === undefined
-      || slowFile === undefined
-      || failureFile === undefined
-    ) {
-      throw new Error('Expected at least three initializer root files');
-    }
-    mkdirSync(targetDirectory);
+    const targetDirectory = path.join(rootDirectory, 'rollback-failure');
+    const preloadPath = path.join(rootDirectory, 'rollback-failure.mjs');
+    mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
     writeFileSync(
-      path.join(targetDirectory, slowFile),
-      Buffer.alloc(64 * 1024 * 1024, 'x'),
+      path.join(targetDirectory, 'LICENSE'),
+      'old license',
     );
-    mkdirSync(path.join(targetDirectory, failureFile));
+    writeFileSync(preloadPath, rollbackFailurePreload);
 
-    const generation = runCli(
-      automationArguments(targetDirectory, '--no-install', '--force'),
-      testRuntime(),
-    ).then(
-      () => undefined,
-      (error: unknown) => error,
+    const result = spawnInitializerWithPreload(
+      preloadPath,
+      ...automationArguments(targetDirectory, '--no-install', '--force'),
     );
-    await makeTargetReadOnlyDuringPublication(
-      targetDirectory,
-      observableFile,
-    );
-    const error = await generation;
 
-    try {
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toMatch(/recovery data/u);
-      expect(existsSync(
-        path.join(targetDirectory, observableFile),
-      )).toBe(true);
-      expect(
-        readdirSync(targetDirectory).some((entry) =>
-          entry.startsWith('.bridgekit-rollback-')),
-      ).toBe(true);
-    } finally {
-      chmodSync(targetDirectory, 0o700);
-    }
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/recovery data/u);
+    expect(result.stderr).toMatch(/simulated rollback rename failure/u);
+    expect(readFileSync(
+      path.join(targetDirectory, 'LICENSE'),
+      'utf8',
+    )).toBe('old license');
+    expect(
+      readdirSync(targetDirectory).some((entry) =>
+        entry.startsWith('.bridgekit-rollback-')),
+    ).toBe(true);
   });
 
   it('refuses the working tree even with force', async () => {
@@ -602,26 +576,45 @@ async function replacePublishedFiles(
   }
 }
 
-async function makeTargetReadOnlyDuringPublication(
-  targetDirectory: string,
-  observableFile: string,
-): Promise<void> {
-  const observedPath = path.join(targetDirectory, observableFile);
-  const deadline = Date.now() + 2_000;
-  for (;;) {
-    if (existsSync(observedPath)) {
-      chmodSync(targetDirectory, 0o500);
-      return;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error('Timed out waiting for initializer publication');
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 1);
-    });
-  }
+function spawnInitializerWithPreload(
+  preloadPath: string,
+  ...arguments_: string[]
+) {
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--import',
+      preloadPath,
+      path.join(initializerRoot, 'src/index.ts'),
+      ...arguments_,
+    ],
+    {
+      cwd: initializerRoot,
+      encoding: 'utf8',
+    },
+  );
+  return {
+    status: result.status,
+    stderr: result.stderr,
+    stdout: result.stdout,
+  };
 }
 
-function outputName(templateName: string): string {
-  return templateName === 'gitignore' ? '.gitignore' : templateName;
-}
+const rollbackFailurePreload = `import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+
+const rename = fs.rename;
+let failed = false;
+fs.rename = async (from, to) => {
+  if (!failed && String(to).includes('.bridgekit-rollback-')) {
+    failed = true;
+    const error = new Error('simulated rollback rename failure');
+    error.code = 'EACCES';
+    throw error;
+  }
+  return rename(from, to);
+};
+syncBuiltinESMExports();
+`;
