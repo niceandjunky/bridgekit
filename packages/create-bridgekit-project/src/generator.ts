@@ -303,6 +303,21 @@ async function publishProject(
         'Target directory is not empty; use --force to overwrite generated files',
       );
     }
+    if (targetEntries.length === 0) {
+      await publishCompleteTarget(
+        stagingDirectory,
+        targetDirectory,
+        true,
+      );
+      return;
+    }
+  } else {
+    await publishCompleteTarget(
+      stagingDirectory,
+      targetDirectory,
+      false,
+    );
+    return;
   }
   const backupDirectory = await mkdtemp(
     path.join(tmpdir(), 'bridgekit-project-backup-'),
@@ -313,18 +328,7 @@ async function publishProject(
     createdFiles: [],
     overwrittenFiles: [],
   };
-  let createdTarget = false;
-  let createdTargetIdentity: CreatedEntry | undefined;
   try {
-    if (!targetExists) {
-      await mkdir(path.dirname(targetDirectory), { recursive: true });
-      await mkdir(targetDirectory);
-      createdTarget = true;
-      createdTargetIdentity = await createdEntry(
-        targetDirectory,
-        '',
-      );
-    }
     await publishEntries(
       stagingDirectory,
       targetDirectory,
@@ -335,15 +339,38 @@ async function publishProject(
     await verifyCreatedEntries(targetDirectory, journal);
   } catch (error) {
     await rollbackPublish(targetDirectory, journal);
-    if (createdTarget) {
-      await tryRemoveEmptyDirectory(
-        targetDirectory,
-        createdTargetIdentity,
-      );
-    }
     throw error;
   } finally {
     await rm(backupDirectory, { force: true, recursive: true });
+  }
+}
+
+async function publishCompleteTarget(
+  stagingDirectory: string,
+  targetDirectory: string,
+  targetExists: boolean,
+): Promise<void> {
+  await mkdir(path.dirname(targetDirectory), { recursive: true });
+  const publicationDirectory = await mkdtemp(
+    path.join(path.dirname(targetDirectory), '.bridgekit-publish-'),
+  );
+  let committed = false;
+  try {
+    await cp(stagingDirectory, publicationDirectory, {
+      recursive: true,
+    });
+    if (targetExists) {
+      await rmdir(targetDirectory);
+    }
+    await rename(publicationDirectory, targetDirectory);
+    committed = true;
+  } finally {
+    if (!committed) {
+      await rm(publicationDirectory, {
+        force: true,
+        recursive: true,
+      });
+    }
   }
 }
 
@@ -439,28 +466,6 @@ async function publishEntries(
       await symlink(await readlink(source), target);
     } else {
       await cp(source, target, { force: true });
-    }
-  }
-}
-
-async function tryRemoveEmptyDirectory(
-  directory: string,
-  expected?: CreatedEntry,
-): Promise<void> {
-  if (
-    expected !== undefined
-    && !await matchesCreatedEntry(directory, expected)
-  ) {
-    return;
-  }
-  try {
-    await rmdir(directory);
-  } catch (error) {
-    if (
-      !isFileSystemError(error, 'ENOENT')
-      && !isFileSystemError(error, 'ENOTEMPTY')
-    ) {
-      throw error;
     }
   }
 }

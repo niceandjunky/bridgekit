@@ -228,6 +228,7 @@ describe('create Bridgekit project CLI', () => {
       'unsafe-collision',
     );
     mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
+    writeFileSync(path.join(targetDirectory, 'LICENSE'), 'old license');
     writeFileSync(path.join(targetDirectory, 'keep.txt'), 'keep me');
 
     await expect(runCli(
@@ -236,6 +237,11 @@ describe('create Bridgekit project CLI', () => {
     )).rejects.toThrow(/Cannot overwrite non-file/u);
 
     expect(existsSync(path.join(targetDirectory, 'package.json'))).toBe(false);
+    expect(existsSync(path.join(targetDirectory, '.env.example'))).toBe(false);
+    expect(readFileSync(
+      path.join(targetDirectory, 'LICENSE'),
+      'utf8',
+    )).toBe('old license');
     expect(readFileSync(
       path.join(targetDirectory, 'keep.txt'),
       'utf8',
