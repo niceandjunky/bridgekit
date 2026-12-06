@@ -442,7 +442,7 @@ function buildBootstrapEvidence(
 function buildBootstrapProposal(
   record: SyncBootstrapReport['records'][number],
   evidence: Record<string, unknown>,
-  sourceLog: BootstrapEvidenceLog | undefined,
+  snapshotLogs: readonly BootstrapEvidenceLog[],
   sourceSystemId: string,
   targetSystemId: string,
 ): Record<string, unknown> {
@@ -456,6 +456,11 @@ function buildBootstrapProposal(
     };
   }
   if (record.outcome === 'PLANNED_CREATE') {
+    const sourceLog = snapshotLogs.find(
+      ({ system_id, external_id }) =>
+        system_id === sourceSystemId &&
+        external_id === record.externalId,
+    );
     return {
       kind: 'CREATE',
       sourceSystemRecordId: record.externalId,
@@ -481,6 +486,11 @@ function buildBootstrapProposal(
   const candidateSystemRecordIds = isSourceRecord
     ? targetCandidates
     : sourceCandidates;
+  const sourceLog = snapshotLogs.find(
+    ({ system_id, external_id }) =>
+      system_id === sourceSystemId &&
+      external_id === sourceSystemRecordId,
+  );
   return {
     kind: record.outcome === 'AUTO_MATCH'
       ? 'APPROVE_MAPPING'
@@ -4371,14 +4381,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         const proposal = buildBootstrapProposal(
           record,
           evidence,
-          snapshotLogs.find(
-            ({ system_id, external_id }) =>
-              system_id === report.sourceSystemId &&
-              (
-                external_id === record.externalId ||
-                record.candidateIds.includes(external_id)
-              ),
-          ),
+          snapshotLogs,
           report.sourceSystemId,
           report.targetSystemId,
         );
