@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   cp,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -324,7 +325,7 @@ async function publishProject(
     return;
   }
   const backupDirectory = await mkdtemp(
-    path.join(tmpdir(), 'bridgekit-project-backup-'),
+    path.join(path.dirname(targetDirectory), '.bridgekit-rollback-'),
   );
   const journal: PublishJournal = {
     backupDirectory,
@@ -346,7 +347,7 @@ async function publishProject(
     preserveRollback = await rollbackPublish(targetDirectory, journal);
     if (preserveRollback) {
       throw new Error(
-        'Generation failed and concurrent target changes were preserved for recovery',
+        'Generation failed; recovery data remains in a hidden .bridgekit-rollback-* directory beside the target',
         { cause: error },
       );
     }
@@ -497,29 +498,32 @@ async function rollbackPublish(
 ): Promise<boolean> {
   let preserveRollback = false;
   for (const entry of journal.createdFiles.reverse()) {
-    preserveRollback ||= await rollbackCreatedEntry(
+    const rollbackPreserved = await rollbackCreatedEntry(
       targetDirectory,
       journal,
       entry,
       false,
     );
+    preserveRollback = rollbackPreserved || preserveRollback;
   }
   for (const entry of journal.overwrittenFiles.reverse()) {
-    preserveRollback ||= await rollbackCreatedEntry(
+    const rollbackPreserved = await rollbackCreatedEntry(
       targetDirectory,
       journal,
       entry.generatedIdentity ?? entry,
       true,
       entry.relativePath,
     );
+    preserveRollback = rollbackPreserved || preserveRollback;
   }
   for (const entry of journal.createdDirectories.reverse()) {
-    preserveRollback ||= await rollbackCreatedEntry(
+    const rollbackPreserved = await rollbackCreatedEntry(
       targetDirectory,
       journal,
       entry,
       false,
     );
+    preserveRollback = rollbackPreserved || preserveRollback;
   }
   return preserveRollback;
 }
@@ -566,10 +570,11 @@ async function rollbackCreatedEntry(
   }
 
   if (!await matchesCreatedEntry(quarantinePath, expected)) {
-    return !(await restoreQuarantinedEntry(
+    const restored = await restoreQuarantinedEntry(
       quarantinePath,
       livePath,
-    ));
+    );
+    return restoreOriginal || !restored;
   }
   if (!restoreOriginal) {
     try {
@@ -615,11 +620,20 @@ async function restoreQuarantinedEntry(
   quarantinePath: string,
   livePath: string,
 ): Promise<boolean> {
-  if (await pathExists(livePath)) {
-    return false;
-  }
   try {
-    await rename(quarantinePath, livePath);
+    const quarantinedStats = await lstat(quarantinePath);
+    if (quarantinedStats.isDirectory()) {
+      await mkdir(livePath);
+      await cp(quarantinePath, livePath, {
+        errorOnExist: true,
+        force: false,
+        recursive: true,
+      });
+      await rm(quarantinePath, { recursive: true });
+    } else {
+      await link(quarantinePath, livePath);
+      await rm(quarantinePath);
+    }
     return true;
   } catch (error) {
     if (

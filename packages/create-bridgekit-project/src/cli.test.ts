@@ -280,6 +280,9 @@ describe('create Bridgekit project CLI', () => {
       path.join(targetDirectory, 'keep.txt'),
       'utf8',
     )).toBe('keep me');
+    expect(readFileSync(
+      path.join(targetDirectory, '.gitignore'),
+    ).byteLength).toBe(16 * 1024 * 1024);
   });
 
   it('refuses the working tree even with force', async () => {
