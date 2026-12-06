@@ -24,7 +24,7 @@ is installed.
 
 ## Create a Client Project
 
-Run the latest verified initializer:
+Run the initializer:
 
 ```bash
 npm create @niceandjunky/bridgekit-project@latest
@@ -236,8 +236,8 @@ sudo journalctl -u my-bridgekit-project -n 100
 ```
 
 systemd sends `SIGTERM` on `systemctl stop` or
-`systemctl restart`. The generated server handles `SIGTERM` and `SIGINT` by
-closing Fastify, Bree workers, and the APP Database before exiting.
+`systemctl restart`. The generated process follows the
+[canonical shutdown contract](./runtime.md#shutdown-and-failures).
 
 ## APP Database permissions and backups
 

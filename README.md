@@ -86,9 +86,8 @@ pins the Engine and Baseline versions to its coordinated release and generates
 a lockfile by default. Use an exact initializer version such as `@0.2.0`
 instead of `@latest` when reproducibility matters.
 
-The generated repository is independent: later dependency, migration, and
-integration upgrades are maintained by its owner. Re-running the initializer
-is not an upgrade mechanism. See the [installation guide](./docs/technical/installation.md)
+Generated-project ownership and upgrade policy are documented in the
+[installation guide](./docs/technical/installation.md)
 for deterministic flags, Debian/RHEL prerequisites, and copy-ready systemd,
 firewall, upgrade, and backup operations.
 

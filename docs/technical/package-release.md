@@ -37,33 +37,14 @@ the supported package roots; implementation paths are not public.
 
 ## Installation
 
-Create a Blank Starter interactively:
-
-```bash
-npm create @niceandjunky/bridgekit-project@latest
-```
-
-Choose **Blank Starter** or **HR/Learning Example**. For deterministic
-automation, pass the directory, names, and template. Use an exact initializer
-version instead of `@latest` to pin the release:
-
-```bash
-npm create @niceandjunky/bridgekit-project@0.2.0 -- \
-  ./my-bridgekit-project \
-  --name @acme/my-bridgekit-project \
-  --display-name "My Bridgekit Project" \
-  --template blank
-```
+The [installation guide](./installation.md) owns initializer prompts,
+templates, deterministic flags, lockfile behavior, generated-project upgrade
+ownership, and Linux operations. It also distinguishes generated Client
+Projects from direct package consumers and monorepo contributors.
 
 Both generated variants install only the supported public package roots at the
-initializer's coordinated version. The Example additionally retains the
-canonical webhook, TAR, Driver, APP persistence, Sync, schedule, Bootstrap,
-and operator CLI behavior with Mock Outbound enabled by default.
-
-Generated projects own their later upgrades; the initializer does not migrate
-an existing project. See the [installation guide](./installation.md) for all
-prompts, deterministic flags, lockfile behavior, and generated-project Linux
-operations.
+initializer's coordinated version. The Example remains Mock Outbound by
+default.
 
 Client Projects install the scoped packages:
 
