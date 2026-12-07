@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
-## - 2026-12-06
+## [1.0.1] - 2026-12-07
+
+### Changed
+- Coordinated the Engine release version and installation documentation with the
+  other Bridgekit packages.
+
+## [1.0.0] - 2026-12-06
 
 ### Added
 - Initial public release of `@niceandjunky/bridgekit-engine`.

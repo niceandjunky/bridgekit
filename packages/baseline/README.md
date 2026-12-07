@@ -5,12 +5,11 @@ Vendor Drivers.
 
 ## Install
 
-Bridgekit Baseline 1.0.0 requires Node.js 22.18.0 or newer and the matching
-Engine:
+Bridgekit Baseline requires Node.js 22.18.0 or newer and the matching Engine:
 
 ```bash
-npm install @niceandjunky/bridgekit-engine@1.0.0 \
-  @niceandjunky/bridgekit-baseline@1.0.0
+npm install @niceandjunky/bridgekit-engine@1.0.1 \
+  @niceandjunky/bridgekit-baseline@1.0.1
 ```
 
 Most Client Projects should start with the public

@@ -21,7 +21,7 @@ Client Project production modules consume only
 `@niceandjunky/bridgekit-baseline`; Engine and Baseline do not depend on this
 workspace.
 
-The workspace participates in the coordinated `1.0.0` build. The private root
+The workspace participates in the coordinated build. The private root
 application composes it for contributor operation and end-to-end verification.
 This README and workspace are maintained as the source of the generated
 Example, while standalone projects install and compose the public Engine and

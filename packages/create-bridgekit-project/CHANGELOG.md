@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
-## - 2026-12-06
+## [1.0.1] - 2026-12-07
+
+### Changed
+- Coordinated the initializer package metadata with Engine and Baseline.
+
+## [1.0.0] - 2026-12-06
 
 ### Added
 - Initial public release of `@niceandjunky/create-bridgekit-project`.
