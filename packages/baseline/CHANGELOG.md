@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
-## - 2026-12-06
+## [1.0.1] - 2026-12-07
+
+### Changed
+- Coordinated the Baseline release and its exact Engine dependency with the
+  other Bridgekit packages.
+- Updated installation documentation for the coordinated release.
+
+## [1.0.0] - 2026-12-06
 
 ### Added
 - Initial public release of `@niceandjunky/bridgekit-baseline`.
