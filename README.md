@@ -2,25 +2,43 @@
 
 > **Audience:** Product stakeholders, operators, integrators, and contributors choosing whether and how to install Bridgekit.
 
-Bridgekit is a CLI-operated integration runtime. It receives CloudEvents webhooks, records the Trigger-Action-Result (TAR) lifecycle in an authoritative APP Database, and delivers registered destination Actions asynchronously.
+Bridgekit helps software developers build reliable client integrations without rebuilding the plumbing. Define your systems, data contracts, mappings, and delivery drivers in a TypeScript project you own.
+
+Bridgekit ingests CloudEvents webhooks or runs scheduled synchronizations, durably records every Trigger -> Action -> Result, retries eligible failures, and exposes each destination's outcome independently for investigation.
+
+Start from a minimal project or a working HR-to-Learning example, keep domain-specific logic under your control, and use the CLI to operate it without an additional hosted platform or management service. Bridgekit's verified integrations currently cover HR-to-Learning, while its Engine and transport Baseline provide the composition model for your next client integration.
 
 [![npm version](https://img.shields.io/npm/v/@niceandjunky/bridgekit-engine.svg)](https://www.npmjs.com/package/@niceandjunky/bridgekit-engine)
 
-## Product status
+## Build the client integration, not the infrastructure
 
-- **Current:** HR `new-employee-joins` and `employee-updated` integrations to Learning.
-- **Current:** Scheduled `hr-employees-learning` bootstrap, complete HR snapshot polling, reconciliation, and create/update/deactivate delivery after operator activation.
-- **Current:** SQLite APP Database, HMAC-verified webhook ingestion, independent Trigger Processing and Action Delivery, and outbound mock mode.
-- **Planned:** Generic polling extensions, routine target polling, additional APP Database drivers, and integrations beyond HR to Learning.
-- **Current boundary:** Bridgekit is CLI-only. It does not provide a management UI or an additional HTTP management API. A separate project may provide the everyday front end. Operators interact through configuration and deliberate APP Database maintenance.
-- **Current boundary:** the Bridgekit Engine owns Fastify and Bree as private
-  runtime dependencies, and the public composition/export boundaries are
-  host-neutral. The runtime and contracts are physically published as separate
-  packages; see the [technical architecture](./docs/technical/architecture.md).
+The work that usually slows an integration down is already available as a
+durable runtime: authenticated event intake, deduplication, asynchronous
+processing, independent destination delivery, retries, audit history, and a
+clear operator path for failures that need human attention. The reusable
+Engine handles that lifecycle while your Client Project keeps ownership of the
+systems, mappings, policies, and vendor-specific behavior that make the
+integration fit the client.
 
-## Status language
+**Available now:** build a production-style HR-to-Learning integration that
+processes `new-employee-joins` and `employee-updated` events, and synchronizes a
+complete HR employee snapshot through review, activation, reconciliation, and
+create/update/deactivate delivery. The same runtime includes an SQLite APP
+Database, HMAC-verified webhooks, separate Trigger Processing and Action
+Delivery, and outbound mock mode for safe local development.
 
-**Current** means implemented and verified. **Planned** means intended but not implemented. Both labels must stay next to the claim they qualify.
+**On the roadmap:** more polling patterns, routine reads from destination
+systems, additional APP Database drivers, and integrations beyond HR to
+Learning.
+
+Bridgekit is intentionally CLI-operated: there is no built-in management UI or
+extra HTTP management API to learn, host, or secure. Define the runtime through
+configuration, operate it with deliberate commands, and build a separate front
+end later if the client needs one. The public Engine and Baseline packages
+stay host-neutral, even though the Engine privately uses Fastify for HTTP and
+Bree for worker scheduling; see the [technical
+architecture](./docs/technical/architecture.md) for the composition
+boundaries.
 
 ## Documentation
 
