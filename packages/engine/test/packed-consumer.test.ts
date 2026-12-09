@@ -45,6 +45,7 @@ const publicRuntimeExports = [
   'canonicalScalarTypes',
   'compareSourceVersions',
   'createActionDeliveryDriverRegistry',
+  'createAsyncAppPersistence',
   'createAsyncEntityPersistenceContribution',
   'createContractRegistry',
   'createEngine',
