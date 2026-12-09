@@ -116,15 +116,18 @@ export function isDatabaseMutation(sql: string): boolean {
     return true;
   }
   if (first === 'WITH') {
-    return words.slice(1).some((word) =>
-      databaseMutationWords.has(word) && word !== 'CREATE' && word !== 'COMMIT');
+    return sqlWords(sql, true).slice(1).some((word) =>
+      databaseDataMutationWords.has(word));
   }
   if (first !== 'EXPLAIN') {
     return false;
   }
   const allWords = sqlWords(sql, true);
-  return allWords.includes('ANALYZE')
-    && allWords.slice(1).some((word) => databaseMutationWords.has(word));
+  return allWords.slice(1).some((word) =>
+    databaseDataMutationWords.has(word))
+    && allWords.some((word, index) =>
+      word === 'ANALYZE'
+      && !explainFalseValues.has(allWords[index + 1] ?? ''));
 }
 
 const databaseMutationWords = new Set([
@@ -139,6 +142,21 @@ const databaseMutationWords = new Set([
   'REPLACE',
   'TRUNCATE',
   'UPDATE',
+]);
+
+const databaseDataMutationWords = new Set([
+  'DELETE',
+  'INSERT',
+  'MERGE',
+  'REPLACE',
+  'UPDATE',
+]);
+
+const explainFalseValues = new Set([
+  '0',
+  'FALSE',
+  'NO',
+  'OFF',
 ]);
 
 function topLevelSqlWords(sql: string): string[] {
@@ -213,7 +231,7 @@ function skipQuoted(sql: string, index: number, quote: string): number {
 }
 
 function isWordStart(character: string | undefined): boolean {
-  return character !== undefined && /[A-Z_a-z]/u.test(character);
+  return character !== undefined && /[0-9A-Z_a-z]/u.test(character);
 }
 
 function isWordPart(character: string | undefined): boolean {

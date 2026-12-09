@@ -378,6 +378,13 @@ describe('Database Adapters', () => {
       JOIN selected ON selected.id = records.id
       SET records.active = 1
     `,
+    `
+      WITH deleted AS (
+        DELETE FROM stale_records
+        RETURNING id
+      )
+      SELECT id FROM deleted
+    `,
     'EXPLAIN (ANALYZE TRUE) UPDATE records SET active = 1',
   ])('marks executable mutations as ambiguous after connection loss', async (sql) => {
     const execute = vi.fn().mockRejectedValue({
@@ -420,6 +427,7 @@ describe('Database Adapters', () => {
      )
      SELECT * FROM selected`,
     'EXPLAIN UPDATE records SET active = 1',
+    'EXPLAIN (ANALYZE FALSE) UPDATE records SET active = 1',
   ])('does not mark a read-only statement as ambiguous', async (sql) => {
     const execute = vi.fn().mockRejectedValue({
       code: 'PROTOCOL_CONNECTION_LOST',
