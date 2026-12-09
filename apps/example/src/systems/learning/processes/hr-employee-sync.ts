@@ -22,12 +22,14 @@ import {
 } from '../entities/employee.js';
 import type {
   PersistedSyncLog,
+  SyncPersistenceModule,
   SyncPersistenceContribution,
   SyncPersistenceContributionContext,
   SyncPersistenceAbsentProjectionsResult,
   SyncPersistenceDesireObservationResult,
   SyncPersistenceContributionEffect,
   SyncPersistenceContributionEffectResult,
+  SyncPersistenceContributionCommandResult,
 } from '@niceandjunky/bridgekit-engine';
 import {
   markSyncLogsStateEffect,
@@ -134,7 +136,20 @@ export interface RunHrEmployeeSyncOptions {
   allowEmptySnapshot?: boolean;
 }
 
-export type EmployeeSyncPersistence = EmployeeSnapshotPersistence;
+export interface EmployeeSyncPersistence extends EmployeeSnapshotPersistence {
+  readonly sync: EmployeeSnapshotPersistence['sync'] & {
+    applyProcessContribution<
+      Input,
+      Invariant extends Readonly<Record<string, unknown>>,
+    >(
+      contribution: string,
+      occurrenceId: string,
+      input: Input,
+    ):
+      | SyncPersistenceContributionCommandResult<Invariant>
+      | Promise<SyncPersistenceContributionCommandResult<Invariant>>;
+  };
+}
 
 export interface HrEmployeeSyncResult {
   syncRunId: string;
@@ -201,7 +216,7 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,
   });
-  const aggregate = database.sync.applyProcessContribution<
+  const aggregate = await database.sync.applyProcessContribution<
     z.infer<typeof hrEmployeeSyncContributionInputSchema>,
     HrEmployeeSyncContributionInvariant
   >(
@@ -809,7 +824,7 @@ function findDuplicateSyncLogIds(
 }
 
 function* materializeReviewIdentity(
-  sync: EmployeeSyncPersistence['sync'],
+  sync: SyncPersistenceModule,
   persistence: BoundEntityPersistenceRegistry,
   sourceLog: PersistedSyncLog,
   sourcePayload: Record<string, unknown>,

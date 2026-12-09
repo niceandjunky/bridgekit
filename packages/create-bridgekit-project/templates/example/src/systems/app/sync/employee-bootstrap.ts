@@ -9,7 +9,6 @@ import type {
 import type {
   PersistedSyncLog,
   ReconciliationState,
-  SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
 import {
@@ -74,8 +73,15 @@ const learningEmployeeSnapshotSchema = z.object({
     .transform((value) => value ?? undefined),
 }).passthrough();
 
+type EmployeeBootstrapPersistence =
+  | Pick<SyncPersistenceConnection, 'sync'>
+  | Pick<
+      import('@niceandjunky/bridgekit-engine').AsyncAppPersistence,
+      'sync'
+    >;
+
 interface RunEmployeeBootstrapBaseOptions {
-  appDatabase: Pick<SyncPersistenceConnection, 'sync'>;
+  appDatabase: EmployeeBootstrapPersistence;
   deferBootstrapLifecycle?: boolean;
   contractRegistry?: ContractRegistry;
   processName?: string;
@@ -327,7 +333,7 @@ export async function runEmployeeBootstrap(
   const bootstrapRunId = options.bootstrapRunId ?? randomUUID();
   const retainedSnapshots = options.refreshSnapshot === undefined
     ? undefined
-    : database.sync.getBootstrapSnapshots(bootstrapRunId);
+    : await database.sync.getBootstrapSnapshots(bootstrapRunId);
   if (
     options.refreshSnapshot !== undefined &&
     retainedSnapshots === undefined
@@ -339,7 +345,7 @@ export async function runEmployeeBootstrap(
 
   const ownsLifecycle = options.deferBootstrapLifecycle !== true;
   if (ownsLifecycle) {
-    const start = database.sync.beginBootstrap({
+    const start = await database.sync.beginBootstrap({
       bootstrapRunId,
       processName,
       sourceSystemId: SOURCE_SYSTEM_ID,
@@ -393,7 +399,7 @@ export async function runEmployeeBootstrap(
 
     async function pollLearningEmployeeSnapshot(
       options: {
-        appDatabase: Pick<SyncPersistenceConnection, 'sync'>;
+        appDatabase: EmployeeBootstrapPersistence;
         learningEmployeeSource: EmployeeSnapshotSource;
         allowEmptySnapshot?: boolean;
         syncRunId: string;
@@ -461,17 +467,17 @@ export async function runEmployeeBootstrap(
       return snapshot.pollingRunId;
     }
 
-    const sourceLogs = database.sync.listSyncLogsForPollingRun(
+    const sourceLogs = await database.sync.listSyncLogsForPollingRun(
       sourcePollingRunId,
       SOURCE_SYSTEM_ID,
       ENTITY_ID,
     );
-    const targetLogs = database.sync.listSyncLogsForPollingRun(
+    const targetLogs = await database.sync.listSyncLogsForPollingRun(
       targetPollingRunId,
       TARGET_SYSTEM_ID,
       ENTITY_ID,
     );
-    const records = buildBootstrapRecords(
+    const records = await buildBootstrapRecords(
       database,
       sourceLogs,
       targetLogs,
@@ -505,11 +511,11 @@ export async function runEmployeeBootstrap(
       counts,
     };
     if (ownsLifecycle) {
-      const inspection = database.sync.inspectBootstrap({
+      const inspection = await database.sync.inspectBootstrap({
         processName,
         bootstrapRunId,
       });
-      database.sync.completeBootstrap({
+      await database.sync.completeBootstrap({
         processName,
         bootstrapRunId,
         expectedRevision: inspection.revision,
@@ -520,11 +526,11 @@ export async function runEmployeeBootstrap(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (ownsLifecycle) {
-      const inspection = database.sync.inspectBootstrap({
+      const inspection = await database.sync.inspectBootstrap({
         processName,
         bootstrapRunId,
       });
-      database.sync.failBootstrap({
+      await database.sync.failBootstrap({
         processName,
         bootstrapRunId,
         expectedRevision: inspection.revision,
@@ -541,21 +547,14 @@ function throwMissingRefreshSource(system: 'HR' | 'Learning'): never {
   throw new Error(`${system} snapshot source is required for this Bootstrap`);
 }
 
-interface BootstrapReconciliationDatabase {
-  readonly sync: Pick<
-    SyncPersistenceModule,
-    | 'findReconciliationIdentity'
-    | 'hasOtherMappedExternalRecord'
-    | 'listLatestSyncLogs'
-  >;
-}
+type BootstrapReconciliationDatabase = EmployeeBootstrapPersistence;
 
-function buildBootstrapRecords(
+async function buildBootstrapRecords(
   database: BootstrapReconciliationDatabase,
   sourceLogs: readonly PersistedSyncLog[],
   targetLogs: readonly PersistedSyncLog[],
   contractRegistry?: ContractRegistry,
-): SyncBootstrapRecordOutcome[] {
+): Promise<SyncBootstrapRecordOutcome[]> {
   const rules = deriveEmployeeMatchingRules(contractRegistry);
   const source = sourceLogs.map(parseLog);
   const target = targetLogs.map(parseLog);
@@ -569,12 +568,12 @@ function buildBootstrapRecords(
         targetRecord.record,
         rules,
       );
-      const sourceIdentity = database.sync.findReconciliationIdentity(
+      const sourceIdentity = await database.sync.findReconciliationIdentity(
         ENTITY_ID,
         sourceRecord.log,
         'ACTIVE',
       );
-      const targetIdentity = database.sync.findReconciliationIdentity(
+      const targetIdentity = await database.sync.findReconciliationIdentity(
         ENTITY_ID,
         targetRecord.log,
         'ACTIVE',
@@ -590,7 +589,7 @@ function buildBootstrapRecords(
           targetRecord.record,
           rules,
         );
-      const mappingConflict = hasMappingConflict(
+      const mappingConflict = await hasMappingConflict(
         database,
         sourceRecord.log,
         targetRecord.log,
@@ -810,18 +809,18 @@ function hasPartialIdentityEvidence(
   });
 }
 
-function hasMappingConflict(
+async function hasMappingConflict(
   database: BootstrapReconciliationDatabase,
   sourceLog: PersistedSyncLog,
   targetLog: PersistedSyncLog,
   state: ReconciliationState,
-): boolean {
-  const sourceIdentity = database.sync.findReconciliationIdentity(
+): Promise<boolean> {
+  const sourceIdentity = await database.sync.findReconciliationIdentity(
     ENTITY_ID,
     sourceLog,
     'ACTIVE',
   );
-  const targetIdentity = database.sync.findReconciliationIdentity(
+  const targetIdentity = await database.sync.findReconciliationIdentity(
     ENTITY_ID,
     targetLog,
     'ACTIVE',
@@ -834,7 +833,7 @@ function hasMappingConflict(
     ) ||
     (
       sourceIdentity !== undefined &&
-      database.sync.hasOtherMappedExternalRecord(
+      await database.sync.hasOtherMappedExternalRecord(
         ENTITY_ID,
         targetLog,
         sourceIdentity,
@@ -842,7 +841,7 @@ function hasMappingConflict(
     ) ||
     (
       targetIdentity !== undefined &&
-      database.sync.hasOtherMappedExternalRecord(
+      await database.sync.hasOtherMappedExternalRecord(
         ENTITY_ID,
         sourceLog,
         targetIdentity,

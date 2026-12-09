@@ -1062,7 +1062,7 @@ export function nextOccurrence(
   );
 }
 
-function latestOccurrenceAtOrBefore(
+export function latestOccurrenceAtOrBefore(
   recurrence: SyncRecurrence,
   timeZone: string,
   now: Date,

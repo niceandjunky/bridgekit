@@ -297,6 +297,10 @@ export type AsyncPersistenceModule<Module extends object> = {
 export interface AsyncAppPersistenceTransaction {
   readonly tar: AsyncPersistenceModule<TarPersistence>;
   readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
+  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
   resolveCanonicalIdentity(
     entityId: string,
     systemId: string,
@@ -3703,9 +3707,22 @@ implements AsyncAppPersistenceTransaction {
 
   public constructor(
     private readonly persistence: AppPersistence,
+    private readonly transactionDatabase?: AsyncEntityPersistenceDatabase,
   ) {
     this.tar = asAsyncPersistenceModule(persistence.tar);
     this.sync = asAsyncPersistenceModule(persistence.sync);
+  }
+
+  public execute<
+    Row extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    sql: string,
+    parameters: readonly unknown[] = [],
+  ): Promise<{ rows: Row[]; affectedRows: number }> {
+    if (this.transactionDatabase === undefined) {
+      throw new Error('Async transaction execute adapter is not configured');
+    }
+    return this.transactionDatabase.execute<Row>(sql, parameters);
   }
 
   public resolveCanonicalIdentity(
@@ -3858,18 +3875,8 @@ class SessionAppPersistence
     return this.session.transaction((transaction) => {
       const operations = new SessionAppPersistenceOperations(
         this.sessionPersistence,
+        transaction,
       );
-      if (this.session instanceof CompatibilityAsyncAppPersistenceSession) {
-        Object.defineProperty(operations, 'execute', {
-          configurable: false,
-          enumerable: false,
-          writable: false,
-          value: (
-            sql: string,
-            parameters: readonly unknown[] = [],
-          ) => transaction.execute(sql, parameters),
-        });
-      }
       return operation(operations);
     });
   }

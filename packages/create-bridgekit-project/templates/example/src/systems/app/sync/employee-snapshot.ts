@@ -13,7 +13,7 @@ export interface EmployeeSnapshotSource {
 
 export interface EmployeeSnapshotPersistence
 {
-  readonly sync: SyncPersistenceModule;
+  readonly sync: Pick<SyncPersistenceModule, 'acquirePolling'>;
 }
 
 export interface PollEmployeeSnapshotOptions {

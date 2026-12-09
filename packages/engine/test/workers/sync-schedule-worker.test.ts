@@ -7,9 +7,13 @@ import type {
   SyncClaimProcessResult,
   SyncRunClaim,
 } from '../../src/contracts/sync-schedule.js';
-import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  createCompatibilityAsyncAppPersistence,
+  initializeDatabase,
+} from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
+import { AsyncSyncScheduleService } from '../../src/sync/async-schedule.js';
 import { SyncBootstrapOperatorService } from '../../src/sync/bootstrap-operator.js';
 import { SyncScheduleWorker } from '../../src/workers/sync-schedule-worker.js';
 
@@ -95,6 +99,39 @@ const definition = {
 };
 
 describe('SyncScheduleWorker', () => {
+  it('advances schedules through the async APP persistence facade', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const persistence = createCompatibilityAsyncAppPersistence(database);
+    const service = new AsyncSyncScheduleService(persistence);
+    await service.register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+    const processClaim = vi.fn(async (claim: SyncRunClaim) => {
+      return await completeClaimLifecycle(
+        database,
+        claim,
+        'async-persistence',
+      );
+    });
+
+    await expect(new SyncScheduleWorker(service, [definition], {
+      owner: 'async-worker',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim,
+    }).run()).resolves.toBe(1);
+
+    expect(processClaim).toHaveBeenCalledOnce();
+    expect(database.prepare(`
+      SELECT phase, lease_owner
+      FROM sync_runs
+    `).get()).toEqual({
+      phase: 'ACTIONS_READY',
+      lease_owner: 'async-worker',
+    });
+  });
+
   it('advances every definition once and counts only actions-ready work', async () => {
     const { service } = createContext();
     const definitions = [

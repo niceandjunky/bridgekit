@@ -8,21 +8,21 @@ import {
   systemConnectionsSchema,
 } from '../contracts/action-delivery-driver.js';
 import type { SystemConnections } from '../contracts/action-delivery-driver.js';
-import type {
-  SyncPersistenceConnection,
-} from '../contracts/sync-persistence.js';
 import {
   syncScheduleDefinitionSchema,
   type SyncClaimProcessResult,
   type SyncRunClaim,
+  type SyncScheduleAdvancementOptions,
+  type SyncScheduleAdvancementOutcome,
   type SyncScheduleDefinition,
+  type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
 import {
   createCompatibilityAsyncAppPersistence,
   initializeDatabase,
   type AsyncAppPersistence,
 } from '../persistence/database.js';
-import { SyncScheduleService } from '../sync/schedule.js';
+import { AsyncSyncScheduleService } from '../sync/async-schedule.js';
 import { errorCategory } from '../error-category.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';
 import type {
@@ -37,6 +37,22 @@ import { logWorkerInfo } from './worker-logger.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
+type ScheduleWorkerService = Pick<
+  AsyncSyncScheduleService,
+  'register' | 'isBootstrapAwaitingStart' | 'advance'
+> | {
+  register(
+    definition: SyncScheduleDefinition,
+    now?: Date,
+  ): SyncScheduleRegistration | Promise<SyncScheduleRegistration>;
+  isBootstrapAwaitingStart(
+    processName: string,
+  ): boolean | Promise<boolean>;
+  advance(
+    definition: SyncScheduleDefinition,
+    options: SyncScheduleAdvancementOptions,
+  ): Promise<SyncScheduleAdvancementOutcome>;
+};
 
 export interface SyncScheduleWorkerOptions {
   workerInfoLogsEnabled?: boolean;
@@ -90,7 +106,7 @@ export class SyncScheduleWorker {
   private readonly processBootstrap?: (processName: string) => Promise<void>;
 
   public constructor(
-    private readonly schedules: SyncScheduleService,
+    private readonly schedules: ScheduleWorkerService,
     private readonly definitions: readonly SyncScheduleDefinition[],
     options: SyncScheduleWorkerOptions = {},
   ) {
@@ -228,7 +244,7 @@ export async function runSyncScheduleWorker(
         ? undefined
         : await loadBootstrapProcessor(
             data.bootstrapProcessModule,
-            { sync: scheduleDatabase.sync },
+            database,
             data.systemConnections,
           );
     const processClaim =
@@ -237,11 +253,11 @@ export async function runSyncScheduleWorker(
         ? undefined
         : await loadClaimProcessor(
             data.syncProcessModule,
-            { sync: scheduleDatabase.sync },
+            database,
             data.systemConnections,
           );
     return await new SyncScheduleWorker(
-      new SyncScheduleService(scheduleDatabase),
+      new AsyncSyncScheduleService(database),
       data?.schedules ?? [],
       {
         workerInfoLogsEnabled: data?.workerInfoLogsEnabled ?? true,
@@ -272,7 +288,7 @@ export async function runSyncScheduleWorker(
 
 async function loadClaimProcessor(
   moduleReference: string,
-  persistence: Pick<SyncPersistenceConnection, 'sync'>,
+  persistence: AsyncAppPersistence,
   connections: SystemConnections,
 ): Promise<SyncScheduleWorkerOptions['processClaim']> {
   const imported: Record<string, unknown> = await import(moduleReference);
@@ -283,7 +299,7 @@ async function loadClaimProcessor(
     );
   }
   const processor = imported.processSyncClaim as (
-    persistence: Pick<SyncPersistenceConnection, 'sync'>,
+    persistence: AsyncAppPersistence,
     connections: SystemConnections,
     claim: SyncRunClaim,
     signal: AbortSignal,
@@ -294,7 +310,7 @@ async function loadClaimProcessor(
 
 async function loadBootstrapProcessor(
   moduleReference: string,
-  persistence: Pick<SyncPersistenceConnection, 'sync'>,
+  persistence: AsyncAppPersistence,
   connections: SystemConnections,
 ): Promise<SyncScheduleWorkerOptions['processBootstrap']> {
   const imported: Record<string, unknown> = await import(moduleReference);
@@ -305,7 +321,7 @@ async function loadBootstrapProcessor(
     );
   }
   const processor = imported.processSyncBootstrap as (
-    persistence: Pick<SyncPersistenceConnection, 'sync'>,
+    persistence: AsyncAppPersistence,
     connections: SystemConnections,
     processName: string,
   ) => Promise<void>;
