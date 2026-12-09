@@ -4,6 +4,9 @@ import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
+import {
+  systemConnectionsSchema,
+} from '../contracts/action-delivery-driver.js';
 import type { SystemConnections } from '../contracts/action-delivery-driver.js';
 import type {
   SyncPersistenceConnection,
@@ -62,17 +65,7 @@ const syncScheduleWorkerDataSchema = z.object({
   schedules: z.array(syncScheduleDefinitionSchema),
   owner: z.string().min(1).optional(),
   leaseDurationMs: z.number().int().positive().optional(),
-  systemConnections: z.record(z.string(), z.union([
-    z.object({
-      type: z.literal('sqlite'),
-      connectionString: z.string().min(1),
-    }),
-    z.object({
-      type: z.literal('api'),
-      apiUrl: z.string().min(1),
-      apiToken: z.string().min(1),
-    }),
-  ])).optional(),
+  systemConnections: systemConnectionsSchema.optional(),
   bootstrapProcessModule: z.string().min(1).optional(),
   syncProcessModule: z.string().min(1).optional(),
   registryConfiguration: workerRegistryConfigurationSchema.optional(),

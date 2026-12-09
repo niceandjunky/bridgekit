@@ -85,6 +85,56 @@ afterEach(() => {
 });
 
 describe('runActionDeliveryWorker', () => {
+  it('accepts remote database System Connections and TLS policy in worker data', async () => {
+    initializeDatabase(testDbPath).close();
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          drivers: [{
+            name: 'warehouse-mariadb',
+            system: 'warehouse',
+            connectionType: 'mariadb',
+            requiredRuntimeConfiguration: ['connectionString'],
+            factory(context) {
+              if (context.connection.type !== 'mariadb') {
+                throw new Error('expected a MariaDB connection');
+              }
+              return {
+                async deliver() {
+                  return { status: 'success' };
+                }
+              };
+            }
+          }]
+        };
+      `)
+    }`;
+
+    await expect(runActionDeliveryWorker(workerData({
+      systemConnections: {
+        warehouse: {
+          type: 'mariadb',
+          connectionString:
+            'mariadb://bridgekit:secret@warehouse.example.test/bridgekit',
+          tls: {
+            enabled: true,
+            rejectUnauthorized: true,
+            serverName: 'warehouse.example.test',
+          },
+          pool: {
+            maxConnections: 4,
+            acquisitionTimeoutMs: 4000,
+            idleTimeoutMs: 20000,
+          },
+        },
+      },
+      actionDeliveryDriverModules: [contributionModule],
+      systemConnectionAvailability: {
+        warehouse: { status: 'connected' },
+      },
+    }))).resolves.toBe(0);
+  });
+
   it('delivers a domain-neutral Action through an explicit Driver contribution', async () => {
     const operation = 'fulfillment.createOrder';
     const operationSchema = z.toJSONSchema(z.object({

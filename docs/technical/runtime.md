@@ -65,7 +65,12 @@ receive framework-owned runtime objects, attach unrelated HTTP routes, or
 register raw Bree jobs. Alternate hosting remains rejected rather than
 deferred.
 
-`APP_CONNECTION_TYPE=sqlite` is mandatory. `api`, `postgres`, `mysql`, and `mariadb` are not supported for APP. Higher-level code uses `AppPersistence`; APP SQLite construction and migrations remain inside the database implementation.
+The Configuration model accepts `sqlite`, `mysql`, `mariadb`, and canonical
+`postgres` APP Connections, plus the input alias `postgresql`. The Current
+runtime adapter remains SQLite-only and fails before APP initialization when
+another Connection Type is selected. `api` is never valid for APP. Higher-level
+code uses `AppPersistence`; APP SQLite construction and migrations remain
+inside the database implementation.
 
 ## Configuration
 
@@ -78,17 +83,32 @@ explicit module references so the configuration remains serializable. Explicit
 composition retains unavailable external destinations as runtime states rather
 than rejecting the Integration Definition.
 
+Database Connections use one complete `connectionString`. Remote URLs must
+match the selected Connection Type and include a host, database, username, and
+password. `postgresql` normalizes to `postgres`. Remote database configuration
+also accepts typed TLS and pool policies; URL parameters cannot override those
+policies. The default pool is 5 connections, 5000 ms for acquisition, and
+30000 ms for idle closure per long-lived process or worker.
+
 The private local runtime maps environment variables at startup. Start from
 `.env.example` and supply:
 
 | Variable | Current default | Ownership |
 | --- | --- | --- |
-| `APP_CONNECTION_TYPE` | Required | Must be `sqlite` |
-| `APP_CONNECTION_STRING` | Required | APP SQLite database path |
-| `<SYSTEM>_CONNECTION_TYPE` | none | Optional external `sqlite` or `api` selection |
-| `<SYSTEM>_CONNECTION_STRING` | Branch-required | Existing SQLite file for `sqlite` connections |
+| `APP_CONNECTION_TYPE` | Required | `sqlite`, `mysql`, `mariadb`, `postgres`, or `postgresql`; Current runtime requires `sqlite` |
+| `APP_CONNECTION_STRING` | Required | SQLite path or complete remote database URL |
+| `<SYSTEM>_CONNECTION_TYPE` | none | Optional `sqlite`, `mysql`, `mariadb`, `postgres`, `postgresql`, or `api` selection |
+| `<SYSTEM>_CONNECTION_STRING` | Branch-required | Existing SQLite file or complete remote database URL |
 | `<SYSTEM>_API_URL` | Branch-required | Base URL for `api` connections |
 | `<SYSTEM>_API_TOKEN` | Branch-required | Bearer token for `api` connections |
+| `<SYSTEM>_TLS_ENABLED` | `false` | Enable structured remote database TLS |
+| `<SYSTEM>_TLS_REJECT_UNAUTHORIZED` | `true` | Verify the remote database certificate when TLS is enabled |
+| `<SYSTEM>_TLS_CA_FILE` | none | CA certificate file path |
+| `<SYSTEM>_TLS_CERT_FILE` / `<SYSTEM>_TLS_KEY_FILE` | none | Paired client certificate and key file paths |
+| `<SYSTEM>_TLS_SERVER_NAME` | none | TLS server name |
+| `<SYSTEM>_POOL_MAX_CONNECTIONS` | `5` | Maximum connections per process or worker pool |
+| `<SYSTEM>_POOL_ACQUISITION_TIMEOUT_MS` | `5000` | Pool acquisition timeout |
+| `<SYSTEM>_POOL_IDLE_TIMEOUT_MS` | `30000` | Pool idle connection timeout |
 | `NODE_ENV` | `development` | `development`, `production`, or `test` |
 | `PORT` | `3000` | Fastify listener |
 | `PROCESSING_INTERVAL_SECONDS` | `10` | Trigger Processing and Action Delivery schedule, in seconds |
@@ -109,7 +129,13 @@ Webhook authentication variables and signature behavior are defined in the [webh
 
 Relative SQLite paths resolve from the process working directory. Bootstrap never creates external SQLite files or migrates external schemas. Configuring the `sqlite` branch requires only `<SYSTEM>_CONNECTION_STRING`; configuring the `api` branch requires only `<SYSTEM>_API_URL` and `<SYSTEM>_API_TOKEN`.
 
-The selected branch is exclusive. Variables for the other Connection Type must be unset or blank; startup rejects populated cross-branch variables. An incomplete selected branch also fails configuration validation before the APP Database opens.
+The selected branch is exclusive. Variables for the other Connection Type must
+be unset or blank; startup rejects populated cross-branch variables. TLS and
+pool variables apply only to remote database branches and certificate/key
+paths must identify files rather than embed certificate material. An
+incomplete selected branch also fails configuration validation before the APP
+Database opens. Configuration diagnostics redact connection credentials and
+API tokens.
 
 ## APP Database
 

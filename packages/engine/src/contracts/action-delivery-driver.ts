@@ -2,12 +2,58 @@
 import type { ActionOperation } from './action-operation.js';
 import { z } from 'zod';
 
-export type ActionDeliveryConnectionType = 'sqlite' | 'api';
+export type DatabaseConnectionType =
+  | 'sqlite'
+  | 'mysql'
+  | 'mariadb'
+  | 'postgres';
+export type ActionDeliveryConnectionType = DatabaseConnectionType | 'api';
 
 export interface SqliteSystemConnection {
   type: 'sqlite';
   connectionString: string;
 }
+
+export interface DatabaseTlsConfiguration {
+  enabled: boolean;
+  rejectUnauthorized: boolean;
+  caFile?: string;
+  certFile?: string;
+  keyFile?: string;
+  serverName?: string;
+}
+
+export interface DatabasePoolConfiguration {
+  maxConnections: number;
+  acquisitionTimeoutMs: number;
+  idleTimeoutMs: number;
+}
+
+interface RemoteDatabaseSystemConnection {
+  connectionString: string;
+  tls: DatabaseTlsConfiguration;
+  pool: DatabasePoolConfiguration;
+}
+
+export interface MysqlSystemConnection extends RemoteDatabaseSystemConnection {
+  type: 'mysql';
+}
+
+export interface MariaDbSystemConnection
+  extends RemoteDatabaseSystemConnection {
+  type: 'mariadb';
+}
+
+export interface PostgresSystemConnection
+  extends RemoteDatabaseSystemConnection {
+  type: 'postgres';
+}
+
+export type DatabaseSystemConnection =
+  | SqliteSystemConnection
+  | MysqlSystemConnection
+  | MariaDbSystemConnection
+  | PostgresSystemConnection;
 
 export interface ApiSystemConnection {
   type: 'api';
@@ -15,7 +61,7 @@ export interface ApiSystemConnection {
   apiToken: string;
 }
 
-export type SystemConnection = SqliteSystemConnection | ApiSystemConnection;
+export type SystemConnection = DatabaseSystemConnection | ApiSystemConnection;
 export type SystemConnections = Readonly<Record<string, SystemConnection>>;
 export type SystemConnectionAvailability = Readonly<Record<
   string,
@@ -23,19 +69,87 @@ export type SystemConnectionAvailability = Readonly<Record<
   | { status: 'unavailable'; error: string }
 >>;
 
+const sqliteConnectionSchema = z.object({
+  type: z.literal('sqlite'),
+  connectionString: z.string().trim().min(1),
+}).strict();
+
+const tlsFilePathSchema = z.string()
+  .trim()
+  .min(1)
+  .refine(
+    (value) =>
+      !value.includes('-----BEGIN')
+      && !/[\0\r\n]/u.test(value),
+    'TLS material must reference a file path, not embedded secret content',
+  );
+
+const tlsServerNameSchema = z.string()
+  .trim()
+  .min(1)
+  .refine((value) => {
+    try {
+      const parsed = new URL(`https://${value}`);
+      return parsed.hostname === value
+        && parsed.username.length === 0
+        && parsed.password.length === 0
+        && parsed.port.length === 0;
+    } catch {
+      return false;
+    }
+  }, 'TLS serverName must be a hostname without a port or credentials');
+
+const databaseTlsSchema = z.object({
+  enabled: z.boolean().default(false),
+  rejectUnauthorized: z.boolean().default(true),
+  caFile: tlsFilePathSchema.optional(),
+  certFile: tlsFilePathSchema.optional(),
+  keyFile: tlsFilePathSchema.optional(),
+  serverName: tlsServerNameSchema.optional(),
+}).strict().prefault({});
+
+const databasePoolSchema = z.object({
+  maxConnections: z.number().int().positive().default(5),
+  acquisitionTimeoutMs: z.number().int().positive().default(5000),
+  idleTimeoutMs: z.number().int().positive().default(30000),
+}).strict().prefault({});
+
+const remoteConnectionTypeSchema = z.enum([
+  'mysql',
+  'mariadb',
+  'postgres',
+  'postgresql',
+]).transform((type) => type === 'postgresql' ? 'postgres' : type);
+
+const remoteDatabaseConnectionSchema = z.object({
+  type: remoteConnectionTypeSchema,
+  connectionString: z.string().trim().min(1),
+  tls: databaseTlsSchema,
+  pool: databasePoolSchema,
+}).strict().superRefine((connection, context) => {
+  validateTlsConfiguration(connection.tls, context);
+  validateRemoteConnectionString(connection, context);
+});
+
+export const databaseSystemConnectionSchema = z.union([
+  sqliteConnectionSchema,
+  remoteDatabaseConnectionSchema,
+]);
+
+const apiSystemConnectionSchema = z.object({
+  type: z.literal('api'),
+  apiUrl: z.url(),
+  apiToken: z.string().min(1),
+}).strict();
+
+export const systemConnectionSchema = z.union([
+  apiSystemConnectionSchema,
+  databaseSystemConnectionSchema,
+]);
+
 export const systemConnectionsSchema = z.record(
   z.string(),
-  z.discriminatedUnion('type', [
-    z.object({
-      type: z.literal('api'),
-      apiUrl: z.url(),
-      apiToken: z.string().min(1),
-    }).strict(),
-    z.object({
-      type: z.literal('sqlite'),
-      connectionString: z.string().min(1),
-    }).strict(),
-  ]),
+  systemConnectionSchema,
 );
 
 export const systemConnectionAvailabilitySchema = z.record(
@@ -195,4 +309,182 @@ function driverKey(
   connectionType: ActionDeliveryConnectionType,
 ): string {
   return `${system}/${connectionType}`;
+}
+
+function validateTlsConfiguration(
+  tls: DatabaseTlsConfiguration,
+  context: z.RefinementCtx,
+): void {
+  const certificateFields = [
+    tls.caFile,
+    tls.certFile,
+    tls.keyFile,
+    tls.serverName,
+  ];
+  if (!tls.enabled && certificateFields.some((value) => value !== undefined)) {
+    context.addIssue({
+      code: 'custom',
+      message: 'TLS certificate and server options require tls.enabled',
+      path: ['tls'],
+    });
+  }
+  if ((tls.certFile === undefined) !== (tls.keyFile === undefined)) {
+    context.addIssue({
+      code: 'custom',
+      message: 'TLS client certificate and key files must be configured together',
+      path: ['tls'],
+    });
+  }
+}
+
+function validateRemoteConnectionString(
+  connection: RemoteDatabaseConnectionInput,
+  context: z.RefinementCtx,
+): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(connection.connectionString);
+  } catch {
+    context.addIssue({
+      code: 'custom',
+      message: 'Database connectionString must be a complete URL',
+      path: ['connectionString'],
+    });
+    return;
+  }
+
+  const expectedSchemes = {
+    mysql: ['mysql:'],
+    mariadb: ['mariadb:'],
+    postgres: ['postgres:', 'postgresql:'],
+  } as const;
+  if (
+    !expectedSchemes[connection.type].includes(
+      parsed.protocol as never,
+    )
+    || parsed.hostname.length === 0
+    || parsed.pathname.length <= 1
+    || parsed.username.length === 0
+    || parsed.password.length === 0
+  ) {
+    context.addIssue({
+      code: 'custom',
+      message:
+        'Database connectionString must match the selected Connection Type and include complete connection details',
+      path: ['connectionString'],
+    });
+  }
+
+  validateConnectionStringTlsPolicy(parsed, connection.tls, context);
+}
+
+interface RemoteDatabaseConnectionInput {
+  type: 'mysql' | 'mariadb' | 'postgres';
+  connectionString: string;
+  tls: DatabaseTlsConfiguration;
+}
+
+const tlsEnabledParameters = [
+  'ssl',
+  'tls',
+  'sslmode',
+  'ssl-mode',
+] as const;
+const tlsVerificationParameters = [
+  'rejectunauthorized',
+  'sslrejectunauthorized',
+  'verify-server-certificate',
+  'sslmode',
+  'ssl-mode',
+] as const;
+const tlsFileParameters = {
+  caFile: ['ca', 'sslca', 'ssl-ca', 'sslrootcert'],
+  certFile: ['cert', 'sslcert', 'ssl-cert'],
+  keyFile: ['key', 'sslkey', 'ssl-key'],
+} as const;
+const tlsEnabledParameterSet = new Set<string>(tlsEnabledParameters);
+const tlsVerificationParameterSet = new Set<string>(
+  tlsVerificationParameters,
+);
+const tlsFileParameterFields = new Map(
+  Object.entries(tlsFileParameters)
+    .flatMap(([field, keys]) =>
+      keys.map((key) => [key, field] as const)),
+);
+
+const tlsEnabledValues = new Map<string, boolean>([
+  ['true', true],
+  ['1', true],
+  ['require', true],
+  ['required', true],
+  ['preferred', true],
+  ['verify-ca', true],
+  ['verify-full', true],
+  ['verify_ca', true],
+  ['verify_identity', true],
+  ['false', false],
+  ['0', false],
+  ['disable', false],
+  ['disabled', false],
+]);
+
+const tlsVerificationValues = new Map<string, boolean>([
+  ['true', true],
+  ['1', true],
+  ['verify-full', true],
+  ['verify-ca', true],
+  ['verify_ca', true],
+  ['verify_identity', true],
+  ['false', false],
+  ['0', false],
+  ['require', false],
+  ['required', false],
+  ['preferred', false],
+]);
+
+function validateConnectionStringTlsPolicy(
+  parsed: URL,
+  tls: DatabaseTlsConfiguration,
+  context: z.RefinementCtx,
+): void {
+  let conflicts = false;
+  for (const [rawKey, value] of parsed.searchParams.entries()) {
+    const key = rawKey.toLowerCase();
+    const normalizedValue = value.toLowerCase();
+    if (tlsEnabledParameterSet.has(key)) {
+      const enabled = tlsEnabledValues.get(normalizedValue);
+      if (enabled === undefined || enabled !== tls.enabled) {
+        conflicts = true;
+      }
+    }
+    if (tlsVerificationParameterSet.has(key)) {
+      const verified = tlsVerificationValues.get(normalizedValue);
+      const disabledMode =
+        (key === 'sslmode' || key === 'ssl-mode')
+        && tlsEnabledValues.get(normalizedValue) === false;
+      if (
+        disabledMode
+          ? false
+          : verified === undefined || verified !== tls.rejectUnauthorized
+      ) {
+        conflicts = true;
+      }
+    }
+    const fileField = tlsFileParameterFields.get(key);
+    if (
+      fileField !== undefined
+      && value !== tls[fileField as keyof DatabaseTlsConfiguration]
+    ) {
+      conflicts = true;
+    }
+  }
+
+  if (conflicts) {
+    context.addIssue({
+      code: 'custom',
+      message:
+        'TLS URL parameters must not conflict with structured TLS policy',
+      path: ['connectionString'],
+    });
+  }
 }
