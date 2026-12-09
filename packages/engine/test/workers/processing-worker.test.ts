@@ -10,6 +10,7 @@ import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import { createContractRegistry } from '../../src/contracts/contract-registry.js';
 import {
   createFixtureActionOperationRegistry,
+  fixtureRegistryConfiguration,
   getFixtureRegistry,
 } from '../support/fixture-contracts.js';
 import {
@@ -32,6 +33,112 @@ afterEach(() => {
 });
 
 describe('runProcessingWorker', () => {
+  it('awaits asynchronous entity materialization contributions', async () => {
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          processes: [{
+            name: 'materialize-profile',
+            sourceSystem: 'origin',
+            event: 'record-created',
+            targetSystem: 'destination',
+            process: {
+              prepare(trigger) {
+                return trigger.payload;
+              },
+              transform(_trigger, prepared) {
+                return {
+                  operation: 'destination.createProfile',
+                  payload: {
+                    recordKey: prepared.recordKey,
+                    firstName: prepared.firstName,
+                    lastName: prepared.lastName,
+                    email: prepared.email
+                  },
+                  mappingIntent: {
+                    entityId: 'entity-profile',
+                    targetSystem: 'destination',
+                    sourceSystem: 'origin',
+                    sourceExternalId: String(prepared.id)
+                  },
+                  materializationIntent: {
+                    entityId: 'entity-profile',
+                    sourceSystem: 'origin',
+                    sourceExternalId: String(prepared.id)
+                  }
+                };
+              }
+            }
+          }],
+          materializers: [{
+            name: 'OrderMaterializer',
+            entity: 'Profile',
+            entityId: 'entity-profile',
+            async materialize() {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              return { internalId: 'profile-canonical-1' };
+            }
+          }]
+        };
+      `)
+    }`;
+    const operationSchema = z.toJSONSchema(z.object({
+      operation: z.literal('destination.createProfile'),
+      payload: z.object({
+        recordKey: z.string().min(1),
+        firstName: z.string().min(1),
+        lastName: z.string().min(1),
+        email: z.email(),
+      }),
+    }).passthrough());
+    const db = initializeDatabase(testDbPath);
+    db.exec(`
+      INSERT INTO systems (id, name, type)
+      VALUES
+        ('origin', 'origin', 'fixture'),
+        ('destination', 'destination', 'fixture');
+      INSERT INTO entities (id, name, zod_schema)
+      VALUES ('entity-profile', 'Profile', '{}');
+      INSERT INTO triggers (
+        id, source_system, event_type, source_id, raw_payload,
+        idempotency_key
+      ) VALUES (
+        'profile-1', 'origin', 'record-created', 'profile-event-1',
+        '{"id":123,"recordKey":"profile-123","firstName":"Avery","lastName":"Stone","email":"avery@example.test"}',
+        'profile-1#trigger'
+      );
+    `);
+    db.close();
+
+    await expect(runProcessingWorker({
+      dbPath: testDbPath,
+      driver: 'sqlite',
+      processingIntervalSeconds: 10,
+      operationContracts: [{
+        operation: 'destination.createProfile',
+        processOutputSchema: operationSchema,
+        driverInputSchema: operationSchema,
+      }],
+      processReactionModules: [contributionModule],
+      triggerProcessingMaxAttempts: 3,
+      stuckThresholdSeconds: 300,
+      registryConfiguration: fixtureRegistryConfiguration,
+      mappingSystemIds: {},
+    })).resolves.toBe(1);
+
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT internal_id, external_id
+      FROM mappings
+      WHERE entity_id = 'entity-profile'
+        AND system_id = 'origin'
+    `).get()).toEqual({
+      internal_id: 'profile-canonical-1',
+      external_id: '123',
+    });
+    resultDb.close();
+  });
+
   it('creates an Action from explicit domain-neutral contribution data', async () => {
     const registryConfiguration = {
       systems: [

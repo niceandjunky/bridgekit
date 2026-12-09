@@ -12,6 +12,9 @@ import {
   type DatabaseConnection,
 } from '../../../../packages/engine/src/persistence/database.js';
 import { AppDatabaseClient } from '../../../../packages/engine/src/webhooks/app-client.js';
+import {
+  createCompatibilityAsyncAppPersistence,
+} from '../../../../packages/engine/src/persistence/database.js';
 import { DeduplicationEngine } from '../../../../packages/engine/src/webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../../../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../../../packages/engine/src/webhooks/payload-validator.js';
@@ -82,6 +85,70 @@ function isClosableConnection(
 }
 
 describe('bootstrap integration', () => {
+  it('materializes Client entities through the async persistence seam', async () => {
+    const database = initializeDatabase();
+    const persistence =
+      createCompatibilityAsyncAppPersistence(database);
+    const registry = new (
+      await import(
+        '../../../../packages/engine/src/contracts/entity-persistence.js'
+      )
+    ).EntityPersistenceRegistry(personEmployeeEntityPersistence);
+    const entities = registry.bind(persistence);
+
+    const { internalId } = await entities.materializeAsync({
+      entityId: 'entity-employee',
+      sourceSystem: 'hr',
+      sourceExternalId: 'HR-ASYNC-1',
+      employeeId: 'EMP-ASYNC-1',
+      person: {
+        firstName: 'Async',
+        lastName: 'Employee',
+        email: 'async.employee@example.test',
+      },
+    });
+    const employee = await entities.getRepositoryForEntity<
+      {
+        load(id: string): Promise<{
+          id: string;
+          personId: string;
+          employeeId: string | null;
+        }>;
+      }
+    >('Employee').load(internalId);
+
+    expect(employee).toMatchObject({
+      id: internalId,
+      employeeId: 'emp-async-1',
+    });
+    await persistence.close();
+  });
+
+  it('applies Client entity migrations through the async persistence seam', async () => {
+    const registry = getPersonEmployeeRegistry();
+    const database = initializeDatabaseWithContribution(
+      ':memory:',
+      registry,
+    );
+    const persistence =
+      createCompatibilityAsyncAppPersistence(database);
+    const { createAsyncEntityPersistenceContribution } = await import(
+      '../../../../packages/engine/src/contracts/entity-persistence.js'
+    );
+
+    await persistence.migrate(
+      createAsyncEntityPersistenceContribution({
+        migrations: personEmployeeEntityPersistence.migrations,
+      }),
+      registry,
+    );
+
+    await expect(persistence.execute(
+      'SELECT id FROM employees',
+    )).resolves.toEqual({ rows: [], affectedRows: 0 });
+    await persistence.close();
+  });
+
   it('serializes complete Action Delivery configuration for isolated workers', async () => {
     const operation = 'fulfillment.createOrder';
     const operationSchema = z.toJSONSchema(z.object({

@@ -988,6 +988,10 @@ describe('employee Sync Bootstrap', () => {
     let releaseEmployees = (
       _rows: readonly Record<string, unknown>[],
     ): void => {};
+    let markSourcePollingStarted = (): void => {};
+    const sourcePollingStarted = new Promise<void>((resolve) => {
+      markSourcePollingStarted = resolve;
+    });
     const bootstrap = runEmployeeBootstrap({
       appDatabase: database,
       ...authorizeWaitingBootstrap(database),
@@ -995,6 +999,7 @@ describe('employee Sync Bootstrap', () => {
       hrEmployeeSource: {
         listEmployees: () => new Promise((resolve) => {
           releaseEmployees = resolve;
+          markSourcePollingStarted();
         }),
       },
       learningEmployeeSource: {
@@ -1007,6 +1012,7 @@ describe('employee Sync Bootstrap', () => {
       },
     });
 
+    await sourcePollingStarted;
     database.sync.disableSyncSchedule({
       processName: 'hr-employees-learning',
     });

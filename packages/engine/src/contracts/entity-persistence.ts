@@ -90,6 +90,30 @@ export interface EntityRepository<
   softDelete(database: unknown, id: string): void;
 }
 
+export interface AsyncEntityRepository<
+  TRecord,
+  TProjection,
+  TUpdate = TProjection,
+> {
+  create(
+    database: AsyncEntityPersistenceDatabase,
+    projection: TProjection,
+  ): Promise<TRecord>;
+  load(
+    database: AsyncEntityPersistenceDatabase,
+    id: string,
+  ): Promise<TRecord | null>;
+  update(
+    database: AsyncEntityPersistenceDatabase,
+    id: string,
+    projection: TUpdate,
+  ): Promise<void>;
+  softDelete(
+    database: AsyncEntityPersistenceDatabase,
+    id: string,
+  ): Promise<void>;
+}
+
 type RepositoryMethod<
   TMethod,
 > = TMethod extends (
@@ -103,6 +127,9 @@ export type BoundEntityRepository<TRepository extends object> = {
   readonly [TKey in keyof TRepository]:
     RepositoryMethod<TRepository[TKey]>;
 };
+
+export type BoundAsyncEntityRepository<TRepository extends object> =
+  BoundEntityRepository<TRepository>;
 
 export interface EntityDeliveryStateInput {
   readonly operation: string;
@@ -144,7 +171,7 @@ export interface EntityMaterializer {
   materialize(
     intent: EntityMaterializationIntent,
     context: EntityMaterializationContext,
-  ): EntityMaterializationResult;
+  ): EntityMaterializationResult | Promise<EntityMaterializationResult>;
 }
 
 export type EntityMaterializerInput = EntityMaterializer;
@@ -513,15 +540,39 @@ export class EntityPersistenceRegistry {
       repositories: this.repositories,
       repositoriesByEntity: this.repositoriesByEntity,
     });
-    if (
-      typeof result.internalId !== 'string' ||
-      result.internalId.trim().length === 0
-    ) {
+    return validateSynchronousMaterializationResult(
+      materializer.name,
+      result,
+    );
+  }
+
+  public materializeAsync(
+    database: unknown,
+    intent: EntityMaterializationIntent,
+  ): Promise<EntityMaterializationResult> {
+    const materializer = this.materializers.get(intent.entityId);
+    if (materializer === undefined) {
       throw new Error(
-        `Entity materializer ${materializer.name} must return an internalId`,
+        `No entity materializer is registered for ${intent.entityId}`,
       );
     }
-    return result;
+
+    return Promise.resolve(materializer.materialize(intent, {
+      database,
+      repositories: this.repositories,
+      repositoriesByEntity: this.repositoriesByEntity,
+    })).then((result) =>
+      validateSynchronousMaterializationResult(materializer.name, result));
+  }
+
+  public materializerIsAsync(entityId: string): boolean {
+    const materializer = this.materializers.get(entityId);
+    return materializer !== undefined && (
+      materializer.materialize.constructor.name === 'AsyncFunction' ||
+      /^\s*async\b/u.test(
+        Function.prototype.toString.call(materializer.materialize),
+      )
+    );
   }
 
   public getRepository<T extends object>(name: string): T {
@@ -547,13 +598,13 @@ export class EntityPersistenceRegistry {
     entity: string,
     internalId: string,
     projection: TProjection,
-  ): void {
+  ): void | Promise<void> {
     const repository = this.getRepositoryForEntity<EntityRepository<
       unknown,
       unknown,
       TProjection
     >>(entity);
-    repository.update(database, internalId, projection);
+    return repository.update(database, internalId, projection);
   }
 
   public persistDeliveryState(
@@ -633,15 +684,27 @@ export class BoundEntityPersistenceRegistry {
       repositories: this.#rawRepositories,
       repositoriesByEntity: this.#rawRepositoriesByEntity,
     });
-    if (
-      typeof result.internalId !== 'string' ||
-      result.internalId.trim().length === 0
-    ) {
+    return validateSynchronousMaterializationResult(
+      materializer.name,
+      result,
+    );
+  }
+
+  public materializeAsync(
+    intent: EntityMaterializationIntent,
+  ): Promise<EntityMaterializationResult> {
+    const materializer = this.#materializers.get(intent.entityId);
+    if (materializer === undefined) {
       throw new Error(
-        `Entity materializer ${materializer.name} must return an internalId`,
+        `No entity materializer is registered for ${intent.entityId}`,
       );
     }
-    return result;
+    return Promise.resolve(materializer.materialize(intent, {
+      database: this.#database,
+      repositories: this.#rawRepositories,
+      repositoriesByEntity: this.#rawRepositoriesByEntity,
+    })).then((result) =>
+      validateSynchronousMaterializationResult(materializer.name, result));
   }
 
   public getRepository<TRepository extends object>(
@@ -670,8 +733,8 @@ export class BoundEntityPersistenceRegistry {
     entity: string,
     internalId: string,
     projection: TProjection,
-  ): void {
-    this.getRepositoryForEntity<EntityRepository<
+  ): void | Promise<void> {
+    return this.getRepositoryForEntity<EntityRepository<
       unknown,
       unknown,
       TProjection
@@ -711,7 +774,39 @@ function bindRepository(database: unknown, repository: object): object {
         : value,
     });
   }
+
   return Object.freeze(bound);
+}
+
+function validateSynchronousMaterializationResult(
+  materializerName: string,
+  result:
+    | EntityMaterializationResult
+    | Promise<EntityMaterializationResult>,
+): EntityMaterializationResult {
+  if (isPromiseLike(result)) {
+    throw new Error(
+      `Entity materializer ${materializerName} returned a Promise; ` +
+        'use materializeAsync',
+    );
+  }
+  if (
+    typeof result.internalId !== 'string' ||
+    result.internalId.trim().length === 0
+  ) {
+    throw new Error(
+      `Entity materializer ${materializerName} must return an internalId`,
+    );
+  }
+  return result;
+}
+
+function isPromiseLike<Result>(
+  value: Result | Promise<Result>,
+): value is Promise<Result> {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as Promise<Result>).then === 'function';
 }
 
 function validateMigrationDependencies(

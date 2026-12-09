@@ -15,8 +15,9 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
+  createCompatibilityAsyncAppPersistence,
   initializeAppPersistence,
-  type AppPersistence,
+  type AsyncAppPersistence,
 } from '../persistence/database.js';
 import { errorCategory } from '../error-category.js';
 import { logWorkerInfo } from './worker-logger.js';
@@ -43,7 +44,7 @@ const cleanupWorkerDataSchema = z.object({
  * This function is called on each interval and deletes aged records.
  */
 async function runCleanupWorker(configData: WorkerData): Promise<void> {
-  let db: AppPersistence | undefined;
+  let db: AsyncAppPersistence | undefined;
   const workerInfoLogsEnabled = configData.workerInfoLogsEnabled ?? true;
   try {
     logWorkerInfo(
@@ -51,18 +52,19 @@ async function runCleanupWorker(configData: WorkerData): Promise<void> {
       workerInfoLogsEnabled,
     );
 
-    const database = initializeAppPersistence({
+    const sqlite = initializeAppPersistence({
       connection: configData.dbPath,
       driver: configData.driver ?? 'sqlite',
     });
+    const database = createCompatibilityAsyncAppPersistence(sqlite);
     db = database;
 
     const syncRetentionDays = configData.syncRetentionDays
       ?? configData.retentionDays;
     const syncRowsDeleted =
-      database.deleteExpiredSyncRecords(syncRetentionDays);
+      await database.deleteExpiredSyncRecords(syncRetentionDays);
     const tarRowsDeleted =
-      database.deleteExpiredRecords(configData.retentionDays);
+      await database.deleteExpiredRecords(configData.retentionDays);
 
     logWorkerInfo(
       `[cleanup-worker] Cleanup completed: deleted ${tarRowsDeleted} TAR ` +
@@ -76,11 +78,11 @@ async function runCleanupWorker(configData: WorkerData): Promise<void> {
         `reason=${errorCategory(error)}`,
     );
     if (db) {
-      recordWorkerFailureBestEffort(db, 'cleanup', error);
+      await recordWorkerFailureBestEffort(db, 'cleanup', error);
     }
     throw error;
   } finally {
-    db?.close();
+    await db?.close();
   }
 }
 
