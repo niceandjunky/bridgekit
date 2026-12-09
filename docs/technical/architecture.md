@@ -297,8 +297,7 @@ System, and Employee as a canonical entity. It contributes:
 - the `hr-employees-learning` scheduled Sync process with required-once
   Bootstrap;
 - Employee identity, reconciliation, absence, and activation policy;
-- HR and Learning polling or delivery Drivers, including Zellis-facing and
-  Cornerstone-facing adaptations.
+- HR and Learning polling or delivery Drivers.
 
 These names and policies are values owned by the example Client Project, not
 Engine concepts. The composition root binds them to the generic Engine and
