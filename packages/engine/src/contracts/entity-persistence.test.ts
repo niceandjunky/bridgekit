@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
+import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
 import {
+  createAsyncEntityPersistenceContribution,
   createEntityPersistenceContribution,
   EntityPersistenceRegistry,
   mergeEntityPersistenceContributions,
+  runAsyncEntityPersistenceMigrations,
   runEntityPersistenceMigrations,
   type EntityMaterializationContext,
   type EntityMaterializationIntent,
@@ -76,6 +79,114 @@ describe('entity persistence contribution', () => {
     );
 
     expect(calls).toEqual(['base', 'entities', 'validate']);
+  });
+
+  it('runs asynchronous migrations in order with normalized values', async () => {
+    const session = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString: ':memory:',
+    });
+    const calls: string[] = [];
+    const contribution = createAsyncEntityPersistenceContribution({
+      migrations: [
+        {
+          name: 'records',
+          apply: async (database) => {
+            calls.push('records');
+            await database.execute(`
+              CREATE TABLE async_records (
+                id INTEGER PRIMARY KEY,
+                active BOOLEAN NOT NULL,
+                metadata JSON,
+                created_at DATETIME NOT NULL
+              )
+            `);
+          },
+        },
+        {
+          name: 'seed',
+          dependsOn: ['records'],
+          apply: async (database) => {
+            calls.push('seed');
+            await database.execute(
+              `INSERT INTO async_records
+                 (id, active, metadata, created_at)
+               VALUES (?, ?, ?, ?)`,
+              [
+                1,
+                true,
+                { source: 'async' },
+                new Date('2026-12-09T20:19:07.448Z'),
+              ],
+            );
+          },
+          validate: async (database) => {
+            calls.push('validate');
+            await database.execute('SELECT * FROM async_records');
+          },
+        },
+      ],
+    });
+
+    await runAsyncEntityPersistenceMigrations(session, contribution);
+    const records = await session.execute(
+      'SELECT active, metadata, created_at FROM async_records',
+    );
+
+    expect(calls).toEqual(['records', 'seed', 'validate']);
+    expect(records.rows).toEqual([{
+      active: true,
+      metadata: { source: 'async' },
+      created_at: '2026-12-09T20:19:07.448Z',
+    }]);
+    await session.close();
+  });
+
+  it('rolls back a failed asynchronous SQLite migration', async () => {
+    const session = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString: ':memory:',
+    });
+    const contribution = createAsyncEntityPersistenceContribution({
+      migrations: [
+        {
+          name: 'records',
+          apply: async (database) => {
+            await database.execute(`
+              CREATE TABLE rollback_records (id INTEGER PRIMARY KEY)
+            `);
+          },
+        },
+        {
+          name: 'seed',
+          dependsOn: ['records'],
+          apply: async (database) => {
+            await database.execute(
+              'INSERT INTO rollback_records (id) VALUES (?)',
+              [1],
+            );
+            throw new Error('reject migration');
+          },
+        },
+      ],
+    });
+
+    await expect(
+      runAsyncEntityPersistenceMigrations(session, contribution),
+    ).rejects.toThrow('reject migration');
+    await expect(session.execute(
+      'SELECT id FROM rollback_records',
+    )).resolves.toEqual({
+      rows: [],
+      affectedRows: 0,
+    });
+    await expect(session.execute(
+      'SELECT name FROM _entity_schema_version ORDER BY name',
+    )).resolves.toEqual({
+      rows: [{ name: 'records' }],
+      affectedRows: 0,
+    });
+    await session.close();
   });
 
   it.each([

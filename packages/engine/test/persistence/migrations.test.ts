@@ -13,7 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
 import {
+  createAsyncAppPersistence,
   initializeAppPersistence,
   initializeDatabase as initializeDatabaseWithContribution,
 } from '../../src/persistence/database.js';
@@ -27,6 +29,7 @@ import {
   getFixtureRegistry,
 } from '../support/fixture-contracts.js';
 import {
+  createAsyncEntityPersistenceContribution,
   createEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
 } from '../../src/contracts/entity-persistence.js';
@@ -95,6 +98,122 @@ describe('Database Migrations', () => {
       expect(persistence.driver).toBe('sqlite');
       expect(() => persistence.checkHealth()).not.toThrow();
       persistence.close();
+    });
+
+    it('exposes the selected SQLite lifecycle through an async session', async () => {
+      const persistence = initializeDatabase(testDbPath);
+      const session = await createDatabaseAdapter({
+        type: 'sqlite',
+        connectionString: testDbPath,
+      });
+      const asyncPersistence = createAsyncAppPersistence(
+        session,
+        persistence,
+      );
+
+      await asyncPersistence.tar.logTrigger(
+        'async-trigger',
+        'fixture-source',
+        'created',
+        'async-source-1',
+        { source: 'async' },
+      );
+      await asyncPersistence.migrate(
+        createAsyncEntityPersistenceContribution({
+          migrations: [{
+            name: 'async-session-migration',
+            apply: async (database) => {
+              await database.execute(
+                'CREATE TABLE async_session_records (id INTEGER PRIMARY KEY)',
+              );
+            },
+          }],
+        }),
+      );
+
+      await expect(asyncPersistence.checkHealth()).resolves.toEqual({
+        dialect: 'sqlite',
+        healthy: true,
+      });
+      expect(asyncPersistence.open).toBe(true);
+      await asyncPersistence.close();
+      expect(asyncPersistence.open).toBe(false);
+      expect(persistence.open).toBe(false);
+    });
+
+    it('preserves representative TAR and mapping behavior in both forms', async () => {
+      const asyncPath = path.join(
+        path.dirname(testDbPath),
+        'async-app-compatibility.db',
+      );
+      if (fs.existsSync(asyncPath)) fs.unlinkSync(asyncPath);
+      const synchronous = initializeDatabase(testDbPath);
+      const compatibilityPersistence = initializeDatabase(asyncPath);
+      const session = await createDatabaseAdapter({
+        type: 'sqlite',
+        connectionString: asyncPath,
+      });
+      const asynchronous = createAsyncAppPersistence(
+        session,
+        compatibilityPersistence,
+      );
+
+      try {
+        for (const database of [synchronous, compatibilityPersistence]) {
+          database.exec(`
+            INSERT OR IGNORE INTO entities (id, name, zod_schema)
+            VALUES ('entity-profile', 'Profile', '{}');
+            INSERT OR IGNORE INTO systems (id, name, type, enabled)
+            VALUES ('destination', 'Destination', 'fixture', 1);
+          `);
+        }
+
+        synchronous.tar.logTrigger(
+          'compatibility-trigger',
+          'fixture-source',
+          'created',
+          'source-record-1',
+          { normalized: true },
+        );
+        synchronous.replaceMapping(
+          'entity-profile',
+          'internal-record-1',
+          'destination',
+          'external-record-1',
+        );
+        await asynchronous.tar.logTrigger(
+          'compatibility-trigger',
+          'fixture-source',
+          'created',
+          'source-record-1',
+          { normalized: true },
+        );
+        await asynchronous.replaceMapping(
+          'entity-profile',
+          'internal-record-1',
+          'destination',
+          'external-record-1',
+        );
+
+        const persisted = (database: typeof synchronous) => ({
+          triggers: database.prepare(`
+            SELECT id, source_system, event_type, source_id, raw_payload
+            FROM triggers
+          `).all(),
+          mappings: database.prepare(`
+            SELECT entity_id, internal_id, system_id, external_id, state
+            FROM mappings
+            ORDER BY id
+          `).all(),
+        });
+
+        expect(persisted(compatibilityPersistence))
+          .toEqual(persisted(synchronous));
+      } finally {
+        await asynchronous.close();
+        synchronous.close();
+        if (fs.existsSync(asyncPath)) fs.unlinkSync(asyncPath);
+      }
     });
   });
 

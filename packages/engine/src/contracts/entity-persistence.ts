@@ -11,6 +11,25 @@ export interface EntityPersistenceDatabase {
   transaction<T>(operation: () => T): () => T;
 }
 
+export interface AsyncEntityPersistenceDatabase {
+  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    parameters?: readonly unknown[],
+  ): Promise<{
+    rows: Row[];
+    affectedRows: number;
+  }>;
+}
+
+export interface AsyncEntityPersistenceSession
+  extends AsyncEntityPersistenceDatabase {
+  transaction<Result>(
+    operation: (
+      transaction: AsyncEntityPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+}
+
 export interface EntityMigration {
   readonly version?: number;
   readonly name: string;
@@ -20,6 +39,18 @@ export interface EntityMigration {
   validate?(database: EntityPersistenceDatabase, registry: unknown): void;
 }
 
+export interface AsyncEntityMigration {
+  readonly version?: number;
+  readonly name: string;
+  readonly dependsOn: readonly string[];
+  readonly adoptedEngineVersion?: number;
+  apply(database: AsyncEntityPersistenceDatabase): unknown | Promise<unknown>;
+  validate?(
+    database: AsyncEntityPersistenceDatabase,
+    registry: unknown,
+  ): void | Promise<void>;
+}
+
 export interface EntityMigrationInput {
   readonly version?: number;
   readonly name: string;
@@ -27,6 +58,18 @@ export interface EntityMigrationInput {
   readonly adoptedEngineVersion?: number;
   apply(database: EntityPersistenceDatabase): unknown;
   validate?(database: EntityPersistenceDatabase, registry: unknown): void;
+}
+
+export interface AsyncEntityMigrationInput {
+  readonly version?: number;
+  readonly name: string;
+  readonly dependsOn?: readonly string[];
+  readonly adoptedEngineVersion?: number;
+  apply(database: AsyncEntityPersistenceDatabase): unknown | Promise<unknown>;
+  validate?(
+    database: AsyncEntityPersistenceDatabase,
+    registry: unknown,
+  ): void | Promise<void>;
 }
 
 export interface EntityRepositoryContribution {
@@ -119,8 +162,15 @@ export interface EntityPersistenceContribution {
   readonly mappingSystemIds: Readonly<Record<string, string>>;
 }
 
+export interface AsyncEntityPersistenceContribution {
+  readonly migrations: readonly AsyncEntityMigration[];
+}
+
 export const emptyEntityPersistenceContribution =
   createEntityPersistenceContribution({});
+
+export const emptyAsyncEntityPersistenceContribution =
+  createAsyncEntityPersistenceContribution({});
 
 export function createEntityPersistenceContribution(
   input: EntityPersistenceContributionInput,
@@ -150,6 +200,21 @@ export function createEntityPersistenceContribution(
     }
     materializerEntities.add(materializer.entityId);
   }
+  return contribution;
+}
+
+export function createAsyncEntityPersistenceContribution(
+  input: {
+    readonly migrations?: readonly AsyncEntityMigrationInput[];
+  },
+): AsyncEntityPersistenceContribution {
+  const contribution: AsyncEntityPersistenceContribution = {
+    migrations: (input.migrations ?? []).map((migration) => ({
+      ...migration,
+      dependsOn: [...(migration.dependsOn ?? [])],
+    })),
+  };
+  validateMigrationDependencies(contribution.migrations);
   return contribution;
 }
 
@@ -261,6 +326,100 @@ export function runEntityPersistenceMigrations(
 
   for (const migration of contribution.migrations) {
     migration.validate?.(database, registry);
+  }
+}
+
+export async function runAsyncEntityPersistenceMigrations(
+  session: AsyncEntityPersistenceSession,
+  contribution: AsyncEntityPersistenceContribution,
+  registry?: unknown,
+): Promise<void> {
+  await session.execute(`
+    CREATE TABLE IF NOT EXISTS _entity_schema_version (
+      name TEXT PRIMARY KEY,
+      version INTEGER UNIQUE,
+      applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  const columns = await session.execute<{ name: string }>(
+    'PRAGMA table_info(_entity_schema_version)',
+  );
+  if (!columns.rows.some(({ name }) => name === 'version')) {
+    await session.execute(
+      'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
+    );
+  }
+
+  for (const migration of contribution.migrations) {
+    const applied = await session.execute<{
+      name: string;
+      version: number | null;
+    }>(
+      'SELECT name, version FROM _entity_schema_version WHERE name = ?',
+      [migration.name],
+    );
+    const appliedByName = applied.rows[0];
+    if (appliedByName !== undefined) {
+      if (
+        migration.version !== undefined
+        && appliedByName.version !== null
+        && appliedByName.version !== migration.version
+      ) {
+        throw new Error(
+          `Migration ${migration.name} is already recorded with version ` +
+            `${appliedByName.version}, not ${migration.version}`,
+        );
+      }
+      if (
+        migration.version !== undefined
+        && appliedByName.version === null
+      ) {
+        await session.execute(`
+          UPDATE _entity_schema_version
+          SET version = ?
+          WHERE name = ? AND version IS NULL
+        `, [migration.version, migration.name]);
+      }
+      continue;
+    }
+    if (migration.version !== undefined) {
+      const appliedByVersion = await session.execute<{ name: string }>(
+        'SELECT name FROM _entity_schema_version WHERE version = ?',
+        [migration.version],
+      );
+      const existing = appliedByVersion.rows[0];
+      if (existing !== undefined) {
+        throw new Error(
+          `Migration version ${migration.version} is already recorded for ` +
+            existing.name,
+        );
+      }
+    }
+    const adopted = migration.adoptedEngineVersion === undefined
+      ? undefined
+      : await session.execute<{ version: number }>(
+          'SELECT version FROM _schema_version WHERE version = ?',
+          [migration.adoptedEngineVersion],
+        ).then(({ rows }) => rows[0]);
+    await session.transaction(async (transaction) => {
+      if (adopted === undefined) {
+        await migration.apply(transaction);
+      }
+      if (migration.version === undefined) {
+        await transaction.execute(
+          'INSERT INTO _entity_schema_version (name) VALUES (?)',
+          [migration.name],
+        );
+      } else {
+        await transaction.execute(`
+          INSERT INTO _entity_schema_version (name, version) VALUES (?, ?)
+        `, [migration.name, migration.version]);
+      }
+    });
+  }
+
+  for (const migration of contribution.migrations) {
+    await migration.validate?.(session, registry);
   }
 }
 
@@ -507,7 +666,11 @@ function bindRepository(database: unknown, repository: object): object {
 }
 
 function validateMigrationDependencies(
-  migrations: readonly EntityMigration[],
+  migrations: readonly {
+    readonly name: string;
+    readonly version?: number;
+    readonly dependsOn: readonly string[];
+  }[],
 ): void {
   validateUniqueNames(migrations, 'migration');
   const versions = new Set<number>();
