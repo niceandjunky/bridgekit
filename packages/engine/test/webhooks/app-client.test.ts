@@ -6,8 +6,12 @@ import {
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
 import {
+  AppDatabaseClient as EngineAppDatabaseClient,
   AppClientError,
 } from '../../src/webhooks/app-client.js';
+import {
+  personEmployeeEntityPersistence,
+} from '../../../../apps/example/src/systems/app/entity-persistence.js';
 import {
   createEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
@@ -113,6 +117,45 @@ describe('MockAppClient', () => {
 });
 
 describe('AppDatabaseClient errors', () => {
+  it('waits for host delivery-state persistence', async () => {
+    let releasePersistence: (() => void) | undefined;
+    const persistenceBlocked = new Promise<void>((resolve) => {
+      releasePersistence = resolve;
+    });
+    const database = {
+      sync: {
+        applyFinalizationContribution() {
+          return persistenceBlocked;
+        },
+      },
+    } as unknown as AsyncAppPersistence;
+    const client = new EngineAppDatabaseClient(
+      database,
+      personEmployeeEntityPersistence,
+    );
+    let settled = false;
+    const persistence = client.persistDeliveryState(
+      'learning.deactivateEmployee',
+      {
+        entityId: 'entity-employee',
+        internalId: 'employee-1',
+        targetSystem: 'system-learning',
+        sourceSystem: 'system-hr',
+        sourceExternalId: 'HR-1',
+      },
+      'LEARN-1',
+      undefined,
+    ).then(() => {
+      settled = true;
+    });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    releasePersistence?.();
+    await persistence;
+    expect(settled).toBe(true);
+  });
+
   it('classifies asynchronous persistence failures', async () => {
     const database = {
       async replaceMapping() {

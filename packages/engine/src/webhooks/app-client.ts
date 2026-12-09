@@ -233,64 +233,56 @@ export class AppDatabaseClient implements AppClient {
           transaction?: AsyncAppPersistenceTransaction,
         ) => void | Promise<void>,
       ) => (() => void) | Promise<void>;
-      const pending = transaction.call(
-        this.database,
-        (transactionPersistence) => {
-          if (transactionPersistence === undefined) {
-            const persistence = this.database;
-            persistence.replaceMapping(
-              String(intent.entityId),
-              String(intent.internalId),
-              this.entityPersistence.mappingSystemId(intent.targetSystem),
-              String(externalId),
-            );
-            if (
-              intent.sourceSystem !== undefined &&
-              intent.sourceExternalId !== undefined
-            ) {
-              persistence.replaceMapping(
+      const sourceSystem = intent.sourceSystem;
+      const sourceExternalId = intent.sourceExternalId;
+      const persistenceOperations = (
+        persistence: AppPersistence | AsyncAppPersistenceTransaction,
+      ): Array<() => void | Promise<void>> => [
+        () => persistence.replaceMapping(
+          String(intent.entityId),
+          String(intent.internalId),
+          this.entityPersistence.mappingSystemId(intent.targetSystem),
+          String(externalId),
+        ),
+        ...(sourceSystem === undefined ||
+          sourceExternalId === undefined
+          ? []
+          : [
+              () => persistence.replaceMapping(
                 String(intent.entityId),
                 String(intent.internalId),
-                this.entityPersistence.mappingSystemId(intent.sourceSystem),
-                String(intent.sourceExternalId),
-              );
-            }
-            if (projection !== undefined) {
-              persistence.updateDeliveredProjection(
+                this.entityPersistence.mappingSystemId(
+                  sourceSystem,
+                ),
+                String(sourceExternalId),
+              ),
+            ]),
+        ...(projection === undefined
+          ? []
+          : [
+              () => persistence.updateDeliveredProjection(
                 String(intent.entityId),
                 String(intent.internalId),
                 this.entityPersistence.mappingSystemId(intent.targetSystem),
                 projection,
-              );
+              ),
+            ]),
+      ];
+      const pending = transaction.call(
+        this.database,
+        (transactionPersistence) => {
+          if (transactionPersistence === undefined) {
+            for (const operation of persistenceOperations(this.database)) {
+              operation();
             }
             return;
           }
           return (async () => {
-          await transactionPersistence.replaceMapping(
-            String(intent.entityId),
-            String(intent.internalId),
-            this.entityPersistence.mappingSystemId(intent.targetSystem),
-            String(externalId),
-          );
-          if (
-            intent.sourceSystem !== undefined &&
-            intent.sourceExternalId !== undefined
-          ) {
-            await transactionPersistence.replaceMapping(
-              String(intent.entityId),
-              String(intent.internalId),
-              this.entityPersistence.mappingSystemId(intent.sourceSystem),
-              String(intent.sourceExternalId),
-            );
-          }
-          if (projection !== undefined) {
-            await transactionPersistence.updateDeliveredProjection(
-              String(intent.entityId),
-              String(intent.internalId),
-              this.entityPersistence.mappingSystemId(intent.targetSystem),
-              projection,
-            );
-          }
+            for (const operation of persistenceOperations(
+              transactionPersistence,
+            )) {
+              await operation();
+            }
           })();
         },
       );
