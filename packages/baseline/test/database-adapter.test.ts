@@ -280,6 +280,7 @@ describe('Database Adapters', () => {
     ['ER_DUP_ENTRY', 'constraint', false, false],
     ['ER_BAD_NULL_ERROR', 'constraint', false, false],
     ['ER_CHECK_CONSTRAINT_VIOLATED', 'constraint', false, false],
+    ['ER_CONSTRAINT_FAILED', 'constraint', false, false],
     ['ER_NO_SUCH_TABLE', 'schema', false, false],
     ['ECONNREFUSED', 'open', true, false],
     ['ER_BAD_DB_ERROR', 'operation', false, true],
@@ -365,6 +366,49 @@ describe('Database Adapters', () => {
       'message',
       expect.stringContaining(secret),
     );
+  });
+
+  it('marks commented CTE mutations as ambiguous after connection loss', async () => {
+    const execute = vi.fn().mockRejectedValue({
+      code: 'PROTOCOL_CONNECTION_LOST',
+      message: 'connection lost',
+    });
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn().mockResolvedValue({
+        execute,
+        release: vi.fn(),
+      }),
+      end: vi.fn().mockResolvedValue(undefined),
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mariadb',
+      connectionString:
+        'mariadb://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    await expect(session.execute(`
+      /* transaction update */
+      WITH selected AS (
+        SELECT id FROM records WHERE active = 0
+      )
+      UPDATE records
+      JOIN selected ON selected.id = records.id
+      SET records.active = 1
+    `)).rejects.toMatchObject({
+      kind: 'connection_lost',
+      retryable: true,
+      ambiguous: true,
+    });
   });
 
   it('times out MySQL pool acquisition and releases a late connection', async () => {

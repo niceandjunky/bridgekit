@@ -307,6 +307,7 @@ function classifyMysqlError(
     || code === 'ER_NO_DEFAULT_FOR_FIELD'
     || code === 'ER_WARN_DATA_OUT_OF_RANGE'
     || code === 'ER_CHECK_CONSTRAINT_VIOLATED'
+    || code === 'ER_CONSTRAINT_FAILED'
   ) {
     return databaseFailure('constraint', false, false,
       'Database constraint failed', code);

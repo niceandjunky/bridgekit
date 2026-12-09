@@ -107,8 +107,19 @@ export function closedDatabaseError(): DatabaseAdapterError {
 }
 
 export function isDatabaseMutation(sql: string): boolean {
-  return /^(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CALL|CREATE|ALTER|DROP|TRUNCATE|COMMIT)\b/iu
-    .test(sql.trim());
+  const statement = sql
+    .replace(/\/\*[\s\S]*?\*\//gu, ' ')
+    .replace(/--[^\r\n]*(?:\r?\n|$)/gu, ' ')
+    .replace(/#[^\r\n]*(?:\r?\n|$)/gu, ' ')
+    .trim();
+  if (
+    /^(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CALL|CREATE|ALTER|DROP|TRUNCATE|COMMIT)\b/iu
+      .test(statement)
+  ) {
+    return true;
+  }
+  return /^(?:WITH|EXPLAIN)\b/iu.test(statement)
+    && /\b(?:INSERT|UPDATE|DELETE|REPLACE|MERGE)\b/iu.test(statement);
 }
 
 export function normalizeDatabaseValue(value: unknown): unknown {
