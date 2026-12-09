@@ -473,6 +473,29 @@ describe('package exports', () => {
     )).toEqual([]);
   });
 
+  it('keeps synchronous APP persistence callbacks off the public roots', () => {
+    const engineIndex = readFileSync(
+      path.join(enginePackageSourceRoot, 'index.ts'),
+      'utf8',
+    );
+    const legacyPersistenceNames = [
+      'EntityPersistenceDatabase',
+      'createEntityPersistenceContribution',
+      'emptyEntityPersistenceContribution',
+      'runEntityPersistenceMigrations',
+    ];
+
+    expect(legacyPersistenceNames.filter((name) =>
+      new RegExp(`\\b${name}\\b`).test(engineIndex)
+    )).toEqual([]);
+    const clientViolations = clientPackageModules
+      .filter(({ contents }) =>
+        legacyPersistenceNames.some((name) =>
+          new RegExp(`\\b${name}\\b`).test(contents)))
+      .map(({ relativePath }) => relativePath);
+    expect(clientViolations).toEqual([]);
+  });
+
 });
 
 describe('launch contracts', () => {

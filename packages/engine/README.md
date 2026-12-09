@@ -54,13 +54,10 @@ The package does not publish or support deep import paths.
   `registerProcessReactionContributions`,
   `createActionDeliveryDriverRegistry`,
   `createAsyncEntityPersistenceContribution`,
-  `createEntityPersistenceContribution`,
   `defineSyncPersistenceContribution`,
   `emptyAsyncEntityPersistenceContribution`,
-  `emptyEntityPersistenceContribution`,
   `mergeEntityPersistenceContributions`,
-  `runAsyncEntityPersistenceMigrations`,
-  `runEntityPersistenceMigrations`.
+  `runAsyncEntityPersistenceMigrations`.
 - **Configuration schemas:** `systemConnectionsSchema`,
   `systemConnectionAvailabilitySchema`,
   `serializableActionOperationContractSchema`,
@@ -92,6 +89,19 @@ Action Delivery, retries, schedules, cleanup, and Bree worker scheduling.
 Fastify and Bree implementation objects remain private. Client Projects provide
 contributions through the public package root; callback-bearing contributions
 use explicit host module references when serialized into Engine Configuration.
+
+## Persistence migration
+
+The coordinated release intentionally removes the synchronous APP persistence
+callback contract. Client migration `apply` and `validate` callbacks, entity
+repositories, materializers, and transactions use the asynchronous
+`AsyncEntityPersistenceDatabase` / `AsyncEntityPersistenceSession` shape.
+Queries use `execute(...)`, and transaction bodies return promises.
+
+Client Projects must replace `prepare`, `get`, `all`, `run`, and synchronous
+transaction callbacks, then await every persistence result. Existing SQLite
+data and schema migrations remain supported; this is a source-level migration,
+not a requirement to replace the APP Database.
 
 ## Lifecycle
 

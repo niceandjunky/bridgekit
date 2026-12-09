@@ -48,7 +48,6 @@ const publicRuntimeExports = [
   'createAsyncEntityPersistenceContribution',
   'createContractRegistry',
   'createEngine',
-  'createEntityPersistenceContribution',
   'defineCanonicalEntity',
   'defineEngineConfiguration',
   'defineHostContribution',
@@ -58,7 +57,6 @@ const publicRuntimeExports = [
   'defineSystem',
   'defineSystemEntityContract',
   'emptyAsyncEntityPersistenceContribution',
-  'emptyEntityPersistenceContribution',
   'getEntityPersistenceContribution',
   'mappingTransformDefinitionSchema',
   'mergeEntityPersistenceContributions',
@@ -69,7 +67,6 @@ const publicRuntimeExports = [
   'requireSyncBootstrapOperatorResult',
   'registerProcessReactionContributions',
   'runAsyncEntityPersistenceMigrations',
-  'runEntityPersistenceMigrations',
   'serializableActionOperationContractSchema',
   'sourceVersionFromObservation',
   'syncRecurrenceSchema',
@@ -137,7 +134,9 @@ beforeAll(() => {
       defineHostContribution,
       requireSyncBootstrapOperatorResult,
       SyncBootstrapOperatorService,
+      createAsyncEntityPersistenceContribution,
       createEngine,
+      type AsyncEntityPersistenceDatabase,
       type EngineConfigurationInput,
       type SyncBootstrapOperatorCommand,
       type SyncBootstrapOperatorPersistence,
@@ -157,6 +156,15 @@ beforeAll(() => {
       '@niceandjunky/bridgekit-engine';
     // @ts-expect-error Sync phase transitions are Engine-internal.
     import type { SetSyncProcessPhaseCommand } from
+      '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error The synchronous entity persistence callback is private.
+    import type { EntityPersistenceDatabase } from
+      '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error The legacy synchronous contribution factory is removed.
+    import { createEntityPersistenceContribution } from
+      '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error The legacy synchronous migration runner is removed.
+    import { runEntityPersistenceMigrations } from
       '@niceandjunky/bridgekit-engine';
 
     const contribution = defineHostContribution({
@@ -241,6 +249,20 @@ beforeAll(() => {
     );
     if (operatorValue.bootstrapRunId !== 'run-1') {
       throw new Error('Bootstrap operator command failed');
+    }
+    const asyncEntityPersistence =
+      createAsyncEntityPersistenceContribution({
+        migrations: [{
+          name: 'async-consumer-migration',
+          apply: async (database: AsyncEntityPersistenceDatabase) => {
+            await database.execute(
+              'CREATE TABLE async_consumer_records (id TEXT PRIMARY KEY)',
+            );
+          },
+        }],
+      });
+    if (asyncEntityPersistence.migrations.length !== 1) {
+      throw new Error('Async entity persistence contribution is incomplete');
     }
 
     const input: EngineConfigurationInput = {

@@ -2,16 +2,14 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import {
-  createEntityPersistenceContribution,
+  createAsyncEntityPersistenceContribution,
   defineSyncPersistenceContribution,
   type EntityMaterializationContext,
   type EntityMaterializationIntent,
   type EntityDeliveryStateRepository,
   type AsyncEntityPersistenceDatabase,
   type EntityDeliveryStateInput,
-  type EntityRepository,
   type AsyncEntityRepository,
-  type EntityPersistenceDatabase,
   type AsyncPersistenceModule,
   type SyncPersistenceContribution,
   type SyncPersistenceContributionContext,
@@ -61,24 +59,26 @@ export interface CanonicalEmployee {
   readonly deletedAt: string | null;
 }
 
-type PersonRepository = EntityRepository<CanonicalPerson, PersonProjection>;
-export type AsyncPersonRepository =
+export type PersonRepository =
   AsyncEntityRepository<CanonicalPerson, PersonProjection>;
 interface PersonRepositoryImplementation {
   create(
-    database: unknown,
+    database: AsyncEntityPersistenceDatabase,
     projection: PersonProjection,
-  ): CanonicalPerson | Promise<CanonicalPerson>;
+  ): Promise<CanonicalPerson>;
   load(
-    database: unknown,
+    database: AsyncEntityPersistenceDatabase,
     id: string,
-  ): CanonicalPerson | null | Promise<CanonicalPerson | null>;
+  ): Promise<CanonicalPerson | null>;
   update(
-    database: unknown,
+    database: AsyncEntityPersistenceDatabase,
     id: string,
     projection: PersonProjection,
-  ): undefined | Promise<void>;
-  softDelete(database: unknown, id: string): undefined | Promise<void>;
+  ): Promise<void>;
+  softDelete(
+    database: AsyncEntityPersistenceDatabase,
+    id: string,
+  ): Promise<void>;
 }
 export interface EmployeeAbsence {
   internalId: string;
@@ -101,7 +101,7 @@ const employeeAbsenceContributionOutcomeSchema = z.object({
 type EmployeeAbsenceInvariant = z.infer<
   typeof employeeAbsenceContributionOutcomeSchema
 >['invariant'];
-export interface EmployeeRepository extends EntityRepository<
+export interface EmployeeRepository extends AsyncEntityRepository<
   CanonicalEmployee,
   EmployeeProjection,
   Partial<EmployeeProjection>
@@ -110,45 +110,11 @@ export interface EmployeeRepository extends EntityRepository<
     database: unknown,
     internalId: string,
     projection: EmployeeDesiredProjection,
-  ): void;
+  ): void | Promise<void>;
   finalizeEmployeeAbsence(
     database: unknown,
     absence: EmployeeAbsence,
-  ): void;
-  hasActiveManagedEmployee(database: unknown, internalId: string): boolean;
-  finalizeCanonicalIdentity(database: unknown, internalId: string):
-    'FINALIZED' | 'ALREADY_FINALIZED';
-  reactivateEmployeeIdentity(database: unknown, internalId: string): void;
-}
-export type AsyncEmployeeRepository = AsyncEntityRepository<
-  CanonicalEmployee,
-  EmployeeProjection,
-  Partial<EmployeeProjection>
->;
-interface EmployeeRepositoryImplementation {
-  create(
-    database: unknown,
-    projection: EmployeeProjection,
-  ): CanonicalEmployee | Promise<CanonicalEmployee>;
-  load(
-    database: unknown,
-    id: string,
-  ): CanonicalEmployee | null | Promise<CanonicalEmployee | null>;
-  update(
-    database: unknown,
-    id: string,
-    projection: Partial<EmployeeProjection>,
-  ): undefined | Promise<void>;
-  softDelete(database: unknown, id: string): undefined | Promise<void>;
-  updateCanonicalProjection(
-    database: unknown,
-    internalId: string,
-    projection: EmployeeDesiredProjection,
-  ): undefined | Promise<void>;
-  finalizeEmployeeAbsence(
-    database: unknown,
-    absence: EmployeeAbsence,
-  ): undefined | Promise<void>;
+  ): void | Promise<void>;
   hasActiveManagedEmployee(
     database: unknown,
     internalId: string,
@@ -156,8 +122,53 @@ interface EmployeeRepositoryImplementation {
   finalizeCanonicalIdentity(
     database: unknown,
     internalId: string,
-  ): 'FINALIZED' | 'ALREADY_FINALIZED' |
-    Promise<'FINALIZED' | 'ALREADY_FINALIZED'>;
+  ):
+    | 'FINALIZED'
+    | 'ALREADY_FINALIZED'
+    | Promise<'FINALIZED' | 'ALREADY_FINALIZED'>;
+  reactivateEmployeeIdentity(
+    database: unknown,
+    internalId: string,
+  ): void | Promise<void>;
+}
+interface EmployeeRepositoryImplementation {
+  create(
+    database: AsyncEntityPersistenceDatabase,
+    projection: EmployeeProjection,
+  ): Promise<CanonicalEmployee>;
+  load(
+    database: AsyncEntityPersistenceDatabase,
+    id: string,
+  ): Promise<CanonicalEmployee | null>;
+  update(
+    database: unknown,
+    id: string,
+    projection: Partial<EmployeeProjection>,
+  ): void | Promise<void>;
+  softDelete(
+    database: AsyncEntityPersistenceDatabase,
+    id: string,
+  ): Promise<void>;
+  updateCanonicalProjection(
+    database: unknown,
+    internalId: string,
+    projection: EmployeeDesiredProjection,
+  ): void | Promise<void>;
+  finalizeEmployeeAbsence(
+    database: unknown,
+    absence: EmployeeAbsence,
+  ): void | Promise<void>;
+  hasActiveManagedEmployee(
+    database: unknown,
+    internalId: string,
+  ): boolean | Promise<boolean>;
+  finalizeCanonicalIdentity(
+    database: unknown,
+    internalId: string,
+  ):
+    | 'FINALIZED'
+    | 'ALREADY_FINALIZED'
+    | Promise<'FINALIZED' | 'ALREADY_FINALIZED'>;
   reactivateEmployeeIdentity(
     database: unknown,
     internalId: string,
@@ -194,11 +205,31 @@ interface EmployeeSyncDatabase {
     | AsyncPersistenceModule<SyncPersistenceModule>;
 }
 
+interface SynchronousEmployeePersistenceDatabase {
+  prepare(sql: string): {
+    get(...parameters: readonly unknown[]):
+      unknown;
+    run(...parameters: readonly unknown[]):
+      { changes: number };
+  };
+  transaction<Result>(operation: () => Result): () => Result;
+}
+
+interface SynchronousEmployeeContributionRepository {
+  hasActiveManagedEmployee(
+    database: unknown,
+    internalId: string,
+  ): boolean;
+  finalizeCanonicalIdentity(
+    database: unknown,
+    internalId: string,
+  ): 'FINALIZED' | 'ALREADY_FINALIZED';
+}
+
 function materialiseDesiredProjections(
-  database: EntityPersistenceDatabase | AsyncEntityPersistenceDatabase,
-): void | Promise<void> {
-  if ('execute' in database) {
-    return executeEntitySqlScript(database, `
+  database: AsyncEntityPersistenceDatabase,
+): Promise<void> {
+  return executeEntitySqlScript(database, `
       CREATE TABLE IF NOT EXISTS desired_projections (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         entity_id TEXT NOT NULL,
@@ -233,67 +264,12 @@ function materialiseDesiredProjections(
           source_system_id, entity_id, target_system_id, polling_run_id
         );
     `);
-  }
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS desired_projections (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      entity_id TEXT NOT NULL,
-      internal_id TEXT NOT NULL,
-      source_system_id TEXT NOT NULL,
-      source_external_id TEXT NOT NULL,
-      target_system_id TEXT NOT NULL,
-      projection JSON NOT NULL,
-      source_present INTEGER NOT NULL,
-      polling_run_id TEXT NOT NULL,
-      delivered_projection JSON,
-      delivered_at TIMESTAMP,
-      source_version_kind TEXT,
-      source_version TEXT,
-      desire_generation INTEGER NOT NULL DEFAULT 1,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CHECK (source_present IN (0, 1)),
-      UNIQUE (
-        entity_id, source_system_id, target_system_id, internal_id
-      ),
-      UNIQUE (
-        entity_id, source_system_id, target_system_id, source_external_id
-      ),
-      FOREIGN KEY (source_system_id) REFERENCES systems(id),
-      FOREIGN KEY (target_system_id) REFERENCES systems(id),
-      FOREIGN KEY (entity_id) REFERENCES entities(id),
-      FOREIGN KEY (polling_run_id) REFERENCES polling_runs(id)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_desired_projections_source_snapshot
-      ON desired_projections(
-        source_system_id, entity_id, target_system_id, polling_run_id
-      );
-  `);
 }
 
 function materialiseDeliveredProjections(
-  database: EntityPersistenceDatabase | AsyncEntityPersistenceDatabase,
-): void | Promise<void> {
-  if ('execute' in database) {
-    return materialiseDeliveredProjectionsAsync(database);
-  }
-  const columns = database.prepare(
-    'PRAGMA table_info(desired_projections)',
-  ).all() as Array<{ name: string }>;
-  if (!columns.some(({ name }) => name === 'delivered_projection')) {
-    database.exec(`
-      ALTER TABLE desired_projections
-      ADD COLUMN delivered_projection JSON
-    `);
-  }
-
-  if (!columns.some(({ name }) => name === 'delivered_at')) {
-    database.exec(`
-      ALTER TABLE desired_projections
-      ADD COLUMN delivered_at TIMESTAMP
-    `);
-  }
+  database: AsyncEntityPersistenceDatabase,
+): Promise<void> {
+  return materialiseDeliveredProjectionsAsync(database);
 }
 
 async function materialiseDeliveredProjectionsAsync(
@@ -329,56 +305,98 @@ async function executeEntitySqlScript(
 
 const personRepository: PersonRepositoryImplementation = {
   create(database, projection) {
-    if (isAsyncEntityDatabase(database)) {
-      return createPersonAsync(database, projection);
-    }
-    const sqlite = sqliteDatabase(database);
-    const id = randomUUID();
-    sqlite.prepare(`
-      INSERT INTO people (id, first_name, last_name, email)
-      VALUES (?, ?, ?, ?)
-    `).run(
-      id,
-      projection.firstName ?? null,
-      projection.lastName ?? null,
-      projection.email ?? null,
-    );
-    const person = personRepository.load(sqlite, id) as CanonicalPerson | null;
-    if (person === null) {
-      throw new Error(`Created Person ${id} could not be loaded`);
-    }
-    return person;
+    return createPersonAsync(database, projection);
   },
   load(database, id) {
-    if (isAsyncEntityDatabase(database)) {
-      return loadPersonAsync(database, id);
-    }
-    const row = sqliteDatabase(database).prepare(`
-      SELECT
-        id, first_name, last_name, email,
-        created_at, updated_at, deleted_at
-      FROM people
-      WHERE id = ?
-    `).get(id) as PersonRow | undefined;
-    return row === undefined ? null : {
-      id: row.id,
-      firstName: row.first_name,
-      lastName: row.last_name,
-      email: row.email,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      deletedAt: row.deleted_at,
-    };
+    return loadPersonAsync(database, id);
   },
   update(database, id, projection) {
-    if (isAsyncEntityDatabase(database)) {
-      return updatePersonAsync(
+    return updatePersonAsync(database, id, projection);
+  },
+  softDelete(database, id) {
+    return softDeletePersonAsync(database, id);
+  },
+};
+
+const employeeRepository: EmployeeRepositoryImplementation = {
+  create(database, projection) {
+    return createEmployeeAsync(database, projection);
+  },
+  load(database, id) {
+    return loadEmployeeAsync(database, id);
+  },
+  update(database, id, projection) {
+    if (isAsyncEntityPersistenceDatabase(database)) {
+      return updateEmployeeAsync(database, id, projection);
+    }
+    const sqlite = synchronousEmployeeDatabase(database);
+    if (projection.personId !== undefined) {
+      const person = sqlite.prepare(`
+        SELECT 1 FROM people WHERE id = ? AND deleted_at IS NULL
+      `).get(projection.personId);
+      if (person === undefined) {
+        throw identityConstraintViolation(
+          `Active Person ${projection.personId} was not found`,
+        );
+      }
+    }
+    if (
+      projection.managerEmployeeId !== undefined &&
+      projection.managerEmployeeId !== null
+    ) {
+      const manager = sqlite.prepare(`
+        SELECT 1 FROM employees WHERE id = ? AND deleted_at IS NULL
+      `).get(projection.managerEmployeeId);
+      if (manager === undefined) {
+        throw identityConstraintViolation(
+          `Active Employee ${projection.managerEmployeeId} was not found`,
+        );
+      }
+    }
+    const updated = sqlite.prepare(`
+      UPDATE employees
+      SET
+        employee_id = CASE WHEN ? = 1 THEN ? ELSE employee_id END,
+        person_id = CASE WHEN ? = 1 THEN ? ELSE person_id END,
+        manager_employee_id = CASE
+          WHEN ? = 1 THEN ? ELSE manager_employee_id
+        END,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND deleted_at IS NULL
+    `).run(
+      'employeeId' in projection ? 1 : 0,
+      normaliseEmployeeId(projection.employeeId),
+      'personId' in projection ? 1 : 0,
+      projection.personId ?? null,
+      'managerEmployeeId' in projection ? 1 : 0,
+      projection.managerEmployeeId ?? null,
+      id,
+    );
+    if (updated.changes === 0) {
+      throw new Error(`Active Employee ${id} was not found`);
+    }
+    return;
+  },
+  softDelete(database, id) {
+    return softDeleteEmployeeAsync(database, id);
+  },
+  updateCanonicalProjection(database, internalId, projection) {
+    if (isAsyncEntityPersistenceDatabase(database)) {
+      return updateCanonicalEmployeeProjectionAsync(
         database,
-        id,
+        internalId,
         projection,
       );
     }
-    const updated = sqliteDatabase(database).prepare(`
+    const sqlite = synchronousEmployeeDatabase(database);
+    const employee = sqlite.prepare(`
+      SELECT person_id FROM employees
+      WHERE id = ? AND deleted_at IS NULL
+    `).get(internalId) as { person_id: string } | undefined;
+    if (employee === undefined) {
+      throw new Error(`Active Employee ${internalId} was not found`);
+    }
+    sqlite.prepare(`
       UPDATE people
       SET
         first_name = CASE WHEN ? = 1 THEN ? ELSE first_name END,
@@ -393,228 +411,27 @@ const personRepository: PersonRepositoryImplementation = {
       projection.lastName ?? null,
       'email' in projection ? 1 : 0,
       projection.email ?? null,
-      id,
-    ) as { changes: number };
-    if (updated.changes === 0) {
-      throw new Error(`Active Person ${id} was not found`);
-    }
-    return;
-  },
-  softDelete(database, id) {
-    if (isAsyncEntityDatabase(database)) {
-      return softDeletePersonAsync(database, id);
-    }
-    const sqlite = sqliteDatabase(database);
-    sqlite.transaction(() => {
-      const referenced = sqlite.prepare(`
-        SELECT 1
-        WHERE EXISTS (
-          SELECT 1 FROM employees
-          WHERE person_id = ? AND deleted_at IS NULL
-        ) OR EXISTS (
-          SELECT 1 FROM mappings
-          WHERE entity_id = 'entity-person'
-            AND internal_id = ? AND state = 'MAPPED'
-        )
-        LIMIT 1
-      `).get(id, id);
-      if (referenced !== undefined) {
-        throw identityConstraintViolation(
-          `Person ${id} still has an active role or System Mapping`,
-        );
-      }
-      const deleted = sqlite.prepare(`
-        UPDATE people
-        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND deleted_at IS NULL
-      `).run(id) as { changes: number };
-      if (deleted.changes === 0) {
-        throw new Error(`Active Person ${id} was not found`);
-      }
-    })();
-    return;
-  },
-};
-
-const employeeRepository: EmployeeRepositoryImplementation = {
-  create(database, projection) {
-    if (isAsyncEntityDatabase(database)) {
-      return createEmployeeAsync(database, projection);
-    }
-    const sqlite = sqliteDatabase(database);
-    assertActivePerson(sqlite, projection.personId);
-    if (
-      projection.managerEmployeeId !== undefined &&
-      projection.managerEmployeeId !== null
-    ) {
-      assertActiveEmployee(sqlite, projection.managerEmployeeId);
-    }
-    const id = randomUUID();
-    sqlite.prepare(`
-      INSERT INTO employees (
-        id, employee_id, person_id, manager_employee_id
-      ) VALUES (?, ?, ?, ?)
-    `).run(
-      id,
-      normaliseEmployeeId(projection.employeeId),
-      projection.personId,
-      projection.managerEmployeeId ?? null,
+      employee.person_id,
     );
-    const employee = employeeRepository.load(
-      sqlite,
-      id,
-    ) as CanonicalEmployee | null;
-    if (employee === null) {
-      throw new Error(`Created Employee ${id} could not be loaded`);
-    }
-    return employee;
-  },
-  load(database, id) {
-    if (isAsyncEntityDatabase(database)) {
-      return loadEmployeeAsync(
-        database,
-        id,
-      );
-    }
-    const row = sqliteDatabase(database).prepare(`
-      SELECT
-        id, employee_id, person_id, manager_employee_id,
-        created_at, updated_at, deleted_at
-      FROM employees
-      WHERE id = ?
-    `).get(id) as EmployeeRow | undefined;
-    return row === undefined ? null : {
-      id: row.id,
-      employeeId: row.employee_id,
-      personId: row.person_id,
-      managerEmployeeId: row.manager_employee_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      deletedAt: row.deleted_at,
-    };
-  },
-  update(database, id, projection) {
-    if (isAsyncEntityDatabase(database)) {
-      return updateEmployeeAsync(
-        database,
-        id,
-        projection,
-      );
-    }
-    const sqlite = sqliteDatabase(database);
-    if (projection.personId !== undefined) {
-      assertActivePerson(sqlite, projection.personId);
-    }
-    if (
-      projection.managerEmployeeId !== undefined &&
-      projection.managerEmployeeId !== null
-    ) {
-      assertActiveEmployee(sqlite, projection.managerEmployeeId);
-    }
     const updated = sqlite.prepare(`
       UPDATE employees
-      SET
-        employee_id = CASE WHEN ? = 1 THEN ? ELSE employee_id END,
-        person_id = CASE WHEN ? = 1 THEN ? ELSE person_id END,
-        manager_employee_id = CASE
-          WHEN ? = 1 THEN ?
-          ELSE manager_employee_id
-        END,
-        updated_at = CURRENT_TIMESTAMP
+      SET employee_id = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND deleted_at IS NULL
-    `).run(
-      'employeeId' in projection ? 1 : 0,
-      normaliseEmployeeId(projection.employeeId),
-      'personId' in projection ? 1 : 0,
-      projection.personId ?? null,
-      'managerEmployeeId' in projection ? 1 : 0,
-      projection.managerEmployeeId ?? null,
-      id,
-    ) as { changes: number };
+    `).run(normaliseEmployeeId(projection.employeeId), internalId);
     if (updated.changes === 0) {
-      throw new Error(`Active Employee ${id} was not found`);
-    }
-    return;
-  },
-  softDelete(database, id) {
-    if (isAsyncEntityDatabase(database)) {
-      return softDeleteEmployeeAsync(database, id);
-    }
-    const sqlite = sqliteDatabase(database);
-    sqlite.transaction(() => {
-      const referenced = sqlite.prepare(`
-        SELECT 1
-        WHERE EXISTS (
-          SELECT 1 FROM employees
-          WHERE manager_employee_id = ? AND deleted_at IS NULL
-        ) OR EXISTS (
-          SELECT 1 FROM mappings
-          WHERE entity_id = 'entity-employee'
-            AND internal_id = ? AND state = 'MAPPED'
-        )
-        LIMIT 1
-      `).get(id, id);
-      if (referenced !== undefined) {
-        throw identityConstraintViolation(
-          `Employee ${id} still has an active role or System Mapping`,
-        );
-      }
-      const deleted = sqlite.prepare(`
-        UPDATE employees
-        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND deleted_at IS NULL
-      `).run(id) as { changes: number };
-      if (deleted.changes === 0) {
-        throw new Error(`Active Employee ${id} was not found`);
-      }
-    })();
-    return;
-  },
-  updateCanonicalProjection(database, internalId, projection) {
-    if (isAsyncEntityDatabase(database)) {
-      return updateCanonicalEmployeeProjectionAsync(
-        database,
-        internalId,
-        projection,
-      );
-    }
-    const employee = employeeRepository.load(
-      database,
-      internalId,
-    ) as CanonicalEmployee | null;
-    if (employee === null) {
       throw new Error(`Active Employee ${internalId} was not found`);
     }
-    personRepository.update(database, employee.personId, {
-      ...(projection.firstName === undefined
-        ? {}
-        : { firstName: projection.firstName }),
-      ...(projection.lastName === undefined
-        ? {}
-        : { lastName: projection.lastName }),
-      ...(projection.email === undefined ? {} : { email: projection.email }),
-    });
-    employeeRepository.update(database, internalId, {
-      ...(projection.employeeId === undefined
-        ? {}
-        : { employeeId: projection.employeeId }),
-    });
     return;
   },
   finalizeEmployeeAbsence(database, absence) {
-    return requestEmployeeAbsenceFinalization(
-      sqliteDatabase(database),
-      absence,
-    ) as undefined | Promise<void>;
+    const result = requestEmployeeAbsenceFinalization(database, absence);
+    return isPromiseLike(result) ? result.then(() => undefined) : undefined;
   },
   hasActiveManagedEmployee(database, internalId) {
-    if (isAsyncEntityDatabase(database)) {
-      return hasActiveManagedEmployeeAsync(
-        database,
-        internalId,
-      );
+    if (isAsyncEntityPersistenceDatabase(database)) {
+      return hasActiveManagedEmployeeAsync(database, internalId);
     }
-    return sqliteDatabase(database).prepare(`
+    return synchronousEmployeeDatabase(database).prepare(`
       SELECT 1
       FROM employees
       WHERE manager_employee_id = ? AND deleted_at IS NULL
@@ -622,13 +439,10 @@ const employeeRepository: EmployeeRepositoryImplementation = {
     `).get(internalId) !== undefined;
   },
   finalizeCanonicalIdentity(database, internalId) {
-    if (isAsyncEntityDatabase(database)) {
-      return finalizeCanonicalIdentityAsync(
-        database,
-        internalId,
-      );
+    if (isAsyncEntityPersistenceDatabase(database)) {
+      return finalizeCanonicalIdentityAsync(database, internalId);
     }
-    const sqlite = sqliteDatabase(database);
+    const sqlite = synchronousEmployeeDatabase(database);
     const employee = sqlite.prepare(`
       SELECT person_id
       FROM employees
@@ -646,26 +460,20 @@ const employeeRepository: EmployeeRepositoryImplementation = {
       WHERE id = ?
         AND deleted_at IS NULL
         AND NOT EXISTS (
-          SELECT 1
-          FROM employees
+          SELECT 1 FROM employees
           WHERE person_id = people.id AND deleted_at IS NULL
         )
     `).run(employee.person_id);
     return 'FINALIZED';
   },
   reactivateEmployeeIdentity(database, internalId) {
-    if (isAsyncEntityDatabase(database)) {
-      return reactivateEmployeeIdentityAsync(
-        database,
-        internalId,
-      );
+    if (isAsyncEntityPersistenceDatabase(database)) {
+      return reactivateEmployeeIdentityAsync(database, internalId);
     }
-    const sqlite = sqliteDatabase(database);
+    const sqlite = synchronousEmployeeDatabase(database);
     sqlite.transaction(() => {
       const employee = sqlite.prepare(`
-        SELECT person_id
-        FROM employees
-        WHERE id = ?
+        SELECT person_id FROM employees WHERE id = ?
       `).get(internalId) as { person_id: string } | undefined;
       if (employee === undefined) {
         throw new Error(`Employee identity ${internalId} does not exist`);
@@ -693,14 +501,12 @@ const employeeRepository: EmployeeRepositoryImplementation = {
         'APP_CLIENT: Deactivation requires source mapping identity',
       );
     }
-    const finalization = requestEmployeeAbsenceFinalization(database, {
+    const result = requestEmployeeAbsenceFinalization(database, {
       internalId: input.internalId,
       sourceExternalId: input.sourceExternalId,
       targetExternalId: input.externalId,
     });
-    return isPromiseLike(finalization)
-      ? finalization.then(() => true)
-      : true;
+    return isPromiseLike(result) ? result.then(() => true) : true;
   },
 };
 
@@ -1049,17 +855,8 @@ async function reactivateEmployeeIdentityAsync(
   `, [internalId]);
 }
 
-function isAsyncEntityDatabase(
-  database: unknown,
-): database is AsyncEntityPersistenceDatabase {
-  return typeof database === 'object' &&
-    database !== null &&
-    'execute' in database &&
-    typeof database.execute === 'function';
-}
-
 export const personEmployeeEntityPersistence =
-  createEntityPersistenceContribution({
+  createAsyncEntityPersistenceContribution({
     repositories: [
       {
         name: 'PersonRepository',
@@ -1123,6 +920,21 @@ export const personEmployeeEntityPersistence =
 
 export default personEmployeeEntityPersistence;
 
+function isAsyncEntityPersistenceDatabase(
+  database: unknown,
+): database is AsyncEntityPersistenceDatabase {
+  return typeof database === 'object'
+    && database !== null
+    && 'execute' in database
+    && typeof database.execute === 'function';
+}
+
+function synchronousEmployeeDatabase(
+  database: unknown,
+): SynchronousEmployeePersistenceDatabase {
+  return database as SynchronousEmployeePersistenceDatabase;
+}
+
 function materializeEmployee(
   intent: EntityMaterializationIntent,
   context: EntityMaterializationContext,
@@ -1138,7 +950,6 @@ function materializeEmployee(
     throw new Error('Employee materialization requires a Person projection');
   }
   const managerEmployeeId = intent.managerEmployeeId;
-  const employeeId = intent.employeeId;
   if (
     managerEmployeeId !== undefined &&
     typeof managerEmployeeId !== 'string'
@@ -1147,10 +958,11 @@ function materializeEmployee(
       'Employee materialization managerEmployeeId must be a string',
     );
   }
-  if (isAsyncEntityDatabase(context.database)) {
+  if (isAsyncEntityPersistenceDatabase(context.database)) {
     return materializeEmployeeAsync(intent, context, person, employee);
   }
-  const database = context.database as EntityPersistenceDatabase;
+  const database =
+    context.database as unknown as SynchronousEmployeePersistenceDatabase;
   database.prepare(`
     INSERT OR IGNORE INTO systems (id, name, type, enabled)
     VALUES ('system-hr', 'HR', 'postgres', 1)
@@ -1166,19 +978,28 @@ function materializeEmployee(
     identifierFields: ['employeeId', 'email'],
     externalIdField: 'id',
   }));
-  const createdPerson = (person as PersonRepository).create(
-    database,
-    intent.person,
+  const personId = randomUUID();
+  database.prepare(`
+    INSERT INTO people (id, first_name, last_name, email)
+    VALUES (?, ?, ?, ?)
+  `).run(
+    personId,
+    intent.person.firstName ?? null,
+    intent.person.lastName ?? null,
+    intent.person.email ?? null,
   );
-  const createdEmployee = (employee as EmployeeRepository).create(
-    database,
-    {
-      employeeId: normaliseEmployeeId(employeeId),
-      personId: createdPerson.id,
-      ...(managerEmployeeId === undefined ? {} : { managerEmployeeId }),
-    },
+  const employeeId = randomUUID();
+  database.prepare(`
+    INSERT INTO employees (
+      id, employee_id, person_id, manager_employee_id
+    ) VALUES (?, ?, ?, ?)
+  `).run(
+    employeeId,
+    normaliseEmployeeId(intent.employeeId),
+    personId,
+    managerEmployeeId ?? null,
   );
-  return { internalId: createdEmployee.id };
+  return { internalId: employeeId };
 }
 
 async function materializeEmployeeAsync(
@@ -1234,19 +1055,17 @@ function isPersonProjection(value: unknown): value is PersonProjection {
 }
 
 export function updateCanonicalEmployeeProjection(
-  database: EntityPersistenceDatabase,
+  database: AsyncEntityPersistenceDatabase,
   internalId: string,
   projection: EmployeeDesiredProjection,
-): void {
-  employeeRepository.updateCanonicalProjection(
-    database,
-    internalId,
-    projection,
+): Promise<void> {
+  return Promise.resolve(
+    employeeRepository.updateCanonicalProjection(
+      database,
+      internalId,
+      projection,
+    ),
   );
-}
-
-function sqliteDatabase(database: unknown): EntityPersistenceDatabase {
-  return database as EntityPersistenceDatabase;
 }
 
 function requestEmployeeAbsenceFinalization(
@@ -1279,7 +1098,8 @@ function isPromiseLike<Result>(
 export function createEmployeeAbsenceFinalizationContribution(
   context: SyncPersistenceContributionContext,
 ): SyncPersistenceContribution<EmployeeAbsence> {
-  const employee = context.entities.getRepository<EmployeeRepository>(
+  const employee =
+    context.entities.getRepository<SynchronousEmployeeContributionRepository>(
     'EmployeeRepository',
   );
   return defineSyncPersistenceContribution({
@@ -1358,30 +1178,6 @@ function normaliseEmployeeId(value: unknown): string | null {
     throw new Error('Employee employeeId must not be empty');
   }
   return normalised;
-}
-
-function assertActivePerson(
-  database: EntityPersistenceDatabase,
-  id: string,
-): void {
-  const person = database.prepare(`
-    SELECT 1 FROM people WHERE id = ? AND deleted_at IS NULL
-  `).get(id);
-  if (person === undefined) {
-    throw identityConstraintViolation(`Active Person ${id} was not found`);
-  }
-}
-
-function assertActiveEmployee(
-  database: EntityPersistenceDatabase,
-  id: string,
-): void {
-  const employee = database.prepare(`
-    SELECT 1 FROM employees WHERE id = ? AND deleted_at IS NULL
-  `).get(id);
-  if (employee === undefined) {
-    throw identityConstraintViolation(`Active Employee ${id} was not found`);
-  }
 }
 
 function identityConstraintViolation(

@@ -11,6 +11,7 @@ import {
 import type { SystemConfig, SystemConfigs } from '../../src/env.js';
 import {
   checkAppPersistenceHealth,
+  createSqliteAsyncAppPersistence,
   initializeDatabase,
   type DatabaseConnection,
 } from '../../../../packages/engine/src/persistence/database.js';
@@ -61,7 +62,7 @@ import {
 } from '../../../../packages/engine/src/contracts/action-delivery-driver.js';
 import {
   mergeEntityPersistenceContributions,
-  type EntityPersistenceContribution,
+  type AsyncEntityPersistenceContribution,
 } from '../../../../packages/engine/src/contracts/entity-persistence.js';
 import type {
   SyncScheduleDefinition,
@@ -77,7 +78,7 @@ export interface BootstrapContext {
   operationRegistry: ActionOperationRegistry;
   processReactionRegistry: ProcessReactionRegistry;
   driverRegistry: ActionDeliveryDriverRegistry;
-  entityPersistence: EntityPersistenceContribution;
+  entityPersistence: AsyncEntityPersistenceContribution;
   syncSchedules: readonly SyncScheduleDefinition[];
   syncScheduleService: SyncScheduleService;
   contribution?: HostContribution;
@@ -135,8 +136,8 @@ export interface BootstrapDependencies {
   initializeDatabase: (
     dbPath?: string,
     contractRegistry?: ContractRegistry,
-    entityPersistence?: EntityPersistenceContribution,
-  ) => DatabaseConnection;
+    entityPersistence?: AsyncEntityPersistenceContribution,
+  ) => DatabaseConnection | Promise<DatabaseConnection>;
   initializeSystemConnection: (
     name: string,
     config: SystemConfig,
@@ -190,7 +191,26 @@ const defaultDependencies: BootstrapDependencies = {
   validateSystemConfigs: () => {
     throw new Error('Example environment configuration is not loaded');
   },
-  initializeDatabase,
+  initializeDatabase: async (
+    dbPath,
+    contractRegistry,
+    entityPersistence,
+  ) => {
+    const database = initializeDatabase(
+      dbPath,
+      contractRegistry,
+      entityPersistence,
+      {},
+      entityPersistence === undefined,
+    );
+    if (entityPersistence !== undefined) {
+      await createSqliteAsyncAppPersistence(database).migrate(
+        entityPersistence,
+        contractRegistry,
+      );
+    }
+    return database;
+  },
   initializeSystemConnection: async (name, config) => {
     if (config.type === 'api') {
       return config;
@@ -533,7 +553,7 @@ export async function bootstrap(
     if (appConfig.type !== 'sqlite') {
       throw new Error('APP system connection must use sqlite');
     }
-    database = dependencies.initializeDatabase(
+    database = await dependencies.initializeDatabase(
       appConfig.connectionString,
       contractRegistry,
       entityPersistence,

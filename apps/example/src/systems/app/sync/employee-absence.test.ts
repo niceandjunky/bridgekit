@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
-import { initializeDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
+import {
+  createSqliteAsyncAppPersistence,
+  initializeDatabase,
+} from '../../../../../../packages/engine/src/persistence/database.js';
 import { getPersonEmployeeRegistry } from '../../contracts/person-employee.registry.js';
 import { personEmployeeEntityPersistence } from '../entity-persistence.js';
 import {
@@ -16,6 +19,27 @@ import {
   bridgekitSystemContribution,
 } from '../../contribution.js';
 
+async function initializeEmployeeDatabase(): Promise<DatabaseConnection> {
+  const database = initializeDatabase(
+    ':memory:',
+    getPersonEmployeeRegistry(),
+    personEmployeeEntityPersistence,
+    (context) => ({
+      bootstrapActivation:
+        createEmployeeBootstrapActivationContribution(context),
+      contributions:
+        bridgekitSystemContribution.syncPersistenceContributions!(
+          context,
+        ).contributions,
+    }),
+  );
+  await createSqliteAsyncAppPersistence(database).migrate(
+    personEmployeeEntityPersistence,
+    getPersonEmployeeRegistry(),
+  );
+  return database;
+}
+
 describe('Employee absence planning', () => {
   const databases: DatabaseConnection[] = [];
 
@@ -26,19 +50,7 @@ describe('Employee absence planning', () => {
   });
 
   it('finalizes absence without target work when no Learning mapping exists', async () => {
-    const database = initializeDatabase(
-      ':memory:',
-      getPersonEmployeeRegistry(),
-      personEmployeeEntityPersistence,
-      (context) => ({
-        bootstrapActivation:
-          createEmployeeBootstrapActivationContribution(context),
-        contributions:
-          bridgekitSystemContribution.syncPersistenceContributions!(
-            context,
-          ).contributions,
-      }),
-    );
+    const database = await initializeEmployeeDatabase();
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
@@ -108,19 +120,7 @@ describe('Employee absence planning', () => {
   ] as const)(
     'does not infer absence from a %s HR snapshot',
     async (_name, listEmployees) => {
-      const database = initializeDatabase(
-        ':memory:',
-        getPersonEmployeeRegistry(),
-        personEmployeeEntityPersistence,
-        (context) => ({
-          bootstrapActivation:
-            createEmployeeBootstrapActivationContribution(context),
-          contributions:
-            bridgekitSystemContribution.syncPersistenceContributions!(
-              context,
-            ).contributions,
-        }),
-      );
+      const database = await initializeEmployeeDatabase();
       databases.push(database);
       const report = await runEmployeeBootstrap({
         appDatabase: database,

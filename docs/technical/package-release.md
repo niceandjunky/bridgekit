@@ -35,6 +35,20 @@ Client Project -> Baseline -> Engine
 Engine does not depend on Baseline or the Client Project. Consumers import only
 the supported package roots; implementation paths are not public.
 
+## Coordinated async persistence migration
+
+The APP persistence release is a source-breaking migration for Client
+Projects. Replace synchronous Entity migration and repository callbacks that
+use `prepare`, `get`, `all`, `run`, or `transaction(() => ...)` with the public
+asynchronous Database Session contract. Migrations, repositories,
+materializers, and transaction operations must return and await promises.
+
+Upgrade intentionally: existing SQLite APP data remains supported, but the
+synchronous Engine callback types and factories are no longer part of the
+published package surface. The generated Blank and Example projects are the
+reference migration shape and import only the supported Engine and Baseline
+package roots.
+
 ## Installation
 
 The [installation guide](./installation.md) owns initializer prompts,

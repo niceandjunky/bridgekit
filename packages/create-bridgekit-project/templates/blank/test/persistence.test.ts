@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import {
+  createDatabaseAdapter,
+} from '@niceandjunky/bridgekit-baseline';
 import {
   createContractRegistry,
   EntityPersistenceRegistry,
@@ -25,12 +27,12 @@ describe('Blank Starter APP persistence', () => {
   let temporaryDirectory: string;
   let databasePath: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     temporaryDirectory = mkdtempSync(
       path.join(tmpdir(), 'bridgekit-blank-persistence-'),
     );
     databasePath = path.join(temporaryDirectory, 'app.db');
-    const persistence = openSyncPersistence(
+    const persistence = await openSyncPersistence(
       {
         driver: 'sqlite',
         connection: databasePath,
@@ -46,16 +48,18 @@ describe('Blank Starter APP persistence', () => {
         transforms: [],
       }),
     );
-    persistence.close();
+    await persistence.close();
   });
 
   afterEach(() => {
     rmSync(temporaryDirectory, { recursive: true });
   });
 
-  it('persists and reloads the Person relationship to Organisation', () => {
-    const database = new Database(databasePath);
-    database.pragma('foreign_keys = ON');
+  it('persists and reloads the Person relationship to Organisation', async () => {
+    const database = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString: databasePath,
+    });
     try {
       const entities = new EntityPersistenceRegistry(
         blankEntityPersistence,
@@ -68,27 +72,27 @@ describe('Blank Starter APP persistence', () => {
         'PersonRepository',
       );
 
-      const organisation: CanonicalOrganisation = organisations.create({
+      const organisation: CanonicalOrganisation = await organisations.create({
         name: 'Example Organisation',
       });
-      const person: CanonicalPerson = people.create({
+      const person: CanonicalPerson = await people.create({
         firstName: 'Ada',
         lastName: 'Lovelace',
         email: 'ada@example.test',
         organisationId: organisation.id,
       });
 
-      expect(people.load(person.id)).toMatchObject({
+      expect(await people.load(person.id)).toMatchObject({
         id: person.id,
         firstName: 'Ada',
         lastName: 'Lovelace',
         email: 'ada@example.test',
         organisationId: organisation.id,
       });
-      expect(organisations.load(organisation.id)?.name)
+      expect((await organisations.load(organisation.id))?.name)
         .toBe('Example Organisation');
     } finally {
-      database.close();
+      await database.close();
     }
   });
 });

@@ -5,9 +5,9 @@ import type {
   AsyncAppPersistenceTransaction,
 } from '../persistence/database.js';
 import {
-  emptyEntityPersistenceContribution,
+  emptyAsyncEntityPersistenceContribution,
   EntityPersistenceRegistry,
-  type EntityPersistenceContribution,
+  type AsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import {
   AppClientError,
@@ -103,8 +103,8 @@ export class AppDatabaseClient implements AppClient {
 
   public constructor(
     private readonly database: AppPersistence | AsyncAppPersistence,
-    contribution: EntityPersistenceContribution =
-      emptyEntityPersistenceContribution,
+    contribution: AsyncEntityPersistenceContribution =
+      emptyAsyncEntityPersistenceContribution,
   ) {
     this.entityPersistence = new EntityPersistenceRegistry(contribution);
   }

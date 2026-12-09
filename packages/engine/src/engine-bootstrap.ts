@@ -28,6 +28,7 @@ import type {
 } from './contracts/sync-schedule.js';
 import {
   checkAppPersistenceHealth,
+  createSqliteAsyncAppPersistence,
   initializeDatabase,
   type DatabaseConnection,
 } from './persistence/database.js';
@@ -122,15 +123,24 @@ export async function bootstrapEngine(
         `APP Database Connection Type ${configuration.appDatabase.type} has no registered Database Adapter`,
       );
     }
-    database = await initializeDatabase(
+    const entityPersistence =
+      getEntityPersistenceContribution(contribution);
+    database = initializeDatabase(
       configuration.appDatabase.connectionString,
       createContractRegistry(registryConfigurationFromContribution(
         contribution,
       )),
-      getEntityPersistenceContribution(contribution),
+      entityPersistence,
       contribution.syncPersistenceContributions === undefined
         ? {}
         : getSyncPersistenceContributionsFactory(contribution)!,
+      false,
+    );
+    await createSqliteAsyncAppPersistence(database).migrate(
+      entityPersistence,
+      createContractRegistry(registryConfigurationFromContribution(
+        contribution,
+      )),
     );
     await checkAppPersistenceHealth(database);
   } catch (error) {

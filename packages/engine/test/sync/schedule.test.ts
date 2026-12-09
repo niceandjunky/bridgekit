@@ -601,7 +601,7 @@ describe('SyncScheduleService', () => {
     expect(restarted.revision).not.toBe(initial.revision);
   });
 
-  it('preserves persisted intent when a definition is re-registered', () => {
+  it('preserves persisted intent when a definition is re-registered', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-schedule-'));
     directories.push(directory);
     const databasePath = path.join(directory, 'app.db');
@@ -618,7 +618,7 @@ describe('SyncScheduleService', () => {
       new Date('2026-01-01T00:00:00.000Z'),
     );
     first.close();
-    const persistence = openSyncPersistence({
+    const persistence = await openSyncPersistence({
       driver: 'sqlite',
       connection: databasePath,
     });
@@ -634,7 +634,7 @@ describe('SyncScheduleService', () => {
     const disabled = persistence.disableSyncSchedule({
       processName: definition.processName,
     });
-    persistence.close();
+    await persistence.close();
 
     const second = initializeDatabase(databasePath);
     databases.push(second);

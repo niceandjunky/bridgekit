@@ -13,7 +13,7 @@ import {
 } from '../contracts/action-delivery-driver.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  createCompatibilityAsyncAppPersistence,
+  createSqliteAsyncAppPersistence,
   initializeAppPersistence,
 } from '../persistence/database.js';
 import {
@@ -25,7 +25,7 @@ import {
   validateHostDriverContributions,
 } from '../contracts/host-contribution.js';
 import {
-  createEntityPersistenceContribution,
+  createAsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';
@@ -107,7 +107,7 @@ export async function runActionDeliveryWorker(
   );
   const composed = composeWorkerContributions(
     hostContributions,
-    createEntityPersistenceContribution({
+    createAsyncEntityPersistenceContribution({
       mappingSystemIds: config.mappingSystemIds,
     }),
     config.registryConfiguration,
@@ -117,7 +117,7 @@ export async function runActionDeliveryWorker(
       connection: config.dbPath,
       driver: config.driver,
       entityPersistence: !composed.hasSyncContributions
-        ? createEntityPersistenceContribution({
+        ? createAsyncEntityPersistenceContribution({
             mappingSystemIds: config.mappingSystemIds,
           })
         : composed.entityPersistence,
@@ -126,9 +126,16 @@ export async function runActionDeliveryWorker(
     !composed.hasSyncContributions
       ? undefined
       : createContractRegistry(composed.registryConfiguration),
+    false,
   );
-  const db = createCompatibilityAsyncAppPersistence(sqlite);
+  const db = createSqliteAsyncAppPersistence(sqlite);
   try {
+    await db.migrate(
+      composed.entityPersistence,
+      !composed.hasSyncContributions
+        ? undefined
+        : createContractRegistry(composed.registryConfiguration),
+    );
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, composed.entityPersistence),
       mockOutbound: config.mockOutbound,

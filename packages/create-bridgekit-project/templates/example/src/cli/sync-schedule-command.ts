@@ -46,7 +46,7 @@ export async function assertSyncProcessRegistered(
   appDatabase: SyncScheduleCommandInput['appDatabase'],
   processName: string,
 ): Promise<void> {
-  const persistence = openSyncPersistence({
+  const persistence = await openSyncPersistence({
     ...appDatabase,
     readonly: true,
   });
@@ -67,7 +67,7 @@ export async function executeSyncScheduleCommand(
       error: 'schedule disable requires --confirm',
     }).parse(input.confirmed);
   }
-  const persistence = openSyncPersistence({
+  const persistence = await openSyncPersistence({
     ...input.appDatabase,
     readonly: command === 'inspect',
   });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  createSqliteAsyncAppPersistence,
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../../../../../../packages/engine/src/persistence/database.js';
@@ -19,14 +20,21 @@ import {
   bridgekitSystemContribution,
 } from '../../contribution.js';
 
-function initializeDatabase(dbPath?: string): DatabaseConnection {
-  return initializeDatabaseWithContribution(
+async function initializeDatabase(
+  dbPath?: string,
+): Promise<DatabaseConnection> {
+  const database = initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
     (context) =>
       bridgekitSystemContribution.syncPersistenceContributions!(context),
   );
+  await createSqliteAsyncAppPersistence(database).migrate(
+    personEmployeeEntityPersistence,
+    getPersonEmployeeRegistry(),
+  );
+  return database;
 }
 
 function insertReconciliationFixture(
@@ -180,8 +188,8 @@ function createEmployeeReconciliationProcess(
 describe('employee reconciliation process', () => {
   let appDb: DatabaseConnection;
 
-  beforeEach(() => {
-    appDb = initializeDatabase(':memory:');
+  beforeEach(async () => {
+    appDb = await initializeDatabase(':memory:');
     insertReconciliationFixture(appDb);
   });
 

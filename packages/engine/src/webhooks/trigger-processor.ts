@@ -21,9 +21,9 @@ import {
   type ActionOperationRegistry,
 } from '../contracts/action-operation.js';
 import {
-  emptyEntityPersistenceContribution,
+  emptyAsyncEntityPersistenceContribution,
   EntityPersistenceRegistry,
-  type EntityPersistenceContribution,
+  type AsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
 
@@ -42,7 +42,7 @@ export interface TriggerProcessorOptions {
   now?: () => Date;
   processReactionRegistry: ProcessReactionRegistry;
   operationRegistry: ActionOperationRegistry;
-  entityPersistence?: EntityPersistenceContribution;
+  entityPersistence?: AsyncEntityPersistenceContribution;
 }
 
 function hasExec(
@@ -94,7 +94,7 @@ export class TriggerProcessor {
     this.now = options.now ?? (() => new Date());
     this.operationRegistry = options.operationRegistry;
     this.entityPersistence = new EntityPersistenceRegistry(
-      options.entityPersistence ?? emptyEntityPersistenceContribution,
+      options.entityPersistence ?? emptyAsyncEntityPersistenceContribution,
     );
   }
 

@@ -13,7 +13,7 @@ import {
 } from '../../../../packages/engine/src/persistence/database.js';
 import { AppDatabaseClient } from '../../../../packages/engine/src/webhooks/app-client.js';
 import {
-  createCompatibilityAsyncAppPersistence,
+  createSqliteAsyncAppPersistence,
 } from '../../../../packages/engine/src/persistence/database.js';
 import { DeduplicationEngine } from '../../../../packages/engine/src/webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../../../../packages/engine/src/webhooks/handler.js';
@@ -45,12 +45,21 @@ const inMemoryRegistry = {
 const runtimes: BootstrapContext[] = [];
 const temporaryDirectories: string[] = [];
 
-function initializeDatabase(dbPath?: string): DatabaseConnection {
-  return initializeDatabaseWithContribution(
-    dbPath,
+async function initializeDatabase(
+  dbPath?: string,
+): Promise<DatabaseConnection> {
+  const database = initializeDatabaseWithContribution(
+    dbPath ?? ':memory:',
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
+    {},
+    false,
   );
+  await createSqliteAsyncAppPersistence(database).migrate(
+    personEmployeeEntityPersistence,
+    getPersonEmployeeRegistry(),
+  );
+  return database;
 }
 
 afterEach(() => {
@@ -86,9 +95,9 @@ function isClosableConnection(
 
 describe('bootstrap integration', () => {
   it('materializes Client entities through the async persistence seam', async () => {
-    const database = initializeDatabase();
+    const database = await initializeDatabase();
     const persistence =
-      createCompatibilityAsyncAppPersistence(database);
+      createSqliteAsyncAppPersistence(database);
     const registry = new (
       await import(
         '../../../../packages/engine/src/contracts/entity-persistence.js'
@@ -131,7 +140,7 @@ describe('bootstrap integration', () => {
       registry,
     );
     const persistence =
-      createCompatibilityAsyncAppPersistence(database);
+      createSqliteAsyncAppPersistence(database);
     const { createAsyncEntityPersistenceContribution } = await import(
       '../../../../packages/engine/src/contracts/entity-persistence.js'
     );
@@ -449,7 +458,7 @@ describe('bootstrap integration', () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-bootstrap-'));
     temporaryDirectories.push(directory);
     const appPath = path.join(directory, 'drifted-app.db');
-    initializeDatabase(appPath).close();
+    (await initializeDatabase(appPath)).close();
 
     const drifted = new Database(appPath);
     drifted.pragma('foreign_keys = OFF');
@@ -499,7 +508,7 @@ describe('bootstrap integration', () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-bootstrap-'));
     temporaryDirectories.push(directory);
     const appPath = path.join(directory, 'typed-app.db');
-    initializeDatabase(appPath).close();
+    (await initializeDatabase(appPath)).close();
 
     const drifted = new Database(appPath);
     drifted.pragma('foreign_keys = OFF');

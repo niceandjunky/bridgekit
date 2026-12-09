@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
-import { initializeDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
+import {
+  createSqliteAsyncAppPersistence,
+  initializeDatabase,
+} from '../../../../../../packages/engine/src/persistence/database.js';
 import {
   SyncBootstrapOperatorService,
 } from '../../../../../../packages/engine/src/sync/bootstrap-operator.js';
@@ -29,7 +32,7 @@ describe('bootstrap review', () => {
     }
   });
 
-  function createDatabase(): DatabaseConnection {
+  async function createDatabase(): Promise<DatabaseConnection> {
     const contributions = {};
     const database = initializeDatabase(
       ':memory:',
@@ -41,6 +44,10 @@ describe('bootstrap review', () => {
       bootstrapActivation:
         createEmployeeBootstrapActivationContribution(database.syncContext),
     });
+    await createSqliteAsyncAppPersistence(database).migrate(
+      personEmployeeEntityPersistence,
+      getPersonEmployeeRegistry(),
+    );
     databases.push(database);
     return database;
   }
@@ -68,7 +75,7 @@ describe('bootstrap review', () => {
   }
 
   it('atomically approves an exact generated-record mapping with an audit trail', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
       hrEmployeeSource: {
@@ -148,7 +155,7 @@ describe('bootstrap review', () => {
   });
 
   it('records a rejected pairing without approving a business-key mapping', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
       hrEmployeeSource: {
@@ -211,7 +218,7 @@ describe('bootstrap review', () => {
   });
 
   it('classifies Learning-only evidence as unmanaged without losing staleness', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
       hrEmployeeSource: {
@@ -316,7 +323,7 @@ describe('bootstrap review', () => {
   });
 
   it('refreshes HR independently and invalidates only the snapshot approval', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const initial = await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: 'refreshable-bootstrap',
@@ -475,7 +482,7 @@ describe('bootstrap review', () => {
   });
 
   it('uses the matched source payload when a target ID collides with another source ID', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const initial = await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: 'target-id-collision-bootstrap',
@@ -663,7 +670,7 @@ describe('bootstrap review', () => {
   });
 
   it('refreshes Learning independently without repolling HR', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const initial = await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: 'target-refresh-bootstrap',
@@ -740,7 +747,7 @@ describe('bootstrap review', () => {
   });
 
   it('keeps exact-snapshot approval valid across a bootstrap retry', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const options = {
       appDatabase: database,
       bootstrapRunId: 'exact-retry-bootstrap',
@@ -810,7 +817,7 @@ describe('bootstrap review', () => {
   });
 
   it('rejects decisions submitted for a superseded Bootstrap run', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const historical = await runEmployeeBootstrap({
       appDatabase: database,
       bootstrapRunId: 'historical-reviewable-run',
@@ -888,7 +895,7 @@ describe('bootstrap review', () => {
   });
 
   it('retains all pairing decisions for one multi-candidate HR record', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
       hrEmployeeSource: {
@@ -1056,7 +1063,7 @@ describe('bootstrap review', () => {
   });
 
   it('blocks final activation until reviews, exact snapshots, and freshness are valid', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
       hrEmployeeSource: {
