@@ -6,7 +6,10 @@
  * Prevents duplicate Trigger records from retries or accidental webhook duplicates.
  */
 
-import type { AppPersistence } from '../persistence/database.js';
+import type {
+  AppPersistence,
+  AsyncAppPersistence,
+} from '../persistence/database.js';
 
 export class DeduplicationError extends Error {
   constructor(message: string) {
@@ -21,6 +24,11 @@ export interface DedupResult {
   sourceId: string;
 }
 
+type PersistenceResult<
+  Database extends AppPersistence | AsyncAppPersistence,
+  Result,
+> = Database extends AsyncAppPersistence ? Promise<Result> : Result;
+
 export class DeduplicationEngine {
   private ttlMs = 3600000; // 1 hour (3600000 ms)
 
@@ -33,21 +41,29 @@ export class DeduplicationEngine {
    * @returns DedupResult with isDuplicate flag
    * @throws DeduplicationError on database errors
    */
-  checkDup(
-    db: AppPersistence,
+  checkDup<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     sourceSystem: string,
     sourceId: string
-  ): DedupResult {
+  ): PersistenceResult<Database, DedupResult> {
     try {
+      const duplicate = db.isDuplicate(sourceSystem, sourceId, this.ttlMs);
+      if (isPromiseLike(duplicate)) {
+        return duplicate.then((isDuplicate) => ({
+          isDuplicate,
+          sourceSystem,
+          sourceId,
+        })).catch((error: unknown) => {
+          throw this.checkError(error);
+        }) as PersistenceResult<Database, DedupResult>;
+      }
       return {
-        isDuplicate: db.isDuplicate(sourceSystem, sourceId, this.ttlMs),
+        isDuplicate: duplicate,
         sourceSystem,
         sourceId,
-      };
+      } as PersistenceResult<Database, DedupResult>;
     } catch (error) {
-      throw new DeduplicationError(
-        `Failed to check deduplication: ${error instanceof Error ? error.message : String(error)}`
-      );
+      throw this.checkError(error);
     }
   }
 
@@ -59,17 +75,41 @@ export class DeduplicationEngine {
    * @param sourceId - The source event ID
    * @throws DeduplicationError on database errors
    */
-  addToCache(
-    db: AppPersistence,
+  addToCache<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     sourceSystem: string,
     sourceId: string
-  ): void {
+  ): PersistenceResult<Database, void> {
     try {
-      db.cacheEvent(sourceSystem, sourceId);
+      const cached = db.cacheEvent(sourceSystem, sourceId);
+      if (isPromiseLike(cached)) {
+        return cached.catch((error: unknown) => {
+          throw this.cacheError(error);
+        }) as PersistenceResult<Database, void>;
+      }
+      return undefined as PersistenceResult<Database, void>;
     } catch (error) {
-      throw new DeduplicationError(
-        `Failed to add to dedup cache: ${error instanceof Error ? error.message : String(error)}`
-      );
+      throw this.cacheError(error);
     }
   }
+
+  private checkError(error: unknown): DeduplicationError {
+    return new DeduplicationError(
+      `Failed to check deduplication: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  private cacheError(error: unknown): DeduplicationError {
+    return new DeduplicationError(
+      `Failed to add to dedup cache: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
+function isPromiseLike<Result>(
+  value: Result | Promise<Result>,
+): value is Promise<Result> {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as Promise<Result>).then === 'function';
 }

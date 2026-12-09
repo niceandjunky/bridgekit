@@ -593,7 +593,7 @@ export async function runSyncCli(
   try {
     const appDatabaseOptions = resolveAppDatabaseOptions(environment);
     if (group === 'schedule') {
-      const output = executeSyncScheduleCommand({
+      const output = await executeSyncScheduleCommand({
         command,
         processName: selectedProcess,
         appDatabase: appDatabaseOptions,
@@ -609,7 +609,7 @@ export async function runSyncCli(
       );
       return 0;
     }
-    assertSyncProcessRegistered(appDatabaseOptions, selectedProcess);
+    await assertSyncProcessRegistered(appDatabaseOptions, selectedProcess);
     const selectedRun = selectedRunOptionsSchema.parse({
       bootstrapRunId,
       revision,
@@ -627,7 +627,7 @@ export async function runSyncCli(
       const persistence = openSyncPersistence(appDatabaseOptions);
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        const started = requireCliOperatorResult(service.execute({
+        const started = requireCliOperatorResult(await service.execute({
           kind: 'START',
           processName: selectedProcess,
           ...selectedCommandOptions,
@@ -646,7 +646,7 @@ export async function runSyncCli(
         );
         return 0;
       } finally {
-        persistence.close();
+        await persistence.close();
       }
     }
     if (command === 'apply') {
@@ -670,7 +670,7 @@ export async function runSyncCli(
       );
       try {
         const service = new SyncBootstrapOperatorService(persistence);
-        const result = requireCliOperatorResult(service.execute({
+        const result = requireCliOperatorResult(await service.execute({
           kind: 'ACTIVATE',
           processName: selectedProcess,
           input,
@@ -686,7 +686,7 @@ export async function runSyncCli(
         );
         return 0;
       } finally {
-        persistence.close();
+        await persistence.close();
       }
     }
     if (command === 'approve' ||
@@ -729,7 +729,7 @@ export async function runSyncCli(
         let reviewResult: BootstrapMappingDecisionResult | undefined;
         if (parsedReview.kind === 'classification') {
           const input = parsedReview.input;
-          const result = requireCliOperatorResult(service.execute({
+          const result = requireCliOperatorResult(await service.execute({
             kind: 'CLASSIFY_TARGET_ONLY',
             processName: selectedProcess,
             input,
@@ -739,7 +739,7 @@ export async function runSyncCli(
           cases = result.cases;
         } else {
           const input = parsedReview.input;
-          const result = requireCliOperatorResult(service.execute({
+          const result = requireCliOperatorResult(await service.execute({
             kind: command === 'approve'
               ? 'APPROVE_PAIRING'
               : 'REJECT_PAIRING',
@@ -792,7 +792,7 @@ export async function runSyncCli(
         );
         return 0;
       } finally {
-        persistence.close();
+        await persistence.close();
       }
     }
     if (command === 'refresh') {
@@ -834,7 +834,7 @@ export async function runSyncCli(
         );
         return 0;
       } finally {
-        persistence.close();
+        await persistence.close();
       }
     }
     const persistence = openSyncPersistence(
@@ -848,7 +848,7 @@ export async function runSyncCli(
     try {
       const service = new SyncBootstrapOperatorService(persistence);
       if (command === 'status') {
-        const result = requireCliOperatorResult(service.execute({
+        const result = requireCliOperatorResult(await service.execute({
           kind: 'STATUS',
           processName: selectedProcess,
           ...selectedRunOptions,
@@ -863,7 +863,7 @@ export async function runSyncCli(
           formatBootstrapStatus(presented),
         );
       } else {
-        const result = requireCliOperatorResult(service.execute({
+        const result = requireCliOperatorResult(await service.execute({
           kind: 'CASES',
           processName: selectedProcess,
           ...selectedRunOptions,
@@ -879,7 +879,7 @@ export async function runSyncCli(
       }
       return 0;
     } finally {
-      persistence.close();
+      await persistence.close();
     }
   } catch (error) {
     emitFailure(

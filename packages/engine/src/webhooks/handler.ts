@@ -15,7 +15,10 @@
  */
 
 import { randomUUID } from 'crypto';
-import type { AppPersistence } from '../persistence/database.js';
+import type {
+  AppPersistence,
+  AsyncAppPersistence,
+} from '../persistence/database.js';
 import { validateHMACSignature } from './hmac.js';
 import { PayloadValidator, ValidationError } from './payload-validator.js';
 import { DeduplicationEngine } from './deduplication-engine.js';
@@ -33,7 +36,7 @@ export interface WebhookResult {
 
 export class WebhookHandler {
   constructor(
-    private db: AppPersistence,
+    private db: AppPersistence | AsyncAppPersistence,
     private config: WebhookHandlerConfig,
     private validator: PayloadValidator,
     private deduplicationEngine: DeduplicationEngine,
@@ -85,7 +88,11 @@ export class WebhookHandler {
 
     // 3. Extract dedup key and check for duplicates
     const sourceId = validatedPayload.id;
-    const dedupResult = this.deduplicationEngine.checkDup(this.db, system, sourceId);
+    const dedupResult = await this.deduplicationEngine.checkDup(
+      this.db,
+      system,
+      sourceId,
+    );
 
     if (dedupResult.isDuplicate) {
       return { transactionId: 'duplicate', statusCode: 202 };
@@ -93,7 +100,7 @@ export class WebhookHandler {
 
     // 4. Generate transaction ID and log trigger
     const transactionId = randomUUID();
-    this.tarLogger.logTrigger(
+    await this.tarLogger.logTrigger(
       this.db,
       transactionId,
       system,
@@ -103,7 +110,7 @@ export class WebhookHandler {
     );
 
     // 5. Add to dedup cache
-    this.deduplicationEngine.addToCache(this.db, system, sourceId);
+    await this.deduplicationEngine.addToCache(this.db, system, sourceId);
 
     return { transactionId, statusCode: 202 };
   }

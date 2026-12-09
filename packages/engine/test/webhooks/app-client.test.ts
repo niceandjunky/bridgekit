@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
+  type AsyncAppPersistence,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
 import {
@@ -112,6 +113,28 @@ describe('MockAppClient', () => {
 });
 
 describe('AppDatabaseClient errors', () => {
+  it('classifies asynchronous persistence failures', async () => {
+    const database = {
+      async replaceMapping() {
+        await Promise.resolve();
+        throw Object.assign(new Error('database unavailable'), {
+          code: 'DATABASE_UNAVAILABLE',
+        });
+      },
+    } as unknown as AsyncAppPersistence;
+    const client = new AppDatabaseClient(database);
+
+    const error = await client
+      .replaceMapping('entity-profile', 'profile-123', 'destination', '12')
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(AppClientError);
+    expect(error).toMatchObject({
+      operation: 'replaceMapping',
+      reason: 'DATABASE_UNAVAILABLE',
+    });
+  });
+
   it('classifies unreadable mappings as DATABASE_UNAVAILABLE', async () => {
     const database = initializeDatabase(':memory:');
 

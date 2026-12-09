@@ -8,6 +8,7 @@ import { randomUUID } from 'crypto';
 import { TARLogger, TriggerLogError } from '../../src/webhooks/tar-logger.js';
 import {
   initializeDatabase,
+  type AsyncAppPersistence,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
 
@@ -38,6 +39,38 @@ describe('TARLogger', () => {
   }
 
   describe('logTrigger()', () => {
+    it('waits for asynchronous Trigger persistence to complete', async () => {
+      let releasePersistence: (() => void) | undefined;
+      const persistenceBlocked = new Promise<void>((resolve) => {
+        releasePersistence = resolve;
+      });
+      let persisted = false;
+      const persistence = {
+        tar: {
+          async logTrigger() {
+            await persistenceBlocked;
+            persisted = true;
+          },
+        },
+      } as unknown as AsyncAppPersistence;
+
+      const operation = logger.logTrigger(
+        persistence,
+        randomUUID(),
+        'source',
+        'new-record',
+        'rec-123',
+        {},
+      );
+
+      expect(operation).toBeInstanceOf(Promise);
+      await Promise.resolve();
+      expect(persisted).toBe(false);
+      releasePersistence?.();
+      await operation;
+      expect(persisted).toBe(true);
+    });
+
     it('inserts trigger record', () => {
       const transactionId = randomUUID();
       const payload = {
@@ -73,7 +106,14 @@ describe('TARLogger', () => {
       closedDb.close();
 
       expect(() =>
-        logger.logTrigger(closedDb, randomUUID(), 'source', 'event', 'id', {})
+        logger.logTrigger(
+          closedDb,
+          randomUUID(),
+          'source',
+          'event',
+          'id',
+          {},
+        ),
       ).toThrow(TriggerLogError);
     });
   });

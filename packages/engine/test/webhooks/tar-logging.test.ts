@@ -197,6 +197,27 @@ describe('TAR Logging', () => {
   }
 
   describe('TAR sequence', () => {
+    it('waits for durable Trigger persistence before accepting', async () => {
+      let releasePersistence: (() => void) | undefined;
+      const persistenceBlocked = new Promise<void>((resolve) => {
+        releasePersistence = resolve;
+      });
+      vi.spyOn(TARLogger.prototype, 'logTrigger').mockImplementationOnce(
+        async () => persistenceBlocked,
+      );
+
+      let settled = false;
+      const ingestion = ingest(createValidCloudEvent()).then((result) => {
+        settled = true;
+        return result;
+      });
+
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      releasePersistence?.();
+      await expect(ingestion).resolves.toMatchObject({ statusCode: 202 });
+    });
+
     it('should log Trigger -> Action -> Result in correct order', async () => {
       const ingested = await ingest(createValidCloudEvent());
 
