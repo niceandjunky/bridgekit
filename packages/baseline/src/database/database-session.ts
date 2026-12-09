@@ -107,19 +107,117 @@ export function closedDatabaseError(): DatabaseAdapterError {
 }
 
 export function isDatabaseMutation(sql: string): boolean {
-  const statement = sql
-    .replace(/\/\*[\s\S]*?\*\//gu, ' ')
-    .replace(/--[^\r\n]*(?:\r?\n|$)/gu, ' ')
-    .replace(/#[^\r\n]*(?:\r?\n|$)/gu, ' ')
-    .trim();
-  if (
-    /^(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CALL|CREATE|ALTER|DROP|TRUNCATE|COMMIT)\b/iu
-      .test(statement)
-  ) {
+  const words = topLevelSqlWords(sql);
+  const first = words[0];
+  if (first === undefined) {
+    return false;
+  }
+  if (databaseMutationWords.has(first)) {
     return true;
   }
-  return /^(?:WITH|EXPLAIN)\b/iu.test(statement)
-    && /\b(?:INSERT|UPDATE|DELETE|REPLACE|MERGE)\b/iu.test(statement);
+  if (first === 'WITH') {
+    return words.slice(1).some((word) =>
+      databaseMutationWords.has(word) && word !== 'CREATE' && word !== 'COMMIT');
+  }
+  if (first !== 'EXPLAIN') {
+    return false;
+  }
+  const allWords = sqlWords(sql, true);
+  return allWords.includes('ANALYZE')
+    && allWords.slice(1).some((word) => databaseMutationWords.has(word));
+}
+
+const databaseMutationWords = new Set([
+  'ALTER',
+  'CALL',
+  'COMMIT',
+  'CREATE',
+  'DELETE',
+  'DROP',
+  'INSERT',
+  'MERGE',
+  'REPLACE',
+  'TRUNCATE',
+  'UPDATE',
+]);
+
+function topLevelSqlWords(sql: string): string[] {
+  return sqlWords(sql, false);
+}
+
+function sqlWords(sql: string, includeNested: boolean): string[] {
+  const words: string[] = [];
+  let depth = 0;
+  let index = 0;
+  while (index < sql.length) {
+    const character = sql[index];
+    const next = sql[index + 1];
+    if (character === '-' && next === '-') {
+      index = skipLine(sql, index + 2);
+    } else if (character === '#') {
+      index = skipLine(sql, index + 1);
+    } else if (character === '/' && next === '*') {
+      index = skipBlockComment(sql, index + 2);
+    } else if (
+      character === "'"
+      || character === '"'
+      || character === '`'
+    ) {
+      index = skipQuoted(sql, index + 1, character);
+    } else if (character === '(') {
+      depth += 1;
+      index += 1;
+    } else if (character === ')') {
+      depth = Math.max(0, depth - 1);
+      index += 1;
+    } else if ((includeNested || depth === 0) && isWordStart(character)) {
+      const start = index;
+      index += 1;
+      while (index < sql.length && isWordPart(sql[index])) {
+        index += 1;
+      }
+      words.push(sql.slice(start, index).toUpperCase());
+    } else {
+      index += 1;
+    }
+  }
+  return words;
+}
+
+function skipLine(sql: string, index: number): number {
+  const end = sql.indexOf('\n', index);
+  return end === -1 ? sql.length : end + 1;
+}
+
+function skipBlockComment(sql: string, index: number): number {
+  const end = sql.indexOf('*/', index);
+  return end === -1 ? sql.length : end + 2;
+}
+
+function skipQuoted(sql: string, index: number, quote: string): number {
+  while (index < sql.length) {
+    if (sql[index] === quote) {
+      if (sql[index + 1] === quote) {
+        index += 2;
+        continue;
+      }
+      return index + 1;
+    }
+    if (sql[index] === '\\') {
+      index += 2;
+    } else {
+      index += 1;
+    }
+  }
+  return sql.length;
+}
+
+function isWordStart(character: string | undefined): boolean {
+  return character !== undefined && /[A-Z_a-z]/u.test(character);
+}
+
+function isWordPart(character: string | undefined): boolean {
+  return character !== undefined && /[0-9A-Z_a-z$]/u.test(character);
 }
 
 export function normalizeDatabaseValue(value: unknown): unknown {

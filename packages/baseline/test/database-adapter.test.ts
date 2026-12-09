@@ -368,7 +368,18 @@ describe('Database Adapters', () => {
     );
   });
 
-  it('marks commented CTE mutations as ambiguous after connection loss', async () => {
+  it.each([
+    `
+      /* transaction update */
+      WITH selected AS (
+        SELECT id FROM records WHERE active = 0
+      )
+      UPDATE records
+      JOIN selected ON selected.id = records.id
+      SET records.active = 1
+    `,
+    'EXPLAIN (ANALYZE TRUE) UPDATE records SET active = 1',
+  ])('marks executable mutations as ambiguous after connection loss', async (sql) => {
     const execute = vi.fn().mockRejectedValue({
       code: 'PROTOCOL_CONNECTION_LOST',
       message: 'connection lost',
@@ -396,18 +407,51 @@ describe('Database Adapters', () => {
     });
     sessions.push(session);
 
-    await expect(session.execute(`
-      /* transaction update */
-      WITH selected AS (
-        SELECT id FROM records WHERE active = 0
-      )
-      UPDATE records
-      JOIN selected ON selected.id = records.id
-      SET records.active = 1
-    `)).rejects.toMatchObject({
+    await expect(session.execute(sql)).rejects.toMatchObject({
       kind: 'connection_lost',
       retryable: true,
       ambiguous: true,
+    });
+  });
+
+  it.each([
+    `WITH selected AS (
+       SELECT 'UPDATE' AS operation
+     )
+     SELECT * FROM selected`,
+    'EXPLAIN UPDATE records SET active = 1',
+  ])('does not mark a read-only statement as ambiguous', async (sql) => {
+    const execute = vi.fn().mockRejectedValue({
+      code: 'PROTOCOL_CONNECTION_LOST',
+      message: 'connection lost',
+    });
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn().mockResolvedValue({
+        execute,
+        release: vi.fn(),
+      }),
+      end: vi.fn().mockResolvedValue(undefined),
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mysql',
+      connectionString:
+        'mysql://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    await expect(session.execute(sql)).rejects.toMatchObject({
+      kind: 'connection_lost',
+      retryable: true,
+      ambiguous: false,
     });
   });
 
