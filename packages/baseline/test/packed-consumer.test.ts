@@ -41,9 +41,11 @@ const engineArchive = path.join(
 );
 const publicRuntimeExports = [
   'ApiDriver',
+  'DatabaseAdapterError',
   'SqliteDriver',
   'classifyHttpStatus',
   'classifySqliteFailure',
+  'createDatabaseAdapter',
   'extractApiRetryHint',
   'isSuccessHttpStatus',
   'nextLinkPagination',
@@ -107,6 +109,7 @@ beforeAll(() => {
     import {
       ApiDriver,
       classifyHttpStatus,
+      createDatabaseAdapter,
       staticBearerAuthentication,
       type ApiResponse,
     } from '@niceandjunky/bridgekit-baseline';
@@ -118,7 +121,26 @@ beforeAll(() => {
     });
     const response: ApiResponse<{ mock: boolean }> =
       await driver.request<{ mock: boolean }>({ path: '/records' });
-    console.log(classifyHttpStatus(response.httpStatus), response.body.mock);
+    const database = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString: ':memory:',
+    });
+    await database.execute('CREATE TABLE records (active BOOLEAN)');
+    await database.execute(
+      'INSERT INTO records (active) VALUES (?)',
+      [true],
+    );
+    const records = await database.execute<{ active: boolean }>(
+      'SELECT active FROM records',
+    );
+    const health = await database.health();
+    await database.close();
+    console.log(
+      classifyHttpStatus(response.httpStatus),
+      response.body.mock,
+      records.rows[0]?.active,
+      health.healthy,
+    );
   `);
   writeFileSync(path.join(temporaryRoot, 'tsconfig.json'), JSON.stringify({
     compilerOptions: {
@@ -196,7 +218,7 @@ describe('packed Baseline package', () => {
       timeout: 60_000,
     });
 
-    expect(output.trim()).toBe('success true');
+    expect(output.trim()).toBe('success true true true');
     expect(JSON.parse(exportNames) as unknown).toEqual(
       publicRuntimeExports.sort(),
     );

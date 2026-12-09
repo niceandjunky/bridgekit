@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: Apache-2.0
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import {
+  createDatabaseAdapter,
+  DatabaseAdapterError,
+  type DatabaseSession,
+} from '../src/index.js';
+
+const mysqlDriver = vi.hoisted(() => ({
+  createPool: vi.fn(),
+}));
+const postgresDriver = vi.hoisted(() => ({
+  Pool: vi.fn(),
+}));
+const tlsFiles = vi.hoisted(() => ({
+  readFile: vi.fn(),
+}));
+
+vi.mock('mysql2/promise', () => ({
+  createPool: mysqlDriver.createPool,
+}));
+vi.mock('pg', () => ({
+  Pool: postgresDriver.Pool,
+}));
+vi.mock('node:fs/promises', () => ({
+  readFile: tlsFiles.readFile,
+}));
+
+describe('Database Adapters', () => {
+  const sessions: DatabaseSession[] = [];
+
+  beforeEach(() => {
+    mysqlDriver.createPool.mockReset();
+    postgresDriver.Pool.mockReset();
+    tlsFiles.readFile.mockReset();
+  });
+
+  afterEach(async () => {
+    await Promise.all(sessions.splice(0).map((session) => session.close()));
+  });
+
+  it('normalizes SQLite query values through the shared session', async () => {
+    const session = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString: ':memory:',
+    });
+    sessions.push(session);
+
+    await session.execute(`
+      CREATE TABLE records (
+        id INTEGER PRIMARY KEY,
+        active BOOLEAN NOT NULL,
+        metadata JSON,
+        created_at DATETIME NOT NULL
+      )
+    `);
+    const inserted = await session.execute(
+      `INSERT INTO records (active, metadata, created_at)
+       VALUES (?, ?, ?)`,
+      [true, { source: 'test' }, new Date('2026-02-03T04:05:06Z')],
+    );
+    const records = await session.execute<{
+      id: number;
+      active: boolean;
+      metadata: { source: string };
+      created_at: string;
+    }>(
+      'SELECT id, active, metadata, created_at FROM records',
+    );
+
+    expect(session.dialect).toBe('sqlite');
+    expect(inserted).toEqual({
+      rows: [],
+      affectedRows: 1,
+    });
+    expect(records).toEqual({
+      rows: [{
+        id: 1,
+        active: true,
+        metadata: { source: 'test' },
+        created_at: '2026-02-03T04:05:06.000Z',
+      }],
+      affectedRows: 0,
+    });
+  });
+
+  it.each(['mysql', 'mariadb'] as const)(
+    'reuses the shared pooled session implementation for %s',
+    async (dialect) => {
+      const execute = vi.fn().mockResolvedValue([
+        [{
+          active: 1,
+          metadata: '{"source":"test"}',
+          created_at: '2026-02-03 04:05:06',
+        }],
+        [
+          { name: 'active', typeName: 'TINY', columnLength: 1 },
+          { name: 'metadata', typeName: 'JSON' },
+          { name: 'created_at', typeName: 'DATETIME' },
+        ],
+      ]);
+      const end = vi.fn().mockResolvedValue(undefined);
+      mysqlDriver.createPool.mockReturnValue({
+        getConnection: vi.fn().mockResolvedValue({
+          execute,
+          release: vi.fn(),
+        }),
+        end,
+      });
+      const session = await createDatabaseAdapter({
+        type: dialect,
+        connectionString:
+          `${dialect}://test-user:test-password@database.example.test/bridgekit`,
+        tls: {
+          enabled: false,
+          rejectUnauthorized: true,
+        },
+        pool: {
+          maxConnections: 4,
+          acquisitionTimeoutMs: 250,
+          idleTimeoutMs: 500,
+        },
+      });
+      sessions.push(session);
+
+      const first = await session.execute('SELECT * FROM records');
+      const second = await session.execute('SELECT * FROM records');
+
+      expect(session.dialect).toBe(dialect);
+      expect(first).toEqual({
+        rows: [{
+          active: true,
+          metadata: { source: 'test' },
+          created_at: '2026-02-03T04:05:06.000Z',
+        }],
+        affectedRows: 0,
+      });
+      expect(second).toEqual(first);
+      expect(mysqlDriver.createPool).toHaveBeenCalledTimes(1);
+      expect(mysqlDriver.createPool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionLimit: 4,
+          idleTimeout: 500,
+          connectTimeout: 250,
+          host: 'database.example.test',
+          user: 'test-user',
+          database: 'bridgekit',
+        }),
+      );
+    },
+  );
+
+  it('normalizes PostgreSQL rows through its bounded pool', async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [{
+        active: true,
+        metadata: { source: 'test' },
+        created_at: new Date('2026-02-03T04:05:06Z'),
+        optional: null,
+      }],
+      rowCount: 1,
+    });
+    const end = vi.fn().mockResolvedValue(undefined);
+    postgresDriver.Pool.mockImplementation(function createPool() {
+      return {
+        connect: vi.fn().mockResolvedValue({
+          query,
+          release: vi.fn(),
+        }),
+        query,
+        end,
+      };
+    });
+    const session = await createDatabaseAdapter({
+      type: 'postgres',
+      connectionString:
+        'postgres://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 4,
+        acquisitionTimeoutMs: 250,
+        idleTimeoutMs: 500,
+      },
+    });
+    sessions.push(session);
+
+    const result = await session.execute(
+      'SELECT * FROM records WHERE active = $1',
+      [true],
+    );
+
+    expect(session.dialect).toBe('postgres');
+    expect(result).toEqual({
+      rows: [{
+        active: true,
+        metadata: { source: 'test' },
+        created_at: '2026-02-03T04:05:06.000Z',
+        optional: null,
+      }],
+      affectedRows: 0,
+    });
+    expect(postgresDriver.Pool).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(
+      'SELECT * FROM records WHERE active = $1',
+      [true],
+    );
+    expect(postgresDriver.Pool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        max: 4,
+        connectionTimeoutMillis: 250,
+        idleTimeoutMillis: 500,
+        host: 'database.example.test',
+        user: 'test-user',
+        database: 'bridgekit',
+      }),
+    );
+  });
+
+  it('commits and rolls back SQLite transactions through the session seam', async () => {
+    const session = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString: ':memory:',
+    });
+    sessions.push(session);
+    await session.execute('CREATE TABLE records (id INTEGER PRIMARY KEY)');
+    await session.transaction(async (transaction) => {
+      await transaction.execute('INSERT INTO records (id) VALUES (?)', [1]);
+    });
+
+    await expect(session.transaction(async (transaction) => {
+      await transaction.execute('INSERT INTO records (id) VALUES (?)', [2]);
+      throw new Error('reject transaction');
+    })).rejects.toThrow('reject transaction');
+
+    await expect(session.execute('SELECT id FROM records ORDER BY id'))
+      .resolves.toEqual({
+        rows: [{ id: 1 }],
+        affectedRows: 0,
+      });
+  });
+
+  it('reports health and rejects new work after closing', async () => {
+    const session = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString: ':memory:',
+    });
+    sessions.push(session);
+
+    await expect(session.health()).resolves.toEqual({
+      dialect: 'sqlite',
+      healthy: true,
+    });
+    await session.close();
+    await expect(session.close()).resolves.toBeUndefined();
+    await expect(session.execute('SELECT 1')).rejects.toMatchObject({
+      kind: 'operation',
+      retryable: false,
+      ambiguous: false,
+      detail: 'Database session is closed',
+    });
+  });
+
+  it.each([
+    ['ER_ACCESS_DENIED_ERROR', 'authentication', false, false],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', 'tls', false, false],
+    ['ETIMEDOUT', 'timeout', true, true],
+    ['PROTOCOL_CONNECTION_LOST', 'connection_lost', true, true],
+    ['ER_LOCK_DEADLOCK', 'deadlock', true, false],
+    ['ER_DUP_ENTRY', 'constraint', false, false],
+    ['ER_NO_SUCH_TABLE', 'schema', false, false],
+    ['ECONNREFUSED', 'open', true, false],
+    ['ER_BAD_DB_ERROR', 'operation', false, true],
+  ] as const)(
+    'classifies redacted MySQL %s failures as %s',
+    async (code, kind, retryable, ambiguous) => {
+      const secret = 'password=database-secret';
+      const execute = vi.fn().mockRejectedValue({
+        code,
+        message: `driver exposed ${secret}`,
+      });
+      mysqlDriver.createPool.mockReturnValue({
+        getConnection: vi.fn().mockResolvedValue({
+          execute,
+          release: vi.fn(),
+        }),
+        end: vi.fn().mockResolvedValue(undefined),
+      });
+      const session = await createDatabaseAdapter({
+        type: 'mysql',
+        connectionString:
+          'mysql://test-user:database-secret@database.example.test/bridgekit',
+        tls: {
+          enabled: false,
+          rejectUnauthorized: true,
+        },
+        pool: {
+          maxConnections: 2,
+          acquisitionTimeoutMs: 100,
+          idleTimeoutMs: 100,
+        },
+      });
+      sessions.push(session);
+
+      const operation = session.execute('UPDATE records SET active = 1');
+
+      await expect(operation).rejects.toBeInstanceOf(DatabaseAdapterError);
+      await expect(operation).rejects.toMatchObject({
+        kind,
+        retryable,
+        ambiguous,
+      });
+      await expect(operation).rejects.not.toMatchObject({
+        message: expect.stringContaining(secret),
+        detail: expect.stringContaining(secret),
+      });
+    },
+  );
+
+  it('classifies and redacts MySQL connection-acquisition failures', async () => {
+    const secret = 'database-secret';
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn().mockRejectedValue({
+        code: 'ER_ACCESS_DENIED_ERROR',
+        message: `driver exposed ${secret}`,
+      }),
+      end: vi.fn().mockResolvedValue(undefined),
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mysql',
+      connectionString:
+        `mysql://test-user:${secret}@database.example.test/bridgekit`,
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    const operation = session.execute('SELECT 1');
+
+    await expect(operation).rejects.toMatchObject({
+      kind: 'authentication',
+      message: 'Database authentication failed',
+      detail: 'Database authentication failed',
+    });
+    await expect(operation).rejects.not.toHaveProperty(
+      'message',
+      expect.stringContaining(secret),
+    );
+  });
+
+  it('times out MySQL pool acquisition and releases a late connection', async () => {
+    let resolveConnection:
+      | ((connection: { release: () => void }) => void)
+      | undefined;
+    const lateRelease = vi.fn();
+    const pendingConnection = new Promise<{ release: () => void }>(
+      (resolve) => {
+        resolveConnection = resolve;
+      },
+    );
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn().mockReturnValue(pendingConnection),
+      end: vi.fn().mockResolvedValue(undefined),
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mysql',
+      connectionString:
+        'mysql://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 5,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    await expect(session.execute('SELECT 1')).rejects.toMatchObject({
+      kind: 'timeout',
+      retryable: true,
+      ambiguous: false,
+    });
+    resolveConnection?.({ release: lateRelease });
+    await Promise.resolve();
+    expect(lateRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not load TLS files unless TLS is enabled', async () => {
+    const end = vi.fn().mockResolvedValue(undefined);
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn(),
+      end,
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mysql',
+      connectionString:
+        'mysql://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+        caFile: undefined,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    expect(tlsFiles.readFile).not.toHaveBeenCalled();
+  });
+
+  it('loads configured TLS files only through the enabled policy', async () => {
+    const ca = Buffer.from('CA CERTIFICATE');
+    tlsFiles.readFile.mockResolvedValue(ca);
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined),
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mysql',
+      connectionString:
+        'mysql://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: true,
+        rejectUnauthorized: true,
+        caFile: '/credentials/database-ca.pem',
+        serverName: 'database.example.test',
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    expect(tlsFiles.readFile).toHaveBeenCalledTimes(1);
+    expect(tlsFiles.readFile).toHaveBeenCalledWith(
+      '/credentials/database-ca.pem',
+    );
+    expect(mysqlDriver.createPool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ssl: {
+          rejectUnauthorized: true,
+          ca,
+          servername: 'database.example.test',
+        },
+      }),
+    );
+  });
+
+  it('redacts TLS file errors', async () => {
+    const secret = '-----BEGIN PRIVATE KEY-----';
+    tlsFiles.readFile.mockRejectedValue(new Error(
+      `ENOENT /credentials/key.pem containing ${secret}`,
+    ));
+
+    const operation = createDatabaseAdapter({
+      type: 'postgres',
+      connectionString:
+        'postgres://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: true,
+        rejectUnauthorized: true,
+        keyFile: '/credentials/key.pem',
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+
+    await expect(operation).rejects.toMatchObject({
+      kind: 'tls',
+      message: 'Could not load database TLS files',
+      detail: 'Could not load database TLS files',
+    });
+    await expect(operation).rejects.not.toHaveProperty(
+      'message',
+      expect.stringContaining(secret),
+    );
+  });
+
+  it.each([
+    ['28P01', 'authentication', false, false],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', 'tls', false, false],
+    ['57014', 'timeout', true, true],
+    ['08006', 'connection_lost', true, true],
+    ['40P01', 'deadlock', true, false],
+    ['23505', 'constraint', false, false],
+    ['42P01', 'schema', false, false],
+    ['ECONNREFUSED', 'open', true, false],
+    ['XX000', 'operation', false, true],
+  ] as const)(
+    'classifies redacted PostgreSQL %s failures as %s',
+    async (code, kind, retryable, ambiguous) => {
+      const secret = 'password=database-secret';
+      const query = vi.fn().mockRejectedValue({
+        code,
+        message: `driver exposed ${secret}`,
+      });
+      postgresDriver.Pool.mockImplementation(function createPool() {
+        return {
+          query,
+          end: vi.fn().mockResolvedValue(undefined),
+        };
+      });
+      const session = await createDatabaseAdapter({
+        type: 'postgres',
+        connectionString:
+          'postgres://test-user:database-secret@database.example.test/bridgekit',
+        tls: {
+          enabled: false,
+          rejectUnauthorized: true,
+        },
+        pool: {
+          maxConnections: 2,
+          acquisitionTimeoutMs: 100,
+          idleTimeoutMs: 100,
+        },
+      });
+      sessions.push(session);
+
+      const operation = session.execute('UPDATE records SET active = TRUE');
+
+      await expect(operation).rejects.toMatchObject({
+        kind,
+        retryable,
+        ambiguous,
+      });
+      await expect(operation).rejects.not.toHaveProperty(
+        'message',
+        expect.stringContaining(secret),
+      );
+    },
+  );
+
+  it('closes remote pools once and rejects new work', async () => {
+    const end = vi.fn().mockResolvedValue(undefined);
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn(),
+      end,
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mysql',
+      connectionString:
+        'mysql://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    await session.close();
+    await session.close();
+
+    expect(end).toHaveBeenCalledTimes(1);
+    await expect(session.execute('SELECT 1')).rejects.toMatchObject({
+      kind: 'operation',
+      detail: 'Database session is closed',
+    });
+  });
+
+  it('executes MySQL transactions and normalizes affected rows', async () => {
+    const execute = vi.fn().mockResolvedValue([
+      { affectedRows: 2 },
+      [],
+    ]);
+    const connection = {
+      beginTransaction: vi.fn().mockResolvedValue(undefined),
+      execute,
+      commit: vi.fn().mockResolvedValue(undefined),
+      rollback: vi.fn().mockResolvedValue(undefined),
+      release: vi.fn(),
+    };
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn().mockResolvedValue(connection),
+      end: vi.fn().mockResolvedValue(undefined),
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mysql',
+      connectionString:
+        'mysql://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    const result = await session.transaction((transaction) =>
+      transaction.execute('UPDATE records SET active = 1'));
+
+    expect(result).toEqual({
+      rows: [],
+      affectedRows: 2,
+    });
+    expect(connection.beginTransaction).toHaveBeenCalledTimes(1);
+    expect(connection.commit).toHaveBeenCalledTimes(1);
+    expect(connection.rollback).not.toHaveBeenCalled();
+    expect(connection.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('executes PostgreSQL transactions and normalizes affected rows', async () => {
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [], rowCount: null })
+      .mockResolvedValueOnce({ rows: [], rowCount: 2 })
+      .mockResolvedValueOnce({ rows: [], rowCount: null });
+    const client = {
+      query,
+      release: vi.fn(),
+    };
+    postgresDriver.Pool.mockImplementation(function createPool() {
+      return {
+        connect: vi.fn().mockResolvedValue(client),
+        end: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+    const session = await createDatabaseAdapter({
+      type: 'postgres',
+      connectionString:
+        'postgres://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    const result = await session.transaction((transaction) =>
+      transaction.execute('UPDATE records SET active = TRUE'));
+
+    expect(result).toEqual({
+      rows: [],
+      affectedRows: 2,
+    });
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      'BEGIN',
+      'UPDATE records SET active = TRUE',
+      'COMMIT',
+    ]);
+    expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies SQLite constraint and schema failures without raw detail', async () => {
+    const session = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString: ':memory:',
+    });
+    sessions.push(session);
+    await session.execute(
+      'CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT UNIQUE)',
+    );
+    await session.execute(
+      'INSERT INTO records (id, value) VALUES (?, ?)',
+      [1, 'secret-value'],
+    );
+
+    const constraint = session.execute(
+      'INSERT INTO records (id, value) VALUES (?, ?)',
+      [2, 'secret-value'],
+    );
+    await expect(constraint).rejects.toMatchObject({
+      kind: 'constraint',
+      retryable: false,
+      ambiguous: false,
+    });
+    await expect(constraint).rejects.not.toHaveProperty(
+      'detail',
+      expect.stringContaining('secret-value'),
+    );
+
+    await expect(session.execute('SELECT * FROM missing_records'))
+      .rejects.toMatchObject({
+        kind: 'schema',
+        detail: 'SQLite schema or statement is invalid',
+      });
+  });
+
+  it('redacts SQLite open failures', async () => {
+    const connectionString = '/credentials/database-secret/missing.db';
+
+    const operation = createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString,
+    });
+
+    await expect(operation).rejects.toMatchObject({
+      kind: 'open',
+      detail: 'Could not open SQLite database',
+    });
+    await expect(operation).rejects.not.toHaveProperty(
+      'message',
+      expect.stringContaining(connectionString),
+    );
+  });
+});
