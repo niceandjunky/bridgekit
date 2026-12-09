@@ -402,43 +402,80 @@ const tlsFileParameters = {
   certFile: ['cert', 'sslcert', 'ssl-cert'],
   keyFile: ['key', 'sslkey', 'ssl-key'],
 } as const;
+const tlsEnabledParameterSet = new Set<string>(tlsEnabledParameters);
+const tlsVerificationParameterSet = new Set<string>(
+  tlsVerificationParameters,
+);
+const tlsFileParameterFields = new Map(
+  Object.entries(tlsFileParameters)
+    .flatMap(([field, keys]) =>
+      keys.map((key) => [key, field] as const)),
+);
+
+const tlsEnabledValues = new Map<string, boolean>([
+  ['true', true],
+  ['1', true],
+  ['require', true],
+  ['required', true],
+  ['preferred', true],
+  ['verify-ca', true],
+  ['verify-full', true],
+  ['verify_ca', true],
+  ['verify_identity', true],
+  ['false', false],
+  ['0', false],
+  ['disable', false],
+  ['disabled', false],
+]);
+
+const tlsVerificationValues = new Map<string, boolean>([
+  ['true', true],
+  ['1', true],
+  ['verify-full', true],
+  ['verify-ca', true],
+  ['verify_ca', true],
+  ['verify_identity', true],
+  ['false', false],
+  ['0', false],
+  ['require', false],
+  ['required', false],
+  ['preferred', false],
+]);
 
 function validateConnectionStringTlsPolicy(
   parsed: URL,
   tls: DatabaseTlsConfiguration,
   context: z.RefinementCtx,
 ): void {
-  const parameters = new Map(
-    [...parsed.searchParams.entries()]
-      .map(([key, value]) => [key.toLowerCase(), value] as const),
-  );
   let conflicts = false;
-
-  for (const key of tlsEnabledParameters) {
-    const value = parameters.get(key);
-    if (value === undefined) continue;
-    const enabled = parseTlsEnabled(value);
-    if (enabled === undefined || enabled !== tls.enabled) {
-      conflicts = true;
+  for (const [rawKey, value] of parsed.searchParams.entries()) {
+    const key = rawKey.toLowerCase();
+    const normalizedValue = value.toLowerCase();
+    if (tlsEnabledParameterSet.has(key)) {
+      const enabled = tlsEnabledValues.get(normalizedValue);
+      if (enabled === undefined || enabled !== tls.enabled) {
+        conflicts = true;
+      }
     }
-  }
-  for (const key of tlsVerificationParameters) {
-    const value = parameters.get(key);
-    if (value === undefined) continue;
-    const verified = parseTlsVerification(value);
-    if (verified === undefined || verified !== tls.rejectUnauthorized) {
-      conflicts = true;
-    }
-  }
-  for (const [field, keys] of Object.entries(tlsFileParameters)) {
-    for (const key of keys) {
-      const value = parameters.get(key);
+    if (tlsVerificationParameterSet.has(key)) {
+      const verified = tlsVerificationValues.get(normalizedValue);
+      const disabledMode =
+        (key === 'sslmode' || key === 'ssl-mode')
+        && tlsEnabledValues.get(normalizedValue) === false;
       if (
-        value !== undefined
-        && value !== tls[field as keyof typeof tlsFileParameters]
+        disabledMode
+          ? false
+          : verified === undefined || verified !== tls.rejectUnauthorized
       ) {
         conflicts = true;
       }
+    }
+    const fileField = tlsFileParameterFields.get(key);
+    if (
+      fileField !== undefined
+      && value !== tls[fileField as keyof DatabaseTlsConfiguration]
+    ) {
+      conflicts = true;
     }
   }
 
@@ -449,47 +486,5 @@ function validateConnectionStringTlsPolicy(
         'TLS URL parameters must not conflict with structured TLS policy',
       path: ['connectionString'],
     });
-  }
-}
-
-function parseTlsEnabled(value: string): boolean | undefined {
-  switch (value.toLowerCase()) {
-    case 'true':
-    case '1':
-    case 'require':
-    case 'required':
-    case 'preferred':
-    case 'verify-ca':
-    case 'verify-full':
-    case 'verify_ca':
-    case 'verify_identity':
-      return true;
-    case 'false':
-    case '0':
-    case 'disable':
-    case 'disabled':
-      return false;
-    default:
-      return undefined;
-  }
-}
-
-function parseTlsVerification(value: string): boolean | undefined {
-  switch (value.toLowerCase()) {
-    case 'true':
-    case '1':
-    case 'verify-full':
-    case 'verify-ca':
-    case 'verify_ca':
-    case 'verify_identity':
-      return true;
-    case 'false':
-    case '0':
-    case 'require':
-    case 'required':
-    case 'preferred':
-      return false;
-    default:
-      return undefined;
   }
 }

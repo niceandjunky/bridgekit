@@ -238,6 +238,31 @@ describe('defineEngineConfiguration', () => {
     expect(() => defineEngineConfiguration(input)).toThrow(
       'TLS URL parameters must not conflict with structured TLS policy',
     );
+
+    const repeated = validConfiguration();
+    repeated.appDatabase = {
+      type: 'postgres',
+      connectionString:
+        'postgres://bridgekit:secret@database.example.test/bridgekit?sslmode=require&sslmode=verify-full',
+      tls: {
+        enabled: true,
+        rejectUnauthorized: true,
+      },
+    } as unknown as EngineConfigurationInput['appDatabase'];
+    expect(() => defineEngineConfiguration(repeated)).toThrow(
+      'TLS URL parameters must not conflict with structured TLS policy',
+    );
+  });
+
+  it('allows a disabled TLS URL mode when structured TLS is disabled', () => {
+    const input = validConfiguration();
+    input.appDatabase = {
+      type: 'postgres',
+      connectionString:
+        'postgres://bridgekit:secret@database.example.test/bridgekit?sslmode=disable',
+    } as unknown as EngineConfigurationInput['appDatabase'];
+
+    expect(() => defineEngineConfiguration(input)).not.toThrow();
   });
 
   it('redacts credential-bearing configuration from diagnostics', () => {
@@ -261,6 +286,16 @@ describe('defineEngineConfiguration', () => {
       expect(diagnostic).not.toContain('highly-sensitive');
       expect(diagnostic).not.toContain('bridgekit:highly-sensitive');
     }
+
+    const sqliteInput = validConfiguration();
+    sqliteInput.appDatabase = {
+      type: 'sqlite',
+      connectionString: 'file:user:sqlite-secret@example.test/app.db',
+    };
+    const sqliteDiagnostic = JSON.stringify(
+      defineEngineConfiguration(sqliteInput),
+    );
+    expect(sqliteDiagnostic).not.toContain('sqlite-secret');
   });
 
   it('rejects incomplete and unknown System Connections', () => {

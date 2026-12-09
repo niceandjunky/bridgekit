@@ -194,7 +194,7 @@ function protectConnectionDiagnostics(
     ? {
         ...connection,
         connectionString: connection.type === 'sqlite'
-          ? connection.connectionString
+          ? '[REDACTED]'
           : redactConnectionString(connection.connectionString),
       }
     : {
