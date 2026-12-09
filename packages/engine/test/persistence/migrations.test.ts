@@ -131,12 +131,15 @@ describe('Database Migrations', () => {
         }),
       );
       await expect(asyncPersistence.transaction(async (transaction) => {
-        await transaction.execute(
-          'INSERT INTO async_session_records (id) VALUES (?)',
-          [1],
+        expect('execute' in transaction).toBe(false);
+        await transaction.tar.logTrigger(
+          'transaction-trigger',
+          'fixture-source',
+          'created',
+          'transaction-source-1',
+          { source: 'transaction' },
         );
-        throw new Error('reject async transaction');
-      })).rejects.toThrow('reject async transaction');
+      })).resolves.toBeUndefined();
       await expect(session.execute(
         'SELECT id FROM async_session_records',
       )).resolves.toEqual({

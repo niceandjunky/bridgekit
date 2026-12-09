@@ -133,6 +133,7 @@ import {
   runAsyncEntityPersistenceMigrations,
   runEntityPersistenceMigrations,
   type AsyncEntityPersistenceContribution,
+  type AsyncEntityPersistenceDatabase,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
@@ -269,22 +270,12 @@ export interface AppPersistence {
   close(): void;
 }
 
-export interface AsyncAppPersistenceTransaction {
-  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
-    sql: string,
-    parameters?: readonly unknown[],
-  ): Promise<{
-    rows: Row[];
-    affectedRows: number;
-  }>;
-}
-
 export interface AsyncAppPersistenceSession
-  extends AsyncAppPersistenceTransaction {
+  extends AsyncEntityPersistenceDatabase {
   readonly dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   transaction<Result>(
     operation: (
-      transaction: AsyncAppPersistenceTransaction,
+      transaction: AsyncEntityPersistenceDatabase,
     ) => Promise<Result>,
   ): Promise<Result>;
   health(): Promise<{
@@ -303,20 +294,9 @@ export type AsyncPersistenceModule<Module extends object> = {
   [Method in keyof Module]: AsyncPersistenceMethod<Module[Method]>;
 };
 
-export interface AsyncAppPersistence {
-  readonly driver: AsyncAppPersistenceSession['dialect'];
-  readonly open: boolean;
+export interface AsyncAppPersistenceTransaction {
   readonly tar: AsyncPersistenceModule<TarPersistence>;
   readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
-  transaction<Result>(
-    operation: (
-      transaction: AsyncAppPersistenceTransaction,
-    ) => Promise<Result>,
-  ): Promise<Result>;
-  migrate(
-    contribution: AsyncEntityPersistenceContribution,
-    registry?: unknown,
-  ): Promise<void>;
   resolveCanonicalIdentity(
     entityId: string,
     systemId: string,
@@ -366,6 +346,21 @@ export interface AsyncAppPersistence {
   deleteExpiredRecords(retentionDays: number): Promise<number>;
   deleteExpiredSyncRecords(retentionDays: number): Promise<number>;
   getSyncObservability(): Promise<SyncObservability>;
+}
+
+export interface AsyncAppPersistence
+  extends AsyncAppPersistenceTransaction {
+  readonly driver: AsyncAppPersistenceSession['dialect'];
+  readonly open: boolean;
+  transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  migrate(
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void>;
   checkHealth(): Promise<{
     dialect: AsyncAppPersistenceSession['dialect'];
     healthy: true;
@@ -3688,42 +3683,16 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 }
 
-class SessionAppPersistence implements AsyncAppPersistence {
-  public readonly driver: AsyncAppPersistenceSession['dialect'];
+class SessionAppPersistenceOperations
+implements AsyncAppPersistenceTransaction {
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
   public readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
-  #closed = false;
 
   public constructor(
-    private readonly session: AsyncAppPersistenceSession,
     private readonly persistence: AppPersistence,
   ) {
-    this.driver = session.dialect;
     this.tar = asAsyncPersistenceModule(persistence.tar);
     this.sync = asAsyncPersistenceModule(persistence.sync);
-  }
-
-  public get open(): boolean {
-    return !this.#closed && this.persistence.open;
-  }
-
-  public transaction<Result>(
-    operation: (
-      transaction: AsyncAppPersistenceTransaction,
-    ) => Promise<Result>,
-  ): Promise<Result> {
-    return this.session.transaction(operation);
-  }
-
-  public migrate(
-    contribution: AsyncEntityPersistenceContribution,
-    registry?: unknown,
-  ): Promise<void> {
-    return runAsyncEntityPersistenceMigrations(
-      this.session,
-      contribution,
-      registry,
-    );
   }
 
   public resolveCanonicalIdentity(
@@ -3848,6 +3817,47 @@ class SessionAppPersistence implements AsyncAppPersistence {
     return asyncPersistenceOperation(() =>
       this.persistence.getSyncObservability());
   }
+}
+
+class SessionAppPersistence
+  extends SessionAppPersistenceOperations
+  implements AsyncAppPersistence {
+  public readonly driver: AsyncAppPersistenceSession['dialect'];
+  #closed = false;
+
+  public constructor(
+    private readonly session: AsyncAppPersistenceSession,
+    persistence: AppPersistence,
+  ) {
+    super(persistence);
+    this.driver = session.dialect;
+  }
+
+  public get open(): boolean {
+    return !this.#closed && this.sessionPersistence.open;
+  }
+
+  public transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return this.session.transaction(() =>
+      operation(new SessionAppPersistenceOperations(
+        this.sessionPersistence,
+      )));
+  }
+
+  public migrate(
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void> {
+    return runAsyncEntityPersistenceMigrations(
+      this.session,
+      contribution,
+      registry,
+    );
+  }
 
   public async checkHealth(): Promise<{
     dialect: AsyncAppPersistenceSession['dialect'];
@@ -3862,10 +3872,14 @@ class SessionAppPersistence implements AsyncAppPersistence {
     try {
       await this.session.close();
     } finally {
-      if (this.persistence.open) {
-        this.persistence.close();
+      if (this.sessionPersistence.open) {
+        this.sessionPersistence.close();
       }
     }
+  }
+
+  private get sessionPersistence(): AppPersistence {
+    return this.persistence;
   }
 }
 
