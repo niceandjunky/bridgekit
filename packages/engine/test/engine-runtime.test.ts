@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import {
-  createAsyncAppPersistence,
   createAsyncEntityPersistenceContribution,
   createEngine,
   defineEngineConfiguration,
@@ -10,7 +9,6 @@ import {
 
 describe('Engine package lifecycle', () => {
   it('exports the approved asynchronous persistence seam from the package root', () => {
-    expect(createAsyncAppPersistence).toBeTypeOf('function');
     expect(createAsyncEntityPersistenceContribution).toBeTypeOf('function');
     expect(runAsyncEntityPersistenceMigrations).toBeTypeOf('function');
   });

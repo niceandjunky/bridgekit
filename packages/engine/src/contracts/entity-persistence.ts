@@ -23,6 +23,7 @@ export interface AsyncEntityPersistenceDatabase {
 
 export interface AsyncEntityPersistenceSession
   extends AsyncEntityPersistenceDatabase {
+  readonly dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   transaction<Result>(
     operation: (
       transaction: AsyncEntityPersistenceDatabase,
@@ -334,6 +335,12 @@ export async function runAsyncEntityPersistenceMigrations(
   contribution: AsyncEntityPersistenceContribution,
   registry?: unknown,
 ): Promise<void> {
+  if (session.dialect !== 'sqlite') {
+    throw new Error(
+      `APP Database driver ${session.dialect} does not yet support ` +
+        'asynchronous entity migrations; the only Current driver is sqlite',
+    );
+  }
   await session.execute(`
     CREATE TABLE IF NOT EXISTS _entity_schema_version (
       name TEXT PRIMARY KEY,

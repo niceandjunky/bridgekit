@@ -53,7 +53,6 @@ The package does not publish or support deep import paths.
 - **Contribution construction:** `registerActionOperationContributions`,
   `registerProcessReactionContributions`,
   `createActionDeliveryDriverRegistry`,
-  `createAsyncAppPersistence`,
   `createAsyncEntityPersistenceContribution`,
   `createEntityPersistenceContribution`,
   `defineSyncPersistenceContribution`,

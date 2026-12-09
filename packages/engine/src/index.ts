@@ -178,7 +178,6 @@ export type {
 } from './contracts/sync-persistence.js';
 
 export {
-  createAsyncAppPersistence,
   openSyncPersistence,
 } from './persistence/database.js';
 export type {

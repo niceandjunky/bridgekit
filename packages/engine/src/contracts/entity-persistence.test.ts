@@ -10,6 +10,7 @@ import {
   runEntityPersistenceMigrations,
   type EntityMaterializationContext,
   type EntityMaterializationIntent,
+  type AsyncEntityPersistenceSession,
   type EntityPersistenceDatabase,
 } from './entity-persistence.js';
 
@@ -187,6 +188,27 @@ describe('entity persistence contribution', () => {
       affectedRows: 0,
     });
     await session.close();
+  });
+
+  it('rejects an asynchronous migration session for a Planned driver', async () => {
+    let executed = false;
+    const database: AsyncEntityPersistenceSession = {
+      dialect: 'postgres',
+      execute: async <Row extends Record<string, unknown>>() => {
+        executed = true;
+        return { rows: [] as Row[], affectedRows: 0 };
+      },
+      transaction: async (operation) => operation(database),
+    };
+
+    await expect(runAsyncEntityPersistenceMigrations(
+      database,
+      createAsyncEntityPersistenceContribution({}),
+    )).rejects.toThrow(
+      'APP Database driver postgres does not yet support asynchronous ' +
+        'entity migrations; the only Current driver is sqlite',
+    );
+    expect(executed).toBe(false);
   });
 
   it.each([

@@ -130,6 +130,19 @@ describe('Database Migrations', () => {
           }],
         }),
       );
+      await expect(asyncPersistence.transaction(async (transaction) => {
+        await transaction.execute(
+          'INSERT INTO async_session_records (id) VALUES (?)',
+          [1],
+        );
+        throw new Error('reject async transaction');
+      })).rejects.toThrow('reject async transaction');
+      await expect(session.execute(
+        'SELECT id FROM async_session_records',
+      )).resolves.toEqual({
+        rows: [],
+        affectedRows: 0,
+      });
 
       await expect(asyncPersistence.checkHealth()).resolves.toEqual({
         dialect: 'sqlite',
