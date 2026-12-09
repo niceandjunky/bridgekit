@@ -537,6 +537,8 @@ describe('architecture boundaries', () => {
     expect(Object.keys(baselineManifest.dependencies).sort()).toEqual([
       '@niceandjunky/bridgekit-engine',
       'better-sqlite3',
+      'mysql2',
+      'pg',
     ]);
   });
 

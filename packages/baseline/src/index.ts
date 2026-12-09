@@ -50,3 +50,18 @@ export type {
   SqliteOutcome,
   SqliteSuccess,
 } from './sqlite/sqlite-driver.js';
+
+export {
+  DatabaseAdapterError,
+} from './database/database-session.js';
+export type {
+  DatabaseFailureKind,
+  DatabaseFailureOptions,
+  DatabaseHealth,
+  DatabaseResult,
+  DatabaseRow,
+  DatabaseSession,
+  DatabaseTransaction,
+} from './database/database-session.js';
+
+export { createDatabaseAdapter } from './database/database-adapter-factory.js';

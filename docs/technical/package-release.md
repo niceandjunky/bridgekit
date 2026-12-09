@@ -15,7 +15,7 @@ The coordinated release publishes three packages:
 | Package | Purpose | Supported import |
 | --- | --- | --- |
 | `@niceandjunky/bridgekit-engine` | Runtime lifecycle, persistence, public configuration, contracts, and registries | `@niceandjunky/bridgekit-engine` |
-| `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives | `@niceandjunky/bridgekit-baseline` |
+| `@niceandjunky/bridgekit-baseline` | Generic API and asynchronous database transport primitives | `@niceandjunky/bridgekit-baseline` |
 | `@niceandjunky/create-bridgekit-project` | Blank Starter and HR/Learning Example initializer | `npm create @niceandjunky/bridgekit-project` |
 
 The `@niceandjunky/bridgekit-example` workspace is private. It supplies the

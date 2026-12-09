@@ -1,7 +1,7 @@
 {
   "name": "@niceandjunky/bridgekit-baseline",
   "version": "1.0.1",
-  "description": "Generic API and SQLite transport primitives for Bridgekit integrations",
+  "description": "Generic API and database transport primitives for Bridgekit integrations",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -38,6 +38,11 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@niceandjunky/bridgekit-engine": "1.0.1",
-    "better-sqlite3": "^13.2.0"
+    "better-sqlite3": "^13.2.0",
+    "mysql2": "^3.26.4",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   }
 }

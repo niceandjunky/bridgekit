@@ -130,7 +130,13 @@ The authoritative Bridgekit store for Triggers, Actions, Results, mappings, retr
 
 _Avoid:_ local fallback, buffer, Core replica, shipping store.
 
-APP persistence access and system-specific SQLite driver access are the allowed direct-SQL boundaries. Higher-level Adapters, route handlers, and generic delivery orchestration use persistence or driver interfaces. Driver support and database operations are owned by the [runtime guide](./docs/technical/runtime.md).
+APP persistence access and Client Project-owned external database driver
+access are the allowed direct-SQL ownership boundaries. Baseline Database
+Sessions supply reusable execution, pooling, TLS, transactions, normalization,
+health, and shutdown without owning external queries or schemas. Higher-level
+Adapters, route handlers, and generic delivery orchestration use persistence
+or driver interfaces. Driver support and database operations are owned by the
+[runtime guide](./docs/technical/runtime.md).
 
 ### Trigger Processing
 

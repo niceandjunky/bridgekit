@@ -11,7 +11,10 @@
 
 ## Context
 
-Bridgekit must route one durable Action to a configured external System without coupling Adapters or retry orchestration to transport details. A System can expose one or more Connection Types, while the APP Database has a separate, narrower SQLite requirement.
+Bridgekit must route one durable Action to a configured external System without
+coupling Adapters or retry orchestration to transport details. A System can
+expose API, SQLite, MySQL, MariaDB, or PostgreSQL Connection Types, while the APP
+Database retains its separate Current SQLite requirement.
 
 The accepted Sync lifecycle is distinct from Action Delivery. Polling and
 reconciliation contributions supply snapshot and reconciliation semantics,
@@ -24,7 +27,9 @@ while ADR-0012 defines the Engine-owned coordination and TAR boundary.
 A System Connection is the validated runtime configuration for one named System. The selected Connection Type determines the only configuration branch used:
 
 - `api` requires `<SYSTEM>_API_URL` and `<SYSTEM>_API_TOKEN`;
-- `sqlite` requires `<SYSTEM>_CONNECTION_STRING` and the file must already exist.
+- `sqlite` requires `<SYSTEM>_CONNECTION_STRING`;
+- `mysql`, `mariadb`, and `postgres` require a complete
+  `<SYSTEM>_CONNECTION_STRING` plus structured TLS and pool policy.
 
 External System Connections are optional at startup. A selected but incomplete branch fails bootstrap before APP Database initialization. An omitted external connection remains unconfigured and later produces an explicit Action Delivery Result failure.
 
@@ -46,15 +51,20 @@ An Adapter prepares and transforms domain data into an Action. It never selects 
 
 ### Direct-SQL boundary
 
-Direct SQL is permitted only:
+Direct-SQL ownership is permitted at these boundaries:
 
 1. inside the APP persistence implementation for TAR, mapping, retry, cleanup, and APP-owned operational records;
-2. inside a system-specific SQLite driver for that external System's owned schema.
+2. inside the Baseline asynchronous Database Session adapters, only to execute
+   caller-supplied SQL and manage driver connection, pooling, transaction,
+   normalization, health, and shutdown concerns;
+3. inside a Client Project's system-specific database driver for that external
+   System's owned schema and SQL.
 
-Generic orchestration, webhook handlers, Adapters, and system-independent
-drivers do not execute SQL. A system-specific SQLite driver may use that
-System's declared external contract, but Bridgekit does not create or migrate
-the external schema.
+Baseline sessions own no schema, migrations, business queries, or direct
+System semantics. Client Project database drivers own those queries and may
+compose Baseline sessions; generic orchestration, webhook handlers, Adapters,
+and system-independent drivers do not construct or execute SQL. Bridgekit does
+not create or migrate an external schema.
 
 ### Sync polling is not Action Delivery
 
@@ -66,13 +76,16 @@ coordination is governed by ADR-0012.
 ## Consequences
 
 - Adding a destination driver requires an explicit registry key and verification for its System and Connection Type.
-- API and SQLite branches fail during configuration when their required values are absent.
+- Connection branches fail during configuration when their required values are
+  absent or incompatible.
 - Offline mock mode runs after a durable Action exists and records a simulated Result; it does not bypass Action construction or APP persistence.
 - Current Result behavior is independent of transport: API delivery may include HTTP status metadata, while SQLite delivery records no HTTP status.
 - The generic Sync lifecycle is Current under ADR-0012, while each concrete
   Polling Driver and Poll Mapper remains an explicit Client Project
   contribution with its own acceptance coverage.
-- APP persistence and external System SQLite persistence remain deliberately separate direct-SQL ownership boundaries.
+- APP persistence and external System database drivers remain deliberately
+  separate direct-SQL ownership boundaries; Baseline supplies reusable
+  transport sessions between them.
 
 ## Verification
 
