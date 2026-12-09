@@ -12,7 +12,10 @@ import {
   type SystemConnections,
 } from '../contracts/action-delivery-driver.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
-import { initializeAppPersistence } from '../persistence/database.js';
+import {
+  createCompatibilityAsyncAppPersistence,
+  initializeAppPersistence,
+} from '../persistence/database.js';
 import {
   ActionOperationRegistry,
   serializableActionOperationContractSchema,
@@ -109,7 +112,7 @@ export async function runActionDeliveryWorker(
     }),
     config.registryConfiguration,
   );
-  const db = initializeAppPersistence(
+  const sqlite = initializeAppPersistence(
     {
       connection: config.dbPath,
       driver: config.driver,
@@ -124,6 +127,7 @@ export async function runActionDeliveryWorker(
       ? undefined
       : createContractRegistry(composed.registryConfiguration),
   );
+  const db = createCompatibilityAsyncAppPersistence(sqlite);
   try {
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, composed.entityPersistence),
@@ -151,10 +155,10 @@ export async function runActionDeliveryWorker(
           error instanceof Error ? error.message : String(error)
         }`,
     );
-    recordWorkerFailureBestEffort(db, 'action-delivery', error);
+    await recordWorkerFailureBestEffort(db, 'action-delivery', error);
     throw error;
   } finally {
-    db.close();
+    await db.close();
   }
 }
 

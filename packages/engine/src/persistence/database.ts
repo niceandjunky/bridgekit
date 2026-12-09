@@ -349,7 +349,7 @@ export interface AsyncAppPersistenceTransaction {
 }
 
 export interface AsyncAppPersistence
-  extends AsyncAppPersistenceTransaction {
+  extends AsyncAppPersistenceTransaction, AsyncEntityPersistenceDatabase {
   readonly driver: AsyncAppPersistenceSession['dialect'];
   readonly open: boolean;
   transaction<Result>(
@@ -865,6 +865,19 @@ export function createAsyncAppPersistence(
     );
   }
   return new SessionAppPersistence(session, persistence);
+}
+
+export function createCompatibilityAsyncAppPersistence(
+  persistence: DatabaseConnection,
+): AsyncAppPersistence {
+  const asynchronous = createAsyncAppPersistence(
+    new CompatibilityAsyncAppPersistenceSession(persistence),
+    persistence,
+  );
+  return Object.assign(asynchronous, {
+    prepare: persistence.prepare.bind(persistence),
+    pragma: persistence.pragma.bind(persistence),
+  });
 }
 
 export function openSyncPersistence(
@@ -3842,10 +3855,32 @@ class SessionAppPersistence
       transaction: AsyncAppPersistenceTransaction,
     ) => Promise<Result>,
   ): Promise<Result> {
-    return this.session.transaction(() =>
-      operation(new SessionAppPersistenceOperations(
+    return this.session.transaction((transaction) => {
+      const operations = new SessionAppPersistenceOperations(
         this.sessionPersistence,
-      )));
+      );
+      if (this.session instanceof CompatibilityAsyncAppPersistenceSession) {
+        Object.defineProperty(operations, 'execute', {
+          configurable: false,
+          enumerable: false,
+          writable: false,
+          value: (
+            sql: string,
+            parameters: readonly unknown[] = [],
+          ) => transaction.execute(sql, parameters),
+        });
+      }
+      return operation(operations);
+    });
+  }
+
+  public execute<
+    Row extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    sql: string,
+    parameters: readonly unknown[] = [],
+  ): Promise<{ rows: Row[]; affectedRows: number }> {
+    return this.session.execute<Row>(sql, parameters);
   }
 
   public migrate(
@@ -3880,6 +3915,65 @@ class SessionAppPersistence
 
   private get sessionPersistence(): AppPersistence {
     return this.persistence;
+  }
+}
+
+class CompatibilityAsyncAppPersistenceSession
+  implements AsyncAppPersistenceSession {
+  public readonly dialect = 'sqlite' as const;
+
+  public constructor(private readonly persistence: DatabaseConnection) {}
+
+  public async execute<
+    Row extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    sql: string,
+    parameters: readonly unknown[] = [],
+  ): Promise<{ rows: Row[]; affectedRows: number }> {
+    const statement = this.persistence.prepare(sql);
+    if (/^\s*(?:SELECT|PRAGMA|WITH)\b/iu.test(sql)) {
+      return {
+        rows: statement.all(...parameters) as Row[],
+        affectedRows: 0,
+      };
+    }
+    const result = statement.run(...parameters);
+    return {
+      rows: [],
+      affectedRows: result.changes,
+    };
+  }
+
+  public async transaction<Result>(
+    operation: (
+      transaction: AsyncEntityPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    this.persistence.exec('BEGIN');
+    const transaction: AsyncEntityPersistenceDatabase = {
+      execute: (sql, parameters = []) =>
+        this.execute(sql, parameters),
+    };
+    try {
+      const result = await operation(transaction);
+      this.persistence.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.persistence.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  public async health(): Promise<{
+    dialect: 'sqlite';
+    healthy: true;
+  }> {
+    this.persistence.checkHealth();
+    return { dialect: 'sqlite', healthy: true };
+  }
+
+  public async close(): Promise<void> {
+    this.persistence.close();
   }
 }
 

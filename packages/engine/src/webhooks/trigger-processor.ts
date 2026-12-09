@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ZodError } from 'zod';
-import type { AppPersistence } from '../persistence/database.js';
+import type {
+  AppPersistence,
+  AsyncAppPersistence,
+} from '../persistence/database.js';
 import type {
   CompleteSyncTriggerProcessingInput,
   SyncTriggerDesireEffect,
@@ -42,11 +45,28 @@ export interface TriggerProcessorOptions {
   entityPersistence?: EntityPersistenceContribution;
 }
 
+function hasExec(
+  database: AppPersistence | AsyncAppPersistence,
+): database is AppPersistence & {
+  exec(sql: string): unknown;
+} {
+  return 'exec' in database &&
+    typeof database.exec === 'function';
+}
+
 const DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_BATCH_SIZE = 25;
 
 function formatSqlTimestamp(date: Date): string {
   return date.toISOString().replace('T', ' ').slice(0, 19);
+}
+
+function isPromiseLike<Result>(
+  value: Result | Promise<Result>,
+): value is Promise<Result> {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as Promise<Result>).then === 'function';
 }
 
 /**
@@ -63,7 +83,7 @@ export class TriggerProcessor {
   private readonly entityPersistence: EntityPersistenceRegistry;
 
   public constructor(
-    private readonly db: AppPersistence,
+    private readonly db: AppPersistence | AsyncAppPersistence,
     private readonly options: TriggerProcessorOptions,
   ) {
     this.tarLogger = options.tarLogger ?? new TARLogger();
@@ -86,7 +106,7 @@ export class TriggerProcessor {
     const staleBefore = formatSqlTimestamp(
       new Date(this.now().getTime() - this.claimTimeoutMs),
     );
-    const candidates = this.tarLogger.listPendingTriggers(
+    const candidates = await this.tarLogger.listPendingTriggers(
       this.db,
       staleBefore,
       this.batchSize,
@@ -95,7 +115,7 @@ export class TriggerProcessor {
     let processed = 0;
     for (const candidate of candidates) {
       if (candidate.processing_attempts >= this.maxAttempts) {
-        this.tarLogger.updateTriggerStatus(
+        await this.tarLogger.updateTriggerStatus(
           this.db,
           candidate.id,
           'failed',
@@ -103,7 +123,11 @@ export class TriggerProcessor {
         );
         continue;
       }
-      if (!this.tarLogger.claimTrigger(this.db, candidate.id, staleBefore)) {
+      if (!await this.tarLogger.claimTrigger(
+        this.db,
+        candidate.id,
+        staleBefore,
+      )) {
         continue;
       }
       try {
@@ -117,9 +141,11 @@ export class TriggerProcessor {
         const message = error instanceof Error ? error.message : String(error);
         console.error(
           `[trigger-processor] FAILED to process trigger ${candidate.id}; ` +
-            `reason=${errorCategory(error)}`,
+            `reason=${errorCategory(error)}; message=${
+              error instanceof Error ? error.message : String(error)
+            }`,
         );
-        this.tarLogger.updateTriggerStatus(
+        await this.tarLogger.updateTriggerStatus(
           this.db,
           candidate.id,
           terminal ? 'failed' : 'pending',
@@ -172,11 +198,12 @@ export class TriggerProcessor {
       nextActionIndex += prepared.length;
     }
 
-    this.db.transaction(() => {
+    const persistActionSet = async (): Promise<void> => {
       const mappings: Array<
         CompleteSyncTriggerProcessingInput['mappings'][number]
       > = [];
-      const persistedActions = actions.flatMap(({ operation, ...action }) => {
+      const persistedActions = [];
+      for (const { operation, ...action } of actions) {
         const {
           projectionIntent,
           mappingRekeyIntents,
@@ -200,16 +227,16 @@ export class TriggerProcessor {
           } = persistableOperation;
           const sourceSystem =
             this.entityPersistence.mappingSystemId(intent.sourceSystem);
-          internalId = this.db.resolveCanonicalIdentity(
+          internalId = await this.db.resolveCanonicalIdentity(
             intent.entityId,
             sourceSystem,
             intent.sourceExternalId,
           );
           if (internalId === undefined) {
-            internalId = this.entityPersistence.materialize(
+            internalId = (await this.entityPersistence.materializeAsync(
               this.db,
               intent,
-            ).internalId;
+            )).internalId;
           }
           materializedOperation = {
             ...operationWithoutMaterialization,
@@ -219,14 +246,17 @@ export class TriggerProcessor {
             },
           };
         }
-        const desire = this.recordDesireObservation(
+        const desirePending = this.recordDesireObservation(
           trigger,
           action,
           materializedOperation,
           internalId,
           desireIntent,
         );
-        if (desire?.accepted === false) return [];
+        const desire = isPromiseLike(desirePending)
+          ? await desirePending
+          : desirePending;
+        if (desire?.accepted === false) continue;
 
         for (const intent of mappingRekeyIntents ?? []) {
           mappings.push({
@@ -236,8 +266,8 @@ export class TriggerProcessor {
             externalId: String(intent.externalId),
           });
         }
-        if (persistableOperation.materializationIntent && internalId) {
-          const intent = persistableOperation.materializationIntent;
+        if (operation.materializationIntent && internalId) {
+          const intent = operation.materializationIntent;
           mappings.push({
             entityId: intent.entityId,
             internalId,
@@ -248,14 +278,14 @@ export class TriggerProcessor {
           });
         }
         if (projectionIntent !== undefined) {
-          this.entityPersistence.updateProjection(
+          await this.entityPersistence.updateProjection(
             this.db,
             projectionIntent.entity,
             String(projectionIntent.internalId),
             projectionIntent.projection,
           );
         }
-        return [{
+        persistedActions.push({
           ...action,
           operation: {
             ...materializedOperation,
@@ -264,8 +294,8 @@ export class TriggerProcessor {
             ...desire,
             internalId: internalId as string,
           },
-        }];
-      });
+        });
+      }
       const actionSet = persistedActions.map(({
         operation,
         ...action
@@ -309,13 +339,25 @@ export class TriggerProcessor {
           });
         }
       }
-      this.tarLogger.completeTriggerProcessing(this.db, {
+      await this.tarLogger.completeTriggerProcessing(this.db, {
         transactionId: trigger.transactionId,
         mappings,
         actions: actionSet,
         desires,
       });
-    })();
+    };
+    if (hasExec(this.db)) {
+      this.db.exec('BEGIN');
+      try {
+        await persistActionSet();
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+    } else {
+      await this.db.transaction(persistActionSet);
+    }
   }
 
   private recordDesireObservation(
@@ -370,7 +412,7 @@ export class TriggerProcessor {
     }
     const targetSystemId =
       this.entityPersistence.mappingSystemId(action.targetSystem);
-    const { desireObservation: observed } = this.db.sync.observeDesire({
+    const observation = this.db.sync.observeDesire({
         entityId,
         internalId,
         sourceSystemId,
@@ -383,15 +425,19 @@ export class TriggerProcessor {
         completeSnapshot: false,
         desiredSignature: JSON.stringify(trigger.payload),
       });
-    return {
-      ...observed,
+    const format = (outcome: Awaited<typeof observation>) => ({
+      ...outcome.desireObservation,
       observed: true,
       entityId,
       internalId,
       sourceSystemId,
       sourceExternalId,
       targetSystemId,
-    };
+      generation: outcome.desireObservation.generation,
+    });
+    return isPromiseLike(observation)
+      ? observation.then(format)
+      : format(observation);
   }
 
   private async prepareActions(

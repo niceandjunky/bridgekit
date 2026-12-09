@@ -1,14 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
-  EntityMigration,
+  AsyncEntityPersistenceDatabase,
   EntityPersistenceDatabase,
 } from '@niceandjunky/bridgekit-engine';
 
-export const organisationMigration: EntityMigration = {
+export const organisationMigration = {
   version: 1,
   name: 'canonical-organisation',
   dependsOn: [],
-  apply(database) {
+  apply(
+    database: EntityPersistenceDatabase | AsyncEntityPersistenceDatabase,
+  ): void | Promise<void> {
+    if ('execute' in database) {
+      return database.execute(`
+        CREATE TABLE organisations (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          deleted_at TIMESTAMP
+        )
+      `).then(async () => {
+        await database.execute(`
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('entity-organisation', 'Organisation', '{}')
+        `);
+      });
+    }
     database.exec(`
       CREATE TABLE organisations (
         id TEXT PRIMARY KEY,
@@ -22,7 +40,22 @@ export const organisationMigration: EntityMigration = {
       VALUES ('entity-organisation', 'Organisation', '{}');
     `);
   },
-  validate(database) {
+  validate(
+    database: EntityPersistenceDatabase | AsyncEntityPersistenceDatabase,
+  ): void | Promise<void> {
+    if ('execute' in database) {
+      return database.execute<{ name: string }>(
+        'PRAGMA table_info(organisations)',
+      ).then(({ rows }) => {
+        expectColumns(rows.map(({ name }) => name), [
+          'id',
+          'name',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ]);
+      });
+    }
     const columns = tableColumns(database, 'organisations');
     expectColumns(columns, [
       'id',
@@ -32,7 +65,7 @@ export const organisationMigration: EntityMigration = {
       'deleted_at',
     ]);
   },
-};
+} as const;
 
 export function tableColumns(
   database: EntityPersistenceDatabase,

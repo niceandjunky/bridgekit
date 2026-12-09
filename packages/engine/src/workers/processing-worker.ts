@@ -14,7 +14,10 @@ import { z } from 'zod';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
-import { initializeAppPersistence } from '../persistence/database.js';
+import {
+  createCompatibilityAsyncAppPersistence,
+  initializeAppPersistence,
+} from '../persistence/database.js';
 import {
   ProcessReactionRegistry,
   registerProcessReactionContributions,
@@ -103,12 +106,13 @@ async function runProcessingWorker(
     composed.registryConfiguration,
   );
   const contractRegistry = createContractRegistry(registryConfiguration);
-  const db = initializeAppPersistence({
+  const sqlite = initializeAppPersistence({
     connection: config.dbPath,
     driver: config.driver,
     entityPersistence: composed.entityPersistence,
     syncContributions: composed.syncContributions,
   }, contractRegistry);
+  const db = createCompatibilityAsyncAppPersistence(sqlite);
   try {
     const processReactionRegistry = new ProcessReactionRegistry();
     for (const contribution of contributions) {
@@ -140,10 +144,10 @@ async function runProcessingWorker(
           error instanceof Error ? error.message : String(error)
         }`,
     );
-    recordWorkerFailureBestEffort(db, 'processing', error);
+    await recordWorkerFailureBestEffort(db, 'processing', error);
     throw error;
   } finally {
-    db.close();
+    await db.close();
   }
 }
 
