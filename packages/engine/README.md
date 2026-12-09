@@ -53,10 +53,13 @@ The package does not publish or support deep import paths.
 - **Contribution construction:** `registerActionOperationContributions`,
   `registerProcessReactionContributions`,
   `createActionDeliveryDriverRegistry`,
+  `createAsyncEntityPersistenceContribution`,
   `createEntityPersistenceContribution`,
   `defineSyncPersistenceContribution`,
+  `emptyAsyncEntityPersistenceContribution`,
   `emptyEntityPersistenceContribution`,
   `mergeEntityPersistenceContributions`,
+  `runAsyncEntityPersistenceMigrations`,
   `runEntityPersistenceMigrations`.
 - **Configuration schemas:** `systemConnectionsSchema`,
   `systemConnectionAvailabilitySchema`,

@@ -130,7 +130,10 @@ import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
   emptyEntityPersistenceContribution,
   EntityPersistenceRegistry,
+  runAsyncEntityPersistenceMigrations,
   runEntityPersistenceMigrations,
+  type AsyncEntityPersistenceContribution,
+  type AsyncEntityPersistenceDatabase,
   type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
@@ -265,6 +268,104 @@ export interface AppPersistence {
   getSyncObservability(): SyncObservability;
   checkHealth(): void;
   close(): void;
+}
+
+export interface AsyncAppPersistenceSession
+  extends AsyncEntityPersistenceDatabase {
+  readonly dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  transaction<Result>(
+    operation: (
+      transaction: AsyncEntityPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  health(): Promise<{
+    dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+    healthy: true;
+  }>;
+  close(): Promise<void>;
+}
+
+type AsyncPersistenceMethod<Method> = Method extends
+  (...parameters: infer Parameters) => infer Result
+  ? (...parameters: Parameters) => Promise<Awaited<Result>>
+  : Method;
+
+export type AsyncPersistenceModule<Module extends object> = {
+  [Method in keyof Module]: AsyncPersistenceMethod<Module[Method]>;
+};
+
+export interface AsyncAppPersistenceTransaction {
+  readonly tar: AsyncPersistenceModule<TarPersistence>;
+  readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
+  resolveCanonicalIdentity(
+    entityId: string,
+    systemId: string,
+    externalId: string,
+  ): Promise<string | undefined>;
+  resolveMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): Promise<string | undefined>;
+  getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): Promise<{
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined>;
+  replaceMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    externalId: string,
+  ): Promise<void>;
+  updateDeliveredProjection(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    projection: Readonly<Record<string, unknown>>,
+  ): Promise<void>;
+  archiveMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): Promise<void>;
+  archiveMappingByExternalId(
+    entityId: string,
+    targetSystem: string,
+    externalId: string,
+  ): Promise<void>;
+  isDuplicate(
+    sourceSystem: string,
+    sourceId: string,
+    ttlMs: number,
+  ): Promise<boolean>;
+  cacheEvent(sourceSystem: string, sourceId: string): Promise<void>;
+  deleteExpiredRecords(retentionDays: number): Promise<number>;
+  deleteExpiredSyncRecords(retentionDays: number): Promise<number>;
+  getSyncObservability(): Promise<SyncObservability>;
+}
+
+export interface AsyncAppPersistence
+  extends AsyncAppPersistenceTransaction {
+  readonly driver: AsyncAppPersistenceSession['dialect'];
+  readonly open: boolean;
+  transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  migrate(
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void>;
+  checkHealth(): Promise<{
+    dialect: AsyncAppPersistenceSession['dialect'];
+    healthy: true;
+  }>;
+  close(): Promise<void>;
 }
 
 interface BootstrapEvidenceLog {
@@ -751,6 +852,19 @@ export function initializeAppPersistence(
     options.entityPersistence,
     options.syncContributions,
   );
+}
+
+export function createAsyncAppPersistence(
+  session: AsyncAppPersistenceSession,
+  persistence: AppPersistence,
+): AsyncAppPersistence {
+  if (session.dialect !== persistence.driver) {
+    throw new Error(
+      `APP Database session dialect ${session.dialect} does not match ` +
+        `persistence driver ${persistence.driver}`,
+    );
+  }
+  return new SessionAppPersistence(session, persistence);
 }
 
 export function openSyncPersistence(
@@ -3567,6 +3681,226 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         .digest('hex'),
     };
   }
+}
+
+class SessionAppPersistenceOperations
+implements AsyncAppPersistenceTransaction {
+  public readonly tar: AsyncPersistenceModule<TarPersistence>;
+  public readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
+
+  public constructor(
+    private readonly persistence: AppPersistence,
+  ) {
+    this.tar = asAsyncPersistenceModule(persistence.tar);
+    this.sync = asAsyncPersistenceModule(persistence.sync);
+  }
+
+  public resolveCanonicalIdentity(
+    entityId: string,
+    systemId: string,
+    externalId: string,
+  ): Promise<string | undefined> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.resolveCanonicalIdentity(
+        entityId,
+        systemId,
+        externalId,
+      ));
+  }
+
+  public resolveMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): Promise<string | undefined> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.resolveMapping(entityId, internalId, targetSystem));
+  }
+
+  public getMappedTargetState(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): Promise<{
+    externalId: string;
+    deliveredProjection: Record<string, unknown> | undefined;
+  } | undefined> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.getMappedTargetState(
+        entityId,
+        internalId,
+        targetSystem,
+      ));
+  }
+
+  public replaceMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    externalId: string,
+  ): Promise<void> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.replaceMapping(
+        entityId,
+        internalId,
+        targetSystem,
+        externalId,
+      ));
+  }
+
+  public updateDeliveredProjection(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+    projection: Readonly<Record<string, unknown>>,
+  ): Promise<void> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.updateDeliveredProjection(
+        entityId,
+        internalId,
+        targetSystem,
+        projection,
+      ));
+  }
+
+  public archiveMapping(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): Promise<void> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.archiveMapping(
+        entityId,
+        internalId,
+        targetSystem,
+      ));
+  }
+
+  public archiveMappingByExternalId(
+    entityId: string,
+    targetSystem: string,
+    externalId: string,
+  ): Promise<void> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.archiveMappingByExternalId(
+        entityId,
+        targetSystem,
+        externalId,
+      ));
+  }
+
+  public isDuplicate(
+    sourceSystem: string,
+    sourceId: string,
+    ttlMs: number,
+  ): Promise<boolean> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.isDuplicate(sourceSystem, sourceId, ttlMs));
+  }
+
+  public cacheEvent(sourceSystem: string, sourceId: string): Promise<void> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.cacheEvent(sourceSystem, sourceId));
+  }
+
+  public deleteExpiredRecords(retentionDays: number): Promise<number> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.deleteExpiredRecords(retentionDays));
+  }
+
+  public deleteExpiredSyncRecords(retentionDays: number): Promise<number> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.deleteExpiredSyncRecords(retentionDays));
+  }
+
+  public getSyncObservability(): Promise<SyncObservability> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.getSyncObservability());
+  }
+}
+
+class SessionAppPersistence
+  extends SessionAppPersistenceOperations
+  implements AsyncAppPersistence {
+  public readonly driver: AsyncAppPersistenceSession['dialect'];
+  #closed = false;
+
+  public constructor(
+    private readonly session: AsyncAppPersistenceSession,
+    persistence: AppPersistence,
+  ) {
+    super(persistence);
+    this.driver = session.dialect;
+  }
+
+  public get open(): boolean {
+    return !this.#closed && this.sessionPersistence.open;
+  }
+
+  public transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return this.session.transaction(() =>
+      operation(new SessionAppPersistenceOperations(
+        this.sessionPersistence,
+      )));
+  }
+
+  public migrate(
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void> {
+    return runAsyncEntityPersistenceMigrations(
+      this.session,
+      contribution,
+      registry,
+    );
+  }
+
+  public async checkHealth(): Promise<{
+    dialect: AsyncAppPersistenceSession['dialect'];
+    healthy: true;
+  }> {
+    return this.session.health();
+  }
+
+  public async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    try {
+      await this.session.close();
+    } finally {
+      if (this.sessionPersistence.open) {
+        this.sessionPersistence.close();
+      }
+    }
+  }
+
+  private get sessionPersistence(): AppPersistence {
+    return this.persistence;
+  }
+}
+
+function asAsyncPersistenceModule<Module extends object>(
+  module: Module,
+): AsyncPersistenceModule<Module> {
+  return new Proxy(Object.create(null) as object, {
+    get: (_target, property) => {
+      const value = Reflect.get(module, property);
+      if (typeof value !== 'function') return value;
+      return (...parameters: unknown[]) =>
+        asyncPersistenceOperation(() =>
+          Reflect.apply(value, module, parameters));
+    },
+  }) as AsyncPersistenceModule<Module>;
+}
+
+function asyncPersistenceOperation<Result>(
+  operation: () => Result | Promise<Result>,
+): Promise<Awaited<Result>> {
+  return Promise.resolve().then(operation);
 }
 
 class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {

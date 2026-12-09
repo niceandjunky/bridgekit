@@ -11,6 +11,26 @@ export interface EntityPersistenceDatabase {
   transaction<T>(operation: () => T): () => T;
 }
 
+export interface AsyncEntityPersistenceDatabase {
+  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    parameters?: readonly unknown[],
+  ): Promise<{
+    rows: Row[];
+    affectedRows: number;
+  }>;
+}
+
+export interface AsyncEntityPersistenceSession
+  extends AsyncEntityPersistenceDatabase {
+  readonly dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  transaction<Result>(
+    operation: (
+      transaction: AsyncEntityPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+}
+
 export interface EntityMigration {
   readonly version?: number;
   readonly name: string;
@@ -20,6 +40,18 @@ export interface EntityMigration {
   validate?(database: EntityPersistenceDatabase, registry: unknown): void;
 }
 
+export interface AsyncEntityMigration {
+  readonly version?: number;
+  readonly name: string;
+  readonly dependsOn: readonly string[];
+  readonly adoptedEngineVersion?: number;
+  apply(database: AsyncEntityPersistenceDatabase): unknown | Promise<unknown>;
+  validate?(
+    database: AsyncEntityPersistenceDatabase,
+    registry: unknown,
+  ): void | Promise<void>;
+}
+
 export interface EntityMigrationInput {
   readonly version?: number;
   readonly name: string;
@@ -27,6 +59,18 @@ export interface EntityMigrationInput {
   readonly adoptedEngineVersion?: number;
   apply(database: EntityPersistenceDatabase): unknown;
   validate?(database: EntityPersistenceDatabase, registry: unknown): void;
+}
+
+export interface AsyncEntityMigrationInput {
+  readonly version?: number;
+  readonly name: string;
+  readonly dependsOn?: readonly string[];
+  readonly adoptedEngineVersion?: number;
+  apply(database: AsyncEntityPersistenceDatabase): unknown | Promise<unknown>;
+  validate?(
+    database: AsyncEntityPersistenceDatabase,
+    registry: unknown,
+  ): void | Promise<void>;
 }
 
 export interface EntityRepositoryContribution {
@@ -119,8 +163,15 @@ export interface EntityPersistenceContribution {
   readonly mappingSystemIds: Readonly<Record<string, string>>;
 }
 
+export interface AsyncEntityPersistenceContribution {
+  readonly migrations: readonly AsyncEntityMigration[];
+}
+
 export const emptyEntityPersistenceContribution =
   createEntityPersistenceContribution({});
+
+export const emptyAsyncEntityPersistenceContribution =
+  createAsyncEntityPersistenceContribution({});
 
 export function createEntityPersistenceContribution(
   input: EntityPersistenceContributionInput,
@@ -153,6 +204,21 @@ export function createEntityPersistenceContribution(
   return contribution;
 }
 
+export function createAsyncEntityPersistenceContribution(
+  input: {
+    readonly migrations?: readonly AsyncEntityMigrationInput[];
+  },
+): AsyncEntityPersistenceContribution {
+  const contribution: AsyncEntityPersistenceContribution = {
+    migrations: (input.migrations ?? []).map((migration) => ({
+      ...migration,
+      dependsOn: [...(migration.dependsOn ?? [])],
+    })),
+  };
+  validateMigrationDependencies(contribution.migrations);
+  return contribution;
+}
+
 export function mergeEntityPersistenceContributions(
   ...contributions: readonly EntityPersistenceContribution[]
 ): EntityPersistenceContribution {
@@ -174,6 +240,68 @@ export function mergeEntityPersistenceContributions(
     materializers: [...materializers.values()],
     mappingSystemIds,
   });
+}
+
+type MigrationDefinition = {
+  readonly name: string;
+  readonly version?: number;
+  readonly adoptedEngineVersion?: number;
+};
+
+type AppliedMigration = {
+  readonly name: string;
+  readonly version: number | null;
+};
+
+type EntityMigrationPlan =
+  | { readonly action: 'skip' }
+  | { readonly action: 'adopt-version'; readonly version: number }
+  | { readonly action: 'record'; readonly apply: boolean };
+
+function planEntityMigration(
+  migration: MigrationDefinition,
+  appliedByName: AppliedMigration | undefined,
+  appliedByVersion: { readonly name: string } | undefined,
+  adoptedByEngine: boolean,
+): EntityMigrationPlan {
+  if (appliedByName !== undefined) {
+    if (migration.version === undefined) return { action: 'skip' };
+    if (
+      appliedByName.version !== null
+      && appliedByName.version !== migration.version
+    ) {
+      throw new Error(
+        `Migration ${migration.name} is already recorded with version ` +
+          `${appliedByName.version}, not ${migration.version}`,
+      );
+    }
+    return appliedByName.version === null
+      ? { action: 'adopt-version', version: migration.version }
+      : { action: 'skip' };
+  }
+  if (migration.version !== undefined && appliedByVersion !== undefined) {
+    throw new Error(
+      `Migration version ${migration.version} is already recorded for ` +
+        appliedByVersion.name,
+    );
+  }
+  return { action: 'record', apply: !adoptedByEngine };
+}
+
+function migrationValidationTasks<
+  Database,
+  Migration extends {
+    validate?(database: Database, registry: unknown): unknown;
+  },
+>(
+  migrations: readonly Migration[],
+  database: Database,
+  registry: unknown,
+): Array<() => unknown> {
+  return migrations.flatMap((migration) =>
+    migration.validate === undefined
+      ? []
+      : [() => migration.validate?.(database, registry)]);
 }
 
 export function runEntityPersistenceMigrations(
@@ -203,48 +331,33 @@ export function runEntityPersistenceMigrations(
     `).get(migration.name) as
       | { name: string; version: number | null }
       | undefined;
-    if (appliedByName !== undefined) {
-      if (migration.version !== undefined) {
-        if (
-          appliedByName.version !== null
-          && appliedByName.version !== undefined
-          && appliedByName.version !== migration.version
-        ) {
-          throw new Error(
-            `Migration ${migration.name} is already recorded with version ${
-              appliedByName.version
-            }, not ${migration.version}`,
-          );
-        }
-        if (appliedByName.version === null) {
-          database.prepare(`
-            UPDATE _entity_schema_version
-            SET version = ?
-            WHERE name = ? AND version IS NULL
-          `).run(migration.version, migration.name);
-        }
-      }
-      continue;
-    }
-    if (migration.version !== undefined) {
-      const appliedByVersion = database.prepare(`
+    const appliedByVersion = migration.version === undefined
+      ? undefined
+      : database.prepare(`
         SELECT name FROM _entity_schema_version WHERE version = ?
-      `).get(migration.version);
-      if (appliedByVersion !== undefined) {
-        throw new Error(
-          `Migration version ${migration.version} is already recorded for ${
-            String((appliedByVersion as { name?: unknown }).name)
-          }`,
-        );
-      }
-    }
+      `).get(migration.version) as { name: string } | undefined;
     const adopted = migration.adoptedEngineVersion === undefined
       ? undefined
       : database.prepare(`
           SELECT version FROM _schema_version WHERE version = ?
         `).get(migration.adoptedEngineVersion);
+    const plan = planEntityMigration(
+      migration,
+      appliedByName,
+      appliedByVersion,
+      adopted !== undefined,
+    );
+    if (plan.action === 'skip') continue;
+    if (plan.action === 'adopt-version') {
+      database.prepare(`
+        UPDATE _entity_schema_version
+        SET version = ?
+        WHERE name = ? AND version IS NULL
+      `).run(plan.version, migration.name);
+      continue;
+    }
     database.transaction(() => {
-      if (adopted === undefined) {
+      if (plan.apply) {
         migration.apply(database);
       }
       if (migration.version === undefined) {
@@ -259,8 +372,101 @@ export function runEntityPersistenceMigrations(
     })();
   }
 
+  for (const validate of migrationValidationTasks(
+    contribution.migrations,
+    database,
+    registry,
+  )) {
+    validate();
+  }
+}
+
+export async function runAsyncEntityPersistenceMigrations(
+  session: AsyncEntityPersistenceSession,
+  contribution: AsyncEntityPersistenceContribution,
+  registry?: unknown,
+): Promise<void> {
+  if (session.dialect !== 'sqlite') {
+    throw new Error(
+      `APP Database driver ${session.dialect} does not yet support ` +
+        'asynchronous entity migrations; the only Current driver is sqlite',
+    );
+  }
+  await session.execute(`
+    CREATE TABLE IF NOT EXISTS _entity_schema_version (
+      name TEXT PRIMARY KEY,
+      version INTEGER UNIQUE,
+      applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  const columns = await session.execute<{ name: string }>(
+    'PRAGMA table_info(_entity_schema_version)',
+  );
+  if (!columns.rows.some(({ name }) => name === 'version')) {
+    await session.execute(
+      'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
+    );
+  }
+
   for (const migration of contribution.migrations) {
-    migration.validate?.(database, registry);
+    const applied = await session.execute<{
+      name: string;
+      version: number | null;
+    }>(
+      'SELECT name, version FROM _entity_schema_version WHERE name = ?',
+      [migration.name],
+    );
+    const appliedByName = applied.rows[0];
+    const appliedByVersion = migration.version === undefined
+      ? undefined
+      : (await session.execute<{ name: string }>(
+        'SELECT name FROM _entity_schema_version WHERE version = ?',
+        [migration.version],
+      )).rows[0];
+    const adopted = migration.adoptedEngineVersion === undefined
+      ? undefined
+      : await session.execute<{ version: number }>(
+          'SELECT version FROM _schema_version WHERE version = ?',
+          [migration.adoptedEngineVersion],
+        ).then(({ rows }) => rows[0]);
+    const plan = planEntityMigration(
+      migration,
+      appliedByName,
+      appliedByVersion,
+      adopted !== undefined,
+    );
+    if (plan.action === 'skip') continue;
+    if (plan.action === 'adopt-version') {
+      await session.execute(`
+        UPDATE _entity_schema_version
+        SET version = ?
+        WHERE name = ? AND version IS NULL
+      `, [plan.version, migration.name]);
+      continue;
+    }
+    await session.transaction(async (transaction) => {
+      if (plan.apply) {
+        await migration.apply(transaction);
+      }
+      if (migration.version === undefined) {
+        await transaction.execute(
+          'INSERT INTO _entity_schema_version (name) VALUES (?)',
+          [migration.name],
+        );
+      } else {
+        await transaction.execute(`
+          INSERT INTO _entity_schema_version (name, version) VALUES (?, ?)
+        `, [migration.name, migration.version]);
+      }
+    });
+  }
+
+  for (const validate of migrationValidationTasks(
+    contribution.migrations,
+    session,
+    registry,
+  )) {
+    await validate();
   }
 }
 
@@ -507,7 +713,11 @@ function bindRepository(database: unknown, repository: object): object {
 }
 
 function validateMigrationDependencies(
-  migrations: readonly EntityMigration[],
+  migrations: readonly {
+    readonly name: string;
+    readonly version?: number;
+    readonly dependsOn: readonly string[];
+  }[],
 ): void {
   validateUniqueNames(migrations, 'migration');
   const versions = new Set<number>();

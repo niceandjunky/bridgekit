@@ -62,10 +62,13 @@ export {
 export type * from './contracts/desire-generation.js';
 
 export {
+  createAsyncEntityPersistenceContribution,
   createEntityPersistenceContribution,
+  emptyAsyncEntityPersistenceContribution,
   emptyEntityPersistenceContribution,
   EntityPersistenceRegistry,
   mergeEntityPersistenceContributions,
+  runAsyncEntityPersistenceMigrations,
   runEntityPersistenceMigrations,
 } from './contracts/entity-persistence.js';
 export type * from './contracts/entity-persistence.js';
@@ -178,6 +181,10 @@ export {
   openSyncPersistence,
 } from './persistence/database.js';
 export type {
+  AsyncAppPersistence,
+  AsyncAppPersistenceSession,
+  AsyncAppPersistenceTransaction,
+  AsyncPersistenceModule,
   OpenedSyncPersistence,
 } from './persistence/database.js';
 
