@@ -647,6 +647,13 @@ export interface OpenedSyncPersistence extends SyncPersistenceModule {
   close(): Promise<void>;
 }
 
+export interface OpenSyncPersistenceOptions {
+  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  connection: string;
+  entityPersistence?: AsyncEntityPersistenceContribution;
+  readonly?: boolean;
+}
+
 interface InternalSyncSchedulePersistence {
   advanceSyncProcess(
     input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
@@ -911,10 +918,7 @@ export function createSqliteAsyncAppPersistence(
 }
 
 export async function openSyncPersistence(
-  options: Pick<
-    AppPersistenceOptions,
-    'driver' | 'connection' | 'entityPersistence'
-  > & { readonly?: boolean },
+  options: OpenSyncPersistenceOptions,
   contractRegistry?: ContractRegistry,
   syncContributions: SyncPersistenceContributionsProvider = {},
 ): Promise<OpenedSyncPersistence> {
@@ -924,6 +928,7 @@ export async function openSyncPersistence(
         'the only Current driver is sqlite',
     );
   }
+
   if (options.readonly !== true) {
     const entityPersistence =
       options.entityPersistence ?? emptyAsyncEntityPersistenceContribution;
@@ -958,6 +963,23 @@ export async function openSyncPersistence(
   const persistence = new SqliteAppPersistence(database);
   return Object.assign(persistence.sync, {
     close: async () => persistence.close(),
+  });
+}
+
+function createEntityPersistenceRegistry(
+  contribution:
+    | EntityPersistenceContribution
+    | AsyncEntityPersistenceContribution,
+): EntityPersistenceRegistry {
+  if (isAsyncEntityPersistenceContribution(contribution)) {
+    return new EntityPersistenceRegistry(contribution);
+  }
+  return new EntityPersistenceRegistry({
+    asynchronous: true,
+    migrations: [],
+    repositories: contribution.repositories,
+    materializers: contribution.materializers,
+    mappingSystemIds: contribution.mappingSystemIds,
   });
 }
 
@@ -1504,7 +1526,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     const contributions = typeof contributionsProvider === 'function'
       ? contributionsProvider({
           sync: this,
-          entities: new EntityPersistenceRegistry(entityPersistence).bind(
+          entities: createEntityPersistenceRegistry(entityPersistence).bind(
             persistence,
           ),
         })
@@ -4189,7 +4211,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     );
     this.syncContext = {
       sync: this.sync,
-      entities: new EntityPersistenceRegistry(entityPersistence).bind(this),
+      entities: createEntityPersistenceRegistry(entityPersistence).bind(this),
     };
   }
 

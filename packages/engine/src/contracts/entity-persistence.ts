@@ -550,9 +550,7 @@ export class EntityPersistenceRegistry {
   private readonly mappingSystemIds: Readonly<Record<string, string>>;
 
   public constructor(
-    contribution:
-      | EntityPersistenceContribution
-      | AsyncEntityPersistenceContribution,
+    contribution: AsyncEntityPersistenceContribution,
   ) {
     this.repositories = new Map(
       contribution.repositories.map(({ name, repository }) => [
