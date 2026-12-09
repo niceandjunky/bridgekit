@@ -3953,13 +3953,13 @@ class CompatibilityAsyncAppPersistenceSession
 
   public constructor(private readonly persistence: DatabaseConnection) {}
 
-  public execute<
+  public async execute<
     Row extends Record<string, unknown> = Record<string, unknown>,
   >(
     sql: string,
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
-    return this.enqueue(() => this.executeNow<Row>(sql, parameters));
+    return this.executeNow<Row>(sql, parameters);
   }
 
   private executeNow<
@@ -3987,7 +3987,7 @@ class CompatibilityAsyncAppPersistenceSession
       transaction: AsyncEntityPersistenceDatabase,
     ) => Promise<Result>,
   ): Promise<Result> {
-    return this.enqueue(async () => {
+    return this.enqueueTransaction(async () => {
       this.persistence.exec('BEGIN');
       const transaction: AsyncEntityPersistenceDatabase = {
         execute: async (sql, parameters = []) =>
@@ -4017,7 +4017,7 @@ class CompatibilityAsyncAppPersistenceSession
     this.persistence.close();
   }
 
-  private enqueue<Result>(
+  private enqueueTransaction<Result>(
     operation: () => Result | Promise<Result>,
   ): Promise<Result> {
     const result = this.#tail.then(operation);
