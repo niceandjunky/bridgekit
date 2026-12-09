@@ -5,6 +5,10 @@ import type {
   SystemConnections,
 } from './contracts/action-delivery-driver.js';
 import {
+  databaseSystemConnectionSchema,
+  systemConnectionSchema,
+} from './contracts/action-delivery-driver.js';
+import {
   defineIntegrationDefinition,
   type IntegrationDefinition,
   type IntegrationDefinitionInput,
@@ -30,22 +34,7 @@ const engineRuntimePolicySchema = z.object({
   mockOutbound: z.boolean(),
 }).strict();
 
-const appDatabaseConfigurationSchema = z.object({
-  type: z.literal('sqlite'),
-  connectionString: z.string().trim().min(1),
-}).strict();
-
-const systemConnectionSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('sqlite'),
-    connectionString: z.string().trim().min(1),
-  }).strict(),
-  z.object({
-    type: z.literal('api'),
-    apiUrl: z.url(),
-    apiToken: z.string().min(1),
-  }).strict(),
-]);
+const appDatabaseConfigurationSchema = databaseSystemConnectionSchema;
 
 const mappingSystemIdsSchema = z.record(nameSchema, nameSchema);
 
@@ -129,10 +118,12 @@ export function validateEngineConfiguration(
       'Integration Definition schedules require syncBootstrapProcessModule and syncProcessModule',
     );
   }
-  return {
+  const configuration: EngineConfiguration = {
     ...parsed,
     integration,
   };
+  protectConfigurationDiagnostics(configuration);
+  return configuration;
 }
 
 export function validateEngineConnectionReferences(
@@ -185,4 +176,50 @@ function assertSerializable(
     assertSerializable(nested, `${path}.${key}`, ancestors);
   }
   ancestors.delete(value);
+}
+
+function protectConfigurationDiagnostics(
+  configuration: EngineConfiguration,
+): void {
+  protectConnectionDiagnostics(configuration.appDatabase);
+  for (const connection of Object.values(configuration.systemConnections)) {
+    protectConnectionDiagnostics(connection);
+  }
+}
+
+function protectConnectionDiagnostics(
+  connection: SystemConnection,
+): void {
+  const diagnostic = 'connectionString' in connection
+    ? {
+        ...connection,
+        connectionString: connection.type === 'sqlite'
+          ? connection.connectionString
+          : redactConnectionString(connection.connectionString),
+      }
+    : {
+        ...connection,
+        apiToken: '[REDACTED]',
+      };
+  Object.defineProperties(connection, {
+    toJSON: {
+      enumerable: false,
+      value: () => diagnostic,
+    },
+    [Symbol.for('nodejs.util.inspect.custom')]: {
+      enumerable: false,
+      value: () => diagnostic,
+    },
+  });
+}
+
+function redactConnectionString(connectionString: string): string {
+  try {
+    const parsed = new URL(connectionString);
+    if (parsed.username.length > 0) parsed.username = '[REDACTED]';
+    if (parsed.password.length > 0) parsed.password = '[REDACTED]';
+    return parsed.toString();
+  } catch {
+    return '[REDACTED]';
+  }
 }

@@ -117,6 +117,11 @@ export async function bootstrapEngine(
 
   let database: DatabaseConnection | undefined;
   try {
+    if (configuration.appDatabase.type !== 'sqlite') {
+      throw new Error(
+        `APP Database Connection Type ${configuration.appDatabase.type} has no registered Database Adapter`,
+      );
+    }
     database = initializeDatabase(
       configuration.appDatabase.connectionString,
       createContractRegistry(registryConfigurationFromContribution(
@@ -254,6 +259,15 @@ function initializeSystemConnections(
       states[name] = {
         status: 'connected',
         connection: configuration,
+      };
+      continue;
+    }
+    if (configuration.type !== 'sqlite') {
+      states[name] = {
+        status: 'unavailable',
+        error:
+          `System ${name} Connection Type ${configuration.type} ` +
+          'has no registered Database Adapter',
       };
       continue;
     }

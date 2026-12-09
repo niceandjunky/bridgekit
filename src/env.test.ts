@@ -44,12 +44,48 @@ describe('per-system environment configuration', () => {
     })).toThrow('APP_CONNECTION_STRING is required for sqlite system app');
   });
 
+  it('normalizes a remote APP database and structured policies', () => {
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'postgresql',
+      APP_CONNECTION_STRING:
+        'postgresql://bridgekit:encoded%40secret@example.test:5432/bridgekit',
+      APP_TLS_ENABLED: 'true',
+      APP_TLS_REJECT_UNAUTHORIZED: 'true',
+      APP_TLS_CA_FILE: '/run/secrets/app-ca.pem',
+      APP_TLS_CERT_FILE: '/run/secrets/app-cert.pem',
+      APP_TLS_KEY_FILE: '/run/secrets/app-key.pem',
+      APP_TLS_SERVER_NAME: 'database.example.test',
+      APP_POOL_MAX_CONNECTIONS: '8',
+      APP_POOL_ACQUISITION_TIMEOUT_MS: '7500',
+      APP_POOL_IDLE_TIMEOUT_MS: '45000',
+    });
+
+    expect(systems.app).toEqual({
+      type: 'postgres',
+      connectionString:
+        'postgresql://bridgekit:encoded%40secret@example.test:5432/bridgekit',
+      tls: {
+        enabled: true,
+        rejectUnauthorized: true,
+        caFile: '/run/secrets/app-ca.pem',
+        certFile: '/run/secrets/app-cert.pem',
+        keyFile: '/run/secrets/app-key.pem',
+        serverName: 'database.example.test',
+      },
+      pool: {
+        maxConnections: 8,
+        acquisitionTimeoutMs: 7500,
+        idleTimeoutMs: 45000,
+      },
+    });
+  });
+
   it('rejects APP API and legacy database variables without aliases', () => {
     expect(() => validateSystemConfigs({
       APP_CONNECTION_TYPE: 'api',
       APP_CONNECTION_STRING: './data/app.db',
     })).toThrow(
-      'APP_CONNECTION_TYPE must be sqlite; APP api connections are not supported',
+      'APP_CONNECTION_TYPE must select a database; APP and external api connections use separate configuration',
     );
     expect(() => validateSystemConfigs({
       APP_DB_DRIVER: 'sqlite',
@@ -85,6 +121,56 @@ describe('per-system environment configuration', () => {
     expect(existsSync(externalPath)).toBe(false);
   });
 
+  it('normalizes remote external database configuration', () => {
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'postgresql',
+      HR_CONNECTION_STRING:
+        'postgresql://bridgekit:encoded%40secret@hr.example.test:5432/hr',
+      HR_TLS_ENABLED: 'true',
+      HR_POOL_MAX_CONNECTIONS: '4',
+    });
+
+    expect(systems.hr).toEqual({
+      type: 'postgres',
+      connectionString:
+        'postgresql://bridgekit:encoded%40secret@hr.example.test:5432/hr',
+      tls: {
+        enabled: true,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 4,
+        acquisitionTimeoutMs: 5000,
+        idleTimeoutMs: 30000,
+      },
+    });
+  });
+
+  it('rejects conflicting and malformed remote database policy variables', () => {
+    const baseEnvironment = {
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'mysql',
+      HR_CONNECTION_STRING:
+        'mysql://bridgekit:secret@hr.example.test:3306/hr',
+    };
+
+    expect(() => validateSystemConfigs({
+      ...baseEnvironment,
+      HR_API_URL: 'https://hr.example.test/api',
+    })).toThrow('HR_API_URL must be empty for mysql system hr');
+    expect(() => validateSystemConfigs({
+      ...baseEnvironment,
+      HR_TLS_ENABLED: 'sometimes',
+    })).toThrow('HR_TLS_ENABLED must be true or false');
+    expect(() => validateSystemConfigs({
+      ...baseEnvironment,
+      HR_POOL_MAX_CONNECTIONS: '0',
+    })).toThrow('HR_POOL_MAX_CONNECTIONS must be a positive integer');
+  });
+
   it('requires SQLite systems to leave API configuration empty', () => {
     const baseEnvironment = {
       APP_CONNECTION_TYPE: 'sqlite',
@@ -101,6 +187,10 @@ describe('per-system environment configuration', () => {
       ...baseEnvironment,
       HR_API_TOKEN: 'hr-token',
     })).toThrow('HR_API_TOKEN must be empty for sqlite system hr');
+    expect(() => validateSystemConfigs({
+      ...baseEnvironment,
+      HR_TLS_ENABLED: 'true',
+    })).toThrow('HR_TLS_ENABLED must be empty for sqlite system hr');
   });
 
   it('validates only the selected API branch for an external system', () => {
@@ -129,6 +219,16 @@ describe('per-system environment configuration', () => {
       LEARNING_API_TOKEN: 'learning-token',
       LEARNING_CONNECTION_STRING: ':memory:',
     })).toThrow('LEARNING_CONNECTION_STRING must be empty for api system learning');
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      LEARNING_CONNECTION_TYPE: 'api',
+      LEARNING_API_URL: 'https://learning.example.test/api',
+      LEARNING_API_TOKEN: 'learning-token',
+      LEARNING_POOL_MAX_CONNECTIONS: '4',
+    })).toThrow(
+      'LEARNING_POOL_MAX_CONNECTIONS must be empty for api system learning',
+    );
   });
 
   it('requires API system authentication', () => {
@@ -144,8 +244,10 @@ describe('per-system environment configuration', () => {
     expect(() => validateSystemConfigs({
       APP_CONNECTION_TYPE: 'sqlite',
       APP_CONNECTION_STRING: ':memory:',
-      HR_CONNECTION_TYPE: 'postgres',
-    })).toThrow('HR_CONNECTION_TYPE must be one of sqlite or api');
+      HR_CONNECTION_TYPE: 'oracle',
+    })).toThrow(
+      'HR_CONNECTION_TYPE must be one of sqlite, mysql, mariadb, postgres, postgresql, or api',
+    );
     expect(() => validateSystemConfigs({
       APP_CONNECTION_TYPE: 'sqlite',
       APP_CONNECTION_STRING: ':memory:',

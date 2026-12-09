@@ -89,7 +89,13 @@ const hostDriverContributionSchema = z
   .object({
     name: nameSchema,
     system: nameSchema,
-    connectionType: z.enum(['api', 'sqlite']),
+    connectionType: z.enum([
+      'api',
+      'sqlite',
+      'mysql',
+      'mariadb',
+      'postgres',
+    ]),
     requiredRuntimeConfiguration: z.array(nameSchema).default([]),
     factory: functionSchema<ActionDeliveryDriverFactory>('must be a function'),
   })

@@ -23,6 +23,7 @@ export {
 } from './env.js';
 export type {
   ApiSystemConfig,
+  DatabaseSystemConfig,
   SqliteSystemConfig,
   SystemConfig,
   SystemConfigs,
@@ -57,8 +58,8 @@ export function createExampleEngineConfiguration(
     bridgekitSystemRegistry,
   );
   const appDatabase = systems.app;
-  if (appDatabase === undefined || appDatabase.type !== 'sqlite') {
-    throw new Error('APP_CONNECTION_TYPE must configure an SQLite database');
+  if (appDatabase === undefined || appDatabase.type === 'api') {
+    throw new Error('APP_CONNECTION_TYPE must configure a database');
   }
 
   return defineEngineConfiguration({

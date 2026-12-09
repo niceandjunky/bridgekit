@@ -3,9 +3,13 @@ import path from 'node:path';
 import { z } from 'zod';
 import type {
   ApiSystemConnection,
+  DatabaseSystemConnection,
   SqliteSystemConnection,
   SystemConnection,
   SystemConnections,
+} from '@niceandjunky/bridgekit-engine';
+import {
+  systemConnectionsSchema,
 } from '@niceandjunky/bridgekit-engine';
 import {
   validateRegistry,
@@ -55,9 +59,13 @@ export const envSchema = z
     MOCK_OUTBOUND: z
       .enum(['true', 'false'])
       .default('true'),
-    APP_CONNECTION_TYPE: z
-      .literal('sqlite')
-      .optional(),
+    APP_CONNECTION_TYPE: z.enum([
+      'sqlite',
+      'mysql',
+      'mariadb',
+      'postgres',
+      'postgresql',
+    ]).optional(),
     APP_CONNECTION_STRING: z
       .string()
       .trim()
@@ -114,19 +122,13 @@ export const envSchema = z
       });
     }
 
-    if (data.APP_CONNECTION_TYPE && data.APP_CONNECTION_TYPE !== 'sqlite') {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'APP_CONNECTION_TYPE must be sqlite; APP api connections are not supported',
-        path: ['APP_CONNECTION_TYPE'],
-      });
-    }
   });
 
 type ParsedEnvironment = z.infer<typeof envSchema>;
 
 export type SqliteSystemConfig = SqliteSystemConnection;
 export type ApiSystemConfig = ApiSystemConnection;
+export type DatabaseSystemConfig = DatabaseSystemConnection;
 export type SystemConfig = SystemConnection;
 export type SystemConfigs = SystemConnections;
 
@@ -136,70 +138,28 @@ function resolveSqlitePath(connectionString: string): string {
     : path.resolve(process.cwd(), connectionString);
 }
 
-const appSqliteConnectionEnvironmentSchema = z.object({
-  APP_CONNECTION_TYPE: z.string().trim().optional(),
-  APP_CONNECTION_STRING: z.string().trim().optional(),
-  APP_API_URL: z.string().optional(),
-  APP_API_TOKEN: z.string().optional(),
-}).superRefine((environment, context) => {
-  if (!environment.APP_CONNECTION_TYPE) {
-    context.addIssue({
-      code: 'custom',
-      message: 'APP_CONNECTION_TYPE is required',
-      path: ['APP_CONNECTION_TYPE'],
-    });
-  } else if (environment.APP_CONNECTION_TYPE !== 'sqlite') {
-    context.addIssue({
-      code: 'custom',
-      message:
-        'APP_CONNECTION_TYPE must be sqlite; ' +
-          'APP api connections are not supported',
-      path: ['APP_CONNECTION_TYPE'],
-    });
-  }
-  if (!environment.APP_CONNECTION_STRING) {
-    context.addIssue({
-      code: 'custom',
-      message:
-        'APP_CONNECTION_STRING is required for sqlite system app',
-      path: ['APP_CONNECTION_STRING'],
-    });
-  }
-  for (const variable of ['APP_API_URL', 'APP_API_TOKEN'] as const) {
-    const value = environment[variable];
-    if (value !== undefined && value.trim() !== '') {
-      context.addIssue({
-        code: 'custom',
-        message:
-          `${variable} must be empty for the sqlite APP connection; ` +
-            'remove it to disambiguate the connection',
-        path: [variable],
-      });
-    }
-  }
-});
+export function validateAppDatabaseConnection(
+  environment: Readonly<Record<string, string | undefined>>,
+): DatabaseSystemConfig {
+  return validateDatabaseConnection(environment, 'app', 'APP');
+}
 
 export function validateAppSqliteConnection(
   environment: Readonly<Record<string, string | undefined>>,
 ): SqliteSystemConfig {
-  const parsed = appSqliteConnectionEnvironmentSchema.safeParse(environment);
-  if (!parsed.success) {
-    throw new Error(parsed.error.issues[0]?.message ?? 'Invalid APP connection');
+  const connection = validateAppDatabaseConnection(environment);
+  if (connection.type !== 'sqlite') {
+    throw new Error(
+      'APP_CONNECTION_TYPE must be sqlite for SQLite-only operator commands',
+    );
   }
-  const connectionString = parsed.data.APP_CONNECTION_STRING;
-  if (connectionString === undefined) {
-    throw new Error('APP_CONNECTION_STRING is required for sqlite system app');
-  }
-  return {
-    type: 'sqlite',
-    connectionString: resolveSqlitePath(connectionString),
-  };
+  return connection;
 }
 
 function requireEmptyBranchVariable(
   environment: Readonly<Record<string, string | undefined>>,
   variable: string,
-  type: 'sqlite' | 'api',
+  type: string,
   system: string,
 ): void {
   const value = environment[variable];
@@ -224,7 +184,7 @@ export function validateSystemConfigs(
     if (!system.enabled) continue;
 
     if (name === 'app') {
-      systems[name] = validateAppSqliteConnection(environment);
+      systems[name] = validateAppDatabaseConnection(environment);
       continue;
     }
 
@@ -235,13 +195,19 @@ export function validateSystemConfigs(
     if (!configuredType) {
       continue;
     }
-    if (configuredType !== 'sqlite' && configuredType !== 'api') {
+    if (
+      configuredType !== 'sqlite'
+      && configuredType !== 'mysql'
+      && configuredType !== 'mariadb'
+      && configuredType !== 'postgres'
+      && configuredType !== 'postgresql'
+      && configuredType !== 'api'
+    ) {
       throw new Error(
-        `${typeVar} must be one of sqlite or api; received ${configuredType}`,
+        `${typeVar} must be one of sqlite, mysql, mariadb, postgres, postgresql, or api`,
       );
     }
-    if (configuredType === 'sqlite') {
-      const connectionVar = `${prefix}_CONNECTION_STRING`;
+    if (configuredType !== 'api') {
       requireEmptyBranchVariable(
         environment,
         `${prefix}_API_URL`,
@@ -254,19 +220,11 @@ export function validateSystemConfigs(
         configuredType,
         name,
       );
-      const connectionResult = z.string()
-        .trim()
-        .min(1, `${connectionVar} is required for ${configuredType} system ${name}`)
-        .safeParse(environment[connectionVar]);
-      if (!connectionResult.success) {
-        throw new Error(
-          `${connectionVar} is required for ${configuredType} system ${name}`,
-        );
-      }
-      systems[name] = {
-        type: 'sqlite',
-        connectionString: resolveSqlitePath(connectionResult.data),
-      };
+      systems[name] = validateDatabaseConnection(
+        environment,
+        name,
+        prefix,
+      );
       continue;
     }
 
@@ -278,6 +236,14 @@ export function validateSystemConfigs(
       configuredType,
       name,
     );
+    for (const variable of databasePolicyVariables(prefix)) {
+      requireEmptyBranchVariable(
+        environment,
+        variable,
+        configuredType,
+        name,
+      );
+    }
     const apiResult = z.object({
       apiUrl: z.string()
         .trim()
@@ -307,6 +273,186 @@ export function validateSystemConfigs(
   }
 
   return systems;
+}
+
+function validateDatabaseConnection(
+  environment: Readonly<Record<string, string | undefined>>,
+  system: string,
+  prefix: string,
+): DatabaseSystemConfig {
+  const typeVariable = `${prefix}_CONNECTION_TYPE`;
+  const connectionVariable = `${prefix}_CONNECTION_STRING`;
+  const configuredType = environment[typeVariable]?.trim();
+  if (!configuredType) {
+    throw new Error(`${typeVariable} is required`);
+  }
+  if (
+    configuredType !== 'sqlite'
+    && configuredType !== 'mysql'
+    && configuredType !== 'mariadb'
+    && configuredType !== 'postgres'
+    && configuredType !== 'postgresql'
+  ) {
+    throw new Error(
+      `${typeVariable} must select a database; APP and external api connections use separate configuration`,
+    );
+  }
+  const connectionString = environment[connectionVariable]?.trim();
+  if (!connectionString) {
+    throw new Error(
+      `${connectionVariable} is required for ${configuredType} system ${system}`,
+    );
+  }
+  requireEmptyBranchVariable(
+    environment,
+    `${prefix}_API_URL`,
+    configuredType,
+    system,
+  );
+  requireEmptyBranchVariable(
+    environment,
+    `${prefix}_API_TOKEN`,
+    configuredType,
+    system,
+  );
+
+  if (configuredType === 'sqlite') {
+    for (const variable of databasePolicyVariables(prefix)) {
+      requireEmptyBranchVariable(
+        environment,
+        variable,
+        configuredType,
+        system,
+      );
+    }
+    return {
+      type: 'sqlite',
+      connectionString: resolveSqlitePath(connectionString),
+    };
+  }
+
+  const parsed = systemConnectionsSchema.safeParse({
+    database: {
+      type: configuredType,
+      connectionString,
+      tls: readTlsEnvironment(environment, prefix),
+      pool: readPoolEnvironment(environment, prefix),
+    },
+  });
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new Error(
+      issue === undefined
+        ? `Invalid ${prefix} database connection`
+        : issue.message,
+    );
+  }
+  const connection = parsed.data.database;
+  if (connection === undefined || connection.type === 'api') {
+    throw new Error(`${typeVariable} must select a database`);
+  }
+  if (connection.type === 'sqlite') {
+    throw new Error(`${typeVariable} must select a remote database`);
+  }
+  return connection;
+}
+
+function readTlsEnvironment(
+  environment: Readonly<Record<string, string | undefined>>,
+  prefix: string,
+) {
+  return {
+    enabled: readOptionalBoolean(
+      environment,
+      `${prefix}_TLS_ENABLED`,
+    ),
+    rejectUnauthorized: readOptionalBoolean(
+      environment,
+      `${prefix}_TLS_REJECT_UNAUTHORIZED`,
+    ),
+    caFile: readOptionalString(
+      environment,
+      `${prefix}_TLS_CA_FILE`,
+    ),
+    certFile: readOptionalString(
+      environment,
+      `${prefix}_TLS_CERT_FILE`,
+    ),
+    keyFile: readOptionalString(
+      environment,
+      `${prefix}_TLS_KEY_FILE`,
+    ),
+    serverName: readOptionalString(
+      environment,
+      `${prefix}_TLS_SERVER_NAME`,
+    ),
+  };
+}
+
+function readPoolEnvironment(
+  environment: Readonly<Record<string, string | undefined>>,
+  prefix: string,
+) {
+  return {
+    maxConnections: readOptionalPositiveInteger(
+      environment,
+      `${prefix}_POOL_MAX_CONNECTIONS`,
+    ),
+    acquisitionTimeoutMs: readOptionalPositiveInteger(
+      environment,
+      `${prefix}_POOL_ACQUISITION_TIMEOUT_MS`,
+    ),
+    idleTimeoutMs: readOptionalPositiveInteger(
+      environment,
+      `${prefix}_POOL_IDLE_TIMEOUT_MS`,
+    ),
+  };
+}
+
+function readOptionalBoolean(
+  environment: Readonly<Record<string, string | undefined>>,
+  variable: string,
+): boolean | undefined {
+  const value = environment[variable];
+  if (value === undefined || value.trim() === '') return undefined;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new Error(`${variable} must be true or false`);
+}
+
+function readOptionalPositiveInteger(
+  environment: Readonly<Record<string, string | undefined>>,
+  variable: string,
+): number | undefined {
+  const value = environment[variable];
+  if (value === undefined || value.trim() === '') return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${variable} must be a positive integer`);
+  }
+  return parsed;
+}
+
+function readOptionalString(
+  environment: Readonly<Record<string, string | undefined>>,
+  variable: string,
+): string | undefined {
+  const value = environment[variable]?.trim();
+  return value === undefined || value.length === 0 ? undefined : value;
+}
+
+function databasePolicyVariables(prefix: string): readonly string[] {
+  return [
+    `${prefix}_TLS_ENABLED`,
+    `${prefix}_TLS_REJECT_UNAUTHORIZED`,
+    `${prefix}_TLS_CA_FILE`,
+    `${prefix}_TLS_CERT_FILE`,
+    `${prefix}_TLS_KEY_FILE`,
+    `${prefix}_TLS_SERVER_NAME`,
+    `${prefix}_POOL_MAX_CONNECTIONS`,
+    `${prefix}_POOL_ACQUISITION_TIMEOUT_MS`,
+    `${prefix}_POOL_IDLE_TIMEOUT_MS`,
+  ];
 }
 
 export function formatValidationError(error: unknown): string {
