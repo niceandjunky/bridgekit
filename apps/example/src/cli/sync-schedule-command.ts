@@ -42,24 +42,24 @@ type PresentedSyncScheduleInspection = SyncScheduleInspection & {
   };
 };
 
-export function assertSyncProcessRegistered(
+export async function assertSyncProcessRegistered(
   appDatabase: SyncScheduleCommandInput['appDatabase'],
   processName: string,
-): void {
+): Promise<void> {
   const persistence = openSyncPersistence({
     ...appDatabase,
     readonly: true,
   });
   try {
-    persistence.inspectSyncSchedule({ processName });
+    await persistence.inspectSyncSchedule({ processName });
   } finally {
-    persistence.close();
+    await persistence.close();
   }
 }
 
-export function executeSyncScheduleCommand(
+export async function executeSyncScheduleCommand(
   input: SyncScheduleCommandInput,
-): SyncScheduleCommandOutput {
+): Promise<SyncScheduleCommandOutput> {
   const command = z.enum(['inspect', 'enable', 'disable', 'run-now'])
     .parse(input.command) satisfies SyncScheduleCommand;
   if (command === 'disable') {
@@ -73,7 +73,7 @@ export function executeSyncScheduleCommand(
   });
   try {
     if (command === 'run-now') {
-      const result = persistence.requestManualSyncRun({
+      const result = await persistence.requestManualSyncRun({
         processName: input.processName,
       });
       if (!result.accepted) {
@@ -89,14 +89,14 @@ export function executeSyncScheduleCommand(
       };
     }
     if (command === 'enable') {
-      persistence.enableSyncSchedule({ processName: input.processName });
+      await persistence.enableSyncSchedule({ processName: input.processName });
     } else if (command === 'disable') {
-      persistence.disableSyncSchedule({ processName: input.processName });
+      await persistence.disableSyncSchedule({ processName: input.processName });
     }
-    const inspection = persistence.inspectSyncSchedule({
+    const inspection = await persistence.inspectSyncSchedule({
       processName: input.processName,
     });
-    const latestBootstrap = persistence.getLatestBootstrapRun(
+    const latestBootstrap = await persistence.getLatestBootstrapRun(
       input.processName,
     );
     const result = presentScheduleInspection(
@@ -108,7 +108,7 @@ export function executeSyncScheduleCommand(
       human: formatScheduleInspection(result),
     };
   } finally {
-    persistence.close();
+    await persistence.close();
   }
 }
 

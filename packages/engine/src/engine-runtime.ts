@@ -144,7 +144,7 @@ async function startHttpRuntime(
       _request: FastifyRequest,
       reply: FastifyReply,
     ) => {
-      const status = healthCheck.check();
+      const status = await healthCheck.check();
       const statusCode = status.status === 'healthy' ? 200 : 503;
       return reply.status(statusCode).send(status);
     });
@@ -255,7 +255,7 @@ function createRuntimeHost(
         }
         if (bootstrapContext !== undefined) {
           try {
-            bootstrapContext.database.close();
+            await bootstrapContext.database.close();
           } catch (error) {
             errors.push(error);
           }

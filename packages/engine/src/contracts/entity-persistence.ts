@@ -119,7 +119,7 @@ export interface EntityDeliveryStateRepository {
   persistDeliveryState(
     database: unknown,
     input: EntityDeliveryStateInput,
-  ): boolean;
+  ): boolean | Promise<boolean>;
 }
 
 export interface EntityMaterializationIntent {
@@ -559,7 +559,7 @@ export class EntityPersistenceRegistry {
   public persistDeliveryState(
     database: unknown,
     input: EntityDeliveryStateInput,
-  ): boolean {
+  ): boolean | Promise<boolean> {
     const materializer = this.materializers.get(input.entityId);
     if (materializer === undefined) return false;
     const repository = this.repositoriesByEntity.get(materializer.entity);
@@ -678,7 +678,9 @@ export class BoundEntityPersistenceRegistry {
     >>(entity).update(internalId, projection);
   }
 
-  public persistDeliveryState(input: EntityDeliveryStateInput): boolean {
+  public persistDeliveryState(
+    input: EntityDeliveryStateInput,
+  ): boolean | Promise<boolean> {
     const materializer = this.#materializers.get(input.entityId);
     if (materializer === undefined) return false;
     const repository = this.#repositoriesByEntity.get(materializer.entity);

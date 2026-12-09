@@ -7,8 +7,8 @@
  */
 
 import {
-  checkAppPersistenceHealth,
   type AppPersistence,
+  type AsyncAppPersistence,
   type SyncObservability,
 } from '../persistence/database.js';
 
@@ -26,14 +26,14 @@ export interface HealthStatus {
 }
 
 export class HealthCheck {
-  constructor(private db: AppPersistence) {}
+  constructor(private db: AppPersistence | AsyncAppPersistence) {}
 
   /**
    * Check the health of critical systems.
    * 
    * @returns HealthStatus with overall status and details
    */
-  check(): HealthStatus {
+  async check(): Promise<HealthStatus> {
     const details: HealthStatus['details'] = {};
     let sync: SyncHealth | undefined;
     const driver = (this.db as { driver?: string }).driver;
@@ -42,16 +42,20 @@ export class HealthCheck {
       && driver !== 'mariadb';
 
     try {
-      checkAppPersistenceHealth(this.db);
+      await this.db.checkHealth();
       details.appDatabase = true;
-      details.sqlite = reportsSqlite ? true : undefined;
+      if (reportsSqlite) {
+        details.sqlite = true;
+      }
     } catch {
       details.appDatabase = false;
-      details.sqlite = reportsSqlite ? false : undefined;
+      if (reportsSqlite) {
+        details.sqlite = false;
+      }
     }
     if (details.appDatabase === true) {
       try {
-        sync = this.readSyncHealth();
+        sync = await this.readSyncHealth();
         details.syncObservability = true;
       } catch {
         details.syncObservability = false;
@@ -70,7 +74,7 @@ export class HealthCheck {
     };
   }
 
-  private readSyncHealth(): SyncHealth {
+  private async readSyncHealth(): Promise<SyncHealth> {
     return this.db.getSyncObservability();
   }
 }

@@ -9,6 +9,7 @@ import {
   type EntityDeliveryStateRepository,
   type EntityRepository,
   type EntityPersistenceDatabase,
+  type AsyncPersistenceModule,
   type SyncPersistenceContribution,
   type SyncPersistenceContributionContext,
   type SyncPersistenceModule,
@@ -119,8 +120,10 @@ interface EmployeeRow {
   deleted_at: string | null;
 }
 
-interface EmployeeSyncDatabase extends EntityPersistenceDatabase {
-  sync: SyncPersistenceModule;
+interface EmployeeSyncDatabase {
+  sync:
+    | SyncPersistenceModule
+    | AsyncPersistenceModule<SyncPersistenceModule>;
 }
 
 function materialiseDesiredProjections(
@@ -475,12 +478,14 @@ const employeeRepository: EmployeeRepository = {
         'APP_CLIENT: Deactivation requires source mapping identity',
       );
     }
-    requestEmployeeAbsenceFinalization(sqliteDatabase(database), {
+    const finalization = requestEmployeeAbsenceFinalization(database, {
       internalId: input.internalId,
       sourceExternalId: input.sourceExternalId,
       targetExternalId: input.externalId,
     });
-    return true;
+    return isPromiseLike(finalization)
+      ? finalization.then(() => true)
+      : true;
   },
 };
 
@@ -634,19 +639,30 @@ function sqliteDatabase(database: unknown): EntityPersistenceDatabase {
 }
 
 function requestEmployeeAbsenceFinalization(
-  database: EntityPersistenceDatabase,
+  database: unknown,
   input: {
     internalId: string;
     sourceExternalId: string;
     targetExternalId: string;
   },
-): void {
+): unknown | Promise<unknown> {
   const sync = (database as EmployeeSyncDatabase).sync;
-  sync.applyFinalizationContribution<EmployeeAbsence, EmployeeAbsenceInvariant>(
+  return sync.applyFinalizationContribution<
+    EmployeeAbsence,
+    EmployeeAbsenceInvariant
+  >(
     'employee-absence-finalization',
     input.sourceExternalId,
     input,
   );
+}
+
+function isPromiseLike<Result>(
+  value: Result | Promise<Result>,
+): value is Promise<Result> {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as Promise<Result>).then === 'function';
 }
 
 export function createEmployeeAbsenceFinalizationContribution(

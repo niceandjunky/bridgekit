@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { AppPersistence } from '../persistence/database.js';
+import type {
+  AppPersistence,
+  AsyncAppPersistence,
+} from '../persistence/database.js';
 import type {
   CompleteSyncTriggerProcessingInput,
 } from '../contracts/sync-persistence.js';
@@ -21,57 +24,77 @@ export {
   type StoredResult,
 };
 
+type PersistenceResult<
+  Database extends AppPersistence | AsyncAppPersistence,
+  Result,
+> = Database extends AsyncAppPersistence ? Promise<Result> : Result;
+
 export class TARLogger {
-  public listPendingTriggers(
-    db: AppPersistence,
+  public listPendingTriggers<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
     staleBefore: string,
     limit: number,
-  ): PendingTrigger[] {
-    return db.tar.listPendingTriggers(staleBefore, limit);
+  ): PersistenceResult<Database, PendingTrigger[]> {
+    return db.tar.listPendingTriggers(
+      staleBefore,
+      limit,
+    ) as PersistenceResult<Database, PendingTrigger[]>;
   }
 
-  public loadResult(
-    db: AppPersistence,
+  public loadResult<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     transactionId: string,
     actionIndex: number,
-  ): StoredResult | undefined {
-    return db.tar.loadResult(transactionId, actionIndex);
+  ): PersistenceResult<Database, StoredResult | undefined> {
+    return db.tar.loadResult(
+      transactionId,
+      actionIndex,
+    ) as PersistenceResult<Database, StoredResult | undefined>;
   }
 
-  public logActionSet(
-    db: AppPersistence,
+  public logActionSet<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     transactionId: string,
     actions: readonly ActionDefinition[],
-  ): void {
-    db.tar.logActionSet(transactionId, actions);
+  ): PersistenceResult<Database, void> {
+    return db.tar.logActionSet(
+      transactionId,
+      actions,
+    ) as PersistenceResult<Database, void>;
   }
 
-  public completeTriggerProcessing(
-    db: AppPersistence,
+  public completeTriggerProcessing<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
     input: CompleteSyncTriggerProcessingInput,
-  ): void {
-    db.sync.completeTriggerProcessing(input);
+  ): PersistenceResult<Database, void> {
+    return db.sync.completeTriggerProcessing(
+      input,
+    ) as PersistenceResult<Database, void>;
   }
 
-  public logTrigger(
-    db: AppPersistence,
+  public logTrigger<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     transactionId: string,
     sourceSystem: string,
     eventType: string,
     sourceId: string,
     rawPayload: unknown,
-  ): void {
-    db.tar.logTrigger(
+  ): PersistenceResult<Database, void> {
+    return db.tar.logTrigger(
       transactionId,
       sourceSystem,
       eventType,
       sourceId,
       rawPayload,
-    );
+    ) as PersistenceResult<Database, void>;
   }
 
-  public logAction(
-    db: AppPersistence,
+  public logAction<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     transactionId: string,
     actionIndex: number,
     targetSystem: string,
@@ -80,7 +103,7 @@ export class TARLogger {
     targetId?: string,
     mappingIntent?: ActionDefinition['mappingIntent'],
     dependencyActionIndexes?: ActionDefinition['dependencyActionIndexes'],
-  ): string {
+  ): PersistenceResult<Database, string> {
     return db.tar.logAction(
       transactionId,
       actionIndex,
@@ -90,88 +113,121 @@ export class TARLogger {
       targetId,
       mappingIntent,
       dependencyActionIndexes,
-    );
+    ) as PersistenceResult<Database, string>;
   }
 
-  public listPendingActions(
-    db: AppPersistence,
+  public listPendingActions<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
     staleBefore: string,
     limit: number,
-  ): PendingAction[] {
-    return db.tar.listPendingActions(staleBefore, limit);
+  ): PersistenceResult<Database, PendingAction[]> {
+    return db.tar.listPendingActions(
+      staleBefore,
+      limit,
+    ) as PersistenceResult<Database, PendingAction[]>;
   }
 
-  public claimAction(
-    db: AppPersistence,
+  public claimAction<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     actionId: string,
     staleBefore = '',
-  ): boolean {
-    return db.tar.claimAction(actionId, staleBefore);
+  ): PersistenceResult<Database, boolean> {
+    return db.tar.claimAction(
+      actionId,
+      staleBefore,
+    ) as PersistenceResult<Database, boolean>;
   }
 
-  public loadAction(
-    db: AppPersistence,
+  public loadAction<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     actionId: string,
-  ): PendingAction | undefined {
-    return db.tar.loadAction(actionId);
+  ): PersistenceResult<Database, PendingAction | undefined> {
+    return db.tar.loadAction(
+      actionId,
+    ) as PersistenceResult<Database, PendingAction | undefined>;
   }
 
-  public recordDeliveryAttempt(
-    db: AppPersistence,
+  public recordDeliveryAttempt<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
     record: DeliveryAttemptRecord,
-  ): void {
-    db.tar.recordDeliveryAttempt(record);
+  ): PersistenceResult<Database, void> {
+    return db.tar.recordDeliveryAttempt(
+      record,
+    ) as PersistenceResult<Database, void>;
   }
 
-  public markActionDeliveryExhausted(
-    db: AppPersistence,
+  public markActionDeliveryExhausted<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
     action: PendingAction,
-  ): void {
-    db.tar.markActionDeliveryExhausted(action);
+  ): PersistenceResult<Database, void> {
+    return db.tar.markActionDeliveryExhausted(
+      action,
+    ) as PersistenceResult<Database, void>;
   }
 
-  public logResult(
-    db: AppPersistence,
+  public logResult<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     transactionId: string,
     actionIndex: number,
     httpStatus: number | null,
     responsePayload: unknown,
     status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING',
     message: string | null = null,
-  ): void {
-    db.tar.logResult(
+  ): PersistenceResult<Database, void> {
+    return db.tar.logResult(
       transactionId,
       actionIndex,
       httpStatus,
       responsePayload,
       status,
       message,
-    );
+    ) as PersistenceResult<Database, void>;
   }
 
-  public updateActionStatus(
-    db: AppPersistence,
+  public updateActionStatus<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
     transactionId: string,
     actionIndex: number,
     status: 'PENDING' | 'FAILED' | 'PROCESSING' | 'SUCCESS',
-  ): void {
-    db.tar.updateActionStatus(transactionId, actionIndex, status);
+  ): PersistenceResult<Database, void> {
+    return db.tar.updateActionStatus(
+      transactionId,
+      actionIndex,
+      status,
+    ) as PersistenceResult<Database, void>;
   }
 
-  public claimTrigger(
-    db: AppPersistence,
+  public claimTrigger<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
     transactionId: string,
     staleBefore?: string,
-  ): boolean {
-    return db.tar.claimTrigger(transactionId, staleBefore);
+  ): PersistenceResult<Database, boolean> {
+    return db.tar.claimTrigger(
+      transactionId,
+      staleBefore,
+    ) as PersistenceResult<Database, boolean>;
   }
 
-  public updateTriggerStatus(
-    db: AppPersistence,
+  public updateTriggerStatus<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
     transactionId: string,
     status: 'pending' | 'processing' | 'processed' | 'failed',
     error?: string,
-  ): void {
-    db.tar.updateTriggerStatus(transactionId, status, error);
+  ): PersistenceResult<Database, void> {
+    return db.tar.updateTriggerStatus(
+      transactionId,
+      status,
+      error,
+    ) as PersistenceResult<Database, void>;
   }
 }

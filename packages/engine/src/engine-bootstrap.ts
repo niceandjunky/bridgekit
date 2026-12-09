@@ -122,7 +122,7 @@ export async function bootstrapEngine(
         `APP Database Connection Type ${configuration.appDatabase.type} has no registered Database Adapter`,
       );
     }
-    database = initializeDatabase(
+    database = await initializeDatabase(
       configuration.appDatabase.connectionString,
       createContractRegistry(registryConfigurationFromContribution(
         contribution,
@@ -132,9 +132,9 @@ export async function bootstrapEngine(
         ? {}
         : getSyncPersistenceContributionsFactory(contribution)!,
     );
-    checkAppPersistenceHealth(database);
+    await checkAppPersistenceHealth(database);
   } catch (error) {
-    database?.close();
+    await database?.close();
     throw bootstrapError(3, 'APP database initialization', error);
   }
 
@@ -311,7 +311,7 @@ async function cleanupFailedBootstrap(
   try {
     await closeSystemConnections(connections);
   } finally {
-    database.close();
+    await database.close();
   }
 }
 
