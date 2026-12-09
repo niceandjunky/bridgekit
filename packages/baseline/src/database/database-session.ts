@@ -68,6 +68,49 @@ export class DatabaseAdapterError extends Error {
   }
 }
 
+export function databaseErrorCode(error: unknown): string | undefined {
+  if (
+    error !== null
+    && typeof error === 'object'
+    && 'code' in error
+    && typeof error.code === 'string'
+  ) {
+    return error.code;
+  }
+  return undefined;
+}
+
+export function databaseFailure(
+  kind: DatabaseFailureKind,
+  retryable: boolean,
+  ambiguous: boolean,
+  detail: string,
+  code: string | undefined,
+): DatabaseAdapterError {
+  return new DatabaseAdapterError({
+    kind,
+    retryable,
+    ambiguous,
+    detail,
+    ...(code ? { code } : {}),
+  });
+}
+
+export function closedDatabaseError(): DatabaseAdapterError {
+  return databaseFailure(
+    'operation',
+    false,
+    false,
+    'Database session is closed',
+    undefined,
+  );
+}
+
+export function isDatabaseMutation(sql: string): boolean {
+  return /^(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CALL|CREATE|ALTER|DROP|TRUNCATE|COMMIT)\b/iu
+    .test(sql.trim());
+}
+
 export function normalizeDatabaseValue(value: unknown): unknown {
   if (value instanceof Date) {
     return value.toISOString();

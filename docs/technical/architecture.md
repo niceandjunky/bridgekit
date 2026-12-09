@@ -38,7 +38,7 @@ private repository runtime
 | Area | Owns | Must not own |
 | --- | --- | --- |
 | `@niceandjunky/bridgekit-engine` | HTTP hosting, worker hosting, lifecycle, authoritative APP persistence, TAR processing, scheduling, Sync lifecycle, retries, cleanup, health, public contribution contracts | Client domains, concrete Systems, vendor protocols, client policy, or framework objects in its public API |
-| `@niceandjunky/bridgekit-baseline` | Generic API and SQLite execution, authentication, pagination, and normalized transport outcomes | Client entities, external schemas, vendor endpoints, business transformations, or retry orchestration |
+| `@niceandjunky/bridgekit-baseline` | Generic API execution and asynchronous SQLite, MySQL, MariaDB, and PostgreSQL sessions, authentication, pagination, TLS/pool lifecycle, and normalized transport outcomes | Client entities, external schemas or SQL, vendor endpoints, business transformations, or retry orchestration |
 | Client Project | Integration Definition, Systems and contracts, canonical entities, Process Reactions, synchronization policy, APP entity repositories and migrations, operator presentation, and vendor binding | Engine lifecycle, raw worker jobs, TAR orchestration, generic retries, or private Engine persistence details |
 | Vendor Driver | External wire formats, endpoint behavior, authentication variations, snapshots, response envelopes, and vendor-specific execution | Domain matching, Process transformation, durable retries, scheduling, or TAR persistence |
 

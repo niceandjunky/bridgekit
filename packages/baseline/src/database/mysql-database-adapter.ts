@@ -16,7 +16,11 @@ import {
   parseRemoteConnection,
 } from './database-connection.js';
 import {
+  closedDatabaseError,
+  databaseErrorCode,
+  databaseFailure,
   DatabaseAdapterError,
+  isDatabaseMutation,
   normalizeDatabaseParameter,
   normalizeDatabaseValue,
   type DatabaseHealth,
@@ -131,7 +135,7 @@ export class MysqlDatabaseAdapter implements DatabaseSession {
     operation: (connection: PoolConnection) => Promise<Result>,
   ): Promise<Result> {
     if (this.#closed) {
-      throw closedError();
+      throw closedDatabaseError();
     }
     const connection = await this.acquireConnection();
     try {
@@ -264,12 +268,12 @@ function classifyMysqlError(
   error: unknown,
   sql: string,
 ): DatabaseAdapterError {
-  const code = errorCode(error);
+  const code = databaseErrorCode(error);
   if (
     code === 'ER_ACCESS_DENIED_ERROR'
     || code === 'ER_ACCESS_DENIED_NO_PASSWORD_ERROR'
   ) {
-    return databaseError('authentication', false, false,
+    return databaseFailure('authentication', false, false,
       'Database authentication failed', code);
   }
   if (
@@ -280,13 +284,13 @@ function classifyMysqlError(
     || code === 'SELF_SIGNED_CERT_IN_CHAIN'
     || code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
   ) {
-    return databaseError('tls', false, false,
+    return databaseFailure('tls', false, false,
       'Database TLS negotiation failed', code);
   }
   if (
     code === 'ER_LOCK_DEADLOCK'
   ) {
-    return databaseError(
+    return databaseFailure(
       'deadlock',
       true,
       false,
@@ -298,8 +302,13 @@ function classifyMysqlError(
     code?.startsWith('ER_DUP_ENTRY')
     || code?.startsWith('ER_ROW_IS_REFERENCED')
     || code?.startsWith('ER_NO_REFERENCED_ROW')
+    || code === 'ER_BAD_NULL_ERROR'
+    || code === 'ER_DATA_TOO_LONG'
+    || code === 'ER_NO_DEFAULT_FOR_FIELD'
+    || code === 'ER_WARN_DATA_OUT_OF_RANGE'
+    || code === 'ER_CHECK_CONSTRAINT_VIOLATED'
   ) {
-    return databaseError('constraint', false, false,
+    return databaseFailure('constraint', false, false,
       'Database constraint failed', code);
   }
   if (
@@ -307,7 +316,7 @@ function classifyMysqlError(
     || code === 'ER_BAD_FIELD_ERROR'
     || code === 'ER_PARSE_ERROR'
   ) {
-    return databaseError('schema', false, false,
+    return databaseFailure('schema', false, false,
       'Database schema or statement is invalid', code);
   }
   if (
@@ -316,10 +325,10 @@ function classifyMysqlError(
     || code === 'PROTOCOL_SEQUENCE_TIMEOUT'
     || code === 'ER_LOCK_WAIT_TIMEOUT'
   ) {
-    return databaseError(
+    return databaseFailure(
       'timeout',
       true,
-      isMutation(sql),
+      isDatabaseMutation(sql),
       'Database operation timed out',
       code,
     );
@@ -329,65 +338,23 @@ function classifyMysqlError(
     || code === 'ECONNRESET'
     || code === 'EPIPE'
   ) {
-    return databaseError(
+    return databaseFailure(
       'connection_lost',
       true,
-      isMutation(sql),
+      isDatabaseMutation(sql),
       'Database connection was lost',
       code,
     );
   }
   if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-    return databaseError('open', true, false,
+    return databaseFailure('open', true, false,
       'Could not open database connection', code);
   }
-  return databaseError(
+  return databaseFailure(
     'operation',
     false,
-    isMutation(sql),
+    isDatabaseMutation(sql),
     'Database operation failed',
     code,
   );
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (
-    error !== null
-    && typeof error === 'object'
-    && 'code' in error
-    && typeof error.code === 'string'
-  ) {
-    return error.code;
-  }
-  return undefined;
-}
-
-function databaseError(
-  kind: DatabaseAdapterError['kind'],
-  retryable: boolean,
-  ambiguous: boolean,
-  detail: string,
-  code: string | undefined,
-): DatabaseAdapterError {
-  return new DatabaseAdapterError({
-    kind,
-    retryable,
-    ambiguous,
-    detail,
-    ...(code ? { code } : {}),
-  });
-}
-
-function isMutation(sql: string): boolean {
-  return /^(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CALL|CREATE|ALTER|DROP|TRUNCATE|COMMIT)\b/iu
-    .test(sql.trim());
-}
-
-function closedError(): DatabaseAdapterError {
-  return new DatabaseAdapterError({
-    kind: 'operation',
-    retryable: false,
-    ambiguous: false,
-    detail: 'Database session is closed',
-  });
 }

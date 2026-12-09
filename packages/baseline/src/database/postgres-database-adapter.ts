@@ -10,7 +10,11 @@ import {
   parseRemoteConnection,
 } from './database-connection.js';
 import {
+  closedDatabaseError,
+  databaseErrorCode,
+  databaseFailure,
   DatabaseAdapterError,
+  isDatabaseMutation,
   normalizeDatabaseParameter,
   normalizeDatabaseValue,
   type DatabaseHealth,
@@ -108,7 +112,7 @@ export class PostgresDatabaseAdapter implements DatabaseSession {
 
   private assertOpen(): void {
     if (this.#closed) {
-      throw closedError();
+      throw closedDatabaseError();
     }
   }
 }
@@ -129,7 +133,9 @@ async function executePostgres<Row extends DatabaseRow>(
     return {
       rows: result.rows.map((row) =>
         normalizePostgresRow(row as QueryResultRow)) as Row[],
-      affectedRows: isMutation(sql) ? result.rowCount ?? 0 : 0,
+        affectedRows: affectedRowCommand(result.command, sql)
+          ? result.rowCount ?? 0
+          : 0,
     };
   } catch (error) {
     throw classifyPostgresError(error, sql);
@@ -149,9 +155,10 @@ function classifyPostgresError(
   error: unknown,
   sql: string,
 ): DatabaseAdapterError {
-  const code = errorCode(error);
+  const code = databaseErrorCode(error);
+  const message = error instanceof Error ? error.message : '';
   if (code === '28P01' || code === '28000') {
-    return databaseError('authentication', false, false,
+    return databaseFailure('authentication', false, false,
       'Database authentication failed', code);
   }
   if (
@@ -162,11 +169,11 @@ function classifyPostgresError(
     || code === 'SELF_SIGNED_CERT_IN_CHAIN'
     || code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
   ) {
-    return databaseError('tls', false, false,
+    return databaseFailure('tls', false, false,
       'Database TLS negotiation failed', code);
   }
   if (code === '40P01') {
-    return databaseError(
+    return databaseFailure(
       'deadlock',
       true,
       false,
@@ -175,22 +182,23 @@ function classifyPostgresError(
     );
   }
   if (code?.startsWith('23')) {
-    return databaseError('constraint', false, false,
+    return databaseFailure('constraint', false, false,
       'Database constraint failed', code);
   }
   if (code?.startsWith('42')) {
-    return databaseError('schema', false, false,
+    return databaseFailure('schema', false, false,
       'Database schema or statement is invalid', code);
   }
   if (
     code === '57014'
     || code === 'ETIMEDOUT'
     || code === 'ESOCKETTIMEDOUT'
+    || message === 'timeout exceeded when trying to connect'
   ) {
-    return databaseError(
+    return databaseFailure(
       'timeout',
       true,
-      isMutation(sql),
+      isDatabaseMutation(sql),
       'Database operation timed out',
       code,
     );
@@ -201,10 +209,10 @@ function classifyPostgresError(
     || code === 'ECONNRESET'
     || code === 'EPIPE'
   ) {
-    return databaseError(
+    return databaseFailure(
       'connection_lost',
       true,
-      isMutation(sql),
+      isDatabaseMutation(sql),
       'Database connection was lost',
       code,
     );
@@ -214,56 +222,27 @@ function classifyPostgresError(
     || code === 'ENOTFOUND'
     || code === 'EAI_AGAIN'
   ) {
-    return databaseError('open', true, false,
+    return databaseFailure('open', true, false,
       'Could not open database connection', code);
   }
-  return databaseError(
+  return databaseFailure(
     'operation',
     false,
-    isMutation(sql),
+    isDatabaseMutation(sql),
     'Database operation failed',
     code,
   );
 }
 
-function errorCode(error: unknown): string | undefined {
-  if (
-    error !== null
-    && typeof error === 'object'
-    && 'code' in error
-    && typeof error.code === 'string'
-  ) {
-    return error.code;
-  }
-  return undefined;
-}
-
-function databaseError(
-  kind: DatabaseAdapterError['kind'],
-  retryable: boolean,
-  ambiguous: boolean,
-  detail: string,
-  code: string | undefined,
-): DatabaseAdapterError {
-  return new DatabaseAdapterError({
-    kind,
-    retryable,
-    ambiguous,
-    detail,
-    ...(code ? { code } : {}),
-  });
-}
-
-function isMutation(sql: string): boolean {
-  return /^(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CALL|CREATE|ALTER|DROP|TRUNCATE|COMMIT)\b/iu
-    .test(sql.trim());
-}
-
-function closedError(): DatabaseAdapterError {
-  return new DatabaseAdapterError({
-    kind: 'operation',
-    retryable: false,
-    ambiguous: false,
-    detail: 'Database session is closed',
-  });
+function affectedRowCommand(
+  command: string | undefined,
+  sql: string,
+): boolean {
+  const candidate = command?.toUpperCase()
+    ?? sql.trim().split(/\s/u, 1)[0]?.toUpperCase();
+  return candidate === 'INSERT'
+    || candidate === 'UPDATE'
+    || candidate === 'DELETE'
+    || candidate === 'MERGE'
+    || candidate === 'COPY';
 }

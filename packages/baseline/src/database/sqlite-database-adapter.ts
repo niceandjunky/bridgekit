@@ -2,6 +2,7 @@
 import Database from 'better-sqlite3';
 import type { SqliteSystemConnection } from '@niceandjunky/bridgekit-engine';
 import {
+  closedDatabaseError,
   DatabaseAdapterError,
   normalizeDatabaseParameter,
   normalizeDatabaseValue,
@@ -124,7 +125,7 @@ export class SqliteDatabaseAdapter implements DatabaseSession {
   private enqueue<Result>(operation: () => Result | Promise<Result>):
   Promise<Result> {
     if (this.#closed) {
-      return Promise.reject(closedError());
+      return Promise.reject(closedDatabaseError());
     }
     const result = this.#tail.then(operation);
     this.#tail = result.then(() => undefined, () => undefined);
@@ -209,14 +210,5 @@ function classifySqliteError(error: unknown): DatabaseAdapterError {
     ambiguous: true,
     detail: 'SQLite database operation failed',
     ...(code ? { code } : {}),
-  });
-}
-
-function closedError(): DatabaseAdapterError {
-  return new DatabaseAdapterError({
-    kind: 'operation',
-    retryable: false,
-    ambiguous: false,
-    detail: 'Database session is closed',
   });
 }

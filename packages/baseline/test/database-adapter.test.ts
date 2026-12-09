@@ -166,6 +166,7 @@ describe('Database Adapters', () => {
         optional: null,
       }],
       rowCount: 1,
+      command: 'SELECT',
     });
     const end = vi.fn().mockResolvedValue(undefined);
     postgresDriver.Pool.mockImplementation(function createPool() {
@@ -277,6 +278,8 @@ describe('Database Adapters', () => {
     ['PROTOCOL_CONNECTION_LOST', 'connection_lost', true, true],
     ['ER_LOCK_DEADLOCK', 'deadlock', true, false],
     ['ER_DUP_ENTRY', 'constraint', false, false],
+    ['ER_BAD_NULL_ERROR', 'constraint', false, false],
+    ['ER_CHECK_CONSTRAINT_VIOLATED', 'constraint', false, false],
     ['ER_NO_SUCH_TABLE', 'schema', false, false],
     ['ECONNREFUSED', 'open', true, false],
     ['ER_BAD_DB_ERROR', 'operation', false, true],
@@ -556,6 +559,82 @@ describe('Database Adapters', () => {
       );
     },
   );
+
+  it('classifies code-less PostgreSQL pool timeouts', async () => {
+    const query = vi.fn().mockRejectedValue(
+      new Error('timeout exceeded when trying to connect'),
+    );
+    postgresDriver.Pool.mockImplementation(function createPool() {
+      return {
+        query,
+        end: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+    const session = await createDatabaseAdapter({
+      type: 'postgres',
+      connectionString:
+        'postgres://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    await expect(session.execute('SELECT 1')).rejects.toMatchObject({
+      kind: 'timeout',
+      retryable: true,
+      ambiguous: false,
+      detail: 'Database operation timed out',
+    });
+  });
+
+  it('normalizes PostgreSQL affected rows from the command result', async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [],
+      rowCount: 2,
+      command: 'UPDATE',
+    });
+    postgresDriver.Pool.mockImplementation(function createPool() {
+      return {
+        query,
+        end: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+    const session = await createDatabaseAdapter({
+      type: 'postgres',
+      connectionString:
+        'postgres://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 100,
+        idleTimeoutMs: 100,
+      },
+    });
+    sessions.push(session);
+
+    await expect(session.execute(`
+      WITH records_to_update AS (
+        SELECT id FROM records WHERE active = FALSE
+      )
+      UPDATE records
+      SET active = TRUE
+      FROM records_to_update
+      WHERE records.id = records_to_update.id
+    `)).resolves.toEqual({
+      rows: [],
+      affectedRows: 2,
+    });
+  });
 
   it('closes remote pools once and rejects new work', async () => {
     const end = vi.fn().mockResolvedValue(undefined);
