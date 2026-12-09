@@ -10,9 +10,6 @@ import {
   AppClientError,
 } from '../../src/webhooks/app-client.js';
 import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
-import {
   createEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
@@ -122,28 +119,39 @@ describe('AppDatabaseClient errors', () => {
     const persistenceBlocked = new Promise<void>((resolve) => {
       releasePersistence = resolve;
     });
-    const database = {
-      sync: {
-        applyFinalizationContribution() {
-          return persistenceBlocked;
+    const database = {} as unknown as AsyncAppPersistence;
+    const contribution = createEntityPersistenceContribution({
+      repositories: [{
+        name: 'RecordRepository',
+        entity: 'Record',
+        repository: {
+          persistDeliveryState() {
+            return persistenceBlocked.then(() => true);
+          },
         },
-      },
-    } as unknown as AsyncAppPersistence;
+      }],
+      materializers: [{
+        name: 'RecordMaterializer',
+        entity: 'Record',
+        entityId: 'entity-record',
+        materialize: () => ({ internalId: 'record-1' }),
+      }],
+    });
     const client = new EngineAppDatabaseClient(
       database,
-      personEmployeeEntityPersistence,
+      contribution,
     );
     let settled = false;
     const persistence = client.persistDeliveryState(
-      'learning.deactivateEmployee',
+      'destination.deactivateRecord',
       {
-        entityId: 'entity-employee',
-        internalId: 'employee-1',
-        targetSystem: 'system-learning',
-        sourceSystem: 'system-hr',
-        sourceExternalId: 'HR-1',
+        entityId: 'entity-record',
+        internalId: 'record-1',
+        targetSystem: 'destination',
+        sourceSystem: 'source',
+        sourceExternalId: 'SOURCE-1',
       },
-      'LEARN-1',
+      'DEST-1',
       undefined,
     ).then(() => {
       settled = true;
