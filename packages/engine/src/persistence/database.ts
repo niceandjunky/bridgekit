@@ -3854,6 +3854,7 @@ class SessionAppPersistence
   implements AsyncAppPersistence {
   public readonly driver: AsyncAppPersistenceSession['dialect'];
   #closed = false;
+  private readonly transactionSession: AsyncAppPersistenceSession;
 
   public constructor(
     private readonly session: AsyncAppPersistenceSession,
@@ -3861,6 +3862,12 @@ class SessionAppPersistence
   ) {
     super(persistence);
     this.driver = session.dialect;
+    this.transactionSession = session instanceof
+        CompatibilityAsyncAppPersistenceSession
+      ? session
+      : isDatabaseConnection(persistence)
+        ? new CompatibilityAsyncAppPersistenceSession(persistence)
+        : session;
   }
 
   public get open(): boolean {
@@ -3872,7 +3879,7 @@ class SessionAppPersistence
       transaction: AsyncAppPersistenceTransaction,
     ) => Promise<Result>,
   ): Promise<Result> {
-    return this.session.transaction((transaction) => {
+    return this.transactionSession.transaction((transaction) => {
       const operations = new SessionAppPersistenceOperations(
         this.sessionPersistence,
         transaction,
@@ -3912,7 +3919,10 @@ class SessionAppPersistence
     if (this.#closed) return;
     this.#closed = true;
     try {
-      await this.session.close();
+      await this.transactionSession.close();
+      if (this.transactionSession !== this.session) {
+        await this.session.close();
+      }
     } finally {
       if (this.sessionPersistence.open) {
         this.sessionPersistence.close();
@@ -3925,18 +3935,39 @@ class SessionAppPersistence
   }
 }
 
+function isDatabaseConnection(
+  persistence: AppPersistence,
+): persistence is DatabaseConnection {
+  return (
+    'prepare' in persistence &&
+    typeof persistence.prepare === 'function' &&
+    'exec' in persistence &&
+    typeof persistence.exec === 'function'
+  );
+}
+
 class CompatibilityAsyncAppPersistenceSession
   implements AsyncAppPersistenceSession {
   public readonly dialect = 'sqlite' as const;
+  #tail: Promise<void> = Promise.resolve();
 
   public constructor(private readonly persistence: DatabaseConnection) {}
 
-  public async execute<
+  public execute<
     Row extends Record<string, unknown> = Record<string, unknown>,
   >(
     sql: string,
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
+    return this.enqueue(() => this.executeNow<Row>(sql, parameters));
+  }
+
+  private executeNow<
+    Row extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    sql: string,
+    parameters: readonly unknown[],
+  ): { rows: Row[]; affectedRows: number } {
     const statement = this.persistence.prepare(sql);
     if (/^\s*(?:SELECT|PRAGMA|WITH)\b/iu.test(sql)) {
       return {
@@ -3956,19 +3987,21 @@ class CompatibilityAsyncAppPersistenceSession
       transaction: AsyncEntityPersistenceDatabase,
     ) => Promise<Result>,
   ): Promise<Result> {
-    this.persistence.exec('BEGIN');
-    const transaction: AsyncEntityPersistenceDatabase = {
-      execute: (sql, parameters = []) =>
-        this.execute(sql, parameters),
-    };
-    try {
-      const result = await operation(transaction);
-      this.persistence.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.persistence.exec('ROLLBACK');
-      throw error;
-    }
+    return this.enqueue(async () => {
+      this.persistence.exec('BEGIN');
+      const transaction: AsyncEntityPersistenceDatabase = {
+        execute: async (sql, parameters = []) =>
+          this.executeNow(sql, parameters),
+      };
+      try {
+        const result = await operation(transaction);
+        this.persistence.exec('COMMIT');
+        return result;
+      } catch (error) {
+        this.persistence.exec('ROLLBACK');
+        throw error;
+      }
+    });
   }
 
   public async health(): Promise<{
@@ -3980,7 +4013,16 @@ class CompatibilityAsyncAppPersistenceSession
   }
 
   public async close(): Promise<void> {
+    await this.#tail;
     this.persistence.close();
+  }
+
+  private enqueue<Result>(
+    operation: () => Result | Promise<Result>,
+  ): Promise<Result> {
+    const result = this.#tail.then(operation);
+    this.#tail = result.then(() => undefined, () => undefined);
+    return result;
   }
 }
 

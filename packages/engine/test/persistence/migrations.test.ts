@@ -131,7 +131,10 @@ describe('Database Migrations', () => {
         }),
       );
       await expect(asyncPersistence.transaction(async (transaction) => {
-        expect('execute' in transaction).toBe(false);
+        await transaction.execute(
+          'INSERT INTO async_session_records (id) VALUES (?)',
+          [1],
+        );
         await transaction.tar.logTrigger(
           'transaction-trigger',
           'fixture-source',
@@ -140,10 +143,40 @@ describe('Database Migrations', () => {
           { source: 'transaction' },
         );
       })).resolves.toBeUndefined();
+      let releaseTransaction = (): void => {};
+      let markTransactionStarted = (): void => {};
+      const transactionStarted = new Promise<void>((resolve) => {
+        markTransactionStarted = resolve;
+      });
+      const transactionGate = new Promise<void>((resolve) => {
+        releaseTransaction = resolve;
+      });
+      const activeTransaction = asyncPersistence.transaction(
+        async (transaction) => {
+          await transaction.execute(
+            'INSERT INTO async_session_records (id) VALUES (?)',
+            [2],
+          );
+          markTransactionStarted();
+          await transactionGate;
+        },
+      );
+      await transactionStarted;
+      const queuedTransaction = asyncPersistence.transaction(
+        (transaction) => transaction.execute(
+          'INSERT INTO async_session_records (id) VALUES (?)',
+          [3],
+        ),
+      );
+      releaseTransaction();
+      await expect(Promise.all([
+        activeTransaction,
+        queuedTransaction,
+      ])).resolves.toHaveLength(2);
       await expect(session.execute(
         'SELECT id FROM async_session_records',
       )).resolves.toEqual({
-        rows: [],
+        rows: [{ id: 1 }, { id: 2 }, { id: 3 }],
         affectedRows: 0,
       });
 
