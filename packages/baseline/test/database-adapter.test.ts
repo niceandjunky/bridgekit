@@ -386,6 +386,7 @@ describe('Database Adapters', () => {
       SELECT id FROM deleted
     `,
     'EXPLAIN (ANALYZE TRUE) UPDATE records SET active = 1',
+    'EXPLAIN ANALYZE CREATE TABLE copied AS SELECT * FROM records',
   ])('marks executable mutations as ambiguous after connection loss', async (sql) => {
     const execute = vi.fn().mockRejectedValue({
       code: 'PROTOCOL_CONNECTION_LOST',

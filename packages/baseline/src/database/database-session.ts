@@ -124,7 +124,7 @@ export function isDatabaseMutation(sql: string): boolean {
   }
   const allWords = sqlWords(sql, true);
   return allWords.slice(1).some((word) =>
-    databaseDataMutationWords.has(word))
+    databaseMutationWords.has(word))
     && allWords.some((word, index) =>
       word === 'ANALYZE'
       && !explainFalseValues.has(allWords[index + 1] ?? ''));
