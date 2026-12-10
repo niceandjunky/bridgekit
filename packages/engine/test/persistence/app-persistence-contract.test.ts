@@ -33,7 +33,6 @@ describe('PostgreSQL APP persistence contract', () => {
       connection: 'postgres://bridgekit:secret@db/bridgekit',
       session,
     });
-
     await expect(persistence.checkHealth()).resolves.toEqual({
       dialect: 'postgres',
       healthy: true,

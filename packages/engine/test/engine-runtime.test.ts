@@ -16,7 +16,6 @@ describe('Engine package lifecycle', () => {
     expect(createAsyncEntityPersistenceContribution).toBeTypeOf('function');
     expect(runAsyncEntityPersistenceMigrations).toBeTypeOf('function');
   });
-
   it('constructs, starts, and stops an HTTP runtime from the package root', async () => {
     const engine = createEngine(defineEngineConfiguration({
       policy: {

@@ -985,6 +985,17 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     });
   }
 
+  public async lockSyncSchedule(processName: string): Promise<void> {
+    await selectOne(
+      this.#database,
+      `SELECT process_name
+       FROM sync_schedules
+       WHERE process_name = ?
+       FOR UPDATE`,
+      [processName],
+    );
+  }
+
   public async advanceSyncProcess(
     input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
   ): Promise<SyncPersistenceOccurrenceResult> {

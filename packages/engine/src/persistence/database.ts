@@ -672,6 +672,7 @@ export interface OpenSyncPersistenceOptions {
 }
 
 interface InternalSyncSchedulePersistence {
+  lockSyncSchedule(processName: string): void;
   advanceSyncProcess(
     input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
   ): SyncPersistenceOccurrenceResult;
@@ -2417,6 +2418,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
       ...input,
     });
+  }
+
+  public lockSyncSchedule(processName: string): void {
+    void processName;
   }
 
   public advanceSyncProcess(

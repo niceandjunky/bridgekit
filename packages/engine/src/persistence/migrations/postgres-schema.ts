@@ -576,20 +576,42 @@ async function validatePostgresAppSchema(
   }
 
   const expectedIndexes = [
+    'idx_triggers_source_created',
+    'idx_triggers_status',
+    'idx_actions_transaction_id',
     'idx_actions_status',
+    'idx_actions_status_updated_at',
+    'idx_actions_desire_generation',
+    'idx_results_transaction_id',
+    'idx_results_status',
     'idx_action_delivery_attempts_action',
+    'idx_dedup_cache_seen_at',
     'idx_mappings_one_mapped_external_record',
     'idx_mappings_one_mapped_per_canonical',
+    'idx_mappings_entity',
+    'idx_mappings_system',
+    'idx_mappings_lookup',
+    'idx_polling_runs_system',
     'idx_polling_runs_snapshot_identity',
+    'idx_reconciliation_runs_entity',
+    'idx_sync_logs_run',
+    'idx_sync_logs_polling_run',
+    'idx_sync_logs_lookup',
+    'idx_sync_schedules_due',
     'idx_sync_runs_active',
+    'idx_sync_bootstrap_process',
     'idx_sync_bootstrap_waiting_start',
+    'idx_sync_bootstrap_review_state',
+    'idx_desire_observations_internal',
   ];
   const indexes = await database.execute<{ indexname: string }>(`
     SELECT indexname
     FROM pg_indexes
     WHERE schemaname = 'public'
       AND indexname IN (
-        ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
   `, expectedIndexes);
   const actualIndexes = new Set(
@@ -628,8 +650,18 @@ async function validatePostgresAppSchema(
     ['action_delivery_attempts', 'action_id', 'actions'],
     ['mappings', 'entity_id', 'entities'],
     ['mappings', 'system_id', 'systems'],
+    ['polling_runs', 'system_id', 'systems'],
+    ['polling_runs', 'entity_id', 'entities'],
+    ['reconciliation_runs', 'source_system_id', 'systems'],
+    ['reconciliation_runs', 'target_system_id', 'systems'],
+    ['reconciliation_runs', 'entity_id', 'entities'],
+    ['sync_logs', 'system_id', 'systems'],
+    ['sync_logs', 'entity_id', 'entities'],
+    ['sync_logs', 'polling_run_id', 'polling_runs'],
     ['sync_runs', 'process_name', 'sync_schedules'],
     ['sync_runs', 'trigger_id', 'triggers'],
+    ['sync_bootstrap_outcomes', 'bootstrap_run_id', 'sync_bootstrap_runs'],
+    ['sync_bootstrap_review_cases', 'bootstrap_run_id', 'sync_bootstrap_runs'],
   ];
   const missingForeignKeys = expectedForeignKeys.filter(([table, column,
     target]) =>
