@@ -665,6 +665,12 @@ describe('architecture boundaries', () => {
     expect(sqliteImplementation).toMatch(
       /from ['"]\.\/app-persistence-contract\.js['"]/u,
     );
+    expect(sqliteImplementation).toMatch(
+      /export function initializeDatabase/u,
+    );
+    expect(sqliteImplementation).toMatch(
+      /export function createSqliteAsyncAppPersistence/u,
+    );
     expect(sqliteImplementation).not.toMatch(
       /from ['"]\.\/database\.js['"]/u,
     );

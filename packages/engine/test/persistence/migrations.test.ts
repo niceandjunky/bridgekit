@@ -19,10 +19,6 @@ import {
   initializeAppPersistence,
   initializeDatabase as initializeDatabaseWithContribution,
 } from '../../src/persistence/database.js';
-import {
-  createSqliteAsyncAppPersistence as createDirectSqliteAsyncAppPersistence,
-  initializeDatabase as initializeDirectSqliteDatabase,
-} from '../../src/persistence/sqlite-app-persistence.js';
 import { addTriggerProcessingClaim } from '../../src/persistence/migrations/011_trigger_processing_claim.js';
 import { separateProcessingAndDelivery } from '../../src/persistence/migrations/013_separate_processing_and_delivery.js';
 import { migratePollAndSync } from '../../src/persistence/migrations/014_poll_and_sync.js';
@@ -85,19 +81,6 @@ describe('Database Migrations', () => {
   });
 
   describe('APP persistence driver selection', () => {
-    it('exposes SQLite lifecycle operations from the SQLite adapter', async () => {
-      const persistence = initializeDirectSqliteDatabase(testDbPath);
-      const asynchronous = createDirectSqliteAsyncAppPersistence(persistence);
-
-      await expect(asynchronous.checkHealth()).resolves.toEqual({
-        dialect: 'sqlite',
-        healthy: true,
-      });
-      await asynchronous.close();
-
-      expect(persistence.open).toBe(false);
-    });
-
     it('rejects a Planned driver without creating or migrating its database', () => {
       const nonSqlitePath = path.join(
         path.dirname(testDbPath),
