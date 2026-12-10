@@ -472,7 +472,7 @@ async function validateMysqlAppSchema(
 ): Promise<void> {
   const requiredTables = Object.keys(APP_SCHEMA_COLUMNS);
   const tables = await database.execute<{ table_name: string }>(`
-    SELECT table_name
+    SELECT table_name AS table_name
     FROM information_schema.tables
     WHERE table_schema = DATABASE()
       AND table_name IN (${requiredTables.map(() => '?').join(', ')})
@@ -487,7 +487,7 @@ async function validateMysqlAppSchema(
     table_name: string;
     column_name: string;
   }>(`
-    SELECT table_name, column_name
+    SELECT table_name AS table_name, column_name AS column_name
     FROM information_schema.columns
     WHERE table_schema = DATABASE()
   `)).rows;
@@ -504,7 +504,7 @@ async function validateMysqlAppSchema(
   const indexes = (await database.execute<{
     index_name: string;
   }>(`
-    SELECT DISTINCT index_name
+    SELECT DISTINCT index_name AS index_name
     FROM information_schema.statistics
     WHERE table_schema = DATABASE()
       AND index_name IN (${APP_SCHEMA_INDEXES.map(() => '?').join(', ')})
@@ -521,9 +521,9 @@ async function validateMysqlAppSchema(
     referenced_table_name: string;
   }>(`
     SELECT
-      key_usage.table_name,
-      key_usage.column_name,
-      key_usage.referenced_table_name
+      key_usage.table_name AS table_name,
+      key_usage.column_name AS column_name,
+      key_usage.referenced_table_name AS referenced_table_name
     FROM information_schema.key_column_usage AS key_usage
     WHERE key_usage.table_schema = DATABASE()
       AND key_usage.referenced_table_name IS NOT NULL
