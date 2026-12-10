@@ -110,7 +110,7 @@ export function createMysqlAppPersistenceExecution(
           FROM information_schema.tables
           WHERE table_schema = DATABASE()
             AND table_name = 'desired_projections'
-        ) AS exists`,
+        ) AS table_exists`,
         (database, sql, parameters = []) => mysqlExecute(
           database,
           translateMysqlRemoteRuntimeSql(sql),

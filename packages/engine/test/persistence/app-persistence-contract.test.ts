@@ -519,7 +519,7 @@ describe.each(['mysql', 'mariadb'] as const)(
           statement.includes('information_schema.tables') &&
           statement.includes("table_name = 'desired_projections'")
         ) {
-          return { rows: [{ exists: 0 }], affectedRows: 0 };
+          return { rows: [{ table_exists: 0 }], affectedRows: 0 };
         }
         if (statement.includes('FROM desired_projections')) {
           throw new Error('fixture has no desired_projections table');

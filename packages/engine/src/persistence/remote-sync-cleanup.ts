@@ -21,8 +21,8 @@ export async function deleteExpiredRemoteSyncRecords(
 ): Promise<number> {
   return host.transaction(async (database) => {
     const tableExists = (await execute<{
-      exists: boolean | number | string;
-    }>(database, tableExistsSql)).rows[0]?.exists;
+      table_exists: boolean | number | string;
+    }>(database, tableExistsSql)).rows[0]?.table_exists;
     const desiredProjectionGuard = (
       tableExists === true || Number(tableExists) === 1
     )

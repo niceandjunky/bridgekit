@@ -88,7 +88,7 @@ export function createPostgresAppPersistenceExecution(
           FROM information_schema.tables
           WHERE table_schema = 'public'
             AND table_name = 'desired_projections'
-        ) AS exists`,
+        ) AS table_exists`,
         (database, sql, parameters = []) => postgresSyncExecute(
           { database, transaction: (operation) => operation(database) },
           sql,
