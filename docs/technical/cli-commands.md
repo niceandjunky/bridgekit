@@ -189,11 +189,11 @@ print raw Employee or external System payloads.
 
 The CLI is a presentation adapter over `SyncBootstrapOperatorService.execute`.
 It submits one typed status, start, cases, refresh, pairing review, target-only
-classification, or activation command and preserves the Engine's tagged
-semantic outcome. Human-readable and JSON output include the same result;
-argument parsing and presentation do not reinterpret Bootstrap state. The
-Client Project's Bootstrap polling or activation contribution is not called by
-the presentation command.
+classification, bulk proposal acceptance, or activation command and preserves
+the Engine's tagged semantic outcome. Human-readable and JSON output include
+the same result; argument parsing and presentation do not reinterpret
+Bootstrap state. The Client Project's Bootstrap polling or activation
+contribution is not called by the presentation command.
 
 Unless `--bootstrap-run-id <id>` is supplied, `status` and `cases` select the
 latest run for the named process. Refresh, review, and apply operate on a
@@ -444,6 +444,58 @@ Optional options:
 - `--bootstrap-run-id <id>`
 - `--revision <revision>`
 - `--json`
+
+### `bootstrap approve-all`
+
+Accept every current, definite Bootstrap proposal that has no current operator
+decision:
+
+```bash
+APP_CONNECTION_TYPE=sqlite \
+APP_CONNECTION_STRING=.data/app.db \
+npm run sync --workspace @niceandjunky/bridgekit-example -- \
+  bootstrap approve-all --process hr-employees-learning \
+  --bootstrap-run-id 1a2b3c \
+  --source-snapshot-id poll-source-123 \
+  --target-snapshot-id poll-target-456 \
+  --reviewer operator@example.com \
+  --reason "Accept the definite Bootstrap proposals from this snapshot pair."
+```
+
+Required options:
+
+- `--process <name>`
+- `--source-snapshot-id <id>`
+- `--target-snapshot-id <id>`
+- `--reviewer <identity>`
+- `--reason <text>`
+
+Optional options:
+
+- `--bootstrap-run-id <id>`
+- `--revision <revision>`
+- `--json`
+
+This command is review-only. It accepts one-candidate mappings, Planned Create
+and Auto Match proposals, and Destination-only `UNMANAGED` proposals. It does
+not choose among multiple candidate pairings and leaves proposal groups with an
+active user decision unchanged. Ambiguous groups are skipped and reported.
+Acceptance is atomic for stale, invalid, or concurrent evidence: a rejected
+invocation never reports a partial success.
+
+`--confirm` is not used by `bootstrap approve-all`. The operation does not
+perform Bootstrap Activation or emit Actions; `bootstrap apply --confirm`
+remains the explicit activation step.
+
+Human and JSON output report the accepted proposal-group count, accepted counts
+by proposal kind, user-decided and ambiguous skip counts, and the resulting
+status and cases. Ambiguous and previously decided proposal groups remain
+unchanged. If unresolved cases remain, operators must review them individually
+before activation:
+
+```json
+{"ok":true,"command":"bootstrap approve-all","processName":"hr-employees-learning","result":{"acceptedProposalGroupCount":3,"acceptedCounts":{"autoMatches":1,"plannedCreates":1,"oneCandidateMappings":1,"unmanaged":0},"userDecidedSkipCount":2,"ambiguousSkipCount":1,"status":{"phase":"AWAITING_REVIEW"},"cases":{}}}
+```
 
 ### `bootstrap apply`
 

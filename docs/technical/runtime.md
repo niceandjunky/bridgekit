@@ -355,6 +355,9 @@ owns each command's options, confirmation, JSON, and exit behavior.
 5. **Resolve every review case.** Use the snapshot IDs from the same current
    inspection:
 
+   - `bootstrap approve-all` accepts every current, definite proposal without
+     an operator decision and reports ambiguous and previously decided groups
+     as skips;
    - `bootstrap approve` approves one exact Source-to-Destination pairing;
    - `bootstrap reject` rejects one exact unselected pairing. For a
      multi-candidate case, reject every unselected candidate;
@@ -362,9 +365,12 @@ owns each command's options, confirmation, JSON, and exit behavior.
      eligible Destination-only record.
 
    An OPEN Destination-only `UNMANAGED` outcome is proposed, not resolved.
-   Only `bootstrap classify` resolves it. Every review command records a
-   reviewer and reason; approval, rejection, and classification resolve
-   review but do not activate Bootstrap.
+   `bootstrap approve-all` or `bootstrap classify` can resolve a definite
+   Destination-only proposal. Every review command records a reviewer and
+   reason. Approval, rejection, classification, and bulk acceptance resolve
+   review but do not activate Bootstrap or create Actions. Ambiguous and
+   previously decided proposal groups remain unchanged; use individual review
+   commands for unresolved cases.
 
 6. **Verify the reviewed snapshot pair.** Re-run the exact status and cases
    commands from steps 3 and 4. Continue only when the run is

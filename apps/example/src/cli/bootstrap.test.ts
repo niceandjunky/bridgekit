@@ -934,6 +934,178 @@ describe('Bootstrap CLI', () => {
     expect(statusIo.stdout.join('\n')).toContain('AWAITING_ACTIVATION');
   });
 
+  it('approves all eligible proposals and explains the remaining review work',
+    async () => {
+      const { databasePath, database } = createFileDatabase();
+      database.exec(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id, entity_id,
+          sync_run_id, source_polling_run_id, target_polling_run_id, status
+        ) VALUES (
+          'cli-approve-all', 'hr-employees-learning', 'system-hr',
+          'system-learning', 'entity-employee', 'sync-cli-approve-all',
+          'poll-source-approve-all', 'poll-target-approve-all',
+          'AWAITING_REVIEW'
+        );
+        INSERT INTO sync_bootstrap_outcomes (
+          bootstrap_run_id, system_id, external_id, outcome, reason,
+          candidate_ids, evidence, proposal
+        ) VALUES (
+          'cli-approve-all', 'system-hr', 'employee-31', 'AUTO_MATCH',
+          'EXACT_MATCH', '["learning-31"]', '{}',
+          '{"kind":"APPROVE_MAPPING","sourceSystemRecordId":"employee-31","targetSystemRecordId":"learning-31"}'
+        ), (
+          'cli-approve-all', 'system-learning', 'learning-31', 'AUTO_MATCH',
+          'EXACT_MATCH', '["employee-31"]', '{}',
+          '{"kind":"APPROVE_MAPPING","sourceSystemRecordId":"employee-31","targetSystemRecordId":"learning-31"}'
+        ), (
+          'cli-approve-all', 'system-hr', 'employee-ambiguous',
+          'PENDING_MANUAL_REVIEW', 'AMBIGUOUS',
+          '["learning-a","learning-b"]', '{}',
+          '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["learning-a","learning-b"]}'
+        );
+        INSERT INTO sync_bootstrap_review_cases (
+          id, bootstrap_run_id, system_id, external_id, reason,
+          candidate_ids, evidence, proposal, outcome,
+          required_for_activation, snapshot_status
+        ) VALUES (
+          'case-ambiguous', 'cli-approve-all', 'system-hr',
+          'employee-ambiguous', 'AMBIGUOUS', '["learning-a","learning-b"]',
+          '{}',
+          '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["learning-a","learning-b"]}',
+          'PENDING_MANUAL_REVIEW', 1, 'CURRENT'
+        );
+      `);
+      database.close();
+      const { io, stdout, stderr } = createIo();
+
+      const exitCode = await runBootstrapCli([
+        'approve-all',
+        '--bootstrap-run-id',
+        'cli-approve-all',
+        '--source-snapshot-id',
+        'poll-source-approve-all',
+        '--target-snapshot-id',
+        'poll-target-approve-all',
+        '--reviewer',
+        'identity-operator',
+        '--reason',
+        'Accept every definite proposal.',
+      ], cliEnv(databasePath), io);
+
+      expect(exitCode).toBe(0);
+      expect(stderr).toEqual([]);
+      expect(stdout.join('\n')).toContain('Accepted proposal groups: 1');
+      expect(stdout.join('\n')).toContain('Auto matches: 1');
+      expect(stdout.join('\n')).toContain('Ambiguous skips: 1');
+      expect(stdout.join('\n')).toContain(
+        'Previously decided and ambiguous proposal groups remain unchanged.',
+      );
+      expect(stdout.join('\n')).toContain(
+        'Unresolved cases still require individual review before activation.',
+      );
+
+      const unexpectedConfirm = createIo();
+      expect(await runBootstrapCli([
+        'approve-all',
+        '--bootstrap-run-id',
+        'cli-approve-all',
+        '--source-snapshot-id',
+        'poll-source-approve-all',
+        '--target-snapshot-id',
+        'poll-target-approve-all',
+        '--reviewer',
+        'identity-operator',
+        '--reason',
+        'Confirmation is not part of bulk acceptance.',
+        '--confirm',
+        '--json',
+      ], cliEnv(databasePath), unexpectedConfirm.io)).toBe(1);
+      expect(JSON.parse(unexpectedConfirm.stderr[0] ?? '{}')).toMatchObject({
+        ok: false,
+        command: 'bootstrap approve-all',
+        failure: 'INVALID_COMMAND',
+        error: expect.stringContaining('does not accept --confirm'),
+      });
+
+      const repeated = createIo();
+      expect(await runBootstrapCli([
+        'approve-all',
+        '--bootstrap-run-id',
+        'cli-approve-all',
+        '--source-snapshot-id',
+        'poll-source-approve-all',
+        '--target-snapshot-id',
+        'poll-target-approve-all',
+        '--reviewer',
+        'second-operator',
+        '--reason',
+        'Repeat bulk acceptance after inspection.',
+        '--json',
+      ], cliEnv(databasePath), repeated.io)).toBe(0);
+      expect(JSON.parse(repeated.stdout[0] ?? '{}')).toMatchObject({
+        ok: true,
+        command: 'bootstrap approve-all',
+        processName: 'hr-employees-learning',
+        result: {
+          reviewer: 'second-operator',
+          acceptedProposalGroupCount: 0,
+          acceptedCounts: {
+            autoMatches: 0,
+            plannedCreates: 0,
+            oneCandidateMappings: 0,
+            unmanaged: 0,
+          },
+          userDecidedSkipCount: 1,
+          ambiguousSkipCount: 1,
+          status: {
+            bootstrapRunId: 'cli-approve-all',
+            phase: 'AWAITING_REVIEW',
+          },
+          cases: {
+            bootstrapRunId: 'cli-approve-all',
+          },
+        },
+      });
+    });
+
+  it('rejects bulk acceptance with stale evidence as no partial success',
+    async () => {
+      const { databasePath, database } = createFileDatabase();
+      insertBootstrapRun(database, {
+        id: 'cli-approve-all-stale',
+        sourcePollingRunId: 'current-source',
+        targetPollingRunId: 'current-target',
+      });
+      database.close();
+      const { io, stdout, stderr } = createIo();
+
+      const exitCode = await runBootstrapCli([
+        'approve-all',
+        '--bootstrap-run-id',
+        'cli-approve-all-stale',
+        '--source-snapshot-id',
+        'displayed-source',
+        '--target-snapshot-id',
+        'current-target',
+        '--reviewer',
+        'identity-operator',
+        '--reason',
+        'Accept the displayed snapshot pair.',
+        '--json',
+      ], cliEnv(databasePath), io);
+
+      expect(exitCode).toBe(1);
+      expect(stdout).toEqual([]);
+      expect(JSON.parse(stderr[0] ?? '{}')).toMatchObject({
+        ok: false,
+        command: 'bootstrap approve-all',
+        failure: 'STALE_EVIDENCE',
+        error: expect.stringContaining('snapshot versions do not match'),
+      });
+      expect(stderr[0]).not.toContain('"result"');
+    });
+
   it('applies reviewed snapshots through the operator activation path', async () => {
     const { databasePath, database } = createFileDatabase(true);
     const report = await runEmployeeBootstrap({
