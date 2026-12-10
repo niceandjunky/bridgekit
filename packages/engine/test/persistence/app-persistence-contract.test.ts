@@ -43,13 +43,20 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
         const persistence = driver === 'postgres'
           ? openReadOnlyPostgresAppPersistence(session)
           : openReadOnlyMysqlAppPersistence(session);
-        const sql = driver === 'postgres'
-          ? "SELECT nextval('inspection_sequence')"
-          : "SELECT GET_LOCK('inspection-lock', 10)";
-
-        await expect(persistence.execute(sql)).rejects.toThrow(
-          'Read-only APP Database inspection cannot mutate state',
-        );
+        const statements = driver === 'postgres'
+          ? [
+              "SELECT nextval('inspection_sequence')",
+              'SELECT pg_advisory_lock/**/(1)',
+            ]
+          : [
+              "SELECT GET_LOCK('inspection-lock', 10)",
+              "SELECT RELEASE_LOCK/**/('inspection-lock')",
+            ];
+        for (const sql of statements) {
+          await expect(persistence.execute(sql)).rejects.toThrow(
+            'Read-only APP Database inspection cannot mutate state',
+          );
+        }
         expect(execute).not.toHaveBeenCalled();
         await persistence.close();
       });

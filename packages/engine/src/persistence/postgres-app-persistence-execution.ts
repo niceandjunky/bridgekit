@@ -671,7 +671,10 @@ function assertReadOnlyPostgresSql(sql: string): void {
   const normalized = sql.replace(
     /'(?:[^']|'')*'|"(?:[^"]|"")*"/gu,
     '',
-  ).trimStart().toUpperCase();
+  )
+    .replace(/--[^\r\n]*|\/\*[\s\S]*?\*\//gu, ' ')
+    .trimStart()
+    .toUpperCase();
   if (
     !normalized.startsWith('SELECT ') &&
     !normalized.startsWith('SELECT\n') &&
