@@ -31,14 +31,22 @@ import {
   migratePostgresAppSchemaInTransaction,
 } from './migrations/postgres-schema.js';
 import {
+  selectRemoteAppPersistenceExecution,
+  type RemoteAppPersistenceDialect,
+  type RemoteAppPersistenceExecution,
+  type RemoteAppPersistenceLogAction,
+} from './remote-app-persistence-execution.js';
+import {
   createPostgresSyncPersistence,
   type PostgresSyncPersistenceModule,
 } from './postgres-sync-persistence.js';
 
-export type RemoteAppPersistenceDialect = 'postgres' | 'mysql' | 'mariadb';
+export type { RemoteAppPersistenceDialect } from
+  './remote-app-persistence-execution.js';
 
-export interface RemoteAppPersistenceOptions {
+interface RemoteAppPersistenceOptions {
   readonly dialect: RemoteAppPersistenceDialect;
+  readonly execution?: RemoteAppPersistenceExecution;
   migrateEngine(
     database: AsyncEntityPersistenceDatabase,
   ): Promise<void>;
@@ -54,6 +62,7 @@ export interface RemoteAppPersistenceOptions {
 
 const POSTGRES_APP_PERSISTENCE_OPTIONS: RemoteAppPersistenceOptions = {
   dialect: 'postgres',
+  execution: selectRemoteAppPersistenceExecution('postgres'),
   migrateEngine: migratePostgresAppSchemaInTransaction,
   translateSql: postgresSql,
   acquireMigrationLock: async (database) => {
@@ -376,6 +385,8 @@ implements AsyncAppPersistence {
       this,
       (operation) => this.transaction(operation),
       this.dialect,
+      this.remoteOptions.execution,
+      session,
     );
     this.sync = createPostgresSyncPersistence(
       this,
@@ -504,6 +515,8 @@ implements AsyncAppPersistenceTransaction {
       this,
       async (operation) => operation(this),
       remoteOptions.dialect,
+      remoteOptions.execution,
+      this.database,
     );
     this.sync = createPostgresSyncPersistence(
       this,
@@ -715,6 +728,8 @@ function postgresTarPersistence(
   database: AsyncAppPersistenceTransaction,
   atomic: AtomicPostgresOperation,
   dialect: RemoteAppPersistenceDialect,
+  execution: RemoteAppPersistenceExecution | undefined,
+  executionDatabase: AsyncEntityPersistenceDatabase,
 ): AsyncPersistenceModule<TarPersistence> {
   return {
     listPendingTriggers: (staleBefore, limit) => tarOperation(
@@ -780,16 +795,20 @@ function postgresTarPersistence(
       targetId,
       mappingIntent,
       dependencyActionIndexes,
-    ) => logPostgresAction(
+    ) => logRemoteAction(
       database,
-      transactionId,
-      actionIndex,
-      targetSystem,
-      transformedPayload,
-      operation,
-      targetId,
-      mappingIntent,
-      dependencyActionIndexes,
+      executionDatabase,
+      execution,
+      {
+        transactionId,
+        actionIndex,
+        targetSystem,
+        transformedPayload,
+        operation,
+        targetId,
+        mappingIntent,
+        dependencyActionIndexes,
+      },
       dialect,
     ),
     listPendingActions: (staleBefore, limit) => tarOperation(
@@ -1042,6 +1061,37 @@ function parseDependencyActionIndexes(value: unknown): readonly number[] {
     throw new Error('Invalid Action dependency indexes in APP Database');
   }
   return parsed as number[];
+}
+
+async function logRemoteAction(
+  legacyDatabase: AsyncEntityPersistenceDatabase,
+  executionDatabase: AsyncEntityPersistenceDatabase,
+  execution: RemoteAppPersistenceExecution | undefined,
+  action: RemoteAppPersistenceLogAction,
+  dialect: RemoteAppPersistenceDialect = 'postgres',
+): Promise<string> {
+  if (execution === undefined) {
+    return logPostgresAction(
+      legacyDatabase,
+      action.transactionId,
+      action.actionIndex,
+      action.targetSystem,
+      action.transformedPayload,
+      action.operation,
+      action.targetId,
+      action.mappingIntent,
+      action.dependencyActionIndexes,
+      dialect,
+    );
+  }
+  try {
+    return await execution.logAction(executionDatabase, action);
+  } catch (error) {
+    if (error instanceof TriggerLogError) throw error;
+    throw new TriggerLogError(
+      `Failed to log action: ${errorMessage(error)}`,
+    );
+  }
 }
 
 async function logPostgresAction(

@@ -13,11 +13,13 @@ import type {
 import {
   PostgresAppPersistence,
   type RemoteAppPersistenceDialect,
-  type RemoteAppPersistenceOptions,
 } from './postgres-app-persistence.js';
 import {
   migrateMysqlAppSchemaInTransaction,
 } from './migrations/mysql-schema.js';
+import {
+  selectRemoteAppPersistenceExecution,
+} from './remote-app-persistence-execution.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
@@ -71,9 +73,10 @@ export function openReadOnlyMysqlAppPersistence(
 
 function mysqlPersistenceOptions(
   dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
-): RemoteAppPersistenceOptions {
+) {
   return {
     dialect,
+    execution: selectRemoteAppPersistenceExecution(dialect),
     translateSql: mysqlSql,
     migrateEngine: migrateMysqlAppSchemaInTransaction,
     normalizeParameters: normalizeMysqlParameters,
