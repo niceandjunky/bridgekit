@@ -6,7 +6,6 @@ import type {
 } from '../contracts/entity-persistence.js';
 import {
   emptyAsyncEntityPersistenceContribution,
-  runAsyncEntityPersistenceMigrations,
 } from '../contracts/entity-persistence.js';
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
@@ -21,12 +20,6 @@ import {
   type SyncObservability,
   type TarPersistence,
 } from './database.js';
-import {
-  migratePostgresAppSchemaInTransaction,
-} from './migrations/postgres-schema.js';
-import {
-  normalizePostgresParameters,
-} from './postgres-app-persistence-execution.js';
 import {
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,
@@ -44,34 +37,6 @@ import {
 
 export type { RemoteAppPersistenceDialect } from
   './remote-app-persistence-execution.js';
-
-interface RemoteAppPersistenceOptions {
-  readonly dialect: RemoteAppPersistenceDialect;
-  readonly execution: RemoteAppPersistenceExecution;
-  migrateEngine(
-    database: AsyncEntityPersistenceDatabase,
-  ): Promise<void>;
-  translateSql(sql: string): string;
-  acquireMigrationLock(
-    database: AsyncEntityPersistenceDatabase,
-  ): Promise<void>;
-  normalizeParameters?(parameters: readonly unknown[]): readonly unknown[];
-  releaseMigrationLock?(
-    database: AsyncEntityPersistenceDatabase,
-  ): Promise<void>;
-}
-
-const POSTGRES_APP_PERSISTENCE_OPTIONS: RemoteAppPersistenceOptions = {
-  dialect: 'postgres',
-  execution: selectRemoteAppPersistenceExecution('postgres'),
-  migrateEngine: migratePostgresAppSchemaInTransaction,
-  translateSql: postgresSql,
-  acquireMigrationLock: async (database) => {
-    await database.execute(
-      'SELECT pg_advisory_xact_lock(70102, 24024)',
-    );
-  },
-};
 
 export async function openPostgresAppPersistence(
   session: AsyncAppPersistenceSession,
@@ -107,7 +72,10 @@ export function openReadOnlyPostgresAppPersistence(
   syncContributions: SyncPersistenceContributionsProvider = {},
 ): PostgresAppPersistence {
   return new PostgresAppPersistence(
-    new ReadOnlyPostgresSession(session),
+    new RemoteReadOnlySession(
+      session,
+      selectRemoteAppPersistenceExecution('postgres'),
+    ),
     entityPersistence,
     syncContributions,
   );
@@ -288,7 +256,7 @@ implements AsyncAppPersistence {
   #closed = false;
 
   protected get execution(): RemoteAppPersistenceExecution {
-    return this.remoteOptions.execution;
+    return this.remoteExecution;
   }
 
   protected get executionHost(): RemoteAppPersistenceExecutionHost {
@@ -304,16 +272,16 @@ implements AsyncAppPersistence {
       emptyAsyncEntityPersistenceContribution,
     private readonly syncContributions:
       SyncPersistenceContributionsProvider = {},
-    private readonly remoteOptions: RemoteAppPersistenceOptions =
-      POSTGRES_APP_PERSISTENCE_OPTIONS,
+    private readonly remoteExecution: RemoteAppPersistenceExecution =
+      selectRemoteAppPersistenceExecution('postgres'),
   ) {
     super();
-    this.dialect = remoteOptions.dialect;
-    this.driver = remoteOptions.dialect;
+    this.dialect = remoteExecution.dialect;
+    this.driver = remoteExecution.dialect;
     this.tar = postgresTarPersistence(
       this,
       (operation) => this.transaction(operation),
-      this.remoteOptions.execution,
+      this.remoteExecution,
       this.executionHost,
     );
     this.sync = createPostgresSyncPersistence(
@@ -336,11 +304,10 @@ implements AsyncAppPersistence {
     sql: string,
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
-    return this.session.execute<Row>(
-      this.remoteOptions.translateSql(sql),
-      (this.remoteOptions.normalizeParameters ?? normalizePostgresParameters)(
-        parameters,
-      ),
+    return this.remoteExecution.execute<Row>(
+      this.session,
+      sql,
+      parameters,
     );
   }
 
@@ -354,7 +321,7 @@ implements AsyncAppPersistence {
         transaction,
         this.entityPersistence,
         this.syncContributions,
-        this.remoteOptions,
+        this.remoteExecution,
       );
       return operation(database);
     });
@@ -376,7 +343,7 @@ implements AsyncAppPersistence {
     registry?: unknown,
   ): Promise<void> {
     await this.withPostgresMigrationLock(
-      this.remoteOptions.migrateEngine,
+      this.remoteExecution.migrateEngine.bind(this.remoteExecution),
       contribution,
       registry,
     );
@@ -412,16 +379,16 @@ implements AsyncAppPersistence {
     registry?: unknown,
   ): Promise<void> {
     await this.transaction(async (transaction) => {
-      await this.remoteOptions.acquireMigrationLock(transaction);
+      await this.remoteExecution.acquireMigrationLock(transaction);
       try {
         await migrateEngine(transaction);
-        await runAsyncEntityPersistenceMigrations(
+        await this.remoteExecution.migrateEntityPersistence(
           migrationSession(transaction, this.dialect),
           contribution,
           registry,
         );
       } finally {
-        await this.remoteOptions.releaseMigrationLock?.(transaction);
+        await this.remoteExecution.releaseMigrationLock?.(transaction);
       }
     });
   }
@@ -435,7 +402,7 @@ implements AsyncAppPersistenceTransaction {
   public readonly sync: PostgresSyncPersistenceModule;
 
   protected get execution(): RemoteAppPersistenceExecution {
-    return this.remoteOptions.execution;
+    return this.remoteExecution;
   }
 
   protected get executionHost(): RemoteAppPersistenceExecutionHost {
@@ -449,19 +416,19 @@ implements AsyncAppPersistenceTransaction {
     private readonly database: AsyncEntityPersistenceDatabase,
     entityPersistence: AsyncEntityPersistenceContribution,
     syncContributions: SyncPersistenceContributionsProvider,
-    private readonly remoteOptions: RemoteAppPersistenceOptions,
+    private readonly remoteExecution: RemoteAppPersistenceExecution,
   ) {
     super();
-    this.dialect = remoteOptions.dialect;
+    this.dialect = remoteExecution.dialect;
     this.tar = postgresTarPersistence(
       this,
       async (operation) => operation(this),
-      remoteOptions.execution,
+      remoteExecution,
       this.executionHost,
     );
     this.sync = createPostgresSyncPersistence(
       createRemoteSyncPersistenceDatabase(
-        remoteOptions.execution,
+        remoteExecution,
         this.executionHost,
       ),
       entityPersistence,
@@ -475,11 +442,10 @@ implements AsyncAppPersistenceTransaction {
     sql: string,
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
-    return this.database.execute<Row>(
-      this.remoteOptions.translateSql(sql),
-      (this.remoteOptions.normalizeParameters ?? normalizePostgresParameters)(
-        parameters,
-      ),
+    return this.remoteExecution.execute<Row>(
+      this.database,
+      sql,
+      parameters,
     );
   }
 
@@ -490,67 +456,6 @@ implements AsyncAppPersistenceTransaction {
   ): Promise<Result> {
     return operation(this);
   }
-}
-
-function postgresSql(sql: string): string {
-  const tableInfo = sql.trim().match(
-    /^PRAGMA table_info\((['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\)$/iu,
-  );
-  if (tableInfo?.[2] !== undefined) {
-    return `
-      SELECT
-        columns.column_name AS name,
-        columns.data_type AS type,
-        CASE WHEN columns.is_nullable = 'NO' THEN 1 ELSE 0 END AS notnull,
-        CASE WHEN primary_keys.column_name IS NULL THEN 0 ELSE 1 END AS pk
-      FROM information_schema.columns
-      LEFT JOIN (
-        SELECT usage.column_name
-        FROM information_schema.table_constraints AS constraints
-        INNER JOIN information_schema.key_column_usage AS usage
-          ON usage.constraint_name = constraints.constraint_name
-         AND usage.table_schema = constraints.table_schema
-        WHERE constraints.table_schema = 'public'
-          AND constraints.table_name = '${tableInfo[2]}'
-          AND constraints.constraint_type = 'PRIMARY KEY'
-      ) AS primary_keys
-        ON primary_keys.column_name = columns.column_name
-      WHERE columns.table_schema = 'public'
-        AND columns.table_name = '${tableInfo[2]}'
-      ORDER BY columns.ordinal_position
-    `;
-  }
-  const foreignKeys = sql.trim().match(
-    /^PRAGMA foreign_key_list\((['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\)$/iu,
-  );
-  if (foreignKeys?.[2] !== undefined) {
-    return `
-      SELECT
-        source.column_name AS "from",
-        target.table_name AS "table",
-        target.column_name AS "to"
-      FROM information_schema.table_constraints AS constraints
-      INNER JOIN information_schema.key_column_usage AS source
-        ON source.constraint_name = constraints.constraint_name
-       AND source.table_schema = constraints.table_schema
-      INNER JOIN information_schema.referential_constraints AS reference
-        ON reference.constraint_name = constraints.constraint_name
-       AND reference.constraint_schema = constraints.table_schema
-      INNER JOIN information_schema.key_column_usage AS target
-        ON target.constraint_name = reference.unique_constraint_name
-       AND target.table_schema = reference.unique_constraint_schema
-      WHERE constraints.table_schema = 'public'
-        AND constraints.table_name = '${foreignKeys[2]}'
-        AND constraints.constraint_type = 'FOREIGN KEY'
-    `;
-  }
-  let parameter = 0;
-  return sql
-    .replace(
-      /INTEGER PRIMARY KEY AUTOINCREMENT/giu,
-      'BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY',
-    )
-    .replaceAll('?', () => `$${++parameter}`);
 }
 
 function migrationSession(
@@ -565,13 +470,27 @@ function migrationSession(
   };
 }
 
-class ReadOnlyPostgresSession
+export class RemoteReadOnlySession
 implements AsyncAppPersistenceSession {
-  public readonly dialect = 'postgres' as const;
+  public readonly dialect: RemoteAppPersistenceDialect;
 
   public constructor(
     private readonly session: AsyncAppPersistenceSession,
-  ) {}
+    private readonly execution: RemoteAppPersistenceExecution,
+  ) {
+    if (session.dialect === 'sqlite') {
+      throw new Error(
+        'Read-only remote APP Database session requires a remote dialect',
+      );
+    }
+    if (session.dialect !== execution.dialect) {
+      throw new Error(
+        `APP Database session dialect ${session.dialect} does not match ` +
+          `persistence dialect ${execution.dialect}`,
+      );
+    }
+    this.dialect = session.dialect;
+  }
 
   public execute<
     Row extends Record<string, unknown> = Record<string, unknown>,
@@ -579,7 +498,7 @@ implements AsyncAppPersistenceSession {
     sql: string,
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
-    assertReadOnlyPostgresSql(sql);
+    this.execution.assertReadOnlySql(sql);
     return this.session.execute<Row>(sql, parameters);
   }
 
@@ -588,20 +507,16 @@ implements AsyncAppPersistenceSession {
       transaction: AsyncEntityPersistenceDatabase,
     ) => Promise<Result>,
   ): Promise<Result> {
-    return this.session.transaction(async (transaction) => {
-      await transaction.execute('SET TRANSACTION READ ONLY');
-      return operation(new ReadOnlyPostgresTransaction(transaction));
-    });
+    return this.execution.readonlyTransaction(
+      this.session,
+      (transaction) => operation(
+        new RemoteReadOnlyTransaction(transaction, this.execution),
+      ),
+    );
   }
 
-  public health(): Promise<{
-    dialect: 'postgres';
-    healthy: true;
-  }> {
-    return this.session.health().then(() => ({
-      dialect: 'postgres',
-      healthy: true,
-    }));
+  public health(): ReturnType<AsyncAppPersistenceSession['health']> {
+    return this.session.health();
   }
 
   public close(): Promise<void> {
@@ -609,10 +524,11 @@ implements AsyncAppPersistenceSession {
   }
 }
 
-class ReadOnlyPostgresTransaction
+class RemoteReadOnlyTransaction
 implements AsyncEntityPersistenceDatabase {
   public constructor(
     private readonly database: AsyncEntityPersistenceDatabase,
+    private readonly execution: RemoteAppPersistenceExecution,
   ) {}
 
   public execute<
@@ -621,29 +537,8 @@ implements AsyncEntityPersistenceDatabase {
     sql: string,
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
-    assertReadOnlyPostgresSql(sql);
+    this.execution.assertReadOnlySql(sql);
     return this.database.execute<Row>(sql, parameters);
-  }
-}
-
-function assertReadOnlyPostgresSql(sql: string): void {
-  const normalized = sql.replace(
-    /'(?:[^']|'')*'|"(?:[^"]|"")*"/gu,
-    '',
-  ).trimStart().toUpperCase();
-  if (
-    !normalized.startsWith('SELECT ')
-    && !normalized.startsWith('SELECT\n')
-    && !normalized.startsWith('WITH ')
-    && !normalized.startsWith('WITH\n')
-    && !normalized.startsWith('SHOW ')
-    && !normalized.startsWith('VALUES ')
-  ) {
-    throw new Error('Read-only APP Database inspection cannot mutate state');
-  }
-  if (/\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|CALL)\b/u
-    .test(normalized)) {
-    throw new Error('Read-only APP Database inspection cannot mutate state');
   }
 }
 

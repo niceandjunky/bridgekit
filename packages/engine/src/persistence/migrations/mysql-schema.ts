@@ -461,7 +461,7 @@ export async function migrateMysqlAppSchemaInTransaction(
     await database.execute(`
       INSERT INTO _schema_version (version)
       VALUES (?)
-      ON CONFLICT(version) DO NOTHING
+      ON DUPLICATE KEY UPDATE version = VALUES(version)
     `, [version]);
   }
   await validateMysqlAppSchema(database);

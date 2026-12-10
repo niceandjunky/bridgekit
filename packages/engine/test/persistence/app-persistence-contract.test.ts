@@ -16,6 +16,7 @@ import {
 import {
   liveAppDatabaseCases,
   openTestAppPersistence,
+  openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
 
 describe.each(['postgres', 'mysql', 'mariadb'] as const)(
@@ -94,10 +95,15 @@ describe.each(['mysql', 'mariadb'] as const)(
     it('opens and migrates a fresh authoritative database', async () => {
       const execute = vi.fn<
         AsyncAppPersistenceSession['execute']
-      >(async (sql) => ({
-        rows: mysqlRows(sql),
-        affectedRows: 0,
-      }));
+      >(async (sql) => {
+        if (String(sql).includes('ON CONFLICT')) {
+          throw new Error('MySQL-family migrations cannot use ON CONFLICT');
+        }
+        return {
+          rows: mysqlRows(sql),
+          affectedRows: 0,
+        };
+      });
       const session: AsyncAppPersistenceSession = {
         dialect: driver,
         execute,
@@ -825,6 +831,9 @@ describe.each(liveAppDatabaseCases())(
         const sourceSystemId = `system-matrix-source-${suffix}`;
         const targetSystemId = `system-matrix-target-${suffix}`;
         const internalId = `matrix-internal-${suffix}`;
+        const expiredPollingRunId = `matrix-poll-expired-${suffix}`;
+        const latestPollingRunId = `matrix-poll-latest-${suffix}`;
+        const readOnlyProcessName = `matrix-readonly-${suffix}`;
         const contribution = createAsyncEntityPersistenceContribution({
           migrations: [{
             name: firstMigration,
@@ -842,6 +851,7 @@ describe.each(liveAppDatabaseCases())(
                   internal_id VARCHAR(64) NOT NULL,
                   target_system_id VARCHAR(64) NOT NULL,
                   delivered_projection JSON,
+                  polling_run_id VARCHAR(128),
                   PRIMARY KEY (
                     entity_id,
                     internal_id,
@@ -1077,6 +1087,35 @@ describe.each(liveAppDatabaseCases())(
             60_000,
           )).resolves.toBe(false);
 
+          await persistence.execute(`
+            INSERT INTO polling_runs (
+              id, system_id, entity_id, started_at, completed_at, status
+            ) VALUES (?, ?, ?, ?, ?, 'FAILED')
+          `, [
+            expiredPollingRunId,
+            sourceSystemId,
+            entityId,
+            '2000-01-01T00:00:00.000Z',
+            '2000-01-01T00:01:00.000Z',
+          ]);
+          await persistence.execute(`
+            INSERT INTO polling_runs (
+              id, system_id, entity_id, started_at, completed_at, status
+            ) VALUES (?, ?, ?, ?, ?, 'SUCCESS')
+          `, [
+            latestPollingRunId,
+            sourceSystemId,
+            entityId,
+            new Date(),
+            new Date(),
+          ]);
+          await expect(persistence.deleteExpiredSyncRecords(30))
+            .resolves.toBe(1);
+          await expect(persistence.execute<{ id: string }>(
+            'SELECT id FROM polling_runs WHERE id = ?',
+            [expiredPollingRunId],
+          )).resolves.toMatchObject({ rows: [] });
+
           await persistence.execute(
             'UPDATE triggers SET created_at = ? WHERE id = ?',
             ['2000-01-01T00:00:00.000Z', triggerId],
@@ -1104,6 +1143,30 @@ describe.each(liveAppDatabaseCases())(
           }]);
           await expect(persistence.deleteExpiredRecords(30))
             .resolves.toBe(1);
+          await persistence.execute(`
+            INSERT INTO sync_schedules (
+              process_name, source_system, event_type, recurrence,
+              time_zone, next_due_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+          `, [
+            readOnlyProcessName,
+            'matrix-source',
+            'matrix.event',
+            '{"type":"interval","seconds":60}',
+            'UTC',
+            new Date(),
+          ]);
+          const inspection = await openTestReadOnlySyncPersistence(testCase);
+          try {
+            await expect(inspection.enableSyncSchedule({
+              processName: readOnlyProcessName,
+              expectedRevision: 'expected',
+            })).rejects.toThrow(
+              'Read-only APP Database inspection cannot mutate state',
+            );
+          } finally {
+            await inspection.close();
+          }
         } finally {
           if (persistence.open) {
             await persistence.execute(`DROP TABLE IF EXISTS ${tableName}`);
@@ -1114,6 +1177,14 @@ describe.each(liveAppDatabaseCases())(
             await persistence.execute(
               'DELETE FROM dedup_cache WHERE source_system = ?',
               ['Matrix-System'],
+            );
+            await persistence.execute(`
+              DELETE FROM polling_runs
+              WHERE id IN (?, ?)
+            `, [expiredPollingRunId, latestPollingRunId]);
+            await persistence.execute(
+              'DELETE FROM sync_schedules WHERE process_name = ?',
+              [readOnlyProcessName],
             );
             await persistence.execute(
               'DELETE FROM mappings WHERE entity_id = ?',
