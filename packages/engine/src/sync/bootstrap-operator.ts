@@ -647,13 +647,12 @@ export class SyncBootstrapOperatorService {
           case 'APPROVE_ALL': {
             const after = await this.executeAsyncOperatorCommand(before, () =>
               asAsyncBootstrapPersistence(this.persistence)
-                .acceptBootstrapProposals({
-                  processName: command.processName,
-                  bootstrapRunId: before.bootstrapRunId,
-                  expectedRevision:
-                    command.expectedRevision ?? before.revision,
-                  ...command.input,
-                }));
+                .acceptBootstrapProposals(this.proposalAcceptanceInput(
+                  command.processName,
+                  before,
+                  command.input,
+                  command,
+                )));
             return {
               ok: true,
               kind: 'APPROVE_ALL',
@@ -781,14 +780,32 @@ export class SyncBootstrapOperatorService {
     const inspection = this.inspect(processName, options);
     return this.toProposalAcceptance(
       this.executeOperatorCommand(inspection, () =>
-        asSyncBootstrapPersistence(this.persistence).acceptBootstrapProposals({
-          processName,
-          bootstrapRunId: inspection.bootstrapRunId,
-          expectedRevision:
-            options.expectedRevision ?? inspection.revision,
-          ...input,
-        })),
+        asSyncBootstrapPersistence(this.persistence).acceptBootstrapProposals(
+          this.proposalAcceptanceInput(
+            processName,
+            inspection,
+            input,
+            options,
+          ),
+        )),
     );
+  }
+
+  private proposalAcceptanceInput(
+    processName: string,
+    inspection: SyncPersistenceBootstrapInspection,
+    input: Omit<
+      AcceptSyncBootstrapProposalsInput,
+      'bootstrapRunId' | 'processName' | 'expectedRevision'
+    >,
+    options: SyncBootstrapCommandOptions,
+  ): AcceptSyncBootstrapProposalsInput {
+    return {
+      processName,
+      bootstrapRunId: inspection.bootstrapRunId,
+      expectedRevision: options.expectedRevision ?? inspection.revision,
+      ...input,
+    };
   }
 
   private async activateResult(
