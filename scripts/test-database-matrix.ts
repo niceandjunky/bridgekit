@@ -78,6 +78,8 @@ export function generateDatabaseTlsFixtures(): {
     caFile,
     '-subj',
     '/CN=bridgekit-database-contract',
+    '-addext',
+    'subjectAltName=DNS:bridgekit-database-contract',
     '-days',
     '1',
   ], {

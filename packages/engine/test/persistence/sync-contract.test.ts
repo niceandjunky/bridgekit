@@ -110,48 +110,63 @@ describe.each(liveCases)(
             syncDefinition,
             new Date('2026-02-03T04:05:06.000Z'),
           );
-          const syncOutcome = await service.advance(syncDefinition, {
-            owner: 'matrix-worker',
-            now: new Date('2026-02-03T05:01:00.000Z'),
-            processClaim: async (claim) => {
-              const pollingRunId = `matrix-poll-${randomUUID()}`;
-              await persistence.sync.acquirePolling({
-                pollingRunId,
-                system: {
-                  id: sourceSystemId,
-                  name: sourceSystemId,
-                  connectionType: 'api',
-                },
-                entity: {
-                  id: entityId,
-                  name: entityId,
-                  schema: {},
-                },
-                syncRunId: claim.id,
-                failureName: 'Matrix polling failed',
-                emptySnapshotMessage: 'Matrix polling was empty',
-                allowEmptySnapshot: true,
-                loadRecords: async () => [],
-              });
-              return {
-                pollingRunId,
-                reconciliation: {
-                  sourceSystemId,
-                  targetSystemId,
-                  entityId,
-                  matchedCount: 0,
-                  unmappedCount: 0,
-                  pendingManualReviewCount: 0,
-                  status: 'SUCCESS',
-                  policySatisfied: true,
-                },
-              };
-            },
+          const processClaim = vi.fn(async (claim: {
+            id: string;
+          }) => {
+            const pollingRunId = `matrix-poll-${randomUUID()}`;
+            await persistence.sync.acquirePolling({
+              pollingRunId,
+              system: {
+                id: sourceSystemId,
+                name: sourceSystemId,
+                connectionType: 'api',
+              },
+              entity: {
+                id: entityId,
+                name: entityId,
+                schema: {},
+              },
+              syncRunId: claim.id,
+              failureName: 'Matrix polling failed',
+              emptySnapshotMessage: 'Matrix polling was empty',
+              allowEmptySnapshot: true,
+              loadRecords: async () => [],
+            });
+            return {
+              pollingRunId,
+              reconciliation: {
+                sourceSystemId,
+                targetSystemId,
+                entityId,
+                matchedCount: 0,
+                unmappedCount: 0,
+                pendingManualReviewCount: 0,
+                status: 'SUCCESS' as const,
+                policySatisfied: true,
+              },
+            };
           });
-          expect(syncOutcome).toMatchObject({
-            status: 'ACTIONS_READY',
-            processName: syncProcessName,
-          });
+          const syncOutcomes = await Promise.all([
+            service.advance(syncDefinition, {
+              owner: 'matrix-worker-one',
+              now: new Date('2026-02-03T05:01:00.000Z'),
+              processClaim,
+            }),
+            service.advance(syncDefinition, {
+              owner: 'matrix-worker-two',
+              now: new Date('2026-02-03T05:01:00.000Z'),
+              processClaim,
+            }),
+          ]);
+          expect(syncOutcomes.filter(({ status }) =>
+            status === 'ACTIONS_READY')).toHaveLength(1);
+          expect(syncOutcomes).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+              status: 'ACTIONS_READY',
+              processName: syncProcessName,
+            }),
+          ]));
+          expect(processClaim).toHaveBeenCalledOnce();
         } finally {
           await persistence.execute(
             'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',

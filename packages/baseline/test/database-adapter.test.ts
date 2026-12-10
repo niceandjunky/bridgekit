@@ -34,6 +34,12 @@ vi.mock('node:fs/promises', () => ({
   readFile: tlsFiles.readFile,
 }));
 
+const generatedTlsFiles = {
+  caFile: process.env.TEST_DATABASE_TLS_CA_FILE,
+  certFile: process.env.TEST_DATABASE_TLS_CERT_FILE,
+  keyFile: process.env.TEST_DATABASE_TLS_KEY_FILE,
+};
+
 describe('Database Adapters', () => {
   const sessions: DatabaseSession[] = [];
 
@@ -158,7 +164,6 @@ describe('Database Adapters', () => {
       );
     },
   );
-
   it('normalizes PostgreSQL rows through its bounded pool', async () => {
     const query = vi.fn().mockResolvedValue({
       rows: [{
@@ -1008,11 +1013,6 @@ describe('Database Adapters', () => {
     );
   });
 
-  const generatedTlsFiles = {
-    caFile: process.env.TEST_DATABASE_TLS_CA_FILE,
-    certFile: process.env.TEST_DATABASE_TLS_CERT_FILE,
-    keyFile: process.env.TEST_DATABASE_TLS_KEY_FILE,
-  };
   if (
     generatedTlsFiles.caFile !== undefined
     && generatedTlsFiles.certFile !== undefined
