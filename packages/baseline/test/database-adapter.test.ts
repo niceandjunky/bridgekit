@@ -164,6 +164,58 @@ describe('Database Adapters', () => {
       );
     },
   );
+
+  it.each(['mysql', 'mariadb'] as const)(
+    'normalizes Date parameters for %s',
+    async (dialect) => {
+      const execute = vi.fn().mockResolvedValue([{
+        affectedRows: 1,
+      }, []]);
+      const end = vi.fn().mockResolvedValue(undefined);
+      mysqlDriver.createPool.mockReturnValue({
+        getConnection: vi.fn().mockResolvedValue({
+          execute,
+          release: vi.fn(),
+        }),
+        end,
+      });
+      const session = await createDatabaseAdapter({
+        type: dialect,
+        connectionString:
+          `${dialect}://test-user:test-password@database.example.test/bridgekit`,
+        tls: {
+          enabled: false,
+          rejectUnauthorized: true,
+        },
+        pool: {
+          maxConnections: 1,
+          acquisitionTimeoutMs: 250,
+          idleTimeoutMs: 500,
+        },
+      });
+      sessions.push(session);
+
+      await session.execute(
+        'INSERT INTO records (active, metadata, recorded_at) VALUES (?, ?, ?)',
+        [
+          true,
+          { source: dialect },
+          new Date('2026-02-03T04:05:06.000Z'),
+        ],
+      );
+
+      expect(execute).toHaveBeenNthCalledWith(
+        2,
+        'INSERT INTO records (active, metadata, recorded_at) VALUES (?, ?, ?)',
+        [
+          1,
+          JSON.stringify({ source: dialect }),
+          '2026-02-03 04:05:06.000',
+        ],
+      );
+    },
+  );
+
   it('normalizes PostgreSQL rows through its bounded pool', async () => {
     const query = vi.fn().mockResolvedValue({
       rows: [{
