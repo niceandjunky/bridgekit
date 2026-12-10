@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
   openAsyncAppPersistence,
@@ -12,6 +13,10 @@ import {
   mysqlSessionRows as mysqlRows,
   postgresSessionRows as postgresRows,
 } from '../support/postgres-schema-fixture.js';
+import {
+  liveAppDatabaseCases,
+  openTestAppPersistence,
+} from '../support/live-app-database.js';
 
 describe.each(['mysql', 'mariadb'] as const)(
   '%s APP persistence contract',
@@ -711,3 +716,166 @@ describe('PostgreSQL APP persistence contract', () => {
   });
 
 });
+
+describe.each(liveAppDatabaseCases())(
+  '$driver live APP persistence contract',
+  (testCase) => {
+    it('supports install, upgrades, TAR, transactions, and cleanup',
+      async () => {
+        const suffix = randomUUID().replaceAll('-', '');
+        const tableName = `matrix_contract_${suffix}`;
+        const firstMigration = `matrix-contract-create-${suffix}`;
+        const secondMigration = `matrix-contract-upgrade-${suffix}`;
+        const triggerId = `matrix-trigger-${suffix}`;
+        const sourceId = `matrix-source-${suffix}`;
+        const contribution = createAsyncEntityPersistenceContribution({
+          migrations: [{
+            name: firstMigration,
+            apply: (database) => database.execute(`
+              CREATE TABLE ${tableName} (
+                id VARCHAR(64) PRIMARY KEY,
+                payload JSON,
+                recorded_at TIMESTAMP NOT NULL
+              )
+            `),
+          }],
+        });
+        const upgradedContribution =
+          createAsyncEntityPersistenceContribution({
+            migrations: [
+              {
+                name: firstMigration,
+                apply: async () => undefined,
+              },
+              {
+                name: secondMigration,
+                apply: (database) => database.execute(
+                  `ALTER TABLE ${tableName} ADD COLUMN label VARCHAR(64)`,
+                ),
+              },
+            ],
+          });
+        let persistence = await openTestAppPersistence(testCase, {
+          entityPersistence: contribution,
+        });
+
+        try {
+          await expect(persistence.checkHealth()).resolves.toEqual({
+            dialect: testCase.driver,
+            healthy: true,
+          });
+          await persistence.execute(
+            `INSERT INTO ${tableName} (id, payload, recorded_at)
+             VALUES (?, ?, ?)`,
+            ['transaction-row', { phase: 'install' }, new Date(
+              '2026-02-03T04:05:06.000Z',
+            )],
+          );
+          await expect(persistence.transaction(async (transaction) => {
+            await transaction.execute(
+              `INSERT INTO ${tableName} (id, payload, recorded_at)
+               VALUES (?, ?, ?)`,
+              ['rolled-back', { phase: 'transaction' }, new Date(
+                '2026-02-03T04:06:06.000Z',
+              )],
+            );
+            throw new Error('roll back matrix fixture');
+          })).rejects.toThrow('roll back matrix fixture');
+
+          await persistence.tar.logTrigger(
+            triggerId,
+            'matrix-source',
+            'matrix.event',
+            sourceId,
+            { phase: 'trigger' },
+          );
+          const actionId = await persistence.tar.logAction(
+            triggerId,
+            0,
+            'matrix-destination',
+            { phase: 'action' },
+            'matrix.operation',
+          );
+          await expect(persistence.tar.claimAction(
+            actionId,
+            '2000-01-01T00:00:00.000Z',
+          )).resolves.toBe(true);
+          await expect(persistence.tar.claimAction(
+            actionId,
+            '2000-01-01T00:00:00.000Z',
+          )).resolves.toBe(false);
+          await persistence.tar.recordDeliveryAttempt({
+            actionId,
+            transactionId: triggerId,
+            actionIndex: 0,
+            attemptNumber: 1,
+            phase: 'DELIVERY',
+            status: 'SUCCESS',
+            ambiguous: false,
+            httpStatus: 200,
+            responsePayload: { phase: 'result' },
+            message: 'delivered',
+            nextActionStatus: 'SUCCESS',
+            deliveryCompleted: {
+              at: '2026-02-03T04:05:06.123Z',
+              httpStatus: 200,
+              responsePayload: { phase: 'result' },
+            },
+          });
+
+          await persistence.cacheEvent('Matrix-System', 'External-Case');
+          await expect(persistence.isDuplicate(
+            'Matrix-System',
+            'External-Case',
+            60_000,
+          )).resolves.toBe(true);
+          await expect(persistence.isDuplicate(
+            'Matrix-System',
+            'external-case',
+            60_000,
+          )).resolves.toBe(false);
+
+          await persistence.execute(
+            'UPDATE triggers SET created_at = ? WHERE id = ?',
+            ['2000-01-01T00:00:00.000Z', triggerId],
+          );
+          await persistence.close();
+          persistence = await openTestAppPersistence(testCase, {
+            entityPersistence: upgradedContribution,
+          });
+
+          const migrated = await persistence.execute<{
+            id: string;
+            payload: { phase: string };
+            recorded_at: string;
+            label: string | null;
+          }>(
+            `SELECT id, payload, recorded_at, label
+             FROM ${tableName}
+             ORDER BY id`,
+          );
+          expect(migrated.rows).toEqual([{
+            id: 'transaction-row',
+            payload: { phase: 'install' },
+            recorded_at: '2026-02-03T04:05:06.000Z',
+            label: null,
+          }]);
+          await expect(persistence.deleteExpiredRecords(30))
+            .resolves.toBe(1);
+        } finally {
+          if (persistence.open) {
+            await persistence.execute(`DROP TABLE IF EXISTS ${tableName}`);
+            await persistence.execute(`
+              DELETE FROM _entity_schema_version
+              WHERE name IN (?, ?)
+            `, [firstMigration, secondMigration]);
+            await persistence.execute(
+              'DELETE FROM dedup_cache WHERE source_system = ?',
+              ['Matrix-System'],
+            );
+            await persistence.close();
+          }
+        }
+      });
+  },
+);

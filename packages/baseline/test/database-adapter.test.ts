@@ -7,6 +7,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   createDatabaseAdapter,
   DatabaseAdapterError,
@@ -1006,4 +1007,164 @@ describe('Database Adapters', () => {
       expect.stringContaining(connectionString),
     );
   });
+
+  const generatedTlsFiles = {
+    caFile: process.env.TEST_DATABASE_TLS_CA_FILE,
+    certFile: process.env.TEST_DATABASE_TLS_CERT_FILE,
+    keyFile: process.env.TEST_DATABASE_TLS_KEY_FILE,
+  };
+  if (
+    generatedTlsFiles.caFile !== undefined
+    && generatedTlsFiles.certFile !== undefined
+    && generatedTlsFiles.keyFile !== undefined
+  ) {
+    it('loads generated TLS certificate fixtures through the adapter',
+      async () => {
+        tlsFiles.readFile.mockImplementation(async (file) =>
+          readFileSync(String(file)));
+        const end = vi.fn().mockResolvedValue(undefined);
+        mysqlDriver.createPool.mockReturnValue({ end });
+
+        const session = await createDatabaseAdapter({
+          type: 'mysql',
+          connectionString:
+            'mysql://test-user:test-password@database.example.test/bridgekit',
+          tls: {
+            enabled: true,
+            rejectUnauthorized: true,
+            caFile: generatedTlsFiles.caFile,
+            certFile: generatedTlsFiles.certFile,
+            keyFile: generatedTlsFiles.keyFile,
+          },
+          pool: {
+            maxConnections: 1,
+            acquisitionTimeoutMs: 100,
+            idleTimeoutMs: 100,
+          },
+        });
+        sessions.push(session);
+
+        const options = mysqlDriver.createPool.mock.calls[0]?.[0] as {
+          ssl: { ca: Buffer; cert: Buffer; key: Buffer };
+        };
+        expect(options.ssl.ca.toString()).toContain('BEGIN CERTIFICATE');
+        expect(options.ssl.cert.toString()).toContain('BEGIN CERTIFICATE');
+        expect(options.ssl.key.toString()).toContain('PRIVATE KEY');
+      });
+  }
 });
+
+const liveConnectionVariables = {
+  postgres: 'TEST_POSTGRES_CONNECTION',
+  mysql: 'TEST_MYSQL_CONNECTION',
+  mariadb: 'TEST_MARIADB_CONNECTION',
+} as const;
+const liveDatabaseCases = (
+  Object.entries(liveConnectionVariables) as Array<[
+    keyof typeof liveConnectionVariables,
+    string,
+  ]>
+).flatMap(([dialect, variable]) => {
+  const connectionString = process.env[variable];
+  return connectionString === undefined
+    ? []
+    : [{ dialect, connectionString }];
+});
+
+describe.each(liveDatabaseCases)(
+  '$dialect live Database Adapter contract',
+  ({ dialect, connectionString }) => {
+    it('normalizes values and rolls transactions back against a server',
+      async () => {
+        vi.doUnmock('mysql2/promise');
+        vi.doUnmock('pg');
+        vi.resetModules();
+        const liveModule = await import('../src/index.js');
+        const session = await liveModule.createDatabaseAdapter({
+          type: dialect,
+          connectionString,
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 2,
+            acquisitionTimeoutMs: 5_000,
+            idleTimeoutMs: 30_000,
+          },
+        });
+
+        try {
+          await expect(session.health()).resolves.toEqual({
+            dialect,
+            healthy: true,
+          });
+          await session.execute(
+            'DROP TABLE IF EXISTS bridgekit_database_matrix_contract',
+          );
+          await session.execute(`
+            CREATE TABLE bridgekit_database_matrix_contract (
+              id INTEGER PRIMARY KEY,
+              active BOOLEAN NOT NULL,
+              payload JSON NOT NULL,
+              recorded_at TIMESTAMP NOT NULL
+            )
+          `);
+          await session.execute(`
+            INSERT INTO bridgekit_database_matrix_contract
+              (id, active, payload, recorded_at)
+            VALUES (${
+              dialect === 'postgres' ? '$1, $2, $3, $4' : '?, ?, ?, ?'
+            })
+          `, [
+            1,
+            true,
+            { source: dialect },
+            new Date('2026-02-03T04:05:06.000Z'),
+          ]);
+          await expect(session.transaction(async (transaction) => {
+            await transaction.execute(
+              'INSERT INTO bridgekit_database_matrix_contract ' +
+                `(id, active, payload, recorded_at) VALUES (${
+                  dialect === 'postgres'
+                    ? '$1, $2, $3, $4'
+                    : '?, ?, ?, ?'
+                })`,
+              [
+                2,
+                false,
+                { source: 'rollback' },
+                new Date('2026-02-03T04:06:06.000Z'),
+              ],
+            );
+            throw new Error('roll back live contract');
+          })).rejects.toThrow('roll back live contract');
+
+          const rows = await session.execute<{
+            id: number;
+            active: boolean;
+            payload: { source: string };
+            recorded_at: string;
+          }>(`
+            SELECT id, active, payload, recorded_at
+            FROM bridgekit_database_matrix_contract
+            ORDER BY id
+          `);
+          expect(rows).toEqual({
+            rows: [{
+              id: 1,
+              active: true,
+              payload: { source: dialect },
+              recorded_at: '2026-02-03T04:05:06.000Z',
+            }],
+            affectedRows: 0,
+          });
+        } finally {
+          await session.execute(
+            'DROP TABLE IF EXISTS bridgekit_database_matrix_contract',
+          );
+          await session.close();
+        }
+      });
+  },
+);

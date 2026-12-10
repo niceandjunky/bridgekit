@@ -4,6 +4,9 @@
     "rootDir": ".",
     "noEmit": true
   },
-  "include": ["scripts/package-smoke.ts"],
+  "include": [
+    "scripts/package-smoke.ts",
+    "scripts/test-database-matrix.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }
