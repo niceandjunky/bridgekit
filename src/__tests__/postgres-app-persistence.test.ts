@@ -175,13 +175,31 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
           'rolled-back-source',
           { rolledBack: true },
         );
-        await transaction.tar.logAction(
+        const rolledBackAction = await transaction.tar.logAction(
           'rolled-back-trigger',
           0,
           'fixture-destination',
           { rolledBack: true },
           'fixture.create',
         );
+        await transaction.tar.logAction(
+          'rolled-back-trigger',
+          1,
+          'fixture-destination',
+          { rolledBack: true },
+          'fixture.update',
+        );
+        await transaction.tar.recordDeliveryAttempt({
+          actionId: rolledBackAction,
+          transactionId: 'rolled-back-trigger',
+          actionIndex: 0,
+          attemptNumber: 1,
+          phase: 'DELIVERY',
+          status: 'SUCCESS',
+          httpStatus: 200,
+          responsePayload: { rolledBack: true },
+          nextActionStatus: 'SUCCESS',
+        });
         throw new Error('rollback fixture');
       })).rejects.toThrow('rollback fixture');
       expect((await first.execute(
@@ -192,6 +210,13 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
         'SELECT COUNT(*)::integer AS count FROM actions ' +
           "WHERE transaction_id = 'rolled-back-trigger'",
       )).rows[0]).toEqual({ count: 0 });
+      expect((await first.execute(
+        'SELECT COUNT(*)::integer AS count FROM results ' +
+          "WHERE transaction_id = 'rolled-back-trigger'",
+      )).rows[0]).toEqual({ count: 0 });
+      expect((await first.execute(
+        'SELECT COUNT(*)::integer AS count FROM action_delivery_attempts',
+      )).rows[0]).toEqual({ count: 1 });
     } finally {
       await first.close();
       await second.close();
