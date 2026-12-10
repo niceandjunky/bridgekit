@@ -332,6 +332,11 @@ describe.each(['mysql', 'mariadb'] as const)(
         session,
       });
 
+      await expect(inspection.inspectSyncSchedule({
+        processName: 'fixture',
+      })).resolves.toMatchObject({
+        processName: 'fixture',
+      });
       await expect(Promise.resolve(inspection.enableSyncSchedule({
         processName: 'fixture',
         expectedRevision: 'expected',
@@ -343,7 +348,7 @@ describe.each(['mysql', 'mariadb'] as const)(
         sql.includes('CREATE TABLE') ||
         sql.includes('GET_LOCK'),
       )).toBe(false);
-      expect(readonlyTransaction).toHaveBeenCalledOnce();
+      expect(readonlyTransaction.mock.calls.length).toBeGreaterThanOrEqual(2);
       await inspection.close();
     });
 
@@ -696,10 +701,13 @@ describe('PostgreSQL APP persistence contract', () => {
         : [],
       affectedRows: 0,
     }));
+    const transaction = vi.fn<
+      AsyncAppPersistenceSession['transaction']
+    >(async (operation) => operation(session));
     const session: AsyncAppPersistenceSession = {
       dialect: 'postgres',
       execute,
-      transaction: async (operation) => operation(session),
+      transaction,
       health: async () => ({ dialect: 'postgres', healthy: true }),
       close: vi.fn().mockResolvedValue(undefined),
     };
@@ -710,6 +718,11 @@ describe('PostgreSQL APP persistence contract', () => {
       session,
     });
 
+    await expect(inspection.inspectSyncSchedule({
+      processName: 'fixture',
+    })).resolves.toMatchObject({
+      processName: 'fixture',
+    });
     await expect(Promise.resolve(inspection.enableSyncSchedule({
       processName: 'fixture',
       expectedRevision: 'expected',
@@ -720,6 +733,7 @@ describe('PostgreSQL APP persistence contract', () => {
     expect(statements.some((sql) =>
       sql.includes('CREATE TABLE') || sql.includes('pg_advisory_xact_lock'),
     )).toBe(false);
+    expect(transaction.mock.calls.length).toBeGreaterThanOrEqual(2);
     await inspection.close();
   });
 

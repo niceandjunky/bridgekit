@@ -499,7 +499,8 @@ implements AsyncAppPersistenceSession {
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
     this.execution.assertReadOnlySql(sql);
-    return this.session.execute<Row>(sql, parameters);
+    return this.transaction((transaction) =>
+      transaction.execute<Row>(sql, parameters));
   }
 
   public transaction<Result>(

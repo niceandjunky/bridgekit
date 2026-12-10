@@ -5,11 +5,10 @@ import type {
   PendingAction,
 } from './sqlite-tar-repository.js';
 import type {
-  AppliedMigration,
   AsyncEntityPersistenceDatabase,
-  AsyncEntityPersistenceMigrationOperations,
 } from '../contracts/entity-persistence.js';
 import {
+  createAsyncEntityPersistenceMigrationOperations,
   runAsyncEntityPersistenceMigrations,
 } from '../contracts/entity-persistence.js';
 import type {
@@ -587,8 +586,8 @@ export function createPostgresAppPersistenceExecution(
   };
 }
 
-const postgresEntityPersistenceMigrationOperations:
-  AsyncEntityPersistenceMigrationOperations = {
+const postgresEntityPersistenceMigrationOperations =
+  createAsyncEntityPersistenceMigrationOperations({
     ensureHistoryTable: async (database) => {
       await database.execute(`
         CREATE TABLE IF NOT EXISTS _entity_schema_version (
@@ -605,46 +604,7 @@ const postgresEntityPersistenceMigrationOperations:
         WHERE table_schema = 'public'
           AND table_name = '_entity_schema_version'
       `)).rows.map(({ name }) => name),
-    addVersionColumn: async (database) => {
-      await database.execute(
-        'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
-      );
-    },
-    appliedByName: async (database, name) =>
-      (await database.execute<AppliedMigration>(`
-        SELECT name, version
-        FROM _entity_schema_version
-        WHERE name = ?
-      `, [name])).rows[0],
-    appliedByVersion: async (database, version) =>
-      (await database.execute<{ name: string }>(`
-        SELECT name
-        FROM _entity_schema_version
-        WHERE version = ?
-      `, [version])).rows[0],
-    adoptedEngineVersion: async (database, version) =>
-      (await database.execute<{ version: number }>(`
-        SELECT version
-        FROM _schema_version
-        WHERE version = ?
-      `, [version])).rows[0],
-    adoptVersion: async (database, name, version) => {
-      await database.execute(`
-        UPDATE _entity_schema_version
-        SET version = ?
-        WHERE name = ? AND version IS NULL
-      `, [version, name]);
-    },
-    recordMigration: async (database, name, version) => {
-      await database.execute(version === undefined
-        ? 'INSERT INTO _entity_schema_version (name) VALUES (?)'
-        : `
-          INSERT INTO _entity_schema_version (name, version)
-          VALUES (?, ?)
-        `,
-      version === undefined ? [name] : [name, version]);
-    },
-  };
+  });
 
 export function translatePostgresAppSql(sql: string): string {
   const tableInfo = sql.trim().match(

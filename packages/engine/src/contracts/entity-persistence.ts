@@ -564,21 +564,14 @@ export async function runAsyncEntityPersistenceMigrations(
   }
 }
 
-const sqliteAsyncEntityPersistenceMigrationOperations:
-  AsyncEntityPersistenceMigrationOperations = {
-    ensureHistoryTable: async (database) => {
-      await database.execute(`
-        CREATE TABLE IF NOT EXISTS _entity_schema_version (
-          name TEXT PRIMARY KEY,
-          version INTEGER UNIQUE,
-          applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-      `);
-    },
-    historyColumns: async (database) =>
-      (await database.execute<{ name: string }>(
-        'PRAGMA table_info(_entity_schema_version)',
-      )).rows.map(({ name }) => name),
+export function createAsyncEntityPersistenceMigrationOperations(
+  dialect: Pick<
+    AsyncEntityPersistenceMigrationOperations,
+    'ensureHistoryTable' | 'historyColumns'
+  >,
+): AsyncEntityPersistenceMigrationOperations {
+  return {
+    ...dialect,
     addVersionColumn: async (database) => {
       await database.execute(
         'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
@@ -616,6 +609,24 @@ const sqliteAsyncEntityPersistenceMigrationOperations:
       version === undefined ? [name] : [name, version]);
     },
   };
+}
+
+const sqliteAsyncEntityPersistenceMigrationOperations =
+  createAsyncEntityPersistenceMigrationOperations({
+    ensureHistoryTable: async (database) => {
+      await database.execute(`
+        CREATE TABLE IF NOT EXISTS _entity_schema_version (
+          name TEXT PRIMARY KEY,
+          version INTEGER UNIQUE,
+          applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+    },
+    historyColumns: async (database) =>
+      (await database.execute<{ name: string }>(
+        'PRAGMA table_info(_entity_schema_version)',
+      )).rows.map(({ name }) => name),
+  });
 
 export class EntityPersistenceRegistry {
   private readonly repositories: ReadonlyMap<string, object>;
