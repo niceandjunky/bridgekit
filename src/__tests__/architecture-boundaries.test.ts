@@ -153,6 +153,95 @@ function hasPrimitiveSyncContributionDispatch(contents: string): boolean {
   return found;
 }
 
+function hasDialectSqlBranch(contents: string): boolean {
+  const sourceFile = ts.createSourceFile(
+    'persistence.ts',
+    contents,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  let found = false;
+  const dialectLiterals = new Set(['postgres', 'mysql', 'mariadb']);
+  const isDialectCondition = (condition: ts.Expression): boolean => {
+    let foundLiteral = false;
+    const inspect = (node: ts.Node): void => {
+      if (
+        ts.isStringLiteral(node) &&
+        dialectLiterals.has(node.text)
+      ) {
+        foundLiteral = true;
+      }
+      ts.forEachChild(node, inspect);
+    };
+    inspect(condition);
+    return foundLiteral;
+  };
+  const containsSqlShape = (node: ts.Node): boolean =>
+    /\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b|\.execute\s*\(|\bsql\b/iu
+      .test(node.getText(sourceFile));
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isIfStatement(node) &&
+      isDialectCondition(node.expression) &&
+      (containsSqlShape(node.thenStatement) ||
+        (node.elseStatement !== undefined &&
+          containsSqlShape(node.elseStatement)))
+    ) {
+      found = true;
+    }
+    if (
+      ts.isConditionalExpression(node) &&
+      isDialectCondition(node.condition) &&
+      (containsSqlShape(node.whenTrue) ||
+        containsSqlShape(node.whenFalse))
+    ) {
+      found = true;
+    }
+    if (
+      ts.isSwitchStatement(node) &&
+      isDialectCondition(node.expression) &&
+      node.caseBlock.clauses.some((clause) =>
+        clause.statements.some(containsSqlShape))
+    ) {
+      found = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found;
+}
+
+function hasDisallowedSharedSqlReplacement(contents: string): boolean {
+  const sourceFile = ts.createSourceFile(
+    'persistence.ts',
+    contents,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  let found = false;
+  const allowed = new Set([
+    "retentionPredicate.replaceAll('candidate.', 'sync_runs.')",
+  ]);
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      (
+        node.expression.name.text === 'replace' ||
+        node.expression.name.text === 'replaceAll'
+      ) &&
+      !allowed.has(node.getText(sourceFile))
+    ) {
+      found = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found;
+}
+
 function collectPrimitiveSyncCommandKinds(
   program: ts.Program,
   checker: ts.TypeChecker,
@@ -541,6 +630,55 @@ describe('launch contracts', () => {
 });
 
 describe('architecture boundaries', () => {
+  it('keeps broad SQL translation out of shared APP and Sync persistence', () => {
+    const persistenceRoot = path.join(
+      enginePackageSourceRoot,
+      'persistence',
+    );
+    const adapterModules = [
+      'postgres-app-persistence-execution.ts',
+      'mysql-app-persistence-execution.ts',
+      'mysql-sync-persistence-statements.ts',
+    ];
+    const persistenceModules =
+      collectSourceModules(persistenceRoot, persistenceRoot);
+    const sharedPersistenceModules = persistenceModules.filter((module) =>
+      !adapterModules.includes(module.relativePath) &&
+      !module.relativePath.startsWith('migrations/') &&
+      module.relativePath !== 'database.ts' &&
+      module.relativePath !== 'sqlite-tar-repository.ts');
+
+    for (const module of sharedPersistenceModules) {
+      expect(module.contents, module.relativePath).not.toMatch(
+        /\b(?:(?:mysql|postgres)Sql|translate(?:\w+)?Sql|rewrite(?:\w+)?Sql)\b/u,
+      );
+      expect(
+        hasDialectSqlBranch(module.contents),
+        module.relativePath,
+      ).toBe(false);
+      expect(
+        hasDisallowedSharedSqlReplacement(module.contents),
+        module.relativePath,
+      ).toBe(false);
+    }
+
+    for (const module of adapterModules) {
+      const contents = readFileSync(
+        path.join(persistenceRoot, module),
+        'utf8',
+      );
+      expect(contents, module).not.toMatch(
+        /\btranslate(?:Postgres|Mysql)(?:App|RemoteRuntime)Sql\b/u,
+      );
+    }
+
+    expect(hasDisallowedSharedSqlReplacement(`
+      function adaptRenamedSql(sql: string): string {
+        return sql.replaceAll('excluded.status', 'VALUES(status)');
+      }
+    `)).toBe(true);
+  });
+
   it('pins Baseline to the exact matching Engine version', () => {
     const engineManifest = JSON.parse(readFileSync(
       path.join(enginePackageRoot, 'package.json'),
