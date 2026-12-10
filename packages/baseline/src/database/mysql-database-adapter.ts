@@ -36,6 +36,7 @@ export class MysqlDatabaseAdapter implements DatabaseSession {
   public readonly dialect: 'mysql' | 'mariadb';
   #closed = false;
   #closePromise: Promise<void> | undefined;
+  #utcConnections = new WeakSet<object>();
 
   public static async create(
     connection: MysqlConnection,
@@ -155,10 +156,23 @@ export class MysqlDatabaseAdapter implements DatabaseSession {
     }
     const connection = await this.acquireConnection();
     try {
+      await this.ensureUtcConnection(connection);
       return await operation(connection);
     } finally {
       connection.release();
     }
+  }
+
+  private async ensureUtcConnection(
+    connection: PoolConnection,
+  ): Promise<void> {
+    if (this.#utcConnections.has(connection)) return;
+    try {
+      await connection.execute("SET SESSION time_zone = '+00:00'");
+    } catch (error) {
+      throw classifyMysqlError(error, 'SET SESSION time_zone');
+    }
+    this.#utcConnections.add(connection);
   }
 
   private async acquireConnection(): Promise<PoolConnection> {

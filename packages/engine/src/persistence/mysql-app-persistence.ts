@@ -79,7 +79,7 @@ function mysqlPersistenceOptions(
     normalizeParameters: normalizeMysqlParameters,
     acquireMigrationLock: async (database) => {
       const acquired = (await database.execute<{ acquired: number | string }>(
-        'SELECT GET_LOCK(?, 30) AS acquired',
+        'SELECT GET_LOCK(CONCAT(DATABASE(), ?), 30) AS acquired',
         [MYSQL_MIGRATION_LOCK],
       )).rows[0]?.acquired;
       if (Number(acquired) !== 1) {
@@ -90,7 +90,7 @@ function mysqlPersistenceOptions(
     },
     releaseMigrationLock: async (database) => {
       await database.execute(
-        'SELECT RELEASE_LOCK(?)',
+        'SELECT RELEASE_LOCK(CONCAT(DATABASE(), ?))',
         [MYSQL_MIGRATION_LOCK],
       );
     },
@@ -131,7 +131,19 @@ export function mysqlSql(sql: string): string {
     `;
   }
 
-  return sql
+  const noopMappingIndex =
+    /\bCREATE\s+UNIQUE\s+INDEX\s+(?:IF NOT EXISTS\s+)?/iu.test(sql) &&
+    /\bidx_mappings_one_mapped_(?:external_record|per_canonical)\b/iu
+      .test(sql);
+  if (noopMappingIndex) {
+    return 'SELECT 1 AS sqlite_partial_index_compatibility';
+  }
+
+  let translated = sql
+    .replace(
+      /^(\s*)CREATE TABLE IF NOT EXISTS mappings \(/imu,
+      '$1CREATE TABLE IF NOT EXISTS mappings (',
+    )
     .replace(
       /ON CONFLICT\s*\(([^)]+)\)\s*DO NOTHING/giu,
       (_match, conflict: string) => {
@@ -162,6 +174,15 @@ export function mysqlSql(sql: string): string {
       '?',
     )
     .replace(/::integer\b/giu, '')
+    .replace(/\bINSERT OR IGNORE INTO\b/giu, 'INSERT IGNORE INTO')
+    .replace(
+      /\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF NOT EXISTS\b/giu,
+      'CREATE $1INDEX',
+    )
+    .replace(
+      /(\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[\s\S]*?\([^)]*\))\s+WHERE\s+deleted_at IS NULL\b/giu,
+      '$1',
+    )
     .replace(/'system-'\s*\|\|\s*\?/giu, "CONCAT('system-', ?)")
     .replaceAll("table_schema = 'public'", 'table_schema = DATABASE()')
     .replace(
@@ -170,8 +191,68 @@ export function mysqlSql(sql: string): string {
     )
     .replace(
       /TEXT PRIMARY KEY/giu,
-      'VARCHAR(191) BINARY PRIMARY KEY',
+      'VARCHAR(128) BINARY PRIMARY KEY',
+    )
+    .replace(
+      /\b([A-Za-z_][A-Za-z0-9_]*_id)\s+TEXT\b/giu,
+      '$1 VARCHAR(128) BINARY',
+    )
+    .replace(
+      /\bTEXT\b/giu,
+      'VARCHAR(191) BINARY',
+    )
+    .replace(
+      /\bTIMESTAMP\b/giu,
+      'DATETIME(6)',
     );
+
+  if (
+    /^\s*CREATE TABLE (?:IF NOT EXISTS )?mappings\s*\(/iu.test(translated) &&
+    !translated.includes('mapping_history_key')
+  ) {
+    translated = translated.replace(
+      /(\n\s*)(CHECK\s*\(\s*state\s+IN\s*\()/iu,
+      `${mappingGeneratedColumns()}$1$2`,
+    );
+  }
+  return translated;
+}
+
+function mappingGeneratedColumns(): string {
+  return `
+      mapping_history_key CHAR(64) AS (
+        SHA2(
+          CONCAT(
+            entity_id, CHAR(31), system_id, CHAR(31),
+            internal_id, CHAR(31), external_id
+          ),
+          256
+        )
+      ) STORED,
+      active_external_key CHAR(64) AS (
+        CASE WHEN state = 'MAPPED' THEN SHA2(
+          CONCAT(
+            entity_id, CHAR(31), system_id, CHAR(31), external_id
+          ),
+          256
+        ) ELSE NULL END
+      ) STORED,
+      active_internal_key CHAR(64) AS (
+        CASE WHEN state = 'MAPPED' THEN SHA2(
+          CONCAT(
+            entity_id, CHAR(31), system_id, CHAR(31), internal_id
+          ),
+          256
+        ) ELSE NULL END
+      ) STORED,
+      UNIQUE KEY uq_mappings_history (mapping_history_key),
+      UNIQUE KEY idx_mappings_one_mapped_external_record (
+        active_external_key
+      ),
+      UNIQUE KEY idx_mappings_one_mapped_per_canonical (
+        active_internal_key
+      ),
+`;
 }
 
 function normalizeMysqlParameters(
