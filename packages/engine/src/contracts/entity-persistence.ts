@@ -31,6 +31,40 @@ export interface AsyncEntityPersistenceSession
   ): Promise<Result>;
 }
 
+export interface AsyncEntityPersistenceMigrationOperations {
+  ensureHistoryTable(
+    database: AsyncEntityPersistenceDatabase,
+  ): Promise<void>;
+  historyColumns(
+    database: AsyncEntityPersistenceDatabase,
+  ): Promise<readonly string[]>;
+  addVersionColumn(
+    database: AsyncEntityPersistenceDatabase,
+  ): Promise<void>;
+  appliedByName(
+    database: AsyncEntityPersistenceDatabase,
+    name: string,
+  ): Promise<AppliedMigration | undefined>;
+  appliedByVersion(
+    database: AsyncEntityPersistenceDatabase,
+    version: number,
+  ): Promise<{ readonly name: string } | undefined>;
+  adoptedEngineVersion(
+    database: AsyncEntityPersistenceDatabase,
+    version: number,
+  ): Promise<{ readonly version: number } | undefined>;
+  adoptVersion(
+    database: AsyncEntityPersistenceDatabase,
+    name: string,
+    version: number,
+  ): Promise<void>;
+  recordMigration(
+    database: AsyncEntityPersistenceDatabase,
+    name: string,
+    version: number | undefined,
+  ): Promise<void>;
+}
+
 export async function runInAsyncEntityPersistenceTransaction<Result>(
   database: AsyncEntityPersistenceDatabase,
   operation: (
@@ -338,7 +372,7 @@ type MigrationDefinition = {
   readonly adoptedEngineVersion?: number;
 };
 
-type AppliedMigration = {
+export type AppliedMigration = {
   readonly name: string;
   readonly version: number | null;
 };
@@ -475,69 +509,29 @@ export async function runAsyncEntityPersistenceMigrations(
   session: AsyncEntityPersistenceSession,
   contribution: AsyncEntityPersistenceContribution,
   registry?: unknown,
+  operations: AsyncEntityPersistenceMigrationOperations =
+    sqliteAsyncEntityPersistenceMigrationOperations,
 ): Promise<void> {
-  if (
-    session.dialect !== 'sqlite' &&
-    session.dialect !== 'postgres' &&
-    session.dialect !== 'mysql' &&
-    session.dialect !== 'mariadb'
-  ) {
-    throw new Error(
-      `APP Database driver ${session.dialect} does not yet support ` +
-        'asynchronous entity migrations',
-    );
-  }
-  await session.execute(`
-    CREATE TABLE IF NOT EXISTS _entity_schema_version (
-      name TEXT PRIMARY KEY,
-      version INTEGER UNIQUE,
-      applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  const versionColumns = session.dialect === 'postgres'
-    ? await session.execute<{ name: string }>(`
-      SELECT column_name AS name
-      FROM information_schema.columns
-      WHERE table_schema = 'public'
-        AND table_name = '_entity_schema_version'
-    `)
-    : session.dialect === 'mysql' || session.dialect === 'mariadb'
-      ? await session.execute<{ name: string }>(`
-        SELECT column_name AS name
-        FROM information_schema.columns
-        WHERE table_schema = DATABASE()
-          AND table_name = '_entity_schema_version'
-      `)
-      : await session.execute<{ name: string }>(
-          'PRAGMA table_info(_entity_schema_version)',
-        );
-  if (!versionColumns.rows.some(({ name }) => name === 'version')) {
-    await session.execute(
-      'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
-    );
+  await operations.ensureHistoryTable(session);
+  const versionColumns = await operations.historyColumns(session);
+  if (!versionColumns.includes('version')) {
+    await operations.addVersionColumn(session);
   }
 
   for (const migration of contribution.migrations) {
-    const applied = await session.execute<{
-      name: string;
-      version: number | null;
-    }>(
-      'SELECT name, version FROM _entity_schema_version WHERE name = ?',
-      [migration.name],
+    const appliedByName = await operations.appliedByName(
+      session,
+      migration.name,
     );
-    const appliedByName = applied.rows[0];
     const appliedByVersion = migration.version === undefined
       ? undefined
-      : (await session.execute<{ name: string }>(
-        'SELECT name FROM _entity_schema_version WHERE version = ?',
-        [migration.version],
-      )).rows[0];
+      : await operations.appliedByVersion(session, migration.version);
     const adopted = migration.adoptedEngineVersion === undefined
       ? undefined
-      : await session.execute<{ version: number }>(
-          'SELECT version FROM _schema_version WHERE version = ?',
-          [migration.adoptedEngineVersion],
-        ).then(({ rows }) => rows[0]);
+      : await operations.adoptedEngineVersion(
+          session,
+          migration.adoptedEngineVersion,
+        );
     const plan = planEntityMigration(
       migration,
       appliedByName,
@@ -546,27 +540,18 @@ export async function runAsyncEntityPersistenceMigrations(
     );
     if (plan.action === 'skip') continue;
     if (plan.action === 'adopt-version') {
-      await session.execute(`
-        UPDATE _entity_schema_version
-        SET version = ?
-        WHERE name = ? AND version IS NULL
-      `, [plan.version, migration.name]);
+      await operations.adoptVersion(session, migration.name, plan.version);
       continue;
     }
     await session.transaction(async (transaction) => {
       if (plan.apply) {
         await migration.apply(transaction);
       }
-      if (migration.version === undefined) {
-        await transaction.execute(
-          'INSERT INTO _entity_schema_version (name) VALUES (?)',
-          [migration.name],
-        );
-      } else {
-        await transaction.execute(`
-          INSERT INTO _entity_schema_version (name, version) VALUES (?, ?)
-        `, [migration.name, migration.version]);
-      }
+      await operations.recordMigration(
+        transaction,
+        migration.name,
+        migration.version,
+      );
     });
   }
 
@@ -578,6 +563,70 @@ export async function runAsyncEntityPersistenceMigrations(
     await validate();
   }
 }
+
+export function createAsyncEntityPersistenceMigrationOperations(
+  dialect: Pick<
+    AsyncEntityPersistenceMigrationOperations,
+    'ensureHistoryTable' | 'historyColumns'
+  >,
+): AsyncEntityPersistenceMigrationOperations {
+  return {
+    ...dialect,
+    addVersionColumn: async (database) => {
+      await database.execute(
+        'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
+      );
+    },
+    appliedByName: async (database, name) =>
+      (await database.execute<AppliedMigration>(
+        'SELECT name, version FROM _entity_schema_version WHERE name = ?',
+        [name],
+      )).rows[0],
+    appliedByVersion: async (database, version) =>
+      (await database.execute<{ name: string }>(
+        'SELECT name FROM _entity_schema_version WHERE version = ?',
+        [version],
+      )).rows[0],
+    adoptedEngineVersion: async (database, version) =>
+      (await database.execute<{ version: number }>(
+        'SELECT version FROM _schema_version WHERE version = ?',
+        [version],
+      )).rows[0],
+    adoptVersion: async (database, name, version) => {
+      await database.execute(`
+        UPDATE _entity_schema_version
+        SET version = ?
+        WHERE name = ? AND version IS NULL
+      `, [version, name]);
+    },
+    recordMigration: async (database, name, version) => {
+      await database.execute(version === undefined
+        ? 'INSERT INTO _entity_schema_version (name) VALUES (?)'
+        : `
+          INSERT INTO _entity_schema_version (name, version)
+          VALUES (?, ?)
+        `,
+      version === undefined ? [name] : [name, version]);
+    },
+  };
+}
+
+const sqliteAsyncEntityPersistenceMigrationOperations =
+  createAsyncEntityPersistenceMigrationOperations({
+    ensureHistoryTable: async (database) => {
+      await database.execute(`
+        CREATE TABLE IF NOT EXISTS _entity_schema_version (
+          name TEXT PRIMARY KEY,
+          version INTEGER UNIQUE,
+          applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+    },
+    historyColumns: async (database) =>
+      (await database.execute<{ name: string }>(
+        'PRAGMA table_info(_entity_schema_version)',
+      )).rows.map(({ name }) => name),
+  });
 
 export class EntityPersistenceRegistry {
   private readonly repositories: ReadonlyMap<string, object>;

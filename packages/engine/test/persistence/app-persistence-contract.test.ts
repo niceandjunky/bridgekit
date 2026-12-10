@@ -10,17 +10,59 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  openReadOnlyPostgresAppPersistence,
+} from '../../src/persistence/postgres-app-persistence.js';
+import {
+  openReadOnlyMysqlAppPersistence,
+} from '../../src/persistence/mysql-app-persistence.js';
+import {
   mysqlSessionRows as mysqlRows,
   postgresSessionRows as postgresRows,
 } from '../support/postgres-schema-fixture.js';
 import {
   liveAppDatabaseCases,
   openTestAppPersistence,
+  openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
 
 describe.each(['postgres', 'mysql', 'mariadb'] as const)(
   '%s remote APP persistence execution contract',
   (driver) => {
+    it('rejects side-effecting SELECT statements during read-only inspection',
+      async () => {
+        const execute = vi.fn<
+          AsyncAppPersistenceSession['execute']
+        >(async () => ({ rows: [], affectedRows: 0 }));
+        const session: AsyncAppPersistenceSession = {
+          dialect: driver,
+          execute,
+          transaction: async (operation) => operation(session),
+          health: async () => ({ dialect: driver, healthy: true }),
+          close: vi.fn().mockResolvedValue(undefined),
+        };
+        const persistence = driver === 'postgres'
+          ? openReadOnlyPostgresAppPersistence(session)
+          : openReadOnlyMysqlAppPersistence(session);
+        const statements = driver === 'postgres'
+          ? [
+              "SELECT nextval('inspection_sequence')",
+              'SELECT pg_advisory_lock/**/(1)',
+            ]
+          : [
+              "SELECT GET_LOCK('inspection-lock', 10)",
+              "SELECT RELEASE_LOCK/**/('inspection-lock')",
+              "SELECT /*! GET_LOCK('inspection-lock', 10) */",
+              "SELECT /*M! GET_LOCK('inspection-lock', 10) */",
+            ];
+        for (const sql of statements) {
+          await expect(persistence.execute(sql)).rejects.toThrow(
+            'Read-only APP Database inspection cannot mutate state',
+          );
+        }
+        expect(execute).not.toHaveBeenCalled();
+        await persistence.close();
+      });
+
     it('returns generated Action IDs and resolved canonical identities',
       async () => {
         const execute = vi.fn<
@@ -94,10 +136,15 @@ describe.each(['mysql', 'mariadb'] as const)(
     it('opens and migrates a fresh authoritative database', async () => {
       const execute = vi.fn<
         AsyncAppPersistenceSession['execute']
-      >(async (sql) => ({
-        rows: mysqlRows(sql),
-        affectedRows: 0,
-      }));
+      >(async (sql) => {
+        if (String(sql).includes('ON CONFLICT')) {
+          throw new Error('MySQL-family migrations cannot use ON CONFLICT');
+        }
+        return {
+          rows: mysqlRows(sql),
+          affectedRows: 0,
+        };
+      });
       const session: AsyncAppPersistenceSession = {
         dialect: driver,
         execute,
@@ -326,6 +373,11 @@ describe.each(['mysql', 'mariadb'] as const)(
         session,
       });
 
+      await expect(inspection.inspectSyncSchedule({
+        processName: 'fixture',
+      })).resolves.toMatchObject({
+        processName: 'fixture',
+      });
       await expect(Promise.resolve(inspection.enableSyncSchedule({
         processName: 'fixture',
         expectedRevision: 'expected',
@@ -337,7 +389,7 @@ describe.each(['mysql', 'mariadb'] as const)(
         sql.includes('CREATE TABLE') ||
         sql.includes('GET_LOCK'),
       )).toBe(false);
-      expect(readonlyTransaction).toHaveBeenCalledOnce();
+      expect(readonlyTransaction.mock.calls.length).toBeGreaterThanOrEqual(2);
       await inspection.close();
     });
 
@@ -467,7 +519,7 @@ describe.each(['mysql', 'mariadb'] as const)(
           statement.includes('information_schema.tables') &&
           statement.includes("table_name = 'desired_projections'")
         ) {
-          return { rows: [{ exists: 0 }], affectedRows: 0 };
+          return { rows: [{ table_exists: 0 }], affectedRows: 0 };
         }
         if (statement.includes('FROM desired_projections')) {
           throw new Error('fixture has no desired_projections table');
@@ -690,10 +742,13 @@ describe('PostgreSQL APP persistence contract', () => {
         : [],
       affectedRows: 0,
     }));
+    const transaction = vi.fn<
+      AsyncAppPersistenceSession['transaction']
+    >(async (operation) => operation(session));
     const session: AsyncAppPersistenceSession = {
       dialect: 'postgres',
       execute,
-      transaction: async (operation) => operation(session),
+      transaction,
       health: async () => ({ dialect: 'postgres', healthy: true }),
       close: vi.fn().mockResolvedValue(undefined),
     };
@@ -704,6 +759,11 @@ describe('PostgreSQL APP persistence contract', () => {
       session,
     });
 
+    await expect(inspection.inspectSyncSchedule({
+      processName: 'fixture',
+    })).resolves.toMatchObject({
+      processName: 'fixture',
+    });
     await expect(Promise.resolve(inspection.enableSyncSchedule({
       processName: 'fixture',
       expectedRevision: 'expected',
@@ -714,6 +774,7 @@ describe('PostgreSQL APP persistence contract', () => {
     expect(statements.some((sql) =>
       sql.includes('CREATE TABLE') || sql.includes('pg_advisory_xact_lock'),
     )).toBe(false);
+    expect(transaction.mock.calls.length).toBeGreaterThanOrEqual(2);
     await inspection.close();
   });
 
@@ -825,6 +886,9 @@ describe.each(liveAppDatabaseCases())(
         const sourceSystemId = `system-matrix-source-${suffix}`;
         const targetSystemId = `system-matrix-target-${suffix}`;
         const internalId = `matrix-internal-${suffix}`;
+        const expiredPollingRunId = `matrix-poll-expired-${suffix}`;
+        const latestPollingRunId = `matrix-poll-latest-${suffix}`;
+        const readOnlyProcessName = `matrix-readonly-${suffix}`;
         const contribution = createAsyncEntityPersistenceContribution({
           migrations: [{
             name: firstMigration,
@@ -842,6 +906,7 @@ describe.each(liveAppDatabaseCases())(
                   internal_id VARCHAR(64) NOT NULL,
                   target_system_id VARCHAR(64) NOT NULL,
                   delivered_projection JSON,
+                  polling_run_id VARCHAR(128),
                   PRIMARY KEY (
                     entity_id,
                     internal_id,
@@ -1077,6 +1142,35 @@ describe.each(liveAppDatabaseCases())(
             60_000,
           )).resolves.toBe(false);
 
+          await persistence.execute(`
+            INSERT INTO polling_runs (
+              id, system_id, entity_id, started_at, completed_at, status
+            ) VALUES (?, ?, ?, ?, ?, 'FAILED')
+          `, [
+            expiredPollingRunId,
+            sourceSystemId,
+            entityId,
+            '2000-01-01T00:00:00.000Z',
+            '2000-01-01T00:01:00.000Z',
+          ]);
+          await persistence.execute(`
+            INSERT INTO polling_runs (
+              id, system_id, entity_id, started_at, completed_at, status
+            ) VALUES (?, ?, ?, ?, ?, 'SUCCESS')
+          `, [
+            latestPollingRunId,
+            sourceSystemId,
+            entityId,
+            new Date(),
+            new Date(),
+          ]);
+          await expect(persistence.deleteExpiredSyncRecords(30))
+            .resolves.toBe(1);
+          await expect(persistence.execute<{ id: string }>(
+            'SELECT id FROM polling_runs WHERE id = ?',
+            [expiredPollingRunId],
+          )).resolves.toMatchObject({ rows: [] });
+
           await persistence.execute(
             'UPDATE triggers SET created_at = ? WHERE id = ?',
             ['2000-01-01T00:00:00.000Z', triggerId],
@@ -1104,6 +1198,30 @@ describe.each(liveAppDatabaseCases())(
           }]);
           await expect(persistence.deleteExpiredRecords(30))
             .resolves.toBe(1);
+          await persistence.execute(`
+            INSERT INTO sync_schedules (
+              process_name, source_system, event_type, recurrence,
+              time_zone, next_due_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+          `, [
+            readOnlyProcessName,
+            'matrix-source',
+            'matrix.event',
+            '{"type":"interval","seconds":60}',
+            'UTC',
+            new Date(),
+          ]);
+          const inspection = await openTestReadOnlySyncPersistence(testCase);
+          try {
+            await expect(inspection.enableSyncSchedule({
+              processName: readOnlyProcessName,
+              expectedRevision: 'expected',
+            })).rejects.toThrow(
+              'Read-only APP Database inspection cannot mutate state',
+            );
+          } finally {
+            await inspection.close();
+          }
         } finally {
           if (persistence.open) {
             await persistence.execute(`DROP TABLE IF EXISTS ${tableName}`);
@@ -1114,6 +1232,14 @@ describe.each(liveAppDatabaseCases())(
             await persistence.execute(
               'DELETE FROM dedup_cache WHERE source_system = ?',
               ['Matrix-System'],
+            );
+            await persistence.execute(`
+              DELETE FROM polling_runs
+              WHERE id IN (?, ?)
+            `, [expiredPollingRunId, latestPollingRunId]);
+            await persistence.execute(
+              'DELETE FROM sync_schedules WHERE process_name = ?',
+              [readOnlyProcessName],
             );
             await persistence.execute(
               'DELETE FROM mappings WHERE entity_id = ?',

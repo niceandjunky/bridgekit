@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   AsyncEntityPersistenceContribution,
-  AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import {
   emptyAsyncEntityPersistenceContribution,
@@ -12,20 +11,11 @@ import type {
 } from './database.js';
 import {
   PostgresAppPersistence,
-  type RemoteAppPersistenceDialect,
+  RemoteReadOnlySession,
 } from './postgres-app-persistence.js';
-import {
-  migrateMysqlAppSchemaInTransaction,
-} from './migrations/mysql-schema.js';
-import {
-  normalizeMysqlParameters,
-  translateMysqlRemoteRuntimeSql,
-} from './mysql-app-persistence-execution.js';
 import {
   selectRemoteAppPersistenceExecution,
 } from './remote-app-persistence-execution.js';
-
-const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
 export async function openMysqlAppPersistence(
   session: AsyncAppPersistenceSession,
@@ -44,7 +34,7 @@ export async function openMysqlAppPersistence(
     session,
     entityPersistence,
     syncContributions,
-    mysqlPersistenceOptions(session.dialect),
+    selectRemoteAppPersistenceExecution(session.dialect),
   );
   try {
     await persistence.initialize(entityPersistence, registry);
@@ -67,249 +57,11 @@ export function openReadOnlyMysqlAppPersistence(
         'a MySQL-family persistence driver',
     );
   }
+  const execution = selectRemoteAppPersistenceExecution(session.dialect);
   return new PostgresAppPersistence(
-    new ReadOnlyMysqlSession(session),
+    new RemoteReadOnlySession(session, execution),
     entityPersistence,
     syncContributions,
-    mysqlPersistenceOptions(session.dialect),
+    execution,
   );
-}
-
-function mysqlPersistenceOptions(
-  dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
-) {
-  return {
-    dialect,
-    execution: selectRemoteAppPersistenceExecution(dialect),
-    translateSql: mysqlSql,
-    migrateEngine: migrateMysqlAppSchemaInTransaction,
-    normalizeParameters: normalizeMysqlParameters,
-    acquireMigrationLock: async (database) => {
-      const acquired = (await database.execute<{ acquired: number | string }>(
-        'SELECT GET_LOCK(SHA2(CONCAT(DATABASE(), ?), 256), 30) AS acquired',
-        [MYSQL_MIGRATION_LOCK],
-      )).rows[0]?.acquired;
-      if (Number(acquired) !== 1) {
-        throw new Error(
-          'Unable to acquire the MySQL APP Database migration lock',
-        );
-      }
-    },
-    releaseMigrationLock: async (database) => {
-      await database.execute(
-        'SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), ?), 256))',
-        [MYSQL_MIGRATION_LOCK],
-      );
-    },
-  };
-}
-
-export function mysqlSql(sql: string): string {
-  const tableInfo = sql.trim().match(
-    /^PRAGMA table_info\((['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\)$/iu,
-  );
-  if (tableInfo?.[2] !== undefined) {
-    return `
-      SELECT
-        column_name AS name,
-        data_type AS type,
-        CASE WHEN is_nullable = 'NO' THEN 1 ELSE 0 END AS notnull,
-        CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END AS pk,
-        column_default AS dflt_value
-      FROM information_schema.columns
-      WHERE table_schema = DATABASE()
-        AND table_name = '${tableInfo[2]}'
-      ORDER BY ordinal_position
-    `;
-  }
-  const foreignKeys = sql.trim().match(
-    /^PRAGMA foreign_key_list\((['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\)$/iu,
-  );
-  if (foreignKeys?.[2] !== undefined) {
-    return `
-      SELECT
-        column_name AS \`from\`,
-        referenced_table_name AS \`table\`,
-        referenced_column_name AS \`to\`
-      FROM information_schema.key_column_usage
-      WHERE table_schema = DATABASE()
-        AND table_name = '${foreignKeys[2]}'
-        AND referenced_table_name IS NOT NULL
-    `;
-  }
-
-  const noopMappingIndex =
-    /\bCREATE\s+UNIQUE\s+INDEX\s+(?:IF NOT EXISTS\s+)?/iu.test(sql) &&
-    /\bidx_mappings_one_mapped_(?:external_record|per_canonical)\b/iu
-      .test(sql);
-  if (noopMappingIndex) {
-    return 'SELECT 1 AS sqlite_partial_index_compatibility';
-  }
-
-  let translated = translateMysqlRemoteRuntimeSql(sql)
-    .replace(
-      /^(\s*)CREATE TABLE IF NOT EXISTS mappings \(/imu,
-      '$1CREATE TABLE IF NOT EXISTS mappings (',
-    )
-    .replace(
-      /\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF NOT EXISTS\b/giu,
-      'CREATE $1INDEX',
-    )
-    .replace(
-      /(\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[\s\S]*?\([^)]*\))\s+WHERE\s+deleted_at IS NULL\b/giu,
-      '$1',
-    )
-    .replaceAll("table_schema = 'public'", 'table_schema = DATABASE()')
-    .replace(
-      /INTEGER PRIMARY KEY AUTOINCREMENT/giu,
-      'BIGINT AUTO_INCREMENT PRIMARY KEY',
-    )
-    .replace(
-      /TEXT PRIMARY KEY/giu,
-      'VARCHAR(128) BINARY PRIMARY KEY',
-    )
-    .replace(
-      /\b([A-Za-z_][A-Za-z0-9_]*_id)\s+TEXT\b/giu,
-      '$1 VARCHAR(128) BINARY',
-    )
-    .replace(
-      /\bTEXT\b/giu,
-      'VARCHAR(191) BINARY',
-    )
-    .replace(
-      /\bTIMESTAMP\b/giu,
-      'DATETIME(6)',
-    )
-    .replace(
-      /\bDEFAULT CURRENT_TIMESTAMP(?!\s*\()/giu,
-      'DEFAULT CURRENT_TIMESTAMP(6)',
-    );
-
-  if (
-    /^\s*CREATE TABLE (?:IF NOT EXISTS )?mappings\s*\(/iu.test(translated) &&
-    !translated.includes('mapping_history_key')
-  ) {
-    translated = translated.replace(
-      /(\n\s*)(CHECK\s*\(\s*state\s+IN\s*\()/iu,
-      `${mappingGeneratedColumns()}$1$2`,
-    );
-  }
-  return translated;
-}
-
-function mappingGeneratedColumns(): string {
-  return `
-      mapping_history_key CHAR(64) AS (
-        SHA2(
-          CONCAT(
-            entity_id, CHAR(31), system_id, CHAR(31),
-            internal_id, CHAR(31), external_id
-          ),
-          256
-        )
-      ) STORED,
-      active_external_key CHAR(64) AS (
-        CASE WHEN state = 'MAPPED' THEN SHA2(
-          CONCAT(
-            entity_id, CHAR(31), system_id, CHAR(31), external_id
-          ),
-          256
-        ) ELSE NULL END
-      ) STORED,
-      active_internal_key CHAR(64) AS (
-        CASE WHEN state = 'MAPPED' THEN SHA2(
-          CONCAT(
-            entity_id, CHAR(31), system_id, CHAR(31), internal_id
-          ),
-          256
-        ) ELSE NULL END
-      ) STORED,
-      UNIQUE KEY uq_mappings_history (mapping_history_key),
-      UNIQUE KEY idx_mappings_one_mapped_external_record (
-        active_external_key
-      ),
-      UNIQUE KEY idx_mappings_one_mapped_per_canonical (
-        active_internal_key
-      ),
-`;
-}
-
-class ReadOnlyMysqlSession implements AsyncAppPersistenceSession {
-  public readonly dialect: 'mysql' | 'mariadb';
-
-  public constructor(
-    private readonly session: AsyncAppPersistenceSession,
-  ) {
-    if (session.dialect !== 'mysql' && session.dialect !== 'mariadb') {
-      throw new Error('Read-only MySQL session requires a MySQL-family dialect');
-    }
-    this.dialect = session.dialect;
-  }
-
-  public execute<
-    Row extends Record<string, unknown> = Record<string, unknown>,
-  >(
-    sql: string,
-    parameters: readonly unknown[] = [],
-  ): Promise<{ rows: Row[]; affectedRows: number }> {
-    assertReadOnlyMysqlSql(sql);
-    return this.session.execute<Row>(sql, parameters);
-  }
-
-  public transaction<Result>(
-    operation: (
-      transaction: AsyncEntityPersistenceDatabase,
-    ) => Promise<Result>,
-  ): Promise<Result> {
-    const begin = this.session.readonlyTransaction?.bind(this.session)
-      ?? this.session.transaction.bind(this.session);
-    return begin((transaction) =>
-      operation(new ReadOnlyMysqlTransaction(transaction)),
-    );
-  }
-
-  public health(): ReturnType<AsyncAppPersistenceSession['health']> {
-    return this.session.health();
-  }
-
-  public close(): Promise<void> {
-    return this.session.close();
-  }
-}
-
-class ReadOnlyMysqlTransaction implements AsyncEntityPersistenceDatabase {
-  public constructor(
-    private readonly database: AsyncEntityPersistenceDatabase,
-  ) {}
-
-  public execute<
-    Row extends Record<string, unknown> = Record<string, unknown>,
-  >(
-    sql: string,
-    parameters: readonly unknown[] = [],
-  ): Promise<{ rows: Row[]; affectedRows: number }> {
-    assertReadOnlyMysqlSql(sql);
-    return this.database.execute<Row>(sql, parameters);
-  }
-}
-
-function assertReadOnlyMysqlSql(sql: string): void {
-  const normalized = sql.replace(
-    /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`/gu,
-    '',
-  ).trimStart().toUpperCase();
-  if (
-    !normalized.startsWith('SELECT ') &&
-    !normalized.startsWith('SELECT\n') &&
-    !normalized.startsWith('WITH ') &&
-    !normalized.startsWith('WITH\n') &&
-    !normalized.startsWith('SHOW ') &&
-    !normalized.startsWith('VALUES ')
-  ) {
-    throw new Error('Read-only APP Database inspection cannot mutate state');
-  }
-  if (/\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|CALL)\b/u
-    .test(normalized)) {
-    throw new Error('Read-only APP Database inspection cannot mutate state');
-  }
 }

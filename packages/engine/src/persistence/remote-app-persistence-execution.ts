@@ -7,7 +7,9 @@ import type {
   StoredResult,
 } from './sqlite-tar-repository.js';
 import type {
+  AsyncEntityPersistenceContribution,
   AsyncEntityPersistenceDatabase,
+  AsyncEntityPersistenceSession,
 } from '../contracts/entity-persistence.js';
 import {
   createMysqlAppPersistenceExecution,
@@ -62,6 +64,36 @@ export interface RemoteAppPersistenceMappedTargetState {
 
 export interface RemoteAppPersistenceExecution {
   readonly dialect: RemoteAppPersistenceDialect;
+  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
+    database: AsyncEntityPersistenceDatabase,
+    sql: string,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
+  assertReadOnlySql(sql: string): void;
+  readonlyTransaction<Result>(
+    session: AsyncEntityPersistenceSession & {
+      readonlyTransaction?<T>(
+        operation: (
+          transaction: AsyncEntityPersistenceDatabase,
+        ) => Promise<T>,
+      ): Promise<T>;
+    },
+    operation: (
+      transaction: AsyncEntityPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  migrateEngine(database: AsyncEntityPersistenceDatabase): Promise<void>;
+  migrateEntityPersistence(
+    session: AsyncEntityPersistenceSession,
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void>;
+  acquireMigrationLock(
+    database: AsyncEntityPersistenceDatabase,
+  ): Promise<void>;
+  releaseMigrationLock?(
+    database: AsyncEntityPersistenceDatabase,
+  ): Promise<void>;
   executeSync<Row extends Record<string, unknown> = Record<string, unknown>>(
     host: RemoteAppPersistenceExecutionHost,
     operation: RemoteSyncPersistenceStatement,

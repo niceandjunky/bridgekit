@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import type {
   AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
+import {
+  createAsyncEntityPersistenceMigrationOperations,
+  runAsyncEntityPersistenceMigrations,
+} from '../contracts/entity-persistence.js';
 import type {
   DeliveryAttemptRecord,
   PendingAction,
@@ -24,12 +28,65 @@ import {
 import {
   resolveRemoteSyncStatement,
 } from './remote-sync-persistence-statements.js';
+import {
+  migrateMysqlAppSchemaInTransaction,
+} from './migrations/mysql-schema.js';
+
+const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
 export function createMysqlAppPersistenceExecution(
   dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
 ): RemoteAppPersistenceExecution {
   return {
     dialect,
+
+    execute(database, sql, parameters = []) {
+      return mysqlExecute(
+        database,
+        translateMysqlAppSql(sql),
+        parameters,
+      );
+    },
+
+    assertReadOnlySql: assertReadOnlyMysqlSql,
+
+    readonlyTransaction(session, operation) {
+      if (session.readonlyTransaction === undefined) {
+        throw new Error(
+          'Read-only MySQL APP Database inspection is not supported ' +
+            'by this Database Adapter',
+        );
+      }
+      return session.readonlyTransaction(operation);
+    },
+
+    migrateEngine: migrateMysqlAppSchemaInTransaction,
+
+    migrateEntityPersistence(session, contribution, registry) {
+      return runAsyncEntityPersistenceMigrations(
+        session,
+        contribution,
+        registry,
+        mysqlEntityPersistenceMigrationOperations,
+      );
+    },
+
+    async acquireMigrationLock(database) {
+      const acquired = (await database.execute<{ acquired: number | string }>(
+        'SELECT GET_LOCK(SHA2(CONCAT(DATABASE(), ?), 256), 30) AS acquired',
+        [MYSQL_MIGRATION_LOCK],
+      )).rows[0]?.acquired;
+      if (Number(acquired) !== 1) {
+        throw new Error('Unable to acquire the MySQL APP Database migration lock');
+      }
+    },
+
+    async releaseMigrationLock(database) {
+      await database.execute(
+        'SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), ?), 256))',
+        [MYSQL_MIGRATION_LOCK],
+      );
+    },
 
     executeSync(host, operation, parameters = []) {
       return mysqlExecute(
@@ -53,7 +110,7 @@ export function createMysqlAppPersistenceExecution(
           FROM information_schema.tables
           WHERE table_schema = DATABASE()
             AND table_name = 'desired_projections'
-        ) AS exists`,
+        ) AS table_exists`,
         (database, sql, parameters = []) => mysqlExecute(
           database,
           translateMysqlRemoteRuntimeSql(sql),
@@ -587,6 +644,181 @@ export function createMysqlAppPersistenceExecution(
       });
     },
   };
+}
+
+const mysqlEntityPersistenceMigrationOperations =
+  createAsyncEntityPersistenceMigrationOperations({
+    ensureHistoryTable: async (database) => {
+      await database.execute(`
+        CREATE TABLE IF NOT EXISTS _entity_schema_version (
+          name VARCHAR(191) BINARY PRIMARY KEY,
+          version INTEGER UNIQUE,
+          applied_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6)
+        )
+      `);
+    },
+    historyColumns: async (database) =>
+      (await database.execute<{ name: string }>(`
+        SELECT column_name AS name
+        FROM information_schema.columns
+        WHERE table_schema = DATABASE()
+          AND table_name = '_entity_schema_version'
+      `)).rows.map(({ name }) => name),
+  });
+
+export function translateMysqlAppSql(sql: string): string {
+  const tableInfo = sql.trim().match(
+    /^PRAGMA table_info\((['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\)$/iu,
+  );
+  if (tableInfo?.[2] !== undefined) {
+    return `
+      SELECT
+        column_name AS name,
+        data_type AS type,
+        CASE WHEN is_nullable = 'NO' THEN 1 ELSE 0 END AS notnull,
+        CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END AS pk,
+        column_default AS dflt_value
+      FROM information_schema.columns
+      WHERE table_schema = DATABASE()
+        AND table_name = '${tableInfo[2]}'
+      ORDER BY ordinal_position
+    `;
+  }
+  const foreignKeys = sql.trim().match(
+    /^PRAGMA foreign_key_list\((['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\)$/iu,
+  );
+  if (foreignKeys?.[2] !== undefined) {
+    return `
+      SELECT
+        column_name AS \`from\`,
+        referenced_table_name AS \`table\`,
+        referenced_column_name AS \`to\`
+      FROM information_schema.key_column_usage
+      WHERE table_schema = DATABASE()
+        AND table_name = '${foreignKeys[2]}'
+        AND referenced_table_name IS NOT NULL
+    `;
+  }
+
+  if (
+    /\bCREATE\s+UNIQUE\s+INDEX\s+(?:IF NOT EXISTS\s+)?/iu.test(sql) &&
+    /\bidx_mappings_one_mapped_(?:external_record|per_canonical)\b/iu
+      .test(sql)
+  ) {
+    return 'SELECT 1 AS sqlite_partial_index_compatibility';
+  }
+
+  let translated = translateMysqlRemoteRuntimeSql(sql)
+    .replace(
+      /^(\s*)CREATE TABLE IF NOT EXISTS mappings \(/imu,
+      '$1CREATE TABLE IF NOT EXISTS mappings (',
+    )
+    .replace(
+      /\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF NOT EXISTS\b/giu,
+      'CREATE $1INDEX',
+    )
+    .replace(
+      /(\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[\s\S]*?\([^)]*\))\s+WHERE\s+deleted_at IS NULL\b/giu,
+      '$1',
+    )
+    .replaceAll("table_schema = 'public'", 'table_schema = DATABASE()')
+    .replace(
+      /INTEGER PRIMARY KEY AUTOINCREMENT/giu,
+      'BIGINT AUTO_INCREMENT PRIMARY KEY',
+    )
+    .replace(
+      /TEXT PRIMARY KEY/giu,
+      'VARCHAR(128) BINARY PRIMARY KEY',
+    )
+    .replace(
+      /\b([A-Za-z_][A-Za-z0-9_]*_id)\s+TEXT\b/giu,
+      '$1 VARCHAR(128) BINARY',
+    )
+    .replace(/\bTEXT\b/giu, 'VARCHAR(191) BINARY')
+    .replace(/\bTIMESTAMP\b/giu, 'DATETIME(6)')
+    .replace(
+      /\bDEFAULT CURRENT_TIMESTAMP(?!\s*\()/giu,
+      'DEFAULT CURRENT_TIMESTAMP(6)',
+    );
+
+  if (
+    /^\s*CREATE TABLE (?:IF NOT EXISTS )?mappings\s*\(/iu.test(translated) &&
+    !translated.includes('mapping_history_key')
+  ) {
+    translated = translated.replace(
+      /(\n\s*)(CHECK\s*\(\s*state\s+IN\s*\()/iu,
+      `${mappingGeneratedColumns()}$1$2`,
+    );
+  }
+  return translated;
+}
+
+function mappingGeneratedColumns(): string {
+  return `
+      mapping_history_key CHAR(64) AS (
+        SHA2(
+          CONCAT(
+            entity_id, CHAR(31), system_id, CHAR(31),
+            internal_id, CHAR(31), external_id
+          ),
+          256
+        )
+      ) STORED,
+      active_external_key CHAR(64) AS (
+        CASE WHEN state = 'MAPPED' THEN SHA2(
+          CONCAT(
+            entity_id, CHAR(31), system_id, CHAR(31), external_id
+          ),
+          256
+        ) ELSE NULL END
+      ) STORED,
+      active_internal_key CHAR(64) AS (
+        CASE WHEN state = 'MAPPED' THEN SHA2(
+          CONCAT(
+            entity_id, CHAR(31), system_id, CHAR(31), internal_id
+          ),
+          256
+        ) ELSE NULL END
+      ) STORED,
+      UNIQUE KEY uq_mappings_history (mapping_history_key),
+      UNIQUE KEY idx_mappings_one_mapped_external_record (
+        active_external_key
+      ),
+      UNIQUE KEY idx_mappings_one_mapped_per_canonical (
+        active_internal_key
+      ),
+`;
+}
+
+function assertReadOnlyMysqlSql(sql: string): void {
+  if (/\/\*(?:!|M!)/iu.test(sql)) {
+    throw new Error('Read-only APP Database inspection cannot mutate state');
+  }
+  const normalized = sql.replace(
+    /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`/gu,
+    '',
+  )
+    .replace(/--[^\r\n]*|#[^\r\n]*|\/\*[\s\S]*?\*\//gu, ' ')
+    .trimStart()
+    .toUpperCase();
+  if (
+    !normalized.startsWith('SELECT ') &&
+    !normalized.startsWith('SELECT\n') &&
+    !normalized.startsWith('WITH ') &&
+    !normalized.startsWith('WITH\n') &&
+    !normalized.startsWith('SHOW ') &&
+    !normalized.startsWith('VALUES ')
+  ) {
+    throw new Error('Read-only APP Database inspection cannot mutate state');
+  }
+  if (/\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|CALL)\b/u
+      .test(normalized) ||
+    /\bINTO\b|\b(?:GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS)\s*\(/u
+      .test(normalized) ||
+    /\bFOR\s+(?:UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/u
+      .test(normalized)) {
+    throw new Error('Read-only APP Database inspection cannot mutate state');
+  }
 }
 
 async function insertDeliveryAttempt(

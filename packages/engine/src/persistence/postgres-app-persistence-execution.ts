@@ -7,6 +7,10 @@ import type {
 import type {
   AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
+import {
+  createAsyncEntityPersistenceMigrationOperations,
+  runAsyncEntityPersistenceMigrations,
+} from '../contracts/entity-persistence.js';
 import type {
   RemoteAppPersistenceExecution,
   RemoteAppPersistenceExecutionHost,
@@ -25,11 +29,45 @@ import {
 import {
   resolveRemoteSyncStatement,
 } from './remote-sync-persistence-statements.js';
+import {
+  migratePostgresAppSchemaInTransaction,
+} from './migrations/postgres-schema.js';
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
   return {
     dialect: 'postgres',
+
+    execute(database, sql, parameters = []) {
+      return database.execute(
+        translatePostgresAppSql(sql),
+        normalizePostgresParameters(parameters),
+      );
+    },
+
+    assertReadOnlySql: assertReadOnlyPostgresSql,
+
+    async readonlyTransaction(session, operation) {
+      return session.transaction(async (transaction) => {
+        await transaction.execute('SET TRANSACTION READ ONLY');
+        return operation(transaction);
+      });
+    },
+
+    migrateEngine: migratePostgresAppSchemaInTransaction,
+
+    migrateEntityPersistence(session, contribution, registry) {
+      return runAsyncEntityPersistenceMigrations(
+        session,
+        contribution,
+        registry,
+        postgresEntityPersistenceMigrationOperations,
+      );
+    },
+
+    async acquireMigrationLock(database) {
+      await database.execute('SELECT pg_advisory_xact_lock(70102, 24024)');
+    },
 
     executeSync(host, operation, parameters = []) {
       return postgresSyncExecute(
@@ -50,7 +88,7 @@ export function createPostgresAppPersistenceExecution(
           FROM information_schema.tables
           WHERE table_schema = 'public'
             AND table_name = 'desired_projections'
-        ) AS exists`,
+        ) AS table_exists`,
         (database, sql, parameters = []) => postgresSyncExecute(
           { database, transaction: (operation) => operation(database) },
           sql,
@@ -546,6 +584,115 @@ export function createPostgresAppPersistenceExecution(
       });
     },
   };
+}
+
+const postgresEntityPersistenceMigrationOperations =
+  createAsyncEntityPersistenceMigrationOperations({
+    ensureHistoryTable: async (database) => {
+      await database.execute(`
+        CREATE TABLE IF NOT EXISTS _entity_schema_version (
+          name TEXT PRIMARY KEY,
+          version INTEGER UNIQUE,
+          applied_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+    },
+    historyColumns: async (database) =>
+      (await database.execute<{ name: string }>(`
+        SELECT column_name AS name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = '_entity_schema_version'
+      `)).rows.map(({ name }) => name),
+  });
+
+export function translatePostgresAppSql(sql: string): string {
+  const tableInfo = sql.trim().match(
+    /^PRAGMA table_info\((['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\)$/iu,
+  );
+  if (tableInfo?.[2] !== undefined) {
+    return `
+      SELECT
+        columns.column_name AS name,
+        columns.data_type AS type,
+        CASE WHEN columns.is_nullable = 'NO' THEN 1 ELSE 0 END AS notnull,
+        CASE WHEN primary_keys.column_name IS NULL THEN 0 ELSE 1 END AS pk
+      FROM information_schema.columns
+      LEFT JOIN (
+        SELECT usage.column_name
+        FROM information_schema.table_constraints AS constraints
+        INNER JOIN information_schema.key_column_usage AS usage
+          ON usage.constraint_name = constraints.constraint_name
+         AND usage.table_schema = constraints.table_schema
+        WHERE constraints.table_schema = 'public'
+          AND constraints.table_name = '${tableInfo[2]}'
+          AND constraints.constraint_type = 'PRIMARY KEY'
+      ) AS primary_keys
+        ON primary_keys.column_name = columns.column_name
+      WHERE columns.table_schema = 'public'
+        AND columns.table_name = '${tableInfo[2]}'
+      ORDER BY columns.ordinal_position
+    `;
+  }
+  const foreignKeys = sql.trim().match(
+    /^PRAGMA foreign_key_list\((['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\)$/iu,
+  );
+  if (foreignKeys?.[2] !== undefined) {
+    return `
+      SELECT
+        source.column_name AS "from",
+        target.table_name AS "table",
+        target.column_name AS "to"
+      FROM information_schema.table_constraints AS constraints
+      INNER JOIN information_schema.key_column_usage AS source
+        ON source.constraint_name = constraints.constraint_name
+       AND source.table_schema = constraints.table_schema
+      INNER JOIN information_schema.referential_constraints AS reference
+        ON reference.constraint_name = constraints.constraint_name
+       AND reference.constraint_schema = constraints.table_schema
+      INNER JOIN information_schema.key_column_usage AS target
+        ON target.constraint_name = reference.unique_constraint_name
+       AND target.constraint_schema = reference.unique_constraint_schema
+      WHERE constraints.table_schema = 'public'
+        AND constraints.table_name = '${foreignKeys[2]}'
+        AND constraints.constraint_type = 'FOREIGN KEY'
+    `;
+  }
+  let parameter = 0;
+  return sql
+    .replace(
+      /INTEGER PRIMARY KEY AUTOINCREMENT/giu,
+      'BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY',
+    )
+    .replaceAll('?', () => `$${++parameter}`);
+}
+
+function assertReadOnlyPostgresSql(sql: string): void {
+  const normalized = sql.replace(
+    /'(?:[^']|'')*'|"(?:[^"]|"")*"/gu,
+    '',
+  )
+    .replace(/--[^\r\n]*|\/\*[\s\S]*?\*\//gu, ' ')
+    .trimStart()
+    .toUpperCase();
+  if (
+    !normalized.startsWith('SELECT ') &&
+    !normalized.startsWith('SELECT\n') &&
+    !normalized.startsWith('WITH ') &&
+    !normalized.startsWith('WITH\n') &&
+    !normalized.startsWith('SHOW ') &&
+    !normalized.startsWith('VALUES ')
+  ) {
+    throw new Error('Read-only APP Database inspection cannot mutate state');
+  }
+  if (/\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|CALL)\b/u
+      .test(normalized) ||
+    /\b(?:NEXTVAL|SETVAL|PG_ADVISORY_LOCK|PG_ADVISORY_UNLOCK(?:_ALL)?|PG_TRY_ADVISORY_LOCK|LO_IMPORT|LO_EXPORT|LO_UNLINK)\s*\(/u
+      .test(normalized) ||
+    /\bFOR\s+(?:UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b/u
+      .test(normalized)) {
+    throw new Error('Read-only APP Database inspection cannot mutate state');
+  }
 }
 
 function postgresLogActionParameters(
