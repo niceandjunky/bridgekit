@@ -356,7 +356,7 @@ describe('pluggable architecture runtime e2e', () => {
       host: '127.0.0.1',
       port: 0,
       hmacVerify: false,
-      appDatabaseSessionFactory: sessionFactory,
+      databaseSessionFactory: sessionFactory,
     });
 
     await engine.start();
@@ -417,7 +417,7 @@ describe('pluggable architecture runtime e2e', () => {
       host: '127.0.0.1',
       port: 0,
       hmacVerify: false,
-      appDatabaseSessionFactory: async () => {
+      databaseSessionFactory: async () => {
         throw new Error('external database unavailable');
       },
     });
@@ -473,7 +473,7 @@ describe('pluggable architecture runtime e2e', () => {
       host: '127.0.0.1',
       port: 0,
       hmacVerify: false,
-      appDatabaseSessionFactory: sessionFactory,
+      databaseSessionFactory: sessionFactory,
     });
 
     await expect(engine.start()).resolves.toBeUndefined();
@@ -536,7 +536,7 @@ describe('pluggable architecture runtime e2e', () => {
       host: '127.0.0.1',
       port: 0,
       hmacVerify: false,
-      appDatabaseSessionFactory: async () => session,
+      databaseSessionFactory: async () => session,
       syncSchedules: [{
         processName: 'database-destination-sync',
         sourceSystem: 'database-destination',

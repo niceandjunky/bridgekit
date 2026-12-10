@@ -155,7 +155,7 @@ describe('runActionDeliveryWorker', () => {
     }`;
 
     await expect(runActionDeliveryWorker(workerData({
-      databaseSessionModule,
+      externalDatabaseSessionModule: databaseSessionModule,
       systemConnections: {
         destination: {
           type: 'postgresql',
@@ -239,7 +239,7 @@ describe('runActionDeliveryWorker', () => {
     }`;
 
     await expect(runActionDeliveryWorker(workerData({
-      databaseSessionModule,
+      externalDatabaseSessionModule: databaseSessionModule,
       systemConnections: {
         destination: {
           type: 'mysql',
@@ -317,7 +317,7 @@ describe('runActionDeliveryWorker', () => {
     }`;
 
     await expect(runActionDeliveryWorker(workerData({
-      databaseSessionModule,
+      externalDatabaseSessionModule: databaseSessionModule,
       systemConnections: {
         destination: {
           type: 'postgres',

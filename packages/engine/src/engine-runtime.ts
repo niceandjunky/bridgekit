@@ -293,8 +293,10 @@ export function createEngine(
       configuration,
       options.syncSchedules,
       options.appDatabaseSession,
-      options.databaseSessionFactory ?? options.appDatabaseSessionFactory,
-      options.databaseSessionModule ?? options.appDatabaseSessionModule,
+      options.appDatabaseSessionFactory,
+      options.appDatabaseSessionModule,
+      options.databaseSessionFactory,
+      options.databaseSessionModule,
     ),
     options,
   );

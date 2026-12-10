@@ -89,6 +89,7 @@ export interface SyncScheduleWorkerData extends WorkerAppDatabaseInput {
   leaseDurationMs?: number;
   systemConnections?: SystemConnections;
   systemConnectionAvailability?: SystemConnectionAvailability;
+  externalDatabaseSessionModule?: string;
   mockOutbound?: boolean;
   bootstrapProcessModule?: string;
   syncProcessModule?: string;
@@ -104,6 +105,7 @@ const syncScheduleWorkerDataSchema = workerAppDatabaseInputSchema.extend({
   systemConnections: systemConnectionsSchema.optional(),
   systemConnectionAvailability:
     systemConnectionAvailabilitySchema.default({}),
+  externalDatabaseSessionModule: z.string().min(1).optional(),
   mockOutbound: z.boolean().default(false),
   bootstrapProcessModule: z.string().min(1).optional(),
   syncProcessModule: z.string().min(1).optional(),
@@ -268,7 +270,7 @@ export async function runSyncScheduleWorker(
       data?.systemConnections ?? {},
       {
         mockOutbound: false,
-        sessionModule: data?.databaseSessionModule,
+        sessionModule: data?.externalDatabaseSessionModule,
         availability: data?.systemConnectionAvailability,
       },
     );

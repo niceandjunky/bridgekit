@@ -81,10 +81,16 @@ export async function processSyncBootstrap(
 export function createSyncBootstrapRefreshProcess(
   context: SyncPersistenceContributionContext,
   connections: SystemConnections,
+  options: { mockOutbound?: boolean } = {},
 ): SyncBootstrapRefreshProcess {
   return {
     processName: PROCESS_NAME,
     refresh: async (input) => {
+      if (options.mockOutbound === true) {
+        throw new Error(
+          'External bootstrap refresh is disabled in Mock Outbound Mode',
+        );
+      }
       return withSystemDatabaseSessions(
         connections,
         undefined,

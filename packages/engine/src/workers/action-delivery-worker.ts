@@ -53,6 +53,7 @@ export interface ActionDeliveryWorkerData extends WorkerAppDatabaseInput {
   driver: WorkerAppDatabaseDriver;
   systemConnections: SystemConnections;
   actionDeliveryDriverModules: readonly string[];
+  externalDatabaseSessionModule?: string;
   hostContributionModules: readonly string[];
   mockOutbound: boolean;
   actionDeliveryMaxAttempts: number;
@@ -70,6 +71,7 @@ const actionDeliveryWorkerDataSchema =
   mappingSystemIds: z.record(z.string(), z.string()),
   registryConfiguration: workerRegistryConfigurationSchema.optional(),
   actionDeliveryDriverModules: z.array(z.string().min(1)).min(1),
+  externalDatabaseSessionModule: z.string().min(1).optional(),
   hostContributionModules: z.array(z.string().min(1)),
   mockOutbound: z.boolean(),
   actionDeliveryMaxAttempts: z.number().int().positive(),
@@ -129,7 +131,7 @@ export async function runActionDeliveryWorker(
       config.systemConnections,
       {
         mockOutbound: config.mockOutbound,
-        sessionModule: config.databaseSessionModule,
+        sessionModule: config.externalDatabaseSessionModule,
         availability: config.systemConnectionAvailability,
       },
     );

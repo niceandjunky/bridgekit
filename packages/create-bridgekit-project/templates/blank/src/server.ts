@@ -43,8 +43,8 @@ export async function main(
       port: options.port ?? env.PORT,
       hmacVerify: false,
       webhookSecrets: {},
-      appDatabaseSessionFactory: createDatabaseAdapter,
-      appDatabaseSessionModule: '@niceandjunky/bridgekit-baseline',
+      databaseSessionFactory: createDatabaseAdapter,
+      databaseSessionModule: '@niceandjunky/bridgekit-baseline',
     },
   );
   let closed = false;

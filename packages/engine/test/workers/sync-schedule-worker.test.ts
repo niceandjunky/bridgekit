@@ -69,7 +69,7 @@ it('does not open external database sockets in Mock Outbound Mode', async () => 
       source: { status: 'connected' },
     },
     mockOutbound: true,
-    databaseSessionModule,
+    externalDatabaseSessionModule: databaseSessionModule,
   })).resolves.toBe(0);
 });
 
