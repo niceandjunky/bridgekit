@@ -327,6 +327,122 @@ describe('Sync Bootstrap activation persistence', () => {
       }
     });
 
+  it.each(allAppDatabaseCases())(
+    'does not make accepted automatic proposals new activation prerequisites in $driver',
+    async (testCase) => {
+      const suffix = crypto.randomUUID();
+      const processName = `orders-to-fulfillment-${suffix}`;
+      const bootstrapRunId = `bootstrap-automatic-${suffix}`;
+      const now = new Date();
+      const persistence = await openTestAppPersistence(testCase, {
+        syncContributions: {
+          bootstrapActivation: {
+            processName,
+            contribute: (plan) => {
+              expect(plan.records).toEqual([]);
+              return {
+                sourceSystem: 'orders',
+                eventType: 'orders-bootstrap-activated',
+                sourceId: `automatic-${suffix}`,
+                payload: { bootstrapRunId },
+                actions: [],
+              };
+            },
+          },
+        },
+      });
+      try {
+        await persistence.execute(`
+          INSERT INTO systems (id, name, type)
+          VALUES ('orders', 'Orders', 'api'),
+                 ('fulfillment', 'Fulfillment', 'api')
+        `);
+        await persistence.execute(`
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('order', 'Order', '{}')
+        `);
+        await persistence.execute(`
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, completed_at, record_count, status
+          ) VALUES
+            (?, 'orders', 'order', CURRENT_TIMESTAMP, 0, 'SUCCESS'),
+            (?, 'fulfillment', 'order', CURRENT_TIMESTAMP, 0, 'SUCCESS')
+        `, [
+          `poll-source-${suffix}`,
+          `poll-target-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, target_polling_run_id,
+            status
+          ) VALUES (
+            ?, ?, 'orders', 'fulfillment', 'order', ?, ?, ?,
+            'AWAITING_ACTIVATION'
+          )
+        `, [
+          bootstrapRunId,
+          processName,
+          `sync-automatic-${suffix}`,
+          `poll-source-${suffix}`,
+          `poll-target-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_outcomes (
+            bootstrap_run_id, system_id, external_id, outcome, reason,
+            candidate_ids, evidence, proposal
+          ) VALUES
+            (?, 'orders', 'auto-source', 'AUTO_MATCH', 'EXACT_MATCH',
+             '["auto-target"]', '{}',
+             '{"kind":"APPROVE_MAPPING","targetSystemRecordId":"auto-target"}'),
+            (?, 'orders', 'create-source', 'PLANNED_CREATE', 'NO_MATCH',
+             '[]', '{}', '{"kind":"CREATE"}')
+        `, [bootstrapRunId, bootstrapRunId]);
+        const before = await persistence.sync.inspectBootstrap({
+          processName,
+        });
+        const accepted = await persistence.sync.acceptBootstrapProposals({
+          processName,
+          bootstrapRunId,
+          expectedRevision: before.revision,
+          expectedSourcePollingRunId: `poll-source-${suffix}`,
+          expectedTargetPollingRunId: `poll-target-${suffix}`,
+          reviewer: 'operator@example.test',
+          reason: 'accept automatic proposal baseline',
+          now,
+        });
+
+        expect(accepted).toMatchObject({
+          phase: 'AWAITING_ACTIVATION',
+          reviewCounts: {
+            current: 2,
+            open: 0,
+            resolved: 2,
+          },
+        });
+
+        const activated = await persistence.sync.activateBootstrap({
+          processName,
+          bootstrapRunId,
+          expectedRevision: accepted.revision,
+          expectedSourcePollingRunId: `poll-source-${suffix}`,
+          expectedTargetPollingRunId: `poll-target-${suffix}`,
+          reviewer: 'operator@example.test',
+          reason: 'activate reviewed baseline',
+          maximumSnapshotAgeMs: 60_000,
+          now,
+        });
+        expect(activated).toMatchObject({
+          phase: 'SUCCESS',
+          actionCount: 0,
+          deliveryStatus: 'SUCCESS',
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
   it('rejects lifecycle commands outside Bootstrap execution', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);

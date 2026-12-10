@@ -49,7 +49,15 @@ import {
   type DesireObservation,
   type DesireObservationResult,
 } from '../contracts/desire-generation.js';
+import {
+  acceptedBootstrapOutcomeProposal,
+  acceptedBootstrapProposalValues,
+  planBootstrapProposalAcceptance,
+  type BootstrapProposalOutcomeRow,
+  type BootstrapProposalReviewCaseRow,
+} from './bootstrap-proposal-acceptance.js';
 import type {
+  AcceptSyncBootstrapProposalsInput,
   ActivateBootstrapReviewInput,
   ActivateSyncBootstrapCommand,
   ActivatedBootstrapReview,
@@ -84,6 +92,7 @@ import type {
   InspectSyncBootstrapInput,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceBootstrapRefreshInspection,
+  SyncBootstrapProposalAcceptanceResult,
   SyncPersistenceCommand,
   SyncPersistenceContributionRegistration,
   SyncPersistenceContributionContext,
@@ -2077,6 +2086,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     });
   }
 
+  public acceptBootstrapProposals(
+    input: AcceptSyncBootstrapProposalsInput,
+  ): SyncBootstrapProposalAcceptanceResult {
+    return this.#execute({
+      kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
+      ...input,
+    });
+  }
+
   public lockSyncSchedule(processName: string): void {
     void processName;
   }
@@ -2356,6 +2374,22 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           command.expectedSourcePollingRunId,
           command.expectedTargetPollingRunId,
         );
+        const latest = this.#persistence.getLatestSyncBootstrapRun(
+          command.processName,
+        );
+        if (latest?.id !== command.bootstrapRunId) {
+          throw new SyncPersistenceCommandError(
+            'STALE_EVIDENCE',
+            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
+          );
+        }
+        if (inspection.targetSystemId === undefined) {
+          throw new SyncPersistenceCommandError(
+            'CORRUPT_STATE',
+            `Sync Bootstrap run ${inspection.bootstrapRunId} ` +
+              'has no target system',
+          );
+        }
         this.#persistence.resolveSyncBootstrapPairing(
           {
             bootstrapRunId: command.bootstrapRunId,
@@ -2405,6 +2439,163 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
+      })();
+    }
+    if (command.kind === 'ACCEPT_BOOTSTRAP_PROPOSALS') {
+      return this.#database.transaction(() => {
+        const inspection = this.inspectBootstrap({
+          processName: command.processName,
+          bootstrapRunId: command.bootstrapRunId,
+        });
+        this.assertRevision(inspection, command.expectedRevision);
+        this.assertReviewable(
+          inspection,
+          command.expectedSourcePollingRunId,
+          command.expectedTargetPollingRunId,
+        );
+        const reviewer = command.reviewer.trim();
+        const reason = command.reason.trim();
+        if (reviewer.length === 0 || reason.length === 0) {
+          throw new Error('Bootstrap review requires a reviewer and reason');
+        }
+        const acceptedAt = (command.now ?? new Date()).toISOString();
+        const outcomes = this.#database.prepare(`
+          SELECT system_id, external_id, outcome, reason,
+                 candidate_ids, evidence, proposal
+          FROM sync_bootstrap_outcomes
+          WHERE bootstrap_run_id = ?
+        `).all(command.bootstrapRunId) as BootstrapProposalOutcomeRow[];
+        const reviewCases = this.#database.prepare(`
+          SELECT id, system_id, external_id, outcome, reason,
+                 candidate_ids, evidence, proposal, state, decision,
+                 decision_reason, reviewer, decided_at,
+                 approved_source_polling_run_id,
+                 approved_target_polling_run_id, approval_valid
+          FROM sync_bootstrap_review_cases
+          WHERE bootstrap_run_id = ?
+            AND snapshot_status = 'CURRENT'
+        `).all(command.bootstrapRunId) as BootstrapProposalReviewCaseRow[];
+        const plan = planBootstrapProposalAcceptance({
+          outcomes,
+          reviewCases,
+          sourceSystemId: inspection.sourceSystemId,
+          targetSystemId: inspection.targetSystemId,
+          sourcePollingRunId: command.expectedSourcePollingRunId,
+          targetPollingRunId: command.expectedTargetPollingRunId,
+        });
+        const casesByRecord = new Map(
+          reviewCases.map((reviewCase) => [
+            `${reviewCase.system_id}:${reviewCase.external_id}`,
+            reviewCase,
+          ]),
+        );
+        for (const group of plan.acceptedGroups) {
+          for (const outcome of group.outcomeRows) {
+            const existingCase = casesByRecord.get(
+              `${outcome.system_id}:${outcome.external_id}`,
+            );
+            const accepted = acceptedBootstrapProposalValues({
+              group,
+              row: existingCase ?? outcome,
+              reviewer,
+              reason,
+              acceptedAt,
+              sourcePollingRunId: command.expectedSourcePollingRunId,
+              targetPollingRunId: command.expectedTargetPollingRunId,
+            });
+            if (existingCase === undefined) {
+              this.#database.prepare(`
+                INSERT INTO sync_bootstrap_review_cases (
+                  id, bootstrap_run_id, system_id, external_id, reason,
+                  candidate_ids, evidence, proposal, outcome, state,
+                  required_for_activation, snapshot_status, decision,
+                  decision_reason, reviewer, decided_at,
+                  approved_source_polling_run_id,
+                  approved_target_polling_run_id, approval_valid,
+                  updated_at
+                ) VALUES (
+                  ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RESOLVED', ?, 'CURRENT',
+                  ?, ?, ?, ?, ?, ?, 1, ?
+                )
+              `).run(
+                randomUUID(),
+                command.bootstrapRunId,
+                outcome.system_id,
+                outcome.external_id,
+                outcome.reason,
+                typeof outcome.candidate_ids === 'string'
+                  ? outcome.candidate_ids
+                  : JSON.stringify(outcome.candidate_ids),
+                typeof outcome.evidence === 'string'
+                  ? outcome.evidence
+                  : JSON.stringify(outcome.evidence),
+                JSON.stringify(accepted.proposal),
+                outcome.outcome,
+                accepted.requiredForActivation,
+                accepted.decision,
+                reason,
+                reviewer,
+                acceptedAt,
+                command.expectedSourcePollingRunId,
+                command.expectedTargetPollingRunId,
+                acceptedAt,
+              );
+            } else {
+              this.#database.prepare(`
+                UPDATE sync_bootstrap_review_cases
+                SET state = 'RESOLVED',
+                    decision = ?,
+                    decision_reason = ?,
+                    reviewer = ?,
+                    decided_at = ?,
+                    approved_source_polling_run_id = ?,
+                    approved_target_polling_run_id = ?,
+                    approval_valid = 1,
+                    proposal = ?,
+                    updated_at = ?
+                WHERE id = ?
+              `).run(
+                accepted.decision,
+                reason,
+                reviewer,
+                acceptedAt,
+                command.expectedSourcePollingRunId,
+                command.expectedTargetPollingRunId,
+                JSON.stringify(accepted.proposal),
+                acceptedAt,
+                existingCase.id,
+              );
+            }
+            this.#database.prepare(`
+              UPDATE sync_bootstrap_outcomes
+              SET proposal = ?
+              WHERE bootstrap_run_id = ?
+                AND system_id = ?
+                AND external_id = ?
+            `).run(
+              JSON.stringify(acceptedBootstrapOutcomeProposal(group, outcome)),
+              command.bootstrapRunId,
+              outcome.system_id,
+              outcome.external_id,
+            );
+          }
+        }
+        this.#persistence.advanceSyncBootstrapIfReady(
+          command.bootstrapRunId,
+        );
+        return {
+          ...this.inspectBootstrap({
+            processName: command.processName,
+            bootstrapRunId: command.bootstrapRunId,
+          }),
+          reviewer,
+          reason,
+          acceptedAt,
+          acceptedProposalGroupCount: plan.acceptedGroups.length,
+          acceptedCounts: plan.acceptedCounts,
+          userDecidedSkipCount: plan.userDecidedSkipCount,
+          ambiguousSkipCount: plan.ambiguousSkipCount,
+        };
       })();
     }
     if (command.kind === 'ACTIVATE_BOOTSTRAP') {

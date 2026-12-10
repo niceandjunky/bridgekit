@@ -115,7 +115,8 @@ export interface SyncBootstrapCounts {
 export type SyncBootstrapReviewDecision =
   | 'APPROVE_MAPPING'
   | 'REJECT_PAIRING'
-  | 'CLASSIFY_TARGET_ONLY';
+  | 'CLASSIFY_TARGET_ONLY'
+  | 'ACCEPT_PROPOSAL';
 
 export interface SyncBootstrapReviewContext {
   bootstrapRunId: string;
@@ -143,6 +144,31 @@ export interface ActivateBootstrapReviewInput
   extends SyncBootstrapReviewContext {
   maximumSnapshotAgeMs: number;
   now?: Date;
+}
+
+export interface AcceptSyncBootstrapProposalsInput
+  extends SyncBootstrapReviewContext {
+  processName: string;
+  expectedRevision: string;
+  now?: Date;
+}
+
+export interface SyncBootstrapProposalAcceptanceCounts {
+  autoMatches: number;
+  plannedCreates: number;
+  oneCandidateMappings: number;
+  unmanaged: number;
+}
+
+export interface SyncBootstrapProposalAcceptanceResult
+  extends SyncPersistenceBootstrapInspection {
+  reviewer: string;
+  reason: string;
+  acceptedAt: string;
+  acceptedProposalGroupCount: number;
+  acceptedCounts: SyncBootstrapProposalAcceptanceCounts;
+  userDecidedSkipCount: number;
+  ambiguousSkipCount: number;
 }
 
 export interface ActivatedBootstrapReview {
@@ -380,6 +406,12 @@ export interface ClassifySyncBootstrapTargetOnlyCommand
   extends Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>,
     SyncBootstrapCommandContext {
   kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY';
+}
+
+export interface AcceptSyncBootstrapProposalsCommand
+  extends Omit<AcceptSyncBootstrapProposalsInput, 'bootstrapRunId'>,
+    SyncBootstrapCommandContext {
+  kind: 'ACCEPT_BOOTSTRAP_PROPOSALS';
 }
 
 interface BeginPollingCommand {
@@ -826,7 +858,8 @@ export type SyncPersistenceBootstrapCommand =
   | ActivateSyncBootstrapCommand
   | RefreshSyncBootstrapCommand
   | ReviewSyncBootstrapPairingCommand
-  | ClassifySyncBootstrapTargetOnlyCommand;
+  | ClassifySyncBootstrapTargetOnlyCommand
+  | AcceptSyncBootstrapProposalsCommand;
 
 export type SyncPersistenceLifecycleCommand =
   | BeginReconciliationCommand
@@ -1257,6 +1290,9 @@ export interface SyncPersistenceModule {
   classifyBootstrapTargetOnly(
     input: Omit<ClassifySyncBootstrapTargetOnlyCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection;
+  acceptBootstrapProposals(
+    input: AcceptSyncBootstrapProposalsInput,
+  ): SyncBootstrapProposalAcceptanceResult;
 }
 
 export interface SyncPersistenceConnection {
