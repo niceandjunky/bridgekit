@@ -791,6 +791,9 @@ function mappingGeneratedColumns(): string {
 }
 
 function assertReadOnlyMysqlSql(sql: string): void {
+  if (/\/\*(?:!|M!)/iu.test(sql)) {
+    throw new Error('Read-only APP Database inspection cannot mutate state');
+  }
   const normalized = sql.replace(
     /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`/gu,
     '',

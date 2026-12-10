@@ -51,6 +51,8 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
           : [
               "SELECT GET_LOCK('inspection-lock', 10)",
               "SELECT RELEASE_LOCK/**/('inspection-lock')",
+              "SELECT /*! GET_LOCK('inspection-lock', 10) */",
+              "SELECT /*M! GET_LOCK('inspection-lock', 10) */",
             ];
         for (const sql of statements) {
           await expect(persistence.execute(sql)).rejects.toThrow(
