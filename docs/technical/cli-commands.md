@@ -28,17 +28,29 @@ Build the Client Project before using the command:
 npm run build --workspace @niceandjunky/bridgekit-example
 ```
 
-Every command requires an existing SQLite APP Database. These values may be
-provided by the root `.env` file or by the process environment:
+Every command requires an existing APP Database. These values may be provided
+by the root `.env` file or by the process environment:
 
 ```text
 APP_CONNECTION_TYPE=sqlite
 APP_CONNECTION_STRING=.data/app.db
 ```
 
-Inspection opens the database read-only. State-changing commands open it for
-writing. The APP path must identify a file; `:memory:` is rejected because the
-CLI cannot inspect the Engine process's in-memory state.
+The APP Connection Type may be `sqlite`, `mysql`, `mariadb`, or `postgres`;
+`postgresql` is accepted and normalized to `postgres`. Remote connections use a
+complete URL containing host, database, username, and password plus the
+matching `APP_TLS_*` and `APP_POOL_*` settings. Supported minimum servers are
+PostgreSQL 16, MySQL 8.0, and MariaDB 10.11.
+
+Inspection opens the APP Database read-only, runs no migrations, and rejects
+mutations. State-changing commands open it for writing. A SQLite path identifies
+the existing file; `:memory:` is rejected because the CLI cannot inspect the
+Engine process's in-memory state. A remote APP Database must already be
+reachable and migrated by the normal runtime before inspection.
+
+The read-only CLI does not reconstruct missing history, copy another database,
+or transfer an SQLite APP Database to a remote target. Changing the configured
+APP connection to a fresh database does not make it an equivalent history.
 
 All lifecycle commands require an explicitly registered
 `--process <name>`. There is no implicit default process.

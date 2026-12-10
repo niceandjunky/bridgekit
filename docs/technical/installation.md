@@ -90,6 +90,29 @@ versions. The generated lockfile then records the resolved graph. If
 the project and commit the resulting lockfile when reproducible installation
 is required.
 
+## Supported APP and external databases
+
+Both generated templates support these Current database options:
+
+| Database | Minimum supported server | APP Database | External System database |
+| --- | --- | --- | --- |
+| SQLite | Supplied by the supported runtime dependency | Yes | Yes, when the Client Project registers a matching driver |
+| PostgreSQL | 16 | Yes | Yes |
+| MySQL | 8.0 | Yes | Yes |
+| MariaDB | 10.11 | Yes | Yes |
+
+Use `postgres` as the canonical Connection Type. `postgresql` is also accepted
+as an input alias and normalizes to `postgres`. APP connections require a
+database Connection Type and never accept `api`. External Systems can select a
+database type or `api`.
+
+Remote connection strings must be complete URLs containing a matching scheme,
+host, database, username, and password. TLS and pool configuration remain in
+the explicit `APP_*` or `<SYSTEM>_*` variables rather than database URL
+parameters. The defaults are TLS disabled, certificate verification enabled
+when TLS is enabled, a five-connection pool, a 5000 ms acquisition timeout,
+and a 30000 ms idle timeout per process or worker.
+
 ## Verify a generated project
 
 For either template:
@@ -183,8 +206,10 @@ sudoedit /etc/bridgekit/my-bridgekit-project.env
 At minimum, set:
 
 - `NODE_ENV=production`;
-- `APP_CONNECTION_TYPE=sqlite`;
-- `APP_CONNECTION_STRING=/var/lib/my-bridgekit-project/app.db`;
+- an APP connection, for example
+  `APP_CONNECTION_TYPE=sqlite` and
+  `APP_CONNECTION_STRING=/var/lib/my-bridgekit-project/app.db`, or a complete
+  remote `APP_CONNECTION_STRING`;
 - the integration-specific System Connection variables;
 - a production webhook secret and `HMAC_VERIFY=true` when the selected template
   exposes HMAC-protected ingestion;
@@ -194,6 +219,11 @@ At minimum, set:
 Keep secrets in the environment file, not in Git or the source artifact. Exact
 configuration semantics remain owned by the
 [runtime configuration guide](./runtime.md#configuration).
+
+For a remote APP Database, provision the selected database and credentials
+outside Bridgekit. Confirm that the Engine account can create and update its
+APP-owned schema and apply migrations. Bridgekit never creates or migrates an
+external System schema.
 
 Create `/etc/systemd/system/my-bridgekit-project.service`:
 
@@ -239,7 +269,7 @@ systemd sends `SIGTERM` on `systemctl stop` or
 `systemctl restart`. The generated process follows the
 [canonical shutdown contract](./runtime.md#shutdown-and-failures).
 
-## APP Database permissions and backups
+## APP Database operations and backups
 
 Only the service account needs APP Database write access. The environment file
 and data directory shown above keep credentials root-managed and writable data
@@ -258,6 +288,24 @@ sudo systemctl start my-bridgekit-project
 Copy the backup to the organization's protected backup storage and test
 restoration. Pending migrations run during startup, so a binary or schema
 backup must remain compatible with the reviewed release and restore plan.
+
+For PostgreSQL, MySQL, or MariaDB APP Databases, stop live Bridgekit processes
+when a consistent closed-runtime restore point is required, then use the
+database deployment's reviewed `pg_dump` or logical-backup procedure. Protect
+credentials and dumps as APP data. A remote backup must include all Engine and
+Client Project tables, not only the external System schema.
+
+The operator CLI can inspect any supported APP Database without running
+migrations or mutating state. State-changing CLI operations use the normal
+writable APP connection. `SIGTERM` is the clean shutdown contract: the Engine
+closes Fastify, Bree workers, external Database Adapters, and finally the APP
+Database.
+
+Automatic SQLite-to-remote APP data transfer is deferred. Pointing a new
+release at an empty remote database runs migrations but does not copy the old
+SQLite history. Treat APP target changes as deliberate backup and reviewed
+transfer or restore work. Do not silently accept a freshly migrated empty
+database as though it were the previous authoritative history.
 
 ## Ingress and firewall
 
@@ -288,9 +336,13 @@ The generated project owner controls every upgrade. For production:
 2. review release notes and migration requirements;
 3. run `npm ci`, `npm run verify`, and the project's integration checks;
 4. build a reviewed deployment artifact;
-5. stop the service and take an APP Database backup;
+5. stop the service and take an APP Database backup for the selected database;
 6. replace the reviewed artifact under `/opt`;
 7. start the service and verify logs and `GET /health`.
+
+If an upgrade changes the APP Connection Type, follow a reviewed APP data
+transfer or recovery plan before startup. There is no automatic SQLite-to-remote
+transfer utility in the Current release.
 
 Do not rerun the initializer over the deployed project as an upgrade step.
 `--force` is for controlled file generation, not an application or database

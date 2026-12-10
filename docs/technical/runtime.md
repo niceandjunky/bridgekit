@@ -90,6 +90,20 @@ also accepts typed TLS and pool policies; URL parameters cannot override those
 policies. The default pool is 5 connections, 5000 ms for acquisition, and
 30000 ms for idle closure per long-lived process or worker.
 
+Configuration distinguishes four database terms. A **Connection Type** is the
+validated selected capability; a **Database Dialect** is its normalized SQL
+family; a **Database Adapter** is the Baseline asynchronous session opened from
+that connection; and an **Action Delivery Driver** is the Client-owned
+destination operation that may compose that session. These are separate
+boundaries even when all four refer to the same external System connection.
+
+APP connection failure, migration failure, or schema incompatibility is fatal
+to startup, and Bridgekit does not fall back to another database. External
+connection failure is recorded as unavailable without invalidating an
+otherwise valid Engine startup; later delivery reports an explicit Result
+failure. Unsupported Connection Types and incomplete or cross-branch
+configuration fail before any connection is opened.
+
 External database connections use the same normalized Database Session
 contract as the APP Database, including dialect identity, asynchronous
 execution and transactions, normalized health, and explicit close. The Engine
@@ -207,6 +221,13 @@ compatible with the selected server. Protect connection credentials and dumps
 with the same operational controls as the APP Database.
 
 Pending migrations run at startup. Migration 12 removed obsolete Core shipping metadata while preserving TAR, mapping, and retry records.
+
+Automatic transfer of authoritative APP history is not Current. Selecting a
+remote APP Database that has no prior Bridgekit history runs a fresh migration
+set but does not copy SQLite records, repair an apparently equivalent empty
+history, or switch back automatically. Treat an APP target change as an
+explicit backup, review, and data-transfer or restore operation. The runtime
+must not silently present the new database as a continuation of the old one.
 
 ## Operating Sync
 
@@ -598,7 +619,12 @@ copy-ready systemd, ingress, upgrade, and APP Database backup guidance:
 5. Persist and back up the configured APP Database location.
 6. Terminate or proxy inbound transport according to the hosting environment; Bridgekit itself provides the Fastify HTTP listener.
 
-Pending database migrations run during each startup. Keep the APP Database file available across process replacements.
+Pending database migrations run during each startup. Keep the selected APP
+Database continuously available across process replacements. For SQLite this
+means retaining the database file; for remote APP Databases it means retaining
+the configured server and schema. See the
+[installation guide](./installation.md#app-database-operations-and-backups)
+before changing targets.
 
 Operators select combined, HTTP-only, or worker-only Engine runtime roles for
 separate deployment processes. This changes process topology, not package

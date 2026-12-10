@@ -46,6 +46,27 @@ The published packages support only their package-root exports. The repository
 root is a private composition for the local example runtime; it is not
 published and is not an extension API.
 
+## Database terminology and boundary
+
+| Term | Meaning | Owner |
+| --- | --- | --- |
+| Connection Type | Validated selection of `sqlite`, `mysql`, `mariadb`, `postgres`, or (for external Action Delivery) `api` | Engine configuration contract |
+| Database Dialect | Canonical SQL family after normalization: `sqlite`, `mysql`, `mariadb`, or `postgres` | Engine/Baseline shared contract |
+| Database Adapter | Long-lived asynchronous session with execution, transactions, health, pooling/TLS, normalization, and close | Baseline |
+| Action Delivery Driver | One Client-owned destination operation selected by System and Connection Type | Client Project |
+
+`postgresql` is accepted configuration input for the `postgres` alias and is
+not a distinct Dialect. Database Adapters execute SQL supplied by their caller;
+they do not own APP schemas, external schemas, migrations, or business queries.
+Engine APP persistence owns APP SQL. Client Project repositories and migrations
+own Client-added APP schema SQL. Client Project System Drivers own external
+System SQL.
+
+The Engine may share the same normalized Database Adapter contract for APP and
+external databases, but their authority is different. The APP Database is the
+sole authoritative Bridgekit history. An external database remains owned by its
+System, and Bridgekit neither creates nor migrates its schema.
+
 This repository also contains a private example Client Project. Its concrete
 domain is intentionally isolated under `apps/example`; Engine and Baseline code
 must not import it. The corresponding source layout is:
@@ -256,8 +277,10 @@ the canonical identity, persistent identity projection, relationships, and
 mappings needed for transformation and reconciliation. External database
 schemas are System-owned and are never migrated by Bridgekit's Engine.
 
-Direct SQL is allowed only inside the APP persistence boundary and inside a
-System-specific database Driver. Process Reactions, HTTP handlers, and generic
+Engine APP persistence, Client Project APP repositories and migrations, and
+Client Project System Drivers own schema-specific SQL at their respective
+boundaries. Baseline Database Adapters execute that supplied SQL through
+normalized session operations. Process Reactions, HTTP handlers, and generic
 delivery orchestration remain SQL-agnostic.
 
 ## Extension and dependency rules
