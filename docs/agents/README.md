@@ -29,5 +29,3 @@ Agent documents define repository workflow. They link to canonical product and r
 - Treat active ADRs as constraints; surface a conflict instead of silently overriding it.
 - Keep new runtime facts in technical docs and new outcome claims in business docs.
 - Do not recreate historical runbooks in `docs/agents/`.
-
-Historical Phase 1 Zellis instructions are preserved only under the [ADR archive](../adr/archive/).
