@@ -35,6 +35,34 @@ import {
   type PostgresSyncPersistenceModule,
 } from './postgres-sync-persistence.js';
 
+export type RemoteAppPersistenceDialect = 'postgres' | 'mysql' | 'mariadb';
+
+export interface RemoteAppPersistenceOptions {
+  readonly dialect: RemoteAppPersistenceDialect;
+  migrateEngine(
+    database: AsyncEntityPersistenceDatabase,
+  ): Promise<void>;
+  translateSql(sql: string): string;
+  acquireMigrationLock(
+    database: AsyncEntityPersistenceDatabase,
+  ): Promise<void>;
+  normalizeParameters?(parameters: readonly unknown[]): readonly unknown[];
+  releaseMigrationLock?(
+    database: AsyncEntityPersistenceDatabase,
+  ): Promise<void>;
+}
+
+const POSTGRES_APP_PERSISTENCE_OPTIONS: RemoteAppPersistenceOptions = {
+  dialect: 'postgres',
+  migrateEngine: migratePostgresAppSchemaInTransaction,
+  translateSql: postgresSql,
+  acquireMigrationLock: async (database) => {
+    await database.execute(
+      'SELECT pg_advisory_xact_lock(70102, 24024)',
+    );
+  },
+};
+
 export async function openPostgresAppPersistence(
   session: AsyncAppPersistenceSession,
   entityPersistence: AsyncEntityPersistenceContribution =
@@ -76,6 +104,8 @@ export function openReadOnlyPostgresAppPersistence(
 }
 
 abstract class PostgresPersistenceOperations {
+  public abstract readonly dialect: RemoteAppPersistenceDialect;
+
   public abstract execute<
     Row extends Record<string, unknown> = Record<string, unknown>,
   >(
@@ -298,13 +328,21 @@ abstract class PostgresPersistenceOperations {
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
     return this.atomic((transaction) =>
-      deleteExpiredPostgresRecords(transaction, retentionDays),
+      deleteExpiredPostgresRecords(
+        transaction,
+        retentionDays,
+        this.dialect,
+      ),
     );
   }
 
   public deleteExpiredSyncRecords(retentionDays: number): Promise<number> {
     return this.atomic((transaction) =>
-      deleteExpiredPostgresSyncRecords(transaction, retentionDays),
+      deleteExpiredPostgresSyncRecords(
+        transaction,
+        retentionDays,
+        this.dialect,
+      ),
     );
   }
 
@@ -316,8 +354,8 @@ abstract class PostgresPersistenceOperations {
 export class PostgresAppPersistence
 extends PostgresPersistenceOperations
 implements AsyncAppPersistence {
-  public readonly dialect = 'postgres' as const;
-  public readonly driver = 'postgres' as const;
+  public readonly dialect: RemoteAppPersistenceDialect;
+  public readonly driver: RemoteAppPersistenceDialect;
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
   public readonly sync: PostgresSyncPersistenceModule;
   #closed = false;
@@ -328,11 +366,16 @@ implements AsyncAppPersistence {
       emptyAsyncEntityPersistenceContribution,
     private readonly syncContributions:
       SyncPersistenceContributionsProvider = {},
+    private readonly remoteOptions: RemoteAppPersistenceOptions =
+      POSTGRES_APP_PERSISTENCE_OPTIONS,
   ) {
     super();
+    this.dialect = remoteOptions.dialect;
+    this.driver = remoteOptions.dialect;
     this.tar = postgresTarPersistence(
       this,
       (operation) => this.transaction(operation),
+      this.dialect,
     );
     this.sync = createPostgresSyncPersistence(
       this,
@@ -352,8 +395,10 @@ implements AsyncAppPersistence {
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
     return this.session.execute<Row>(
-      postgresSql(sql),
-      normalizeParameters(parameters),
+      this.remoteOptions.translateSql(sql),
+      (this.remoteOptions.normalizeParameters ?? normalizeParameters)(
+        parameters,
+      ),
     );
   }
 
@@ -367,6 +412,7 @@ implements AsyncAppPersistence {
         transaction,
         this.entityPersistence,
         this.syncContributions,
+        this.remoteOptions,
       );
       return operation(database);
     });
@@ -388,18 +434,18 @@ implements AsyncAppPersistence {
     registry?: unknown,
   ): Promise<void> {
     await this.withPostgresMigrationLock(
-      migratePostgresAppSchemaInTransaction,
+      this.remoteOptions.migrateEngine,
       contribution,
       registry,
     );
   }
 
   public async checkHealth(): Promise<{
-    dialect: 'postgres';
+    dialect: RemoteAppPersistenceDialect;
     healthy: true;
   }> {
     await this.session.health();
-    return { dialect: 'postgres', healthy: true };
+    return { dialect: this.dialect, healthy: true };
   }
 
   public async close(): Promise<void> {
@@ -424,15 +470,17 @@ implements AsyncAppPersistence {
     registry?: unknown,
   ): Promise<void> {
     await this.transaction(async (transaction) => {
-      await transaction.execute(
-        'SELECT pg_advisory_xact_lock(70102, 24024)',
-      );
-      await migrateEngine(transaction);
-      await runAsyncEntityPersistenceMigrations(
-        migrationSession(transaction),
-        contribution,
-        registry,
-      );
+      await this.remoteOptions.acquireMigrationLock(transaction);
+      try {
+        await migrateEngine(transaction);
+        await runAsyncEntityPersistenceMigrations(
+          migrationSession(transaction, this.dialect),
+          contribution,
+          registry,
+        );
+      } finally {
+        await this.remoteOptions.releaseMigrationLock?.(transaction);
+      }
     });
   }
 }
@@ -440,6 +488,7 @@ implements AsyncAppPersistence {
 class PostgresTransaction
 extends PostgresPersistenceOperations
 implements AsyncAppPersistenceTransaction {
+  public readonly dialect: RemoteAppPersistenceDialect;
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
   public readonly sync: PostgresSyncPersistenceModule;
 
@@ -447,11 +496,15 @@ implements AsyncAppPersistenceTransaction {
     private readonly database: AsyncEntityPersistenceDatabase,
     entityPersistence: AsyncEntityPersistenceContribution,
     syncContributions: SyncPersistenceContributionsProvider,
+    private readonly remoteOptions: RemoteAppPersistenceOptions,
   ) {
     super();
-    this.tar = postgresTarPersistence(this, async (operation) => operation(
+    this.dialect = remoteOptions.dialect;
+    this.tar = postgresTarPersistence(
       this,
-    ));
+      async (operation) => operation(this),
+      remoteOptions.dialect,
+    );
     this.sync = createPostgresSyncPersistence(
       this,
       entityPersistence,
@@ -466,8 +519,10 @@ implements AsyncAppPersistenceTransaction {
     parameters: readonly unknown[] = [],
   ): Promise<{ rows: Row[]; affectedRows: number }> {
     return this.database.execute<Row>(
-      postgresSql(sql),
-      normalizeParameters(parameters),
+      this.remoteOptions.translateSql(sql),
+      (this.remoteOptions.normalizeParameters ?? normalizeParameters)(
+        parameters,
+      ),
     );
   }
 
@@ -558,9 +613,10 @@ function normalizeParameters(
 
 function migrationSession(
   transaction: AsyncAppPersistenceTransaction,
+  dialect: RemoteAppPersistenceDialect,
 ): AsyncEntityPersistenceSession {
   return {
-    dialect: 'postgres',
+    dialect,
     execute: (sql, parameters) =>
       transaction.execute(sql, parameters),
     transaction: (operation) => operation(transaction),
@@ -658,6 +714,7 @@ type AtomicPostgresOperation = <Result>(
 function postgresTarPersistence(
   database: AsyncAppPersistenceTransaction,
   atomic: AtomicPostgresOperation,
+  dialect: RemoteAppPersistenceDialect,
 ): AsyncPersistenceModule<TarPersistence> {
   return {
     listPendingTriggers: (staleBefore, limit) => tarOperation(
@@ -733,6 +790,7 @@ function postgresTarPersistence(
       targetId,
       mappingIntent,
       dependencyActionIndexes,
+      dialect,
     ),
     listPendingActions: (staleBefore, limit) => tarOperation(
       'list pending actions',
@@ -904,9 +962,11 @@ async function logPostgresAction(
   targetId?: string,
   mappingIntent?: ActionDefinition['mappingIntent'],
   dependencyActionIndexes?: readonly number[],
+  dialect: RemoteAppPersistenceDialect = 'postgres',
 ): Promise<string> {
   const idempotencyKey = `${transactionId}#${actionIndex}#action`;
   try {
+    const id = randomUUID();
     const row = (await database.execute<{ id: string }>(`
       INSERT INTO actions (
         id, transaction_id, action_index, target_system,
@@ -925,7 +985,7 @@ async function logPostgresAction(
         updated_at = CURRENT_TIMESTAMP
       RETURNING id
     `, [
-      randomUUID(),
+    id,
       transactionId,
       actionIndex,
       targetSystem,
@@ -940,6 +1000,13 @@ async function logPostgresAction(
         ? null
         : JSON.stringify(dependencyActionIndexes),
     ])).rows[0];
+    if (dialect !== 'postgres') {
+      return (await database.execute<{ id: string }>(`
+        SELECT id
+        FROM actions
+        WHERE transaction_id = ? AND action_index = ?
+      `, [transactionId, actionIndex])).rows[0]?.id ?? id;
+    }
     if (row === undefined) {
       throw new Error(`Action ${idempotencyKey} was not returned`);
     }
@@ -1084,6 +1151,7 @@ function normalizePendingAction(
 async function deleteExpiredPostgresRecords(
   database: AsyncAppPersistenceTransaction,
   retentionDays: number,
+  dialect: RemoteAppPersistenceDialect,
 ): Promise<number> {
   const expired = `
     SELECT triggers.id
@@ -1117,23 +1185,33 @@ async function deleteExpiredPostgresRecords(
   `, [retentionDays]);
   return (await database.execute(`
     DELETE FROM triggers
-    WHERE id IN (${expired})
+    WHERE id IN (${
+      dialect === 'postgres'
+        ? expired
+        : `SELECT expired.id FROM (${expired}) AS expired`
+    })
   `, [retentionDays])).affectedRows;
 }
 
 async function deleteExpiredPostgresSyncRecords(
   database: AsyncAppPersistenceTransaction,
   retentionDays: number,
+  dialect: RemoteAppPersistenceDialect,
 ): Promise<number> {
-  const retentionColumn = (await database.execute<{ exists: boolean }>(`
+  const retentionColumn = (await database.execute<{
+    exists: boolean | number | string;
+  }>(`
     SELECT EXISTS (
       SELECT 1
       FROM information_schema.tables
       WHERE table_schema = 'public'
         AND table_name = 'desired_projections'
     ) AS exists
-  `)).rows[0]?.exists === true;
-  const desiredReference = retentionColumn
+  `)).rows[0]?.exists;
+  const desiredReference = (
+    retentionColumn === true ||
+    Number(retentionColumn) === 1
+  )
     ? `
       AND NOT EXISTS (
         SELECT 1
@@ -1224,7 +1302,11 @@ async function deleteExpiredPostgresSyncRecords(
   `, [retentionDays])).affectedRows;
   const deletedSnapshots = (await database.execute(`
     DELETE FROM polling_runs
-    WHERE id IN (${expired})
+    WHERE id IN (${
+      dialect === 'postgres'
+        ? expired
+        : `SELECT expired.id FROM (${expired}) AS expired`
+    })
   `, [retentionDays])).affectedRows;
   const deletedRuns = (await database.execute(`
     DELETE FROM sync_runs
@@ -1260,7 +1342,7 @@ async function readPostgresSyncObservability(
 ): Promise<SyncObservability> {
   const schedules = (await database.execute<{
     process_name: string;
-    enabled: number;
+    enabled: number | boolean;
     next_due_at: string;
     active_run_id: string | null;
     lease_owner: string | null;
@@ -1350,12 +1432,12 @@ async function readPostgresSyncObservability(
     LIMIT 1
   `)).rows[0];
   const actionCounts = Object.fromEntries(
-    actionRows.map(({ status, count }) => [status, count]),
+    actionRows.map(({ status, count }) => [status, Number(count)]),
   );
   return {
     schedules: schedules.map((row) => ({
       processName: row.process_name,
-      enabled: row.enabled === 1,
+      enabled: row.enabled === true || row.enabled === 1,
       nextDueAt: row.next_due_at,
       activeRunId: row.active_run_id,
       leaseOwner: row.lease_owner,
@@ -1370,14 +1452,18 @@ async function readPostgresSyncObservability(
       leaseExpiresAt: row.lease_expires_at,
       updatedAt: row.updated_at,
     })),
-    snapshots: snapshot,
+    snapshots: {
+      success: Number(snapshot.success),
+      incomplete: Number(snapshot.incomplete),
+      records: Number(snapshot.records),
+    },
     actions: {
       pending: actionCounts.PENDING ?? 0,
       processing: actionCounts.PROCESSING ?? 0,
       success: actionCounts.SUCCESS ?? 0,
       failed: actionCounts.FAILED ?? 0,
-      retryPending: retry,
-      ambiguous,
+      retryPending: Number(retry),
+      ambiguous: Number(ambiguous),
       superseded: actionCounts.SUPERSEDED ?? 0,
     },
     oldestReviewCase: review === undefined ? null : {

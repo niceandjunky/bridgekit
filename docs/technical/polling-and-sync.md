@@ -336,8 +336,8 @@ contracts belong to this Client Project. See the
 
 - There is no management UI or general mutation API for Sync state.
 - There is no operator force, replay, lease-claim, or status-edit command.
-- MySQL and MariaDB APP Database drivers remain Planned; SQLite and PostgreSQL
-  16 support the Current lifecycle.
+- SQLite, PostgreSQL 16, MySQL 8.0, and MariaDB 10.11 support the Current
+  lifecycle.
 - The generic Engine does not promise a specific external domain, field set,
   ownership policy, or target consistency model.
 - The example process has no routine Destination polling after Bootstrap.

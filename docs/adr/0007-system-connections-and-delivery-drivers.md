@@ -33,7 +33,9 @@ A System Connection is the validated runtime configuration for one named System.
 
 External System Connections are optional at startup. A selected but incomplete branch fails bootstrap before APP Database initialization. An omitted external connection remains unconfigured and later produces an explicit Action Delivery Result failure.
 
-The APP System is not an interchangeable external connection. `APP_CONNECTION_TYPE` must be `sqlite`, and APP paths use the authoritative persistence implementation.
+The APP System is not an interchangeable external connection.
+`APP_CONNECTION_TYPE` selects an authoritative SQLite, PostgreSQL, MySQL, or
+MariaDB APP Database implementation rather than a System Connection.
 
 ### Action Delivery Drivers
 

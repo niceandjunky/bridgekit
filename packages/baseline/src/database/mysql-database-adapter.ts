@@ -83,8 +83,24 @@ export class MysqlDatabaseAdapter implements DatabaseSession {
   public async transaction<Result>(
     operation: (transaction: DatabaseTransaction) => Promise<Result>,
   ): Promise<Result> {
+    return this.runTransaction(operation, false);
+  }
+
+  public async readonlyTransaction<Result>(
+    operation: (transaction: DatabaseTransaction) => Promise<Result>,
+  ): Promise<Result> {
+    return this.runTransaction(operation, true);
+  }
+
+  private async runTransaction<Result>(
+    operation: (transaction: DatabaseTransaction) => Promise<Result>,
+    readonly: boolean,
+  ): Promise<Result> {
     return this.withConnection(async (connection) => {
       try {
+        if (readonly) {
+          await connection.execute('SET TRANSACTION READ ONLY');
+        }
         await connection.beginTransaction();
       } catch (error) {
         throw classifyMysqlError(error, 'BEGIN');

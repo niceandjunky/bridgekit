@@ -9,8 +9,410 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  mysqlSessionRows as mysqlRows,
   postgresSessionRows as postgresRows,
 } from '../support/postgres-schema-fixture.js';
+
+describe.each(['mysql', 'mariadb'] as const)(
+  '%s APP persistence contract',
+  (driver) => {
+    it('opens and migrates a fresh authoritative database', async () => {
+      const execute = vi.fn<
+        AsyncAppPersistenceSession['execute']
+      >(async (sql) => ({
+        rows: mysqlRows(sql),
+        affectedRows: 0,
+      }));
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+      });
+
+      await expect(persistence.checkHealth()).resolves.toEqual({
+        dialect: driver,
+        healthy: true,
+      });
+      const statements = execute.mock.calls.map(([sql]) => String(sql));
+      expect(statements.some((sql) => sql.includes('GET_LOCK'))).toBe(true);
+      expect(statements.some((sql) =>
+        /CREATE TABLE IF NOT EXISTS _schema_version/u.test(sql),
+      )).toBe(true);
+      expect(statements.some((sql) =>
+        /INSERT INTO _schema_version/u.test(sql),
+      )).toBe(true);
+      await persistence.close();
+    });
+
+    it('persists and claims Actions without PostgreSQL-only SQL', async () => {
+      const execute = vi.fn<
+        AsyncAppPersistenceSession['execute']
+      >(async (sql) => {
+        const statement = String(sql);
+        if (
+          statement.includes('SELECT id') &&
+          statement.includes('FROM actions')
+        ) {
+          return { rows: [{ id: 'action-1' }], affectedRows: 0 };
+        }
+        return {
+          rows: mysqlRows(sql),
+          affectedRows: statement.trimStart().startsWith('UPDATE') ? 1 : 0,
+        };
+      });
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+      });
+
+      await expect(persistence.tar.logAction(
+        'trigger-1',
+        0,
+        'destination',
+        { record: 1 },
+        'fixture.operation',
+      )).resolves.toBe('action-1');
+      await expect(persistence.tar.claimAction(
+        'action-1',
+        '2026-01-01T00:00:00.000Z',
+      )).resolves.toBe(true);
+
+      const statements = execute.mock.calls.map(([sql]) => String(sql));
+      expect(statements.some((sql) =>
+        sql.includes('INSERT INTO actions'),
+      )).toBe(true);
+      expect(statements.some((sql) =>
+        sql.includes('ON DUPLICATE KEY UPDATE'),
+      )).toBe(true);
+      expect(statements.some((sql) =>
+        sql.includes('JSON_TABLE') &&
+        sql.includes('dependency.action_index') === false,
+      )).toBe(true);
+      expect(statements.join('\n')).not.toContain('RETURNING');
+      expect(statements.join('\n')).not.toContain('jsonb_array_elements_text');
+      await persistence.close();
+    });
+
+    it('records Client migration history in the same lock scope', async () => {
+      const execute = vi.fn<
+        AsyncAppPersistenceSession['execute']
+      >(async (sql) => ({
+        rows: mysqlRows(sql),
+        affectedRows: 0,
+      }));
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const entityPersistence = createAsyncEntityPersistenceContribution({
+        migrations: [{
+          name: 'fixture-client-schema',
+          version: 1,
+          apply: (database) => database.execute(`
+            CREATE TABLE client_records (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              projection JSON
+            )
+          `),
+        }],
+      });
+
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+        entityPersistence,
+      });
+
+      const statements = execute.mock.calls.map(([sql]) => String(sql));
+      const lockIndex = statements.findIndex((sql) =>
+        sql.includes('GET_LOCK'),
+      );
+      const clientMigrationIndex = statements.findIndex((sql) =>
+        sql.includes('CREATE TABLE client_records'),
+      );
+      expect(lockIndex).toBeGreaterThanOrEqual(0);
+      expect(clientMigrationIndex).toBeGreaterThan(lockIndex);
+      expect(statements.join('\n')).toContain(
+        'BIGINT AUTO_INCREMENT PRIMARY KEY',
+      );
+      expect(statements.some((sql) =>
+        sql.includes('INSERT INTO _entity_schema_version (name, version)'),
+      )).toBe(true);
+      await persistence.close();
+    });
+
+    it('releases the migration lock when a Client step fails', async () => {
+      const execute = vi.fn<
+        AsyncAppPersistenceSession['execute']
+      >(async (sql) => ({
+        rows: mysqlRows(sql),
+        affectedRows: 0,
+      }));
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+
+      await expect(openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+        entityPersistence: createAsyncEntityPersistenceContribution({
+          migrations: [{
+            name: 'failing-client-migration',
+            apply: async () => {
+              throw new Error('fixture Client migration failure');
+            },
+          }],
+        }),
+      })).rejects.toThrow('fixture Client migration failure');
+
+      const statements = execute.mock.calls.map(([sql]) => String(sql));
+      expect(statements.some((sql) => sql.includes('GET_LOCK'))).toBe(true);
+      expect(statements.some((sql) => sql.includes('RELEASE_LOCK'))).toBe(true);
+      expect(session.close).toHaveBeenCalledOnce();
+    });
+
+    it('opens read-only inspection without migrations or writes', async () => {
+      const execute = vi.fn<
+        AsyncAppPersistenceSession['execute']
+      >(async (sql) => ({
+        rows: String(sql).includes('SELECT * FROM sync_schedules')
+          ? [{
+              process_name: 'fixture',
+              source_system: 'source',
+              event_type: 'event',
+              bootstrap_policy: 'none',
+              recurrence: '{"type":"interval","seconds":60}',
+              time_zone: 'UTC',
+              enabled: 1,
+              next_due_at: '2026-01-01 00:01:00.000000',
+              last_occurrence_at: null,
+              active_run_id: null,
+              revision: 0,
+            }]
+          : [],
+        affectedRows: 0,
+      }));
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const readonlyTransaction = vi.fn<
+        NonNullable<AsyncAppPersistenceSession['readonlyTransaction']>
+      >(async (operation) => operation(session));
+      session.readonlyTransaction = readonlyTransaction;
+
+      const inspection = await openSyncPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        readonly: true,
+        session,
+      });
+
+      await expect(Promise.resolve(inspection.enableSyncSchedule({
+        processName: 'fixture',
+        expectedRevision: 'expected',
+      }))).rejects.toThrow(
+        'Read-only APP Database inspection cannot mutate state',
+      );
+      const statements = execute.mock.calls.map(([sql]) => String(sql));
+      expect(statements.some((sql) =>
+        sql.includes('CREATE TABLE') ||
+        sql.includes('GET_LOCK'),
+      )).toBe(false);
+      expect(readonlyTransaction).toHaveBeenCalledOnce();
+      await inspection.close();
+    });
+
+    it('rejects a stale fenced Sync lease operation', async () => {
+      const execute = vi.fn<
+        AsyncAppPersistenceSession['execute']
+      >(async (sql) => {
+        const statement = String(sql);
+        const migrationRows = mysqlRows(sql);
+        if (migrationRows.length > 0) {
+          return { rows: migrationRows, affectedRows: 0 };
+        }
+        if (statement.includes(
+          'SELECT phase, lease_owner, lease_expires_at',
+        )) {
+          return {
+            rows: [{
+              phase: 'POLLING',
+              lease_owner: 'worker-new',
+              lease_expires_at: '2026-01-01 00:00:00.000000',
+            }],
+            affectedRows: 0,
+          };
+        }
+        return { rows: [], affectedRows: 1 };
+      });
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+      });
+
+      await expect(persistence.sync.advanceSyncProcess({
+        syncRunId: 'sync-run-1',
+        leaseOwner: 'worker-old',
+        leaseFenceAt: '2026-01-01T00:00:01.000Z',
+        phase: 'RECONCILING',
+        pollingRunId: 'poll-1',
+      })).rejects.toMatchObject({ code: 'LEASE_LOST' });
+      expect(execute.mock.calls.some(([sql]) =>
+        String(sql).includes('::timestamptz'),
+      )).toBe(false);
+      await persistence.close();
+    });
+
+    it('normalizes MySQL values and case-sensitive identifiers', async () => {
+      const execute = vi.fn<
+        AsyncAppPersistenceSession['execute']
+      >(async (sql) => ({
+        rows: mysqlRows(sql),
+        affectedRows: String(sql).trimStart().startsWith('UPDATE') ? 1 : 0,
+      }));
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+      });
+
+      await persistence.tar.recordDeliveryAttempt({
+        actionId: 'action-1',
+        transactionId: 'trigger-1',
+        actionIndex: 0,
+        attemptNumber: 1,
+        phase: 'DELIVERY',
+        status: 'RETRY_PENDING',
+        ambiguous: true,
+        httpStatus: 503,
+        responsePayload: { retry: true },
+        message: 'retry',
+        nextActionStatus: 'PENDING',
+        deliveryCompleted: {
+          at: '2026-01-01T00:00:00.123Z',
+          httpStatus: 503,
+          responsePayload: { retry: true },
+        },
+      });
+      await persistence.resolveCanonicalIdentity(
+        'entity-profile',
+        'system-source',
+        'External-ABC',
+      );
+
+      const attempt = execute.mock.calls.find(([sql]) =>
+        String(sql).includes('INSERT INTO action_delivery_attempts'),
+      );
+      expect(attempt?.[1]?.[5]).toBe(1);
+      const actionUpdate = execute.mock.calls.find(([sql]) =>
+        String(sql).includes('delivery_completed_at = COALESCE'),
+      );
+      expect(actionUpdate?.[1]?.[2]).toBe(
+        '2026-01-01 00:00:00.123000',
+      );
+      const identityLookup = execute.mock.calls.find(([sql]) =>
+        String(sql).includes("CONCAT('system-', ?)"),
+      );
+      expect(identityLookup?.[1]).toEqual([
+        'entity-profile',
+        'system-source',
+        'system-source',
+        'External-ABC',
+      ]);
+      const schema = execute.mock.calls.map(([sql]) => String(sql)).join('\n');
+      expect(schema).toContain('source_id VARCHAR(128) BINARY');
+      expect(schema).toContain(
+        'external_id VARCHAR(128) BINARY',
+      );
+      await persistence.close();
+    });
+
+    it('uses MySQL-safe retention cleanup and date arithmetic', async () => {
+      const execute = vi.fn<
+        AsyncAppPersistenceSession['execute']
+      >(async (sql) => ({
+        rows: mysqlRows(sql),
+        affectedRows: String(sql).trimStart().startsWith('DELETE') ? 2 : 0,
+      }));
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+      });
+
+      await expect(persistence.deleteExpiredRecords(30)).resolves.toBe(2);
+      await expect(persistence.deleteExpiredSyncRecords(30)).resolves.toBe(6);
+
+      const statements = execute.mock.calls.map(([sql]) => String(sql));
+      const cleanupSql = statements.filter((sql) =>
+        sql.trimStart().startsWith('DELETE'),
+      ).join('\n');
+      expect(cleanupSql).toContain(
+        'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? DAY)',
+      );
+      expect(cleanupSql).toMatch(
+        /DELETE FROM triggers[\s\S]+SELECT expired\.id FROM \(/u,
+      );
+      expect(cleanupSql).toMatch(
+        /DELETE FROM polling_runs[\s\S]+SELECT expired\.id FROM \(/u,
+      );
+      expect(cleanupSql).not.toContain("interval '1 day'");
+      expect(cleanupSql).not.toContain('::');
+      await persistence.close();
+    });
+  },
+);
 
 describe('PostgreSQL APP persistence contract', () => {
   it('opens and migrates a fresh authoritative database', async () => {

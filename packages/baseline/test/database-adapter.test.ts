@@ -853,6 +853,48 @@ describe('Database Adapters', () => {
     expect(connection.release).toHaveBeenCalledTimes(1);
   });
 
+  it('sets MySQL transaction read-only mode before beginning a transaction',
+    async () => {
+      const execute = vi.fn().mockResolvedValue([[], []]);
+      const connection = {
+        beginTransaction: vi.fn().mockResolvedValue(undefined),
+        execute,
+        commit: vi.fn().mockResolvedValue(undefined),
+        rollback: vi.fn().mockResolvedValue(undefined),
+        release: vi.fn(),
+      };
+      mysqlDriver.createPool.mockReturnValue({
+        getConnection: vi.fn().mockResolvedValue(connection),
+        end: vi.fn().mockResolvedValue(undefined),
+      });
+      const session = await createDatabaseAdapter({
+        type: 'mariadb',
+        connectionString:
+          'mariadb://test-user:test-password@database.example.test/bridgekit',
+        tls: {
+          enabled: false,
+          rejectUnauthorized: true,
+        },
+        pool: {
+          maxConnections: 1,
+          acquisitionTimeoutMs: 100,
+          idleTimeoutMs: 100,
+        },
+      });
+      sessions.push(session);
+
+      await session.readonlyTransaction?.((transaction) =>
+        transaction.execute('SELECT 1 AS healthy'));
+
+      expect(execute).toHaveBeenNthCalledWith(
+        1,
+        'SET TRANSACTION READ ONLY',
+      );
+      expect(connection.beginTransaction).toHaveBeenCalledOnce();
+      expect(connection.commit).toHaveBeenCalledOnce();
+    },
+  );
+
   it('executes PostgreSQL transactions and normalizes affected rows', async () => {
     const query = vi.fn()
       .mockResolvedValueOnce({ rows: [], rowCount: null })
