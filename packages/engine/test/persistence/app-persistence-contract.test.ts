@@ -158,6 +158,21 @@ describe('APP Persistence composition', () => {
     expect(session.close).toHaveBeenCalledOnce();
   });
 
+  it('closes an acquired session when read-only adapter setup fails',
+    async () => {
+      const session = createFakePostgresSession();
+
+      await expect(openComposedSyncPersistence({
+        driver: 'postgres',
+        connection: 'postgres://bridgekit:secret@db/bridgekit',
+        readonly: true,
+        session,
+      }, undefined, () => {
+        throw new Error('fixture Sync contribution failure');
+      })).rejects.toThrow('fixture Sync contribution failure');
+      expect(session.close).toHaveBeenCalledOnce();
+    });
+
   it('keeps compatibility opener exports delegated to composition', () => {
     expect(openAsyncAppPersistence).toBe(openComposedAppPersistence);
     expect(openSyncPersistence).toBe(openComposedSyncPersistence);
@@ -184,10 +199,41 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
         ? openPostgresAppPersistence(session)
         : openMysqlAppPersistence(session),
       ).rejects.toThrow('does not match');
+      expect(session.close).toHaveBeenCalledOnce();
       expect(() => driver === 'postgres'
         ? openReadOnlyPostgresAppPersistence(session)
         : openReadOnlyMysqlAppPersistence(session),
       ).toThrow('does not match');
+    });
+
+    it('closes the session when adapter construction fails', async () => {
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute: vi.fn(async () => ({ rows: [], affectedRows: 0 })),
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+
+      await expect(driver === 'postgres'
+        ? openPostgresAppPersistence(
+            session,
+            undefined,
+            undefined,
+            () => {
+              throw new Error('fixture adapter construction failure');
+            },
+          )
+        : openMysqlAppPersistence(
+            session,
+            undefined,
+            undefined,
+            () => {
+              throw new Error('fixture adapter construction failure');
+            },
+          ),
+      ).rejects.toThrow('fixture adapter construction failure');
+      expect(session.close).toHaveBeenCalledOnce();
     });
 
     it('rejects side-effecting SELECT statements during read-only inspection',

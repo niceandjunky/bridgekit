@@ -24,22 +24,23 @@ export async function openPostgresAppPersistence(
   registry?: unknown,
   syncContributions: SyncPersistenceContributionsProvider = {},
 ): Promise<RemoteAppPersistence> {
-  if (session.dialect !== 'postgres') {
-    throw new Error(
-      `APP Database session dialect ${session.dialect} does not match ` +
-        'persistence driver postgres',
-    );
-  }
-  const persistence = new RemoteAppPersistence(
-    session,
-    entityPersistence,
-    syncContributions,
-  );
+  let persistence: RemoteAppPersistence | undefined;
   try {
+    if (session.dialect !== 'postgres') {
+      throw new Error(
+        `APP Database session dialect ${session.dialect} does not match ` +
+          'persistence driver postgres',
+      );
+    }
+    persistence = new RemoteAppPersistence(
+      session,
+      entityPersistence,
+      syncContributions,
+    );
     await persistence.initialize(entityPersistence, registry);
     return persistence;
   } catch (error) {
-    await persistence.close();
+    await (persistence?.close() ?? session.close());
     throw error;
   }
 }
