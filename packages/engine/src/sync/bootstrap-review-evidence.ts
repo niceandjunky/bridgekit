@@ -11,6 +11,7 @@ const reviewFields = [
   'reason',
   'reviewedAt',
   'pairingDecisions',
+  'decisionHistory',
 ] as const;
 
 export function bootstrapReviewEvidenceMatches(

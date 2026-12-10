@@ -58,12 +58,15 @@ export const remoteSyncStatements = {
   selectSyncBootstrapOutcomesByBootstrapRunIdAndSystemId: 'selectSyncBootstrapOutcomesByBootstrapRunIdAndSystemId',
   selectSyncBootstrapOutcomesByBootstrapRunIdAndExternalIdForUpdate: 'selectSyncBootstrapOutcomesByBootstrapRunIdAndExternalIdForUpdate',
   selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate: 'selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate',
+  selectBootstrapProposalOutcomesForUpdate: 'selectBootstrapProposalOutcomesForUpdate',
+  selectBootstrapProposalReviewCasesForUpdate: 'selectBootstrapProposalReviewCasesForUpdate',
   selectOpenBootstrapReviewCase: 'selectOpenBootstrapReviewCase',
   selectBootstrapInspectionReviewCases: 'selectBootstrapInspectionReviewCases',
   selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate: 'selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate',
   selectBootstrapReviewDecisions: 'selectBootstrapReviewDecisions',
   selectSuccessfulBootstrapRun: 'selectSuccessfulBootstrapRun',
   selectSyncBootstrapRunsByProcessNameForUpdate: 'selectSyncBootstrapRunsByProcessNameForUpdate',
+  selectSyncBootstrapRunByIdForUpdate: 'selectSyncBootstrapRunByIdForUpdate',
   selectBootstrapActivationEvidence: 'selectBootstrapActivationEvidence',
   selectBootstrapRunById: 'selectBootstrapRunById',
   selectLatestBootstrapRunId: 'selectLatestBootstrapRunId',
@@ -106,6 +109,8 @@ export const remoteSyncStatements = {
   failReconciliationRun: 'failReconciliationRun',
   updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId: 'updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId',
   updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId: 'updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId',
+  insertAcceptedBootstrapReviewCase: 'insertAcceptedBootstrapReviewCase',
+  updateAcceptedBootstrapReviewCase: 'updateAcceptedBootstrapReviewCase',
   classifyBootstrapTargetOnly: 'classifyBootstrapTargetOnly',
   recordBootstrapPairingDecision: 'recordBootstrapPairingDecision',
   updateBootstrapDeliveryStatus: 'updateBootstrapDeliveryStatus',
@@ -533,6 +538,19 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ? AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' FOR UPDATE`,
+  selectBootstrapProposalOutcomesForUpdate: `SELECT system_id, external_id, outcome, reason,
+              candidate_ids, evidence, proposal
+       FROM sync_bootstrap_outcomes
+       WHERE bootstrap_run_id = ?
+       FOR UPDATE`,
+  selectBootstrapProposalReviewCasesForUpdate: `SELECT id, system_id, external_id, outcome, reason,
+              candidate_ids, evidence, proposal, state, decision,
+              decision_reason, reviewer, decided_at,
+              approved_source_polling_run_id,
+              approved_target_polling_run_id, approval_valid
+       FROM sync_bootstrap_review_cases
+       WHERE bootstrap_run_id = ? AND snapshot_status = 'CURRENT'
+       FOR UPDATE`,
   selectOpenBootstrapReviewCase: `SELECT 1 AS present FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ? AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' AND state = 'OPEN' LIMIT 1`,
@@ -559,6 +577,8 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
               source_polling_run_id, target_polling_run_id
        FROM sync_bootstrap_runs WHERE id = ?`,
   selectBootstrapRunById: `SELECT * FROM sync_bootstrap_runs WHERE id = ?`,
+  selectSyncBootstrapRunByIdForUpdate: `SELECT * FROM sync_bootstrap_runs
+       WHERE id = ? FOR UPDATE`,
   selectLatestBootstrapRunId: `SELECT id FROM sync_bootstrap_runs WHERE process_name = ?
        ORDER BY started_at DESC, id DESC LIMIT 1`,
   selectBootstrapSnapshots: `SELECT source_polling_run_id, target_polling_run_id
@@ -749,6 +769,33 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
       SET required_for_activation = 0, snapshot_status = 'STALE',
           updated_at = CURRENT_TIMESTAMP
       WHERE bootstrap_run_id = ?
+    `,
+  insertAcceptedBootstrapReviewCase: `
+      INSERT INTO sync_bootstrap_review_cases (
+        id, bootstrap_run_id, system_id, external_id, reason,
+        candidate_ids, evidence, proposal, outcome, state,
+        required_for_activation, snapshot_status, decision,
+        decision_reason, reviewer, decided_at,
+        approved_source_polling_run_id,
+        approved_target_polling_run_id, approval_valid, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RESOLVED', ?, 'CURRENT',
+        ?, ?, ?, ?, ?, ?, 1, ?
+      )
+    `,
+  updateAcceptedBootstrapReviewCase: `
+      UPDATE sync_bootstrap_review_cases
+      SET state = 'RESOLVED',
+          decision = ?,
+          decision_reason = ?,
+          reviewer = ?,
+          decided_at = ?,
+          approved_source_polling_run_id = ?,
+          approved_target_polling_run_id = ?,
+          approval_valid = 1,
+          proposal = ?,
+          updated_at = ?
+      WHERE id = ?
     `,
   classifyBootstrapTargetOnly: `
       UPDATE sync_bootstrap_review_cases

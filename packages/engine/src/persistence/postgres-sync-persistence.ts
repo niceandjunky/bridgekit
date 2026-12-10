@@ -17,6 +17,7 @@ import {
 import {
   isSyncPersistenceContributionRegistration,
   SyncPersistenceCommandError,
+  type AcceptSyncBootstrapProposalsInput,
   type AcquirePollingInput,
   type ActivateSyncBootstrapCommand,
   type BeginSyncBootstrapCommand,
@@ -47,6 +48,7 @@ import {
   type SyncBootstrapActivationContribution,
   type SyncBootstrapInspectionReviewCase,
   type SyncBootstrapReport,
+  type SyncBootstrapProposalAcceptanceResult,
   type SyncPersistenceAbsentProjectionsResult,
   type SyncPersistenceBootstrapInspection,
   type SyncPersistenceBootstrapRefreshInspection,
@@ -67,6 +69,13 @@ import {
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
 import { nextOccurrence } from '../sync/schedule.js';
+import {
+  acceptedBootstrapOutcomeProposal,
+  acceptedBootstrapProposalValues,
+  planBootstrapProposalAcceptance,
+  type BootstrapProposalOutcomeRow,
+  type BootstrapProposalReviewCaseRow,
+} from './bootstrap-proposal-acceptance.js';
 import {
   bootstrapReviewEvidenceMatches,
 } from '../sync/bootstrap-review-evidence.js';
@@ -1059,6 +1068,15 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     });
   }
 
+  public acceptBootstrapProposals(
+    input: AcceptSyncBootstrapProposalsInput,
+  ): Promise<SyncBootstrapProposalAcceptanceResult> {
+    return this.executeBootstrap({
+      kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
+      ...input,
+    });
+  }
+
   private async inspectBootstrapIn(
     database: SyncDatabase,
     input: InspectSyncBootstrapInput,
@@ -1262,6 +1280,36 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         await execute(database, remoteSyncStatements.disableSyncScheduleForBootstrap, [command.processName]);
         return this.inspectBootstrapIn(database, command);
       }
+      if (
+        command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
+        command.kind === 'REJECT_BOOTSTRAP_PAIRING' ||
+        command.kind === 'CLASSIFY_BOOTSTRAP_TARGET_ONLY' ||
+        command.kind === 'ACCEPT_BOOTSTRAP_PROPOSALS'
+      ) {
+        const lockedRun = await selectOne<BootstrapRunRow>(
+          database,
+          remoteSyncStatements.selectSyncBootstrapRunByIdForUpdate,
+          [command.bootstrapRunId],
+        );
+        if (lockedRun === undefined) {
+          throw new Error(
+            `Sync Bootstrap run ${command.bootstrapRunId} was not found`,
+          );
+        }
+      }
+      if (command.kind === 'ACCEPT_BOOTSTRAP_PROPOSALS') {
+        const latest = await selectOne<BootstrapRunRow>(
+          database,
+          remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
+          [command.processName],
+        );
+        if (latest?.id !== command.bootstrapRunId) {
+          throw new SyncPersistenceCommandError(
+            'STALE_EVIDENCE',
+            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
+          );
+        }
+      }
       const inspection = await this.inspectBootstrapIn(database, command);
       assertRevision(inspection, command.expectedRevision);
       if (command.kind === 'START_BOOTSTRAP') {
@@ -1282,11 +1330,152 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         await this.reviewPairingIn(database, command, inspection);
       } else if (command.kind === 'CLASSIFY_BOOTSTRAP_TARGET_ONLY') {
         await this.classifyTargetOnlyIn(database, command, inspection);
+      } else if (command.kind === 'ACCEPT_BOOTSTRAP_PROPOSALS') {
+        return this.acceptBootstrapProposalsIn(
+          database,
+          command,
+          inspection,
+        );
       } else if (command.kind === 'ACTIVATE_BOOTSTRAP') {
         await this.activateBootstrapIn(database, command, inspection);
       }
       return this.inspectBootstrapIn(database, command);
     });
+  }
+
+  private async acceptBootstrapProposalsIn(
+    database: SyncDatabase,
+    command: Extract<
+      ImmediateSyncBootstrapCommand,
+      { kind: 'ACCEPT_BOOTSTRAP_PROPOSALS' }
+    >,
+    inspection: SyncPersistenceBootstrapInspection,
+  ): Promise<SyncBootstrapProposalAcceptanceResult> {
+    assertReviewable(
+      inspection,
+      command.expectedSourcePollingRunId,
+      command.expectedTargetPollingRunId,
+    );
+    if (inspection.targetSystemId === undefined) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Sync Bootstrap run ${inspection.bootstrapRunId} has no target system`,
+      );
+    }
+    const reviewer = command.reviewer.trim();
+    const reason = command.reason.trim();
+    if (reviewer.length === 0 || reason.length === 0) {
+      throw new Error('Bootstrap review requires a reviewer and reason');
+    }
+    const acceptedDate = command.now ?? new Date();
+    const acceptedAt = acceptedDate.toISOString();
+    const outcomes = await selectAll<BootstrapProposalOutcomeRow>(
+      database,
+      remoteSyncStatements.selectBootstrapProposalOutcomesForUpdate,
+      [command.bootstrapRunId],
+    );
+    const reviewCases = await selectAll<BootstrapProposalReviewCaseRow>(
+      database,
+      remoteSyncStatements.selectBootstrapProposalReviewCasesForUpdate,
+      [command.bootstrapRunId],
+    );
+    const plan = planBootstrapProposalAcceptance({
+      outcomes,
+      reviewCases,
+      sourceSystemId: inspection.sourceSystemId,
+      targetSystemId: inspection.targetSystemId,
+      sourcePollingRunId: command.expectedSourcePollingRunId,
+      targetPollingRunId: command.expectedTargetPollingRunId,
+    });
+    const casesByRecord = new Map(
+      reviewCases.map((reviewCase) => [
+        `${reviewCase.system_id}:${reviewCase.external_id}`,
+        reviewCase,
+      ]),
+    );
+    for (const group of plan.acceptedGroups) {
+      for (const outcome of group.outcomeRows) {
+        const existingCase = casesByRecord.get(
+          `${outcome.system_id}:${outcome.external_id}`,
+        );
+        const accepted = acceptedBootstrapProposalValues({
+          group,
+          row: existingCase ?? outcome,
+          reviewer,
+          reason,
+          acceptedAt,
+          sourcePollingRunId: command.expectedSourcePollingRunId,
+          targetPollingRunId: command.expectedTargetPollingRunId,
+        });
+        if (existingCase === undefined) {
+          await execute(
+            database,
+            remoteSyncStatements.insertAcceptedBootstrapReviewCase,
+            [
+              randomUUID(),
+              command.bootstrapRunId,
+              outcome.system_id,
+              outcome.external_id,
+              outcome.reason,
+              typeof outcome.candidate_ids === 'string'
+                ? outcome.candidate_ids
+                : JSON.stringify(outcome.candidate_ids),
+              typeof outcome.evidence === 'string'
+                ? outcome.evidence
+                : JSON.stringify(outcome.evidence),
+              JSON.stringify(accepted.proposal),
+              outcome.outcome,
+              accepted.requiredForActivation,
+              accepted.decision,
+              reason,
+              reviewer,
+              acceptedDate,
+              command.expectedSourcePollingRunId,
+              command.expectedTargetPollingRunId,
+              acceptedDate,
+            ],
+          );
+        } else {
+          await execute(
+            database,
+            remoteSyncStatements.updateAcceptedBootstrapReviewCase,
+            [
+              accepted.decision,
+              reason,
+              reviewer,
+              acceptedDate,
+              command.expectedSourcePollingRunId,
+              command.expectedTargetPollingRunId,
+              JSON.stringify(accepted.proposal),
+              acceptedDate,
+              existingCase.id,
+            ],
+          );
+        }
+        await execute(
+          database,
+          remoteSyncStatements
+            .updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId,
+          [
+            JSON.stringify(acceptedBootstrapOutcomeProposal(group, outcome)),
+            command.bootstrapRunId,
+            outcome.system_id,
+            outcome.external_id,
+          ],
+        );
+      }
+    }
+    await this.advanceBootstrapIfReady(database, command.bootstrapRunId);
+    return {
+      ...await this.inspectBootstrapIn(database, command),
+      reviewer,
+      reason,
+      acceptedAt,
+      acceptedProposalGroupCount: plan.acceptedGroups.length,
+      acceptedCounts: plan.acceptedCounts,
+      userDecidedSkipCount: plan.userDecidedSkipCount,
+      ambiguousSkipCount: plan.ambiguousSkipCount,
+    };
   }
 
   private async reviewPairingIn(
@@ -3449,10 +3638,32 @@ function retainBootstrapReviewDecision(
       proposal,
     );
   if (!valid) {
+    const previousHistory = previousProposal.decisionHistory;
+    if (previousHistory !== undefined && !Array.isArray(previousHistory)) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        'Bootstrap review case decision history must be an array',
+      );
+    }
+    const history = previousHistory === undefined ? [] : [...previousHistory];
+    if (booleanValue(previous.approval_valid) && previous.decision !== null) {
+      history.push({
+        decision: previous.decision,
+        reason: previous.decision_reason,
+        reviewer: previous.reviewer,
+        decidedAt: previous.decided_at === null
+          ? null
+          : timestamp(previous.decided_at),
+        sourcePollingRunId: previous.approved_source_polling_run_id,
+        targetPollingRunId: previous.approved_target_polling_run_id,
+      });
+    }
     return {
       valid: false,
       state: 'OPEN',
-      proposal,
+      proposal: history.length === 0
+        ? proposal
+        : { ...proposal, decisionHistory: history },
       decision: null,
       decisionReason: null,
       reviewer: null,
@@ -3472,6 +3683,7 @@ function retainBootstrapReviewDecision(
     'reason',
     'reviewedAt',
     'pairingDecisions',
+    'decisionHistory',
   ] as const) {
     if (previousProposal[field] !== undefined) {
       retainedProposal[field] = previousProposal[field];
