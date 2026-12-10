@@ -658,6 +658,22 @@ describe('architecture boundaries', () => {
       path.join(persistenceRoot, 'database.ts'),
       'utf8',
     )).toMatch(/from ['"]\.\/app-persistence-contract\.js['"]/u);
+    const sqliteImplementation = readFileSync(
+      path.join(persistenceRoot, 'sqlite-app-persistence.ts'),
+      'utf8',
+    );
+    expect(sqliteImplementation).toMatch(
+      /from ['"]\.\/app-persistence-contract\.js['"]/u,
+    );
+    expect(sqliteImplementation).toMatch(
+      /export function initializeDatabase/u,
+    );
+    expect(sqliteImplementation).toMatch(
+      /export function createSqliteAsyncAppPersistence/u,
+    );
+    expect(sqliteImplementation).not.toMatch(
+      /from ['"]\.\/database\.js['"]/u,
+    );
 
     for (const implementation of implementations) {
       const source = readFileSync(
@@ -679,6 +695,7 @@ describe('architecture boundaries', () => {
       'persistence',
     );
     const adapterModules = [
+      'sqlite-app-persistence.ts',
       'postgres-app-persistence-execution.ts',
       'mysql-app-persistence-execution.ts',
       'mysql-sync-persistence-statements.ts',
