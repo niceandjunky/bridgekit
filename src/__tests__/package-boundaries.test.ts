@@ -134,6 +134,7 @@ const reviewedInitializerPackPaths = [
   'templates/example/src/systems/learning/processes/hr-new-employee-joins.ts',
   'templates/example/src/systems/registry.test.ts',
   'templates/example/src/systems/registry.ts',
+  'templates/example/src/systems/system-database-sessions.ts',
   'templates/example/tsconfig.build.json',
   'templates/example/tsconfig.json',
   'templates/example/vitest.config.ts',
