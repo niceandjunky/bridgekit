@@ -25,6 +25,8 @@ import type {
 } from './contracts/sync-schedule.js';
 import {
   openAsyncAppPersistence,
+} from './persistence/app-persistence.js';
+import {
   type AsyncAppPersistenceSession,
   type AsyncAppPersistenceSessionFactory,
   type AsyncAppPersistence,

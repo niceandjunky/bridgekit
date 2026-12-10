@@ -13,7 +13,7 @@ import {
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
   openAsyncAppPersistence,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence.js';
 import {
   ActionOperationRegistry,
   serializableActionOperationContractSchema,
