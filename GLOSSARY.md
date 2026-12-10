@@ -385,6 +385,13 @@ An accountable operator judgement for one Bootstrap Review Case. A decision
 approves or rejects a proposed association, or classifies a Destination-only
 record. It resolves review; it does not perform Bootstrap Activation.
 
+### Bootstrap Proposal Acceptance
+
+An operator decision to accept every current, definite Bootstrap proposal that
+has no current operator decision. A definite proposal may map a Source record
+to a Destination record, create a Destination record, or leave a Destination-only
+record unmanaged; an ambiguous or already-decided proposal is excluded.
+
 ### Bootstrap Review Approval
 
 An operator's explicit acceptance of one proposed Source-to-Destination

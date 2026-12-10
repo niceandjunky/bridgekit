@@ -18,6 +18,7 @@
 - [ADR-0012](./0012-engine-owned-sync-lifecycle.md): Engine-owned Sync lifecycle commands, revision protection, transactional completion, and Client Project contributions.
 - [ADR-0013](./0013-operator-started-sync-bootstrap.md): explicit operator admission of Sync Bootstrap polling.
 - [ADR-0014](./0014-multi-database-persistence-and-connections.md): multi-database APP persistence, normalized Connection Types, Database Adapters, and external database ownership.
+- [ADR-0015](./0015-bulk-sync-bootstrap-proposal-acceptance.md): atomic bulk acceptance of definite, untouched Sync Bootstrap proposals.
 
 ## Planned design
 
