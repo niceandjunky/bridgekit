@@ -273,7 +273,7 @@ export function createHrEmployeeSyncContribution(
         );
       }
     },
-    contribute: function* (input) {
+    contribute: async function* (input) {
     const sourceLogs = sync.listSyncLogsForPollingRun(
       input.pollingRunId,
       'system-hr',
@@ -423,7 +423,7 @@ export function createHrEmployeeSyncContribution(
           'ARCHIVED',
         );
         if (archivedIdentity !== undefined) {
-          employeeRepository.reactivateEmployeeIdentity(
+          await employeeRepository.reactivateEmployeeIdentity(
             archivedIdentity,
           );
           yield {
@@ -587,7 +587,7 @@ export function createHrEmployeeSyncContribution(
           'entity-employee',
           targetLog,
           'MAPPED',
-        ) ?? entities.materialize({
+        ) ?? (await entities.materialize({
             entityId: 'entity-employee',
             sourceSystem: 'hr',
             sourceExternalId: sourceLog.external_id,
@@ -597,7 +597,7 @@ export function createHrEmployeeSyncContribution(
               lastName: sourcePayload.lastName,
               email: sourcePayload.email,
             },
-          }).internalId;
+          })).internalId;
         yield {
           effect: 'replaceMapping',
           entityId: 'entity-employee',
@@ -617,7 +617,7 @@ export function createHrEmployeeSyncContribution(
           'MAPPED',
         );
       } else if (targetRequiredEmployeeSchema.safeParse(sourcePayload).success) {
-        internalId = entities.materialize({
+        internalId = (await entities.materialize({
             entityId: 'entity-employee',
             sourceSystem: 'hr',
             sourceExternalId: sourceLog.external_id,
@@ -627,7 +627,7 @@ export function createHrEmployeeSyncContribution(
               lastName: sourcePayload.lastName,
               email: sourcePayload.email,
             },
-          }).internalId;
+          })).internalId;
         yield {
           effect: 'replaceMapping',
           entityId: 'entity-employee',
@@ -658,7 +658,7 @@ export function createHrEmployeeSyncContribution(
         );
         continue;
       }
-      employeeRepository.updateCanonicalProjection(
+      await employeeRepository.updateCanonicalProjection(
         internalId,
         JSON.parse(sourceLog.transfer_projection) as Record<string, unknown>,
       );
@@ -724,7 +724,7 @@ export function createHrEmployeeSyncContribution(
     }) as SyncPersistenceAbsentProjectionsResult;
     for (const absence of absences) {
       if (absence.targetExternalId === undefined) {
-        employeeRepository.finalizeEmployeeAbsence({
+        await employeeRepository.finalizeEmployeeAbsence({
           ...absence,
           targetExternalId: '',
         });
@@ -823,13 +823,13 @@ function findDuplicateSyncLogIds(
   return duplicates;
 }
 
-function* materializeReviewIdentity(
+async function* materializeReviewIdentity(
   sync: SyncPersistenceModule,
   persistence: BoundEntityPersistenceRegistry,
   sourceLog: PersistedSyncLog,
   sourcePayload: Record<string, unknown>,
   targetLogs: readonly PersistedSyncLog[],
-): Generator<
+): AsyncGenerator<
   SyncPersistenceContributionEffect,
   string,
   SyncPersistenceContributionEffectResult
@@ -849,7 +849,7 @@ function* materializeReviewIdentity(
         ),
       )
       .find((identity) => identity !== undefined);
-  const internalId = existingIdentity ?? persistence.materialize({
+  const internalId = existingIdentity ?? (await persistence.materialize({
       entityId: 'entity-employee',
       sourceSystem: 'hr',
       sourceExternalId: sourceLog.external_id,
@@ -859,7 +859,7 @@ function* materializeReviewIdentity(
         lastName: sourcePayload.lastName,
         email: sourcePayload.email,
       },
-    }).internalId;
+    })).internalId;
   yield {
     effect: 'upsertReconciliationMapping',
     entityId: 'entity-employee',

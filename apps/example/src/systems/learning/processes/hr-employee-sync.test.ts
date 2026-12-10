@@ -346,7 +346,7 @@ describe('HR Employee bootstrap activation', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    const result = activateEmployeeBootstrap(database, {
+    const result = await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -464,7 +464,7 @@ describe('HR Employee bootstrap activation', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -526,7 +526,7 @@ describe('HR Employee bootstrap activation', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -592,14 +592,14 @@ describe('HR Employee bootstrap activation', () => {
       throw new Error('Action persistence unavailable');
     };
 
-    expect(() => activateEmployeeBootstrap(database, {
+    await expect(activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
       maximumSnapshotAgeMs: 60_000,
       reviewer: 'release-operator',
       reason: 'Approved rollback case.',
-    })).toThrow('Action persistence unavailable');
+    })).rejects.toThrow('Action persistence unavailable');
 
     expect(database.prepare(`
       SELECT COUNT(*) AS count FROM actions
@@ -656,7 +656,7 @@ describe('HR Employee bootstrap activation', () => {
       reason: 'Verified the generated Learning ID.',
     });
 
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -726,7 +726,7 @@ describe('HR Employee bootstrap activation', () => {
       allowEmptySnapshot: true,
       contractRegistry: getPersonEmployeeRegistry(),
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -842,7 +842,7 @@ describe('HR Employee bootstrap activation', () => {
         }],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1074,7 +1074,7 @@ describe('HR Employee bootstrap activation', () => {
         ],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1192,7 +1192,7 @@ describe('HR Employee bootstrap activation', () => {
       reviewer: 'release-operator',
       reason: 'Retained Learning-only employee inventory.',
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1266,7 +1266,7 @@ describe('HR Employee bootstrap activation', () => {
       reviewer: 'release-operator',
       reason: 'Retained inventory candidate.',
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1381,7 +1381,7 @@ describe('HR Employee bootstrap activation', () => {
         }],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1507,7 +1507,7 @@ describe('HR Employee bootstrap activation', () => {
       },
       allowEmptySnapshot: true,
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1580,7 +1580,7 @@ describe('HR Employee bootstrap activation', () => {
         }],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1658,7 +1658,7 @@ describe('HR Employee bootstrap activation', () => {
         }],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,

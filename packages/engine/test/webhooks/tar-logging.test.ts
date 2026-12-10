@@ -33,6 +33,9 @@ import { ActionDelivery } from '../../src/webhooks/action-delivery.js';
 import {
   fixtureEntityPersistence,
 } from '../support/fixture-persistence.js';
+import {
+  runEntityPersistenceMigrations,
+} from '../../src/contracts/entity-persistence.js';
 
 const TEST_SECRET = 'test-webhook-secret';
 const registeredAdapters: Array<{
@@ -58,11 +61,17 @@ function createProcessReactionRegistry(): ProcessReactionRegistry {
 }
 
 function initializeDatabase(dbPath?: string): DatabaseConnection {
-  return initializeDatabaseWithContribution(
+  const database = initializeDatabaseWithContribution(
     dbPath,
     getFixtureRegistry(),
     fixtureEntityPersistence,
   );
+  runEntityPersistenceMigrations(
+    database,
+    fixtureEntityPersistence,
+    getFixtureRegistry(),
+  );
+  return database;
 }
 
 interface TriggerRow {

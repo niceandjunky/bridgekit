@@ -67,6 +67,7 @@ const publicRuntimeExports = [
   'requireSyncBootstrapOperatorResult',
   'registerProcessReactionContributions',
   'runAsyncEntityPersistenceMigrations',
+  'runInAsyncEntityPersistenceTransaction',
   'serializableActionOperationContractSchema',
   'sourceVersionFromObservation',
   'syncRecurrenceSchema',

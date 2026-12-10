@@ -18,8 +18,7 @@ import {
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
 import {
-  createSqliteAsyncAppPersistence,
-  initializeDatabase,
+  openAsyncAppPersistence,
   type AsyncAppPersistence,
 } from '../persistence/database.js';
 import { AsyncSyncScheduleService } from '../sync/async-schedule.js';
@@ -231,18 +230,12 @@ export async function runSyncScheduleWorker(
       undefined,
       data?.registryConfiguration,
     );
-    const scheduleDatabase = initializeDatabase(
-      dbPath,
-      createContractRegistry(composed.registryConfiguration),
-      composed.entityPersistence,
-      composed.syncContributions,
-      false,
-    );
-    database = createSqliteAsyncAppPersistence(scheduleDatabase);
-    await database.migrate(
-      composed.entityPersistence,
-      createContractRegistry(composed.registryConfiguration),
-    );
+    database = await openAsyncAppPersistence({
+      driver: 'sqlite',
+      connection: dbPath,
+      entityPersistence: composed.entityPersistence,
+      syncContributions: composed.syncContributions,
+    }, createContractRegistry(composed.registryConfiguration));
     const processBootstrap =
       data?.systemConnections === undefined ||
       data.bootstrapProcessModule === undefined

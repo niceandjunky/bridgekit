@@ -11,6 +11,7 @@ import {
 } from '../../src/webhooks/app-client.js';
 import {
   createEntityPersistenceContribution,
+  runEntityPersistenceMigrations,
 } from '../../src/contracts/entity-persistence.js';
 import {
   fixtureEntityPersistence,
@@ -24,11 +25,17 @@ import {
 } from '../support/fixture-app-client.js';
 
 function initializeDatabase(dbPath: string): DatabaseConnection {
-  return initializeDatabaseWithContribution(
+  const database = initializeDatabaseWithContribution(
     dbPath,
     getFixtureRegistry(),
     fixtureEntityPersistence,
   );
+  runEntityPersistenceMigrations(
+    database,
+    fixtureEntityPersistence,
+    getFixtureRegistry(),
+  );
+  return database;
 }
 
 function seedAppRegistry(database: DatabaseConnection): void {

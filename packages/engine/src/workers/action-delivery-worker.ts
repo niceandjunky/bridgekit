@@ -13,8 +13,7 @@ import {
 } from '../contracts/action-delivery-driver.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  createSqliteAsyncAppPersistence,
-  initializeAppPersistence,
+  openAsyncAppPersistence,
 } from '../persistence/database.js';
 import {
   ActionOperationRegistry,
@@ -112,7 +111,7 @@ export async function runActionDeliveryWorker(
     }),
     config.registryConfiguration,
   );
-  const sqlite = initializeAppPersistence(
+  const db = await openAsyncAppPersistence(
     {
       connection: config.dbPath,
       driver: config.driver,
@@ -126,16 +125,8 @@ export async function runActionDeliveryWorker(
     !composed.hasSyncContributions
       ? undefined
       : createContractRegistry(composed.registryConfiguration),
-    false,
   );
-  const db = createSqliteAsyncAppPersistence(sqlite);
   try {
-    await db.migrate(
-      composed.entityPersistence,
-      !composed.hasSyncContributions
-        ? undefined
-        : createContractRegistry(composed.registryConfiguration),
-    );
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, composed.entityPersistence),
       mockOutbound: config.mockOutbound,

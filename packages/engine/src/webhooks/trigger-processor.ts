@@ -233,7 +233,7 @@ export class TriggerProcessor {
             intent.sourceExternalId,
           );
           if (internalId === undefined) {
-            internalId = (await this.entityPersistence.materializeAsync(
+            internalId = (await this.entityPersistence.materialize(
               this.db,
               intent,
             )).internalId;

@@ -201,7 +201,7 @@ async function configureIdentityMappings(
     },
     contractRegistry,
   });
-  activateEmployeeBootstrap(database, {
+  await activateEmployeeBootstrap(database, {
     bootstrapRunId: report.bootstrapRunId,
     expectedSourcePollingRunId: report.sourcePollingRunId,
     expectedTargetPollingRunId: report.targetPollingRunId,
@@ -391,7 +391,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(bootstrap.records.filter(
       (record) => record.outcome !== 'AUTO_MATCH',
     )).toEqual([]);
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: bootstrap.bootstrapRunId,
       expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
       expectedTargetPollingRunId: bootstrap.targetPollingRunId,
@@ -1454,7 +1454,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(bootstrap.records.filter(
       (record) => record.outcome !== 'AUTO_MATCH',
     )).toEqual([]);
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: bootstrap.bootstrapRunId,
       expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
       expectedTargetPollingRunId: bootstrap.targetPollingRunId,

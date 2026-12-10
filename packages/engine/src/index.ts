@@ -67,6 +67,7 @@ export {
   EntityPersistenceRegistry,
   mergeEntityPersistenceContributions,
   runAsyncEntityPersistenceMigrations,
+  runInAsyncEntityPersistenceTransaction,
 } from './contracts/entity-persistence.js';
 export type {
   AsyncEntityMigration,

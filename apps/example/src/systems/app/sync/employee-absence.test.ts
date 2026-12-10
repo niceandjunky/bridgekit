@@ -68,7 +68,7 @@ describe('Employee absence planning', () => {
       },
       allowEmptySnapshot: true,
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -143,7 +143,7 @@ describe('Employee absence planning', () => {
           }],
         },
       });
-      activateEmployeeBootstrap(database, {
+      await activateEmployeeBootstrap(database, {
         bootstrapRunId: report.bootstrapRunId,
         expectedSourcePollingRunId: report.sourcePollingRunId,
         expectedTargetPollingRunId: report.targetPollingRunId,

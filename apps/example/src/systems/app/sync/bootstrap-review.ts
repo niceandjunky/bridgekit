@@ -77,14 +77,14 @@ export function classifyBootstrapTargetOnly(
   );
 }
 
-export function activateBootstrapReview(
+export async function activateBootstrapReview(
   database: BootstrapCommandDatabase,
   input: ActivateBootstrapReviewInput,
   expectedRevision?: string,
-): ActivatedBootstrapReview {
+): Promise<ActivatedBootstrapReview> {
   const { bootstrapRunId, ...intent } = input;
   const result = requireSyncBootstrapOperatorResult(
-    new SyncBootstrapOperatorService(database.sync).execute({
+    await new SyncBootstrapOperatorService(database.sync).execute({
       kind: 'ACTIVATE',
       processName: PROCESS_NAME,
       input: intent,

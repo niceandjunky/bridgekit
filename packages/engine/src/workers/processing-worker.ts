@@ -15,8 +15,7 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  createSqliteAsyncAppPersistence,
-  initializeAppPersistence,
+  openAsyncAppPersistence,
 } from '../persistence/database.js';
 import {
   ProcessReactionRegistry,
@@ -106,15 +105,13 @@ async function runProcessingWorker(
     composed.registryConfiguration,
   );
   const contractRegistry = createContractRegistry(registryConfiguration);
-  const sqlite = initializeAppPersistence({
+  const db = await openAsyncAppPersistence({
     connection: config.dbPath,
     driver: config.driver,
     entityPersistence: composed.entityPersistence,
     syncContributions: composed.syncContributions,
-  }, contractRegistry, false);
-  const db = createSqliteAsyncAppPersistence(sqlite);
+  }, contractRegistry);
   try {
-    await db.migrate(composed.entityPersistence, contractRegistry);
     const processReactionRegistry = new ProcessReactionRegistry();
     for (const contribution of contributions) {
       registerProcessReactionContributions(

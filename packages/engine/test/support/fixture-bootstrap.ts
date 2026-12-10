@@ -148,15 +148,15 @@ export async function runFixtureBootstrap(
   return report;
 }
 
-export function activateFixtureBootstrap(
+export async function activateFixtureBootstrap(
   database: DatabaseConnection,
   input: ActivateBootstrapReviewInput,
-): SyncBootstrapActivationResult {
+): Promise<SyncBootstrapActivationResult> {
   const inspection = database.sync.inspectBootstrap({
     processName: 'fixture-source-target',
     bootstrapRunId: input.bootstrapRunId,
   });
-  const result = database.sync.activateBootstrap({
+  const result = await database.sync.activateBootstrap({
     processName: 'fixture-source-target',
     bootstrapRunId: input.bootstrapRunId,
     expectedRevision: inspection.revision,
@@ -201,7 +201,7 @@ export function createFixtureBootstrapActivationContribution(
   };
 }
 
-function createFixtureBootstrapEffects(
+async function createFixtureBootstrapEffects(
   persistence: SyncPersistenceContributionContext,
   plan: Parameters<SyncBootstrapActivationContribution['contribute']>[0],
   context: Parameters<SyncBootstrapActivationContribution['contribute']>[1],
@@ -209,14 +209,15 @@ function createFixtureBootstrapEffects(
   const internalIds = new Map<string, string>();
   const mappingEffects = [];
   const desiredProjectionEffects = [];
-  const actions = plan.records.flatMap((record) => {
+  const actions = [];
+  for (const record of plan.records) {
     const source = record.sourcePayload as FixtureSnapshotRecord;
     const existing = persistence.sync.resolveCanonicalIdentity(
       plan.entityId,
       plan.sourceSystemId,
       record.sourceSystemRecordId,
     );
-    const internalId = existing ?? persistence.entities.materialize({
+    const internalId = existing ?? (await persistence.entities.materialize({
       entityId: plan.entityId,
       sourceSystem: 'origin',
       sourceExternalId: record.sourceSystemRecordId,
@@ -226,7 +227,7 @@ function createFixtureBootstrapEffects(
         lastName: source.lastName,
         email: source.email,
       },
-    }).internalId;
+    })).internalId;
     internalIds.set(record.sourceSystemRecordId, internalId);
     mappingEffects.push({
       entityId: plan.entityId,
@@ -272,9 +273,9 @@ function createFixtureBootstrapEffects(
         record.deliveredProjection,
       )
     ) {
-      return [];
+      continue;
     }
-    return [{
+    actions.push({
       actionIndex: 0,
       targetSystem: 'destination',
       transformedPayload: record.desiredProjection,
@@ -295,8 +296,8 @@ function createFixtureBootstrapEffects(
         sourceExternalId: record.sourceSystemRecordId,
         deliveredProjection: record.desiredProjection,
       },
-    }];
-  });
+    });
+  }
   for (let index = 0; index < actions.length; index += 1) {
     actions[index] = { ...actions[index]!, actionIndex: index };
   }

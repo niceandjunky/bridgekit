@@ -229,7 +229,7 @@ describe('Sync persistence commands', () => {
     });
   });
 
-  it('returns durable invariants from a registered aggregate contribution', () => {
+  it('returns durable invariants from a registered aggregate contribution', async () => {
     const contribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
       name: 'orders-sync',
@@ -265,7 +265,7 @@ describe('Sync persistence commands', () => {
     });
     databases.push(database);
 
-    const result = database.sync.applyProcessContribution(
+    const result = await database.sync.applyProcessContribution(
       contribution.name,
       'sync-contribution-1',
       { systemId: 'orders-contribution' },
@@ -285,7 +285,7 @@ describe('Sync persistence commands', () => {
     `).get()).toEqual({ id: 'orders-contribution' });
   });
 
-  it('rolls back a registered aggregate contribution as one command', () => {
+  it('rolls back a registered aggregate contribution as one command', async () => {
     const contribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
       name: 'orders-sync-failure',
@@ -313,11 +313,11 @@ describe('Sync persistence commands', () => {
     });
     databases.push(database);
 
-    expect(() => database.sync.applyProcessContribution(
+    await expect(database.sync.applyProcessContribution(
       contribution.name,
       'sync-contribution-2',
       undefined,
-    )).toThrow('durable invariant verification failed');
+    )).rejects.toThrow('durable invariant verification failed');
     expect(database.prepare(`
       SELECT id
       FROM systems
@@ -325,7 +325,7 @@ describe('Sync persistence commands', () => {
     `).get()).toBeUndefined();
   });
 
-  it('executes declarative contribution effects in order', () => {
+  it('executes declarative contribution effects in order', async () => {
     const observedKinds: string[] = [];
     const contribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
@@ -357,7 +357,7 @@ describe('Sync persistence commands', () => {
     );
     databases.push(database);
 
-    const result = database.sync.applyProcessContribution(
+    const result = await database.sync.applyProcessContribution(
       contribution.name,
       'declarative-contribution-1',
       undefined,
@@ -367,7 +367,7 @@ describe('Sync persistence commands', () => {
     expect(result.state).toBe('COMPLETE');
   });
 
-  it('derives persisted process evidence from the contribution effect', () => {
+  it('derives persisted process evidence from the contribution effect', async () => {
     const contribution = defineSyncPersistenceContribution({
       kind: 'APPLY_SYNC_PROCESS_CONTRIBUTION',
       name: 'generic-orders-process',
@@ -429,7 +429,7 @@ describe('Sync persistence commands', () => {
       VALUES ('orders', 'Orders', 'api')
     `);
 
-    const result = database.sync.applyProcessContribution(
+    const result = await database.sync.applyProcessContribution(
       contribution.name,
       'generic-process-contribution',
       undefined,
@@ -534,7 +534,7 @@ describe('Sync persistence commands', () => {
       allowEmptySnapshot: true,
       loadRecords: async () => [],
     });
-    const result = database.sync.applyReconciliationContribution(
+    const result = await database.sync.applyReconciliationContribution(
       contribution.name,
       'reconciliation-command-1',
       {

@@ -1030,7 +1030,7 @@ describe('employee Sync Bootstrap', () => {
       email: 'ada@example.com',
     }]);
     const report = await bootstrap;
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1055,7 +1055,7 @@ describe('employee Sync Bootstrap', () => {
     });
     const activate = vi.spyOn(database.sync, 'activateBootstrap');
 
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,

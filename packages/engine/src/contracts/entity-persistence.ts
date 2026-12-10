@@ -31,6 +31,23 @@ export interface AsyncEntityPersistenceSession
   ): Promise<Result>;
 }
 
+export async function runInAsyncEntityPersistenceTransaction<Result>(
+  database: AsyncEntityPersistenceDatabase,
+  operation: (
+    transaction: AsyncEntityPersistenceDatabase,
+  ) => Promise<Result>,
+): Promise<Result> {
+  const transaction = (
+    database as Partial<AsyncEntityPersistenceSession>
+  ).transaction;
+  if (typeof transaction !== 'function') {
+    throw new Error(
+      'Async entity persistence database does not support transactions',
+    );
+  }
+  return transaction.call(database, operation);
+}
+
 export interface EntityMigration {
   readonly version?: number;
   readonly name: string;
@@ -576,27 +593,6 @@ export class EntityPersistenceRegistry {
   public materialize(
     database: unknown,
     intent: EntityMaterializationIntent,
-  ): EntityMaterializationResult {
-    const materializer = this.materializers.get(intent.entityId);
-    if (materializer === undefined) {
-      throw new Error(
-        `No entity materializer is registered for ${intent.entityId}`,
-      );
-    }
-    const result = materializer.materialize(intent, {
-      database,
-      repositories: this.repositories,
-      repositoriesByEntity: this.repositoriesByEntity,
-    });
-    return validateSynchronousMaterializationResult(
-      materializer.name,
-      result,
-    );
-  }
-
-  public materializeAsync(
-    database: unknown,
-    intent: EntityMaterializationIntent,
   ): Promise<EntityMaterializationResult> {
     const materializer = this.materializers.get(intent.entityId);
     if (materializer === undefined) {
@@ -610,17 +606,7 @@ export class EntityPersistenceRegistry {
       repositories: this.repositories,
       repositoriesByEntity: this.repositoriesByEntity,
     })).then((result) =>
-      validateSynchronousMaterializationResult(materializer.name, result));
-  }
-
-  public materializerIsAsync(entityId: string): boolean {
-    const materializer = this.materializers.get(entityId);
-    return materializer !== undefined && (
-      materializer.materialize.constructor.name === 'AsyncFunction' ||
-      /^\s*async\b/u.test(
-        Function.prototype.toString.call(materializer.materialize),
-      )
-    );
+      validateMaterializationResult(materializer.name, result));
   }
 
   public getRepository<T extends object>(name: string): T {
@@ -720,26 +706,6 @@ export class BoundEntityPersistenceRegistry {
 
   public materialize(
     intent: EntityMaterializationIntent,
-  ): EntityMaterializationResult {
-    const materializer = this.#materializers.get(intent.entityId);
-    if (materializer === undefined) {
-      throw new Error(
-        `No entity materializer is registered for ${intent.entityId}`,
-      );
-    }
-    const result = materializer.materialize(intent, {
-      database: this.#database,
-      repositories: this.#rawRepositories,
-      repositoriesByEntity: this.#rawRepositoriesByEntity,
-    });
-    return validateSynchronousMaterializationResult(
-      materializer.name,
-      result,
-    );
-  }
-
-  public materializeAsync(
-    intent: EntityMaterializationIntent,
   ): Promise<EntityMaterializationResult> {
     const materializer = this.#materializers.get(intent.entityId);
     if (materializer === undefined) {
@@ -752,7 +718,7 @@ export class BoundEntityPersistenceRegistry {
       repositories: this.#rawRepositories,
       repositoriesByEntity: this.#rawRepositoriesByEntity,
     })).then((result) =>
-      validateSynchronousMaterializationResult(materializer.name, result));
+      validateMaterializationResult(materializer.name, result));
   }
 
   public getRepository<TRepository extends object>(
@@ -826,18 +792,10 @@ function bindRepository(database: unknown, repository: object): object {
   return Object.freeze(bound);
 }
 
-function validateSynchronousMaterializationResult(
+function validateMaterializationResult(
   materializerName: string,
-  result:
-    | EntityMaterializationResult
-    | Promise<EntityMaterializationResult>,
+  result: EntityMaterializationResult,
 ): EntityMaterializationResult {
-  if (isPromiseLike(result)) {
-    throw new Error(
-      `Entity materializer ${materializerName} returned a Promise; ` +
-        'use materializeAsync',
-    );
-  }
   if (
     typeof result.internalId !== 'string' ||
     result.internalId.trim().length === 0
@@ -847,14 +805,6 @@ function validateSynchronousMaterializationResult(
     );
   }
   return result;
-}
-
-function isPromiseLike<Result>(
-  value: Result | Promise<Result>,
-): value is Promise<Result> {
-  return value !== null
-    && (typeof value === 'object' || typeof value === 'function')
-    && typeof (value as Promise<Result>).then === 'function';
 }
 
 function validateMigrationDependencies(

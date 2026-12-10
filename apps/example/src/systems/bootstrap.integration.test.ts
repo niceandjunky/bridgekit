@@ -53,7 +53,6 @@ async function initializeDatabase(
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
     {},
-    false,
   );
   await createSqliteAsyncAppPersistence(database).migrate(
     personEmployeeEntityPersistence,
@@ -105,7 +104,7 @@ describe('bootstrap integration', () => {
     ).EntityPersistenceRegistry(personEmployeeEntityPersistence);
     const entities = registry.bind(persistence);
 
-    const { internalId } = await entities.materializeAsync({
+    const { internalId } = await entities.materialize({
       entityId: 'entity-employee',
       sourceSystem: 'hr',
       sourceExternalId: 'HR-ASYNC-1',

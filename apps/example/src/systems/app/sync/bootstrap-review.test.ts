@@ -625,7 +625,7 @@ describe('bootstrap review', () => {
       resolved: 0,
     });
 
-    expect(activateBootstrapReview(database, {
+    await expect(activateBootstrapReview(database, {
       bootstrapRunId: initial.bootstrapRunId,
       expectedSourcePollingRunId: refreshed.sourcePollingRunId,
       expectedTargetPollingRunId: refreshed.targetPollingRunId,
@@ -633,7 +633,7 @@ describe('bootstrap review', () => {
       reason: 'Matched source record is correct.',
       maximumSnapshotAgeMs: 60_000,
       now: new Date(),
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       bootstrapRunId: initial.bootstrapRunId,
       status: 'SUCCESS',
     });
@@ -1104,8 +1104,8 @@ describe('bootstrap review', () => {
       now: new Date(Date.now()),
     };
 
-    expect(() => activateBootstrapReview(database, activation))
-      .toThrow('unresolved bootstrap review cases');
+    await expect(activateBootstrapReview(database, activation))
+      .rejects.toThrow('unresolved bootstrap review cases');
     approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
@@ -1125,16 +1125,16 @@ describe('bootstrap review', () => {
       reason: 'No exclusive ownership.',
     });
 
-    expect(() => activateBootstrapReview(database, {
+    await expect(activateBootstrapReview(database, {
       ...activation,
       expectedTargetPollingRunId: 'not-the-reviewed-target',
-    })).toThrow('snapshot versions do not match');
-    expect(() => activateBootstrapReview(database, {
+    })).rejects.toThrow('snapshot versions do not match');
+    await expect(activateBootstrapReview(database, {
       ...activation,
       maximumSnapshotAgeMs: 1,
       now: new Date(Date.now() + 60_000),
-    })).toThrow('snapshot maximum age');
-    expect(activateBootstrapReview(database, activation)).toEqual({
+    })).rejects.toThrow('snapshot maximum age');
+    await expect(activateBootstrapReview(database, activation)).resolves.toEqual({
       bootstrapRunId: report.bootstrapRunId,
       status: 'SUCCESS',
       sourcePollingRunId: report.sourcePollingRunId,

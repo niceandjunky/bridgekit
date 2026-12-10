@@ -129,13 +129,10 @@ import { resolveBootstrapPairing } from '../sync/bootstrap-pairing.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
   emptyAsyncEntityPersistenceContribution,
-  emptyEntityPersistenceContribution,
   EntityPersistenceRegistry,
   runAsyncEntityPersistenceMigrations,
-  runEntityPersistenceMigrations,
   type AsyncEntityPersistenceContribution,
   type AsyncEntityPersistenceDatabase,
-  type EntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 import {
@@ -637,9 +634,7 @@ export type SyncPersistenceContributionsProvider =
 export interface AppPersistenceOptions {
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   connection: string;
-  entityPersistence?:
-    | EntityPersistenceContribution
-    | AsyncEntityPersistenceContribution;
+  entityPersistence?: AsyncEntityPersistenceContribution;
   syncContributions?: SyncPersistenceContributionsProvider;
 }
 
@@ -817,14 +812,9 @@ export interface ReconciliationRunRecord {
 export function initializeDatabase(
   dbPath?: string,
   contractRegistry?: ContractRegistry,
-  entityPersistence:
-    | EntityPersistenceContribution
-    | AsyncEntityPersistenceContribution =
-    emptyEntityPersistenceContribution,
+  entityPersistence: AsyncEntityPersistenceContribution =
+    emptyAsyncEntityPersistenceContribution,
   syncContributions: SyncPersistenceContributionsProvider = {},
-  migrateEntityPersistence = !isAsyncEntityPersistenceContribution(
-    entityPersistence,
-  ),
 ): DatabaseConnection {
   const finalPath = dbPath || path.join(__dirname, '../../../.data/app.db');
   
@@ -845,9 +835,6 @@ export function initializeDatabase(
   try {
     runMigrations(
       db,
-      contractRegistry,
-      entityPersistence,
-      migrateEntityPersistence,
     );
   } catch (error) {
     db.close();
@@ -864,9 +851,6 @@ export function initializeDatabase(
 export function initializeAppPersistence(
   options: AppPersistenceOptions,
   contractRegistry?: ContractRegistry,
-  migrateEntityPersistence = !isAsyncEntityPersistenceContribution(
-    options.entityPersistence,
-  ),
 ): AppPersistence {
   if (options.driver !== 'sqlite') {
     throw new Error(
@@ -878,17 +862,7 @@ export function initializeAppPersistence(
     contractRegistry,
     options.entityPersistence,
     options.syncContributions,
-    migrateEntityPersistence,
   );
-}
-
-function isAsyncEntityPersistenceContribution(
-  contribution:
-    | EntityPersistenceContribution
-    | AsyncEntityPersistenceContribution
-    | undefined,
-): contribution is AsyncEntityPersistenceContribution {
-  return contribution?.['asynchronous'] === true;
 }
 
 export function createAsyncAppPersistence(
@@ -917,6 +891,34 @@ export function createSqliteAsyncAppPersistence(
   });
 }
 
+export async function openAsyncAppPersistence(
+  options: AppPersistenceOptions,
+  contractRegistry?: ContractRegistry,
+): Promise<AsyncAppPersistence & { readonly connection: DatabaseConnection }> {
+  if (options.driver !== 'sqlite') {
+    throw new Error(
+      `APP Database driver ${options.driver} is Planned; ` +
+        'the only Current driver is sqlite',
+    );
+  }
+  const entityPersistence =
+    options.entityPersistence ?? emptyAsyncEntityPersistenceContribution;
+  const persistence = initializeDatabase(
+    options.connection,
+    contractRegistry,
+    entityPersistence,
+    options.syncContributions,
+  );
+  const asynchronous = createSqliteAsyncAppPersistence(persistence);
+  try {
+    await asynchronous.migrate(entityPersistence, contractRegistry);
+    return Object.assign(asynchronous, { connection: persistence });
+  } catch (error) {
+    await asynchronous.close();
+    throw error;
+  }
+}
+
 export async function openSyncPersistence(
   options: OpenSyncPersistenceOptions,
   contractRegistry?: ContractRegistry,
@@ -930,21 +932,14 @@ export async function openSyncPersistence(
   }
 
   if (options.readonly !== true) {
-    const entityPersistence =
-      options.entityPersistence ?? emptyAsyncEntityPersistenceContribution;
-    const persistence = initializeDatabase(
-      options.connection,
-      contractRegistry,
-      entityPersistence,
+    const persistence = await openAsyncAppPersistence({
+      driver: options.driver,
+      connection: options.connection,
+      entityPersistence: options.entityPersistence,
       syncContributions,
-      false,
-    );
-    await createSqliteAsyncAppPersistence(persistence).migrate(
-      entityPersistence,
-      contractRegistry,
-    );
-    return Object.assign(persistence.sync, {
-      close: async () => persistence.close(),
+    }, contractRegistry);
+    return Object.assign(persistence.connection.sync, {
+      close: () => persistence.close(),
     });
   }
 
@@ -963,23 +958,6 @@ export async function openSyncPersistence(
   const persistence = new SqliteAppPersistence(database);
   return Object.assign(persistence.sync, {
     close: async () => persistence.close(),
-  });
-}
-
-function createEntityPersistenceRegistry(
-  contribution:
-    | EntityPersistenceContribution
-    | AsyncEntityPersistenceContribution,
-): EntityPersistenceRegistry {
-  if (isAsyncEntityPersistenceContribution(contribution)) {
-    return new EntityPersistenceRegistry(contribution);
-  }
-  return new EntityPersistenceRegistry({
-    asynchronous: true,
-    migrations: [],
-    repositories: contribution.repositories,
-    materializers: contribution.materializers,
-    mappingSystemIds: contribution.mappingSystemIds,
   });
 }
 
@@ -1508,6 +1486,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   readonly #database: Database.Database;
   readonly #persistence: DatabaseConnection & SyncPersistenceStorage;
   private readonly contributions: SyncPersistenceContributions;
+  private readonly entitySession: SqliteAsyncAppPersistenceSession;
   private readonly domainContributions = new Map<
     string,
     SyncPersistenceContributionRegistration
@@ -1516,18 +1495,20 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public constructor(
     database: Database.Database,
     persistence: DatabaseConnection & SyncPersistenceStorage,
-    entityPersistence:
-      | EntityPersistenceContribution
-      | AsyncEntityPersistenceContribution,
+    entityPersistence: AsyncEntityPersistenceContribution,
     contributionsProvider: SyncPersistenceContributionsProvider,
   ) {
     this.#database = database;
     this.#persistence = persistence;
+    this.entitySession = new SqliteAsyncAppPersistenceSession(persistence);
+    Object.assign(this.entitySession, {
+      sync: asAsyncPersistenceModule(this),
+    });
     const contributions = typeof contributionsProvider === 'function'
       ? contributionsProvider({
           sync: this,
-          entities: createEntityPersistenceRegistry(entityPersistence).bind(
-            persistence,
+          entities: new EntityPersistenceRegistry(entityPersistence).bind(
+            this.entitySession,
           ),
         })
       : contributionsProvider;
@@ -1578,14 +1559,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return new SyncScheduleService(this.#persistence).updateRecurrence(input);
   }
 
-  public applyReconciliationContribution<
+  public async applyReconciliationContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(
     contribution: string,
     occurrenceId: string,
     input: Input,
-  ): SyncPersistenceContributionCommandResult<Invariant> {
+  ): Promise<SyncPersistenceContributionCommandResult<Invariant>> {
     return this.#applyContribution(
       'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
       contribution,
@@ -1594,14 +1575,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     );
   }
 
-  public applyProcessContribution<
+  public async applyProcessContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(
     contribution: string,
     occurrenceId: string,
     input: Input,
-  ): SyncPersistenceContributionCommandResult<Invariant> {
+  ): Promise<SyncPersistenceContributionCommandResult<Invariant>> {
     return this.#applyContribution(
       'APPLY_SYNC_PROCESS_CONTRIBUTION',
       contribution,
@@ -1610,14 +1591,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     );
   }
 
-  public applyFinalizationContribution<
+  public async applyFinalizationContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(
     contribution: string,
     occurrenceId: string,
     input: Input,
-  ): SyncPersistenceContributionCommandResult<Invariant> {
+  ): Promise<SyncPersistenceContributionCommandResult<Invariant>> {
     return this.#applyContribution(
       'APPLY_SYNC_FINALIZATION_CONTRIBUTION',
       contribution,
@@ -1626,7 +1607,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     );
   }
 
-  #applyContribution<
+  async #applyContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
   >(
@@ -1634,7 +1615,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     contribution: string,
     occurrenceId: string,
     input: Input,
-  ): SyncPersistenceContributionCommandResult<Invariant> {
+  ): Promise<SyncPersistenceContributionCommandResult<Invariant>> {
     const registration = this.domainContributions.get(
       `${kind}:${contribution}`,
     );
@@ -1674,21 +1655,21 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       });
     }
     try {
-      return this.#database.transaction(() => {
+      return await this.entitySession.transaction(async () => {
         if (plan.finalizeDesiredAbsence !== undefined) {
           this.#execute({
             kind: 'FINALIZE_DESIRED_ABSENCE',
             ...plan.finalizeDesiredAbsence,
           });
         }
-        const result = this.#execute({
+        const result = await this.#execute({
           kind,
           contribution,
           occurrenceId,
           input,
         }) as SyncPersistenceContributionCommandResult<Invariant>;
         return result;
-      })();
+      });
     } catch (error) {
       if (reconciliation !== undefined) {
         this.#execute({
@@ -2283,10 +2264,11 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return this.#execute({ kind: 'FAIL_BOOTSTRAP', ...input });
   }
 
-  public activateBootstrap(
+  public async activateBootstrap(
     input: Omit<ActivateSyncBootstrapCommand, 'kind'>,
-  ): SyncPersistenceBootstrapInspection {
-    return this.#execute({ kind: 'ACTIVATE_BOOTSTRAP', ...input });
+  ): Promise<SyncPersistenceBootstrapInspection> {
+    return this.entitySession.transaction(async () =>
+      await this.#execute({ kind: 'ACTIVATE_BOOTSTRAP', ...input }));
   }
 
   public refreshBootstrap(
@@ -2637,7 +2619,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       })();
     }
     if (command.kind === 'ACTIVATE_BOOTSTRAP') {
-      return this.#database.transaction(() => {
+      return (async () => {
         const inspection = this.inspectBootstrap({
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
@@ -2702,9 +2684,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         const plan = this.#persistence.getSyncBootstrapActivationPlan(
           command.bootstrapRunId,
         );
-        let effects: ReturnType<typeof contribution.contribute>;
+        let effects: Awaited<ReturnType<typeof contribution.contribute>>;
         try {
-          effects = contribution.contribute(plan, {
+          effects = await contribution.contribute(plan, {
             bootstrapRunId: command.bootstrapRunId,
             sourcePollingRunId: command.expectedSourcePollingRunId,
             targetPollingRunId: command.expectedTargetPollingRunId,
@@ -2770,21 +2752,30 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             command.kind,
         );
       }
-      return this.#database.transaction(() => {
+      return (async () => {
         let outcome;
         try {
           const execution = contribution.apply(command.input);
           if (
             typeof (execution as Partial<Generator>).next === 'function'
           ) {
-            const iterator = execution as Generator<
+            const iterator = execution as
+              | Generator<
+              SyncPersistenceContributionEffect,
+              | SyncPersistenceContributionOutcome
+              | Promise<SyncPersistenceContributionOutcome>,
+              SyncPersistenceOccurrenceResult
+              | SyncPersistenceDesireObservationResult
+              | SyncPersistenceAbsentProjectionsResult
+            >
+              | AsyncGenerator<
               SyncPersistenceContributionEffect,
               SyncPersistenceContributionOutcome,
               SyncPersistenceOccurrenceResult
               | SyncPersistenceDesireObservationResult
               | SyncPersistenceAbsentProjectionsResult
             >;
-            let step = iterator.next();
+            let step = await iterator.next();
             while (!step.done) {
               if (!isSyncPersistenceContributionEffect(step.value)) {
                 throw new SyncPersistenceCommandError(
@@ -2793,16 +2784,16 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                     'inapplicable effect',
                 );
               }
-              step = iterator.next(this.#execute(
+              step = await iterator.next(this.#execute(
                 commandForSyncPersistenceContributionEffect(step.value),
               ) as
                 | SyncPersistenceOccurrenceResult
                 | SyncPersistenceDesireObservationResult
                 | SyncPersistenceAbsentProjectionsResult);
             }
-            outcome = step.value;
+            outcome = await step.value;
           } else {
-            outcome = execution;
+            outcome = await execution;
           }
         } catch (error) {
           const message = error instanceof Error
@@ -4044,12 +4035,19 @@ class SqliteAsyncAppPersistenceSession
       transaction: AsyncEntityPersistenceDatabase,
     ) => Promise<Result>,
   ): Promise<Result> {
+    const active = activeSqliteTransactions.get(this.persistence);
+    if (active !== undefined) {
+      return operation(active);
+    }
     return this.enqueueTransaction(async () => {
       this.persistence.exec('BEGIN');
-      const transaction: AsyncEntityPersistenceDatabase = {
+      const transaction: AsyncEntityPersistenceSession = {
+        dialect: this.dialect,
         execute: async (sql, parameters = []) =>
           this.executeNow(sql, parameters),
+        transaction: (nested) => nested(transaction),
       };
+      activeSqliteTransactions.set(this.persistence, transaction);
       try {
         const result = await operation(transaction);
         this.persistence.exec('COMMIT');
@@ -4057,6 +4055,8 @@ class SqliteAsyncAppPersistenceSession
       } catch (error) {
         this.persistence.exec('ROLLBACK');
         throw error;
+      } finally {
+        activeSqliteTransactions.delete(this.persistence);
       }
     });
   }
@@ -4082,6 +4082,11 @@ class SqliteAsyncAppPersistenceSession
     return result;
   }
 }
+
+const activeSqliteTransactions = new WeakMap<
+  DatabaseConnection,
+  AsyncEntityPersistenceSession
+>();
 
 function asAsyncPersistenceModule<Module extends object>(
   module: Module,
@@ -4111,10 +4116,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
 
   public constructor(
     private readonly database: Database.Database,
-    entityPersistence:
-      | EntityPersistenceContribution
-      | AsyncEntityPersistenceContribution =
-      emptyEntityPersistenceContribution,
+    entityPersistence: AsyncEntityPersistenceContribution =
+      emptyAsyncEntityPersistenceContribution,
     syncContributions: SyncPersistenceContributionsProvider = {},
   ) {
     const repository = new SqliteTarRepository();
@@ -4211,7 +4214,9 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     );
     this.syncContext = {
       sync: this.sync,
-      entities: createEntityPersistenceRegistry(entityPersistence).bind(this),
+      entities: new EntityPersistenceRegistry(entityPersistence).bind(
+        new SqliteAsyncAppPersistenceSession(this),
+      ),
     };
   }
 
@@ -7039,11 +7044,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
  */
 function runMigrations(
   db: Database.Database,
-  contractRegistry: ContractRegistry | undefined,
-  entityPersistence:
-    | EntityPersistenceContribution
-    | AsyncEntityPersistenceContribution,
-  migrateEntityPersistence: boolean,
 ): void {
   // Create a schema version table if it doesn't exist
   db.exec(`
@@ -7135,13 +7135,6 @@ function runMigrations(
     }
   }
 
-  if (migrateEntityPersistence) {
-    runEntityPersistenceMigrations(
-      db,
-      entityPersistence as EntityPersistenceContribution,
-      contractRegistry,
-    );
-  }
 }
 
 /**
