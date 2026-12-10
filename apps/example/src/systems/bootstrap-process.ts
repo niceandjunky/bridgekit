@@ -76,7 +76,7 @@ export function createSyncBootstrapRefreshProcess(
             refreshSnapshot: 'target' as const,
             learningEmployeeSource: createLearningEmployeeSource(connections),
           };
-      const inspection = context.sync.inspectBootstrap({
+      const inspection = await context.sync.inspectBootstrap({
         processName: PROCESS_NAME,
         bootstrapRunId: input.bootstrapRunId,
       });

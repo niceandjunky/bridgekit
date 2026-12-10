@@ -14,7 +14,8 @@ import {
   type SyncBootstrapStatus,
 } from '@niceandjunky/bridgekit-engine';
 import {
-  validateAppSqliteConnection,
+  type DatabaseSystemConfig,
+  validateAppDatabaseConnection,
   validateSystemConfigs,
 } from '../env.js';
 import {
@@ -165,19 +166,26 @@ function requireCliOperatorResult<T>(
 function resolveAppDatabaseOptions(
   environment: Readonly<Record<string, string | undefined>>,
 ): {
-  driver: 'sqlite';
+  driver: DatabaseSystemConfig['type'];
   connection: string;
+  databaseConfiguration: DatabaseSystemConfig;
+  sessionModule: string;
 } {
-  const connection = validateAppSqliteConnection(environment);
-  if (connection.connectionString === ':memory:') {
+  const connection = validateAppDatabaseConnection(environment);
+  if (
+    connection.type === 'sqlite' &&
+    connection.connectionString === ':memory:'
+  ) {
     throw new Error(
       'APP_CONNECTION_STRING points at an in-memory database, which ' +
         'cannot be inspected; use the SQLite file the engine writes to',
     );
   }
   return {
-    driver: 'sqlite',
+    driver: connection.type,
     connection: connection.connectionString,
+    databaseConfiguration: connection,
+    sessionModule: '@niceandjunky/bridgekit-baseline',
   };
 }
 

@@ -905,7 +905,7 @@ export function createEmployeeAbsenceFinalizationContribution(
     }),
     verify: async (contributionInput, outcome) => {
       const hasActiveMappings =
-        context.sync.hasActiveSyncMapping(
+        await context.sync.hasActiveSyncMapping(
           'entity-employee',
           contributionInput.internalId,
         );
@@ -921,7 +921,7 @@ export function createEmployeeAbsenceFinalizationContribution(
       }
     },
     contribute: async (contributionInput) => {
-    const hasActiveMappings = context.sync.hasActiveSyncMapping(
+    const hasActiveMappings = await context.sync.hasActiveSyncMapping(
       'entity-employee',
       contributionInput.internalId,
     );

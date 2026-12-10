@@ -37,6 +37,7 @@ export interface EngineWorkerJobOptions {
   syncSchedules: readonly SyncScheduleDefinition[];
   syncBootstrapProcessModule?: string;
   syncProcessModule?: string;
+  databaseSessionModule?: string;
 }
 
 const modulePath = fileURLToPath(import.meta.url);
@@ -67,6 +68,12 @@ export function createEngineWorkerJobs(
           workerInfoLogsEnabled,
           dbPath: options.appDatabase.connectionString,
           driver: options.appDatabase.type,
+          ...(options.appDatabase.type === 'sqlite'
+            ? {}
+            : { appDatabase: options.appDatabase }),
+          ...(options.databaseSessionModule === undefined
+            ? {}
+            : { databaseSessionModule: options.databaseSessionModule }),
           processingIntervalSeconds: policy.processingIntervalSeconds,
           operationContracts: options.operationContracts,
           triggerProcessingMaxAttempts:
@@ -91,6 +98,12 @@ export function createEngineWorkerJobs(
           workerInfoLogsEnabled,
           dbPath: options.appDatabase.connectionString,
           driver: options.appDatabase.type,
+          ...(options.appDatabase.type === 'sqlite'
+            ? {}
+            : { appDatabase: options.appDatabase }),
+          ...(options.databaseSessionModule === undefined
+            ? {}
+            : { databaseSessionModule: options.databaseSessionModule }),
           systemConnections: options.systemConnections,
           actionDeliveryDriverModules: options.actionDeliveryDriverModules,
           hostContributionModules: options.hostContributionModules,
@@ -118,6 +131,12 @@ export function createEngineWorkerJobs(
           workerInfoLogsEnabled,
           dbPath: options.appDatabase.connectionString,
           driver: options.appDatabase.type,
+          ...(options.appDatabase.type === 'sqlite'
+            ? {}
+            : { appDatabase: options.appDatabase }),
+          ...(options.databaseSessionModule === undefined
+            ? {}
+            : { databaseSessionModule: options.databaseSessionModule }),
           retentionDays: policy.retentionDays,
           syncRetentionDays: policy.syncLogRetentionDays,
         },
@@ -137,6 +156,13 @@ export function createEngineWorkerJobs(
         workerData: {
           workerInfoLogsEnabled,
           dbPath: options.appDatabase.connectionString,
+          ...(options.appDatabase.type === 'sqlite'
+            ? {}
+            : { appDatabase: options.appDatabase }),
+          ...(options.databaseSessionModule === undefined
+            ? {}
+            : { databaseSessionModule: options.databaseSessionModule }),
+          driver: options.appDatabase.type,
           schedules: options.syncSchedules,
           hostContributionModules: options.hostContributionModules,
           systemConnections: options.systemConnections,

@@ -6,6 +6,10 @@ import type { EngineConfiguration } from './engine-configuration.js';
 import type {
   SyncScheduleDefinition,
 } from './contracts/sync-schedule.js';
+import type {
+  AsyncAppPersistenceSession,
+  AsyncAppPersistenceSessionFactory,
+} from './persistence/database.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
 import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
 import { TARLogger } from './webhooks/tar-logger.js';
@@ -26,6 +30,9 @@ export interface CreateEngineOptions {
   hmacVerify?: boolean;
   host?: string;
   port?: number;
+  appDatabaseSession?: AsyncAppPersistenceSession;
+  appDatabaseSessionFactory?: AsyncAppPersistenceSessionFactory;
+  appDatabaseSessionModule?: string;
 }
 
 export interface EngineRuntimeHost {
@@ -280,7 +287,13 @@ export function createEngine(
   options: CreateEngineOptions = {},
 ): Engine {
   const runtimeHost = createRuntimeHost(
-    () => bootstrapEngine(configuration, options.syncSchedules),
+    () => bootstrapEngine(
+      configuration,
+      options.syncSchedules,
+      options.appDatabaseSession,
+      options.appDatabaseSessionFactory,
+      options.appDatabaseSessionModule,
+    ),
     options,
   );
   return new Engine(configuration, runtimeHost);

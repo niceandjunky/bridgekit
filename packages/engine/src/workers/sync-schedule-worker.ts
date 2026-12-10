@@ -8,6 +8,9 @@ import {
   systemConnectionsSchema,
 } from '../contracts/action-delivery-driver.js';
 import type { SystemConnections } from '../contracts/action-delivery-driver.js';
+import type {
+  DatabaseSystemConnection,
+} from '../contracts/action-delivery-driver.js';
 import {
   syncScheduleDefinitionSchema,
   type SyncClaimProcessResult,
@@ -69,6 +72,9 @@ export interface SyncScheduleWorkerOptions {
 export interface SyncScheduleWorkerData {
   workerInfoLogsEnabled?: boolean;
   dbPath: string;
+  driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  appDatabase?: DatabaseSystemConnection;
+  databaseSessionModule?: string;
   schedules: readonly SyncScheduleDefinition[];
   owner?: string;
   leaseDurationMs?: number;
@@ -82,6 +88,9 @@ export interface SyncScheduleWorkerData {
 const syncScheduleWorkerDataSchema = z.object({
   workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
+  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
+  appDatabase: z.custom<DatabaseSystemConnection>().optional(),
+  databaseSessionModule: z.string().min(1).optional(),
   schedules: z.array(syncScheduleDefinitionSchema),
   owner: z.string().min(1).optional(),
   leaseDurationMs: z.number().int().positive().optional(),
@@ -231,8 +240,10 @@ export async function runSyncScheduleWorker(
       data?.registryConfiguration,
     );
     database = await openAsyncAppPersistence({
-      driver: 'sqlite',
+      driver: data?.driver ?? 'sqlite',
       connection: dbPath,
+      databaseConfiguration: data?.appDatabase,
+      sessionModule: data?.databaseSessionModule,
       entityPersistence: composed.entityPersistence,
       syncContributions: composed.syncContributions,
     }, createContractRegistry(composed.registryConfiguration));

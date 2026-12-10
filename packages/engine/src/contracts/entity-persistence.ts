@@ -476,10 +476,10 @@ export async function runAsyncEntityPersistenceMigrations(
   contribution: AsyncEntityPersistenceContribution,
   registry?: unknown,
 ): Promise<void> {
-  if (session.dialect !== 'sqlite') {
+  if (session.dialect !== 'sqlite' && session.dialect !== 'postgres') {
     throw new Error(
       `APP Database driver ${session.dialect} does not yet support ` +
-        'asynchronous entity migrations; the only Current driver is sqlite',
+        'asynchronous entity migrations',
     );
   }
   await session.execute(`
@@ -489,10 +489,17 @@ export async function runAsyncEntityPersistenceMigrations(
       applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
   `);
-  const columns = await session.execute<{ name: string }>(
-    'PRAGMA table_info(_entity_schema_version)',
-  );
-  if (!columns.rows.some(({ name }) => name === 'version')) {
+  const versionColumns = session.dialect === 'postgres'
+    ? await session.execute<{ name: string }>(`
+      SELECT column_name AS name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = '_entity_schema_version'
+    `)
+    : await session.execute<{ name: string }>(
+        'PRAGMA table_info(_entity_schema_version)',
+      );
+  if (!versionColumns.rows.some(({ name }) => name === 'version')) {
     await session.execute(
       'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',
     );

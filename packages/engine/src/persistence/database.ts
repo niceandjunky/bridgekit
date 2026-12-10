@@ -142,6 +142,11 @@ import { SyncScheduleService } from '../sync/schedule.js';
 import type {
   SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
+import type { DatabaseSystemConnection } from '../contracts/action-delivery-driver.js';
+import {
+  openPostgresAppPersistence,
+  openReadOnlyPostgresAppPersistence,
+} from './postgres-app-persistence.js';
 
 type WithoutDatabase<F> = F extends (
   database: Database.Database,
@@ -636,17 +641,32 @@ export interface AppPersistenceOptions {
   connection: string;
   entityPersistence?: AsyncEntityPersistenceContribution;
   syncContributions?: SyncPersistenceContributionsProvider;
+  session?: AsyncAppPersistenceSession;
+  databaseConfiguration?: DatabaseSystemConnection;
+  sessionFactory?: AsyncAppPersistenceSessionFactory;
+  sessionModule?: string;
 }
 
-export interface OpenedSyncPersistence extends SyncPersistenceModule {
-  close(): Promise<void>;
-}
+export type AsyncAppPersistenceSessionFactory = (
+  connection: DatabaseSystemConnection,
+) => Promise<AsyncAppPersistenceSession>;
+
+export type OpenedSyncPersistence =
+  | (SyncPersistenceModule & { close(): Promise<void> })
+  | (AsyncPersistenceModule<SyncPersistenceModule> & {
+      readonly asynchronous: true;
+      close(): Promise<void>;
+    });
 
 export interface OpenSyncPersistenceOptions {
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   connection: string;
   entityPersistence?: AsyncEntityPersistenceContribution;
   readonly?: boolean;
+  session?: AsyncAppPersistenceSession;
+  databaseConfiguration?: DatabaseSystemConnection;
+  sessionFactory?: AsyncAppPersistenceSessionFactory;
+  sessionModule?: string;
 }
 
 interface InternalSyncSchedulePersistence {
@@ -894,8 +914,39 @@ export function createSqliteAsyncAppPersistence(
 export async function openAsyncAppPersistence(
   options: AppPersistenceOptions,
   contractRegistry?: ContractRegistry,
-): Promise<AsyncAppPersistence & { readonly connection: DatabaseConnection }> {
+): Promise<AsyncAppPersistence & {
+  readonly connection: DatabaseConnection | AsyncAppPersistence;
+}> {
   if (options.driver !== 'sqlite') {
+    if (options.driver === 'postgres') {
+      const session = options.session ?? await createConfiguredDatabaseSession(
+        options.databaseConfiguration ?? {
+          type: 'postgres',
+          connectionString: options.connection,
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+        options.sessionFactory,
+        options.sessionModule,
+      );
+      const asynchronous = await openPostgresAppPersistence(
+        session,
+        options.entityPersistence,
+        contractRegistry,
+        options.syncContributions,
+      );
+      return Object.assign(asynchronous, {
+        connection: asynchronous,
+      });
+    }
+
     throw new Error(
       `APP Database driver ${options.driver} is Planned; ` +
         'the only Current driver is sqlite',
@@ -924,7 +975,10 @@ export async function openSyncPersistence(
   contractRegistry?: ContractRegistry,
   syncContributions: SyncPersistenceContributionsProvider = {},
 ): Promise<OpenedSyncPersistence> {
-  if (options.driver !== 'sqlite') {
+  if (
+    options.driver !== 'sqlite' &&
+    options.driver !== 'postgres'
+  ) {
     throw new SyncBootstrapInspectionError(
       `APP Database driver ${options.driver} is Planned; ` +
         'the only Current driver is sqlite',
@@ -937,8 +991,47 @@ export async function openSyncPersistence(
       connection: options.connection,
       entityPersistence: options.entityPersistence,
       syncContributions,
+      databaseConfiguration: options.databaseConfiguration,
+      session: options.session,
+      sessionFactory: options.sessionFactory,
+      sessionModule: options.sessionModule,
     }, contractRegistry);
+    if (isAsyncAppPersistence(persistence.connection)) {
+      return Object.assign(persistence.sync, {
+        asynchronous: true as const,
+        close: () => persistence.close(),
+      });
+    }
     return Object.assign(persistence.connection.sync, {
+      close: () => persistence.close(),
+    });
+  }
+
+  if (options.driver === 'postgres') {
+    const session = options.session ?? await createConfiguredDatabaseSession(
+      options.databaseConfiguration ?? {
+        type: 'postgres',
+        connectionString: options.connection,
+        tls: {
+          enabled: false,
+          rejectUnauthorized: true,
+        },
+        pool: {
+          maxConnections: 5,
+          acquisitionTimeoutMs: 5000,
+          idleTimeoutMs: 30000,
+        },
+      },
+      options.sessionFactory,
+      options.sessionModule,
+    );
+    const persistence = openReadOnlyPostgresAppPersistence(
+      session,
+      options.entityPersistence,
+      syncContributions,
+    );
+    return Object.assign(persistence.sync, {
+      asynchronous: true as const,
       close: () => persistence.close(),
     });
   }
@@ -959,6 +1052,38 @@ export async function openSyncPersistence(
   return Object.assign(persistence.sync, {
     close: async () => persistence.close(),
   });
+}
+
+async function createConfiguredDatabaseSession(
+  connection: DatabaseSystemConnection,
+  sessionFactory?: AsyncAppPersistenceSessionFactory,
+  sessionModule?: string,
+): Promise<AsyncAppPersistenceSession> {
+  if (sessionFactory !== undefined) {
+    return sessionFactory(connection);
+  }
+  if (sessionModule === undefined) {
+    throw new Error(
+      'PostgreSQL APP persistence requires a Baseline Database Session ' +
+        'factory or module',
+    );
+  }
+  const module = await import(sessionModule) as {
+    createDatabaseAdapter?: AsyncAppPersistenceSessionFactory;
+  };
+  if (typeof module.createDatabaseAdapter !== 'function') {
+    throw new Error(
+      `Database Session module ${sessionModule} does not export ` +
+        'createDatabaseAdapter',
+    );
+  }
+  return module.createDatabaseAdapter(connection);
+}
+
+function isAsyncAppPersistence(
+  persistence: DatabaseConnection | AsyncAppPersistence,
+): persistence is AsyncAppPersistence {
+  return persistence.driver !== 'sqlite';
 }
 
 const optionalInspectionText = z.string().nullish()

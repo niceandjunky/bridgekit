@@ -20,7 +20,8 @@ Calling every concern a "schema" also hides important boundaries. Schema metadat
 Bridgekit uses these distinct concepts:
 
 - **Canonical Entity Definition**: Bridgekit-owned metadata for one logical entity, including fields and relationships.
-- **APP Entity Record**: a real canonical identity held in SQLite with a UUID ID and a minimal Current Identity Projection.
+- **APP Entity Record**: a real canonical identity held in the authoritative
+  APP Database with a UUID ID and a minimal Current Identity Projection.
 - **System Entity Contract**: one system's declared local shape and participation in inbound or outbound mapping.
 - **System Mapping**: the durable association from an APP Entity Record to one record in one external System.
 - **System Record ID**: an external System's generated record identifier, stored in `mappings.external_id`.
@@ -49,7 +50,10 @@ Every APP Entity Record type has an APP table and a Bridgekit-generated UUID. `i
 
 Specialised entities may add fields and relationships but cannot redefine inherited field names, types, or mapping semantics. `Employee` is an entity with its own identity and APP table linked to `Person`; Person fields remain owned by the Person materialisation rather than being copied into Employee.
 
-Logical names are independent of physical storage names. Canonical names are code-facing and stable. SQLite `tableName` and `columnName` defaults or overrides belong to APP/SQLite materialisation, while API `routeName` and read/write paths belong to the applicable System Entity Contract.
+Logical names are independent of physical storage names. Canonical names are
+code-facing and stable. `tableName` and `columnName` defaults or overrides
+belong to APP materialisation, while API `routeName` and read/write paths belong
+to the applicable System Entity Contract.
 
 ### System Entity Contracts
 
@@ -103,7 +107,9 @@ Contracts carry versions. Until an explicit stable-use-case/release gate, `0.x` 
 
 Invalid definitions, missing transform targets, duplicate names, impossible physical-name collisions, parent/entity mismatches, and registry-to-migration drift fail startup. Malformed or untranslatable external records produce record-scoped Trigger, Action, or sync failures without terminating workers.
 
-The registry validates expected APP tables and columns but never creates or alters them dynamically. SQLite migrations remain reviewed, explicit artifacts.
+The registry validates expected APP tables and columns but never creates or
+alters them dynamically. APP migrations remain reviewed, explicit artifacts and
+must define equivalent SQLite and PostgreSQL behavior.
 
 ### Current implementation slice
 
@@ -171,7 +177,7 @@ Future entity definitions and contract extensions must preserve these checks and
 
 ## Related decisions
 
-- [ADR-0002](./0002-sqlite-primary-logging-architecture.md): APP persistence authority and SQLite scope.
+- [ADR-0002](./0002-sqlite-primary-logging-architecture.md): APP persistence authority and Current driver scope.
 - [ADR-0005](./0005-pluggable-multi-system-architecture.md): distinct Planned
   multi-System identity and administration target.
 - [ADR-0007](./0007-system-connections-and-delivery-drivers.md): System Connections, drivers, and Direct-SQL ownership.

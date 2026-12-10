@@ -8,6 +8,7 @@ import {
   systemConnectionAvailabilitySchema,
   systemConnectionsSchema,
   type ActionDeliveryDriverContribution,
+  type DatabaseSystemConnection,
   type SystemConnectionAvailability,
   type SystemConnections,
 } from '../contracts/action-delivery-driver.js';
@@ -42,6 +43,8 @@ export interface ActionDeliveryWorkerData {
   workerInfoLogsEnabled?: boolean;
   dbPath: string;
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  appDatabase?: DatabaseSystemConnection;
+  databaseSessionModule?: string;
   systemConnections: SystemConnections;
   actionDeliveryDriverModules: readonly string[];
   hostContributionModules: readonly string[];
@@ -58,6 +61,8 @@ const actionDeliveryWorkerDataSchema = z.object({
   workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
+  appDatabase: z.custom<DatabaseSystemConnection>().optional(),
+  databaseSessionModule: z.string().min(1).optional(),
   systemConnections: systemConnectionsSchema,
   mappingSystemIds: z.record(z.string(), z.string()),
   registryConfiguration: workerRegistryConfigurationSchema.optional(),
@@ -121,6 +126,8 @@ export async function runActionDeliveryWorker(
           })
         : composed.entityPersistence,
       syncContributions: composed.syncContributions,
+      databaseConfiguration: config.appDatabase,
+      sessionModule: config.databaseSessionModule,
     },
     !composed.hasSyncContributions
       ? undefined

@@ -15,17 +15,21 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  createSqliteAsyncAppPersistence,
-  initializeAppPersistence,
+  openAsyncAppPersistence,
   type AsyncAppPersistence,
 } from '../persistence/database.js';
 import { errorCategory } from '../error-category.js';
 import { logWorkerInfo } from './worker-logger.js';
+import type {
+  DatabaseSystemConnection,
+} from '../contracts/action-delivery-driver.js';
 
 export interface WorkerData {
   workerInfoLogsEnabled?: boolean;
   dbPath: string;
   driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  appDatabase?: DatabaseSystemConnection;
+  databaseSessionModule?: string;
   retentionDays: number;
   syncRetentionDays?: number;
 }
@@ -34,6 +38,8 @@ const cleanupWorkerDataSchema = z.object({
   workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
+  appDatabase: z.custom<DatabaseSystemConnection>().optional(),
+  databaseSessionModule: z.string().min(1).optional(),
   retentionDays: z.number().int().positive(),
   syncRetentionDays: z.number().int().positive().optional(),
 });
@@ -52,11 +58,12 @@ async function runCleanupWorker(configData: WorkerData): Promise<void> {
       workerInfoLogsEnabled,
     );
 
-    const sqlite = initializeAppPersistence({
+    const database = await openAsyncAppPersistence({
       connection: configData.dbPath,
       driver: configData.driver ?? 'sqlite',
+      databaseConfiguration: configData.appDatabase,
+      sessionModule: configData.databaseSessionModule,
     });
-    const database = createSqliteAsyncAppPersistence(sqlite);
     db = database;
 
     const syncRetentionDays = configData.syncRetentionDays

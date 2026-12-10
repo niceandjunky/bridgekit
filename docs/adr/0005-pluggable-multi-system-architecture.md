@@ -77,7 +77,8 @@ do not, by themselves, make a particular System integration Current.
 - CMS, CRM, booking, and recruitment require separate registrations, clients, and acceptance tests.
 - Existing Client Project behavior may remain its business baseline without
   becoming reusable Engine policy.
-- New drivers remain separate Planned work; only SQLite is Current for the APP Database.
+- New drivers remain separate Planned work; SQLite and PostgreSQL are Current
+  APP Database drivers, while MySQL and MariaDB remain Planned.
 - Each future capability needs an implementation ticket and runtime verification before its status changes from Planned.
 
 ## Related decisions

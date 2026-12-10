@@ -40,11 +40,16 @@ import {
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
 import { logWorkerInfo } from './worker-logger.js';
+import type {
+  DatabaseSystemConnection,
+} from '../contracts/action-delivery-driver.js';
 
 export interface ProcessingWorkerData {
   workerInfoLogsEnabled?: boolean;
   dbPath: string;
   driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  appDatabase?: DatabaseSystemConnection;
+  databaseSessionModule?: string;
   processingIntervalSeconds: number;
   operationContracts: readonly SerializableActionOperationContract[];
   processReactionModules: readonly string[];
@@ -59,6 +64,8 @@ const processingWorkerDataSchema = z.object({
   workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
+  appDatabase: z.custom<DatabaseSystemConnection>().optional(),
+  databaseSessionModule: z.string().min(1).optional(),
   processingIntervalSeconds: z.number().int().positive(),
   operationContracts: z.array(serializableActionOperationContractSchema),
   processReactionModules: z.array(z.string().min(1)),
@@ -110,6 +117,8 @@ async function runProcessingWorker(
     driver: config.driver,
     entityPersistence: composed.entityPersistence,
     syncContributions: composed.syncContributions,
+    databaseConfiguration: config.appDatabase,
+    sessionModule: config.databaseSessionModule,
   }, contractRegistry);
   try {
     const processReactionRegistry = new ProcessReactionRegistry();

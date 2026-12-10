@@ -28,9 +28,13 @@ import type {
 } from './contracts/sync-schedule.js';
 import {
   openAsyncAppPersistence,
+  type AsyncAppPersistenceSession,
+  type AsyncAppPersistenceSessionFactory,
+  type AsyncAppPersistence,
   type DatabaseConnection,
 } from './persistence/database.js';
 import { SyncScheduleService } from './sync/schedule.js';
+import { AsyncSyncScheduleService } from './sync/async-schedule.js';
 import type { EngineConfiguration } from './engine-configuration.js';
 import {
   createEngineWorkerJobs,
@@ -38,7 +42,7 @@ import {
 } from './worker-jobs.js';
 
 export interface EngineBootstrapContext {
-  database: DatabaseConnection;
+  database: DatabaseConnection | AsyncAppPersistence;
   scheduler: {
     start(): Promise<void>;
     stop(): Promise<void>;
@@ -72,6 +76,9 @@ interface SystemConnectionState {
 export async function bootstrapEngine(
   configuration: EngineConfiguration,
   configuredSchedules?: readonly SyncScheduleDefinition[],
+  appDatabaseSession?: AsyncAppPersistenceSession,
+  appDatabaseSessionFactory?: AsyncAppPersistenceSessionFactory,
+  appDatabaseSessionModule?: string,
 ): Promise<EngineBootstrapContext> {
   let contribution: HostContribution;
   let workerRegistryConfiguration: RegistryConfiguration;
@@ -114,18 +121,17 @@ export async function bootstrapEngine(
   );
   void driverRegistry;
 
-  let database: DatabaseConnection | undefined;
+  let database: DatabaseConnection | AsyncAppPersistence | undefined;
   try {
-    if (configuration.appDatabase.type !== 'sqlite') {
-      throw new Error(
-        `APP Database Connection Type ${configuration.appDatabase.type} has no registered Database Adapter`,
-      );
-    }
     const entityPersistence =
       getEntityPersistenceContribution(contribution);
     const opened = await openAsyncAppPersistence({
       driver: configuration.appDatabase.type,
       connection: configuration.appDatabase.connectionString,
+      databaseConfiguration: configuration.appDatabase,
+      session: appDatabaseSession,
+      sessionFactory: appDatabaseSessionFactory,
+      sessionModule: appDatabaseSessionModule,
       entityPersistence,
       syncContributions: contribution.syncPersistenceContributions === undefined
         ? {}
@@ -169,13 +175,21 @@ export async function bootstrapEngine(
         ? [moduleReference]
         : [],
     syncSchedules,
+    databaseSessionModule: appDatabaseSessionModule,
     syncBootstrapProcessModule: contribution.syncBootstrapProcessModule,
     syncProcessModule: contribution.syncProcessModule,
   });
-  const syncScheduleService = new SyncScheduleService(database);
   try {
-    for (const definition of syncSchedules) {
-      syncScheduleService.register(definition);
+    if (isSynchronousDatabase(database)) {
+      const syncScheduleService = new SyncScheduleService(database);
+      for (const definition of syncSchedules) {
+        syncScheduleService.register(definition);
+      }
+    } else {
+      const syncScheduleService = new AsyncSyncScheduleService(database);
+      for (const definition of syncSchedules) {
+        await syncScheduleService.register(definition);
+      }
     }
   } catch (error) {
     await cleanupFailedBootstrap(database, connections);
@@ -307,7 +321,7 @@ function connectionAvailability(
 }
 
 async function cleanupFailedBootstrap(
-  database: DatabaseConnection,
+  database: DatabaseConnection | AsyncAppPersistence,
   connections: Readonly<Record<string, SystemConnectionState>>,
 ): Promise<void> {
   try {
@@ -315,6 +329,12 @@ async function cleanupFailedBootstrap(
   } finally {
     await database.close();
   }
+}
+
+function isSynchronousDatabase(
+  database: DatabaseConnection | AsyncAppPersistence,
+): database is DatabaseConnection {
+  return 'prepare' in database && typeof database.prepare === 'function';
 }
 
 async function closeSystemConnections(
