@@ -34,6 +34,11 @@ import {
 } from '../worker-contribution-composition.js';
 import { logWorkerInfo } from './worker-logger.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
+import {
+  workerAppDatabaseInputSchema,
+  workerAppPersistenceOptions,
+  type WorkerAppDatabaseInput,
+} from './worker-app-database.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 type ScheduleWorkerService = Pick<
@@ -66,9 +71,8 @@ export interface SyncScheduleWorkerOptions {
   processBootstrap?: (processName: string) => Promise<void>;
   logger?: ScheduleWorkerLogger;
 }
-export interface SyncScheduleWorkerData {
+export interface SyncScheduleWorkerData extends WorkerAppDatabaseInput {
   workerInfoLogsEnabled?: boolean;
-  dbPath: string;
   schedules: readonly SyncScheduleDefinition[];
   owner?: string;
   leaseDurationMs?: number;
@@ -79,9 +83,8 @@ export interface SyncScheduleWorkerData {
   hostContributionModules?: readonly string[];
 }
 
-const syncScheduleWorkerDataSchema = z.object({
+const syncScheduleWorkerDataSchema = workerAppDatabaseInputSchema.extend({
   workerInfoLogsEnabled: z.boolean().default(true),
-  dbPath: z.string().min(1),
   schedules: z.array(syncScheduleDefinitionSchema),
   owner: z.string().min(1).optional(),
   leaseDurationMs: z.number().int().positive().optional(),
@@ -231,8 +234,12 @@ export async function runSyncScheduleWorker(
       data?.registryConfiguration,
     );
     database = await openAsyncAppPersistence({
-      driver: 'sqlite',
-      connection: dbPath,
+      ...workerAppPersistenceOptions({
+        dbPath,
+        driver: data?.driver,
+        appDatabase: data?.appDatabase,
+        databaseSessionModule: data?.databaseSessionModule,
+      }),
       entityPersistence: composed.entityPersistence,
       syncContributions: composed.syncContributions,
     }, createContractRegistry(composed.registryConfiguration));

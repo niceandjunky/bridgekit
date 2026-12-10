@@ -40,11 +40,16 @@ import {
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
 import { logWorkerInfo } from './worker-logger.js';
+import {
+  requiredWorkerAppDatabaseInputSchema,
+  workerAppPersistenceOptions,
+  type WorkerAppDatabaseDriver,
+  type WorkerAppDatabaseInput,
+} from './worker-app-database.js';
 
-export interface ProcessingWorkerData {
+export interface ProcessingWorkerData extends WorkerAppDatabaseInput {
   workerInfoLogsEnabled?: boolean;
-  dbPath: string;
-  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  driver: WorkerAppDatabaseDriver;
   processingIntervalSeconds: number;
   operationContracts: readonly SerializableActionOperationContract[];
   processReactionModules: readonly string[];
@@ -55,10 +60,8 @@ export interface ProcessingWorkerData {
   mappingSystemIds: Readonly<Record<string, string>>;
 }
 
-const processingWorkerDataSchema = z.object({
+const processingWorkerDataSchema = requiredWorkerAppDatabaseInputSchema.extend({
   workerInfoLogsEnabled: z.boolean().default(true),
-  dbPath: z.string().min(1),
-  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
   processingIntervalSeconds: z.number().int().positive(),
   operationContracts: z.array(serializableActionOperationContractSchema),
   processReactionModules: z.array(z.string().min(1)),
@@ -106,8 +109,7 @@ async function runProcessingWorker(
   );
   const contractRegistry = createContractRegistry(registryConfiguration);
   const db = await openAsyncAppPersistence({
-    connection: config.dbPath,
-    driver: config.driver,
+    ...workerAppPersistenceOptions(config),
     entityPersistence: composed.entityPersistence,
     syncContributions: composed.syncContributions,
   }, contractRegistry);

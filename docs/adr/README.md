@@ -7,7 +7,7 @@
 ## Active implementation guidance
 
 - [ADR-0001](./0001-trigger-action-result-event-model.md): TAR event and Adapter model.
-- [ADR-0002](./0002-sqlite-primary-logging-architecture.md): authoritative APP persistence and Current SQLite scope.
+- [ADR-0002](./0002-sqlite-primary-logging-architecture.md): authoritative APP persistence and Current SQLite/PostgreSQL scope.
 - [ADR-0003](./0003-dependency-versioning-and-automation.md): dependency versioning policy.
 - [ADR-0004](./0004-webhook-handler-decomposition.md): webhook handler decomposition.
 - [ADR-0006](./0006-async-trigger-processing-and-adapter-preparation.md): asynchronous Trigger Processing and independent Action Delivery retries.

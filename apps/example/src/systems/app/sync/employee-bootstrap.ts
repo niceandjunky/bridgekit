@@ -2,7 +2,6 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
-  SyncPersistenceConnection,
   SyncBootstrapRecordOutcome,
   SyncBootstrapReport,
 } from '@niceandjunky/bridgekit-engine';
@@ -34,6 +33,7 @@ import type {
   SyncBootstrapActivationProcess,
   SyncBootstrapActivationResult,
   SyncPersistenceContributionContext,
+  SyncPersistenceConnection,
 } from '@niceandjunky/bridgekit-engine';
 import {
   type EmployeeRepository,
@@ -110,12 +110,12 @@ export type RunEmployeeBootstrapOptions =
   );
 
 type EmployeeBootstrapActivationPersistence =
-  SyncPersistenceConnection & {
+  EmployeeBootstrapPersistence & {
     resolveCanonicalIdentity(
       entityId: string,
       systemId: string,
       externalId: string,
-    ): string | undefined;
+    ): string | undefined | Promise<string | undefined>;
   };
 
 export interface EmployeeBootstrapProcess {
@@ -150,7 +150,7 @@ export async function activateEmployeeBootstrap(
   database: EmployeeBootstrapActivationPersistence,
   input: ActivateBootstrapReviewInput,
 ): Promise<SyncBootstrapActivationResult> {
-  const inspection = database.sync.inspectBootstrap({
+  const inspection = await database.sync.inspectBootstrap({
     processName: PROCESS_NAME,
     bootstrapRunId: input.bootstrapRunId,
   });
@@ -212,7 +212,7 @@ async function createEmployeeBootstrapActivationEffects(
   >[number][] = [];
   for (const record of plan.records) {
     const source = parseHrEmployeeSyncSource(record.sourcePayload);
-    let internalId = persistence.sync.resolveCanonicalIdentity(
+    let internalId = await persistence.sync.resolveCanonicalIdentity(
       plan.entityId,
       plan.sourceSystemId,
       record.sourceSystemRecordId,

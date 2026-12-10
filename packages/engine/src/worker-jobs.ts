@@ -11,6 +11,9 @@ import type {
   SyncScheduleDefinition,
 } from './contracts/sync-schedule.js';
 import type { EngineConfiguration } from './engine-configuration.js';
+import {
+  createWorkerAppDatabaseInput,
+} from './workers/worker-app-database.js';
 
 export interface EngineWorkerJob {
   name: string;
@@ -37,6 +40,7 @@ export interface EngineWorkerJobOptions {
   syncSchedules: readonly SyncScheduleDefinition[];
   syncBootstrapProcessModule?: string;
   syncProcessModule?: string;
+  databaseSessionModule?: string;
 }
 
 const modulePath = fileURLToPath(import.meta.url);
@@ -65,8 +69,10 @@ export function createEngineWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           workerInfoLogsEnabled,
-          dbPath: options.appDatabase.connectionString,
-          driver: options.appDatabase.type,
+          ...createWorkerAppDatabaseInput(
+            options.appDatabase,
+            options.databaseSessionModule,
+          ),
           processingIntervalSeconds: policy.processingIntervalSeconds,
           operationContracts: options.operationContracts,
           triggerProcessingMaxAttempts:
@@ -89,8 +95,10 @@ export function createEngineWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           workerInfoLogsEnabled,
-          dbPath: options.appDatabase.connectionString,
-          driver: options.appDatabase.type,
+          ...createWorkerAppDatabaseInput(
+            options.appDatabase,
+            options.databaseSessionModule,
+          ),
           systemConnections: options.systemConnections,
           actionDeliveryDriverModules: options.actionDeliveryDriverModules,
           hostContributionModules: options.hostContributionModules,
@@ -116,8 +124,10 @@ export function createEngineWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           workerInfoLogsEnabled,
-          dbPath: options.appDatabase.connectionString,
-          driver: options.appDatabase.type,
+          ...createWorkerAppDatabaseInput(
+            options.appDatabase,
+            options.databaseSessionModule,
+          ),
           retentionDays: policy.retentionDays,
           syncRetentionDays: policy.syncLogRetentionDays,
         },
@@ -136,7 +146,10 @@ export function createEngineWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           workerInfoLogsEnabled,
-          dbPath: options.appDatabase.connectionString,
+          ...createWorkerAppDatabaseInput(
+            options.appDatabase,
+            options.databaseSessionModule,
+          ),
           schedules: options.syncSchedules,
           hostContributionModules: options.hostContributionModules,
           systemConnections: options.systemConnections,

@@ -274,12 +274,12 @@ export function createHrEmployeeSyncContribution(
       }
     },
     contribute: async function* (input) {
-    const sourceLogs = sync.listSyncLogsForPollingRun(
+    const sourceLogs = await sync.listSyncLogsForPollingRun(
       input.pollingRunId,
       'system-hr',
       'entity-employee',
     );
-    const targetLogs = sync.listLatestSyncLogs(
+    const targetLogs = await sync.listLatestSyncLogs(
       'system-learning',
       'entity-employee',
     );
@@ -390,7 +390,7 @@ export function createHrEmployeeSyncContribution(
         );
         if (
           managerLog !== undefined &&
-          sync.findReconciliationIdentity(
+          await sync.findReconciliationIdentity(
             'entity-employee',
             managerLog,
             'MAPPED',
@@ -411,13 +411,13 @@ export function createHrEmployeeSyncContribution(
           continue;
         }
       }
-      let sourceIdentity = sync.findReconciliationIdentity(
+      let sourceIdentity = await sync.findReconciliationIdentity(
         'entity-employee',
         sourceLog,
         'MAPPED',
       );
       if (sourceIdentity === undefined) {
-        const archivedIdentity = sync.findReconciliationIdentity(
+        const archivedIdentity = await sync.findReconciliationIdentity(
           'entity-employee',
           sourceLog,
           'ARCHIVED',
@@ -449,21 +449,28 @@ export function createHrEmployeeSyncContribution(
       let targetNeedsActivation = false;
       let internalId = sourceIdentity;
       if (internalId !== undefined) {
-        targetLog = targetLogs.find((candidate) =>
-          sync.findReconciliationIdentity(
+        for (const candidate of targetLogs) {
+          if (await sync.findReconciliationIdentity(
             'entity-employee',
             candidate,
             'MAPPED',
-          ) === internalId,
-        );
+          ) === internalId) {
+            targetLog = candidate;
+            break;
+          }
+        }
         if (targetLog === undefined) {
-          const archivedTarget = targetLogs.find((candidate) =>
-            sync.findReconciliationIdentity(
+          let archivedTarget: PersistedSyncLog | undefined;
+          for (const candidate of targetLogs) {
+            if (await sync.findReconciliationIdentity(
               'entity-employee',
               candidate,
               'ARCHIVED',
-            ) === internalId,
-          );
+            ) === internalId) {
+              archivedTarget = candidate;
+              break;
+            }
+          }
           if (archivedTarget !== undefined) {
             yield {
               effect: 'replaceReconciliationMapping',
@@ -479,7 +486,7 @@ export function createHrEmployeeSyncContribution(
             targetNeedsActivation = true;
           }
         }
-        const mappedTargetState = sync.getMappedTargetState(
+        const mappedTargetState = await sync.getMappedTargetState(
           'entity-employee',
           internalId,
           'system-learning',
@@ -509,7 +516,7 @@ export function createHrEmployeeSyncContribution(
             matches.length === 1 &&
             matches[0]?.state === 'MAPPED'
           ) {
-            const candidateIdentity = sync.findReconciliationIdentity(
+            const candidateIdentity = await sync.findReconciliationIdentity(
               'entity-employee',
               matches[0].log,
               'MAPPED',
@@ -569,7 +576,7 @@ export function createHrEmployeeSyncContribution(
         !targetRequiredEmployeeSchema.safeParse(sourcePayload).success
       ) {
         reviewCount += 1;
-        internalId = yield* materializeReviewIdentity(
+        yield* materializeReviewIdentity(
           sync,
           entities,
           sourceLog,
@@ -583,7 +590,7 @@ export function createHrEmployeeSyncContribution(
         continue;
       } else if (matches.length === 1 && matches[0]?.state === 'MAPPED') {
         targetLog = matches[0].log;
-        internalId = sync.findReconciliationIdentity(
+        internalId = await sync.findReconciliationIdentity(
           'entity-employee',
           targetLog,
           'MAPPED',
@@ -664,7 +671,7 @@ export function createHrEmployeeSyncContribution(
       );
       internalIds.set(sourceLog.external_id, internalId);
       actionSourceLogs.set(sourceLog.external_id, sourceLog);
-      const mappedTargetState = sync.getMappedTargetState(
+      const mappedTargetState = await sync.getMappedTargetState(
         'entity-employee',
         internalId,
         'system-learning',
@@ -834,21 +841,22 @@ async function* materializeReviewIdentity(
   string,
   SyncPersistenceContributionEffectResult
 > {
-  const existingIdentity =
-    sync.findReconciliationIdentity(
+  let existingIdentity =
+    await sync.findReconciliationIdentity(
       'entity-employee',
       sourceLog,
       'ACTIVE',
-    ) ??
-    targetLogs
-      .map((targetLog) =>
-        sync.findReconciliationIdentity(
-          'entity-employee',
-          targetLog,
-          'MAPPED',
-        ),
-      )
-      .find((identity) => identity !== undefined);
+    );
+  if (existingIdentity === undefined) {
+    for (const targetLog of targetLogs) {
+      existingIdentity = await sync.findReconciliationIdentity(
+        'entity-employee',
+        targetLog,
+        'MAPPED',
+      );
+      if (existingIdentity !== undefined) break;
+    }
+  }
   const internalId = existingIdentity ?? (await persistence.materialize({
       entityId: 'entity-employee',
       sourceSystem: 'hr',

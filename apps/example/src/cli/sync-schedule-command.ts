@@ -3,6 +3,7 @@ import {
   openSyncPersistence,
   type ManualSyncRunRequest,
   type PersistedSyncBootstrapRun,
+  type DatabaseSystemConnection,
   type SyncScheduleInspection,
 } from '@niceandjunky/bridgekit-engine';
 import { z } from 'zod';
@@ -20,8 +21,10 @@ export interface SyncScheduleCommandInput {
   command: string;
   processName: string;
   appDatabase: {
-    driver: 'sqlite';
+    driver: DatabaseSystemConnection['type'];
     connection: string;
+    databaseConfiguration?: DatabaseSystemConnection;
+    sessionModule?: string;
   };
   confirmed: boolean;
 }

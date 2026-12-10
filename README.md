@@ -23,12 +23,13 @@ integration fit the client.
 **Available now:** build a production-style HR-to-Learning integration that
 processes `new-employee-joins` and `employee-updated` events, and synchronizes a
 complete HR employee snapshot through review, activation, reconciliation, and
-create/update/deactivate delivery. The same runtime includes an SQLite APP
-Database, HMAC-verified webhooks, separate Trigger Processing and Action
-Delivery, and outbound mock mode for safe local development.
+create/update/deactivate delivery. The same runtime supports SQLite and
+PostgreSQL 16 APP Databases, HMAC-verified webhooks, separate Trigger
+Processing and Action Delivery, and outbound mock mode for safe local
+development.
 
 **On the roadmap:** more polling patterns, routine reads from destination
-systems, additional APP Database drivers, and integrations beyond HR to
+systems, MySQL and MariaDB APP Database drivers, and integrations beyond HR to
 Learning.
 
 Bridgekit is intentionally CLI-operated: there is no built-in management UI or
@@ -60,7 +61,7 @@ Bridgekit requires Node.js 22.18.0 or newer. The coordinated release contains th
 | Package | Public API | Owner |
 | --- | --- | --- |
 | `@niceandjunky/bridgekit-engine` | Runtime lifecycle, configuration, persistence, contribution contracts, and registries from the package root | Reusable Engine |
-| `@niceandjunky/bridgekit-baseline` | Generic API and SQLite transport primitives from the package root | Reusable Baseline |
+| `@niceandjunky/bridgekit-baseline` | Generic API and database transport primitives from the package root | Reusable Baseline |
 | `@niceandjunky/create-bridgekit-project` | Non-interactive generator for a standalone Blank Starter | Project initializer |
 
 The `@niceandjunky/bridgekit-example` workspace is the private HR/Learning

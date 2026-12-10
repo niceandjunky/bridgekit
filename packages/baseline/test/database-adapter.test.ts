@@ -227,6 +227,49 @@ describe('Database Adapters', () => {
     );
   });
 
+  it('normalizes PostgreSQL multi-statement results', async () => {
+    const query = vi.fn().mockResolvedValue([
+      { rows: [], rowCount: null, command: 'CREATE' },
+      { rows: [{ id: 1 }], rowCount: 1, command: 'INSERT' },
+    ]);
+    const end = vi.fn().mockResolvedValue(undefined);
+    postgresDriver.Pool.mockImplementation(function createPool() {
+      return {
+        connect: vi.fn().mockResolvedValue({
+          query,
+          release: vi.fn(),
+        }),
+        query,
+        end,
+      };
+    });
+    const session = await createDatabaseAdapter({
+      type: 'postgres',
+      connectionString:
+        'postgres://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 4,
+        acquisitionTimeoutMs: 250,
+        idleTimeoutMs: 500,
+      },
+    });
+    sessions.push(session);
+
+    await expect(session.execute(
+      "CREATE TABLE records(id INTEGER); INSERT INTO records(id) VALUES (1) RETURNING id;",
+    )).resolves.toEqual({
+      rows: [{ id: 1 }],
+      affectedRows: 1,
+    });
+    expect(query).toHaveBeenCalledWith(
+      "CREATE TABLE records(id INTEGER); INSERT INTO records(id) VALUES (1) RETURNING id;",
+    );
+  });
+
   it('commits and rolls back SQLite transactions through the session seam', async () => {
     const session = await createDatabaseAdapter({
       type: 'sqlite',

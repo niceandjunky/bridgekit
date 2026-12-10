@@ -67,10 +67,10 @@ deferred.
 
 The Configuration model accepts `sqlite`, `mysql`, `mariadb`, and canonical
 `postgres` APP Connections, plus the input alias `postgresql`. The Current
-runtime adapter remains SQLite-only and fails before APP initialization when
-another Connection Type is selected. `api` is never valid for APP. Higher-level
-code uses `AppPersistence`; APP SQLite construction and migrations remain
-inside the database implementation.
+APP Database runtime supports SQLite and PostgreSQL 16. MySQL and MariaDB
+remain Planned and fail before APP initialization. `api` is never valid for
+APP. Higher-level code uses `AppPersistence` or its asynchronous facade;
+driver construction and migrations remain inside APP persistence.
 
 ## Configuration
 
@@ -95,7 +95,7 @@ The private local runtime maps environment variables at startup. Start from
 
 | Variable | Current default | Ownership |
 | --- | --- | --- |
-| `APP_CONNECTION_TYPE` | Required | `sqlite`, `mysql`, `mariadb`, `postgres`, or `postgresql`; Current runtime requires `sqlite` |
+| `APP_CONNECTION_TYPE` | Required | `sqlite`, `postgres`, or normalized `postgresql`; `mysql` and `mariadb` are Planned |
 | `APP_CONNECTION_STRING` | Required | SQLite path or complete remote database URL |
 | `<SYSTEM>_CONNECTION_TYPE` | none | Optional `sqlite`, `mysql`, `mariadb`, `postgres`, `postgresql`, or `api` selection |
 | `<SYSTEM>_CONNECTION_STRING` | Branch-required | Existing SQLite file or complete remote database URL |
@@ -149,6 +149,10 @@ migrations, repositories, materializers, and transactions use that same
 publishes the synchronous SQLite callback object. The facade does not open
 database clients. Composition supplies the Database Session and the SQLite
 adapter used by the Engine-owned persistence implementation.
+Client Project composition supplies the remote Database Session factory and a
+serializable module reference for isolated workers. This preserves Engine
+package independence from Baseline while PostgreSQL connections retain
+Baseline's pool, TLS, normalization, and failure classification behavior.
 
 The example Client Project materialises separate `Person` and `Employee` records
 with APP-owned UUIDs, lifecycle timestamps, and soft deletion. Only the
@@ -165,13 +169,25 @@ Entity repositories and materializers are registered alongside those reviewed mi
 
 System Mappings retain external identifiers separately from canonical UUIDs. A canonical identity and an external identity each have at most one active mapping per entity and System. Replacing either side archives the prior active mapping. Successful source polling archives active mappings for external records absent from the current snapshot; APP identity records remain until their active required mappings and roles have been removed.
 
-The default development path is `.data/app.db`. Inspect it with `./scripts/query-buffer.sh`. Bridgekit does not contact, replicate to, or backfill an external Core service.
+SQLite uses the default development path `.data/app.db`. PostgreSQL APP
+Databases receive the same Engine and Client migration history under a
+database-level advisory lock, so concurrent process startup is serialized.
+PostgreSQL schema creation and every Client migration are transactional. The
+read-only Sync operator connection performs no migrations and rejects writes.
+
+Inspect the selected APP Database with the operator CLI or approved read-only
+database tools. Bridgekit does not contact, replicate to, or backfill an
+external Core service.
 
 Back up the configured APP Database while Bridgekit is stopped:
 
 ```bash
 cp .data/app.db .data/app.db.backup.$(date +%Y%m%d-%H%M%S)
 ```
+
+For PostgreSQL, use the deployment's supported `pg_dump` procedure and protect
+the connection credentials and dump with the same operational controls as the
+APP Database.
 
 Pending migrations run at startup. Migration 12 removed obsolete Core shipping metadata while preserving TAR, mapping, and retry records.
 

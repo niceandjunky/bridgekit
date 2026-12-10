@@ -367,6 +367,7 @@ export class AsyncSyncScheduleService {
       now.getTime() + leaseDurationMs,
     ).toISOString();
     return await this.database.transaction(async (transaction) => {
+      await transaction.sync.lockSyncSchedule(processName);
       const schedule = await this.loadSchedule(transaction, processName);
       if (
         schedule === undefined ||

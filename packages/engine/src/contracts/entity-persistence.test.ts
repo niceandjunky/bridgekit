@@ -190,7 +190,7 @@ describe('entity persistence contribution', () => {
     await session.close();
   });
 
-  it('rejects an asynchronous migration session for a Planned driver', async () => {
+  it('runs Client migration history on PostgreSQL', async () => {
     let executed = false;
     const database: AsyncEntityPersistenceSession = {
       dialect: 'postgres',
@@ -204,11 +204,8 @@ describe('entity persistence contribution', () => {
     await expect(runAsyncEntityPersistenceMigrations(
       database,
       createAsyncEntityPersistenceContribution({}),
-    )).rejects.toThrow(
-      'APP Database driver postgres does not yet support asynchronous ' +
-        'entity migrations; the only Current driver is sqlite',
-    );
-    expect(executed).toBe(false);
+    )).resolves.toBeUndefined();
+    expect(executed).toBe(true);
   });
 
   it.each([

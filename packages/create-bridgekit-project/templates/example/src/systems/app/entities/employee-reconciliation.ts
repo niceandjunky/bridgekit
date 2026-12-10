@@ -299,8 +299,16 @@ export async function reconcileEmployeeRecords(
       );
       throw new Error('Reconciliation requires a complete source snapshot');
     }
-    const sourceLogs = selectLatestSyncLogs(database, dependencies, true);
-    const targetLogs = selectLatestSyncLogs(database, dependencies, false);
+    const sourceLogs = await selectLatestSyncLogs(
+      database,
+      dependencies,
+      true,
+    );
+    const targetLogs = await selectLatestSyncLogs(
+      database,
+      dependencies,
+      false,
+    );
     const source = sourceLogs.map((log) =>
       parseEmployeeSyncLog(log, dependencies.recordSchema, matchingRules),
     );
@@ -333,17 +341,17 @@ export async function reconcileEmployeeRecords(
     const desiredMappings = new Map<string, ReconciliationMappingPlan[]>();
 
     const allRecords = [...source, ...target];
-    const sharedPendingIdentities = findSharedPendingIdentities(
+    const sharedPendingIdentities = await findSharedPendingIdentities(
       database,
       dependencies,
       allRecords,
     );
     for (const parsed of allRecords) {
-      if (findMappedIdentity(database, dependencies, parsed.log)) {
+      if (await findMappedIdentity(database, dependencies, parsed.log)) {
         outcomes.set(parsed.log.id, 'MAPPED');
       }
     }
-    reviewMappedAuthorityConflicts(
+    await reviewMappedAuthorityConflicts(
       database,
       dependencies,
       allRecords,
@@ -363,7 +371,7 @@ export async function reconcileEmployeeRecords(
           matchingRules,
         )
       ) {
-        queuePendingGroup(
+        await queuePendingGroup(
           database,
           dependencies,
           component.records,
@@ -382,12 +390,12 @@ export async function reconcileEmployeeRecords(
       if (isUniqueFullMatch) {
         const sourceGroup = group;
         const fullCandidate = candidate;
-        const sourceIdentity = findMappedIdentity(
+        const sourceIdentity = await findMappedIdentity(
           database,
           dependencies,
           sourceGroup.source.log,
         );
-        const targetIdentity = findMappedIdentity(
+        const targetIdentity = await findMappedIdentity(
           database,
           dependencies,
           fullCandidate.target.log,
@@ -398,7 +406,7 @@ export async function reconcileEmployeeRecords(
           targetIdentity &&
           sourceIdentity !== targetIdentity
         ) {
-          queuePendingGroup(
+          await queuePendingGroup(
             database,
             dependencies,
             [sourceGroup.source, fullCandidate.target],
@@ -412,12 +420,12 @@ export async function reconcileEmployeeRecords(
         const internalId =
           sourceIdentity ??
           targetIdentity ??
-          findActiveIdentity(
+          await findActiveIdentity(
             database,
             dependencies,
             sourceGroup.source.log,
           ) ??
-          findActiveIdentity(
+          await findActiveIdentity(
             database,
             dependencies,
             fullCandidate.target.log,
@@ -428,13 +436,13 @@ export async function reconcileEmployeeRecords(
           true,
         );
         const violatesMappedExclusivity =
-          internalId !== undefined && (hasOtherMappedExternalRecord(
+          internalId !== undefined && (await hasOtherMappedExternalRecord(
             database,
             dependencies,
             sourceGroup.source.log,
             internalId,
           ) ||
-          hasOtherMappedExternalRecord(
+          await hasOtherMappedExternalRecord(
             database,
             dependencies,
             fullCandidate.target.log,
@@ -442,7 +450,7 @@ export async function reconcileEmployeeRecords(
           ));
 
         if (violatesMappedExclusivity) {
-          queuePendingGroup(
+          await queuePendingGroup(
             database,
             dependencies,
             [sourceGroup.source, fullCandidate.target],
@@ -470,7 +478,7 @@ export async function reconcileEmployeeRecords(
         continue;
       }
 
-      queuePendingGroup(
+      await queuePendingGroup(
         database,
         dependencies,
         component.records,
@@ -480,7 +488,7 @@ export async function reconcileEmployeeRecords(
       );
     }
 
-    queuePendingGroup(
+    await queuePendingGroup(
       database,
       dependencies,
       allRecords.filter(({ log }) =>
@@ -495,7 +503,7 @@ export async function reconcileEmployeeRecords(
       if (!outcomes.has(parsed.log.id)) {
         const sourceIdentity =
           parsed.log.system_id === dependencies.sourceSystemId
-            ? findLegacyEmployeeIdentity(
+            ? await findLegacyEmployeeIdentity(
                 database,
                 dependencies,
                 parsed.log,
@@ -503,10 +511,10 @@ export async function reconcileEmployeeRecords(
               )
             : undefined;
         const internalId =
-          findUnmappedIdentity(database, dependencies, parsed.log) ??
+          await findUnmappedIdentity(database, dependencies, parsed.log) ??
           (
             parsed.log.system_id === dependencies.sourceSystemId
-              ? database.sync.findReconciliationIdentity(
+              ? await database.sync.findReconciliationIdentity(
                   dependencies.entityId,
                   parsed.log,
                   'ARCHIVED',
@@ -719,7 +727,7 @@ export function createEmployeeReconciliationContribution(
         const employeeId = stringValue(parsed.record.employeeId);
         const internalId = employeeId === undefined
           ? undefined
-          : findActiveIdentity(database, dependencies, parsed.log);
+          : await findActiveIdentity(database, dependencies, parsed.log);
         if (internalId !== undefined && employeeId !== undefined) {
           await employeeRepository.update(
             internalId,
@@ -753,7 +761,7 @@ export function createEmployeeReconciliationContribution(
           if (
             mapping.log.system_id === dependencies.sourceSystemId &&
             mapping.state === 'MAPPED' &&
-            findActiveIdentity(
+            await findActiveIdentity(
               database,
               dependencies,
               mapping.log,
@@ -776,7 +784,7 @@ export function createEmployeeReconciliationContribution(
       }
 
       for (const parsed of source) {
-        const internalId = findActiveIdentity(
+        const internalId = await findActiveIdentity(
           database,
           dependencies,
           parsed.log,
@@ -786,7 +794,7 @@ export function createEmployeeReconciliationContribution(
             `No canonical identity resolved for HR record ${parsed.log.external_id}`,
           );
         }
-        employeeRepository.updateCanonicalProjection(
+        await employeeRepository.updateCanonicalProjection(
           internalId,
           parsed.desiredProjection,
         );
@@ -818,7 +826,7 @@ export function createEmployeeReconciliationContribution(
         outcomes,
       );
 
-      const policySatisfied = validateSyncPolicy(
+      const policySatisfied = await validateSyncPolicy(
         dependencies.syncPolicy,
         allRecords,
         outcomes,
@@ -864,12 +872,12 @@ export function createEmployeeReconciliationContribution(
       });
 }
 
-function selectLatestSyncLogs(
+async function selectLatestSyncLogs(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   source: boolean,
-): PersistedSyncLog[] {
-  return database.sync.listLatestSyncLogs(
+): Promise<PersistedSyncLog[]> {
+  return await database.sync.listLatestSyncLogs(
     source ? dependencies.sourceSystemId : dependencies.targetSystemId,
     dependencies.entityId,
   );
@@ -918,7 +926,7 @@ function removeBlankIdentityValues(
   return record;
 }
 
-function reviewMappedAuthorityConflicts(
+async function reviewMappedAuthorityConflicts(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   records: readonly ParsedSyncLog[],
@@ -926,10 +934,14 @@ function reviewMappedAuthorityConflicts(
   outcomes: Map<string, ReconciliationState>,
   desiredMappings: Map<string, ReconciliationMappingPlan[]>,
   sharedPendingIdentities: ReadonlySet<string>,
-): void {
+): Promise<void> {
   const recordsByIdentity = new Map<string, ParsedSyncLog[]>();
   for (const parsed of records) {
-    const identity = findMappedIdentity(database, dependencies, parsed.log);
+    const identity = await findMappedIdentity(
+      database,
+      dependencies,
+      parsed.log,
+    );
     if (identity === undefined) {
       continue;
     }
@@ -939,7 +951,7 @@ function reviewMappedAuthorityConflicts(
   }
   for (const group of recordsByIdentity.values()) {
     if (group.length > 1 && hasIdentityConflict(group, rules)) {
-      queuePendingGroup(
+      await queuePendingGroup(
         database,
         dependencies,
         group,
@@ -951,20 +963,20 @@ function reviewMappedAuthorityConflicts(
   }
 }
 
-function queuePendingGroup(
+async function queuePendingGroup(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
   desiredMappings: Map<string, ReconciliationMappingPlan[]>,
   sharedPendingIdentities: ReadonlySet<string>,
-): void {
+): Promise<void> {
   for (const parsed of records) {
-    if (!findMappedIdentity(database, dependencies, parsed.log)) {
+    if (!await findMappedIdentity(database, dependencies, parsed.log)) {
       const activeIdentity =
-        findActiveIdentity(database, dependencies, parsed.log);
+        await findActiveIdentity(database, dependencies, parsed.log);
       const pendingIdentity =
-        database.sync.findReconciliationIdentity(
+        await database.sync.findReconciliationIdentity(
           dependencies.entityId,
           parsed.log,
           'PENDING_MANUAL_REVIEW',
@@ -987,14 +999,14 @@ function queuePendingGroup(
   }
 }
 
-function findSharedPendingIdentities(
+async function findSharedPendingIdentities(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   records: readonly ParsedSyncLog[],
-): ReadonlySet<string> {
+): Promise<ReadonlySet<string>> {
   const usageCounts = new Map<string, number>();
   for (const { log } of records) {
-    const identity = database.sync.findReconciliationIdentity(
+    const identity = await database.sync.findReconciliationIdentity(
       dependencies.entityId,
       log,
       'PENDING_MANUAL_REVIEW',
@@ -1149,23 +1161,25 @@ function createIdentityPlan(
   };
 }
 
-function findLegacyEmployeeIdentity(
+async function findLegacyEmployeeIdentity(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   record: Record<string, unknown>,
-): string | undefined {
+): Promise<string | undefined> {
   const aliases = [...new Set([
     stringValue(record.legacyEmployeeId),
     stringValue(record.employeeId),
   ])].filter((alias): alias is string => alias !== undefined);
-  return aliases
-    .map((externalId) => findActiveIdentity(
+  for (const externalId of aliases) {
+    const identity = await findActiveIdentity(
       database,
       dependencies,
       { ...log, external_id: externalId },
-    ))
-    .find((identity) => identity !== undefined);
+    );
+    if (identity !== undefined) return identity;
+  }
+  return undefined;
 }
 
 async function resolveIdentityPlan(
@@ -1184,24 +1198,24 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function findActiveIdentity(
+async function findActiveIdentity(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
-): string | undefined {
-  return database.sync.findReconciliationIdentity(
+): Promise<string | undefined> {
+  return await database.sync.findReconciliationIdentity(
     dependencies.entityId,
     log,
     'ACTIVE',
   );
 }
 
-function findUnmappedIdentity(
+async function findUnmappedIdentity(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
-): string | undefined {
-  return database.sync.findReconciliationIdentity(
+): Promise<string | undefined> {
+  return await database.sync.findReconciliationIdentity(
     dependencies.entityId,
     log,
     'UNMAPPED',
@@ -1230,13 +1244,13 @@ function archiveSupersededReconciliationMappings(
   };
 }
 
-function validateSyncPolicy(
+async function validateSyncPolicy(
   policy: ReconciliationSyncPolicy | undefined,
   records: ParsedSyncLog[],
   outcomes: Map<string, ReconciliationState>,
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
-): boolean {
+): Promise<boolean> {
   const fullCoverage = policy?.fullCoverage ?? true;
   const exclusive = policy?.exclusive ?? true;
   const coverageSatisfied = !fullCoverage ||
@@ -1246,7 +1260,9 @@ function validateSyncPolicy(
       )
       .every((parsed) => outcomes.get(parsed.log.id) === 'MAPPED');
   const exclusiveViolations = exclusive
-    ? database.sync.countExclusiveMappingViolations(dependencies.entityId)
+    ? await database.sync.countExclusiveMappingViolations(
+        dependencies.entityId,
+      )
     : 0;
 
   const targetCovered = !exclusive ||
@@ -1259,25 +1275,25 @@ function validateSyncPolicy(
   return coverageSatisfied && targetCovered && exclusiveViolations === 0;
 }
 
-function findMappedIdentity(
+async function findMappedIdentity(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
-): string | undefined {
-  return database.sync.findReconciliationIdentity(
+): Promise<string | undefined> {
+  return await database.sync.findReconciliationIdentity(
     dependencies.entityId,
     log,
     'MAPPED',
   );
 }
 
-function hasOtherMappedExternalRecord(
+async function hasOtherMappedExternalRecord(
   database: EmployeeReconciliationDatabase,
   dependencies: ReconciliationProcessDependencies,
   log: PersistedSyncLog,
   internalId: string,
-): boolean {
-  return database.sync.hasOtherMappedExternalRecord(
+): Promise<boolean> {
+  return await database.sync.hasOtherMappedExternalRecord(
     dependencies.entityId,
     log,
     internalId,

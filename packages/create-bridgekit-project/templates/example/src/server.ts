@@ -13,6 +13,9 @@ import {
 import type {
   SyncScheduleDefinition,
 } from '@niceandjunky/bridgekit-engine';
+import {
+  createDatabaseAdapter,
+} from '@niceandjunky/bridgekit-baseline';
 
 export {
   createEngine,
@@ -59,6 +62,8 @@ export async function main(
     },
     hmacVerify: parsedEnvironment.HMAC_VERIFY === 'true',
     syncSchedules: options.syncSchedules ?? bridgekitSyncSchedules,
+    appDatabaseSessionFactory: createDatabaseAdapter,
+    appDatabaseSessionModule: '@niceandjunky/bridgekit-baseline',
   });
   let removeSignalHandlers = (): void => {};
 
