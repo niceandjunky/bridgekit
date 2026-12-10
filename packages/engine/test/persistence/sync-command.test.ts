@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { defineSyncPersistenceContribution } from '../../src/contracts/sync-persistence.js';
+import type {
+  AsyncEntityPersistenceDatabase,
+} from '../../src/contracts/entity-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  createPostgresSyncPersistence,
+} from '../../src/persistence/postgres-sync-persistence.js';
 
 const databases: DatabaseConnection[] = [];
 
@@ -14,6 +20,80 @@ afterEach(() => {
 });
 
 describe('Sync persistence commands', () => {
+  it('rejects an incomplete remote Sync Action set before publication',
+    async () => {
+      const execute = vi.fn(async () => ({
+        rows: [],
+        affectedRows: 1,
+      }));
+      const persistence = createPostgresSyncPersistence({ execute });
+
+      await expect(persistence.completeTriggerProcessing({
+        transactionId: 'sync-trigger',
+        mappings: [],
+        desires: [],
+        actions: [{
+          actionIndex: 0,
+          targetSystem: 'fulfillment',
+          transformedPayload: { orderId: 'order-1' },
+          operation: 'fulfillment.createOrder',
+          dependencyActionIndexes: [1],
+        }],
+      })).rejects.toThrow(/depends on missing Action/u);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+  it.each(['postgres', 'mysql', 'mariadb'] as const)(
+    'prioritizes the %s Bootstrap gate over disabled intent',
+    async () => {
+      const database: AsyncEntityPersistenceDatabase = {
+        execute: async (sql) => {
+          if (sql.includes('SELECT * FROM sync_schedules')) {
+            return {
+              rows: [{
+                process_name: 'orders-to-fulfillment',
+                source_system: 'orders',
+                event_type: 'orders-sync',
+                bootstrap_policy: 'required-once',
+                recurrence: '{"type":"hourly","minute":0}',
+                time_zone: 'UTC',
+                enabled: 0,
+                next_due_at: new Date('2026-01-10T11:00:00.000Z'),
+                last_occurrence_at: null,
+                active_run_id: null,
+                bootstrap_was_enabled: null,
+                revision: 0,
+              }],
+              affectedRows: 0,
+            };
+          }
+          if (sql.includes('SELECT status FROM sync_bootstrap_runs')) {
+            return {
+              rows: [{ status: 'AWAITING_START' }],
+              affectedRows: 0,
+            };
+          }
+          if (sql.includes('SELECT bootstrap_policy FROM sync_schedules')) {
+            return {
+              rows: [{ bootstrap_policy: 'required-once' }],
+              affectedRows: 0,
+            };
+          }
+          return { rows: [], affectedRows: 0 };
+        },
+      };
+      const persistence = createPostgresSyncPersistence(database);
+
+      await expect(persistence.requestManualSyncRun({
+        processName: 'orders-to-fulfillment',
+        requestedAt: new Date('2026-01-10T10:30:00.000Z'),
+      })).resolves.toMatchObject({
+        accepted: false,
+        reason: 'BOOTSTRAP_REQUIRED',
+      });
+    },
+  );
+
   it('registers contributions only during construction', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);

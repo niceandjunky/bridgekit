@@ -7,8 +7,18 @@ import {
   initializeDatabase,
   openSyncPersistence,
 } from '../../src/persistence/database.js';
-import type { DatabaseConnection } from '../../src/persistence/database.js';
+import type {
+  AsyncAppPersistence,
+  DatabaseConnection,
+} from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
+import { AsyncSyncScheduleService } from '../../src/sync/async-schedule.js';
+import {
+  createPostgresSyncPersistence,
+} from '../../src/persistence/postgres-sync-persistence.js';
+import type {
+  AsyncEntityPersistenceDatabase,
+} from '../../src/contracts/entity-persistence.js';
 import { SyncBootstrapOperatorService } from '../../src/sync/bootstrap-operator.js';
 import type {
   SyncClaimProcessResult,
@@ -103,6 +113,181 @@ async function publishProcessingEvidence(
 }
 
 describe('SyncScheduleService', () => {
+  it('recomputes a remote schedule occurrence on recurrence revision',
+    async () => {
+      const schedule = {
+        process_name: 'remote-recurrence',
+        source_system: 'source',
+        event_type: 'sync',
+        bootstrap_policy: 'none' as const,
+        recurrence: '{"type":"daily","localTime":"01:00"}',
+        time_zone: 'UTC',
+        enabled: 1,
+        next_due_at: new Date('2026-01-11T01:00:00.000Z'),
+        last_occurrence_at: null,
+        active_run_id: null,
+        revision: 0,
+      };
+      const database: AsyncEntityPersistenceDatabase = {
+        execute: async (sql, parameters = []) => {
+          if (sql.includes('SELECT * FROM sync_schedules')) {
+            return { rows: [{ ...schedule }], affectedRows: 0 };
+          }
+          if (sql.includes('SELECT status FROM sync_bootstrap_runs')) {
+            return { rows: [], affectedRows: 0 };
+          }
+          if (sql.includes('SELECT bootstrap_policy FROM sync_schedules')) {
+            return {
+              rows: [{ bootstrap_policy: schedule.bootstrap_policy }],
+              affectedRows: 0,
+            };
+          }
+          if (sql.includes('SELECT 1 AS present FROM sync_bootstrap_runs')) {
+            return { rows: [], affectedRows: 0 };
+          }
+          if (sql.startsWith('\n        UPDATE sync_schedules')) {
+            schedule.recurrence = String(parameters[0]);
+            schedule.time_zone = String(parameters[1]);
+            schedule.next_due_at = new Date(String(parameters[2]));
+            schedule.revision += 1;
+            return { rows: [], affectedRows: 1 };
+          }
+          return { rows: [], affectedRows: 1 };
+        },
+      };
+      const persistence = createPostgresSyncPersistence(database);
+      const before = await persistence.inspectSyncSchedule({
+        processName: 'remote-recurrence',
+      });
+
+      const after = await persistence.updateSyncScheduleRecurrence({
+        processName: 'remote-recurrence',
+        expectedRevision: before.revision,
+        recurrence: { type: 'hourly', minute: 30 },
+        timeZone: 'UTC',
+        now: new Date('2026-01-10T10:05:00.000Z'),
+      });
+
+      expect(after).toMatchObject({
+        nextDueAt: '2026-01-10T10:30:00.000Z',
+      });
+      expect(after.revision).not.toBe(before.revision);
+    });
+
+  it('preserves a remote schedule revision when enablement is unchanged',
+    async () => {
+      const schedule = {
+        process_name: 'remote-enable',
+        source_system: 'source',
+        event_type: 'sync',
+        bootstrap_policy: 'none' as const,
+        recurrence: '{"type":"hourly","minute":0}',
+        time_zone: 'UTC',
+        enabled: 1,
+        next_due_at: new Date('2026-01-10T09:00:00.000Z'),
+        last_occurrence_at: null,
+        active_run_id: null,
+        bootstrap_was_enabled: null,
+        revision: 2,
+      };
+      const database: AsyncEntityPersistenceDatabase = {
+        execute: async (sql, parameters = []) => {
+          if (sql.includes('SELECT * FROM sync_schedules')) {
+            return { rows: [{ ...schedule }], affectedRows: 0 };
+          }
+          if (sql.includes('SELECT status FROM sync_bootstrap_runs')) {
+            return { rows: [], affectedRows: 0 };
+          }
+          if (sql.includes('SELECT bootstrap_policy FROM sync_schedules')) {
+            return {
+              rows: [{ bootstrap_policy: schedule.bootstrap_policy }],
+              affectedRows: 0,
+            };
+          }
+          if (sql.includes('SELECT 1 AS present FROM sync_bootstrap_runs')) {
+            return { rows: [], affectedRows: 0 };
+          }
+          if (sql.includes('UPDATE sync_schedules')) {
+            if (sql.includes('next_due_at =')) {
+              schedule.next_due_at = new Date(String(parameters[0]));
+            } else if (sql.includes('revision = revision +')) {
+              schedule.revision += Number(parameters[2]);
+            }
+            return { rows: [], affectedRows: 1 };
+          }
+          return { rows: [], affectedRows: 1 };
+        },
+      };
+      const persistence = createPostgresSyncPersistence(database);
+      const before = await persistence.inspectSyncSchedule({
+        processName: 'remote-enable',
+      });
+
+      const enabled = await persistence.enableSyncSchedule({
+        processName: 'remote-enable',
+        now: new Date('2026-01-10T10:30:00.000Z'),
+      });
+
+      expect(enabled).toMatchObject({
+        revision: before.revision,
+        nextDueAt: '2026-01-10T11:00:00.000Z',
+      });
+    });
+
+  it.each([
+    ['postgres', new Date('2026-01-10T02:00:00.000Z')],
+    ['mysql', '2026-01-10 02:00:00.000000'],
+    ['mariadb', '2026-01-10 02:00:00.000000'],
+  ] as const)(
+    'keeps a future schedule idle with %s-native timestamps',
+    async (driver, nextDueAt) => {
+      const schedule = {
+        process_name: 'native-dates',
+        source_system: 'source',
+        event_type: 'sync',
+        recurrence: '{"type":"hourly","minute":0}',
+        time_zone: 'UTC',
+        bootstrap_policy: 'none',
+        enabled: 1,
+        next_due_at: nextDueAt,
+        last_occurrence_at: null,
+        active_run_id: null,
+        revision: 0,
+      };
+      const database = {
+        driver,
+        sync: {
+          getLatestBootstrapRun: async () => undefined,
+          isBootstrapRequired: async () => false,
+          lockSyncSchedule: async () => undefined,
+        },
+        transaction: async (
+          operation: (transaction: unknown) => Promise<unknown>,
+        ) => operation(database),
+        execute: async (sql: string) =>
+          sql.includes('FROM sync_schedules')
+            ? { rows: [schedule], affectedRows: 0 }
+            : { rows: [], affectedRows: 1 },
+      } as unknown as AsyncAppPersistence;
+
+      await expect(new AsyncSyncScheduleService(database).advance({
+        processName: 'native-dates',
+        sourceSystem: 'source',
+        eventType: 'sync',
+        bootstrapPolicy: 'none',
+        recurrence: { type: 'hourly', minute: 0 },
+        timeZone: 'UTC',
+      }, {
+        owner: 'worker',
+        now: new Date('2026-01-10T01:30:00.000Z'),
+        processClaim: vi.fn(),
+      })).resolves.toEqual({
+        status: 'IDLE',
+        processName: 'native-dates',
+      });
+    },
+  );
+
   it('rejects unsupported Bootstrap Policies', () => {
     expect(() => syncScheduleDefinitionSchema.parse({
       processName: 'policy-validation',
