@@ -14,7 +14,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  database-contract:
+    uses: ./.github/workflows/database-contract.yml
+
   release:
+    needs: database-contract
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.release.draft == false &&

@@ -214,7 +214,7 @@ async function executeMysql<Row extends DatabaseRow>(
   try {
     const [result, fields] = await connection.execute(
       sql,
-      parameters.map(normalizeDatabaseParameter),
+      parameters.map(normalizeMysqlParameter),
     );
     if (Array.isArray(result)) {
       return {
@@ -230,6 +230,13 @@ async function executeMysql<Row extends DatabaseRow>(
   } catch (error) {
     throw classifyMysqlError(error, sql);
   }
+}
+
+function normalizeMysqlParameter(value: unknown): unknown {
+  if (value instanceof Date) {
+    return value.toISOString().replace('T', ' ').replace('Z', '');
+  }
+  return normalizeDatabaseParameter(value);
 }
 
 function normalizeMysqlRow(

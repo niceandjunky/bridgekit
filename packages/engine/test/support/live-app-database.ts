@@ -5,6 +5,7 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import {
   openAsyncAppPersistence,
+  openSyncPersistence,
   type AppPersistenceOptions,
 } from '../../src/persistence/database.js';
 
@@ -76,5 +77,21 @@ export async function openTestAppPersistence(
           sessionFactory: createDatabaseAdapter,
         }),
     ...options,
+  });
+}
+
+export async function openTestReadOnlySyncPersistence(
+  testCase: TestAppDatabaseCase,
+) {
+  return openSyncPersistence({
+    driver: testCase.driver,
+    connection: testCase.connection,
+    readonly: true,
+    ...(testCase.databaseConfiguration === undefined
+      ? {}
+      : {
+          databaseConfiguration: testCase.databaseConfiguration,
+          sessionFactory: createDatabaseAdapter,
+        }),
   });
 }
