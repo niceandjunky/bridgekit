@@ -31,3 +31,7 @@ export {
   openAsyncAppPersistence,
   openSyncPersistence,
 } from './app-persistence.js';
+export {
+  initializeAppPersistence,
+  openReadOnlySyncBootstrapInspection,
+} from './app-persistence-compatibility.js';

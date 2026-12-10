@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'crypto';
-import type { DatabaseConnection } from '../persistence/database.js';
+import type {
+  AppPersistence,
+  PersistenceStatement,
+} from '../persistence/app-persistence-contract.js';
 import {
   syncScheduleDefinitionSchema,
   type SyncRecurrence,
@@ -53,8 +56,14 @@ interface SyncScheduleClaimOptions {
   leaseDurationMs?: number;
 }
 
+interface SynchronousScheduleDatabase extends AppPersistence {
+  prepare(sql: string): PersistenceStatement;
+}
+
 export class SyncScheduleService {
-  public constructor(private readonly database: DatabaseConnection) {}
+  public constructor(
+    private readonly database: SynchronousScheduleDatabase,
+  ) {}
 
   public register(
     input: SyncScheduleDefinition,

@@ -704,6 +704,7 @@ describe('architecture boundaries', () => {
     const modulesByPath = new Map(
       enginePackageModules.map((module) => [module.relativePath, module]),
     );
+    const graph = localImportGraph(enginePackageModules);
     const contract = modulesByPath.get(
       'persistence/app-persistence-contract.ts',
     );
@@ -713,6 +714,10 @@ describe('architecture boundaries', () => {
     const sqliteAdapter = modulesByPath.get(
       'persistence/sqlite-app-persistence.ts',
     );
+    const compatibility = modulesByPath.get(
+      'persistence/app-persistence-compatibility.ts',
+    );
+    const facade = modulesByPath.get('persistence/database.ts');
     const dialectAdapters = [
       'persistence/sqlite-app-persistence.ts',
       'persistence/postgres-app-persistence.ts',
@@ -726,14 +731,49 @@ describe('architecture boundaries', () => {
     expect(sqliteAdapter?.imports).not.toContain('./app-persistence.js');
     expect(dialectAdapters.flatMap((relativePath) =>
       modulesByPath.get(relativePath)?.imports.filter(
-        (specifier) => specifier === './app-persistence.js',
+        (specifier) =>
+          specifier === './app-persistence.js' ||
+          specifier === './app-persistence-compatibility.js' ||
+          specifier === './database.js',
       ) ?? [],
     )).toEqual([]);
-    expect(
-      composition?.imports.filter((specifier) =>
-        specifier.includes('app-persistence.js')
-        && specifier !== './app-persistence-contract.js'),
-    ).not.toEqual([]);
+    expect(composition?.imports).toEqual(expect.arrayContaining([
+      './app-persistence-contract.js',
+      './postgres-app-persistence.js',
+      './mysql-app-persistence.js',
+      './sqlite-app-persistence.js',
+    ]));
+
+    const contractReachable = reachableModules(
+      contract?.relativePath ?? '',
+      graph,
+    );
+    const adapterReachable = dialectAdapters.flatMap((relativePath) =>
+      reachableModules(relativePath, graph),
+    );
+    const compositionReachable = reachableModules(
+      composition?.relativePath ?? '',
+      graph,
+    );
+    const upperLayers = [
+      composition?.relativePath,
+      compatibility?.relativePath,
+      facade?.relativePath,
+    ].filter((entry): entry is string => entry !== undefined);
+    const topLayers = [
+      compatibility?.relativePath,
+      facade?.relativePath,
+    ].filter((entry): entry is string => entry !== undefined);
+
+    expect(contractReachable.filter((relativePath) =>
+      [...dialectAdapters, ...upperLayers].includes(relativePath),
+    )).toEqual([]);
+    expect(adapterReachable.filter((relativePath) =>
+      upperLayers.includes(relativePath),
+    )).toEqual([]);
+    expect(compositionReachable.filter((relativePath) =>
+      topLayers.includes(relativePath),
+    )).toEqual([]);
   });
 
   it('keeps APP persistence contracts dialect-neutral', () => {
