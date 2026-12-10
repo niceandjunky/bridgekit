@@ -69,6 +69,33 @@ export type SystemConnectionAvailability = Readonly<Record<
   | { status: 'unavailable'; error: string }
 >>;
 
+export interface DatabaseAdapterTransaction {
+  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
+}
+
+export interface DatabaseAdapterSession
+  extends DatabaseAdapterTransaction {
+  readonly dialect: DatabaseConnectionType;
+  transaction<Result>(
+    operation: (transaction: DatabaseAdapterTransaction) => Promise<Result>,
+  ): Promise<Result>;
+  readonlyTransaction?<Result>(
+    operation: (transaction: DatabaseAdapterTransaction) => Promise<Result>,
+  ): Promise<Result>;
+  health(): Promise<{
+    dialect: DatabaseConnectionType;
+    healthy: true;
+  }>;
+  close(): Promise<void>;
+}
+
+export type DatabaseAdapterSessionFactory = (
+  connection: DatabaseSystemConnection,
+) => Promise<DatabaseAdapterSession>;
+
 const sqliteConnectionSchema = z.object({
   type: z.literal('sqlite'),
   connectionString: z.string().trim().min(1),
@@ -194,6 +221,7 @@ export interface ActionDeliveryDriver {
 export interface ActionDeliveryDriverFactoryContext {
   connection: SystemConnection;
   mockOutbound: boolean;
+  databaseSession?: DatabaseAdapterSession;
 }
 
 export type ActionDeliveryDriverFactory = (
@@ -245,6 +273,7 @@ export function createActionDeliveryDriverRegistry(
   contributions: readonly ActionDeliveryDriverContribution[],
   systemConnections: SystemConnections,
   mockOutbound = false,
+  databaseSessions: Readonly<Record<string, DatabaseAdapterSession>> = {},
 ): ActionDeliveryDriverRegistry {
   const registry = new ActionDeliveryDriverRegistry();
   const missingConfigurationFailures = new Map<string, {
@@ -279,7 +308,21 @@ export function createActionDeliveryDriverRegistry(
         });
         continue;
     }
-    const driver = contribution.factory({ connection, mockOutbound });
+    const databaseSession = connection.type === 'api'
+      ? undefined
+      : databaseSessions[contribution.system];
+    if (
+      !mockOutbound
+      && connection.type !== 'api'
+      && databaseSession === undefined
+    ) {
+      continue;
+    }
+    const driver = contribution.factory({
+      connection,
+      mockOutbound,
+      ...(databaseSession === undefined ? {} : { databaseSession }),
+    });
     if (typeof driver.deliver !== 'function') {
       throw new Error(
         `Driver ${contribution.name} factory must return an Action Delivery Driver`,

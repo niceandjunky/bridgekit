@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
 import { LearningSqliteDriver } from './learning-sqlite-driver.js';
 
 describe('LearningSqliteDriver', () => {
@@ -86,6 +87,44 @@ describe('LearningSqliteDriver', () => {
       managerId: 'learning-manager-9',
       active: 1,
     });
+  });
+
+  it('executes Client-owned SQL through a normalized Database Session', async () => {
+    const databaseSession = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString,
+    });
+    const driver = new LearningSqliteDriver({
+      connectionString,
+      databaseSession,
+    });
+
+    try {
+      await expect(driver.deliver({
+        targetSystem: 'learning',
+        operation: 'learning.createEmployee',
+        payload: {
+          employeeId: 'employee-session',
+          firstName: 'Avery',
+          lastName: 'Stone',
+          email: 'session@example.test',
+        },
+        idempotencyKey: 'transaction-session#0',
+      })).resolves.toMatchObject({
+        status: 'success',
+        externalId: '1',
+        transportMetadata: {
+          transport: 'sqlite',
+          changes: 1,
+        },
+      });
+    } finally {
+      await databaseSession.close();
+    }
+
+    expect(fixture.prepare(
+      'SELECT employeeId FROM employees WHERE id = 1',
+    ).get()).toEqual({ employeeId: 'employee-session' });
   });
 
   it('creates an employee when the business employeeId is omitted', async () => {

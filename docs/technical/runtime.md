@@ -27,7 +27,7 @@ Treat changes to launch-environment loading as one contract covering the root
 `dev` and `start` scripts and the Client Project `sync` script. Use the
 [Sync CLI reference](./cli-commands.md) for its canonical command and behavior.
 
-Bootstrap validates the system registry, synchronization policies, System Connections, and host entity-persistence contribution. It runs engine migrations first, then applies host entity migrations in declared dependency order, and validates registry-to-schema compatibility before external connections or workers initialize. External HR and Learning connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available.
+Bootstrap validates the system registry, synchronization policies, System Connections, and host entity-persistence contribution. It runs engine migrations first, then applies host entity migrations in declared dependency order, and validates registry-to-schema compatibility before external connections or workers initialize. External System connections are optional. Missing connections are valid at startup; Action Delivery fails explicitly until the destination System Connection and matching Action Delivery Driver are available. Configured external database destinations are opened through the supplied Database Adapter factory and health-checked without making an external database failure fatal to an otherwise valid Engine.
 
 **Current:** the Engine package exposes one construction/start/stop lifecycle:
 
@@ -89,6 +89,15 @@ password. `postgresql` normalizes to `postgres`. Remote database configuration
 also accepts typed TLS and pool policies; URL parameters cannot override those
 policies. The default pool is 5 connections, 5000 ms for acquisition, and
 30000 ms for idle closure per long-lived process or worker.
+
+External database connections use the same normalized Database Session
+contract as the APP Database, including dialect identity, asynchronous
+execution and transactions, normalized health, and explicit close. The Engine
+holds long-lived external sessions for lifecycle health and shutdown; isolated
+workers open and close their own sessions for each run. Database Driver
+factories receive a normalized session rather than a vendor client, and
+Client-owned Drivers remain the only external boundary that contributes
+System-specific SQL.
 
 The private local runtime maps environment variables at startup. Start from
 `.env.example` and supply:
@@ -496,12 +505,15 @@ The delivery worker claims durable Actions independently and owns each attempt a
   configuration fields, and a Driver factory. Bootstrap resolves the configured
   binding and constructs the registry; isolated delivery workers reconstruct it
   from the host contribution module and generic System Connection records.
+  Database factories receive the health-checked session for that System.
 - Isolated Action Delivery worker data explicitly carries validated System
   Connections, Driver contribution modules, operation contracts, retry policy,
   and Mock Outbound Mode. Missing or malformed Driver contribution data fails
   before an Action is claimed.
 - Learning API and SQLite Driver factories are Client Project registrations;
   their credentials and paths are carried only as generic System Connections.
+  The SQLite Driver receives the normalized Database Session from Engine
+  composition and does not receive a raw vendor connection object.
 - The same registered operation contract validates the durable Driver input before transport dispatch, including inside isolated workers. Unregistered operations and invalid driver payloads produce terminal contract Results.
 - Drivers return transport-neutral success, retryable failure, or terminal failure outcomes; HTTP details remain optional transport metadata.
 - Unconfigured System Connections and unsupported driver capabilities produce explicit terminal Results.
@@ -525,7 +537,12 @@ include the initial attempt; a value of `3` permits at most two retries.
 
 ## Offline outbound mode
 
-After an Action is durable, `MOCK_OUTBOUND=true` skips the external Learning call and records a simulated successful Result. It does not bypass validation, Action construction, mapping behavior, or persistence.
+After an Action is durable, `MOCK_OUTBOUND=true` skips external HTTP and
+database interaction and records a simulated successful Result. External
+database configuration and Driver contributions are still validated, but
+Engine startup and isolated workers do not construct a Database Adapter or
+open a socket. Mock mode does not bypass validation, Action construction,
+mapping behavior, or APP persistence.
 
 ## Cleanup
 
@@ -538,7 +555,11 @@ still participate in matching.
 
 ## Shutdown and failures
 
-On `SIGINT` or `SIGTERM`, Bridgekit closes Fastify, stops Bree, and closes the APP Database. Worker failures are isolated from the HTTP process; startup and cleanup failures are surfaced explicitly.
+On `SIGINT` or `SIGTERM`, Bridgekit closes Fastify, stops Bree, closes
+external System Database Sessions, and closes the APP Database. Failed
+bootstrap cleanup also closes every external session opened by that attempt.
+Worker failures are isolated from the HTTP process; startup and cleanup
+failures are surfaced explicitly.
 
 ## Run
 

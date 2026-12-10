@@ -28,12 +28,17 @@ export const learningActionDeliveryDriverContributions = [
     system: 'learning',
     connectionType: 'sqlite',
     requiredRuntimeConfiguration: ['connectionString'],
-    factory: ({ connection }) => {
+    factory: ({ connection, databaseSession, mockOutbound }) => {
       if (connection.type !== 'sqlite') {
         throw new Error('Learning SQLite Driver requires a sqlite connection');
       }
+      if (!mockOutbound && databaseSession === undefined) {
+        throw new Error('Learning SQLite Driver requires a Database Session');
+      }
       return new LearningSqliteDriver({
         connectionString: connection.connectionString,
+        mockOutbound,
+        ...(databaseSession === undefined ? {} : { databaseSession }),
       });
     },
   },

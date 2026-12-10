@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Bree from 'bree';
-import Database from 'better-sqlite3';
 import type {
   RegistryConfiguration,
 } from './contracts/contract-types.js';
@@ -16,8 +15,6 @@ import {
 } from './contracts/host-contribution.js';
 import {
   createActionDeliveryDriverRegistry,
-  type SystemConnection,
-  type SystemConnectionAvailability,
 } from './contracts/action-delivery-driver.js';
 import {
   ActionOperationRegistry,
@@ -40,6 +37,13 @@ import {
   createEngineWorkerJobs,
   engineWorkerRoot,
 } from './worker-jobs.js';
+import {
+  closeExternalSystemConnections,
+  externalDatabaseSessions,
+  externalSystemConnectionAvailability,
+  initializeExternalSystemConnections,
+  type ExternalSystemConnectionState,
+} from './external-system-connections.js';
 
 export interface EngineBootstrapContext {
   database: DatabaseConnection | AsyncAppPersistence;
@@ -65,12 +69,6 @@ export function createEngineScheduler(
     start: bree.start.bind(bree),
     stop: bree.stop.bind(bree),
   };
-}
-
-interface SystemConnectionState {
-  status: 'connected' | 'unavailable';
-  connection?: unknown;
-  error?: string;
 }
 
 export async function bootstrapEngine(
@@ -114,13 +112,6 @@ export async function bootstrapEngine(
     ?? contribution.syncSchedules
     ?? [];
   await validateScheduleModules(syncSchedules, contribution);
-  const driverRegistry = createActionDeliveryDriverRegistry(
-    contribution.drivers,
-    configuration.systemConnections,
-    configuration.policy.mockOutbound,
-  );
-  void driverRegistry;
-
   let database: DatabaseConnection | AsyncAppPersistence | undefined;
   try {
     const entityPersistence =
@@ -146,9 +137,25 @@ export async function bootstrapEngine(
     throw bootstrapError(3, 'APP database initialization', error);
   }
 
-  const connections = initializeSystemConnections(
+  const connections = await initializeExternalSystemConnections(
     configuration.systemConnections,
+    {
+      mockOutbound: configuration.policy.mockOutbound,
+      sessionFactory: appDatabaseSessionFactory,
+      sessionModule: appDatabaseSessionModule,
+    },
   );
+  try {
+    createActionDeliveryDriverRegistry(
+      contribution.drivers,
+      configuration.systemConnections,
+      configuration.policy.mockOutbound,
+      externalDatabaseSessions(connections),
+    );
+  } catch (error) {
+    await cleanupFailedBootstrap(database, connections);
+    throw bootstrapError(4, 'Driver registry initialization', error);
+  }
   const moduleReference = contribution.contributionModule;
   const processingModuleRequired =
     contributionRequiresProcessingModule(contribution);
@@ -158,7 +165,8 @@ export async function bootstrapEngine(
     systemConnections: configuration.systemConnections,
     policy: configuration.policy,
     operationContracts: operationRegistry.serialize(),
-    systemConnectionAvailability: connectionAvailability(connections),
+    systemConnectionAvailability:
+      externalSystemConnectionAvailability(connections),
     registryConfiguration: workerRegistryConfiguration,
     mappingSystemIds: contribution.mappingSystemIds,
     processReactionModules: moduleReference === undefined
@@ -208,7 +216,7 @@ export async function bootstrapEngine(
             try {
               await scheduler.stop();
             } finally {
-              await closeSystemConnections(connections);
+              await closeExternalSystemConnections(connections);
             }
           })();
           return stopPromise;
@@ -266,66 +274,12 @@ async function validateScheduleModules(
   }
 }
 
-function initializeSystemConnections(
-  systemConnections: Readonly<Record<string, SystemConnection>>,
-): Readonly<Record<string, SystemConnectionState>> {
-  const states: Record<string, SystemConnectionState> = {};
-  for (const [name, configuration] of Object.entries(systemConnections)) {
-    if (configuration.type === 'api') {
-      states[name] = {
-        status: 'connected',
-        connection: configuration,
-      };
-      continue;
-    }
-    if (configuration.type !== 'sqlite') {
-      states[name] = {
-        status: 'unavailable',
-        error:
-          `System ${name} Connection Type ${configuration.type} ` +
-          'has no registered Database Adapter',
-      };
-      continue;
-    }
-    try {
-      states[name] = {
-        status: 'connected',
-        connection: new Database(configuration.connectionString, {
-          fileMustExist: true,
-        }),
-      };
-    } catch (error) {
-      states[name] = {
-        status: 'unavailable',
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }
-  return states;
-}
-
-function connectionAvailability(
-  connections: Readonly<Record<string, SystemConnectionState>>,
-): SystemConnectionAvailability {
-  return Object.fromEntries(
-    Object.entries(connections).map(([name, state]) => [
-      name,
-      state.status === 'connected'
-        ? { status: 'connected' as const }
-        : {
-            status: 'unavailable' as const,
-            error: state.error ?? `System ${name} is unavailable`,
-          },
-    ]),
-  );
-}
-
 async function cleanupFailedBootstrap(
   database: DatabaseConnection | AsyncAppPersistence,
-  connections: Readonly<Record<string, SystemConnectionState>>,
+  connections: Readonly<Record<string, ExternalSystemConnectionState>>,
 ): Promise<void> {
   try {
-    await closeSystemConnections(connections);
+    await closeExternalSystemConnections(connections);
   } finally {
     await database.close();
   }
@@ -335,33 +289,6 @@ function isSynchronousDatabase(
   database: DatabaseConnection | AsyncAppPersistence,
 ): database is DatabaseConnection {
   return 'prepare' in database && typeof database.prepare === 'function';
-}
-
-async function closeSystemConnections(
-  connections: Readonly<Record<string, SystemConnectionState>>,
-): Promise<void> {
-  const errors: unknown[] = [];
-  for (const state of Object.values(connections)) {
-    const close = (
-      state.connection as { close?: () => unknown } | undefined
-    )?.close;
-    if (typeof close === 'function') {
-      try {
-        await close.call(state.connection);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-  }
-  if (errors.length === 1) {
-    throw errors[0];
-  }
-  if (errors.length > 1) {
-    throw new AggregateError(
-      errors,
-      'Failed to close all System Connections',
-    );
-  }
 }
 
 function contributionRequiresProcessingModule(

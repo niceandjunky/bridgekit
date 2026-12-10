@@ -7,7 +7,6 @@ import {
   createActionDeliveryDriverRegistry,
   systemConnectionAvailabilitySchema,
   systemConnectionsSchema,
-  type ActionDeliveryDriverContribution,
   type SystemConnectionAvailability,
   type SystemConnections,
 } from '../contracts/action-delivery-driver.js';
@@ -21,9 +20,6 @@ import {
   type SerializableActionOperationContract,
 } from '../contracts/action-operation.js';
 import {
-  validateHostDriverContributions,
-} from '../contracts/host-contribution.js';
-import {
   createAsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
@@ -33,6 +29,7 @@ import type {
 } from '../contracts/host-contribution.js';
 import {
   composeWorkerContributions,
+  loadWorkerDriverContributions,
   loadWorkerHostContributions,
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
@@ -43,6 +40,13 @@ import {
   type WorkerAppDatabaseDriver,
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
+import {
+  closeExternalSystemConnections,
+  externalDatabaseSessions,
+  externalSystemConnectionAvailability,
+  initializeExternalSystemConnections,
+  type ExternalSystemConnectionState,
+} from '../external-system-connections.js';
 
 export interface ActionDeliveryWorkerData extends WorkerAppDatabaseInput {
   workerInfoLogsEnabled?: boolean;
@@ -85,25 +89,14 @@ export async function runActionDeliveryWorker(
     Object.entries(config.systemConnections)
       .map(([system, connection]) => [system, connection.type]),
   );
-  const contributions: ActionDeliveryDriverContribution[] = [];
-  for (const modulePath of config.actionDeliveryDriverModules) {
-    const contributionModule = await import(
-      modulePath
-    ) as { default: unknown };
-    contributions.push(
-      ...validateHostDriverContributions(contributionModule.default),
-    );
-  }
+  const contributions = await loadWorkerDriverContributions(
+    config.actionDeliveryDriverModules,
+  );
   if (contributions.length === 0) {
     throw new Error(
       'Action Delivery Driver contribution modules must declare at least one Driver',
     );
   }
-  const driverRegistry = createActionDeliveryDriverRegistry(
-    contributions,
-    config.systemConnections,
-    config.mockOutbound,
-  );
   const hostContributions = await loadWorkerHostContributions(
     config.hostContributionModules,
     config.registryConfiguration,
@@ -129,13 +122,29 @@ export async function runActionDeliveryWorker(
       ? undefined
       : createContractRegistry(composed.registryConfiguration),
   );
+  let connections:
+    Readonly<Record<string, ExternalSystemConnectionState>> = {};
   try {
+    connections = await initializeExternalSystemConnections(
+      config.systemConnections,
+      {
+        mockOutbound: config.mockOutbound,
+        sessionModule: config.databaseSessionModule,
+        availability: config.systemConnectionAvailability,
+      },
+    );
+    const driverRegistry = createActionDeliveryDriverRegistry(
+      contributions,
+      config.systemConnections,
+      config.mockOutbound,
+      externalDatabaseSessions(connections),
+    );
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, composed.entityPersistence),
       mockOutbound: config.mockOutbound,
       connectionTypes,
       connectionAvailability:
-        config.systemConnectionAvailability,
+        externalSystemConnectionAvailability(connections),
       driverRegistry,
       claimTimeoutMs: config.stuckThresholdSeconds * 1000,
       maxAttempts: config.actionDeliveryMaxAttempts,
@@ -159,7 +168,11 @@ export async function runActionDeliveryWorker(
     await recordWorkerFailureBestEffort(db, 'action-delivery', error);
     throw error;
   } finally {
-    await db.close();
+    try {
+      await closeExternalSystemConnections(connections);
+    } finally {
+      await db.close();
+    }
   }
 }
 

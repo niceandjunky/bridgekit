@@ -247,9 +247,12 @@ export const fixtureDriverContributions =
       system: 'destination',
       connectionType: 'sqlite',
       requiredRuntimeConfiguration: ['connectionString'],
-      factory: ({ connection }) => {
+      factory: ({ connection, databaseSession, mockOutbound }) => {
         if (connection.type !== 'sqlite') {
           throw new Error('Fixture SQLite Driver requires a sqlite connection');
+        }
+        if (!mockOutbound && databaseSession === undefined) {
+          throw new Error('Fixture SQLite Driver requires a Database Session');
         }
         return new FixtureSqliteDriver(connection.connectionString);
       },
