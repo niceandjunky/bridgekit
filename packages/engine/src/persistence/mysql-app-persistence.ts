@@ -18,6 +18,9 @@ import {
 import {
   migrateMysqlAppSchemaInTransaction,
 } from './migrations/mysql-schema.js';
+import {
+  selectRemoteAppPersistenceExecution,
+} from './remote-app-persistence-execution.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
@@ -74,6 +77,7 @@ function mysqlPersistenceOptions(
 ): RemoteAppPersistenceOptions {
   return {
     dialect,
+    execution: selectRemoteAppPersistenceExecution(dialect),
     translateSql: mysqlSql,
     migrateEngine: migrateMysqlAppSchemaInTransaction,
     normalizeParameters: normalizeMysqlParameters,

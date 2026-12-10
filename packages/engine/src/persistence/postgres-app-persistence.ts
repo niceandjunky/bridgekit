@@ -31,14 +31,21 @@ import {
   migratePostgresAppSchemaInTransaction,
 } from './migrations/postgres-schema.js';
 import {
+  selectRemoteAppPersistenceExecution,
+  type RemoteAppPersistenceDialect,
+  type RemoteAppPersistenceExecution,
+} from './remote-app-persistence-execution.js';
+import {
   createPostgresSyncPersistence,
   type PostgresSyncPersistenceModule,
 } from './postgres-sync-persistence.js';
 
-export type RemoteAppPersistenceDialect = 'postgres' | 'mysql' | 'mariadb';
+export type { RemoteAppPersistenceDialect } from
+  './remote-app-persistence-execution.js';
 
 export interface RemoteAppPersistenceOptions {
   readonly dialect: RemoteAppPersistenceDialect;
+  readonly execution?: RemoteAppPersistenceExecution;
   migrateEngine(
     database: AsyncEntityPersistenceDatabase,
   ): Promise<void>;
@@ -54,6 +61,7 @@ export interface RemoteAppPersistenceOptions {
 
 const POSTGRES_APP_PERSISTENCE_OPTIONS: RemoteAppPersistenceOptions = {
   dialect: 'postgres',
+  execution: selectRemoteAppPersistenceExecution('postgres'),
   migrateEngine: migratePostgresAppSchemaInTransaction,
   translateSql: postgresSql,
   acquireMigrationLock: async (database) => {
@@ -376,6 +384,8 @@ implements AsyncAppPersistence {
       this,
       (operation) => this.transaction(operation),
       this.dialect,
+      this.remoteOptions.execution,
+      session,
     );
     this.sync = createPostgresSyncPersistence(
       this,
@@ -504,6 +514,8 @@ implements AsyncAppPersistenceTransaction {
       this,
       async (operation) => operation(this),
       remoteOptions.dialect,
+      remoteOptions.execution,
+      this.database,
     );
     this.sync = createPostgresSyncPersistence(
       this,
@@ -715,6 +727,8 @@ function postgresTarPersistence(
   database: AsyncAppPersistenceTransaction,
   atomic: AtomicPostgresOperation,
   dialect: RemoteAppPersistenceDialect,
+  execution: RemoteAppPersistenceExecution | undefined,
+  executionDatabase: AsyncEntityPersistenceDatabase,
 ): AsyncPersistenceModule<TarPersistence> {
   return {
     listPendingTriggers: (staleBefore, limit) => tarOperation(
@@ -780,8 +794,10 @@ function postgresTarPersistence(
       targetId,
       mappingIntent,
       dependencyActionIndexes,
-    ) => logPostgresAction(
+    ) => logRemoteAction(
       database,
+      executionDatabase,
+      execution,
       transactionId,
       actionIndex,
       targetSystem,
@@ -1042,6 +1058,53 @@ function parseDependencyActionIndexes(value: unknown): readonly number[] {
     throw new Error('Invalid Action dependency indexes in APP Database');
   }
   return parsed as number[];
+}
+
+async function logRemoteAction(
+  legacyDatabase: AsyncEntityPersistenceDatabase,
+  executionDatabase: AsyncEntityPersistenceDatabase,
+  execution: RemoteAppPersistenceExecution | undefined,
+  transactionId: string,
+  actionIndex: number,
+  targetSystem: string,
+  transformedPayload: unknown,
+  operation?: ActionDefinition['operation'],
+  targetId?: string,
+  mappingIntent?: ActionDefinition['mappingIntent'],
+  dependencyActionIndexes?: readonly number[],
+  dialect: RemoteAppPersistenceDialect = 'postgres',
+): Promise<string> {
+  if (execution === undefined) {
+    return logPostgresAction(
+      legacyDatabase,
+      transactionId,
+      actionIndex,
+      targetSystem,
+      transformedPayload,
+      operation,
+      targetId,
+      mappingIntent,
+      dependencyActionIndexes,
+      dialect,
+    );
+  }
+  try {
+    return await execution.logAction(executionDatabase, {
+      transactionId,
+      actionIndex,
+      targetSystem,
+      transformedPayload,
+      operation,
+      targetId,
+      mappingIntent,
+      dependencyActionIndexes,
+    });
+  } catch (error) {
+    if (error instanceof TriggerLogError) throw error;
+    throw new TriggerLogError(
+      `Failed to log action: ${errorMessage(error)}`,
+    );
+  }
 }
 
 async function logPostgresAction(

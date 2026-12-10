@@ -18,6 +18,92 @@ import {
   openTestAppPersistence,
 } from '../support/live-app-database.js';
 
+describe.each(['postgres', 'mysql', 'mariadb'] as const)(
+  '%s remote APP persistence execution contract',
+  (driver) => {
+    it('preserves semantic behavior while migrating one narrow operation',
+      async () => {
+        const execute = vi.fn<
+          AsyncAppPersistenceSession['execute']
+        >(async (sql) => {
+          const statement = String(sql);
+          if (
+            statement.includes('INSERT INTO actions') &&
+            driver === 'postgres'
+          ) {
+            return {
+              rows: [{ id: 'persisted-action-id' }],
+              affectedRows: 1,
+            };
+          }
+          if (
+            statement.includes('SELECT id') &&
+            statement.includes('FROM actions')
+          ) {
+            return {
+              rows: [{ id: 'persisted-action-id' }],
+              affectedRows: 0,
+            };
+          }
+          if (statement.includes('SELECT internal_id')) {
+            return {
+              rows: [{ internal_id: 'canonical-entity-id' }],
+              affectedRows: 0,
+            };
+          }
+          return {
+            rows: driver === 'postgres'
+              ? postgresRows(sql)
+              : mysqlRows(sql),
+            affectedRows: 1,
+          };
+        });
+        const session: AsyncAppPersistenceSession = {
+          dialect: driver,
+          execute,
+          transaction: async (operation) => operation(session),
+          health: async () => ({ dialect: driver, healthy: true }),
+          close: vi.fn().mockResolvedValue(undefined),
+        };
+        const persistence = await openAsyncAppPersistence({
+          driver,
+          connection: `${driver}://bridgekit:secret@db/bridgekit`,
+          session,
+        });
+
+        await expect(persistence.tar.logAction(
+          'trigger-1',
+          0,
+          'destination',
+          { record: 1 },
+          'fixture.operation',
+        )).resolves.toBe('persisted-action-id');
+        await expect(persistence.resolveCanonicalIdentity(
+          'entity-profile',
+          'system-source',
+          'external-1',
+        )).resolves.toBe('canonical-entity-id');
+
+        const statements = execute.mock.calls.map(([sql]) => String(sql));
+        const actionInsert = statements.find((sql) =>
+          sql.includes('INSERT INTO actions'),
+        );
+        const mappingLookup = statements.find((sql) =>
+          sql.includes('SELECT internal_id'),
+        );
+        expect(actionInsert).toContain(
+          driver === 'postgres'
+            ? 'ON CONFLICT(transaction_id, action_index)'
+            : 'ON DUPLICATE KEY UPDATE',
+        );
+        expect(mappingLookup).toContain(
+          driver === 'postgres' ? 'system_id IN ($2, ' : "CONCAT('system-', ?)",
+        );
+        await persistence.close();
+      });
+  },
+);
+
 describe.each(['mysql', 'mariadb'] as const)(
   '%s APP persistence contract',
   (driver) => {
