@@ -79,7 +79,7 @@ function mysqlPersistenceOptions(
     normalizeParameters: normalizeMysqlParameters,
     acquireMigrationLock: async (database) => {
       const acquired = (await database.execute<{ acquired: number | string }>(
-        'SELECT GET_LOCK(CONCAT(DATABASE(), ?), 30) AS acquired',
+        'SELECT GET_LOCK(SHA2(CONCAT(DATABASE(), ?), 256), 30) AS acquired',
         [MYSQL_MIGRATION_LOCK],
       )).rows[0]?.acquired;
       if (Number(acquired) !== 1) {
@@ -90,7 +90,7 @@ function mysqlPersistenceOptions(
     },
     releaseMigrationLock: async (database) => {
       await database.execute(
-        'SELECT RELEASE_LOCK(CONCAT(DATABASE(), ?))',
+        'SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), ?), 256))',
         [MYSQL_MIGRATION_LOCK],
       );
     },

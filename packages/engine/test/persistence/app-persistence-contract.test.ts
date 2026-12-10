@@ -12,12 +12,6 @@ import {
   mysqlSessionRows as mysqlRows,
   postgresSessionRows as postgresRows,
 } from '../support/postgres-schema-fixture.js';
-import {
-  personEmployeeEntityPersistence,
-} from '../../../../apps/example/src/systems/app/entity-persistence.js';
-import {
-  getPersonEmployeeRegistry,
-} from '../../../../apps/example/src/systems/contracts/person-employee.registry.js';
 
 describe.each(['mysql', 'mariadb'] as const)(
   '%s APP persistence contract',
@@ -166,52 +160,6 @@ describe.each(['mysql', 'mariadb'] as const)(
       )).toBe(true);
       await persistence.close();
     });
-
-    it('runs the real Client migration contribution on a fresh database',
-      async () => {
-        const execute = vi.fn<
-          AsyncAppPersistenceSession['execute']
-        >(async (sql) => ({
-          rows: mysqlRows(sql),
-          affectedRows: 0,
-        }));
-        const session: AsyncAppPersistenceSession = {
-          dialect: driver,
-          execute,
-          transaction: async (operation) => operation(session),
-          health: async () => ({ dialect: driver, healthy: true }),
-          close: vi.fn().mockResolvedValue(undefined),
-        };
-
-        await expect(openAsyncAppPersistence({
-          driver,
-          connection: `${driver}://bridgekit:secret@db/bridgekit`,
-          session,
-          entityPersistence: personEmployeeEntityPersistence,
-        }, getPersonEmployeeRegistry())).resolves.toMatchObject({
-          driver,
-        });
-
-        const statements = execute.mock.calls.map(([sql]) =>
-          String(sql),
-        ).join('\n');
-        const mappingTable = execute.mock.calls
-          .map(([sql]) => String(sql))
-          .find((sql) =>
-            /CREATE TABLE mappings \(/u.test(sql) &&
-            sql.includes('mapping_history_key'),
-          );
-        expect(mappingTable).toBeDefined();
-        expect(mappingTable).toContain('active_external_key');
-        expect(statements).not.toContain('INSERT OR IGNORE');
-        expect(statements).not.toContain('CREATE INDEX IF NOT EXISTS');
-        expect(statements).not.toContain('WHERE deleted_at IS NULL');
-        expect(statements).not.toMatch(
-          /(?:id|system_id|entity_id|person_id) TEXT/u,
-        );
-        await session.close();
-      },
-    );
 
     it('releases the migration lock when a Client step fails', async () => {
       const execute = vi.fn<

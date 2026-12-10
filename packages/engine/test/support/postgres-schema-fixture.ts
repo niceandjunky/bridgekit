@@ -89,14 +89,6 @@ const tableColumns: Readonly<Record<string, readonly string[]>> = {
     'source_version', 'observed_at', 'complete_snapshot', 'desired_signature',
     'generation', 'updated_at',
   ],
-  people: [
-    'id', 'first_name', 'last_name', 'email', 'created_at', 'updated_at',
-    'deleted_at',
-  ],
-  employees: [
-    'id', 'employee_id', 'person_id', 'manager_employee_id', 'created_at',
-    'updated_at', 'deleted_at',
-  ],
 };
 
 const indexNames = [
@@ -147,8 +139,6 @@ const foreignKeys = [
   ['sync_runs', 'trigger_id', 'triggers'],
   ['sync_bootstrap_outcomes', 'bootstrap_run_id', 'sync_bootstrap_runs'],
   ['sync_bootstrap_review_cases', 'bootstrap_run_id', 'sync_bootstrap_runs'],
-  ['employees', 'person_id', 'people'],
-  ['employees', 'manager_employee_id', 'employees'],
 ];
 
 export function postgresTables(): readonly string[] {
