@@ -411,10 +411,19 @@ describe.each(['mysql', 'mariadb'] as const)(
     it('uses MySQL-safe retention cleanup and date arithmetic', async () => {
       const execute = vi.fn<
         AsyncAppPersistenceSession['execute']
-      >(async (sql) => ({
-        rows: mysqlRows(sql),
-        affectedRows: String(sql).trimStart().startsWith('DELETE') ? 2 : 0,
-      }));
+      >(async (sql) => {
+        const statement = String(sql);
+        if (statement.trimStart().startsWith('SELECT triggers.id')) {
+          return { rows: [{ id: 'expired-trigger' }], affectedRows: 0 };
+        }
+        if (statement.trimStart().startsWith('SELECT DISTINCT candidate.id')) {
+          return { rows: [{ id: 'expired-polling-run' }], affectedRows: 0 };
+        }
+        return {
+          rows: mysqlRows(sql),
+          affectedRows: statement.trimStart().startsWith('DELETE') ? 2 : 0,
+        };
+      });
       const session: AsyncAppPersistenceSession = {
         dialect: driver,
         execute,
@@ -439,16 +448,13 @@ describe.each(['mysql', 'mariadb'] as const)(
         'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? DAY)',
       );
       expect(cleanupSql).toMatch(
-        /DELETE FROM triggers[\s\S]+SELECT expired\.id FROM \(/u,
+        /DELETE FROM triggers[\s\S]+WHERE id IN \(\?\)/u,
       );
       expect(cleanupSql).toMatch(
-        /DELETE FROM triggers[\s\S]+SELECT DISTINCT triggers\.id/u,
+        /DELETE FROM polling_runs[\s\S]+WHERE id IN \(\?\)/u,
       );
-      expect(cleanupSql).toMatch(
-        /DELETE FROM polling_runs[\s\S]+SELECT expired\.id FROM \(/u,
-      );
-      expect(cleanupSql).toMatch(
-        /DELETE FROM polling_runs[\s\S]+SELECT DISTINCT candidate\.id/u,
+      expect(cleanupSql).not.toMatch(
+        /DELETE[\s\S]+SELECT (?:DISTINCT )?(?:triggers|candidate)\.id/u,
       );
       expect(cleanupSql).not.toContain("interval '1 day'");
       expect(cleanupSql).not.toContain('::');

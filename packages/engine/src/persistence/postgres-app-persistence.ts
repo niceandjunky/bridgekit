@@ -1246,7 +1246,7 @@ async function deleteExpiredPostgresRecords(
   dialect: RemoteAppPersistenceDialect,
 ): Promise<number> {
   const expired = `
-    SELECT ${dialect === 'postgres' ? '' : 'DISTINCT '}triggers.id
+    SELECT triggers.id
     FROM triggers
     WHERE triggers.created_at < CURRENT_TIMESTAMP -
       (?::double precision * interval '1 day')
@@ -1270,6 +1270,13 @@ async function deleteExpiredPostgresRecords(
           )
       )
   `;
+  if (dialect !== 'postgres') {
+    return deleteExpiredMysqlTriggers(
+      database,
+      expired,
+      retentionDays,
+    );
+  }
   await database.execute(`
     DELETE FROM sync_runs
     WHERE trigger_id IN (${expired})
@@ -1283,6 +1290,32 @@ async function deleteExpiredPostgresRecords(
         : `SELECT expired.id FROM (${expired}) AS expired`
     })
   `, [retentionDays])).affectedRows;
+}
+
+async function deleteExpiredMysqlTriggers(
+  database: AsyncAppPersistenceTransaction,
+  expired: string,
+  retentionDays: number,
+): Promise<number> {
+  const triggerIds = (await database.execute<{ id: string }>(
+    expired,
+    [retentionDays],
+  )).rows.map((row) => row.id);
+  let deleted = 0;
+  for (let offset = 0; offset < triggerIds.length; offset += 500) {
+    const batch = triggerIds.slice(offset, offset + 500);
+    const placeholders = batch.map(() => '?').join(', ');
+    await database.execute(`
+      DELETE FROM sync_runs
+      WHERE trigger_id IN (${placeholders})
+        AND completed_at IS NOT NULL
+    `, batch);
+    deleted += (await database.execute(`
+      DELETE FROM triggers
+      WHERE id IN (${placeholders})
+    `, batch)).affectedRows;
+  }
+  return deleted;
 }
 
 async function deleteExpiredPostgresSyncRecords(
@@ -1388,6 +1421,53 @@ async function deleteExpiredPostgresSyncRecords(
       )
       ${desiredReference}
   `;
+      if (dialect !== 'postgres') {
+        const pollingRunIds = (await database.execute<{ id: string }>(
+          expired,
+          [retentionDays],
+        )).rows.map((row) => row.id);
+        let deletedLogs = 0;
+        let deletedSnapshots = 0;
+        for (let offset = 0; offset < pollingRunIds.length; offset += 500) {
+          const batch = pollingRunIds.slice(offset, offset + 500);
+          const placeholders = batch.map(() => '?').join(', ');
+          deletedLogs += (await database.execute(`
+            DELETE FROM sync_logs
+            WHERE polling_run_id IN (${placeholders})
+          `, batch)).affectedRows;
+          deletedSnapshots += (await database.execute(`
+            DELETE FROM polling_runs
+            WHERE id IN (${placeholders})
+          `, batch)).affectedRows;
+        }
+        const deletedRuns = (await database.execute(`
+          DELETE FROM sync_runs
+          WHERE completed_at < CURRENT_TIMESTAMP -
+            (?::double precision * interval '1 day')
+            AND NOT EXISTS (
+              SELECT 1
+              FROM sync_schedules
+              WHERE sync_schedules.active_run_id = sync_runs.id
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM polling_runs
+              WHERE polling_runs.sync_run_id = sync_runs.id
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM actions
+              WHERE actions.transaction_id = sync_runs.trigger_id
+                AND actions.status IN ('PENDING', 'PROCESSING')
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM sync_bootstrap_runs
+              WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
+            )
+        `, [retentionDays])).affectedRows;
+        return deletedLogs + deletedSnapshots + deletedRuns;
+      }
   const deletedLogs = (await database.execute(`
     DELETE FROM sync_logs
     WHERE polling_run_id IN (${expired})
