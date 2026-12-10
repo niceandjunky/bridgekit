@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import {
+  createSqliteAsyncAppPersistence,
   initializeDatabase,
   type DatabaseConnection,
 } from '../../packages/engine/src/persistence/database.js';
@@ -1698,6 +1699,10 @@ describe('pluggable architecture runtime e2e', () => {
           createEmployeeBootstrapActivationContribution(context),
       }),
     );
+    await createSqliteAsyncAppPersistence(initialDatabase).migrate(
+      personEmployeeEntityPersistence,
+      getPersonEmployeeRegistry(),
+    );
     initialDatabase.ensurePollingEntities(
       { id: LEARNING_SYSTEM_ID, name: 'Learning', connectionType: 'api' },
       {
@@ -1760,6 +1765,10 @@ describe('pluggable architecture runtime e2e', () => {
         bridgekitSystemContribution.syncPersistenceContributions!(
           context,
         ),
+    );
+    await createSqliteAsyncAppPersistence(recoveredDatabase).migrate(
+      personEmployeeEntityPersistence,
+      getPersonEmployeeRegistry(),
     );
     const recoveredSchedule = new SyncScheduleService(recoveredDatabase);
     const resumedClaims: string[] = [];
