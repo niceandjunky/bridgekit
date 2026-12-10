@@ -2407,22 +2407,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           command.expectedSourcePollingRunId,
           command.expectedTargetPollingRunId,
         );
-        const latest = this.#persistence.getLatestSyncBootstrapRun(
-          command.processName,
-        );
-        if (latest?.id !== command.bootstrapRunId) {
-          throw new SyncPersistenceCommandError(
-            'STALE_EVIDENCE',
-            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-          );
-        }
-        if (inspection.targetSystemId === undefined) {
-          throw new SyncPersistenceCommandError(
-            'CORRUPT_STATE',
-            `Sync Bootstrap run ${inspection.bootstrapRunId} ` +
-              'has no target system',
-          );
-        }
         this.#persistence.resolveSyncBootstrapPairing(
           {
             bootstrapRunId: command.bootstrapRunId,
