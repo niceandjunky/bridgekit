@@ -683,7 +683,11 @@ function assertReadOnlyPostgresSql(sql: string): void {
     throw new Error('Read-only APP Database inspection cannot mutate state');
   }
   if (/\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|CALL)\b/u
-    .test(normalized)) {
+      .test(normalized) ||
+    /\b(?:NEXTVAL|SETVAL|PG_ADVISORY_LOCK|PG_ADVISORY_UNLOCK(?:_ALL)?|PG_TRY_ADVISORY_LOCK|LO_IMPORT|LO_EXPORT|LO_UNLINK)\s*\(/u
+      .test(normalized) ||
+    /\bFOR\s+(?:UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b/u
+      .test(normalized)) {
     throw new Error('Read-only APP Database inspection cannot mutate state');
   }
 }

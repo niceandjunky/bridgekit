@@ -10,6 +10,12 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  openReadOnlyPostgresAppPersistence,
+} from '../../src/persistence/postgres-app-persistence.js';
+import {
+  openReadOnlyMysqlAppPersistence,
+} from '../../src/persistence/mysql-app-persistence.js';
+import {
   mysqlSessionRows as mysqlRows,
   postgresSessionRows as postgresRows,
 } from '../support/postgres-schema-fixture.js';
@@ -22,6 +28,32 @@ import {
 describe.each(['postgres', 'mysql', 'mariadb'] as const)(
   '%s remote APP persistence execution contract',
   (driver) => {
+    it('rejects side-effecting SELECT statements during read-only inspection',
+      async () => {
+        const execute = vi.fn<
+          AsyncAppPersistenceSession['execute']
+        >(async () => ({ rows: [], affectedRows: 0 }));
+        const session: AsyncAppPersistenceSession = {
+          dialect: driver,
+          execute,
+          transaction: async (operation) => operation(session),
+          health: async () => ({ dialect: driver, healthy: true }),
+          close: vi.fn().mockResolvedValue(undefined),
+        };
+        const persistence = driver === 'postgres'
+          ? openReadOnlyPostgresAppPersistence(session)
+          : openReadOnlyMysqlAppPersistence(session);
+        const sql = driver === 'postgres'
+          ? "SELECT nextval('inspection_sequence')"
+          : "SELECT GET_LOCK('inspection-lock', 10)";
+
+        await expect(persistence.execute(sql)).rejects.toThrow(
+          'Read-only APP Database inspection cannot mutate state',
+        );
+        expect(execute).not.toHaveBeenCalled();
+        await persistence.close();
+      });
+
     it('returns generated Action IDs and resolved canonical identities',
       async () => {
         const execute = vi.fn<

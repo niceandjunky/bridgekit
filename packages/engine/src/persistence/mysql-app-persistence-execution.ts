@@ -806,7 +806,11 @@ function assertReadOnlyMysqlSql(sql: string): void {
     throw new Error('Read-only APP Database inspection cannot mutate state');
   }
   if (/\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|CALL)\b/u
-    .test(normalized)) {
+      .test(normalized) ||
+    /\bINTO\b|\b(?:GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS)\s*\(/u
+      .test(normalized) ||
+    /\bFOR\s+(?:UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/u
+      .test(normalized)) {
     throw new Error('Read-only APP Database inspection cannot mutate state');
   }
 }

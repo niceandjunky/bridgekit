@@ -492,7 +492,7 @@ implements AsyncAppPersistenceSession {
     this.dialect = session.dialect;
   }
 
-  public execute<
+  public async execute<
     Row extends Record<string, unknown> = Record<string, unknown>,
   >(
     sql: string,
