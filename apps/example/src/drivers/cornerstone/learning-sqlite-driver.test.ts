@@ -26,6 +26,12 @@ import type {
   DatabaseAdapterTransaction,
   DatabaseConnectionType,
 } from '@niceandjunky/bridgekit-engine';
+import {
+  pollHrEmployees,
+} from '../../systems/hr/sync/employee-polling.js';
+import type {
+  EmployeeSnapshotPersistence,
+} from '../../systems/app/sync/employee-snapshot.js';
 
 describe('LearningSqliteDriver', () => {
   let directory: string;
@@ -190,6 +196,43 @@ describe('LearningSqliteDriver', () => {
     await expect(source.listEmployees()).resolves.toEqual([]);
     expect(statements).toEqual(['SELECT * FROM employees']);
   });
+
+  it.each(['sqlite', 'mysql', 'mariadb', 'postgres'] as const)(
+    'persists the configured HR snapshot connection type for %s',
+    async (connectionType) => {
+      let persistedConnectionType: string | undefined;
+      const appDatabase: EmployeeSnapshotPersistence = {
+        sync: {
+          acquirePolling: async (input) => {
+            persistedConnectionType = input.system.connectionType;
+            await input.loadRecords();
+            return {
+              kind: 'BEGIN_POLLING',
+              occurrenceType: 'POLLING_RUN',
+              occurrenceId: 'polling-run',
+              state: 'RUNNING',
+              revision: 'revision-1',
+              recordCount: 1,
+            };
+          },
+        },
+      };
+
+      await pollHrEmployees({
+        appDatabase,
+        hrEmployeeSource: {
+          listEmployees: () => [{
+            id: 1,
+            employeeId: 'employee-1',
+            email: 'employee@example.test',
+          }],
+        },
+        connectionType,
+      });
+
+      expect(persistedConnectionType).toBe(connectionType);
+    },
+  );
 
   it('rejects operations outside its Employee contract', async () => {
     const driver = createDriver();

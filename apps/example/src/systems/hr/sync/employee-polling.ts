@@ -16,6 +16,9 @@ import {
   pollEmployeeSnapshot,
   type EmployeeSnapshotPersistence,
 } from '../../app/sync/employee-snapshot.js';
+import type {
+  DatabaseConnectionType,
+} from '@niceandjunky/bridgekit-engine';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
@@ -29,6 +32,7 @@ export interface HrEmployeeSource {
 export interface PollHrEmployeesOptions {
   appDatabase: EmployeeSnapshotPersistence;
   hrEmployeeSource: HrEmployeeSource;
+  connectionType?: DatabaseConnectionType;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
   preserveMappings?: boolean;
@@ -85,7 +89,7 @@ export async function pollHrEmployees(
     source: options.hrEmployeeSource,
     systemId: HR_SYSTEM_ID,
     systemName: 'HR',
-    connectionType: 'postgres',
+    connectionType: options.connectionType ?? 'postgres',
     entityId: EMPLOYEE_ENTITY_ID,
     syncRunId,
     failureName: 'HR employee polling failed',

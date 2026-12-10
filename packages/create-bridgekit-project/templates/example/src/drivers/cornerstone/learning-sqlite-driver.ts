@@ -39,17 +39,17 @@ const updateEmployeeSchema = createEmployeeSchema
 
 const deactivateEmployeeSchema = z.object({}).passthrough();
 
-export interface LearningSqliteDriverOptions {
+export interface LearningDatabaseDriverOptions {
   connectionType?: DatabaseConnectionType;
   databaseSession?: DatabaseAdapterSession;
   mockOutbound?: boolean;
 }
 
-export class LearningSqliteDriver implements ActionDeliveryDriver {
-  private readonly options: LearningSqliteDriverOptions;
+export class LearningDatabaseDriver implements ActionDeliveryDriver {
+  private readonly options: LearningDatabaseDriverOptions;
   private readonly dialect: DatabaseConnectionType;
 
-  public constructor(options: LearningSqliteDriverOptions) {
+  public constructor(options: LearningDatabaseDriverOptions) {
     if (!options.mockOutbound && options.databaseSession === undefined) {
       throw new Error('Learning Database Driver requires a Database Session');
     }
@@ -334,9 +334,9 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
 }
 
 export {
-  LearningSqliteDriver as LearningDatabaseDriver,
+  LearningDatabaseDriver as LearningSqliteDriver,
 };
-export type LearningDatabaseDriverOptions = LearningSqliteDriverOptions;
+export type LearningSqliteDriverOptions = LearningDatabaseDriverOptions;
 
 function learningDatabaseSessionFailure(
   error: unknown,

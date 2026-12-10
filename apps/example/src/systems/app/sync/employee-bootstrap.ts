@@ -26,7 +26,9 @@ import {
   normaliseIdentityValue,
 } from '../entities/employee.js';
 import type {
+  ActionDeliveryConnectionType,
   ActivateBootstrapReviewInput,
+  DatabaseConnectionType,
   SyncBootstrapActivationContribution,
   SyncBootstrapActivationContributionEffects,
   SyncBootstrapActivationPlan,
@@ -82,6 +84,8 @@ type EmployeeBootstrapPersistence =
 
 interface RunEmployeeBootstrapBaseOptions {
   appDatabase: EmployeeBootstrapPersistence;
+  sourceConnectionType?: DatabaseConnectionType;
+  targetConnectionType?: ActionDeliveryConnectionType;
   deferBootstrapLifecycle?: boolean;
   contractRegistry?: ContractRegistry;
   processName?: string;
@@ -377,6 +381,7 @@ export async function runEmployeeBootstrap(
       sourcePollingRunId = (await pollHrEmployees({
         appDatabase: database,
         hrEmployeeSource,
+        connectionType: options.sourceConnectionType,
         syncRunId,
         allowEmptySnapshot: options.allowEmptySnapshot,
         preserveMappings: true,
@@ -392,6 +397,7 @@ export async function runEmployeeBootstrap(
       targetPollingRunId = await pollLearningEmployeeSnapshot({
         appDatabase: database,
         learningEmployeeSource,
+        connectionType: options.targetConnectionType ?? 'api',
         syncRunId,
         allowEmptySnapshot: options.allowEmptySnapshot,
       });
@@ -401,6 +407,7 @@ export async function runEmployeeBootstrap(
       options: {
         appDatabase: EmployeeBootstrapPersistence;
         learningEmployeeSource: EmployeeSnapshotSource;
+        connectionType: ActionDeliveryConnectionType;
         allowEmptySnapshot?: boolean;
         syncRunId: string;
       },
@@ -411,7 +418,7 @@ export async function runEmployeeBootstrap(
         source: options.learningEmployeeSource,
         systemId: TARGET_SYSTEM_ID,
         systemName: 'Learning',
-        connectionType: 'api',
+        connectionType: options.connectionType,
         entityId: ENTITY_ID,
         syncRunId: options.syncRunId,
         failureName: 'Learning employee polling failed',

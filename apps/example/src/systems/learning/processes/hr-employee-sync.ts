@@ -56,6 +56,7 @@ import {
   type EmployeeRepository,
 } from '../../app/entity-persistence.js';
 import type {
+  DatabaseConnectionType,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import type {
@@ -137,6 +138,7 @@ export interface HrEmployeeSyncAction {
 export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
   hrEmployeeSource: HrEmployeeSource;
+  connectionType?: DatabaseConnectionType;
   processName?: string;
   syncRunId?: string;
   triggerId?: string;
@@ -190,6 +192,7 @@ export async function processSyncClaim(
     async (sessions) => {
       const result = await runHrEmployeeSync({
         appDatabase: database,
+        connectionType: connection.type,
         hrEmployeeSource: new DatabaseHrEmployeeSnapshotSource(
           requireSystemDatabaseSession(sessions, 'hr', connection),
         ),
@@ -226,6 +229,7 @@ export async function runHrEmployeeSync(
   const polling = await pollHrEmployees({
     appDatabase: database,
     hrEmployeeSource: options.hrEmployeeSource,
+    connectionType: options.connectionType,
     syncRunId,
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,

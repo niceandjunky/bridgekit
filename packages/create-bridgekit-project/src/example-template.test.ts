@@ -11,6 +11,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { generateProject } from './generator.js';
+import {
+  validateAppDatabaseConnection,
+} from '../templates/blank/src/env.js';
 
 const initializerRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -185,6 +188,39 @@ describe('Example template generation', () => {
     expect(environment).toMatch(/^APP_POOL_MAX_CONNECTIONS=$/mu);
     expect(index).toContain('validateAppDatabaseConnection(environment)');
     expect(index).not.toContain("type: 'sqlite'");
+  });
+
+  it('validates generated Blank remote APP Database policy at its public helper', () => {
+    expect(validateAppDatabaseConnection({
+      APP_CONNECTION_TYPE: 'postgresql',
+      APP_CONNECTION_STRING:
+        'postgresql://bridgekit:secret@database.example.test/bridgekit',
+      APP_TLS_ENABLED: 'true',
+      APP_TLS_REJECT_UNAUTHORIZED: 'false',
+      APP_TLS_SERVER_NAME: 'database.example.test',
+      APP_POOL_MAX_CONNECTIONS: '9',
+      APP_POOL_ACQUISITION_TIMEOUT_MS: '6000',
+      APP_POOL_IDLE_TIMEOUT_MS: '40000',
+    })).toEqual({
+      type: 'postgres',
+      connectionString:
+        'postgresql://bridgekit:secret@database.example.test/bridgekit',
+      tls: {
+        enabled: true,
+        rejectUnauthorized: false,
+        serverName: 'database.example.test',
+      },
+      pool: {
+        maxConnections: 9,
+        acquisitionTimeoutMs: 6000,
+        idleTimeoutMs: 40000,
+      },
+    });
+    expect(() => validateAppDatabaseConnection({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      APP_TLS_ENABLED: 'true',
+    })).toThrow('APP_TLS_ENABLED must be empty for sqlite APP Database');
   });
 });
 

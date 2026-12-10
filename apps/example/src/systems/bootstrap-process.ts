@@ -53,6 +53,8 @@ export async function processSyncBootstrap(
 
       await runEmployeeBootstrap({
         appDatabase: database,
+        sourceConnectionType: hr.type,
+        targetConnectionType: learning.type,
         hrEmployeeSource: new DatabaseHrEmployeeSnapshotSource(
           requireSystemDatabaseSession(sessions, 'hr', hr),
         ),
@@ -120,6 +122,13 @@ export function createSyncBootstrapRefreshProcess(
           });
           const report = await runEmployeeBootstrap({
             appDatabase: context,
+            ...(connections.hr !== undefined
+              && connections.hr.type !== 'api'
+              ? { sourceConnectionType: connections.hr.type }
+              : {}),
+            ...(connections.learning !== undefined
+              ? { targetConnectionType: connections.learning.type }
+              : {}),
             contractRegistry: getPersonEmployeeRegistry(),
             processName: PROCESS_NAME,
             bootstrapRunId: input.bootstrapRunId,
