@@ -816,6 +816,9 @@ function postgresTarPersistence(
     claimAction: (actionId, staleBefore = '') => tarOperation(
       'claim action',
       async () => {
+        if (dialect !== 'postgres') {
+          return claimMysqlAction(atomic, actionId, staleBefore);
+        }
         const updated = await database.execute(`
           UPDATE actions
           SET
@@ -950,6 +953,95 @@ function postgresTarPersistence(
       `, [status, error ?? null, transactionId]);
     }),
   };
+}
+
+async function claimMysqlAction(
+  atomic: AtomicPostgresOperation,
+  actionId: string,
+  staleBefore: string,
+): Promise<boolean> {
+  return atomic(async (transaction) => {
+    const action = (await transaction.execute<{
+      id: string;
+      transaction_id: string;
+      status: string;
+      dependency_action_indexes: unknown;
+      delivery_started_at: string | Date | null;
+      updated_at: string | Date;
+      created_at: string | Date;
+    }>(`
+      SELECT
+        id, transaction_id, status, dependency_action_indexes,
+        delivery_started_at, updated_at, created_at
+      FROM actions
+      WHERE id = ?
+      FOR UPDATE
+    `, [actionId])).rows[0];
+    if (action === undefined || !actionIsClaimable(action, staleBefore)) {
+      return false;
+    }
+    const dependencyIndexes = parseDependencyActionIndexes(
+      action.dependency_action_indexes,
+    );
+    if (dependencyIndexes.length > 0) {
+      const prerequisites = (await transaction.execute<{
+        action_index: number;
+        status: string;
+      }>(`
+        SELECT action_index, status
+        FROM actions
+        WHERE transaction_id = ?
+      `, [action.transaction_id])).rows;
+      const prerequisiteStatus = new Map(
+        prerequisites.map((row) => [Number(row.action_index), row.status]),
+      );
+      if (dependencyIndexes.some((index) =>
+        prerequisiteStatus.get(index) !== 'SUCCESS')) {
+        return false;
+      }
+    }
+    const updated = await transaction.execute(`
+      UPDATE actions
+      SET
+        status = 'PROCESSING',
+        delivery_started_at = CURRENT_TIMESTAMP,
+        delivery_attempts = delivery_attempts + 1,
+        delivery_error = NULL
+      WHERE id = ?
+    `, [actionId]);
+    return updated.affectedRows === 1;
+  });
+}
+
+function actionIsClaimable(
+  action: {
+    status: string;
+    delivery_started_at: string | Date | null;
+    updated_at: string | Date;
+    created_at: string | Date;
+  },
+  staleBefore: string,
+): boolean {
+  if (action.status === 'PENDING') return true;
+  if (action.status !== 'PROCESSING') return false;
+  const previousAttemptAt =
+    action.delivery_started_at ?? action.updated_at ?? action.created_at;
+  const timestamp = previousAttemptAt instanceof Date
+    ? previousAttemptAt.toISOString()
+    : previousAttemptAt;
+  return staleBefore !== '' && timestamp < staleBefore;
+}
+
+function parseDependencyActionIndexes(value: unknown): readonly number[] {
+  if (value === null || value === undefined) return [];
+  const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : value;
+  if (
+    !Array.isArray(parsed)
+    || parsed.some((index) => !Number.isInteger(index))
+  ) {
+    throw new Error('Invalid Action dependency indexes in APP Database');
+  }
+  return parsed as number[];
 }
 
 async function logPostgresAction(

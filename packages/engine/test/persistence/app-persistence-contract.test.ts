@@ -63,6 +63,29 @@ describe.each(['mysql', 'mariadb'] as const)(
       >(async (sql) => {
         const statement = String(sql);
         if (
+          statement.includes('FOR UPDATE') &&
+          statement.includes('FROM actions')
+        ) {
+          return {
+            rows: [{
+              id: 'action-1',
+              transaction_id: 'trigger-1',
+              status: 'PENDING',
+              dependency_action_indexes: '[0]',
+              delivery_started_at: null,
+              updated_at: '2026-01-01T00:00:00.000Z',
+              created_at: '2026-01-01T00:00:00.000Z',
+            }],
+            affectedRows: 0,
+          };
+        }
+        if (statement.includes('SELECT action_index, status')) {
+          return {
+            rows: [{ action_index: 0, status: 'SUCCESS' }],
+            affectedRows: 0,
+          };
+        }
+        if (
           statement.includes('SELECT id') &&
           statement.includes('FROM actions')
         ) {
@@ -88,10 +111,13 @@ describe.each(['mysql', 'mariadb'] as const)(
 
       await expect(persistence.tar.logAction(
         'trigger-1',
-        0,
+        1,
         'destination',
         { record: 1 },
         'fixture.operation',
+        undefined,
+        undefined,
+        [0],
       )).resolves.toBe('action-1');
       await expect(persistence.tar.claimAction(
         'action-1',
@@ -106,8 +132,11 @@ describe.each(['mysql', 'mariadb'] as const)(
         sql.includes('ON DUPLICATE KEY UPDATE'),
       )).toBe(true);
       expect(statements.some((sql) =>
-        sql.includes('JSON_TABLE') &&
-        sql.includes('dependency.action_index') === false,
+        sql.includes('FOR UPDATE') &&
+        sql.includes('dependency_action_indexes'),
+      )).toBe(true);
+      expect(statements.some((sql) =>
+        sql.includes('SELECT action_index, status'),
       )).toBe(true);
       expect(statements.join('\n')).not.toContain('RETURNING');
       expect(statements.join('\n')).not.toContain('jsonb_array_elements_text');
