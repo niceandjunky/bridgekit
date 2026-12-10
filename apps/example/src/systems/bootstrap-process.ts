@@ -9,8 +9,12 @@ import type {
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
-import { SqliteHrEmployeeSnapshotSource } from '../drivers/sqlite/hr-employee-snapshot-source.js';
-import { SqliteLearningEmployeeSnapshotSource } from '../drivers/sqlite/learning-employee-snapshot-source.js';
+import {
+  DatabaseHrEmployeeSnapshotSource,
+} from '../drivers/sqlite/hr-employee-snapshot-source.js';
+import {
+  DatabaseLearningEmployeeSnapshotSource,
+} from '../drivers/sqlite/learning-employee-snapshot-source.js';
 import { runEmployeeBootstrap } from './app/sync/employee-bootstrap.js';
 import {
   getPersonEmployeeRegistry,
@@ -41,15 +45,17 @@ export async function processSyncBootstrap(
       const hr = connections.hr;
       const learning = connections.learning;
       if (hr === undefined || learning === undefined) return;
-      if (hr.type !== 'sqlite') {
+      if (hr.type === 'api') {
         throw new Error(
-          'hr-employees-learning Bootstrap requires a sqlite HR source',
+          'hr-employees-learning Bootstrap requires a database HR source',
         );
       }
 
       await runEmployeeBootstrap({
         appDatabase: database,
-        hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(
+        sourceConnectionType: hr.type,
+        targetConnectionType: learning.type,
+        hrEmployeeSource: new DatabaseHrEmployeeSnapshotSource(
           requireSystemDatabaseSession(sessions, 'hr', hr),
         ),
         learningEmployeeSource:
@@ -58,7 +64,7 @@ export async function processSyncBootstrap(
                 baseUrl: learning.apiUrl,
                 token: learning.apiToken,
               })
-            : new SqliteLearningEmployeeSnapshotSource(
+            : new DatabaseLearningEmployeeSnapshotSource(
                 requireSystemDatabaseSession(
                   sessions,
                   'learning',
@@ -116,6 +122,13 @@ export function createSyncBootstrapRefreshProcess(
           });
           const report = await runEmployeeBootstrap({
             appDatabase: context,
+            ...(connections.hr !== undefined
+              && connections.hr.type !== 'api'
+              ? { sourceConnectionType: connections.hr.type }
+              : {}),
+            ...(connections.learning !== undefined
+              ? { targetConnectionType: connections.learning.type }
+              : {}),
             contractRegistry: getPersonEmployeeRegistry(),
             processName: PROCESS_NAME,
             bootstrapRunId: input.bootstrapRunId,
@@ -136,19 +149,19 @@ export function createSyncBootstrapRefreshProcess(
 function createHrEmployeeSource(
   connections: SystemConnections,
   sessions: Readonly<Record<string, DatabaseAdapterSession>>,
-): SqliteHrEmployeeSnapshotSource {
+): DatabaseHrEmployeeSnapshotSource {
   const hr = connections.hr;
   if (hr === undefined) {
     throw new Error(
       'HR_CONNECTION_TYPE must configure the HR snapshot for source refresh',
     );
   }
-  if (hr.type !== 'sqlite') {
+  if (hr.type === 'api') {
     throw new Error(
-      'hr-employees-learning source refresh requires a sqlite HR source',
+      'hr-employees-learning source refresh requires a database HR source',
     );
   }
-  return new SqliteHrEmployeeSnapshotSource(
+  return new DatabaseHrEmployeeSnapshotSource(
     requireSystemDatabaseSession(sessions, 'hr', hr),
   );
 }
@@ -168,7 +181,7 @@ function createLearningEmployeeSource(
         baseUrl: learning.apiUrl,
         token: learning.apiToken,
       })
-    : new SqliteLearningEmployeeSnapshotSource(
+    : new DatabaseLearningEmployeeSnapshotSource(
         requireSystemDatabaseSession(sessions, 'learning', learning),
       );
 }

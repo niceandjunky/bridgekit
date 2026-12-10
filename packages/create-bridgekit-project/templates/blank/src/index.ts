@@ -9,10 +9,16 @@ import {
 import { organisationEntityDefinition } from './entities/organisation.js';
 import { personEntityDefinition } from './entities/person.js';
 import { blankEntityPersistence } from './persistence.js';
-import { envSchema } from './env.js';
+import {
+  envSchema,
+  validateAppDatabaseConnection,
+} from './env.js';
 
 export { blankEntityPersistence } from './persistence.js';
-export { envSchema } from './env.js';
+export {
+  envSchema,
+  validateAppDatabaseConnection,
+} from './env.js';
 export type {
   CanonicalOrganisation,
   CanonicalPerson,
@@ -47,9 +53,6 @@ export function createBlankEngineConfiguration(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): EngineConfiguration {
   const env = envSchema.parse(environment);
-  const connectionString = env.APP_CONNECTION_STRING === ':memory:'
-    ? env.APP_CONNECTION_STRING
-    : path.resolve(process.cwd(), env.APP_CONNECTION_STRING);
   const modulePath = fileURLToPath(import.meta.url);
   const contributionPath = path.extname(modulePath) === '.ts'
     ? path.resolve(path.dirname(modulePath), '../dist/index.js')
@@ -69,10 +72,7 @@ export function createBlankEngineConfiguration(
       syncLogRetentionDays: env.SYNC_LOG_RETENTION_DAYS,
       mockOutbound: env.MOCK_OUTBOUND === 'true',
     },
-    appDatabase: {
-      type: 'sqlite',
-      connectionString,
-    },
+    appDatabase: validateAppDatabaseConnection(environment),
     systemConnections: {},
     integration: {
       contributionModule: pathToFileURL(contributionPath).href,

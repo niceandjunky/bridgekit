@@ -56,6 +56,7 @@ import {
   type EmployeeRepository,
 } from '../../app/entity-persistence.js';
 import type {
+  DatabaseConnectionType,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import type {
@@ -67,7 +68,7 @@ import {
   sourceVersionFromObservation,
 } from '@niceandjunky/bridgekit-engine';
 import {
-  SqliteHrEmployeeSnapshotSource,
+  DatabaseHrEmployeeSnapshotSource,
 } from '../../../drivers/sqlite/hr-employee-snapshot-source.js';
 import type {
   SystemConnectionRuntimeContext,
@@ -137,6 +138,7 @@ export interface HrEmployeeSyncAction {
 export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
   hrEmployeeSource: HrEmployeeSource;
+  connectionType?: DatabaseConnectionType;
   processName?: string;
   syncRunId?: string;
   triggerId?: string;
@@ -178,9 +180,9 @@ export async function processSyncClaim(
   if (connection === undefined) {
     throw new Error('hr-employees-learning requires an HR connection');
   }
-  if (connection.type !== 'sqlite') {
+  if (connection.type === 'api') {
     throw new Error(
-      'hr-employees-learning normal reconciliation requires a sqlite HR source',
+      'hr-employees-learning normal reconciliation requires a database HR source',
     );
   }
   signal.throwIfAborted();
@@ -190,7 +192,8 @@ export async function processSyncClaim(
     async (sessions) => {
       const result = await runHrEmployeeSync({
         appDatabase: database,
-        hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(
+        connectionType: connection.type,
+        hrEmployeeSource: new DatabaseHrEmployeeSnapshotSource(
           requireSystemDatabaseSession(sessions, 'hr', connection),
         ),
         syncRunId: claim.id,
@@ -226,6 +229,7 @@ export async function runHrEmployeeSync(
   const polling = await pollHrEmployees({
     appDatabase: database,
     hrEmployeeSource: options.hrEmployeeSource,
+    connectionType: options.connectionType,
     syncRunId,
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: true,

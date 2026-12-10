@@ -20,6 +20,9 @@ import {
 import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
+import type {
+  EmployeeSnapshotPersistence,
+} from '../../app/sync/employee-snapshot.js';
 
 async function initializeDatabase(
   dbPath?: string,
@@ -46,6 +49,43 @@ describe('polling processes', () => {
   afterEach(() => {
     appDb.close();
   });
+
+  it.each(['sqlite', 'mysql', 'mariadb', 'postgres'] as const)(
+    'persists the configured snapshot connection type for %s',
+    async (connectionType) => {
+      let persistedConnectionType: string | undefined;
+      const appDatabase: EmployeeSnapshotPersistence = {
+        sync: {
+          acquirePolling: async (input) => {
+            persistedConnectionType = input.system.connectionType;
+            await input.loadRecords();
+            return {
+              kind: 'BEGIN_POLLING',
+              occurrenceType: 'POLLING_RUN',
+              occurrenceId: 'polling-run',
+              state: 'RUNNING',
+              revision: 'revision-1',
+              recordCount: 1,
+            };
+          },
+        },
+      };
+
+      await pollHrEmployees({
+        appDatabase,
+        hrEmployeeSource: {
+          listEmployees: () => [{
+            id: 1,
+            employeeId: 'employee-1',
+            email: 'employee@example.test',
+          }],
+        },
+        connectionType,
+      });
+
+      expect(persistedConnectionType).toBe(connectionType);
+    },
+  );
 
   it('validates employee identifier fields', () => {
     expect(EmployeeSchema.parse({

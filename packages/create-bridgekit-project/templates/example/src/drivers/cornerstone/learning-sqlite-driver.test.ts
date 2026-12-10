@@ -8,7 +8,24 @@ import {
   createDatabaseAdapter,
   type DatabaseSession,
 } from '@niceandjunky/bridgekit-baseline';
+import {
+  learningActionDeliveryDriverContributions,
+} from './action-delivery-drivers.js';
 import { LearningSqliteDriver } from './learning-sqlite-driver.js';
+import {
+  DatabaseHrEmployeeSnapshotSource,
+} from '../sqlite/hr-employee-snapshot-source.js';
+import {
+  DatabaseHrEmployeeSource,
+} from '../sqlite/hr-employee-source.js';
+import {
+  DatabaseLearningEmployeeSnapshotSource,
+} from '../sqlite/learning-employee-snapshot-source.js';
+import type {
+  DatabaseAdapterSession,
+  DatabaseAdapterTransaction,
+  DatabaseConnectionType,
+} from '@niceandjunky/bridgekit-engine';
 
 describe('LearningSqliteDriver', () => {
   let directory: string;
@@ -39,6 +56,57 @@ describe('LearningSqliteDriver', () => {
     });
   });
 
+  function recordingTransaction(
+    statements: string[],
+  ): DatabaseAdapterTransaction {
+    return {
+      async execute<Row extends Record<string, unknown>>(
+        sql: string,
+      ): Promise<{ rows: Row[]; affectedRows: number }> {
+        statements.push(sql);
+        if (sql.includes('information_schema.columns')) {
+          return {
+            rows: [
+              'id',
+              'employeeId',
+              'firstName',
+              'lastName',
+              'email',
+              'department',
+              'startDate',
+              'managerId',
+              'active',
+            ].map((name) => ({ name })) as Row[],
+            affectedRows: 0,
+          };
+        }
+        if (
+          sql.includes('LAST_INSERT_ID()')
+          || sql.includes('RETURNING')
+        ) {
+          return {
+            rows: [{ id: 42 }] as Row[],
+            affectedRows: 1,
+          };
+        }
+        return { rows: [], affectedRows: 1 };
+      },
+    };
+  }
+
+  function recordingSession(
+    dialect: DatabaseConnectionType,
+    transaction: DatabaseAdapterTransaction,
+  ): DatabaseAdapterSession {
+    return {
+      dialect,
+      execute: transaction.execute,
+      transaction: (operation) => operation(transaction),
+      health: async () => ({ dialect, healthy: true }),
+      close: async () => undefined,
+    };
+  }
+
   afterEach(async () => {
     await databaseSession.close();
     fixture.close();
@@ -48,6 +116,80 @@ describe('LearningSqliteDriver', () => {
   function createDriver(): LearningSqliteDriver {
     return new LearningSqliteDriver({ databaseSession });
   }
+
+  it.each(['sqlite', 'mysql', 'mariadb', 'postgres'] as const)(
+    'registers a Learning database delivery driver for %s',
+    (connectionType) => {
+      const contribution = learningActionDeliveryDriverContributions.find(
+        (candidate) =>
+          candidate.system === 'learning'
+          && candidate.connectionType === connectionType,
+      );
+
+      expect(contribution).toBeDefined();
+      expect(contribution?.requiredRuntimeConfiguration).toContain(
+        'connectionString',
+      );
+    },
+  );
+
+  it.each(['mysql', 'mariadb', 'postgres'] as const)(
+    'keeps %s identifiers, placeholders, and generated-ID SQL Client-owned',
+    async (dialect) => {
+      const statements: string[] = [];
+      const transaction = recordingTransaction(statements);
+      const session = recordingSession(dialect, transaction);
+      const driver = new LearningSqliteDriver({ databaseSession: session });
+
+      await expect(driver.deliver({
+        targetSystem: 'learning',
+        operation: 'learning.createEmployee',
+        payload: {
+          employeeId: 'employee-dialect',
+          firstName: 'Avery',
+          lastName: 'Stone',
+          email: 'dialect@example.test',
+        },
+        idempotencyKey: 'transaction-dialect#0',
+      })).resolves.toMatchObject({
+        status: 'success',
+        externalId: '42',
+        transportMetadata: {
+          transport: dialect,
+          changes: 1,
+        },
+      });
+
+      const sql = statements.join('\n');
+      expect(sql).toContain('information_schema.columns');
+      if (dialect === 'postgres') {
+        expect(sql).toContain('table_name = $1');
+        expect(sql).toContain('INSERT INTO "employees"');
+        expect(sql).toContain('RETURNING "id"');
+      } else {
+        expect(sql).toContain('table_name = ?');
+        expect(sql).toContain('INSERT INTO `employees`');
+        expect(sql).toContain('SELECT LAST_INSERT_ID() AS id');
+      }
+    },
+  );
+
+  it.each([
+    DatabaseHrEmployeeSource,
+    DatabaseHrEmployeeSnapshotSource,
+    DatabaseLearningEmployeeSnapshotSource,
+  ])('reads Client-owned employee snapshots through a Database Session', async (
+    SnapshotSource,
+  ) => {
+    const statements: string[] = [];
+    const transaction = recordingTransaction(statements);
+    const source = new SnapshotSource(
+      recordingSession('postgres', transaction),
+    );
+
+    await expect(source.listEmployees()).resolves.toEqual([]);
+    expect(statements).toEqual(['SELECT * FROM employees']);
+  });
 
   it('rejects operations outside its Employee contract', async () => {
     const driver = createDriver();
