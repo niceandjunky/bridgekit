@@ -15,8 +15,7 @@ import { AppDatabaseClient } from '../webhooks/app-client.js';
 import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  createCompatibilityAsyncAppPersistence,
-  initializeAppPersistence,
+  openAsyncAppPersistence,
 } from '../persistence/database.js';
 import {
   ProcessReactionRegistry,
@@ -32,7 +31,7 @@ import {
   type RegistryConfiguration,
 } from '../contracts/host-contribution.js';
 import {
-  createEntityPersistenceContribution,
+  createAsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
 import {
@@ -97,7 +96,7 @@ async function runProcessingWorker(
   );
   const composed = composeWorkerContributions(
     contributions,
-    createEntityPersistenceContribution({
+    createAsyncEntityPersistenceContribution({
       mappingSystemIds: config.mappingSystemIds,
     }),
   );
@@ -106,13 +105,12 @@ async function runProcessingWorker(
     composed.registryConfiguration,
   );
   const contractRegistry = createContractRegistry(registryConfiguration);
-  const sqlite = initializeAppPersistence({
+  const db = await openAsyncAppPersistence({
     connection: config.dbPath,
     driver: config.driver,
     entityPersistence: composed.entityPersistence,
     syncContributions: composed.syncContributions,
   }, contractRegistry);
-  const db = createCompatibilityAsyncAppPersistence(sqlite);
   try {
     const processReactionRegistry = new ProcessReactionRegistry();
     for (const contribution of contributions) {

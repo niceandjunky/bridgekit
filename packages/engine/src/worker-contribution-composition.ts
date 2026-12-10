@@ -17,9 +17,9 @@ import {
   systemEntityContractSchema,
 } from './contracts/contract-schemas.js';
 import {
-  createEntityPersistenceContribution,
+  createAsyncEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
-  type EntityPersistenceContribution,
+  type AsyncEntityPersistenceContribution,
 } from './contracts/entity-persistence.js';
 import {
   composeSyncPersistenceContributionFactories,
@@ -27,7 +27,7 @@ import {
 } from './contracts/sync-persistence.js';
 
 export interface WorkerContributionComposition {
-  readonly entityPersistence: EntityPersistenceContribution;
+  readonly entityPersistence: AsyncEntityPersistenceContribution;
   readonly registryConfiguration: RegistryConfiguration;
   readonly syncContributions: SyncPersistenceContributionsFactory;
   readonly hasSyncContributions: boolean;
@@ -76,8 +76,8 @@ export async function loadWorkerHostContributions(
 
 export function composeWorkerContributions(
   contributions: readonly HostContribution[],
-  baseEntityPersistence: EntityPersistenceContribution =
-    createEntityPersistenceContribution({}),
+  baseEntityPersistence: AsyncEntityPersistenceContribution =
+    createAsyncEntityPersistenceContribution({}),
   baseRegistryConfiguration: RegistryConfiguration = {
     systems: [],
     canonicalEntities: [],

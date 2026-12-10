@@ -971,7 +971,7 @@ describe('SyncBootstrapOperatorService', () => {
 });
 
 describe('SQLite Sync Bootstrap inspection persistence', () => {
-  it('opens an existing APP Database read-only and serves operator-safe data', () => {
+  it('opens an existing APP Database read-only and serves operator-safe data', async () => {
     const directory = mkdtempSync(path.join(
       tmpdir(),
       'bootstrap-inspection-',
@@ -1015,7 +1015,7 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     `).run();
     database.close();
 
-    const persistence = openSyncPersistence({
+    const persistence = await openSyncPersistence({
       driver: 'sqlite',
       connection: databasePath,
       readonly: true,
@@ -1030,8 +1030,8 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       kind: 'CASES',
       processName: 'orders-to-fulfillment',
     });
-    persistence.close();
-    persistence.close();
+    await persistence.close();
+    await persistence.close();
 
     expect(statusOutcome.ok).toBe(true);
     expect(casesOutcome.ok).toBe(true);
@@ -1073,7 +1073,7 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       .toThrow(/not open/);
   });
 
-  it('fails actionably when the APP Database file does not exist', () => {
+  it('fails actionably when the APP Database file does not exist', async () => {
     const directory = mkdtempSync(path.join(
       tmpdir(),
       'bootstrap-inspection-',
@@ -1081,14 +1081,14 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     directories.push(directory);
     const databasePath = path.join(directory, 'missing.db');
 
-    expect(() => openSyncPersistence({
+    await expect(openSyncPersistence({
       driver: 'sqlite',
       connection: databasePath,
       readonly: true,
-    })).toThrow(/Unable to open the APP Database.*missing\.db/);
+    })).rejects.toThrow(/Unable to open the APP Database.*missing\.db/);
   });
 
-  it('fails actionably on malformed persisted review data', () => {
+  it('fails actionably on malformed persisted review data', async () => {
     const directory = mkdtempSync(path.join(
       tmpdir(),
       'bootstrap-inspection-',
@@ -1112,7 +1112,7 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
         '[]', 'OPEN', 1, 'CURRENT', 'not-json')
     `).run();
     database.close();
-    const persistence = openSyncPersistence({
+    const persistence = await openSyncPersistence({
       driver: 'sqlite',
       connection: databasePath,
       readonly: true,
@@ -1126,10 +1126,10 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       ok: false,
       message: expect.stringMatching(/Review case case-bad.*malformed/),
     });
-    persistence.close();
+    await persistence.close();
   });
 
-  it('does not migrate or mutate an existing database when opened', () => {
+  it('does not migrate or mutate an existing database when opened', async () => {
     const directory = mkdtempSync(path.join(
       tmpdir(),
       'bootstrap-inspection-',
@@ -1141,12 +1141,12 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     database.close();
     const originalContents = readFileSync(databasePath);
 
-    const persistence = openSyncPersistence({
+    const persistence = await openSyncPersistence({
       driver: 'sqlite',
       connection: databasePath,
       readonly: true,
     });
-    persistence.close();
+    await persistence.close();
 
     expect(readFileSync(databasePath)).toEqual(originalContents);
     const reopened = new Database(databasePath);

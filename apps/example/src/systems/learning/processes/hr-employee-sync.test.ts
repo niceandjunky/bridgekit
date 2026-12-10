@@ -5,7 +5,10 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
-import { initializeDatabase as initializeEngineDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
+import {
+  createSqliteAsyncAppPersistence,
+  initializeDatabase as initializeEngineDatabase,
+} from '../../../../../../packages/engine/src/persistence/database.js';
 import { getPersonEmployeeRegistry } from '../../contracts/person-employee.registry.js';
 import { personEmployeeEntityPersistence } from '../../app/entity-persistence.js';
 import {
@@ -52,11 +55,11 @@ import {
   TriggerProcessor,
 } from '../../../../../../packages/engine/src/webhooks/trigger-processor.js';
 
-function initializeDatabase(
+async function initializeDatabase(
   ...args: Parameters<typeof initializeEngineDatabase>
-): DatabaseConnection {
+): Promise<DatabaseConnection> {
   const [databasePath, contractRegistry, entityPersistence] = args;
-  return initializeEngineDatabase(
+  const database = initializeEngineDatabase(
     databasePath,
     contractRegistry,
     entityPersistence,
@@ -69,6 +72,16 @@ function initializeDatabase(
         ).contributions,
     }),
   );
+  if (
+    entityPersistence !== undefined &&
+    'asynchronous' in entityPersistence
+  ) {
+    await createSqliteAsyncAppPersistence(database).migrate(
+        entityPersistence,
+        contractRegistry,
+    );
+  }
+  return database;
 }
 
 async function processPendingTriggers(
@@ -97,7 +110,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('persists Sync Process lifecycle through the Sync command module', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -174,7 +187,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('rejects an older HR observation without regressing desired state', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -239,7 +252,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('lets a complete snapshot supersede an unversioned prior state', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -309,7 +322,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('materializes an HR-only employee and creates its Learning Action atomically', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -333,7 +346,7 @@ describe('HR Employee bootstrap activation', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    const result = activateEmployeeBootstrap(database, {
+    const result = await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -400,7 +413,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('creates updates only for actual desired-state differences', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -451,7 +464,7 @@ describe('HR Employee bootstrap activation', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -483,7 +496,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('clears an existing manager when the approved projection removes it', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -513,7 +526,7 @@ describe('HR Employee bootstrap activation', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -552,7 +565,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('rolls back activation and source materialization when Action persistence fails', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -579,14 +592,14 @@ describe('HR Employee bootstrap activation', () => {
       throw new Error('Action persistence unavailable');
     };
 
-    expect(() => activateEmployeeBootstrap(database, {
+    await expect(activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
       maximumSnapshotAgeMs: 60_000,
       reviewer: 'release-operator',
       reason: 'Approved rollback case.',
-    })).toThrow('Action persistence unavailable');
+    })).rejects.toThrow('Action persistence unavailable');
 
     expect(database.prepare(`
       SELECT COUNT(*) AS count FROM actions
@@ -605,7 +618,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('updates changed employeeId without replacing mapping identity', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -643,7 +656,7 @@ describe('HR Employee bootstrap activation', () => {
       reason: 'Verified the generated Learning ID.',
     });
 
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -680,7 +693,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('orders report creation after its new manager and resolves managerId on delivery', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -713,7 +726,7 @@ describe('HR Employee bootstrap activation', () => {
       allowEmptySnapshot: true,
       contractRegistry: getPersonEmployeeRegistry(),
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -802,7 +815,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('runs a normal HR-only sync as one update for a changed mapped employee', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -829,7 +842,7 @@ describe('HR Employee bootstrap activation', () => {
         }],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -881,7 +894,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('reviews only an Employee whose non-empty manager is missing', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -946,7 +959,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('blocks a report when its manager is in candidate review', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1014,7 +1027,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('clears an existing manager from an HR snapshot with a blank reference', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1061,7 +1074,7 @@ describe('HR Employee bootstrap activation', () => {
         ],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1111,7 +1124,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('fails a cyclic manager snapshot before persisting Actions', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1148,7 +1161,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('reuses a retained Learning candidate before creating an Employee', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1179,7 +1192,7 @@ describe('HR Employee bootstrap activation', () => {
       reviewer: 'release-operator',
       reason: 'Retained Learning-only employee inventory.',
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1222,7 +1235,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('creates valid new employees while isolating invalid and partial candidates', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1253,7 +1266,7 @@ describe('HR Employee bootstrap activation', () => {
       reviewer: 'release-operator',
       reason: 'Retained inventory candidate.',
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1323,7 +1336,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('completes an HR-only scheduled claim without polling Learning', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1368,7 +1381,7 @@ describe('HR Employee bootstrap activation', () => {
         }],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1472,7 +1485,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('reviews a mapped HR identity instead of recreating without a target', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1494,7 +1507,7 @@ describe('HR Employee bootstrap activation', () => {
       },
       allowEmptySnapshot: true,
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1540,7 +1553,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('turns authoritative HR absence into a Learning deactivation', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1567,7 +1580,7 @@ describe('HR Employee bootstrap activation', () => {
         }],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1617,7 +1630,7 @@ describe('HR Employee bootstrap activation', () => {
   });
 
   it('reactivates the same canonical Employee when its HR record reappears', async () => {
-    const database = initializeDatabase(
+    const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
@@ -1645,7 +1658,7 @@ describe('HR Employee bootstrap activation', () => {
         }],
       },
     });
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,

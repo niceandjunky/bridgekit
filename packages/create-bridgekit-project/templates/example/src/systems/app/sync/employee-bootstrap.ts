@@ -146,15 +146,15 @@ export function createEmployeeBootstrapActivationContribution(
   };
 }
 
-export function activateEmployeeBootstrap(
+export async function activateEmployeeBootstrap(
   database: EmployeeBootstrapActivationPersistence,
   input: ActivateBootstrapReviewInput,
-): SyncBootstrapActivationResult {
+): Promise<SyncBootstrapActivationResult> {
   const inspection = database.sync.inspectBootstrap({
     processName: PROCESS_NAME,
     bootstrapRunId: input.bootstrapRunId,
   });
-  const result = database.sync.activateBootstrap({
+  const result = await database.sync.activateBootstrap({
     processName: PROCESS_NAME,
     bootstrapRunId: input.bootstrapRunId,
     expectedRevision: inspection.revision,
@@ -189,7 +189,7 @@ export function activateEmployeeBootstrap(
   };
 }
 
-function createEmployeeBootstrapActivationEffects(
+async function createEmployeeBootstrapActivationEffects(
   persistence: SyncPersistenceContributionContext,
   plan: SyncBootstrapActivationPlan,
   context: {
@@ -197,7 +197,7 @@ function createEmployeeBootstrapActivationEffects(
     sourcePollingRunId: string;
     targetPollingRunId: string;
   },
-): SyncBootstrapActivationContributionEffects {
+): Promise<SyncBootstrapActivationContributionEffects> {
   const employeeRepository = persistence.entities.getRepository<
     EmployeeRepository
   >(
@@ -218,7 +218,7 @@ function createEmployeeBootstrapActivationEffects(
       record.sourceSystemRecordId,
     );
     if (internalId === undefined) {
-      internalId = persistence.entities.materialize({
+      internalId = (await persistence.entities.materialize({
         entityId: plan.entityId,
         sourceSystem: 'hr',
         sourceExternalId: record.sourceSystemRecordId,
@@ -228,9 +228,9 @@ function createEmployeeBootstrapActivationEffects(
           lastName: source.lastName,
           email: source.email,
         },
-      }).internalId;
+      })).internalId;
     }
-    employeeRepository.updateCanonicalProjection(
+    await employeeRepository.updateCanonicalProjection(
       internalId,
       record.desiredProjection,
     );

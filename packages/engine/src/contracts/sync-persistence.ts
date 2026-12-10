@@ -27,6 +27,21 @@ export interface PollingRecord {
   observationMetadata: Readonly<Record<string, unknown>>;
 }
 
+function isAsyncSyncPersistenceContributionPlanIterator(
+  value: unknown,
+): value is AsyncGenerator<
+  SyncPersistenceContributionEffect,
+  SyncPersistenceContributionOutcome,
+  SyncPersistenceContributionEffectResult
+> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Symbol.asyncIterator in value &&
+    typeof (value as Partial<AsyncGenerator>).next === 'function'
+  );
+}
+
 export interface PollingSystemRegistration {
   readonly id: string;
   readonly name: string;
@@ -150,7 +165,9 @@ export interface SyncBootstrapActivationResult
 
 export interface SyncBootstrapActivationProcess {
   processName: string;
-  activate(input: ActivateBootstrapReviewInput): SyncBootstrapActivationResult;
+  activate(
+    input: ActivateBootstrapReviewInput,
+  ): Promise<SyncBootstrapActivationResult>;
 }
 
 export interface SyncBootstrapActivationRecord {
@@ -532,13 +549,20 @@ export type SyncPersistenceContributionEffectResult =
 
 export type SyncPersistenceContributionPlanIterator = Generator<
   SyncPersistenceContributionEffect,
-  SyncPersistenceContributionOutcome,
+  | SyncPersistenceContributionOutcome
+  | Promise<SyncPersistenceContributionOutcome>,
   SyncPersistenceContributionEffectResult
 >;
 
 export type SyncPersistenceContributionExecution =
   | SyncPersistenceContributionOutcome
-  | SyncPersistenceContributionPlanIterator;
+  | Promise<SyncPersistenceContributionOutcome>
+  | SyncPersistenceContributionPlanIterator
+  | AsyncGenerator<
+      SyncPersistenceContributionEffect,
+      SyncPersistenceContributionOutcome,
+      SyncPersistenceContributionEffectResult
+    >;
 
 export interface SyncPersistenceContributionDefinition<
   Input,
@@ -558,7 +582,7 @@ export interface SyncPersistenceContributionDefinition<
     state: State;
     invariant: Invariant;
     effects?: SyncPersistenceContributionOutcome['effects'];
-  }): void;
+  }): void | Promise<void>;
   contribute(input: Input):
     | {
         state: State;
@@ -566,6 +590,20 @@ export interface SyncPersistenceContributionDefinition<
         effects?: SyncPersistenceContributionOutcome['effects'];
       }
     | Generator<
+        SyncPersistenceContributionEffect,
+        {
+          state: State;
+          invariant: Invariant;
+          effects?: SyncPersistenceContributionOutcome['effects'];
+        },
+        SyncPersistenceContributionEffectResult
+      >
+    | Promise<{
+        state: State;
+        invariant: Invariant;
+        effects?: SyncPersistenceContributionOutcome['effects'];
+      }>
+    | AsyncGenerator<
         SyncPersistenceContributionEffect,
         {
           state: State;
@@ -600,20 +638,26 @@ export function defineSyncPersistenceContribution<
     plan: (input) => definition.plan?.(definition.inputSchema.parse(input)) ?? {},
     apply: (input) => {
       const parsedInput = definition.inputSchema.parse(input);
-      const verifyOutcome = (
+      const verifyOutcome = async (
         contributionOutcome: {
           state: State;
           invariant: Invariant;
           effects?: SyncPersistenceContributionOutcome['effects'];
         },
-      ): SyncPersistenceContributionOutcome => {
+      ): Promise<SyncPersistenceContributionOutcome> => {
         const outcome = definition.outcomeSchema.parse(contributionOutcome);
-        definition.verify(parsedInput, outcome);
+        await definition.verify(parsedInput, outcome);
         return outcome;
       };
       const contribution = definition.contribute(parsedInput);
+      if (isAsyncSyncPersistenceContributionPlanIterator(contribution)) {
+        return (async function* () {
+          const outcome = yield* contribution;
+          return verifyOutcome(outcome);
+        })();
+      }
       if (!isSyncPersistenceContributionPlanIterator(contribution)) {
-        return verifyOutcome(contribution);
+        return Promise.resolve(contribution).then(verifyOutcome);
       }
       return (function* () {
         const outcome = yield* contribution;
@@ -1065,7 +1109,9 @@ export interface SyncBootstrapActivationContribution {
   contribute(
     plan: SyncBootstrapActivationPlan,
     context: SyncBootstrapActivationContributionContext,
-  ): SyncBootstrapActivationContributionEffects;
+  ):
+    | SyncBootstrapActivationContributionEffects
+    | Promise<SyncBootstrapActivationContributionEffects>;
 }
 
 export interface SyncBootstrapActivationContributionContext {
@@ -1108,7 +1154,7 @@ export interface SyncPersistenceModule {
     contribution: string,
     occurrenceId: string,
     input: Input,
-  ): SyncPersistenceContributionCommandResult<Invariant>;
+  ): Promise<SyncPersistenceContributionCommandResult<Invariant>>;
   applyProcessContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
@@ -1116,7 +1162,7 @@ export interface SyncPersistenceModule {
     contribution: string,
     occurrenceId: string,
     input: Input,
-  ): SyncPersistenceContributionCommandResult<Invariant>;
+  ): Promise<SyncPersistenceContributionCommandResult<Invariant>>;
   applyFinalizationContribution<
     Input,
     Invariant extends Readonly<Record<string, unknown>>,
@@ -1124,7 +1170,7 @@ export interface SyncPersistenceModule {
     contribution: string,
     occurrenceId: string,
     input: Input,
-  ): SyncPersistenceContributionCommandResult<Invariant>;
+  ): Promise<SyncPersistenceContributionCommandResult<Invariant>>;
   observeDesire(
     observation: DesireObservation,
   ): SyncPersistenceDesireObservationResult;
@@ -1201,7 +1247,7 @@ export interface SyncPersistenceModule {
   ): SyncPersistenceBootstrapInspection;
   activateBootstrap(
     input: Omit<ActivateSyncBootstrapCommand, 'kind'>,
-  ): SyncPersistenceBootstrapInspection;
+  ): Promise<SyncPersistenceBootstrapInspection>;
   refreshBootstrap(
     input: Omit<RefreshSyncBootstrapCommand, 'kind'>,
   ): Promise<SyncPersistenceBootstrapRefreshInspection>;

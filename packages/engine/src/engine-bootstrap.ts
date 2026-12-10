@@ -27,8 +27,7 @@ import type {
   SyncScheduleDefinition,
 } from './contracts/sync-schedule.js';
 import {
-  checkAppPersistenceHealth,
-  initializeDatabase,
+  openAsyncAppPersistence,
   type DatabaseConnection,
 } from './persistence/database.js';
 import { SyncScheduleService } from './sync/schedule.js';
@@ -122,17 +121,20 @@ export async function bootstrapEngine(
         `APP Database Connection Type ${configuration.appDatabase.type} has no registered Database Adapter`,
       );
     }
-    database = await initializeDatabase(
-      configuration.appDatabase.connectionString,
-      createContractRegistry(registryConfigurationFromContribution(
-        contribution,
-      )),
-      getEntityPersistenceContribution(contribution),
-      contribution.syncPersistenceContributions === undefined
+    const entityPersistence =
+      getEntityPersistenceContribution(contribution);
+    const opened = await openAsyncAppPersistence({
+      driver: configuration.appDatabase.type,
+      connection: configuration.appDatabase.connectionString,
+      entityPersistence,
+      syncContributions: contribution.syncPersistenceContributions === undefined
         ? {}
         : getSyncPersistenceContributionsFactory(contribution)!,
-    );
-    await checkAppPersistenceHealth(database);
+    }, createContractRegistry(registryConfigurationFromContribution(
+        contribution,
+      )));
+    database = opened.connection;
+    await opened.checkHealth();
   } catch (error) {
     await database?.close();
     throw bootstrapError(3, 'APP database initialization', error);

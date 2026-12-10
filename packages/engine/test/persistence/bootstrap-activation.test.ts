@@ -112,7 +112,7 @@ describe('Sync Bootstrap activation persistence', () => {
     });
   });
 
-  it('fails explicitly when no activation contribution is registered', () => {
+  it('fails explicitly when no activation contribution is registered', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
     database.exec(`
@@ -129,7 +129,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.activateBootstrap({
+    await expect(database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-missing',
       expectedRevision: inspection.revision,
@@ -139,10 +139,10 @@ describe('Sync Bootstrap activation persistence', () => {
       reason: 'approve activation',
       maximumSnapshotAgeMs: 60_000,
       now: new Date(),
-    })).toThrow(/No Bootstrap activation contribution.*registered/);
+    })).rejects.toThrow(/No Bootstrap activation contribution.*registered/);
   });
 
-  it('activates through a registered contribution and records its TAR effects', () => {
+  it('activates through a registered contribution and records its TAR effects', async () => {
     const database = initializeDatabase(
       ':memory:',
       undefined,
@@ -174,7 +174,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const result = database.sync.activateBootstrap({
+    const result = await database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -226,7 +226,7 @@ describe('Sync Bootstrap activation persistence', () => {
     `).get()).toEqual({ count: 1 });
   });
 
-  it('rolls back activation state and schedule when a contribution fails', () => {
+  it('rolls back activation state and schedule when a contribution fails', async () => {
     const database = initializeDatabase(
       ':memory:',
       undefined,
@@ -246,7 +246,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.activateBootstrap({
+    await expect(database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -256,7 +256,7 @@ describe('Sync Bootstrap activation persistence', () => {
       reason: 'approve activation',
       maximumSnapshotAgeMs: 60_000,
       now: new Date(),
-    })).toThrow(/contribution failed/);
+    })).rejects.toThrow(/contribution failed/);
 
     expect(database.prepare(`
       SELECT status, delivery_status
@@ -278,7 +278,7 @@ describe('Sync Bootstrap activation persistence', () => {
     `).get()).toEqual({ count: 0 });
   });
 
-  it('preserves successful zero-Action activation', () => {
+  it('preserves successful zero-Action activation', async () => {
     const database = initializeDatabase(
       ':memory:',
       undefined,
@@ -302,7 +302,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const result = database.sync.activateBootstrap({
+    const result = await database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -323,7 +323,7 @@ describe('Sync Bootstrap activation persistence', () => {
     });
   });
 
-  it('rolls back activation when TAR persistence rejects the Action set', () => {
+  it('rolls back activation when TAR persistence rejects the Action set', async () => {
     const database = initializeDatabase(
       ':memory:',
       undefined,
@@ -353,7 +353,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.activateBootstrap({
+    await expect(database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -363,7 +363,7 @@ describe('Sync Bootstrap activation persistence', () => {
       reason: 'attempt invalid activation',
       maximumSnapshotAgeMs: 60_000,
       now: new Date(),
-    })).toThrow(/depends on missing Action/i);
+    })).rejects.toThrow(/depends on missing Action/i);
 
     expect(database.prepare(`
       SELECT status
@@ -377,7 +377,7 @@ describe('Sync Bootstrap activation persistence', () => {
     `).get()).toEqual({ count: 0 });
   });
 
-  it('reports over-aged activation evidence explicitly', () => {
+  it('reports over-aged activation evidence explicitly', async () => {
     const database = initializeDatabase(
       ':memory:',
       undefined,
@@ -397,7 +397,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.activateBootstrap({
+    await expect(database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -407,12 +407,12 @@ describe('Sync Bootstrap activation persistence', () => {
       reason: 'attempt stale activation',
       maximumSnapshotAgeMs: 0,
       now: new Date(Date.now() + 120_000),
-    })).toThrowError(expect.objectContaining({
+    })).rejects.toThrowError(expect.objectContaining({
       code: 'OVER_AGE_EVIDENCE',
     }));
   });
 
-  it('rejects activation while a current review case remains unresolved', () => {
+  it('rejects activation while a current review case remains unresolved', async () => {
     const database = initializeDatabase(
       ':memory:',
       undefined,
@@ -446,7 +446,7 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    expect(() => database.sync.activateBootstrap({
+    await expect(database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -456,7 +456,7 @@ describe('Sync Bootstrap activation persistence', () => {
       reason: 'attempt activation',
       maximumSnapshotAgeMs: 60_000,
       now: new Date(),
-    })).toThrow(/unresolved review cases/i);
+    })).rejects.toThrow(/unresolved review cases/i);
   });
 
   it('records caller-owned provenance and the persisted Action count', () => {
@@ -496,7 +496,7 @@ describe('Sync Bootstrap activation persistence', () => {
     });
   });
 
-  it('reports missing approved records with generic activation terminology', () => {
+  it('reports missing approved records with generic activation terminology', async () => {
     const database = initializeDatabase(
       ':memory:',
       undefined,
@@ -551,7 +551,7 @@ describe('Sync Bootstrap activation persistence', () => {
     const inspection = database.sync.inspectBootstrap({
       processName: 'orders-to-fulfillment',
     });
-    expect(() => database.sync.activateBootstrap({
+    await expect(database.sync.activateBootstrap({
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-2',
       expectedRevision: inspection.revision,
@@ -561,7 +561,7 @@ describe('Sync Bootstrap activation persistence', () => {
       reason: 'activate missing target',
       maximumSnapshotAgeMs: 60_000,
       now: new Date(),
-    })).toThrow(
+    })).rejects.toThrow(
         'Approved Target System Record missing-target-record was not found ' +
           'in the Canonical Entity snapshot',
     );

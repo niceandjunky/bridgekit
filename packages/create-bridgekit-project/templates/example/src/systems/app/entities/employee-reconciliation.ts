@@ -277,7 +277,7 @@ export async function reconcileEmployeeRecords(
         dependencies.entityId,
       );
     if (sourcePollingRunId === undefined) {
-      database.sync.applyReconciliationContribution(
+      await database.sync.applyReconciliationContribution(
         'employee-reconciliation',
         runId,
         {
@@ -611,7 +611,7 @@ export async function reconcileEmployeeRecords(
       return components;
     }
 
-    const aggregate = database.sync.applyReconciliationContribution<
+    const aggregate = await database.sync.applyReconciliationContribution<
       z.infer<typeof employeeReconciliationContributionInputSchema>,
       EmployeeReconciliationContributionInvariant
     >(
@@ -695,7 +695,7 @@ export function createEmployeeReconciliationContribution(
           );
         }
       },
-      contribute: function* (input) {
+      contribute: async function* (input) {
       const {
         dependencies: commandDependencies,
         source,
@@ -721,7 +721,7 @@ export function createEmployeeReconciliationContribution(
           ? undefined
           : findActiveIdentity(database, dependencies, parsed.log);
         if (internalId !== undefined && employeeId !== undefined) {
-          employeeRepository.update(
+          await employeeRepository.update(
             internalId,
             { employeeId },
           );
@@ -729,7 +729,7 @@ export function createEmployeeReconciliationContribution(
       }
       for (const mappings of desiredMappings.values()) {
         for (const mapping of mappings) {
-          const internalId = resolveIdentityPlan(
+          const internalId = await resolveIdentityPlan(
             context.entities,
             mapping.identity,
           );
@@ -737,7 +737,7 @@ export function createEmployeeReconciliationContribution(
             mapping.log.system_id === dependencies.sourceSystemId &&
             mapping.identity.employeeId !== undefined
           ) {
-            employeeRepository.update(
+            await employeeRepository.update(
               internalId,
               { employeeId: mapping.identity.employeeId },
             );
@@ -1119,12 +1119,12 @@ function upsertMapping(
   };
 }
 
-function materialiseEmployeeIdentity(
+async function materialiseEmployeeIdentity(
   entities: BoundEntityPersistenceRegistry,
   record: Record<string, unknown>,
   employeeId?: string,
-): string {
-  return entities.materialize({
+): Promise<string> {
+  return (await entities.materialize({
     entityId: 'entity-employee',
     employeeId,
     person: {
@@ -1132,7 +1132,7 @@ function materialiseEmployeeIdentity(
       lastName: stringValue(record.lastName),
       email: stringValue(record.email),
     },
-  }).internalId;
+  })).internalId;
 }
 
 function createIdentityPlan(
@@ -1168,11 +1168,11 @@ function findLegacyEmployeeIdentity(
     .find((identity) => identity !== undefined);
 }
 
-function resolveIdentityPlan(
+async function resolveIdentityPlan(
   entities: BoundEntityPersistenceRegistry,
   identity: ReconciliationIdentityPlan,
-): string {
-  identity.internalId ??= materialiseEmployeeIdentity(
+): Promise<string> {
+  identity.internalId ??= await materialiseEmployeeIdentity(
     entities,
     identity.record,
     identity.employeeId,

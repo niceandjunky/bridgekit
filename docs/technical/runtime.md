@@ -142,11 +142,13 @@ API tokens.
 The configured APP Database is authoritative for Triggers, Actions, Results, mappings, retry state, and operational history. Webhook ingestion writes a pending Trigger before returning `202`; Trigger Processing later atomically creates a complete Action set; Action Delivery records target outcomes independently.
 
 The Engine publishes an asynchronous APP persistence facade over a supplied
-Baseline Database Session. It preserves the legacy synchronous SQLite form
-during migration while making TAR, mapping, Sync, Bootstrap, health,
-transaction, migration, and close operations awaitable. The facade does not
-open database clients; composition supplies the Database Session and existing
-SQLite compatibility persistence.
+Baseline Database Session. TAR, mapping, Sync, Bootstrap, health, transaction,
+migration, and close operations are awaitable. Public Client Project
+migrations, repositories, materializers, and transactions use that same
+`execute(...)`-based Database Session contract; the package root no longer
+publishes the synchronous SQLite callback object. The facade does not open
+database clients. Composition supplies the Database Session and the SQLite
+adapter used by the Engine-owned persistence implementation.
 
 The example Client Project materialises separate `Person` and `Employee` records
 with APP-owned UUIDs, lifecycle timestamps, and soft deletion. Only the

@@ -32,6 +32,7 @@ import {
   createAsyncEntityPersistenceContribution,
   createEntityPersistenceContribution,
   mergeEntityPersistenceContributions,
+  runEntityPersistenceMigrations,
 } from '../../src/contracts/entity-persistence.js';
 import {
   fixtureEntityPersistence,
@@ -46,11 +47,17 @@ function initializeDatabase(
   contractRegistry = getFixtureRegistry(),
   entityPersistence = fixtureEntityPersistence,
 ) {
-  return initializeDatabaseWithContribution(
+  const database = initializeDatabaseWithContribution(
     dbPath,
     contractRegistry,
     entityPersistence,
   );
+  runEntityPersistenceMigrations(
+    database,
+    entityPersistence,
+    contractRegistry,
+  );
+  return database;
 }
 
 describe('Database Migrations', () => {

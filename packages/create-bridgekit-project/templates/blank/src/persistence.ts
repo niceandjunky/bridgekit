@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
 import {
-  createEntityPersistenceContribution,
+  createAsyncEntityPersistenceContribution,
   type AsyncEntityPersistenceDatabase,
   type AsyncEntityRepository,
-  type EntityPersistenceDatabase,
-  type EntityRepository,
 } from '@niceandjunky/bridgekit-engine';
 import { organisationMigration } from './migrations/001_organisation.js';
 import { personMigration } from './migrations/002_person.js';
@@ -35,271 +33,82 @@ export interface CanonicalPerson extends Required<PersonProjection> {
   readonly deletedAt: string | null;
 }
 
-export type OrganisationRepository = EntityRepository<
+export type OrganisationRepository = AsyncEntityRepository<
   CanonicalOrganisation,
   OrganisationProjection,
   Partial<OrganisationProjection>
 >;
-export type PersonRepository = EntityRepository<
+export type PersonRepository = AsyncEntityRepository<
   CanonicalPerson,
   PersonProjection,
   Partial<PersonProjection>
 >;
-export type AsyncOrganisationRepository = AsyncEntityRepository<
-  CanonicalOrganisation,
-  OrganisationProjection,
-  Partial<OrganisationProjection>
->;
-export type AsyncPersonRepository = AsyncEntityRepository<
-  CanonicalPerson,
-  PersonProjection,
-  Partial<PersonProjection>
->;
-interface DualOrganisationRepository {
+interface OrganisationRepositoryImplementation {
   create(
-    database: unknown,
+    database: AsyncEntityPersistenceDatabase,
     projection: OrganisationProjection,
-  ): CanonicalOrganisation | Promise<CanonicalOrganisation>;
+  ): Promise<CanonicalOrganisation>;
   load(
-    database: unknown,
+    database: AsyncEntityPersistenceDatabase,
     id: string,
-  ): CanonicalOrganisation | null | Promise<CanonicalOrganisation | null>;
+  ): Promise<CanonicalOrganisation | null>;
   update(
-    database: unknown,
+    database: AsyncEntityPersistenceDatabase,
     id: string,
     projection: Partial<OrganisationProjection>,
-  ): undefined | Promise<void>;
-  softDelete(database: unknown, id: string): undefined | Promise<void>;
-}
-interface DualPersonRepository {
-  create(
-    database: unknown,
-    projection: PersonProjection,
-  ): CanonicalPerson | Promise<CanonicalPerson>;
-  load(
-    database: unknown,
+  ): Promise<void>;
+  softDelete(
+    database: AsyncEntityPersistenceDatabase,
     id: string,
-  ): CanonicalPerson | null | Promise<CanonicalPerson | null>;
+  ): Promise<void>;
+}
+interface PersonRepositoryImplementation {
+  create(
+    database: AsyncEntityPersistenceDatabase,
+    projection: PersonProjection,
+  ): Promise<CanonicalPerson>;
+  load(
+    database: AsyncEntityPersistenceDatabase,
+    id: string,
+  ): Promise<CanonicalPerson | null>;
   update(
-    database: unknown,
+    database: AsyncEntityPersistenceDatabase,
     id: string,
     projection: Partial<PersonProjection>,
-  ): undefined | Promise<void>;
-  softDelete(database: unknown, id: string): undefined | Promise<void>;
+  ): Promise<void>;
+  softDelete(
+    database: AsyncEntityPersistenceDatabase,
+    id: string,
+  ): Promise<void>;
 }
 
-const organisationRepository: DualOrganisationRepository = {
+const organisationRepository: OrganisationRepositoryImplementation = {
   create(database, projection) {
-    if (isAsyncDatabase(database)) {
-      return createOrganisationAsync(
-        database,
-        projection,
-      );
-    }
-    const sqlite = database as EntityPersistenceDatabase;
-    const id = randomUUID();
-    sqlite.prepare(`
-      INSERT INTO organisations (id, name) VALUES (?, ?)
-    `).run(id, projection.name);
-    return requireOrganisation(
-      organisationRepository.load(
-        sqlite,
-        id,
-      ) as CanonicalOrganisation | null,
-      id,
-    );
+    return createOrganisationAsync(database, projection);
   },
   load(database, id) {
-    if (isAsyncDatabase(database)) {
-      return loadOrganisationAsync(
-        database,
-        id,
-      );
-    }
-    const row = (database as EntityPersistenceDatabase).prepare(`
-      SELECT id, name, created_at, updated_at, deleted_at
-      FROM organisations
-      WHERE id = ?
-    `).get(id) as OrganisationRow | undefined;
-    return row === undefined ? null : {
-      id: row.id,
-      name: row.name,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      deletedAt: row.deleted_at,
-    };
+    return loadOrganisationAsync(database, id);
   },
   update(database, id, projection) {
-    if (isAsyncDatabase(database)) {
-      return updateOrganisationAsync(
-        database,
-        id,
-        projection,
-      );
-    }
-    if (projection.name === undefined) {
-      return;
-    }
-    const updated = (database as EntityPersistenceDatabase).prepare(`
-      UPDATE organisations
-      SET name = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND deleted_at IS NULL
-    `).run(projection.name, id) as { changes: number };
-    assertUpdated(updated.changes, 'Organisation', id);
-    return;
+    return updateOrganisationAsync(database, id, projection);
   },
   softDelete(database, id) {
-    if (isAsyncDatabase(database)) {
-      return softDeleteOrganisationAsync(
-        database,
-        id,
-      );
-    }
-    const sqlite = database as EntityPersistenceDatabase;
-    sqlite.transaction(() => {
-      const referenced = sqlite.prepare(`
-        SELECT 1
-        WHERE EXISTS (
-          SELECT 1 FROM people
-          WHERE organisation_id = ? AND deleted_at IS NULL
-        ) OR EXISTS (
-          SELECT 1 FROM mappings
-          WHERE entity_id = 'entity-organisation'
-            AND internal_id = ? AND state = 'MAPPED'
-        )
-        LIMIT 1
-      `).get(id, id);
-      if (referenced !== undefined) {
-        throw new Error(
-          `Organisation ${id} still has an active role or System Mapping`,
-        );
-      }
-      const deleted = sqlite.prepare(`
-        UPDATE organisations
-        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND deleted_at IS NULL
-      `).run(id) as { changes: number };
-      assertUpdated(deleted.changes, 'Organisation', id);
-    })();
-    return;
+    return softDeleteOrganisationAsync(database, id);
   },
 };
 
-const personRepository: DualPersonRepository = {
+const personRepository: PersonRepositoryImplementation = {
   create(database, projection) {
-    if (isAsyncDatabase(database)) {
-      return createPersonAsync(
-        database,
-        projection,
-      );
-    }
-    const sqlite = database as EntityPersistenceDatabase;
-    assertActiveOrganisation(sqlite, projection.organisationId);
-    const id = randomUUID();
-    sqlite.prepare(`
-      INSERT INTO people (
-        id, first_name, last_name, email, organisation_id
-      ) VALUES (?, ?, ?, ?, ?)
-    `).run(
-      id,
-      projection.firstName ?? null,
-      projection.lastName ?? null,
-      projection.email ?? null,
-      projection.organisationId,
-    );
-    return requirePerson(
-      personRepository.load(sqlite, id) as CanonicalPerson | null,
-      id,
-    );
+    return createPersonAsync(database, projection);
   },
   load(database, id) {
-    if (isAsyncDatabase(database)) {
-      return loadPersonAsync(
-        database,
-        id,
-      );
-    }
-    const row = (database as EntityPersistenceDatabase).prepare(`
-      SELECT
-        id, first_name, last_name, email, organisation_id,
-        created_at, updated_at, deleted_at
-      FROM people
-      WHERE id = ?
-    `).get(id) as PersonRow | undefined;
-    return row === undefined ? null : {
-      id: row.id,
-      firstName: row.first_name,
-      lastName: row.last_name,
-      email: row.email,
-      organisationId: row.organisation_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      deletedAt: row.deleted_at,
-    };
+    return loadPersonAsync(database, id);
   },
   update(database, id, projection) {
-    if (isAsyncDatabase(database)) {
-      return updatePersonAsync(
-        database,
-        id,
-        projection,
-      );
-    }
-    const sqlite = database as EntityPersistenceDatabase;
-    if (projection.organisationId !== undefined) {
-      assertActiveOrganisation(sqlite, projection.organisationId);
-    }
-    const updated = sqlite.prepare(`
-      UPDATE people
-      SET
-        first_name = CASE WHEN ? = 1 THEN ? ELSE first_name END,
-        last_name = CASE WHEN ? = 1 THEN ? ELSE last_name END,
-        email = CASE WHEN ? = 1 THEN ? ELSE email END,
-        organisation_id = CASE WHEN ? = 1 THEN ? ELSE organisation_id END,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND deleted_at IS NULL
-    `).run(
-      'firstName' in projection ? 1 : 0,
-      projection.firstName ?? null,
-      'lastName' in projection ? 1 : 0,
-      projection.lastName ?? null,
-      'email' in projection ? 1 : 0,
-      projection.email ?? null,
-      'organisationId' in projection ? 1 : 0,
-      projection.organisationId ?? null,
-      id,
-    ) as { changes: number };
-    assertUpdated(updated.changes, 'Person', id);
-    return;
+    return updatePersonAsync(database, id, projection);
   },
   softDelete(database, id) {
-    if (isAsyncDatabase(database)) {
-      return softDeletePersonAsync(
-        database,
-        id,
-      );
-    }
-    const sqlite = database as EntityPersistenceDatabase;
-    sqlite.transaction(() => {
-      const referenced = sqlite.prepare(`
-        SELECT 1 FROM mappings
-        WHERE entity_id = 'entity-person'
-          AND internal_id = ? AND state = 'MAPPED'
-        LIMIT 1
-      `).get(id);
-      if (referenced !== undefined) {
-        throw new Error(
-          `Person ${id} still has an active System Mapping`,
-        );
-      }
-      const deleted = sqlite.prepare(`
-        UPDATE people
-        SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND deleted_at IS NULL
-      `).run(id) as { changes: number };
-      assertUpdated(deleted.changes, 'Person', id);
-    })();
-    return;
+    return softDeletePersonAsync(database, id);
   },
 };
 
@@ -513,16 +322,8 @@ async function inAsyncTransaction<Result>(
   return session.transaction(operation);
 }
 
-function isAsyncDatabase(
-  database: unknown,
-): database is AsyncEntityPersistenceDatabase {
-  return typeof database === 'object' &&
-    database !== null &&
-    'execute' in database &&
-    typeof database.execute === 'function';
-}
-
-export const blankEntityPersistence = createEntityPersistenceContribution({
+export const blankEntityPersistence =
+  createAsyncEntityPersistenceContribution({
   repositories: [
     {
       name: 'OrganisationRepository',
@@ -558,19 +359,6 @@ interface PersonRow {
   readonly created_at: string;
   readonly updated_at: string;
   readonly deleted_at: string | null;
-}
-
-function assertActiveOrganisation(
-  database: EntityPersistenceDatabase,
-  id: string,
-): void {
-  if (database.prepare(`
-    SELECT 1
-    FROM organisations
-    WHERE id = ? AND deleted_at IS NULL
-  `).get(id) === undefined) {
-    throw new Error(`Active Organisation ${id} was not found`);
-  }
 }
 
 function assertUpdated(

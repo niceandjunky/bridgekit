@@ -15,7 +15,7 @@ import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  createCompatibilityAsyncAppPersistence,
+  createSqliteAsyncAppPersistence,
   initializeAppPersistence,
   type AsyncAppPersistence,
 } from '../persistence/database.js';
@@ -56,7 +56,7 @@ async function runCleanupWorker(configData: WorkerData): Promise<void> {
       connection: configData.dbPath,
       driver: configData.driver ?? 'sqlite',
     });
-    const database = createCompatibilityAsyncAppPersistence(sqlite);
+    const database = createSqliteAsyncAppPersistence(sqlite);
     db = database;
 
     const syncRetentionDays = configData.syncRetentionDays

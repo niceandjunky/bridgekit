@@ -13,8 +13,7 @@ import {
 } from '../contracts/action-delivery-driver.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  createCompatibilityAsyncAppPersistence,
-  initializeAppPersistence,
+  openAsyncAppPersistence,
 } from '../persistence/database.js';
 import {
   ActionOperationRegistry,
@@ -25,7 +24,7 @@ import {
   validateHostDriverContributions,
 } from '../contracts/host-contribution.js';
 import {
-  createEntityPersistenceContribution,
+  createAsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';
@@ -107,17 +106,17 @@ export async function runActionDeliveryWorker(
   );
   const composed = composeWorkerContributions(
     hostContributions,
-    createEntityPersistenceContribution({
+    createAsyncEntityPersistenceContribution({
       mappingSystemIds: config.mappingSystemIds,
     }),
     config.registryConfiguration,
   );
-  const sqlite = initializeAppPersistence(
+  const db = await openAsyncAppPersistence(
     {
       connection: config.dbPath,
       driver: config.driver,
       entityPersistence: !composed.hasSyncContributions
-        ? createEntityPersistenceContribution({
+        ? createAsyncEntityPersistenceContribution({
             mappingSystemIds: config.mappingSystemIds,
           })
         : composed.entityPersistence,
@@ -127,7 +126,6 @@ export async function runActionDeliveryWorker(
       ? undefined
       : createContractRegistry(composed.registryConfiguration),
   );
-  const db = createCompatibilityAsyncAppPersistence(sqlite);
   try {
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(db, composed.entityPersistence),

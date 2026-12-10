@@ -5,6 +5,7 @@ import type {
 } from '../../src/contracts/contract-registry.js';
 import {
   createEntityPersistenceContribution,
+  type AsyncEntityPersistenceDatabase,
   type EntityDeliveryStateInput,
   type EntityMaterializationContext,
   type EntityMaterializationIntent,
@@ -724,7 +725,7 @@ function validateTable(
 function materializeProfile(
   intent: EntityMaterializationIntent,
   context: EntityMaterializationContext,
-): { internalId: string } {
+): { internalId: string } | Promise<{ internalId: string }> {
   const identity = context.repositoriesByEntity.get('Identity') as
     | typeof identityRepository
     | undefined;
@@ -739,6 +740,15 @@ function materializeProfile(
   if (!isIdentityProjection(intent.identity)) {
     throw new Error('Profile materialization requires a Identity projection');
   }
+  if (
+    typeof context.database === 'object' &&
+    context.database !== null &&
+    'execute' in context.database &&
+    typeof context.database.execute === 'function'
+  ) {
+    const database = context.database as AsyncEntityPersistenceDatabase;
+    return materializeProfileAsync(database, intent);
+  }
   const database = fixtureDatabase(context.database);
   seedFixtureRegistry(database);
   const createdIdentity = identity.create(database, intent.identity);
@@ -752,6 +762,50 @@ function materializeProfile(
       : undefined,
   });
   return { internalId: createdProfile.id };
+}
+
+async function materializeProfileAsync(
+  database: AsyncEntityPersistenceDatabase,
+  intent: EntityMaterializationIntent & {
+    identity: IdentityProjection;
+  },
+): Promise<{ internalId: string }> {
+  await database.execute(`
+    INSERT OR IGNORE INTO systems (id, name, type, enabled)
+    VALUES
+      ('system-origin', 'Origin', 'api', 1),
+      ('system-destination', 'Destination', 'api', 1)
+  `);
+  await database.execute(`
+    INSERT OR IGNORE INTO entities (id, name, zod_schema)
+    VALUES ('entity-profile', 'Profile', '{}')
+  `);
+  const identityId = randomUUID();
+  await database.execute(`
+    INSERT INTO identities (id, first_name, last_name, email)
+    VALUES (?, ?, ?, ?)
+  `, [
+    identityId,
+    intent.identity.firstName ?? null,
+    intent.identity.lastName ?? null,
+    intent.identity.email ?? null,
+  ]);
+  const internalId = randomUUID();
+  await database.execute(`
+    INSERT INTO profiles (
+      id, profile_id, identity_id, manager_profile_id
+    ) VALUES (?, ?, ?, ?)
+  `, [
+    internalId,
+    typeof intent.recordKey === 'string'
+      ? normaliseProfileId(intent.recordKey)
+      : null,
+    identityId,
+    typeof intent.managerProfileId === 'string'
+      ? intent.managerProfileId
+      : null,
+  ]);
+  return { internalId };
 }
 
 function finalizeProfileAbsence(

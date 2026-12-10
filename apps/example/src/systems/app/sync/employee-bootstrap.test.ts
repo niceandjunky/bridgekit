@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
-import { initializeDatabase } from '../../../../../../packages/engine/src/persistence/database.js';
+import {
+  createSqliteAsyncAppPersistence,
+  initializeDatabase,
+} from '../../../../../../packages/engine/src/persistence/database.js';
 import { SyncScheduleService } from '../../../../../../packages/engine/src/sync/schedule.js';
 import {
   SyncBootstrapOperatorService,
@@ -34,7 +37,7 @@ describe('employee Sync Bootstrap', () => {
     }
   });
 
-  function createDatabase(): DatabaseConnection {
+  async function createDatabase(): Promise<DatabaseConnection> {
     const database = initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
@@ -43,6 +46,10 @@ describe('employee Sync Bootstrap', () => {
         bootstrapActivation:
           createEmployeeBootstrapActivationContribution(context),
       }),
+    );
+    await createSqliteAsyncAppPersistence(database).migrate(
+      personEmployeeEntityPersistence,
+      getPersonEmployeeRegistry(),
     );
     databases.push(database);
     return database;
@@ -69,7 +76,7 @@ describe('employee Sync Bootstrap', () => {
   }
 
   it('executes startup and completion through the Sync command module', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const begin = vi.spyOn(database.sync, 'beginBootstrap');
     const complete = vi.spyOn(database.sync, 'completeBootstrap');
 
@@ -111,7 +118,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('persists a dry-run report and blocks normal claims', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const schedules = new SyncScheduleService(database);
     const scheduleDefinition = {
       processName: 'hr-employees-learning',
@@ -266,7 +273,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('requires both complete snapshots before reconciliation', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const fail = vi.spyOn(database.sync, 'failBootstrap');
 
     await expect(runEmployeeBootstrap({
@@ -311,7 +318,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('normalizes nullable optional fields from a Learning snapshot', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
 
     const report = await runEmployeeBootstrap({
       appDatabase: database,
@@ -357,7 +364,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('persists generated record evidence and proposals for operator review', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
 
     const report = await runEmployeeBootstrap({
       appDatabase: database,
@@ -454,7 +461,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('reviews duplicate and ambiguous candidates without Actions', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
 
     const report = await runEmployeeBootstrap({
       appDatabase: database,
@@ -535,7 +542,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('reviews a two-to-one candidate component as ambiguous', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
 
     const report = await runEmployeeBootstrap({
       appDatabase: database,
@@ -574,7 +581,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('reports pinned mapping evidence that later conflicts', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const options = {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -710,7 +717,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('does not replace a pinned target mapping with a new HR row', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     database.exec(`
       INSERT INTO mappings (
         id, entity_id, system_id, internal_id, external_id, state
@@ -781,7 +788,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('reuses exact snapshots when a bootstrap occurrence is retried', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const options = {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -834,7 +841,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('reuses completed empty snapshots without repolling sources', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const options = {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -880,7 +887,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('blocks a schedule registered after bootstrap has started', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     await runEmployeeBootstrap({
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -935,7 +942,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('preserves an operator disable after bootstrap succeeds', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const schedules = new SyncScheduleService(database);
     schedules.register({
       processName: 'hr-employees-learning',
@@ -976,7 +983,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('preserves an operator disable made during bootstrap', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const schedules = new SyncScheduleService(database);
     schedules.register({
       processName: 'hr-employees-learning',
@@ -1023,7 +1030,7 @@ describe('employee Sync Bootstrap', () => {
       email: 'ada@example.com',
     }]);
     const report = await bootstrap;
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1038,7 +1045,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('activates through the Sync command module', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -1048,7 +1055,7 @@ describe('employee Sync Bootstrap', () => {
     });
     const activate = vi.spyOn(database.sync, 'activateBootstrap');
 
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1063,7 +1070,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('reviews partial name evidence without auto-mapping', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -1099,7 +1106,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('normalizes numeric Learning employee IDs to the HR identity shape', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -1127,7 +1134,7 @@ describe('employee Sync Bootstrap', () => {
   });
 
   it('runs from production system connections in the schedule worker', async () => {
-    const database = createDatabase();
+    const database = await createDatabase();
     const directory = mkdtempSync(
       path.join(tmpdir(), 'bridgekit-employee-bootstrap-'),
     );

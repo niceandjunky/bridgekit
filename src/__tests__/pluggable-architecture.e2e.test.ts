@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import {
+  createSqliteAsyncAppPersistence,
   initializeDatabase,
   type DatabaseConnection,
 } from '../../packages/engine/src/persistence/database.js';
@@ -201,7 +202,7 @@ async function configureIdentityMappings(
     },
     contractRegistry,
   });
-  activateEmployeeBootstrap(database, {
+  await activateEmployeeBootstrap(database, {
     bootstrapRunId: report.bootstrapRunId,
     expectedSourcePollingRunId: report.sourcePollingRunId,
     expectedTargetPollingRunId: report.targetPollingRunId,
@@ -391,7 +392,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(bootstrap.records.filter(
       (record) => record.outcome !== 'AUTO_MATCH',
     )).toEqual([]);
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: bootstrap.bootstrapRunId,
       expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
       expectedTargetPollingRunId: bootstrap.targetPollingRunId,
@@ -1454,7 +1455,7 @@ describe('pluggable architecture runtime e2e', () => {
     expect(bootstrap.records.filter(
       (record) => record.outcome !== 'AUTO_MATCH',
     )).toEqual([]);
-    activateEmployeeBootstrap(database, {
+    await activateEmployeeBootstrap(database, {
       bootstrapRunId: bootstrap.bootstrapRunId,
       expectedSourcePollingRunId: bootstrap.sourcePollingRunId,
       expectedTargetPollingRunId: bootstrap.targetPollingRunId,
@@ -1698,6 +1699,10 @@ describe('pluggable architecture runtime e2e', () => {
           createEmployeeBootstrapActivationContribution(context),
       }),
     );
+    await createSqliteAsyncAppPersistence(initialDatabase).migrate(
+      personEmployeeEntityPersistence,
+      getPersonEmployeeRegistry(),
+    );
     initialDatabase.ensurePollingEntities(
       { id: LEARNING_SYSTEM_ID, name: 'Learning', connectionType: 'api' },
       {
@@ -1760,6 +1765,10 @@ describe('pluggable architecture runtime e2e', () => {
         bridgekitSystemContribution.syncPersistenceContributions!(
           context,
         ),
+    );
+    await createSqliteAsyncAppPersistence(recoveredDatabase).migrate(
+      personEmployeeEntityPersistence,
+      getPersonEmployeeRegistry(),
     );
     const recoveredSchedule = new SyncScheduleService(recoveredDatabase);
     const resumedClaims: string[] = [];

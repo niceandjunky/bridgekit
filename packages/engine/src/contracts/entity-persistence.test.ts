@@ -258,7 +258,7 @@ describe('entity persistence contribution', () => {
       .toThrow(message);
   });
 
-  it('invokes a focused host materializer with its declared repository', () => {
+  it('invokes a focused host materializer with its declared repository', async () => {
     const repository = {
       create: () => ({ id: 'record-1' }),
     };
@@ -282,13 +282,13 @@ describe('entity persistence contribution', () => {
     });
     const registry = new EntityPersistenceRegistry(contribution);
 
-    expect(registry.materialize(
+    await expect(registry.materialize(
       createDatabase(),
       { entityId: 'entity-record', value: 42 },
-    )).toEqual({ internalId: 'record-42' });
+    )).resolves.toEqual({ internalId: 'record-42' });
   });
 
-  it('lets host repositories and materializers replace base entries', () => {
+  it('lets host repositories and materializers replace base entries', async () => {
     const baseRepository = { load: () => undefined };
     const hostRepository = { load: () => ({ id: 'host-entity' }) };
     const baseMaterializer = {
@@ -327,8 +327,8 @@ describe('entity persistence contribution', () => {
     const registry = new EntityPersistenceRegistry(merged);
 
     expect(registry.getRepositoryForEntity('Record')).toBe(hostRepository);
-    expect(registry.materialize(createDatabase(), {
+    await expect(registry.materialize(createDatabase(), {
       entityId: 'entity-record',
-    })).toEqual({ internalId: 'host' });
+    })).resolves.toEqual({ internalId: 'host' });
   });
 });

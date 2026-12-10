@@ -4,6 +4,9 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { ActionOperationRegistry } from '../../src/contracts/action-operation.js';
 import {
+  runEntityPersistenceMigrations,
+} from '../../src/contracts/entity-persistence.js';
+import {
   createFixtureActionOperationRegistry,
   createFixtureProcessReactionRegistry,
   getFixtureRegistry,
@@ -109,6 +112,11 @@ describe('TriggerProcessor', () => {
       ':memory:',
       getFixtureRegistry(),
       fixtureEntityPersistence,
+    );
+    runEntityPersistenceMigrations(
+      db,
+      fixtureEntityPersistence,
+      getFixtureRegistry(),
     );
     operationRegistry = createFixtureActionOperationRegistry();
   });

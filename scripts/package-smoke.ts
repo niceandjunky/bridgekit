@@ -400,6 +400,15 @@ function verifySupportedImports(directory: string): void {
         );
       }
     }
+    if (
+      /\b(?:EntityPersistenceDatabase|createEntityPersistenceContribution|emptyEntityPersistenceContribution|runEntityPersistenceMigrations)\b/u
+        .test(source)
+    ) {
+      throw new Error(
+        `Generated source retained a synchronous APP persistence callback in ` +
+          path.relative(directory, sourceFile),
+      );
+    }
   }
 }
 

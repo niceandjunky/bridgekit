@@ -43,6 +43,9 @@ import {
   fixtureEntityPersistence,
 } from '../support/fixture-persistence.js';
 import {
+  runEntityPersistenceMigrations,
+} from '../../src/contracts/entity-persistence.js';
+import {
   activateFixtureBootstrap,
   createFixtureBootstrapActivationContribution,
   runFixtureBootstrap,
@@ -55,12 +58,17 @@ describe('ActionDelivery', () => {
   beforeEach(() => {
     db = initializeDatabase(
       ':memory:',
-      undefined,
-      undefined,
+      getFixtureRegistry(),
+      fixtureEntityPersistence,
       (database) => ({
         bootstrapActivation:
           createFixtureBootstrapActivationContribution(database),
       }),
+    );
+    runEntityPersistenceMigrations(
+      db,
+      fixtureEntityPersistence,
+      getFixtureRegistry(),
     );
     operationRegistry = createFixtureActionOperationRegistry();
   });
@@ -941,6 +949,11 @@ describe('ActionDelivery', () => {
           createFixtureBootstrapActivationContribution(database),
       }),
     );
+    runEntityPersistenceMigrations(
+      db,
+      fixtureEntityPersistence,
+      getFixtureRegistry(),
+    );
     const report = await runFixtureBootstrap({
       appDatabase: db,
       sourceSnapshot: {
@@ -962,7 +975,7 @@ describe('ActionDelivery', () => {
         }],
       },
     });
-    activateFixtureBootstrap(db, {
+    await activateFixtureBootstrap(db, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1130,6 +1143,11 @@ describe('ActionDelivery', () => {
           createFixtureBootstrapActivationContribution(database),
       }),
     );
+    runEntityPersistenceMigrations(
+      db,
+      fixtureEntityPersistence,
+      getFixtureRegistry(),
+    );
     const report = await runFixtureBootstrap({
       appDatabase: db,
       sourceSnapshot: {
@@ -1146,7 +1164,7 @@ describe('ActionDelivery', () => {
       },
       allowEmptySnapshot: true,
     });
-    activateFixtureBootstrap(db, {
+    await activateFixtureBootstrap(db, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1213,6 +1231,11 @@ describe('ActionDelivery', () => {
           createFixtureBootstrapActivationContribution(database),
       }),
     );
+    runEntityPersistenceMigrations(
+      db,
+      fixtureEntityPersistence,
+      getFixtureRegistry(),
+    );
     const report = await runFixtureBootstrap({
       appDatabase: db,
       sourceSnapshot: {
@@ -1236,7 +1259,7 @@ describe('ActionDelivery', () => {
         }],
       },
     });
-    activateFixtureBootstrap(db, {
+    await activateFixtureBootstrap(db, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,

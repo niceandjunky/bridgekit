@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  createSqliteAsyncAppPersistence,
   initializeDatabase as initializeDatabaseWithContribution,
   type AppPersistence,
   type DatabaseConnection,
@@ -47,8 +48,10 @@ const HR_SYSTEM_ID = 'system-hr';
 const LEARNING_SYSTEM_ID = 'system-learning';
 const EMPLOYEE_ENTITY_ID = 'entity-employee';
 
-function initializeDatabase(dbPath?: string): DatabaseConnection {
-  return initializeDatabaseWithContribution(
+async function initializeDatabase(
+  dbPath?: string,
+): Promise<DatabaseConnection> {
+  const database = initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
@@ -57,6 +60,11 @@ function initializeDatabase(dbPath?: string): DatabaseConnection {
         context,
       ),
   );
+  await createSqliteAsyncAppPersistence(database).migrate(
+    personEmployeeEntityPersistence,
+    getPersonEmployeeRegistry(),
+  );
+  return database;
 }
 
 function createWebhookHandler(database: AppPersistence): WebhookHandler {
@@ -150,8 +158,8 @@ describe('pluggable architecture integration', () => {
   let database: DatabaseConnection;
   let hrDatabase: Database.Database;
 
-  beforeEach(() => {
-    database = initializeDatabase(':memory:');
+  beforeEach(async () => {
+    database = await initializeDatabase(':memory:');
   });
 
   afterEach(() => {
@@ -707,17 +715,18 @@ describe('pluggable architecture integration', () => {
       SELECT COUNT(*) AS count FROM results WHERE transaction_id = ?
     `).get(result.transactionId)).toEqual({ count: 0 });
 
+    const asyncPersistence = createSqliteAsyncAppPersistence(database);
     const appClient = new AppDatabaseClient(
-      database,
+      asyncPersistence,
       personEmployeeEntityPersistence,
     );
-    const processor = new TriggerProcessor(database, {
+    const processor = new TriggerProcessor(asyncPersistence, {
       appClient,
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
       entityPersistence: personEmployeeEntityPersistence,
       processReactionRegistry: createBridgekitProcessReactionRegistry(),
     });
-    const delivery = new ActionDelivery(database, {
+    const delivery = new ActionDelivery(asyncPersistence, {
       appClient,
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
       connectionTypes: { learning: 'api' },

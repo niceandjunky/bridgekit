@@ -624,7 +624,7 @@ export async function runSyncCli(
         : { expectedRevision: selectedRun.revision }),
     };
     if (command === 'start') {
-      const persistence = openSyncPersistence(appDatabaseOptions);
+      const persistence = await openSyncPersistence(appDatabaseOptions);
       try {
         const service = new SyncBootstrapOperatorService(persistence);
         const started = requireCliOperatorResult(await service.execute({
@@ -657,7 +657,7 @@ export async function runSyncCli(
         reviewer,
         reason,
       });
-      const persistence = openSyncPersistence(
+      const persistence = await openSyncPersistence(
         {
           ...appDatabaseOptions,
           entityPersistence: personEmployeeEntityPersistence,
@@ -715,7 +715,7 @@ export async function runSyncCli(
               reason,
             }),
           };
-      const persistence = openSyncPersistence(
+      const persistence = await openSyncPersistence(
         {
           ...appDatabaseOptions,
           entityPersistence: personEmployeeEntityPersistence,
@@ -801,7 +801,7 @@ export async function runSyncCli(
         environment,
         refreshSystemRegistry(snapshot),
       );
-      const persistence = openSyncPersistence(
+      const persistence = await openSyncPersistence(
         {
           ...appDatabaseOptions,
           entityPersistence: personEmployeeEntityPersistence,
@@ -837,7 +837,7 @@ export async function runSyncCli(
         await persistence.close();
       }
     }
-    const persistence = openSyncPersistence(
+    const persistence = await openSyncPersistence(
       {
         ...appDatabaseOptions,
         readonly: true,

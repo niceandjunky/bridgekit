@@ -8,7 +8,7 @@ import type {
   SyncRunClaim,
 } from '../../src/contracts/sync-schedule.js';
 import {
-  createCompatibilityAsyncAppPersistence,
+  createSqliteAsyncAppPersistence,
   initializeDatabase,
 } from '../../src/persistence/database.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
@@ -102,7 +102,7 @@ describe('SyncScheduleWorker', () => {
   it('advances schedules through the async APP persistence facade', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
-    const persistence = createCompatibilityAsyncAppPersistence(database);
+    const persistence = createSqliteAsyncAppPersistence(database);
     const service = new AsyncSyncScheduleService(persistence);
     await service.register(
       definition,

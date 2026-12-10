@@ -22,10 +22,10 @@ import type {
   ActionDeliveryDriverFactory,
 } from './action-delivery-driver.js';
 import {
-  createEntityPersistenceContribution,
+  createAsyncEntityPersistenceContribution,
   type EntityMaterializer,
-  type EntityPersistenceDatabase,
-  type EntityPersistenceContribution,
+  type AsyncEntityPersistenceContribution,
+  type AsyncEntityPersistenceDatabase,
 } from './entity-persistence.js';
 import { functionSchema } from './schema-helpers.js';
 import { syncScheduleDefinitionSchema } from './sync-schedule.js';
@@ -114,12 +114,15 @@ const hostMigrationContributionSchema = z
     version: z.number().int().positive().optional(),
     name: nameSchema,
     apply: functionSchema<
-      (database: EntityPersistenceDatabase) => unknown
+      (database: AsyncEntityPersistenceDatabase) => unknown | Promise<unknown>
     >('must be a function'),
     dependsOn: z.array(nameSchema).default([]),
     adoptedEngineVersion: z.number().int().positive().optional(),
     validate: functionSchema<
-      (database: EntityPersistenceDatabase, registry: unknown) => void
+      (
+        database: AsyncEntityPersistenceDatabase,
+        registry: unknown,
+      ) => void | Promise<void>
     >('must be a function').optional(),
   })
   .strict();
@@ -197,7 +200,7 @@ export function validateHostContribution(
 ): HostContribution {
   const parsed = hostContributionSchema.parse(contribution);
   validateCapabilityNames(parsed);
-  createEntityPersistenceContribution({
+  createAsyncEntityPersistenceContribution({
     migrations: parsed.migrations,
     repositories: parsed.entityRepositories,
     materializers: parsed.materializers,
@@ -229,8 +232,8 @@ export function validateHostDriverContributions(
 
 export function getEntityPersistenceContribution(
   contribution: HostContribution,
-): EntityPersistenceContribution {
-  return createEntityPersistenceContribution({
+): AsyncEntityPersistenceContribution {
+  return createAsyncEntityPersistenceContribution({
     migrations: contribution.migrations,
     repositories: contribution.entityRepositories,
     materializers: contribution.materializers,

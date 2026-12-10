@@ -63,15 +63,31 @@ export type * from './contracts/desire-generation.js';
 
 export {
   createAsyncEntityPersistenceContribution,
-  createEntityPersistenceContribution,
   emptyAsyncEntityPersistenceContribution,
-  emptyEntityPersistenceContribution,
   EntityPersistenceRegistry,
   mergeEntityPersistenceContributions,
   runAsyncEntityPersistenceMigrations,
-  runEntityPersistenceMigrations,
+  runInAsyncEntityPersistenceTransaction,
 } from './contracts/entity-persistence.js';
-export type * from './contracts/entity-persistence.js';
+export type {
+  AsyncEntityMigration,
+  AsyncEntityMigrationInput,
+  AsyncEntityPersistenceContribution,
+  AsyncEntityPersistenceDatabase,
+  AsyncEntityPersistenceSession,
+  AsyncEntityRepository,
+  BoundAsyncEntityRepository,
+  BoundEntityPersistenceRegistry,
+  BoundEntityRepository,
+  EntityDeliveryStateInput,
+  EntityDeliveryStateRepository,
+  EntityMaterializationContext,
+  EntityMaterializationIntent,
+  EntityMaterializationResult,
+  EntityMaterializer,
+  EntityMaterializerInput,
+  EntityRepositoryContribution,
+} from './contracts/entity-persistence.js';
 
 export {
   defineHostContribution,

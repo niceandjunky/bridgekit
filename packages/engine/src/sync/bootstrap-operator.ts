@@ -328,7 +328,7 @@ export class SyncBootstrapOperatorService {
   ): SyncBootstrapClassificationSuccess | SyncBootstrapCommandFailure;
   public execute(
     command: SyncBootstrapActivationCommand,
-  ): SyncBootstrapActivationSuccess | SyncBootstrapCommandFailure;
+  ): Promise<SyncBootstrapActivationSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapOperatorCommand,
   ):
@@ -357,7 +357,9 @@ export class SyncBootstrapOperatorService {
         parsed.error,
         'INVALID_COMMAND',
       );
-      return rawKind === 'REFRESH' ? Promise.resolve(failure) : failure;
+      return rawKind === 'REFRESH' || rawKind === 'ACTIVATE'
+        ? Promise.resolve(failure)
+        : failure;
     }
     const validatedCommand = parsed.data;
     if (validatedCommand.kind === 'REFRESH') {
@@ -426,15 +428,7 @@ export class SyncBootstrapOperatorService {
           };
         }
         case 'ACTIVATE':
-          return {
-            ok: true,
-            kind: 'ACTIVATE',
-            result: this.activateResult(
-              validatedCommand.processName,
-              validatedCommand.input,
-              validatedCommand,
-            ),
-          };
+          return this.executeActivation(validatedCommand);
       }
     } catch (error) {
       return this.failure(validatedCommand.kind, error);
@@ -503,13 +497,13 @@ export class SyncBootstrapOperatorService {
       }));
   }
 
-  private activateResult(
+  private async activateResult(
     processName: string,
     input: Omit<ActivateBootstrapReviewInput, 'bootstrapRunId'>,
     options: SyncBootstrapCommandOptions,
-  ): SyncBootstrapOperatorActivation {
+  ): Promise<SyncBootstrapOperatorActivation> {
     const inspection = this.inspect(processName, options);
-    const result = this.executeOperatorCommand(inspection, () =>
+    const result = await this.executeAsyncOperatorCommand(inspection, () =>
       this.persistence.activateBootstrap({
         processName,
         bootstrapRunId: inspection.bootstrapRunId,
@@ -530,6 +524,7 @@ export class SyncBootstrapOperatorService {
           inspection.bootstrapRunId,
       );
     }
+
     return {
       bootstrapRunId: result.bootstrapRunId,
       status: 'SUCCESS',
@@ -540,6 +535,24 @@ export class SyncBootstrapOperatorService {
       deliveryStatus: result.deliveryStatus,
       schedule: result.schedule,
     };
+  }
+
+  private async executeActivation(
+    command: SyncBootstrapActivationCommand,
+  ): Promise<SyncBootstrapActivationSuccess | SyncBootstrapCommandFailure> {
+    try {
+      return {
+        ok: true,
+        kind: 'ACTIVATE',
+        result: await this.activateResult(
+          command.processName,
+          command.input,
+          command,
+        ),
+      };
+    } catch (error) {
+      return this.failure(command.kind, error);
+    }
   }
 
   private async refreshResult(
@@ -678,6 +691,7 @@ export class SyncBootstrapOperatorService {
           { cause: error },
         );
       }
+
       if (
         error instanceof SyncPersistenceCommandError &&
         (error.code === 'STALE_EVIDENCE' ||
@@ -695,6 +709,22 @@ export class SyncBootstrapOperatorService {
         );
       }
       throw error;
+    }
+  }
+
+  private async executeAsyncOperatorCommand(
+    inspection: SyncPersistenceBootstrapInspection,
+    operation: () => Promise<SyncPersistenceBootstrapInspection>,
+  ): Promise<SyncPersistenceBootstrapInspection> {
+    try {
+      return await operation();
+    } catch (error) {
+      return this.executeOperatorCommand(
+        inspection,
+        () => {
+          throw error;
+        },
+      );
     }
   }
 

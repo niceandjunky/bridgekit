@@ -31,6 +31,23 @@ export interface AsyncEntityPersistenceSession
   ): Promise<Result>;
 }
 
+export async function runInAsyncEntityPersistenceTransaction<Result>(
+  database: AsyncEntityPersistenceDatabase,
+  operation: (
+    transaction: AsyncEntityPersistenceDatabase,
+  ) => Promise<Result>,
+): Promise<Result> {
+  const transaction = (
+    database as Partial<AsyncEntityPersistenceSession>
+  ).transaction;
+  if (typeof transaction !== 'function') {
+    throw new Error(
+      'Async entity persistence database does not support transactions',
+    );
+  }
+  return transaction.call(database, operation);
+}
+
 export interface EntityMigration {
   readonly version?: number;
   readonly name: string;
@@ -144,9 +161,9 @@ export interface EntityDeliveryStateInput {
 
 export interface EntityDeliveryStateRepository {
   persistDeliveryState(
-    database: unknown,
+    database: AsyncEntityPersistenceDatabase,
     input: EntityDeliveryStateInput,
-  ): boolean | Promise<boolean>;
+  ): Promise<boolean>;
 }
 
 export interface EntityMaterializationIntent {
@@ -159,7 +176,7 @@ export interface EntityMaterializationResult {
 }
 
 export interface EntityMaterializationContext {
-  readonly database: unknown;
+  readonly database: AsyncEntityPersistenceDatabase;
   readonly repositories: ReadonlyMap<string, object>;
   readonly repositoriesByEntity: ReadonlyMap<string, object>;
 }
@@ -191,7 +208,11 @@ export interface EntityPersistenceContribution {
 }
 
 export interface AsyncEntityPersistenceContribution {
+  readonly asynchronous: true;
   readonly migrations: readonly AsyncEntityMigration[];
+  readonly repositories: readonly EntityRepositoryContribution[];
+  readonly materializers: readonly EntityMaterializer[];
+  readonly mappingSystemIds: Readonly<Record<string, string>>;
 }
 
 export const emptyEntityPersistenceContribution =
@@ -234,21 +255,52 @@ export function createEntityPersistenceContribution(
 export function createAsyncEntityPersistenceContribution(
   input: {
     readonly migrations?: readonly AsyncEntityMigrationInput[];
+    readonly repositories?: readonly EntityRepositoryContribution[];
+    readonly materializers?: readonly EntityMaterializerInput[];
+    readonly mappingSystemIds?: Readonly<Record<string, string>>;
   },
 ): AsyncEntityPersistenceContribution {
   const contribution: AsyncEntityPersistenceContribution = {
+    asynchronous: true,
     migrations: (input.migrations ?? []).map((migration) => ({
       ...migration,
       dependsOn: [...(migration.dependsOn ?? [])],
     })),
+    repositories: [...(input.repositories ?? [])],
+    materializers: [...(input.materializers ?? [])],
+    mappingSystemIds: { ...(input.mappingSystemIds ?? {}) },
   };
   validateMigrationDependencies(contribution.migrations);
+  validateUniqueNames(contribution.repositories, 'entity repository');
+  validateUniqueNames(contribution.materializers, 'entity materializer');
+  validateUniqueEntityRegistrations(
+    contribution.repositories,
+    'entity repository',
+  );
+  const materializerEntities = new Set<string>();
+  for (const materializer of contribution.materializers) {
+    if (materializerEntities.has(materializer.entityId)) {
+      throw new Error(
+        `Duplicate entity materializer for ${materializer.entityId}`,
+      );
+    }
+    materializerEntities.add(materializer.entityId);
+  }
   return contribution;
 }
 
 export function mergeEntityPersistenceContributions(
   ...contributions: readonly EntityPersistenceContribution[]
-): EntityPersistenceContribution {
+): EntityPersistenceContribution;
+export function mergeEntityPersistenceContributions(
+  ...contributions: readonly AsyncEntityPersistenceContribution[]
+): AsyncEntityPersistenceContribution;
+export function mergeEntityPersistenceContributions(
+  ...contributions: readonly (
+    | EntityPersistenceContribution
+    | AsyncEntityPersistenceContribution
+  )[]
+): EntityPersistenceContribution | AsyncEntityPersistenceContribution {
   const repositories = new Map<string, EntityRepositoryContribution>();
   const materializers = new Map<string, EntityMaterializer>();
   const mappingSystemIds: Record<string, string> = {};
@@ -261,12 +313,23 @@ export function mergeEntityPersistenceContributions(
     }
     Object.assign(mappingSystemIds, contribution.mappingSystemIds);
   }
-  return createEntityPersistenceContribution({
+  const merged = {
     migrations: contributions.flatMap(({ migrations }) => migrations),
     repositories: [...repositories.values()],
     materializers: [...materializers.values()],
     mappingSystemIds,
-  });
+  };
+  return contributions.every((contribution) =>
+    'asynchronous' in contribution && contribution.asynchronous === true
+  )
+    ? createAsyncEntityPersistenceContribution(
+        merged as Parameters<
+          typeof createAsyncEntityPersistenceContribution
+        >[0],
+      )
+    : createEntityPersistenceContribution(
+        merged as EntityPersistenceContributionInput,
+      );
 }
 
 type MigrationDefinition = {
@@ -503,7 +566,9 @@ export class EntityPersistenceRegistry {
   private readonly materializers: ReadonlyMap<string, EntityMaterializer>;
   private readonly mappingSystemIds: Readonly<Record<string, string>>;
 
-  public constructor(contribution: EntityPersistenceContribution) {
+  public constructor(
+    contribution: AsyncEntityPersistenceContribution,
+  ) {
     this.repositories = new Map(
       contribution.repositories.map(({ name, repository }) => [
         name,
@@ -528,27 +593,6 @@ export class EntityPersistenceRegistry {
   public materialize(
     database: unknown,
     intent: EntityMaterializationIntent,
-  ): EntityMaterializationResult {
-    const materializer = this.materializers.get(intent.entityId);
-    if (materializer === undefined) {
-      throw new Error(
-        `No entity materializer is registered for ${intent.entityId}`,
-      );
-    }
-    const result = materializer.materialize(intent, {
-      database,
-      repositories: this.repositories,
-      repositoriesByEntity: this.repositoriesByEntity,
-    });
-    return validateSynchronousMaterializationResult(
-      materializer.name,
-      result,
-    );
-  }
-
-  public materializeAsync(
-    database: unknown,
-    intent: EntityMaterializationIntent,
   ): Promise<EntityMaterializationResult> {
     const materializer = this.materializers.get(intent.entityId);
     if (materializer === undefined) {
@@ -562,17 +606,7 @@ export class EntityPersistenceRegistry {
       repositories: this.repositories,
       repositoriesByEntity: this.repositoriesByEntity,
     })).then((result) =>
-      validateSynchronousMaterializationResult(materializer.name, result));
-  }
-
-  public materializerIsAsync(entityId: string): boolean {
-    const materializer = this.materializers.get(entityId);
-    return materializer !== undefined && (
-      materializer.materialize.constructor.name === 'AsyncFunction' ||
-      /^\s*async\b/u.test(
-        Function.prototype.toString.call(materializer.materialize),
-      )
-    );
+      validateMaterializationResult(materializer.name, result));
   }
 
   public getRepository<T extends object>(name: string): T {
@@ -672,26 +706,6 @@ export class BoundEntityPersistenceRegistry {
 
   public materialize(
     intent: EntityMaterializationIntent,
-  ): EntityMaterializationResult {
-    const materializer = this.#materializers.get(intent.entityId);
-    if (materializer === undefined) {
-      throw new Error(
-        `No entity materializer is registered for ${intent.entityId}`,
-      );
-    }
-    const result = materializer.materialize(intent, {
-      database: this.#database,
-      repositories: this.#rawRepositories,
-      repositoriesByEntity: this.#rawRepositoriesByEntity,
-    });
-    return validateSynchronousMaterializationResult(
-      materializer.name,
-      result,
-    );
-  }
-
-  public materializeAsync(
-    intent: EntityMaterializationIntent,
   ): Promise<EntityMaterializationResult> {
     const materializer = this.#materializers.get(intent.entityId);
     if (materializer === undefined) {
@@ -704,7 +718,7 @@ export class BoundEntityPersistenceRegistry {
       repositories: this.#rawRepositories,
       repositoriesByEntity: this.#rawRepositoriesByEntity,
     })).then((result) =>
-      validateSynchronousMaterializationResult(materializer.name, result));
+      validateMaterializationResult(materializer.name, result));
   }
 
   public getRepository<TRepository extends object>(
@@ -778,18 +792,10 @@ function bindRepository(database: unknown, repository: object): object {
   return Object.freeze(bound);
 }
 
-function validateSynchronousMaterializationResult(
+function validateMaterializationResult(
   materializerName: string,
-  result:
-    | EntityMaterializationResult
-    | Promise<EntityMaterializationResult>,
+  result: EntityMaterializationResult,
 ): EntityMaterializationResult {
-  if (isPromiseLike(result)) {
-    throw new Error(
-      `Entity materializer ${materializerName} returned a Promise; ` +
-        'use materializeAsync',
-    );
-  }
   if (
     typeof result.internalId !== 'string' ||
     result.internalId.trim().length === 0
@@ -799,14 +805,6 @@ function validateSynchronousMaterializationResult(
     );
   }
   return result;
-}
-
-function isPromiseLike<Result>(
-  value: Result | Promise<Result>,
-): value is Promise<Result> {
-  return value !== null
-    && (typeof value === 'object' || typeof value === 'function')
-    && typeof (value as Promise<Result>).then === 'function';
 }
 
 function validateMigrationDependencies(

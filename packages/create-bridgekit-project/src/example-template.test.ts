@@ -104,6 +104,12 @@ describe('Example template generation', () => {
     expect(generatedContents).not.toMatch(
       /@niceandjunky\/bridgekit-example(?:\/|['"])/u,
     );
+    expect(generatedContents).toContain(
+      'createAsyncEntityPersistenceContribution',
+    );
+    expect(generatedContents).not.toMatch(
+      /\b(?:EntityPersistenceDatabase|createEntityPersistenceContribution|runEntityPersistenceMigrations|emptyEntityPersistenceContribution)\b/u,
+    );
     expect(generatedContents).not.toMatch(
       /(?:^|['"])(?:\.\.\/)+(?:packages|apps)\//u,
     );

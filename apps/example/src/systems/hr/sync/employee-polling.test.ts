@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  createSqliteAsyncAppPersistence,
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../../../../../../packages/engine/src/persistence/database.js';
@@ -20,19 +21,26 @@ import {
   getPersonEmployeeRegistry,
 } from '../../contracts/person-employee.registry.js';
 
-function initializeDatabase(dbPath?: string): DatabaseConnection {
-  return initializeDatabaseWithContribution(
+async function initializeDatabase(
+  dbPath?: string,
+): Promise<DatabaseConnection> {
+  const database = initializeDatabaseWithContribution(
     dbPath,
     getPersonEmployeeRegistry(),
     personEmployeeEntityPersistence,
   );
+  await createSqliteAsyncAppPersistence(database).migrate(
+    personEmployeeEntityPersistence,
+    getPersonEmployeeRegistry(),
+  );
+  return database;
 }
 
 describe('polling processes', () => {
   let appDb: DatabaseConnection;
 
-  beforeEach(() => {
-    appDb = initializeDatabase(':memory:');
+  beforeEach(async () => {
+    appDb = await initializeDatabase(':memory:');
   });
 
   afterEach(() => {
@@ -494,7 +502,7 @@ describe('polling processes', () => {
   });
 
   it('fails clearly when the APP database is unavailable', async () => {
-    const closedDatabase = initializeDatabase(':memory:');
+    const closedDatabase = await initializeDatabase(':memory:');
     closedDatabase.close();
 
     await expect(pollHrEmployees({
