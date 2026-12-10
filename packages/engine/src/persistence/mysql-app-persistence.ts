@@ -19,6 +19,7 @@ import {
 } from './migrations/mysql-schema.js';
 import {
   normalizeMysqlParameters,
+  translateMysqlRemoteRuntimeSql,
 } from './mysql-app-persistence-execution.js';
 import {
   selectRemoteAppPersistenceExecution,
@@ -145,42 +146,11 @@ export function mysqlSql(sql: string): string {
     return 'SELECT 1 AS sqlite_partial_index_compatibility';
   }
 
-  let translated = sql
+  let translated = translateMysqlRemoteRuntimeSql(sql)
     .replace(
       /^(\s*)CREATE TABLE IF NOT EXISTS mappings \(/imu,
       '$1CREATE TABLE IF NOT EXISTS mappings (',
     )
-    .replace(
-      /ON CONFLICT\s*\(([^)]+)\)\s*DO NOTHING/giu,
-      (_match, conflict: string) => {
-        const column = conflict.split(',')[0]?.trim() ?? 'id';
-        return `ON DUPLICATE KEY UPDATE ${column} = ${column}`;
-      },
-    )
-    .replace(
-      /ON CONFLICT\s*\([^)]+\)\s*DO UPDATE SET/giu,
-      'ON DUPLICATE KEY UPDATE',
-    )
-    .replace(/\bexcluded\.([A-Za-z_][A-Za-z0-9_]*)/giu, 'VALUES($1)')
-    .replace(/\s+RETURNING\s+id\b/giu, '')
-    .replace(
-      /CURRENT_TIMESTAMP\s*-\s*\(\s*\?::double precision\s*\*\s*interval '1 day'\s*\)/giu,
-      'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? DAY)',
-    )
-    .replace(
-      /FROM jsonb_array_elements_text\(\s*COALESCE\(\s*actions\.dependency_action_indexes,\s*'\[\]'\s*\)::jsonb\s*\)\s*AS dependency\(value\)/giu,
-      `FROM JSON_TABLE(
-        COALESCE(actions.dependency_action_indexes, '[]'),
-        '$[*]' COLUMNS (value INTEGER PATH '$')
-      ) AS dependency`,
-    )
-    .replace(/\b([A-Za-z_][A-Za-z0-9_.]*)::text\b/giu, 'CAST($1 AS CHAR)')
-    .replace(
-      /\?::(?:timestamptz|timestamp|double precision|integer|bigint)\b/giu,
-      '?',
-    )
-    .replace(/::integer\b/giu, '')
-    .replace(/\bINSERT OR IGNORE INTO\b/giu, 'INSERT IGNORE INTO')
     .replace(
       /\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF NOT EXISTS\b/giu,
       'CREATE $1INDEX',
@@ -189,7 +159,6 @@ export function mysqlSql(sql: string): string {
       /(\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[\s\S]*?\([^)]*\))\s+WHERE\s+deleted_at IS NULL\b/giu,
       '$1',
     )
-    .replace(/'system-'\s*\|\|\s*\?/giu, "CONCAT('system-', ?)")
     .replaceAll("table_schema = 'public'", 'table_schema = DATABASE()')
     .replace(
       /INTEGER PRIMARY KEY AUTOINCREMENT/giu,

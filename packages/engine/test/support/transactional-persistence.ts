@@ -2,6 +2,10 @@
 import type {
   AsyncEntityPersistenceDatabase,
 } from '../../src/contracts/entity-persistence.js';
+import {
+  isRemoteSyncPersistenceStatement,
+  resolveRemoteSyncStatement,
+} from '../../src/persistence/remote-sync-persistence-statements.js';
 
 export function withTestTransaction(
   database: AsyncEntityPersistenceDatabase,
@@ -12,11 +16,21 @@ export function withTestTransaction(
     ) => Promise<Result>,
   ): Promise<Result>;
 } {
-  return Object.assign(database, {
+  const transactional = {
+    execute: (
+      statement: string,
+      parameters: readonly unknown[] = [],
+    ) => database.execute(
+      isRemoteSyncPersistenceStatement(statement)
+        ? resolveRemoteSyncStatement(statement, parameters)
+        : statement,
+      parameters,
+    ),
     transaction: <Result>(
       operation: (
         transaction: AsyncEntityPersistenceDatabase,
       ) => Promise<Result>,
-    ) => operation(database),
-  });
+    ) => operation(transactional),
+  };
+  return transactional;
 }

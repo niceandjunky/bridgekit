@@ -81,6 +81,10 @@ import type {
 import type {
   RemoteSyncPersistenceDatabase,
 } from './remote-app-persistence-execution.js';
+import {
+  remoteSyncStatements,
+  type RemoteSyncPersistenceStatement,
+} from './remote-sync-persistence-statements.js';
 
 type SyncDatabase = RemoteSyncPersistenceDatabase;
 
@@ -236,8 +240,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.transaction(async (database) => {
       const current = await requireOne<ScheduleRow>(
         database,
-        `SELECT * FROM sync_schedules
-         WHERE process_name = ? FOR UPDATE`,
+        remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate0c0c,
         [processName],
         `Sync Schedule ${processName} was not found`,
       );
@@ -247,14 +250,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       const desired = Number(enabled);
       const revisionIncrement =
         Number(previousIntent) === desired ? 0 : 1;
-      await execute(database, `
-        UPDATE sync_schedules
-        SET bootstrap_was_enabled = ?,
-            enabled = ?,
-            revision = revision + ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `, [
+      await execute(database, remoteSyncStatements.updateSyncSchedulesSetBootstrapWasEnabledByProcessName, [
         required ? desired : null,
         required ? 0 : desired,
         revisionIncrement,
@@ -265,11 +261,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           current.recurrence,
           'schedule recurrence',
         ) as SyncScheduleRegistration['recurrence'];
-        await execute(database, `
-          UPDATE sync_schedules
-          SET next_due_at = ?, updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `, [
+        await execute(database, remoteSyncStatements.updateSyncSchedulesSetNextDueAtByProcessName, [
           nextOccurrence(recurrence, current.time_zone, now).toISOString(),
           processName,
         ]);
@@ -289,8 +281,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.transaction(async (database) => {
       const row = await requireOne<ScheduleRow>(
         database,
-        `SELECT * FROM sync_schedules
-         WHERE process_name = ? FOR UPDATE`,
+        remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate0c0c,
         [command.processName],
         `Sync Schedule ${command.processName} was not found`,
       );
@@ -306,13 +297,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       ) {
         return this.scheduleInspection(row, now);
       }
-      await execute(database, `
-        UPDATE sync_schedules
-        SET recurrence = ?, time_zone = ?, next_due_at = ?,
-            revision = revision + 1,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `, [
+      await execute(database, remoteSyncStatements.updateSyncSchedulesSetRecurrenceByProcessName, [
         JSON.stringify(command.recurrence),
         command.timeZone,
         nextOccurrence(command.recurrence, command.timeZone, now).toISOString(),
@@ -332,8 +317,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.transaction(async (database) => {
       const schedule = await selectOne<ScheduleRow>(
         database,
-        `SELECT * FROM sync_schedules
-         WHERE process_name = ? FOR UPDATE`,
+        remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate0c0c,
         [input.processName],
       );
       if (schedule === undefined) {
@@ -355,8 +339,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       const occurrenceAt = (input.requestedAt ?? new Date()).toISOString();
       const existing = await selectOne<{ id: string }>(
         database,
-        `SELECT id FROM sync_runs
-         WHERE process_name = ? AND scheduled_occurrence_at = ?`,
+        remoteSyncStatements.selectSyncRunsByProcessNameAndScheduledOccurrenceAt,
         [input.processName, occurrenceAt],
       );
       if (existing !== undefined) {
@@ -368,12 +351,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       }
       const runId = randomUUID();
       const triggerId = randomUUID();
-      await execute(database, `
-        INSERT INTO triggers (
-          id, source_system, event_type, source_id, raw_payload,
-          status, idempotency_key
-        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-      `, [
+      await execute(database, remoteSyncStatements.insertTriggers, [
         triggerId,
         schedule.source_system,
         schedule.event_type,
@@ -385,16 +363,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         }),
         `${triggerId}#trigger`,
       ]);
-      await execute(database, `
-        INSERT INTO sync_runs (
-          id, process_name, scheduled_occurrence_at, trigger_id
-        ) VALUES (?, ?, ?, ?)
-      `, [runId, input.processName, occurrenceAt, triggerId]);
-      await execute(database, `
-        UPDATE sync_schedules
-        SET active_run_id = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `, [runId, input.processName]);
+      await execute(database, remoteSyncStatements.insertSyncRuns, [runId, input.processName, occurrenceAt, triggerId]);
+      await execute(database, remoteSyncStatements.updateSyncSchedulesSetActiveRunIdByProcessName, [runId, input.processName]);
       return {
         accepted: true,
         status: 'ACCEPTED',
@@ -413,12 +383,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<string | undefined> {
     const row = await selectOne<{ internal_id: string }>(
       this.#database,
-      `SELECT internal_id FROM mappings
-       WHERE entity_id = ?
-         AND system_id IN (?, 'system-' || ?)
-         AND external_id = ?
-         AND state = 'MAPPED'
-       LIMIT 1`,
+      remoteSyncStatements.selectMappingsByEntityIdAndSystemId7afb,
       [entityId, systemId, systemId, externalId],
     );
     return row?.internal_id;
@@ -459,23 +424,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       }
       for (const action of input.actions) {
-        await execute(database, `
-          INSERT INTO actions (
-            id, transaction_id, action_index, target_system,
-            transformed_payload, status, idempotency_key, operation,
-            target_id, mapping_intent, dependency_action_indexes
-          ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)
-          ON CONFLICT(transaction_id, action_index) DO UPDATE SET
-            target_system = excluded.target_system,
-            transformed_payload = excluded.transformed_payload,
-            status = excluded.status,
-            idempotency_key = excluded.idempotency_key,
-            operation = excluded.operation,
-            target_id = excluded.target_id,
-            mapping_intent = excluded.mapping_intent,
-            dependency_action_indexes = excluded.dependency_action_indexes,
-            updated_at = CURRENT_TIMESTAMP
-        `, [
+        await execute(database, remoteSyncStatements.insertActionsOnConflict9c5d, [
           `${input.transactionId}:${action.actionIndex}`,
           input.transactionId,
           action.actionIndex,
@@ -506,11 +455,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             generation: number;
           }>(
             database,
-            `SELECT source_system_id, source_external_id, generation
-             FROM desire_observations
-             WHERE entity_id = ? AND internal_id = ?
-               AND target_system_id = ?
-             ORDER BY generation DESC LIMIT 1`,
+            remoteSyncStatements.selectDesireObservationsByEntityIdAndInternalId,
             [desire.entityId, desire.internalId, desire.targetSystemId],
           );
           if (current !== undefined) {
@@ -527,11 +472,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           }
         }
       }
-      await execute(database, `
-        UPDATE triggers
-        SET status = 'processed'
-        WHERE id = ?
-      `, [input.transactionId]);
+      await execute(database, remoteSyncStatements.updateTriggersSetStatusById9440, [input.transactionId]);
       await this.completeSyncProcessIn(database, input.transactionId);
     });
   }
@@ -596,17 +537,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       return this.pollingResult('COMPLETE_POLLING', completed.pollingRunId);
     }
     await this.ensurePollingEntities(input.system, input.entity);
-    await execute(this.#database, `
-      INSERT INTO polling_runs (
-        id, system_id, entity_id, record_count, status
-      ) VALUES (?, ?, ?, 0, 'RUNNING')
-      ON CONFLICT(id) DO NOTHING
-    `, [input.pollingRunId, input.system.id, input.entity.id]);
+    await execute(this.#database, remoteSyncStatements.insertPollingRunsOnConflict, [input.pollingRunId, input.system.id, input.entity.id]);
     await requireOne(
       this.#database,
-      `SELECT 1 AS present FROM polling_runs
-       WHERE id = ? AND system_id = ? AND entity_id = ?
-         AND status = 'RUNNING'`,
+      remoteSyncStatements.selectPollingRunsByIdAndSystemId,
       [input.pollingRunId, input.system.id, input.entity.id],
       `Poll Run ${input.pollingRunId} cannot be resumed`,
     );
@@ -618,17 +552,13 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       await this.transaction(async (database) => {
         await requireOne(
           database,
-          `SELECT 1 AS present FROM polling_runs
-           WHERE id = ? AND system_id = ? AND entity_id = ?
-             AND status = 'RUNNING' FOR UPDATE`,
+          remoteSyncStatements.selectPollingRunsByIdAndSystemIdForUpdate,
           [input.pollingRunId, input.system.id, input.entity.id],
           `Poll Run ${input.pollingRunId} cannot publish its snapshot`,
         );
         const existing = await selectOne<{ id: string }>(
           database,
-          `SELECT id FROM polling_runs
-           WHERE system_id = ? AND entity_id = ? AND sync_run_id = ?
-             AND status = 'SUCCESS' LIMIT 1`,
+          remoteSyncStatements.selectPollingRunsBySystemIdAndEntityIde68f,
           [input.system.id, input.entity.id, input.syncRunId],
         );
         if (existing !== undefined) return;
@@ -650,12 +580,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     } catch (error) {
       const message = errorMessage(error);
       try {
-        await execute(this.#database, `
-          UPDATE polling_runs
-          SET status = 'FAILED', error_message = ?,
-              completed_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `, [message, input.pollingRunId]);
+        await execute(this.#database, remoteSyncStatements.updatePollingRunsSetStatusById, [message, input.pollingRunId]);
       } catch (loggingError) {
         throw new Error(
           `${input.failureName}: ${message}; polling failure logging failed: ` +
@@ -672,7 +597,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncProcessContributionEvidence> {
     const row = await requireOne<{ raw_payload: string }>(
       this.#database,
-      'SELECT raw_payload FROM triggers WHERE id = ?',
+      remoteSyncStatements.selectTriggersById88f2,
       [transactionId],
       `Sync Process occurrence ${transactionId} was not found`,
       'CORRUPT_STATE',
@@ -713,9 +638,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       policy_satisfied: number | boolean | null;
     }>(
       this.#database,
-      `SELECT status, matched_count, unmapped_count,
-              pending_manual_review_count, policy_satisfied
-       FROM reconciliation_runs WHERE id = ?`,
+      remoteSyncStatements.selectReconciliationRunsById,
       [reconciliationRunId],
       `Reconciliation occurrence ${reconciliationRunId} was not complete`,
       'CORRUPT_STATE',
@@ -745,9 +668,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       status: PersistedSyncBootstrapRun['status'];
     }>(
       this.#database,
-      `SELECT id, sync_run_id, status FROM sync_bootstrap_runs
-       WHERE process_name = ?
-       ORDER BY started_at DESC, id DESC LIMIT 1`,
+      remoteSyncStatements.selectSyncBootstrapRunsByProcessName3c82,
       [processName],
     );
     return row === undefined
@@ -763,10 +684,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       target_polling_run_id: string | null;
     }>(
       this.#database,
-      `SELECT source_polling_run_id, target_polling_run_id
-       FROM sync_bootstrap_runs
-       WHERE id = ? AND source_polling_run_id IS NOT NULL
-         AND target_polling_run_id IS NOT NULL`,
+      remoteSyncStatements.selectSyncBootstrapRunsById021a,
       [bootstrapRunId],
     );
     return row === undefined
@@ -788,9 +706,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<{ pollingRunId: string; recordCount: number } | undefined> {
     const row = await selectOne<{ id: string; record_count: number }>(
       this.#database,
-      `SELECT id, record_count FROM polling_runs
-       WHERE system_id = ? AND entity_id = ? AND sync_run_id = ?
-         AND status = 'SUCCESS' LIMIT 1`,
+      remoteSyncStatements.selectPollingRunsBySystemIdAndEntityIdb9a8,
       [systemId, entityId, syncRunId],
     );
     return row === undefined
@@ -804,9 +720,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<string | undefined> {
     const row = await selectOne<{ id: string }>(
       this.#database,
-      `SELECT id FROM polling_runs
-       WHERE system_id = ? AND entity_id = ? AND status = 'SUCCESS'
-       ORDER BY completed_at DESC, started_at DESC, id DESC LIMIT 1`,
+      remoteSyncStatements.selectPollingRunsBySystemIdAndEntityId133d,
       [systemId, entityId],
     );
     return row?.id;
@@ -818,16 +732,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<PersistedSyncLog[]> {
     return selectAll<PersistedSyncLog>(
       this.#database,
-      `WITH latest_poll AS (
-         SELECT id FROM polling_runs
-         WHERE system_id = ? AND entity_id = ? AND status = 'SUCCESS'
-         ORDER BY completed_at DESC, started_at DESC, id DESC LIMIT 1
-       )
-       SELECT id, system_id, external_id, identifier, payload,
-              transfer_projection, observation_metadata, polling_run_id
-       FROM sync_logs
-       WHERE polling_run_id = (SELECT id FROM latest_poll)
-       ORDER BY external_id`,
+      remoteSyncStatements.selectPollingRunsBySystemIdAndEntityIdd119,
       [systemId, entityId],
     );
   }
@@ -839,11 +744,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<PersistedSyncLog[]> {
     return selectAll<PersistedSyncLog>(
       this.#database,
-      `SELECT id, system_id, external_id, identifier, payload,
-              transfer_projection, observation_metadata, polling_run_id
-       FROM sync_logs
-       WHERE polling_run_id = ? AND system_id = ? AND entity_id = ?
-       ORDER BY external_id`,
+      remoteSyncStatements.selectSyncLogsByPollingRunIdAndSystemId1757,
       [pollingRunId, systemId, entityId],
     );
   }
@@ -854,16 +755,13 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
   ): Promise<string | undefined> {
     const parameters: unknown[] = [entityId, log.system_id, log.external_id];
-    const stateSql = state === 'ACTIVE' ? `state != 'ARCHIVED'` : 'state = ?';
+    const operation = state === 'ACTIVE'
+      ? remoteSyncStatements.selectActiveReconciliationMapping
+      : remoteSyncStatements.selectSpecificReconciliationMapping;
     if (state !== 'ACTIVE') parameters.push(state);
     const row = await selectOne<{ internal_id: string }>(
       this.#database,
-      `SELECT internal_id FROM mappings
-       WHERE entity_id = ? AND system_id = ? AND external_id = ?
-         AND ${stateSql}
-       ORDER BY CASE state WHEN 'MAPPED' THEN 0
-         WHEN 'PENDING_MANUAL_REVIEW' THEN 1 ELSE 2 END,
-         updated_at DESC LIMIT 1`,
+      operation,
       parameters,
     );
     return row?.internal_id;
@@ -872,11 +770,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async countExclusiveMappingViolations(entityId: string): Promise<number> {
     const row = await requireOne<{ count: number | string }>(
       this.#database,
-      `SELECT COUNT(*) AS count FROM (
-         SELECT internal_id FROM mappings
-         WHERE entity_id = ? AND state = 'MAPPED'
-         GROUP BY system_id, internal_id HAVING COUNT(*) > 1
-       ) AS violations`,
+      remoteSyncStatements.selectMappingsByEntityId,
       [entityId],
       `Unable to count mapping violations for ${entityId}`,
     );
@@ -890,9 +784,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<boolean> {
     return (await selectOne(
       this.#database,
-      `SELECT 1 AS present FROM mappings
-       WHERE entity_id = ? AND system_id = ? AND internal_id = ?
-         AND external_id != ? AND state = 'MAPPED' LIMIT 1`,
+      remoteSyncStatements.selectMappingsByEntityIdAndSystemIde9cd,
       [entityId, log.system_id, internalId, log.external_id],
     )) !== undefined;
   }
@@ -903,9 +795,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<boolean> {
     return (await selectOne(
       this.#database,
-      `SELECT 1 AS present FROM mappings
-       WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED'
-       LIMIT 1`,
+      remoteSyncStatements.selectMappingsByEntityIdAndInternalIdde19,
       [entityId, internalId],
     )) !== undefined;
   }
@@ -921,10 +811,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       delivery_phase: string;
     }>(
       this.#database,
-      `SELECT desire_entity_id, desire_source_system_id,
-              desire_source_external_id, desire_target_system_id,
-              desire_generation, status, delivery_phase
-       FROM actions WHERE id = ?`,
+      remoteSyncStatements.selectActionsById,
       [actionId],
     );
     if (action === undefined) return false;
@@ -937,9 +824,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     ) return true;
     const current = await selectOne<{ generation: number }>(
       this.#database,
-      `SELECT generation FROM desire_observations
-       WHERE entity_id = ? AND source_system_id = ?
-         AND source_external_id = ? AND target_system_id = ?`,
+      remoteSyncStatements.selectDesireObservationsByEntityIdAndSourceSystemId,
       [
         action.desire_entity_id,
         action.desire_source_system_id,
@@ -957,20 +842,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       ) return true;
       const latest = await selectOne<{ ambiguous: number | boolean }>(
         this.#database,
-        `SELECT ambiguous FROM action_delivery_attempts
-         WHERE action_id = ?
-         ORDER BY attempt_number DESC, id DESC LIMIT 1`,
+        remoteSyncStatements.selectActionDeliveryAttemptsByActionId,
         [actionId],
       );
       return booleanValue(latest?.ambiguous);
     }
     return (await selectOne(
       this.#database,
-      `SELECT 1 AS present FROM actions
-       WHERE desire_entity_id = ? AND desire_source_system_id = ?
-         AND desire_source_external_id = ? AND desire_target_system_id = ?
-         AND desire_generation < ? AND status IN ('PENDING', 'PROCESSING')
-       LIMIT 1`,
+      remoteSyncStatements.selectActionsByDesireEntityIdAndDesireSourceSystemId,
       [
         action.desire_entity_id,
         action.desire_source_system_id,
@@ -985,7 +864,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     await this.transaction(async (database) => {
       await selectAll(
         database,
-        'SELECT id FROM actions WHERE transaction_id = ? FOR UPDATE',
+        remoteSyncStatements.selectActionsByTransactionIdForUpdate,
         [transactionId],
       );
       const result = await selectOne<{
@@ -994,11 +873,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         failed: number | string;
       }>(
         database,
-        `SELECT COUNT(*) AS total,
-                SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS success,
-                SUM(CASE WHEN status IN ('FAILED', 'SUPERSEDED')
-                         THEN 1 ELSE 0 END) AS failed
-         FROM actions WHERE transaction_id = ?`,
+        remoteSyncStatements.selectActionsByTransactionId,
         [transactionId],
       );
       if (result !== undefined && Number(result.total) > 0) {
@@ -1009,11 +884,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           : anyFailed
             ? 'FAILED'
             : 'PENDING';
-        await execute(database, `
-          UPDATE sync_bootstrap_runs
-          SET delivery_status = ?
-          WHERE id = ?
-        `, [status, transactionId]);
+        await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetDeliveryStatusByIdddd7, [status, transactionId]);
       }
       const trigger = await selectOne<{
         trigger_status: string;
@@ -1021,24 +892,15 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         pending: number | string;
       }>(
         database,
-        `SELECT triggers.status AS trigger_status,
-                COUNT(actions.id) AS action_count,
-                SUM(CASE WHEN actions.status IN ('PENDING', 'PROCESSING')
-                         THEN 1 ELSE 0 END) AS pending
-         FROM triggers LEFT JOIN actions
-           ON actions.transaction_id = triggers.id
-         WHERE triggers.id = ? GROUP BY triggers.id`,
+        remoteSyncStatements.selectTriggersById8b5b,
         [transactionId],
       );
       if (trigger !== undefined && Number(trigger.pending ?? 0) === 0) {
-        await execute(database, `
-          UPDATE triggers SET status = ? WHERE id = ?
-        `, [trigger.trigger_status, transactionId]);
+        await execute(database, remoteSyncStatements.updateTriggersSetStatusByIde66b, [trigger.trigger_status, transactionId]);
       }
       const syncRun = await selectOne<{ id: string }>(
         database,
-        `SELECT id FROM sync_runs WHERE trigger_id = ?
-           AND phase IN ('COMPLETE', 'PARTIAL', 'ACTIONS_READY')`,
+        remoteSyncStatements.selectSyncRunsByTriggerIdAndPhase,
         [transactionId],
       );
       if (syncRun !== undefined) {
@@ -1047,23 +909,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           has_incomplete_action: number | boolean;
         }>(
           database,
-          `SELECT EXISTS (
-             SELECT 1 FROM sync_logs
-             WHERE sync_run_id = ?
-               AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
-           ) AS has_review,
-           EXISTS (
-             SELECT 1 FROM actions
-             WHERE transaction_id = ?
-               AND status != 'SUCCESS'
-           ) AS has_incomplete_action`,
+          remoteSyncStatements.selectSyncLogsBySyncRunIdAndTransactionId,
           [syncRun.id, transactionId],
         );
-        await execute(database, `
-          UPDATE sync_runs
-          SET phase = ?, updated_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `, [
+        await execute(database, remoteSyncStatements.updateSyncRunsSetPhaseById, [
           booleanValue(aggregate?.has_review) ||
           booleanValue(aggregate?.has_incomplete_action)
             ? 'PARTIAL'
@@ -1077,10 +926,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async lockSyncSchedule(processName: string): Promise<void> {
     await selectOne(
       this.#database,
-      `SELECT process_name
-       FROM sync_schedules
-       WHERE process_name = ?
-       FOR UPDATE`,
+      remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate3b1a,
       [processName],
     );
   }
@@ -1106,21 +952,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           ? {}
           : { leaseFenceAt: input.leaseFenceAt }),
       });
-      await execute(database, `
-        INSERT INTO reconciliation_runs (
-          id, source_system_id, target_system_id, entity_id,
-          matched_count, unmapped_count, pending_manual_review_count,
-          status, policy_satisfied, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(id) DO UPDATE SET
-          matched_count = EXCLUDED.matched_count,
-          unmapped_count = EXCLUDED.unmapped_count,
-          pending_manual_review_count =
-            EXCLUDED.pending_manual_review_count,
-          status = EXCLUDED.status,
-          policy_satisfied = EXCLUDED.policy_satisfied,
-          completed_at = EXCLUDED.completed_at
-      `, [
+      await execute(database, remoteSyncStatements.insertReconciliationRunsOnConflict00b8, [
         input.reconciliationRunId,
         input.sourceSystemId,
         input.targetSystemId,
@@ -1157,15 +989,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       delivered_projection: string | Record<string, unknown> | null;
     }>(
       this.#database,
-      `SELECT mappings.external_id,
-              desired_projections.delivered_projection
-       FROM mappings LEFT JOIN desired_projections
-         ON desired_projections.entity_id = mappings.entity_id
-        AND desired_projections.internal_id = mappings.internal_id
-        AND desired_projections.target_system_id = mappings.system_id
-       WHERE mappings.entity_id = ? AND mappings.internal_id = ?
-         AND mappings.system_id = ? AND mappings.state = 'MAPPED'
-       LIMIT 1`,
+      remoteSyncStatements.selectMappingsByEntityIdAndInternalId376c,
       [entityId, internalId, targetSystemId],
     );
     return row === undefined
@@ -1242,10 +1066,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     const run = await selectOne<BootstrapRunRow>(
       database,
       input.bootstrapRunId === undefined
-        ? `SELECT * FROM sync_bootstrap_runs
-           WHERE process_name = ?
-           ORDER BY started_at DESC, id DESC LIMIT 1`
-        : `SELECT * FROM sync_bootstrap_runs WHERE id = ?`,
+        ? remoteSyncStatements.selectSyncBootstrapRunsByProcessNamee228
+        : remoteSyncStatements.selectSyncBootstrapRunsByIda57c,
       [input.bootstrapRunId ?? input.processName],
     );
     if (run === undefined) {
@@ -1274,10 +1096,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       proposal: string | Record<string, unknown>;
     }>(
       database,
-      `SELECT id, bootstrap_run_id, system_id, external_id, reason,
-              outcome, state, candidate_ids, snapshot_status, proposal
-       FROM sync_bootstrap_review_cases
-      WHERE bootstrap_run_id = ? ORDER BY id`,
+      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunId1100,
       [run.id],
     );
     const cases = reviewRows.flatMap((
@@ -1316,8 +1135,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       next_due_at: string | Date;
     }>(
       database,
-      `SELECT enabled, next_due_at FROM sync_schedules
-       WHERE process_name = ?`,
+      remoteSyncStatements.selectSyncSchedulesByProcessNamef958,
       [input.processName],
     );
     const activation = await selectOne<{
@@ -1329,18 +1147,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       failed_count: number | string;
     }>(
       database,
-      `SELECT triggers.id, COUNT(actions.id) AS action_count,
-              COALESCE(SUM(CASE WHEN actions.status = 'PENDING'
-                               THEN 1 ELSE 0 END), 0) AS pending_count,
-              COALESCE(SUM(CASE WHEN actions.status = 'PROCESSING'
-                               THEN 1 ELSE 0 END), 0) AS processing_count,
-              COALESCE(SUM(CASE WHEN actions.status = 'SUCCESS'
-                               THEN 1 ELSE 0 END), 0) AS success_count,
-              COALESCE(SUM(CASE WHEN actions.status = 'FAILED'
-                               THEN 1 ELSE 0 END), 0) AS failed_count
-       FROM triggers LEFT JOIN actions
-         ON actions.transaction_id = triggers.id
-       WHERE triggers.id = ? GROUP BY triggers.id`,
+      remoteSyncStatements.selectTriggersByIdee2b,
       [run.id],
     );
     return {
@@ -1399,9 +1206,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       if (command.kind === 'BEGIN_BOOTSTRAP') {
         const latest = await selectOne<BootstrapRunRow>(
           database,
-          `SELECT * FROM sync_bootstrap_runs
-           WHERE process_name = ?
-           ORDER BY started_at DESC, id DESC LIMIT 1 FOR UPDATE`,
+          remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
           [command.processName],
         );
         if (
@@ -1422,16 +1227,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           }
           const schedule = await selectOne<{ enabled: number | boolean }>(
             database,
-            `SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
-             FROM sync_schedules WHERE process_name = ?`,
+            remoteSyncStatements.selectSyncSchedulesByProcessNameb06b,
             [command.processName],
           );
-          await execute(database, `
-            INSERT INTO sync_bootstrap_runs (
-              id, process_name, source_system_id, target_system_id,
-              entity_id, sync_run_id, status, schedule_was_enabled
-            ) VALUES (?, ?, ?, ?, ?, ?, 'AWAITING_START', ?)
-          `, [
+          await execute(database, remoteSyncStatements.insertSyncBootstrapRuns, [
             command.bootstrapRunId,
             command.processName,
             command.sourceSystemId,
@@ -1446,28 +1245,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         }
         const schedule = await selectOne<{ enabled: number | boolean }>(
           database,
-          `SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
-           FROM sync_schedules WHERE process_name = ? FOR UPDATE`,
+          remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdatee6e3,
           [command.processName],
         );
-        await execute(database, `
-          INSERT INTO sync_bootstrap_runs (
-            id, process_name, source_system_id, target_system_id,
-            entity_id, sync_run_id, status, schedule_was_enabled
-          ) VALUES (?, ?, ?, ?, ?, ?, 'BOOTSTRAPPING', ?)
-          ON CONFLICT(id) DO UPDATE SET
-            process_name = excluded.process_name,
-            source_system_id = excluded.source_system_id,
-            target_system_id = excluded.target_system_id,
-            entity_id = excluded.entity_id,
-            sync_run_id = excluded.sync_run_id,
-            status = 'BOOTSTRAPPING',
-            report = NULL, error_message = NULL, completed_at = NULL,
-            schedule_was_enabled = COALESCE(
-              sync_bootstrap_runs.schedule_was_enabled,
-              excluded.schedule_was_enabled
-            )
-        `, [
+        await execute(database, remoteSyncStatements.insertSyncBootstrapRunsOnConflict, [
           command.bootstrapRunId,
           command.processName,
           command.sourceSystemId,
@@ -1478,20 +1259,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             ? null
             : Number(booleanValue(schedule.enabled)),
         ]);
-        await execute(database, `
-          UPDATE sync_schedules SET enabled = 0,
-            updated_at = CURRENT_TIMESTAMP WHERE process_name = ?
-        `, [command.processName]);
+        await execute(database, remoteSyncStatements.updateSyncSchedulesSetEnabledByProcessNamefc67, [command.processName]);
         return this.inspectBootstrapIn(database, command);
       }
       const inspection = await this.inspectBootstrapIn(database, command);
       assertRevision(inspection, command.expectedRevision);
       if (command.kind === 'START_BOOTSTRAP') {
         await this.requirePhase(inspection, 'AWAITING_START');
-        const updated = await execute(database, `
-          UPDATE sync_bootstrap_runs SET status = 'BOOTSTRAPPING'
-          WHERE id = ? AND status = 'AWAITING_START'
-        `, [command.bootstrapRunId]);
+        const updated = await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetStatusById6287, [command.bootstrapRunId]);
         if (updated.affectedRows !== 1) throw phaseError(inspection, 'start');
       } else if (command.kind === 'COMPLETE_BOOTSTRAP') {
         await this.requirePhase(inspection, 'BOOTSTRAPPING');
@@ -1499,11 +1274,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         await this.completeBootstrapReport(database, command.report);
       } else if (command.kind === 'FAIL_BOOTSTRAP') {
         await this.requirePhase(inspection, 'BOOTSTRAPPING');
-        await execute(database, `
-          UPDATE sync_bootstrap_runs SET status = 'FAILED',
-            error_message = ?, completed_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `, [command.message, command.bootstrapRunId]);
+        await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetStatusById9e4d, [command.message, command.bootstrapRunId]);
       } else if (
         command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
         command.kind === 'REJECT_BOOTSTRAP_PAIRING'
@@ -1544,10 +1315,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       candidate_ids: string | string[];
     }>(
       database,
-      `SELECT id, system_id, external_id, proposal, candidate_ids
-       FROM sync_bootstrap_review_cases
-       WHERE bootstrap_run_id = ? AND required_for_activation = 1
-         AND snapshot_status = 'CURRENT' FOR UPDATE`,
+      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate,
       [command.bootstrapRunId],
     );
     const selected = rows.filter((row) => {
@@ -1631,15 +1399,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         proposal.approvedTargetSystemRecordId =
           approved[0].targetSystemRecordId;
       }
-      await execute(database, `
-        UPDATE sync_bootstrap_review_cases
-        SET state = ?, decision = ?, decision_reason = ?, reviewer = ?,
-            decided_at = CURRENT_TIMESTAMP,
-            approved_source_polling_run_id = ?,
-            approved_target_polling_run_id = ?,
-            approval_valid = ?, proposal = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `, [
+      await execute(database, remoteSyncStatements.updateSyncBootstrapReviewCasesSetStateById05cd, [
         resolved ? 'RESOLVED' : 'OPEN',
         decision,
         reason,
@@ -1657,12 +1417,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       proposal: string | Record<string, unknown>;
     }>(
       database,
-      `SELECT system_id, external_id, proposal
-       FROM sync_bootstrap_outcomes
-       WHERE bootstrap_run_id = ?
-         AND ((system_id = ? AND external_id = ?)
-           OR (system_id = ? AND external_id = ?))
-       FOR UPDATE`,
+      remoteSyncStatements.selectSyncBootstrapOutcomesByBootstrapRunIdAndExternalIdForUpdate,
       [
         command.bootstrapRunId,
         inspection.sourceSystemId,
@@ -1685,10 +1440,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       } else {
         delete proposal.approvedMapping;
       }
-      await execute(database, `
-        UPDATE sync_bootstrap_outcomes SET proposal = ?
-        WHERE bootstrap_run_id = ? AND system_id = ? AND external_id = ?
-      `, [
+      await execute(database, remoteSyncStatements.updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId, [
         JSON.stringify(proposal),
         command.bootstrapRunId,
         outcome.system_id,
@@ -1722,10 +1474,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       proposal: string | Record<string, unknown>;
     }>(
       database,
-      `SELECT id, proposal FROM sync_bootstrap_review_cases
-       WHERE bootstrap_run_id = ? AND system_id = ? AND external_id = ?
-         AND outcome = 'UNMANAGED' AND required_for_activation = 1
-         AND snapshot_status = 'CURRENT' FOR UPDATE`,
+      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate,
       [
         command.bootstrapRunId,
         inspection.targetSystemId,
@@ -1743,16 +1492,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     proposal.reviewer = command.reviewer.trim();
     proposal.reason = command.reason.trim();
     proposal.reviewedAt = new Date().toISOString();
-    await execute(database, `
-      UPDATE sync_bootstrap_review_cases
-      SET state = 'RESOLVED', decision = 'CLASSIFY_TARGET_ONLY',
-          decision_reason = ?, reviewer = ?, decided_at = CURRENT_TIMESTAMP,
-          approval_valid = 1, proposal = ?,
-          approved_source_polling_run_id = ?,
-          approved_target_polling_run_id = ?,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `, [
+    await execute(database, remoteSyncStatements.updateSyncBootstrapReviewCasesSetStateById5cb9, [
       command.reason,
       command.reviewer,
       JSON.stringify(proposal),
@@ -1764,9 +1504,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       proposal: string | Record<string, unknown>;
     }>(
       database,
-      `SELECT proposal FROM sync_bootstrap_outcomes
-       WHERE bootstrap_run_id = ? AND system_id = ?
-         AND external_id = ?`,
+      remoteSyncStatements.selectSyncBootstrapOutcomesByBootstrapRunIdAndSystemId,
       [
         command.bootstrapRunId,
         inspection.targetSystemId,
@@ -1777,12 +1515,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       ? {}
       : parseJsonObject(outcome.proposal, 'bootstrap outcome proposal');
     outcomeProposal.approvedClassification = 'UNMANAGED';
-    await execute(database, `
-      UPDATE sync_bootstrap_outcomes
-      SET proposal = ?
-      WHERE bootstrap_run_id = ? AND system_id = ?
-        AND external_id = ?
-    `, [
+    await execute(database, remoteSyncStatements.updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId, [
       JSON.stringify(outcomeProposal),
       command.bootstrapRunId,
       inspection.targetSystemId,
@@ -1854,8 +1587,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       completed_at: string | Date | null;
     }>(
       database,
-      `SELECT id, completed_at FROM polling_runs
-       WHERE id IN (?, ?) AND status = 'SUCCESS' FOR UPDATE`,
+      remoteSyncStatements.selectPollingRunsByIdForUpdate,
       [
         command.expectedSourcePollingRunId,
         command.expectedTargetPollingRunId,
@@ -1874,16 +1606,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         'Bootstrap activation exceeds the snapshot maximum age',
       );
     }
-    const activated = await execute(database, `
-      UPDATE sync_bootstrap_runs
-      SET status = 'SUCCESS', activated_by = ?, activation_reason = ?,
-          activated_source_polling_run_id = ?,
-          activated_target_polling_run_id = ?,
-          maximum_snapshot_age_ms = ?, activated_at = ?,
-          completed_at = COALESCE(completed_at, ?)
-      WHERE id = ?
-        AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-    `, [
+    const activated = await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetStatusById58a8, [
       reviewer,
       reason,
       command.expectedSourcePollingRunId,
@@ -1930,13 +1653,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       await this.upsertDesiredProjection(database, desired.entityId, desired.desired);
     }
     const triggerId = command.bootstrapRunId;
-    await execute(database, `
-      INSERT INTO triggers (
-        id, source_system, event_type, source_id, raw_payload, status
-      ) VALUES (?, ?, ?, ?, ?, 'processed')
-      ON CONFLICT(id) DO UPDATE SET
-        raw_payload = excluded.raw_payload, status = 'processed'
-    `, [
+    await execute(database, remoteSyncStatements.insertTriggersOnConflictc5f2, [
       triggerId,
       effects.sourceSystem,
       effects.eventType,
@@ -1944,21 +1661,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       stringifyJson(effects.payload),
     ]);
     for (const action of effects.actions) {
-      await execute(database, `
-        INSERT INTO actions (
-          id, transaction_id, action_index, target_system,
-          transformed_payload, status, idempotency_key, operation,
-          target_id, mapping_intent, dependency_action_indexes
-        ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)
-        ON CONFLICT(transaction_id, action_index) DO UPDATE SET
-          target_system = excluded.target_system,
-          transformed_payload = excluded.transformed_payload,
-          status = excluded.status,
-          idempotency_key = excluded.idempotency_key,
-          operation = excluded.operation, target_id = excluded.target_id,
-          mapping_intent = excluded.mapping_intent,
-          dependency_action_indexes = excluded.dependency_action_indexes
-      `, [
+      await execute(database, remoteSyncStatements.insertActionsOnConflict0ae5, [
         `${triggerId}:${action.actionIndex}`,
         triggerId,
         action.actionIndex,
@@ -1975,11 +1678,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           : JSON.stringify(action.dependencyActionIndexes),
       ]);
     }
-    await execute(database, `
-      UPDATE sync_bootstrap_runs
-      SET delivery_status = ?, delivery_error = NULL
-      WHERE id = ?
-    `, [
+    await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetDeliveryStatusById098d, [
       effects.actions.length === 0 ? 'SUCCESS' : 'PENDING',
       command.bootstrapRunId,
     ]);
@@ -1988,8 +1687,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       enabled: number | boolean;
     }>(
       database,
-      `SELECT bootstrap_was_enabled, enabled FROM sync_schedules
-       WHERE process_name = ? FOR UPDATE`,
+      remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate237b,
       [command.processName],
     );
     if (schedule !== undefined) {
@@ -1997,12 +1695,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ? inspection.schedule.wasEnabledBeforeBootstrap ??
             booleanValue(schedule.enabled)
         : booleanValue(schedule.bootstrap_was_enabled);
-      await execute(database, `
-        UPDATE sync_schedules
-        SET enabled = ?, bootstrap_was_enabled = NULL,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `, [Number(restoreEnabled), command.processName]);
+      await execute(database, remoteSyncStatements.updateSyncSchedulesSetEnabledByProcessNamee71e, [Number(restoreEnabled), command.processName]);
     }
   }
 
@@ -2199,12 +1892,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       });
     } catch (error) {
       if (plan.beginReconciliation !== undefined) {
-        await execute(this.#database, `
-          UPDATE reconciliation_runs
-          SET completed_at = CURRENT_TIMESTAMP, status = 'PARTIAL',
-              policy_satisfied = 0, status_message = ?
-          WHERE id = ?
-        `, [
+        await execute(this.#database, remoteSyncStatements.updateReconciliationRunsSetCompletedAtById9506, [
           `Reconciliation failed: ${errorMessage(error)}`,
           plan.beginReconciliation.reconciliationRunId,
         ]);
@@ -2335,14 +2023,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       case 'markSyncLogsState':
         for (const log of effect.logs) {
-          await execute(this.#database, `
-            UPDATE sync_logs
-            SET reconciliation_state = ?,
-                reconciled_at = CASE WHEN ? = 'MAPPED'
-                  THEN COALESCE(reconciled_at, CURRENT_TIMESTAMP)
-                  ELSE NULL END
-            WHERE id = ?
-          `, [effect.state, effect.state, log.id]);
+          await execute(this.#database, remoteSyncStatements.updateSyncLogsSetReconciliationStateById, [effect.state, effect.state, log.id]);
         }
         return genericResult(
           'MARK_SYNC_LOGS_STATE',
@@ -2380,16 +2061,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     const polling = input.pollingRunId === undefined
       ? await selectOne<{ status: string }>(
           this.#database,
-          `SELECT status FROM polling_runs
-           WHERE system_id = ? AND entity_id = ?
-           ORDER BY started_at DESC, id DESC LIMIT 1`,
+          remoteSyncStatements.selectPollingRunsBySystemIdAndEntityId0c0e,
           [input.sourceSystemId, input.entityId],
         )
       : await selectOne<{ status: string }>(
           this.#database,
-          `SELECT status FROM polling_runs
-           WHERE id = ? AND sync_run_id = ?
-             AND system_id = ? AND entity_id = ?`,
+          remoteSyncStatements.selectPollingRunsByIdAndSyncRunIdb57f,
           [
             input.pollingRunId,
             input.syncRunId,
@@ -2398,15 +2075,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           ],
         );
     if (polling?.status !== 'SUCCESS') {
-      await execute(this.#database, `
-        INSERT INTO reconciliation_runs (
-          id, source_system_id, target_system_id, entity_id,
-          status, completed_at, policy_satisfied, status_message
-        ) VALUES (?, ?, ?, ?, 'PARTIAL', CURRENT_TIMESTAMP, 0, ?)
-        ON CONFLICT(id) DO UPDATE SET status = 'PARTIAL',
-          completed_at = CURRENT_TIMESTAMP, policy_satisfied = 0,
-          status_message = excluded.status_message
-      `, [
+      await execute(this.#database, remoteSyncStatements.insertReconciliationRunsOnConflict0d66, [
         input.reconciliationRunId,
         input.sourceSystemId,
         input.targetSystemId,
@@ -2419,11 +2088,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           input.reconciliationRunId,
       );
     }
-    await execute(this.#database, `
-      INSERT INTO reconciliation_runs (
-        id, source_system_id, target_system_id, entity_id
-      ) VALUES (?, ?, ?, ?)
-    `, [
+    await execute(this.#database, remoteSyncStatements.insertReconciliationRuns, [
       input.reconciliationRunId,
       input.sourceSystemId,
       input.targetSystemId,
@@ -2442,13 +2107,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     };
   }): Promise<void> {
     const result = effect.result;
-    await execute(this.#database, `
-      UPDATE reconciliation_runs
-      SET completed_at = CURRENT_TIMESTAMP, matched_count = ?,
-          unmapped_count = ?, pending_manual_review_count = ?,
-          status = ?, policy_satisfied = ?, status_message = ?
-      WHERE id = ?
-    `, [
+    await execute(this.#database, remoteSyncStatements.updateReconciliationRunsSetCompletedAtById0993, [
       result.matchedCount,
       result.unmappedCount,
       result.pendingManualReviewCount,
@@ -2474,12 +2133,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     createTrigger: boolean;
   }): Promise<void> {
     if (input.createTrigger) {
-      await execute(this.#database, `
-        INSERT INTO triggers (
-          id, source_system, event_type, source_id, raw_payload
-        ) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET raw_payload = excluded.raw_payload
-      `, [
+      await execute(this.#database, remoteSyncStatements.insertTriggersOnConflictd452, [
         input.transactionId,
         input.sourceSystem,
         input.eventType,
@@ -2487,9 +2141,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         stringifyJson(input.payload),
       ]);
     } else {
-      const updated = await execute(this.#database, `
-        UPDATE triggers SET raw_payload = ? WHERE id = ?
-      `, [stringifyJson(input.payload), input.transactionId]);
+      const updated = await execute(this.#database, remoteSyncStatements.updateTriggersSetRawPayloadById, [stringifyJson(input.payload), input.transactionId]);
       if (updated.affectedRows !== 1) {
         throw new Error(`Trigger ${input.transactionId} was not found`);
       }
@@ -2500,21 +2152,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     transactionId: string,
   ): Promise<void> {
-    await execute(database, `
-      UPDATE sync_runs
-      SET phase = 'COMPLETE', completed_at = CURRENT_TIMESTAMP,
-          updated_at = CURRENT_TIMESTAMP, lease_owner = NULL,
-          lease_expires_at = NULL
-      WHERE trigger_id = ?
-    `, [transactionId]);
-    await execute(database, `
-      UPDATE sync_schedules
-      SET active_run_id = NULL, last_occurrence_at = CURRENT_TIMESTAMP,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE active_run_id = (
-        SELECT id FROM sync_runs WHERE trigger_id = ?
-      )
-    `, [transactionId]);
+    await execute(database, remoteSyncStatements.updateSyncRunsSetPhaseByTriggerId, [transactionId]);
+    await execute(database, remoteSyncStatements.updateSyncSchedulesSetActiveRunIdByActiveRunIdAndTriggerId, [transactionId]);
   }
 
   private async finalizeDesiredAbsence(input: {
@@ -2527,10 +2166,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   }): Promise<SyncPersistenceFinalizedAbsenceResult> {
     await requireOne(
       this.#database,
-      `SELECT 1 AS present FROM desired_projections
-       WHERE entity_id = ? AND internal_id = ? AND source_system_id = ?
-         AND source_external_id = ? AND target_system_id = ?
-         AND source_present = 0 FOR UPDATE`,
+      remoteSyncStatements.selectDesiredProjectionsByEntityIdAndInternalIdForUpdate,
       [
         input.entityId,
         input.internalId,
@@ -2545,21 +2181,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       [input.sourceSystemId, input.sourceExternalId],
       [input.targetSystemId, input.targetExternalId],
     ] as const) {
-      await execute(this.#database, `
-        UPDATE mappings
-        SET state = 'ARCHIVED', updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ? AND internal_id = ? AND system_id = ?
-          AND external_id = ? AND state = 'MAPPED'
-      `, [input.entityId, input.internalId, systemId, externalId]);
+      await execute(this.#database, remoteSyncStatements.updateMappingsSetStateByEntityIdAndInternalId, [input.entityId, input.internalId, systemId, externalId]);
     }
-    await execute(this.#database, `
-      UPDATE desired_projections
-      SET delivered_projection = NULL, delivered_at = CURRENT_TIMESTAMP,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ? AND internal_id = ? AND source_system_id = ?
-        AND source_external_id = ? AND target_system_id = ?
-        AND source_present = 0
-    `, [
+    await execute(this.#database, remoteSyncStatements.updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId, [
       input.entityId,
       input.internalId,
       input.sourceSystemId,
@@ -2568,8 +2192,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     ]);
     const hasActiveMappings = await selectOne(
       this.#database,
-      `SELECT 1 AS present FROM mappings
-       WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED' LIMIT 1`,
+      remoteSyncStatements.selectMappingsByEntityIdAndInternalIdde19,
       [input.entityId, input.internalId],
     ) !== undefined;
     return {
@@ -2592,17 +2215,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     pollingRunId: string;
     presentExternalIds: readonly string[];
   }): Promise<SyncPersistenceAbsentProjectionsResult> {
-    const placeholders = input.presentExternalIds.map(() => '?').join(', ');
-    const filter = placeholders.length === 0
-      ? ''
-      : `AND source_external_id NOT IN (${placeholders})`;
-    await execute(this.#database, `
-      UPDATE desired_projections
-      SET source_present = 0, polling_run_id = ?,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ? AND source_system_id = ?
-        AND target_system_id = ? ${filter}
-    `, [
+    await execute(this.#database,
+      input.presentExternalIds.length === 0
+        ? remoteSyncStatements.updateDesiredProjectionsSetSourcePresentByEntityIdAndSourceSystemId
+        : remoteSyncStatements.markMissingDesiredProjectionsAbsent,
+    [
       input.pollingRunId,
       input.entityId,
       input.sourceSystemId,
@@ -2615,23 +2232,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       target_external_id: string | null;
     }>(
       this.#database,
-      `SELECT desired.internal_id, desired.source_external_id,
-              target.external_id AS target_external_id
-       FROM desired_projections AS desired
-       INNER JOIN mappings AS source
-         ON source.entity_id = desired.entity_id
-        AND source.internal_id = desired.internal_id
-        AND source.system_id = desired.source_system_id
-        AND source.external_id = desired.source_external_id
-        AND source.state = 'MAPPED'
-       LEFT JOIN mappings AS target
-         ON target.entity_id = desired.entity_id
-        AND target.internal_id = desired.internal_id
-        AND target.system_id = desired.target_system_id
-        AND target.state = 'MAPPED'
-       WHERE desired.entity_id = ? AND desired.source_system_id = ?
-         AND desired.target_system_id = ? AND desired.source_present = 0
-         AND desired.polling_run_id = ?`,
+      remoteSyncStatements.selectDesiredProjectionsByEntityIdAndSourceSystemId,
       [
         input.entityId,
         input.sourceSystemId,
@@ -2664,9 +2265,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.transaction(async (database) => {
       const existing = await selectOne<{ internal_id: string }>(
         database,
-        `SELECT internal_id FROM mappings
-         WHERE entity_id = ? AND system_id = ? AND external_id = ?
-           AND state = 'MAPPED' FOR UPDATE`,
+        remoteSyncStatements.selectMappingsByEntityIdAndSystemIdForUpdate9e72,
         [entityId, mapping.log.system_id, mapping.log.external_id],
       );
       if (existing !== undefined) {
@@ -2681,19 +2280,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         }
         return;
       }
-      await execute(database, `
-        INSERT INTO mappings (
-          id, entity_id, system_id, internal_id, external_id,
-          identifier, state
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(entity_id, system_id, internal_id, external_id)
-        DO UPDATE SET identifier = excluded.identifier,
-          state = CASE
-            WHEN mappings.state = 'MAPPED' THEN mappings.state
-            ELSE excluded.state
-          END,
-          updated_at = CURRENT_TIMESTAMP
-      `, [
+      await execute(database, remoteSyncStatements.insertMappingsOnConflict309e, [
         randomUUID(),
         entityId,
         mapping.log.system_id,
@@ -2720,18 +2307,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       );
       const rows = await selectAll<{ id: string; internal_id: string }>(
         this.#database,
-        `SELECT id, internal_id FROM mappings
-         WHERE entity_id = ? AND system_id = ? AND external_id = ?
-           AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED') FOR UPDATE`,
+        remoteSyncStatements.selectMappingsByEntityIdAndSystemIdForUpdate165c,
         [entityId, log.system_id, log.external_id],
       );
       for (const row of rows) {
         if (!outcomes.has(log.id) || !desired.has(row.internal_id)) {
-          await execute(this.#database, `
-            UPDATE mappings SET state = 'ARCHIVED',
-              updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-          `, [row.id]);
+          await execute(this.#database, remoteSyncStatements.updateMappingsSetStateById, [row.id]);
         }
       }
     }
@@ -2744,20 +2325,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     systemId: string,
     externalId: string,
   ): Promise<void> {
-    await execute(database, `
-      UPDATE mappings SET state = 'ARCHIVED',
-        updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ? AND system_id = ? AND state = 'MAPPED'
-        AND (internal_id != ? OR external_id != ?)
-    `, [entityId, systemId, internalId, externalId]);
-    await execute(database, `
-      INSERT INTO mappings (
-        id, entity_id, system_id, internal_id, external_id, state
-      ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-      ON CONFLICT(entity_id, system_id, internal_id, external_id)
-      DO UPDATE SET state = 'MAPPED',
-        updated_at = CURRENT_TIMESTAMP
-    `, [randomUUID(), entityId, systemId, internalId, externalId]);
+    await execute(database, remoteSyncStatements.updateMappingsSetStateByEntityIdAndSystemId2259, [entityId, systemId, internalId, externalId]);
+    await execute(database, remoteSyncStatements.insertMappingsOnConflicte0f1, [randomUUID(), entityId, systemId, internalId, externalId]);
   }
 
   private async upsertDesiredProjection(
@@ -2791,13 +2360,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           });
     if (observed?.accepted === false) return false;
     if (desired.desireGeneration !== undefined) {
-      const bound = await execute(database, `
-        UPDATE desire_observations SET internal_id = ?,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ? AND source_system_id = ?
-          AND source_external_id = ? AND target_system_id = ?
-          AND generation = ? AND (internal_id IS NULL OR internal_id = ?)
-      `, [
+      const bound = await execute(database, remoteSyncStatements.updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdb3c3, [
         desired.internalId,
         entityId,
         desired.log.system_id,
@@ -2808,30 +2371,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       ]);
       if (bound.affectedRows !== 1) return false;
     }
-    await execute(database, `
-      INSERT INTO desired_projections (
-        entity_id, internal_id, source_system_id, source_external_id,
-        target_system_id, projection, source_present, polling_run_id,
-        delivered_projection, delivered_at, source_version_kind,
-        source_version, desire_generation
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(entity_id, source_system_id, target_system_id, internal_id)
-      DO UPDATE SET source_external_id = excluded.source_external_id,
-        projection = excluded.projection,
-        delivered_projection = COALESCE(
-          excluded.delivered_projection,
-          desired_projections.delivered_projection
-        ),
-        delivered_at = COALESCE(
-          excluded.delivered_at, desired_projections.delivered_at
-        ),
-        source_present = excluded.source_present,
-        polling_run_id = excluded.polling_run_id,
-        source_version_kind = excluded.source_version_kind,
-        source_version = excluded.source_version,
-        desire_generation = excluded.desire_generation,
-        updated_at = CURRENT_TIMESTAMP
-    `, [
+    await execute(database, remoteSyncStatements.insertDesiredProjectionsOnConflict, [
       entityId,
       desired.internalId,
       desired.log.system_id,
@@ -2865,12 +2405,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         generation: number;
       }>(
         database,
-        `SELECT internal_id, source_version_kind, source_version, observed_at,
-                complete_snapshot, desired_signature, generation
-         FROM desire_observations
-         WHERE entity_id = ? AND source_system_id = ?
-           AND source_external_id = ? AND target_system_id = ?
-         FOR UPDATE`,
+        remoteSyncStatements.selectDesireObservationsByEntityIdAndSourceSystemIdForUpdate,
         [
           observation.entityId,
           observation.sourceSystemId,
@@ -2879,16 +2414,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ],
       );
       if (current === undefined) {
-        await execute(database, `
-          INSERT INTO desire_observations (
-            entity_id, internal_id, source_system_id, source_external_id,
-            target_system_id, source_version_kind, source_version, observed_at,
-            complete_snapshot, desired_signature, generation
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-          ON CONFLICT(
-            entity_id, source_system_id, source_external_id, target_system_id
-          ) DO NOTHING
-        `, [
+        await execute(database, remoteSyncStatements.insertDesireObservationsOnConflict, [
           observation.entityId,
           observation.internalId ?? null,
           observation.sourceSystemId,
@@ -2932,12 +2458,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             observation.internalId !== undefined &&
             current.internal_id === null
           ) {
-            await execute(database, `
-              UPDATE desire_observations SET internal_id = ?,
-                updated_at = CURRENT_TIMESTAMP
-              WHERE entity_id = ? AND source_system_id = ?
-                AND source_external_id = ? AND target_system_id = ?
-            `, [
+            await execute(database, remoteSyncStatements.updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemId0c23, [
               observation.internalId,
               observation.entityId,
               observation.sourceSystemId,
@@ -2974,14 +2495,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       const superseded =
         current.desired_signature !== observation.desiredSignature;
       const generation = current.generation + Number(superseded);
-      await execute(database, `
-        UPDATE desire_observations
-        SET internal_id = COALESCE(?, internal_id), source_version_kind = ?,
-            source_version = ?, observed_at = ?, complete_snapshot = ?,
-            desired_signature = ?, generation = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ? AND source_system_id = ?
-          AND source_external_id = ? AND target_system_id = ?
-      `, [
+      await execute(database, remoteSyncStatements.updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdd8ca, [
         observation.internalId ?? null,
         observation.sourceVersion?.kind ?? null,
         observation.sourceVersion?.value ?? null,
@@ -2995,20 +2509,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         observation.targetSystemId,
       ]);
       if (superseded) {
-        await execute(database, `
-          UPDATE actions
-          SET status = 'SUPERSEDED',
-              delivery_error =
-                'SUPERSEDED: newer desired state is authoritative'
-          WHERE desire_entity_id = ? AND desire_source_system_id = ?
-            AND desire_source_external_id = ? AND desire_target_system_id = ?
-            AND desire_generation < ? AND status = 'PENDING'
-            AND NOT EXISTS (
-              SELECT 1 FROM action_delivery_attempts
-              WHERE action_delivery_attempts.action_id = actions.id
-                AND action_delivery_attempts.ambiguous = 1
-            )
-        `, [
+        await execute(database, remoteSyncStatements.updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId, [
           observation.entityId,
           observation.sourceSystemId,
           observation.sourceExternalId,
@@ -3033,13 +2534,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       generation: number;
     },
   ): Promise<void> {
-    const updated = await execute(database, `
-      UPDATE actions
-      SET desire_entity_id = ?, desire_internal_id = ?,
-          desire_source_system_id = ?, desire_source_external_id = ?,
-          desire_target_system_id = ?, desire_generation = ?
-      WHERE transaction_id = ? AND action_index = ?
-    `, [
+    const updated = await execute(database, remoteSyncStatements.updateActionsSetDesireEntityIdByTransactionIdAndActionIndex, [
       identity.entityId,
       identity.internalId,
       identity.sourceSystemId,
@@ -3060,14 +2555,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
   ): Promise<void> {
-    await execute(this.#database, `
-      INSERT INTO systems (id, name, type, enabled)
-      VALUES (?, ?, ?, 1) ON CONFLICT(id) DO NOTHING
-    `, [system.id, system.name, system.connectionType]);
-    await execute(this.#database, `
-      INSERT INTO entities (id, name, zod_schema)
-      VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING
-    `, [entity.id, entity.name, JSON.stringify(entity.schema)]);
+    await execute(this.#database, remoteSyncStatements.insertSystemsOnConflict, [system.id, system.name, system.connectionType]);
+    await execute(this.#database, remoteSyncStatements.insertEntitiesOnConflict, [entity.id, entity.name, JSON.stringify(entity.schema)]);
   }
 
   private async publishPollingRun(
@@ -3082,22 +2571,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       );
       throw new Error(`Duplicate source external ID: ${duplicate}`);
     }
-    await execute(database, 'DELETE FROM sync_logs WHERE polling_run_id = ?', [
+    await execute(database, remoteSyncStatements.deleteSyncLogsByPollingRunId, [
       input.pollingRunId,
     ]);
     for (const record of records) {
       const sourceVersion = sourceVersionFromObservation(
         record.observationMetadata,
       );
-      await execute(database, `
-        INSERT INTO sync_logs (
-          id, system_id, entity_id, external_id, identifier, payload,
-          identity_projection, transfer_projection, source_representation,
-          observation_metadata, sync_run_id, polling_run_id,
-          source_version_kind, source_version
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(system_id, entity_id, external_id, sync_run_id) DO NOTHING
-      `, [
+      await execute(database, remoteSyncStatements.insertSyncLogsOnConflict, [
         record.id,
         input.system.id,
         input.entity.id,
@@ -3115,26 +2596,15 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       ]);
     }
     if (input.preserveMappings !== true && externalIds.length > 0) {
-      const placeholders = externalIds.map(() => '?').join(', ');
-      await execute(database, `
-        UPDATE mappings SET state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ? AND system_id = ? AND state != 'ARCHIVED'
-          AND external_id NOT IN (${placeholders})
-      `, [input.entity.id, input.system.id, ...externalIds]);
+      await execute(
+        database,
+        remoteSyncStatements.archiveUnseenSyncMappings,
+        [input.entity.id, input.system.id, ...externalIds],
+      );
     } else if (input.preserveMappings !== true) {
-      await execute(database, `
-        UPDATE mappings SET state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ? AND system_id = ? AND state != 'ARCHIVED'
-      `, [input.entity.id, input.system.id]);
+      await execute(database, remoteSyncStatements.updateMappingsSetStateByEntityIdAndSystemId7207, [input.entity.id, input.system.id]);
     }
-    await execute(database, `
-      UPDATE polling_runs
-      SET record_count = ?, status = 'SUCCESS', sync_run_id = ?,
-          completed_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `, [records.length, input.syncRunId, input.pollingRunId]);
+    await execute(database, remoteSyncStatements.updatePollingRunsSetRecordCountById, [records.length, input.syncRunId, input.pollingRunId]);
   }
 
   private async pollingResult(
@@ -3149,8 +2619,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       error_message: string | null;
     }>(
       this.#database,
-      `SELECT id, status, completed_at, record_count, error_message
-       FROM polling_runs WHERE id = ?`,
+      remoteSyncStatements.selectPollingRunsById,
       [pollingRunId],
       `Polling run ${pollingRunId} was not found after command ${kind}`,
       'CORRUPT_STATE',
@@ -3169,12 +2638,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     report: SyncBootstrapReport,
   ): Promise<void> {
-    const updated = await execute(database, `
-      UPDATE sync_bootstrap_runs
-      SET source_polling_run_id = ?, target_polling_run_id = ?,
-          status = ?, report = ?, completed_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `, [
+    const updated = await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetSourcePollingRunIdById, [
       report.sourcePollingRunId,
       report.targetPollingRunId,
       report.status === 'SUCCESS' ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
@@ -3184,25 +2648,13 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     if (updated.affectedRows !== 1) {
       throw new Error(`Sync Bootstrap run ${report.bootstrapRunId} was not found`);
     }
-    await execute(database, `
-      DELETE FROM sync_bootstrap_outcomes WHERE bootstrap_run_id = ?
-    `, [report.bootstrapRunId]);
+    await execute(database, remoteSyncStatements.deleteSyncBootstrapOutcomesByBootstrapRunId, [report.bootstrapRunId]);
     const priorReviews = await selectAll<BootstrapReviewDecisionRow>(
       database,
-      `SELECT system_id, external_id, evidence, proposal, decision,
-              decision_reason, reviewer, decided_at,
-              approved_source_polling_run_id,
-              approved_target_polling_run_id, approval_valid
-       FROM sync_bootstrap_review_cases
-       WHERE bootstrap_run_id = ?`,
+      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunId606f,
       [report.bootstrapRunId],
     );
-    await execute(database, `
-      UPDATE sync_bootstrap_review_cases
-      SET required_for_activation = 0, snapshot_status = 'STALE',
-          updated_at = CURRENT_TIMESTAMP
-      WHERE bootstrap_run_id = ?
-    `, [report.bootstrapRunId]);
+    await execute(database, remoteSyncStatements.updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId, [report.bootstrapRunId]);
     const logs = await selectAll<{
       id: string;
       system_id: string;
@@ -3212,9 +2664,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       polling_run_id: string;
     }>(
       database,
-      `SELECT id, system_id, external_id, identity_projection,
-              transfer_projection, polling_run_id
-       FROM sync_logs WHERE polling_run_id IN (?, ?)`,
+      remoteSyncStatements.selectSyncLogsByPollingRunId,
       [report.sourcePollingRunId, report.targetPollingRunId],
     );
     for (const record of report.records) {
@@ -3275,12 +2725,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       if (retained.approvedClassification !== undefined) {
         proposal.approvedClassification = retained.approvedClassification;
       }
-      await execute(database, `
-        INSERT INTO sync_bootstrap_outcomes (
-          bootstrap_run_id, system_id, external_id, outcome, reason,
-          candidate_ids, evidence, proposal
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `, [
+      await execute(database, remoteSyncStatements.insertSyncBootstrapOutcomes, [
         report.bootstrapRunId,
         record.systemId,
         record.externalId,
@@ -3294,33 +2739,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         record.outcome === 'PENDING_MANUAL_REVIEW' ||
         record.outcome === 'UNMANAGED'
       ) {
-        await execute(database, `
-          INSERT INTO sync_bootstrap_review_cases (
-            id, bootstrap_run_id, system_id, external_id, reason,
-            candidate_ids, evidence, proposal, outcome,
-            required_for_activation, snapshot_status, state,
-            decision, decision_reason, reviewer, decided_at,
-            approved_source_polling_run_id,
-            approved_target_polling_run_id, approval_valid
-          ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CURRENT', ?, ?, ?, ?, ?, ?, ?, ?
-          )
-          ON CONFLICT(bootstrap_run_id, system_id, external_id)
-          DO UPDATE SET reason = excluded.reason,
-            candidate_ids = excluded.candidate_ids,
-            evidence = excluded.evidence, proposal = excluded.proposal,
-            outcome = excluded.outcome, required_for_activation = 1,
-            snapshot_status = 'CURRENT', state = excluded.state,
-            decision = excluded.decision,
-            decision_reason = excluded.decision_reason,
-            reviewer = excluded.reviewer, decided_at = excluded.decided_at,
-            approved_source_polling_run_id =
-              excluded.approved_source_polling_run_id,
-            approved_target_polling_run_id =
-              excluded.approved_target_polling_run_id,
-            approval_valid = excluded.approval_valid,
-            updated_at = CURRENT_TIMESTAMP
-        `, [
+        await execute(database, remoteSyncStatements.insertSyncBootstrapReviewCasesOnConflict, [
           randomUUID(),
           report.bootstrapRunId,
           record.systemId,
@@ -3369,9 +2788,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       target_polling_run_id: string | null;
     }>(
       database,
-      `SELECT source_system_id, target_system_id, entity_id,
-              source_polling_run_id, target_polling_run_id
-       FROM sync_bootstrap_runs WHERE id = ?`,
+      remoteSyncStatements.selectSyncBootstrapRunsById7bfb,
       [bootstrapRunId],
       `Sync Bootstrap run ${bootstrapRunId} was not found`,
     );
@@ -3392,9 +2809,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       transfer_projection: string | Record<string, unknown>;
     }>(
       database,
-      `SELECT external_id, payload, transfer_projection
-       FROM sync_logs WHERE polling_run_id = ? AND system_id = ?
-         AND entity_id = ?`,
+      remoteSyncStatements.selectSyncLogsByPollingRunIdAndSystemIddd75,
       [run.source_polling_run_id, run.source_system_id, run.entity_id],
     );
     const sourceLogsByExternalId = new Map(
@@ -3405,9 +2820,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       transfer_projection: string | Record<string, unknown>;
     }>(
       database,
-      `SELECT external_id, transfer_projection
-       FROM sync_logs WHERE polling_run_id = ? AND system_id = ?
-         AND entity_id = ?`,
+      remoteSyncStatements.selectSyncLogsByPollingRunIdAndSystemIdc4ce,
       [run.target_polling_run_id, run.target_system_id, run.entity_id],
     );
     const targetLogsByExternalId = new Map(
@@ -3420,9 +2833,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       proposal: string | Record<string, unknown>;
     }>(
       database,
-      `SELECT system_id, external_id, outcome, proposal
-       FROM sync_bootstrap_outcomes WHERE bootstrap_run_id = ?
-       ORDER BY external_id`,
+      remoteSyncStatements.selectSyncBootstrapOutcomesByBootstrapRunId,
       [bootstrapRunId],
     );
     const records = outcomes.flatMap((outcome) => {
@@ -3487,16 +2898,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<void> {
     const open = await selectOne<{ present: number }>(
       database,
-      `SELECT 1 AS present FROM sync_bootstrap_review_cases
-       WHERE bootstrap_run_id = ? AND required_for_activation = 1
-         AND snapshot_status = 'CURRENT' AND state = 'OPEN' LIMIT 1`,
+      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunId3a59,
       [bootstrapRunId],
     );
-    await execute(database, `
-      UPDATE sync_bootstrap_runs
-      SET status = ?
-      WHERE id = ? AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-    `, [
+    await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetStatusById9dcc, [
       open === undefined ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
       bootstrapRunId,
     ]);
@@ -3508,8 +2913,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<{ id: string } | undefined> {
     return selectOne(
       database,
-      `SELECT id FROM sync_bootstrap_runs WHERE process_name = ?
-       ORDER BY started_at DESC, id DESC LIMIT 1`,
+      remoteSyncStatements.selectSyncBootstrapRunsByProcessName448d,
       [processName],
     );
   }
@@ -3520,13 +2924,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<boolean> {
     const latest = await selectOne<{ status: string }>(
       database,
-      `SELECT status FROM sync_bootstrap_runs WHERE process_name = ?
-       ORDER BY started_at DESC, id DESC LIMIT 1`,
+      remoteSyncStatements.selectSyncBootstrapRunsByProcessName5f05,
       [processName],
     );
     const schedule = await selectOne<{ bootstrap_policy: string }>(
       database,
-      'SELECT bootstrap_policy FROM sync_schedules WHERE process_name = ?',
+      remoteSyncStatements.selectSyncSchedulesByProcessNamea9e5,
       [processName],
     );
     if (latest?.status === 'AWAITING_START') {
@@ -3540,8 +2943,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     if (schedule?.bootstrap_policy !== 'required-once') return false;
     return (await selectOne(
       database,
-      `SELECT 1 AS present FROM sync_bootstrap_runs
-       WHERE process_name = ? AND status = 'SUCCESS' LIMIT 1`,
+      remoteSyncStatements.selectSyncBootstrapRunsByProcessName3133,
       [processName],
     )) === undefined;
   }
@@ -3556,7 +2958,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<ScheduleRow> {
     return requireOne(
       database,
-      'SELECT * FROM sync_schedules WHERE process_name = ?',
+      remoteSyncStatements.selectSyncSchedulesByProcessNameed03,
       [processName],
       `Sync Schedule ${processName} was not found`,
     );
@@ -3627,39 +3029,45 @@ function contributionKey(
 
 function execute(
   database: SyncDatabase,
-  sql: string,
+  operation: RemoteSyncPersistenceStatement,
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {
-  return database.execute(sql, parameters);
+  return database.execute(operation, parameters);
 }
 
 async function selectOne<RowType extends object>(
   database: SyncDatabase,
-  sql: string,
+  operation: RemoteSyncPersistenceStatement,
   parameters: readonly unknown[] = [],
 ): Promise<RowType | undefined> {
-  return (await database.execute<RowType & Row>(sql, parameters)).rows[0] as
+  return (await database.execute<RowType & Row>(
+    operation,
+    parameters,
+  )).rows[0] as
     | RowType
     | undefined;
 }
 
 async function selectAll<RowType extends object>(
   database: SyncDatabase,
-  sql: string,
+  operation: RemoteSyncPersistenceStatement,
   parameters: readonly unknown[] = [],
 ): Promise<RowType[]> {
-  return (await database.execute<RowType & Row>(sql, parameters)).rows as
+  return (await database.execute<RowType & Row>(
+    operation,
+    parameters,
+  )).rows as
     RowType[];
 }
 
 async function requireOne<RowType extends object>(
   database: SyncDatabase,
-  sql: string,
+  operation: RemoteSyncPersistenceStatement,
   parameters: readonly unknown[],
   message: string,
   code: 'CORRUPT_STATE' | 'INVALID_PHASE' = 'INVALID_PHASE',
 ): Promise<RowType> {
-  const row = await selectOne<RowType>(database, sql, parameters);
+  const row = await selectOne<RowType>(database, operation, parameters);
   if (row === undefined) {
     if (code === 'CORRUPT_STATE') {
       throw new SyncPersistenceCommandError(code, message);
@@ -3701,10 +3109,7 @@ async function advancePostgresSyncProcess(
     lease_expires_at: string | Date | null;
   }>(
     database,
-    `SELECT phase, lease_owner, lease_expires_at
-     FROM sync_runs
-     WHERE id = ? AND completed_at IS NULL
-     FOR UPDATE`,
+    remoteSyncStatements.selectSyncRunsByIdForUpdate,
     [input.syncRunId],
   );
   if (
@@ -3743,10 +3148,7 @@ async function advancePostgresSyncProcess(
   if (input.phase === 'RECONCILING') {
     const polling = await selectOne(
       database,
-      `SELECT id
-       FROM polling_runs
-       WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
-       LIMIT 1`,
+      remoteSyncStatements.selectPollingRunsByIdAndSyncRunId62ef,
       [input.pollingRunId ?? '', input.syncRunId],
     );
     if (polling === undefined) {
@@ -3763,18 +3165,7 @@ async function advancePostgresSyncProcess(
       ? undefined
       : await selectOne(
           database,
-          `SELECT reconciliation.id
-           FROM reconciliation_runs AS reconciliation
-           INNER JOIN polling_runs AS polling
-             ON polling.id = ?
-            AND polling.sync_run_id = ?
-            AND polling.status = 'SUCCESS'
-           WHERE reconciliation.id = ?
-             AND reconciliation.source_system_id = polling.system_id
-             AND reconciliation.entity_id = polling.entity_id
-             AND reconciliation.status IN ('SUCCESS', 'PARTIAL')
-             AND reconciliation.completed_at >= polling.completed_at
-           LIMIT 1`,
+          remoteSyncStatements.selectReconciliationRunsBySyncRunIdAndId,
           [
             input.pollingRunId,
             input.syncRunId,
@@ -3789,12 +3180,7 @@ async function advancePostgresSyncProcess(
       );
     }
   }
-  const updated = await execute(database, `
-    UPDATE sync_runs
-    SET phase = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE id = ? AND lease_owner = ? AND completed_at IS NULL
-      AND (?::timestamptz IS NULL OR lease_expires_at > ?::timestamptz)
-  `, [
+  const updated = await execute(database, remoteSyncStatements.updateSyncRunsSetPhaseByIdAndLeaseOwner, [
     input.phase,
     input.syncRunId,
     input.leaseOwner,

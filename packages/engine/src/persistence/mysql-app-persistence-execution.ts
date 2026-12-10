@@ -21,6 +21,9 @@ import {
 import {
   deleteExpiredRemoteSyncRecords,
 } from './remote-sync-cleanup.js';
+import {
+  resolveRemoteSyncStatement,
+} from './remote-sync-persistence-statements.js';
 
 export function createMysqlAppPersistenceExecution(
   dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
@@ -28,10 +31,12 @@ export function createMysqlAppPersistenceExecution(
   return {
     dialect,
 
-    executeSync(host, sql, parameters = []) {
+    executeSync(host, operation, parameters = []) {
       return mysqlExecute(
         host.database,
-        mysqlSyncSql(sql),
+        translateMysqlRemoteRuntimeSql(
+          resolveRemoteSyncStatement(operation, parameters),
+        ),
         parameters,
       );
     },
@@ -43,9 +48,15 @@ export function createMysqlAppPersistenceExecution(
         `candidate.completed_at < DATE_SUB(
           CURRENT_TIMESTAMP, INTERVAL ? DAY
         )`,
+        `SELECT EXISTS (
+          SELECT 1
+          FROM information_schema.tables
+          WHERE table_schema = DATABASE()
+            AND table_name = 'desired_projections'
+        ) AS exists`,
         (database, sql, parameters = []) => mysqlExecute(
           database,
-          mysqlSyncSql(sql),
+          translateMysqlRemoteRuntimeSql(sql),
           parameters,
         ),
       );
@@ -713,7 +724,7 @@ function mysqlExecute<
   return database.execute<Row>(sql, normalizeMysqlParameters(parameters));
 }
 
-function mysqlSyncSql(sql: string): string {
+export function translateMysqlRemoteRuntimeSql(sql: string): string {
   return sql
     .replace(
       /ON CONFLICT\s*\(([^)]+)\)\s*DO NOTHING/giu,
@@ -727,14 +738,25 @@ function mysqlSyncSql(sql: string): string {
       'ON DUPLICATE KEY UPDATE',
     )
     .replace(/\bexcluded\.([A-Za-z_][A-Za-z0-9_]*)/giu, 'VALUES($1)')
+    .replace(/\s+RETURNING\s+id\b/giu, '')
     .replace(
       /CURRENT_TIMESTAMP\s*-\s*\(\s*\?::double precision\s*\*\s*interval '1 day'\s*\)/giu,
       'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? DAY)',
     )
     .replace(
+      /FROM jsonb_array_elements_text\(\s*COALESCE\(\s*actions\.dependency_action_indexes,\s*'\[\]'\s*\)::jsonb\s*\)\s*AS dependency\(value\)/giu,
+      `FROM JSON_TABLE(
+        COALESCE(actions.dependency_action_indexes, '[]'),
+        '$[*]' COLUMNS (value INTEGER PATH '$')
+      ) AS dependency`,
+    )
+    .replace(/\b([A-Za-z_][A-Za-z0-9_.]*)::text\b/giu, 'CAST($1 AS CHAR)')
+    .replace(
       /\?::(?:timestamptz|timestamp|double precision|integer|bigint)\b/giu,
       '?',
     )
+    .replace(/::integer\b/giu, '')
+    .replace(/\bINSERT OR IGNORE INTO\b/giu, 'INSERT IGNORE INTO')
     .replace(/'system-'\s*\|\|\s*\?/giu, "CONCAT('system-', ?)");
 }
 

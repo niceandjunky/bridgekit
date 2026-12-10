@@ -16,9 +16,24 @@ export async function deleteExpiredRemoteSyncRecords(
   host: RemoteAppPersistenceExecutionHost,
   retentionDays: number,
   retentionPredicate: string,
+  tableExistsSql: string,
   execute: Execute,
 ): Promise<number> {
   return host.transaction(async (database) => {
+    const tableExists = (await execute<{
+      exists: boolean | number | string;
+    }>(database, tableExistsSql)).rows[0]?.exists;
+    const desiredProjectionGuard = (
+      tableExists === true || Number(tableExists) === 1
+    )
+      ? `
+        AND NOT EXISTS (
+          SELECT 1
+          FROM desired_projections
+          WHERE desired_projections.polling_run_id = candidate.id
+        )
+      `
+      : '';
     const pollingRunIds = (await execute<{ id: string }>(
       database,
       `
@@ -94,11 +109,7 @@ export async function deleteExpiredRemoteSyncRecords(
               ON sync_runs.id = sync_schedules.active_run_id
             WHERE sync_runs.id = candidate.sync_run_id
           )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM desired_projections
-            WHERE desired_projections.polling_run_id = candidate.id
-          )
+          ${desiredProjectionGuard}
       `,
       [retentionDays],
     )).rows.map(({ id }) => id);

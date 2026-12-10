@@ -463,6 +463,15 @@ describe.each(['mysql', 'mariadb'] as const)(
         AsyncAppPersistenceSession['execute']
       >(async (sql) => {
         const statement = String(sql);
+        if (
+          statement.includes('information_schema.tables') &&
+          statement.includes("table_name = 'desired_projections'")
+        ) {
+          return { rows: [{ exists: 0 }], affectedRows: 0 };
+        }
+        if (statement.includes('FROM desired_projections')) {
+          throw new Error('fixture has no desired_projections table');
+        }
         if (statement.trimStart().startsWith('SELECT triggers.id')) {
           return { rows: [{ id: 'expired-trigger' }], affectedRows: 0 };
         }

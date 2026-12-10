@@ -15,6 +15,10 @@ import {
 import {
   createPostgresAppPersistenceExecution,
 } from './postgres-app-persistence-execution.js';
+import {
+  isRemoteSyncPersistenceStatement,
+  type RemoteSyncPersistenceStatement,
+} from './remote-sync-persistence-statements.js';
 
 export type RemoteAppPersistenceDialect = 'postgres' | 'mysql' | 'mariadb';
 
@@ -60,7 +64,7 @@ export interface RemoteAppPersistenceExecution {
   readonly dialect: RemoteAppPersistenceDialect;
   executeSync<Row extends Record<string, unknown> = Record<string, unknown>>(
     host: RemoteAppPersistenceExecutionHost,
-    sql: string,
+    operation: RemoteSyncPersistenceStatement,
     parameters?: readonly unknown[],
   ): Promise<{ rows: Row[]; affectedRows: number }>;
   deleteExpiredSyncRecords(
@@ -212,9 +216,16 @@ export function createRemoteSyncPersistenceDatabase(
 ): RemoteSyncPersistenceDatabase {
   return {
     execute: <Row extends Record<string, unknown>>(
-      sql: string,
+      operation: string,
       parameters: readonly unknown[] = [],
-    ) => execution.executeSync<Row>(host, sql, parameters),
+    ) => {
+      if (!isRemoteSyncPersistenceStatement(operation)) {
+        throw new Error(
+          'Remote Sync persistence requires a semantic Dialect operation',
+        );
+      }
+      return execution.executeSync<Row>(host, operation, parameters);
+    },
     transaction: (operation) => host.transaction((database) =>
       operation(createRemoteSyncPersistenceDatabase(execution, {
         database,
