@@ -75,367 +75,19 @@ export function openReadOnlyPostgresAppPersistence(
   );
 }
 
-export class PostgresAppPersistence
-implements AsyncAppPersistence {
-  public readonly dialect = 'postgres' as const;
-  public readonly driver = 'postgres' as const;
-  public readonly tar: AsyncPersistenceModule<TarPersistence>;
-  public readonly sync: PostgresSyncPersistenceModule;
-  #closed = false;
-
-  public constructor(
-    private readonly session: AsyncAppPersistenceSession,
-    private readonly entityPersistence: AsyncEntityPersistenceContribution =
-      emptyAsyncEntityPersistenceContribution,
-    private readonly syncContributions:
-      SyncPersistenceContributionsProvider = {},
-  ) {
-    this.tar = postgresTarPersistence(
-      this,
-      (operation) => this.transaction(operation),
-    );
-    this.sync = createPostgresSyncPersistence(
-      this,
-      entityPersistence,
-      syncContributions,
-    );
-  }
-
-  public get open(): boolean {
-    return !this.#closed;
-  }
-
-  public execute<
+abstract class PostgresPersistenceOperations {
+  public abstract execute<
     Row extends Record<string, unknown> = Record<string, unknown>,
   >(
     sql: string,
-    parameters: readonly unknown[] = [],
-  ): Promise<{ rows: Row[]; affectedRows: number }> {
-    return this.session.execute<Row>(
-      postgresSql(sql),
-      normalizeParameters(parameters),
-    );
-  }
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
 
-  public transaction<Result>(
+  protected abstract atomic<Result>(
     operation: (
       transaction: AsyncAppPersistenceTransaction,
     ) => Promise<Result>,
-  ): Promise<Result> {
-    return this.session.transaction(async (transaction) => {
-      const database = new PostgresTransaction(
-        transaction,
-        this.entityPersistence,
-        this.syncContributions,
-      );
-      return operation(database);
-    });
-  }
-
-  public async migrate(
-    contribution: AsyncEntityPersistenceContribution,
-    registry?: unknown,
-  ): Promise<void> {
-    await this.withPostgresMigrationLock(
-      async () => undefined,
-      contribution,
-      registry,
-    );
-  }
-
-  public async initialize(
-    contribution: AsyncEntityPersistenceContribution,
-    registry?: unknown,
-  ): Promise<void> {
-    await this.withPostgresMigrationLock(
-      migratePostgresAppSchemaInTransaction,
-      contribution,
-      registry,
-    );
-  }
-
-  public async checkHealth(): Promise<{
-    dialect: 'postgres';
-    healthy: true;
-  }> {
-    await this.session.health();
-    return { dialect: 'postgres', healthy: true };
-  }
-
-  public async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
-    await this.session.close();
-  }
-
-  public async resolveCanonicalIdentity(
-    entityId: string,
-    systemId: string,
-    externalId: string,
-  ): Promise<string | undefined> {
-    const row = (await this.execute<{ internal_id: string }>(`
-      SELECT internal_id
-      FROM mappings
-      WHERE entity_id = ?
-        AND system_id IN (?, 'system-' || ?)
-        AND external_id = ?
-        AND state = 'MAPPED'
-      LIMIT 1
-    `, [entityId, systemId, systemId, externalId])).rows[0];
-    return row?.internal_id;
-  }
-
-  public async resolveMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<string | undefined> {
-    const row = (await this.execute<{ external_id: string }>(`
-      SELECT target.external_id
-      FROM mappings AS source
-      INNER JOIN mappings AS target
-        ON target.entity_id = source.entity_id
-       AND target.internal_id = source.internal_id
-       AND target.system_id = ?
-       AND target.state = 'MAPPED'
-      WHERE source.entity_id = ?
-        AND (source.internal_id = ? OR source.external_id = ?)
-        AND source.state = 'MAPPED'
-      LIMIT 1
-    `, [targetSystem, entityId, internalId, internalId])).rows[0];
-    return row?.external_id;
-  }
-
-  public async getMappedTargetState(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<{
-    externalId: string;
-    deliveredProjection: Record<string, unknown> | undefined;
-  } | undefined> {
-    const row = (await this.execute<{
-      external_id: string;
-      delivered_projection: string | Record<string, unknown> | null;
-    }>(`
-      SELECT mappings.external_id,
-             desired_projections.delivered_projection
-      FROM mappings
-      LEFT JOIN desired_projections
-        ON desired_projections.entity_id = mappings.entity_id
-       AND desired_projections.internal_id = mappings.internal_id
-       AND desired_projections.target_system_id = mappings.system_id
-      WHERE mappings.entity_id = ?
-        AND mappings.internal_id = ?
-        AND mappings.system_id = ?
-        AND mappings.state = 'MAPPED'
-      LIMIT 1
-    `, [entityId, internalId, targetSystem])).rows[0];
-    if (row === undefined) return undefined;
-    return {
-      externalId: row.external_id,
-      deliveredProjection: row.delivered_projection === null
-        ? undefined
-        : parseJsonObject(row.delivered_projection),
-    };
-  }
-
-  public async replaceMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    externalId: string,
-  ): Promise<void> {
-    await this.transaction(async (transaction) => {
-      const active = (await transaction.execute<{
-        id: string;
-        internal_id: string;
-        external_id: string;
-      }>(`
-        SELECT id, internal_id, external_id
-        FROM mappings
-        WHERE entity_id = ?
-          AND system_id = ?
-          AND (internal_id = ? OR external_id = ?)
-          AND state = 'MAPPED'
-        FOR UPDATE
-      `, [entityId, targetSystem, internalId, externalId])).rows;
-      if (active.some((mapping) =>
-        mapping.internal_id === internalId &&
-        mapping.external_id === externalId,
-      )) {
-        return;
-      }
-      for (const mapping of active) {
-        await transaction.execute(`
-          UPDATE mappings
-          SET
-            state = 'ARCHIVED',
-            updated_at = CURRENT_TIMESTAMP,
-            archived_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `, [mapping.id]);
-      }
-      await transaction.execute(`
-        INSERT INTO mappings (
-          id, entity_id, system_id, internal_id, external_id, state
-        ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-      `, [randomUUID(), entityId, targetSystem, internalId, externalId]);
-    });
-  }
-
-  public async updateDeliveredProjection(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    projection: Readonly<Record<string, unknown>>,
-  ): Promise<void> {
-    await this.execute(`
-      UPDATE desired_projections
-      SET
-        delivered_projection = ?,
-        delivered_at = CURRENT_TIMESTAMP,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ?
-        AND internal_id = ?
-        AND target_system_id = ?
-    `, [JSON.stringify(projection), entityId, internalId, targetSystem]);
-  }
-
-  public async archiveMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<void> {
-    await this.execute(`
-      UPDATE mappings
-      SET
-        state = 'ARCHIVED',
-        updated_at = CURRENT_TIMESTAMP,
-        archived_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ?
-        AND system_id = ?
-        AND internal_id = ?
-        AND state = 'MAPPED'
-    `, [entityId, targetSystem, internalId]);
-  }
-
-  public async archiveMappingByExternalId(
-    entityId: string,
-    targetSystem: string,
-    externalId: string,
-  ): Promise<void> {
-    await this.execute(`
-      UPDATE mappings
-      SET
-        state = 'ARCHIVED',
-        updated_at = CURRENT_TIMESTAMP,
-        archived_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ?
-        AND system_id = ?
-        AND external_id = ?
-        AND state = 'MAPPED'
-    `, [entityId, targetSystem, externalId]);
-  }
-
-  public async isDuplicate(
-    sourceSystem: string,
-    sourceId: string,
-    ttlMs: number,
-  ): Promise<boolean> {
-    const cutoff = new Date(Date.now() - ttlMs).toISOString();
-    await this.execute(`
-      DELETE FROM dedup_cache
-      WHERE seen_at < ?
-    `, [cutoff]);
-    const cached = await this.execute(`
-      SELECT seen_at
-      FROM dedup_cache
-      WHERE source_system = ? AND source_id = ?
-    `, [sourceSystem, sourceId]);
-    return cached.rows.length > 0;
-  }
-
-  public async cacheEvent(
-    sourceSystem: string,
-    sourceId: string,
-  ): Promise<void> {
-    await this.execute(`
-      INSERT INTO dedup_cache (source_system, source_id, seen_at)
-      VALUES (?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(source_system, source_id)
-      DO UPDATE SET seen_at = EXCLUDED.seen_at
-    `, [sourceSystem, sourceId]);
-  }
-
-  public deleteExpiredRecords(retentionDays: number): Promise<number> {
-    return this.transaction((transaction) =>
-      deleteExpiredPostgresRecords(transaction, retentionDays),
-    );
-  }
-
-  public deleteExpiredSyncRecords(retentionDays: number): Promise<number> {
-    return this.transaction((transaction) =>
-      deleteExpiredPostgresSyncRecords(transaction, retentionDays),
-    );
-  }
-
-  public getSyncObservability(): Promise<SyncObservability> {
-    return readPostgresSyncObservability(this);
-  }
-
-  private async withPostgresMigrationLock(
-    migrateEngine: (
-      database: AsyncEntityPersistenceDatabase,
-    ) => Promise<void>,
-    contribution: AsyncEntityPersistenceContribution,
-    registry?: unknown,
-  ): Promise<void> {
-    await this.transaction(async (transaction) => {
-      await transaction.execute(
-        'SELECT pg_advisory_xact_lock(70102, 24024)',
-      );
-      await migrateEngine(transaction);
-      await runAsyncEntityPersistenceMigrations(
-        migrationSession(transaction),
-        contribution,
-        registry,
-      );
-    });
-  }
-}
-
-class PostgresTransaction
-implements AsyncAppPersistenceTransaction {
-  public readonly tar: AsyncPersistenceModule<TarPersistence>;
-  public readonly sync: PostgresSyncPersistenceModule;
-
-  public constructor(
-    private readonly database: AsyncEntityPersistenceDatabase,
-    entityPersistence: AsyncEntityPersistenceContribution,
-    syncContributions: SyncPersistenceContributionsProvider,
-  ) {
-    this.tar = postgresTarPersistence(this, async (operation) => operation(
-      this,
-    ));
-    this.sync = createPostgresSyncPersistence(
-      this,
-      entityPersistence,
-      syncContributions,
-    );
-  }
-
-  public execute<
-    Row extends Record<string, unknown> = Record<string, unknown>,
-  >(
-    sql: string,
-    parameters: readonly unknown[] = [],
-  ): Promise<{ rows: Row[]; affectedRows: number }> {
-    return this.database.execute<Row>(
-      postgresSql(sql),
-      normalizeParameters(parameters),
-    );
-  }
+  ): Promise<Result>;
 
   public async resolveCanonicalIdentity(
     entityId: string,
@@ -513,46 +165,48 @@ implements AsyncAppPersistenceTransaction {
     };
   }
 
-  public async replaceMapping(
+  public replaceMapping(
     entityId: string,
     internalId: string,
     targetSystem: string,
     externalId: string,
   ): Promise<void> {
-    const active = (await this.execute<{
-      id: string;
-      internal_id: string;
-      external_id: string;
-    }>(`
-      SELECT id, internal_id, external_id
-      FROM mappings
-      WHERE entity_id = ?
-        AND system_id = ?
-        AND (internal_id = ? OR external_id = ?)
-        AND state = 'MAPPED'
-      FOR UPDATE
-    `, [entityId, targetSystem, internalId, externalId])).rows;
-    if (active.some((mapping) =>
-      mapping.internal_id === internalId &&
-      mapping.external_id === externalId,
-    )) {
-      return;
-    }
-    for (const mapping of active) {
-      await this.execute(`
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP,
-          archived_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `, [mapping.id]);
-    }
-    await this.execute(`
-      INSERT INTO mappings (
-        id, entity_id, system_id, internal_id, external_id, state
-      ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-    `, [randomUUID(), entityId, targetSystem, internalId, externalId]);
+    return this.atomic(async (transaction) => {
+      const active = (await transaction.execute<{
+        id: string;
+        internal_id: string;
+        external_id: string;
+      }>(`
+        SELECT id, internal_id, external_id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND (internal_id = ? OR external_id = ?)
+          AND state = 'MAPPED'
+        FOR UPDATE
+      `, [entityId, targetSystem, internalId, externalId])).rows;
+      if (active.some((mapping) =>
+        mapping.internal_id === internalId &&
+        mapping.external_id === externalId,
+      )) {
+        return;
+      }
+      for (const mapping of active) {
+        await transaction.execute(`
+          UPDATE mappings
+          SET
+            state = 'ARCHIVED',
+            updated_at = CURRENT_TIMESTAMP,
+            archived_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `, [mapping.id]);
+      }
+      await transaction.execute(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
+      `, [randomUUID(), entityId, targetSystem, internalId, externalId]);
+    });
   }
 
   public updateDeliveredProjection(
@@ -643,15 +297,186 @@ implements AsyncAppPersistenceTransaction {
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
-    return deleteExpiredPostgresRecords(this, retentionDays);
+    return this.atomic((transaction) =>
+      deleteExpiredPostgresRecords(transaction, retentionDays),
+    );
   }
 
   public deleteExpiredSyncRecords(retentionDays: number): Promise<number> {
-    return deleteExpiredPostgresSyncRecords(this, retentionDays);
+    return this.atomic((transaction) =>
+      deleteExpiredPostgresSyncRecords(transaction, retentionDays),
+    );
   }
 
   public getSyncObservability(): Promise<SyncObservability> {
     return readPostgresSyncObservability(this);
+  }
+}
+
+export class PostgresAppPersistence
+extends PostgresPersistenceOperations
+implements AsyncAppPersistence {
+  public readonly dialect = 'postgres' as const;
+  public readonly driver = 'postgres' as const;
+  public readonly tar: AsyncPersistenceModule<TarPersistence>;
+  public readonly sync: PostgresSyncPersistenceModule;
+  #closed = false;
+
+  public constructor(
+    private readonly session: AsyncAppPersistenceSession,
+    private readonly entityPersistence: AsyncEntityPersistenceContribution =
+      emptyAsyncEntityPersistenceContribution,
+    private readonly syncContributions:
+      SyncPersistenceContributionsProvider = {},
+  ) {
+    super();
+    this.tar = postgresTarPersistence(
+      this,
+      (operation) => this.transaction(operation),
+    );
+    this.sync = createPostgresSyncPersistence(
+      this,
+      entityPersistence,
+      syncContributions,
+    );
+  }
+
+  public get open(): boolean {
+    return !this.#closed;
+  }
+
+  public execute<
+    Row extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    sql: string,
+    parameters: readonly unknown[] = [],
+  ): Promise<{ rows: Row[]; affectedRows: number }> {
+    return this.session.execute<Row>(
+      postgresSql(sql),
+      normalizeParameters(parameters),
+    );
+  }
+
+  public transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return this.session.transaction(async (transaction) => {
+      const database = new PostgresTransaction(
+        transaction,
+        this.entityPersistence,
+        this.syncContributions,
+      );
+      return operation(database);
+    });
+  }
+
+  public async migrate(
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void> {
+    await this.withPostgresMigrationLock(
+      async () => undefined,
+      contribution,
+      registry,
+    );
+  }
+
+  public async initialize(
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void> {
+    await this.withPostgresMigrationLock(
+      migratePostgresAppSchemaInTransaction,
+      contribution,
+      registry,
+    );
+  }
+
+  public async checkHealth(): Promise<{
+    dialect: 'postgres';
+    healthy: true;
+  }> {
+    await this.session.health();
+    return { dialect: 'postgres', healthy: true };
+  }
+
+  public async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    await this.session.close();
+  }
+
+  protected atomic<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return this.transaction(operation);
+  }
+
+  private async withPostgresMigrationLock(
+    migrateEngine: (
+      database: AsyncEntityPersistenceDatabase,
+    ) => Promise<void>,
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void> {
+    await this.transaction(async (transaction) => {
+      await transaction.execute(
+        'SELECT pg_advisory_xact_lock(70102, 24024)',
+      );
+      await migrateEngine(transaction);
+      await runAsyncEntityPersistenceMigrations(
+        migrationSession(transaction),
+        contribution,
+        registry,
+      );
+    });
+  }
+}
+
+class PostgresTransaction
+extends PostgresPersistenceOperations
+implements AsyncAppPersistenceTransaction {
+  public readonly tar: AsyncPersistenceModule<TarPersistence>;
+  public readonly sync: PostgresSyncPersistenceModule;
+
+  public constructor(
+    private readonly database: AsyncEntityPersistenceDatabase,
+    entityPersistence: AsyncEntityPersistenceContribution,
+    syncContributions: SyncPersistenceContributionsProvider,
+  ) {
+    super();
+    this.tar = postgresTarPersistence(this, async (operation) => operation(
+      this,
+    ));
+    this.sync = createPostgresSyncPersistence(
+      this,
+      entityPersistence,
+      syncContributions,
+    );
+  }
+
+  public execute<
+    Row extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    sql: string,
+    parameters: readonly unknown[] = [],
+  ): Promise<{ rows: Row[]; affectedRows: number }> {
+    return this.database.execute<Row>(
+      postgresSql(sql),
+      normalizeParameters(parameters),
+    );
+  }
+
+  protected atomic<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return operation(this);
   }
 }
 
