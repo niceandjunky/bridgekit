@@ -77,7 +77,7 @@ import type {
   CompleteSyncClaimCommand,
   SetSyncProcessPhaseCommand,
   SyncPersistenceContributionsProvider,
-} from './database.js';
+} from './app-persistence-contract.js';
 import type {
   RemoteSyncPersistenceDatabase,
 } from './remote-app-persistence-execution.js';

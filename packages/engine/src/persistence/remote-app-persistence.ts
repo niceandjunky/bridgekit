@@ -10,8 +10,6 @@ import {
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
   TriggerLogError,
-} from './sqlite-tar-repository.js';
-import {
   type AsyncAppPersistence,
   type AsyncAppPersistenceSession,
   type AsyncAppPersistenceTransaction,
@@ -19,7 +17,7 @@ import {
   type SyncPersistenceContributionsProvider,
   type SyncObservability,
   type TarPersistence,
-} from './database.js';
+} from './app-persistence-contract.js';
 import {
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,

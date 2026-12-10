@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   DeliveryAttemptRecord,
   PendingAction,
-} from './sqlite-tar-repository.js';
+} from './app-persistence-contract.js';
 import type {
   AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';

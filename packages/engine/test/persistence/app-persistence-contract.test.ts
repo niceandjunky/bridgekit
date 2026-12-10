@@ -25,6 +25,24 @@ import {
   openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
 
+describe('dialect-neutral APP Persistence contract boundary', () => {
+  it('loads independently of SQLite and composition', async () => {
+    vi.resetModules();
+    vi.doMock('better-sqlite3', () => {
+      throw new Error('APP contracts loaded SQLite');
+    });
+    try {
+      const contractModule = await import(
+        '../../src/persistence/app-persistence-contract.js'
+      );
+      expect(contractModule.TriggerLogError).toBeTypeOf('function');
+    } finally {
+      vi.doUnmock('better-sqlite3');
+      vi.resetModules();
+    }
+  });
+});
+
 describe.each(['postgres', 'mysql', 'mariadb'] as const)(
   '%s remote APP persistence execution contract',
   (driver) => {

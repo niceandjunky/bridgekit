@@ -8,7 +8,7 @@ import {
 import type {
   AsyncAppPersistenceSession,
   SyncPersistenceContributionsProvider,
-} from './database.js';
+} from './app-persistence-contract.js';
 import {
   RemoteAppPersistence,
   RemoteReadOnlySession,

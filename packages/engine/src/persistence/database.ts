@@ -67,7 +67,6 @@ import type {
   PersistedSyncLog,
   ReconciliationDesiredProjection,
   ReconciliationMappingUpdate,
-  CompleteReconciliationCommand,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
   StartSyncBootstrapCommand,
@@ -110,7 +109,6 @@ import type {
   SyncPersistenceContributionKind,
   ReconciliationContributionEvidence,
   SyncProcessContributionEvidence,
-  SyncPersistenceContributionsFactory,
   CompleteSyncTriggerProcessingInput,
   RequestManualSyncRunInput,
   ManualSyncRunRequest,
@@ -154,239 +152,54 @@ import {
   openMysqlAppPersistence,
   openReadOnlyMysqlAppPersistence,
 } from './mysql-app-persistence.js';
+import type {
+  AppPersistence,
+  AppPersistenceOptions,
+  AsyncAppPersistence,
+  AsyncAppPersistenceSession,
+  AsyncAppPersistenceSessionFactory,
+  AsyncAppPersistenceTransaction,
+  AsyncPersistenceModule,
+  CompleteSyncClaimCommand,
+  InternalSyncSchedulePersistence,
+  OpenedSyncPersistence,
+  OpenSyncPersistenceOptions,
+  PersistenceStatement,
+  SetSyncProcessPhaseCommand,
+  SyncObservability,
+  SyncPersistenceContributionsProvider,
+  TarPersistence,
+} from './app-persistence-contract.js';
 
-type WithoutDatabase<F> = F extends (
-  database: Database.Database,
-  ...arguments_: infer Arguments
-) => infer Result
-  ? (...arguments_: Arguments) => Result
-  : never;
-
-export type TarPersistence = {
-  [Method in keyof SqliteTarRepository]:
-    WithoutDatabase<SqliteTarRepository[Method]>;
-};
+export type {
+  ActionDefinition,
+  AppPersistence,
+  AppPersistenceOptions,
+  AsyncAppPersistence,
+  AsyncAppPersistenceSession,
+  AsyncAppPersistenceSessionFactory,
+  AsyncAppPersistenceTransaction,
+  AsyncPersistenceModule,
+  CompleteSyncClaimCommand,
+  DeliveryAttemptRecord,
+  OpenedSyncPersistence,
+  OpenSyncPersistenceOptions,
+  PendingAction,
+  PendingTrigger,
+  PersistenceRunResult,
+  PersistenceStatement,
+  SetSyncProcessPhaseCommand,
+  StoredResult,
+  SyncObservability,
+  SyncPersistenceContributionsProvider,
+  TarPersistence,
+} from './app-persistence-contract.js';
+export { TriggerLogError } from './app-persistence-contract.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 class BootstrapActivationEvidenceAgeError extends Error {
   public override readonly name = 'BootstrapActivationEvidenceAgeError';
-}
-
-export interface PersistenceRunResult {
-  changes: number;
-  lastInsertRowid: number | bigint;
-}
-
-export interface PersistenceStatement {
-  run(...parameters: unknown[]): PersistenceRunResult;
-  get<Row = unknown>(...parameters: unknown[]): Row | undefined;
-  all<Row = unknown>(...parameters: unknown[]): Row[];
-}
-
-export interface SyncObservability {
-  schedules: Array<{
-    processName: string;
-    enabled: boolean;
-    nextDueAt: string;
-    activeRunId: string | null;
-    leaseOwner: string | null;
-    leaseExpiresAt: string | null;
-  }>;
-  activeRuns: Array<{
-    id: string;
-    processName: string;
-    phase: string;
-    attempts: number;
-    leaseOwner: string | null;
-    leaseExpiresAt: string | null;
-    updatedAt: string;
-  }>;
-  snapshots: {
-    success: number;
-    incomplete: number;
-    records: number;
-  };
-  actions: {
-    pending: number;
-    processing: number;
-    success: number;
-    failed: number;
-    retryPending: number;
-    ambiguous: number;
-    superseded: number;
-  };
-  oldestReviewCase: {
-    id: string;
-    syncRunId: string;
-    source: 'NORMAL_SYNC' | 'BOOTSTRAP';
-    reason: string;
-    createdAt: string;
-  } | null;
-}
-
-export interface AppPersistence {
-  readonly driver: 'sqlite';
-  readonly open: boolean;
-  readonly tar: TarPersistence;
-  readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
-  transaction<T>(operation: () => T): () => T;
-  resolveCanonicalIdentity(
-    entityId: string,
-    systemId: string,
-    externalId: string,
-  ): string | undefined;
-  resolveMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): string | undefined;
-  getMappedTargetState(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): {
-    externalId: string;
-    deliveredProjection: Record<string, unknown> | undefined;
-  } | undefined;
-  replaceMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    externalId: string,
-  ): void;
-  updateDeliveredProjection(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    projection: Readonly<Record<string, unknown>>,
-  ): void;
-  archiveMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): void;
-  archiveMappingByExternalId(
-    entityId: string,
-    targetSystem: string,
-    externalId: string,
-  ): void;
-  isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
-  cacheEvent(sourceSystem: string, sourceId: string): void;
-  deleteExpiredRecords(retentionDays: number): number;
-  deleteExpiredSyncRecords(retentionDays: number): number;
-  getSyncObservability(): SyncObservability;
-  checkHealth(): void;
-  close(): void;
-}
-
-export interface AsyncAppPersistenceSession
-  extends AsyncEntityPersistenceDatabase {
-  readonly dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-  transaction<Result>(
-    operation: (
-      transaction: AsyncEntityPersistenceDatabase,
-    ) => Promise<Result>,
-  ): Promise<Result>;
-  readonlyTransaction?<Result>(
-    operation: (
-      transaction: AsyncEntityPersistenceDatabase,
-    ) => Promise<Result>,
-  ): Promise<Result>;
-  health(): Promise<{
-    dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-    healthy: true;
-  }>;
-  close(): Promise<void>;
-}
-
-type AsyncPersistenceMethod<Method> = Method extends
-  (...parameters: infer Parameters) => infer Result
-  ? (...parameters: Parameters) => Promise<Awaited<Result>>
-  : Method;
-
-export type AsyncPersistenceModule<Module extends object> = {
-  [Method in keyof Module]: AsyncPersistenceMethod<Module[Method]>;
-};
-
-export interface AsyncAppPersistenceTransaction {
-  readonly tar: AsyncPersistenceModule<TarPersistence>;
-  readonly sync: AsyncPersistenceModule<
-    SyncPersistenceModule & InternalSyncSchedulePersistence
-  >;
-  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
-    sql: string,
-    parameters?: readonly unknown[],
-  ): Promise<{ rows: Row[]; affectedRows: number }>;
-  resolveCanonicalIdentity(
-    entityId: string,
-    systemId: string,
-    externalId: string,
-  ): Promise<string | undefined>;
-  resolveMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<string | undefined>;
-  getMappedTargetState(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<{
-    externalId: string;
-    deliveredProjection: Record<string, unknown> | undefined;
-  } | undefined>;
-  replaceMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    externalId: string,
-  ): Promise<void>;
-  updateDeliveredProjection(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    projection: Readonly<Record<string, unknown>>,
-  ): Promise<void>;
-  archiveMapping(
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<void>;
-  archiveMappingByExternalId(
-    entityId: string,
-    targetSystem: string,
-    externalId: string,
-  ): Promise<void>;
-  isDuplicate(
-    sourceSystem: string,
-    sourceId: string,
-    ttlMs: number,
-  ): Promise<boolean>;
-  cacheEvent(sourceSystem: string, sourceId: string): Promise<void>;
-  deleteExpiredRecords(retentionDays: number): Promise<number>;
-  deleteExpiredSyncRecords(retentionDays: number): Promise<number>;
-  getSyncObservability(): Promise<SyncObservability>;
-}
-
-export interface AsyncAppPersistence
-  extends AsyncAppPersistenceTransaction, AsyncEntityPersistenceDatabase {
-  readonly driver: AsyncAppPersistenceSession['dialect'];
-  readonly open: boolean;
-  transaction<Result>(
-    operation: (
-      transaction: AsyncAppPersistenceTransaction,
-    ) => Promise<Result>,
-  ): Promise<Result>;
-  migrate(
-    contribution: AsyncEntityPersistenceContribution,
-    registry?: unknown,
-  ): Promise<void>;
-  checkHealth(): Promise<{
-    dialect: AsyncAppPersistenceSession['dialect'];
-    healthy: true;
-  }>;
-  close(): Promise<void>;
 }
 
 interface BootstrapEvidenceLog {
@@ -714,76 +527,6 @@ export interface DatabaseConnection extends AppPersistence {
   transaction<T>(operation: () => T): () => T;
   exec(sql: string): this;
   pragma(statement: string, options?: { simple?: boolean }): unknown;
-}
-
-export type SyncPersistenceContributionsProvider =
-  | SyncPersistenceContributions
-  | SyncPersistenceContributionsFactory;
-
-export interface AppPersistenceOptions {
-  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-  connection: string;
-  entityPersistence?: AsyncEntityPersistenceContribution;
-  syncContributions?: SyncPersistenceContributionsProvider;
-  session?: AsyncAppPersistenceSession;
-  databaseConfiguration?: DatabaseSystemConnection;
-  sessionFactory?: AsyncAppPersistenceSessionFactory;
-  sessionModule?: string;
-}
-
-export type AsyncAppPersistenceSessionFactory = (
-  connection: DatabaseSystemConnection,
-) => Promise<AsyncAppPersistenceSession>;
-
-export type OpenedSyncPersistence =
-  | (SyncPersistenceModule & { close(): Promise<void> })
-  | (AsyncPersistenceModule<SyncPersistenceModule> & {
-      readonly asynchronous: true;
-      close(): Promise<void>;
-    });
-
-export interface OpenSyncPersistenceOptions {
-  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-  connection: string;
-  entityPersistence?: AsyncEntityPersistenceContribution;
-  readonly?: boolean;
-  session?: AsyncAppPersistenceSession;
-  databaseConfiguration?: DatabaseSystemConnection;
-  sessionFactory?: AsyncAppPersistenceSessionFactory;
-  sessionModule?: string;
-}
-
-interface InternalSyncSchedulePersistence {
-  lockSyncSchedule(processName: string): void;
-  advanceSyncProcess(
-    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-  completeSyncClaim(
-    input: Omit<CompleteSyncClaimCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-}
-
-export interface SetSyncProcessPhaseCommand {
-  kind: 'SET_SYNC_PROCESS_PHASE';
-  syncRunId: string;
-  leaseOwner: string;
-  leaseFenceAt?: string;
-  phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-  pollingRunId?: string;
-  reconciliationRunId?: string;
-}
-
-export interface CompleteSyncClaimCommand {
-  kind: 'COMPLETE_SYNC_CLAIM';
-  syncRunId: string;
-  leaseOwner: string;
-  leaseFenceAt?: string;
-  pollingRunId: string;
-  reconciliationRunId: string;
-  sourceSystemId: string;
-  targetSystemId: string;
-  entityId: string;
-  result: CompleteReconciliationCommand['result'];
 }
 
 type InternalSyncPersistenceLifecycleCommand =

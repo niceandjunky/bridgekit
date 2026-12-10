@@ -5,7 +5,7 @@ import type {
   PendingAction,
   PendingTrigger,
   StoredResult,
-} from './sqlite-tar-repository.js';
+} from './app-persistence-contract.js';
 import type {
   AsyncEntityPersistenceContribution,
   AsyncEntityPersistenceDatabase,
