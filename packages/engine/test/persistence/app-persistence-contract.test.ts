@@ -82,7 +82,7 @@ describe('PostgreSQL APP persistence contract', () => {
       'trigger-1',
       0,
       'destination',
-      { employee: 1 },
+      { record: 1 },
       'fixture.operation',
     )).resolves.toBe('action-1');
     await expect(persistence.tar.claimAction(
