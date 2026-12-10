@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import Database from 'better-sqlite3';
+import type {
+  DatabaseAdapterSession,
+} from '@niceandjunky/bridgekit-engine';
 
 export class SqliteHrEmployeeSnapshotSource {
-  public constructor(private readonly connectionString: string) {}
+  public constructor(private readonly session: DatabaseAdapterSession) {}
 
-  public listEmployees(): readonly Record<string, unknown>[] {
-    const database = new Database(this.connectionString, { readonly: true });
-    try {
-      return database.prepare(
-        'SELECT * FROM employees',
-      ).all() as Array<Record<string, unknown>>;
-    } finally {
-      database.close();
-    }
+  public async listEmployees(): Promise<readonly Record<string, unknown>[]> {
+    const result = await this.session.execute('SELECT * FROM employees');
+    return result.rows;
   }
 }

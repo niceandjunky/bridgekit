@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
-import type Database from 'better-sqlite3';
 import {
-  SqliteDriver,
-  type SqliteDriverOptions,
-  type SqliteFailure,
+  DatabaseAdapterError,
 } from '@niceandjunky/bridgekit-baseline';
 import type {
   ActionDeliveryDriver,
+  DatabaseAdapterSession,
+  DatabaseAdapterTransaction,
   DeliveryOutcome,
   DeliveryRequest,
 } from '@niceandjunky/bridgekit-engine';
@@ -39,13 +38,19 @@ const updateEmployeeSchema = createEmployeeSchema
 
 const deactivateEmployeeSchema = z.object({}).passthrough();
 
-export type LearningSqliteDriverOptions = SqliteDriverOptions;
+export interface LearningSqliteDriverOptions {
+  databaseSession?: DatabaseAdapterSession;
+  mockOutbound?: boolean;
+}
 
 export class LearningSqliteDriver implements ActionDeliveryDriver {
-  private readonly sqlite: SqliteDriver;
+  private readonly options: LearningSqliteDriverOptions;
 
   public constructor(options: LearningSqliteDriverOptions) {
-    this.sqlite = new SqliteDriver(options);
+    if (!options.mockOutbound && options.databaseSession === undefined) {
+      throw new Error('Learning SQLite Driver requires a Database Session');
+    }
+    this.options = options;
   }
 
   public async deliver(request: DeliveryRequest): Promise<DeliveryOutcome> {
@@ -100,32 +105,50 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       };
     }
 
-    const outcome = this.sqlite.execute((database) => {
-      const schemaFailure = validateEmployeeSchema(
-        database,
-        prepared.operation === 'learning.deactivateEmployee',
+    if (this.options.mockOutbound === true) {
+      return {
+        status: 'success',
+        ...(prepared.operation === 'learning.createEmployee'
+          ? { externalId: `mock-${request.idempotencyKey}` }
+          : {}),
+        transportMetadata: {
+          transport: 'sqlite',
+          mock: true,
+        },
+      };
+    }
+
+    if (this.options.databaseSession === undefined) {
+      throw new Error('Learning SQLite Driver requires a Database Session');
+    }
+    try {
+      return await this.options.databaseSession.transaction(
+        (database) =>
+          prepared.operation === 'learning.createEmployee'
+          ? this.createEmployeeWithSession(database, prepared.payload)
+          : prepared.operation === 'learning.updateEmployee'
+            ? this.updateEmployeeWithSession(
+                database,
+                request.targetId ?? '',
+                prepared.payload,
+              )
+            : this.deactivateEmployeeWithSession(
+                database,
+                request.targetId ?? '',
+              ),
       );
-      if (schemaFailure !== undefined) {
-        return schemaFailure;
-      }
-      return prepared.operation === 'learning.createEmployee'
-        ? this.createEmployee(database, prepared.payload)
-        : prepared.operation === 'learning.updateEmployee'
-          ? this.updateEmployee(
-            database,
-            request.targetId ?? '',
-            prepared.payload,
-          )
-          : this.deactivateEmployee(database, request.targetId ?? '');
-    });
-    return outcome.ok ? outcome.value : learningSqliteFailure(outcome);
+    } catch (error) {
+      return learningDatabaseSessionFailure(error);
+    }
   }
 
-  private createEmployee(
-    database: Database.Database,
+  private async createEmployeeWithSession(
+    database: DatabaseAdapterTransaction,
     payload: z.infer<typeof createEmployeeSchema>,
-  ): DeliveryOutcome {
-    const result = database.prepare(`
+  ): Promise<DeliveryOutcome> {
+    const schemaFailure = await validateEmployeeSchemaWithSession(database);
+    if (schemaFailure !== undefined) return schemaFailure;
+    const result = await database.execute(`
       INSERT INTO employees (
         employeeId,
         firstName,
@@ -134,50 +157,48 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
         department,
         startDate,
         managerId
-      ) VALUES (
-        @employeeId,
-        @firstName,
-        @lastName,
-        @email,
-        @department,
-        @startDate,
-        @managerId
-      )
-    `).run({
-      ...payload,
-      employeeId: payload.employeeId ?? null,
-      department: payload.department ?? null,
-      startDate: payload.startDate ?? null,
-      managerId: payload.managerId ?? null,
-    });
-
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `, [
+      payload.employeeId ?? null,
+      payload.firstName,
+      payload.lastName,
+      payload.email,
+      payload.department ?? null,
+      payload.startDate ?? null,
+      payload.managerId ?? null,
+    ]);
+    const identity = await database.execute<{ id: number | string }>(
+      'SELECT last_insert_rowid() AS id',
+    );
     return {
       status: 'success',
-      externalId: String(result.lastInsertRowid),
+      externalId: String(identity.rows[0]?.id),
       transportMetadata: {
         transport: 'sqlite',
-        changes: result.changes,
+        changes: result.affectedRows,
       },
     };
   }
 
-  private updateEmployee(
-    database: Database.Database,
+  private async updateEmployeeWithSession(
+    database: DatabaseAdapterTransaction,
     targetId: string,
     payload: z.infer<typeof updateEmployeeSchema>,
-  ): DeliveryOutcome {
-    const assignments = Object.entries(payload)
-      .filter((entry) => entry[1] !== undefined)
-      .map(([column]) => `${column} = @${column}`);
-    const result = database.prepare(`
-      UPDATE employees
-      SET ${assignments.join(', ')}
-      WHERE id = @targetId
-    `).run({
-      ...payload,
-      targetId,
-    });
-    if (result.changes === 0) {
+  ): Promise<DeliveryOutcome> {
+    const schemaFailure = await validateEmployeeSchemaWithSession(database);
+    if (schemaFailure !== undefined) return schemaFailure;
+    const entries = Object.entries(payload)
+      .filter((entry) => entry[1] !== undefined);
+    const result = await database.execute(
+      `UPDATE employees SET ${
+        entries.map(([column]) => `${column} = ?`).join(', ')
+      } WHERE id = ?`,
+      [
+        ...entries.map(([, value]) => value),
+        targetId,
+      ],
+    );
+    if (result.affectedRows === 0) {
       return {
         status: 'terminal_failure',
         message: `Learning employee ${targetId} does not exist`,
@@ -191,59 +212,81 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       status: 'success',
       transportMetadata: {
         transport: 'sqlite',
-        changes: result.changes,
+        changes: result.affectedRows,
       },
     };
   }
 
-  private deactivateEmployee(
-    database: Database.Database,
+  private async deactivateEmployeeWithSession(
+    database: DatabaseAdapterTransaction,
     targetId: string,
-  ): DeliveryOutcome {
-    const result = database.prepare(`
-      UPDATE employees
-      SET active = 0
-      WHERE id = @targetId
-    `).run({ targetId });
+  ): Promise<DeliveryOutcome> {
+    const schemaFailure = await validateEmployeeSchemaWithSession(
+      database,
+      true,
+    );
+    if (schemaFailure !== undefined) return schemaFailure;
+    const result = await database.execute(
+      'UPDATE employees SET active = 0 WHERE id = ?',
+      [targetId],
+    );
     return {
       status: 'success',
       transportMetadata: {
         transport: 'sqlite',
-        changes: result.changes,
+        changes: result.affectedRows,
       },
     };
   }
+
 }
 
-function learningSqliteFailure(failure: SqliteFailure): DeliveryOutcome {
-  if (
-    failure.code === 'SQLITE_CONSTRAINT'
-    || failure.code?.startsWith('SQLITE_CONSTRAINT_')
-  ) {
-    return {
-      status: 'terminal_failure',
-      message: `Learning SQLite rejected the Action: ${failure.detail}`,
-    };
-  }
+function learningDatabaseSessionFailure(error: unknown): DeliveryOutcome {
+  const failure = error instanceof DatabaseAdapterError
+    ? error
+    : {
+        kind: 'operation' as const,
+        retryable: true,
+        ambiguous: true,
+        detail: error instanceof Error ? error.message : String(error),
+      };
   return {
-    status: 'retryable_failure',
-    ambiguous: failure.ambiguous,
+    status: failure.kind === 'constraint' || failure.kind === 'schema'
+      ? 'terminal_failure'
+      : failure.retryable
+        ? 'retryable_failure'
+        : 'terminal_failure',
     message: failure.kind === 'open'
       ? `Could not open Learning SQLite database: ${failure.detail}`
-      : failure.kind === 'busy' || failure.kind === 'locked'
-        ? `Learning SQLite database is ${failure.kind}: ${failure.detail}`
-        : `Learning SQLite delivery failed ambiguously: ${failure.detail}`,
+      : failure.kind === 'schema' || failure.kind === 'constraint'
+        ? `Learning SQLite rejected the Action: ${failure.detail}`
+        : `Learning SQLite delivery failed: ${failure.detail}`,
+    ...(
+      failure.retryable
+        ? { ambiguous: failure.ambiguous }
+        : {}
+    ),
   };
 }
 
-function validateEmployeeSchema(
-  database: Database.Database,
-  requiresActive: boolean,
-): DeliveryOutcome | undefined {
-  const columns = database.prepare(`
+async function validateEmployeeSchemaWithSession(
+  database: DatabaseAdapterTransaction,
+  requiresActive = false,
+): Promise<DeliveryOutcome | undefined> {
+  const result = await database.execute<{ name: string }>(`
     SELECT name
     FROM pragma_table_info('employees')
-  `).all() as Array<{ name: string }>;
+  `);
+  return validateEmployeeColumns(
+    result.rows.map(({ name }) => name),
+    requiresActive,
+  );
+}
+
+function validateEmployeeColumns(
+  columns: readonly string[],
+  requiresActive: boolean,
+): DeliveryOutcome | undefined {
   if (columns.length === 0) {
     return {
       status: 'terminal_failure',
@@ -251,7 +294,7 @@ function validateEmployeeSchema(
     };
   }
 
-  const presentColumns = new Set(columns.map(({ name }) => name));
+  const presentColumns = new Set(columns);
   const requiredColumns = [
     'id',
     'employeeId',
