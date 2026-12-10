@@ -1,5 +1,5 @@
 {
-  "apps/example/src/cli/bootstrap.test.ts": "575d7eac81e273f8504266a4861f9adf4519a12637bf0fa29124fc4a2f495525",
+  "apps/example/src/cli/bootstrap.test.ts": "5be37b86e8b2c7e28711f03ba9a45c149001bda9acf152e04f3c4a6e55579054",
   "apps/example/src/cli/sync-schedule-command.test.ts": "7825489d1ba9b3bbaebcd89d2ff9707bc8d8eba9ace92898fe0c176ccba9970f",
   "apps/example/src/systems/app/entities/employee-reconciliation.test.ts": "53744917d5a9d0043f62d009c2432b37eff0b25af38c4eaf48c874103d1ec639",
   "apps/example/src/systems/app/sync/bootstrap-review.test.ts": "b2e66f8718130366dc5244db5731a108aea7480250dc75c71255d494d5e5a788",

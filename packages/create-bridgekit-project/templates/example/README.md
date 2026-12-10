@@ -78,6 +78,7 @@ sync schedule run-now
 sync bootstrap status
 sync bootstrap cases
 sync bootstrap refresh --source | --target
+sync bootstrap approve-all
 sync bootstrap approve
 sync bootstrap reject
 sync bootstrap classify --classification UNMANAGED
@@ -87,6 +88,11 @@ sync bootstrap apply --confirm
 Use `--json` for structured output. `schedule run-now` durably accepts work but
 does not execute it in the command. `bootstrap apply` completes durable
 activation but does not prove that Action Delivery has finished.
+`bootstrap approve-all` is a review-only convenience command that accepts
+definite proposals without replacing prior operator decisions or choosing
+ambiguous candidates. It does not require `--confirm`, activate Bootstrap, or
+emit Actions; unresolved cases still require individual review before
+`bootstrap apply --confirm`.
 
 ## External System Connections
 

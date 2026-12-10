@@ -10,6 +10,7 @@ import {
   type BootstrapMappingDecisionResult,
   type SyncBootstrapCommandFailure,
   type SyncBootstrapOperatorActivation,
+  type SyncBootstrapProposalAcceptance,
   type SyncBootstrapRefresh,
   type SyncBootstrapStatus,
 } from '@niceandjunky/bridgekit-engine';
@@ -73,6 +74,9 @@ const classificationReviewCliSchema = z.object({
   targetSystemRecordId: z.string().trim().min(1),
   classification: z.literal('UNMANAGED'),
 }).superRefine(validateReviewIdentity);
+const proposalAcceptanceCliSchema = z.object({
+  ...reviewCliFields,
+}).superRefine(validateReviewIdentity);
 const activationCliSchema = z.object({
   ...reviewCliFields,
   maximumSnapshotAgeMs: z.string().trim()
@@ -94,7 +98,7 @@ const syncCliRouteSchema = z.discriminatedUnion('group', [
     group: z.literal('bootstrap'),
     command: z.enum([
       'status', 'start', 'cases', 'refresh', 'apply', 'approve', 'reject',
-      'classify',
+      'classify', 'approve-all',
     ]),
     process: processArgumentSchema,
   }),
@@ -134,6 +138,10 @@ const USAGE = [
     '--target-system-record-id <id> ' +
     '--classification UNMANAGED --source-snapshot-id <id> ' +
     '--target-snapshot-id <id> --reviewer <identity> --reason <text> ' +
+    '[--bootstrap-run-id <id>] [--revision <revision>] [--json]',
+  '       sync bootstrap approve-all --process <name> ' +
+    '--source-snapshot-id <id> --target-snapshot-id <id> ' +
+    '--reviewer <identity> --reason <text> ' +
     '[--bootstrap-run-id <id>] [--revision <revision>] [--json]',
   '',
   'Schedule commands inspect, enable, disable, or durably request work for ' +
@@ -424,6 +432,28 @@ function formatBootstrapActivation(
   ].join('\n');
 }
 
+function formatBootstrapProposalAcceptance(
+  result: SyncBootstrapProposalAcceptance,
+): string {
+  return [
+    `Bootstrap run ${result.status.bootstrapRunId}`,
+    `  Accepted proposal groups: ${result.acceptedProposalGroupCount}`,
+    '  Accepted by proposal kind:',
+    `    Auto matches: ${result.acceptedCounts.autoMatches}`,
+    `    Planned creates: ${result.acceptedCounts.plannedCreates}`,
+    `    One-candidate mappings: ` +
+      result.acceptedCounts.oneCandidateMappings,
+    `    Unmanaged: ${result.acceptedCounts.unmanaged}`,
+    '  Skips:',
+    `    User-decided skips: ${result.userDecidedSkipCount}`,
+    `    Ambiguous skips: ${result.ambiguousSkipCount}`,
+    formatBootstrapStatus(result.status),
+    formatBootstrapCases(result.cases),
+    'Previously decided and ambiguous proposal groups remain unchanged.',
+    'Unresolved cases still require individual review before activation.',
+  ].join('\n');
+}
+
 function emitSuccess(
   io: SyncCliIo,
   json: boolean,
@@ -691,6 +721,41 @@ export async function runSyncCli(
           selectedProcess,
           result,
           formatBootstrapActivation(result),
+        );
+        return 0;
+      } finally {
+        await persistence.close();
+      }
+    }
+    if (command === 'approve-all') {
+      const input = proposalAcceptanceCliSchema.parse({
+        expectedSourcePollingRunId: sourceSnapshotId,
+        expectedTargetPollingRunId: targetSnapshotId,
+        reviewer,
+        reason,
+      });
+      const persistence = await openSyncPersistence(
+        {
+          ...appDatabaseOptions,
+          entityPersistence: personEmployeeEntityPersistence,
+        },
+        getPersonEmployeeRegistry(),
+      );
+      try {
+        const service = new SyncBootstrapOperatorService(persistence);
+        const result = requireCliOperatorResult(await service.execute({
+          kind: 'APPROVE_ALL',
+          processName: selectedProcess,
+          input,
+          ...selectedCommandOptions,
+        }));
+        emitSuccess(
+          io,
+          jsonOutput,
+          commandName,
+          selectedProcess,
+          result,
+          formatBootstrapProposalAcceptance(result),
         );
         return 0;
       } finally {
