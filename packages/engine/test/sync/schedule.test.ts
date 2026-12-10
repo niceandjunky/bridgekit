@@ -8,7 +8,6 @@ import {
   openSyncPersistence,
 } from '../../src/persistence/database.js';
 import type {
-  AsyncAppPersistence,
   DatabaseConnection,
 } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
@@ -30,6 +29,10 @@ import type {
 import {
   syncScheduleDefinitionSchema,
 } from '../../src/contracts/sync-schedule.js';
+import {
+  liveAppDatabaseCases,
+  openTestAppPersistence,
+} from '../support/live-app-database.js';
 
 const databases: DatabaseConnection[] = [];
 const directories: string[] = [];
@@ -241,57 +244,40 @@ describe('SyncScheduleService', () => {
       });
     });
 
-  it.each([
-    ['postgres', new Date('2026-01-10T02:00:00.000Z')],
-    ['mysql', '2026-01-10 02:00:00.000000'],
-    ['mariadb', '2026-01-10 02:00:00.000000'],
-  ] as const)(
-    'keeps a future schedule idle with %s-native timestamps',
-    async (driver, nextDueAt) => {
-      const schedule = {
-        process_name: 'native-dates',
-        source_system: 'source',
-        event_type: 'sync',
-        recurrence: '{"type":"hourly","minute":0}',
-        time_zone: 'UTC',
-        bootstrap_policy: 'none',
-        enabled: 1,
-        next_due_at: nextDueAt,
-        last_occurrence_at: null,
-        active_run_id: null,
-        revision: 0,
-      };
-      const database = {
-        driver,
-        sync: {
-          getLatestBootstrapRun: async () => undefined,
-          isBootstrapRequired: async () => false,
-          lockSyncSchedule: async () => undefined,
-        },
-        transaction: async (
-          operation: (transaction: unknown) => Promise<unknown>,
-        ) => operation(database),
-        execute: async (sql: string) =>
-          sql.includes('FROM sync_schedules')
-            ? { rows: [schedule], affectedRows: 0 }
-            : { rows: [], affectedRows: 1 },
-      } as unknown as AsyncAppPersistence;
+  it.each(liveAppDatabaseCases())(
+    'keeps a future schedule idle with $driver-native timestamps',
+    async (testCase) => {
+      const processName = `native-dates-${crypto.randomUUID()}`;
+      const persistence = await openTestAppPersistence(testCase);
+      try {
+        await persistence.execute(`
+          INSERT INTO sync_schedules (
+            process_name, source_system, event_type, bootstrap_policy,
+            recurrence, time_zone, enabled, next_due_at
+          ) VALUES (
+            ?, 'source', 'sync', 'none',
+            '{"type":"hourly","minute":0}', 'UTC', 1, ?
+          )
+        `, [processName, '2026-01-10T02:00:00.000Z']);
 
-      await expect(new AsyncSyncScheduleService(database).advance({
-        processName: 'native-dates',
-        sourceSystem: 'source',
-        eventType: 'sync',
-        bootstrapPolicy: 'none',
-        recurrence: { type: 'hourly', minute: 0 },
-        timeZone: 'UTC',
-      }, {
-        owner: 'worker',
-        now: new Date('2026-01-10T01:30:00.000Z'),
-        processClaim: vi.fn(),
-      })).resolves.toEqual({
-        status: 'IDLE',
-        processName: 'native-dates',
-      });
+        await expect(new AsyncSyncScheduleService(persistence).advance({
+          processName,
+          sourceSystem: 'source',
+          eventType: 'sync',
+          bootstrapPolicy: 'none',
+          recurrence: { type: 'hourly', minute: 0 },
+          timeZone: 'UTC',
+        }, {
+          owner: 'worker',
+          now: new Date('2026-01-10T01:30:00.000Z'),
+          processClaim: vi.fn(),
+        })).resolves.toEqual({
+          status: 'IDLE',
+          processName,
+        });
+      } finally {
+        await persistence.close();
+      }
     },
   );
 
