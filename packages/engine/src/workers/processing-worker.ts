@@ -16,7 +16,7 @@ import { TriggerProcessor } from '../webhooks/trigger-processor.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
   openAsyncAppPersistence,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence.js';
 import {
   ProcessReactionRegistry,
   registerProcessReactionContributions,

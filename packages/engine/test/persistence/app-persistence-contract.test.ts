@@ -7,12 +7,18 @@ import {
   type AsyncAppPersistenceSession,
 } from '../../src/persistence/database.js';
 import {
+  openAsyncAppPersistence as openComposedAppPersistence,
+  openSyncPersistence as openComposedSyncPersistence,
+} from '../../src/persistence/app-persistence.js';
+import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  openPostgresAppPersistence,
   openReadOnlyPostgresAppPersistence,
 } from '../../src/persistence/postgres-app-persistence.js';
 import {
+  openMysqlAppPersistence,
   openReadOnlyMysqlAppPersistence,
 } from '../../src/persistence/mysql-app-persistence.js';
 import {
@@ -26,6 +32,42 @@ import {
 } from '../support/live-app-database.js';
 
 describe('dialect-neutral APP Persistence contract boundary', () => {
+  it('composes a remote APP Persistence without loading SQLite', async () => {
+    vi.resetModules();
+    vi.doMock('better-sqlite3', () => {
+      throw new Error('remote composition loaded SQLite');
+    });
+    try {
+      const { openAsyncAppPersistence: openRemotePersistence } = await import(
+        '../../src/persistence/app-persistence.js'
+      );
+      const execute = vi.fn<AsyncAppPersistenceSession['execute']>(
+        async (sql) => ({
+          rows: postgresRows(sql),
+          affectedRows: 0,
+        }),
+      );
+      const session: AsyncAppPersistenceSession = {
+        dialect: 'postgres',
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: 'postgres', healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+
+      const persistence = await openRemotePersistence({
+        driver: 'postgres',
+        connection: 'postgres://bridgekit:secret@db/bridgekit',
+        session,
+      });
+      await persistence.close();
+      expect(session.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.doUnmock('better-sqlite3');
+      vi.resetModules();
+    }
+  });
+
   it('loads independently of SQLite and composition', async () => {
     vi.resetModules();
     vi.doMock('better-sqlite3', () => {
@@ -43,9 +85,111 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
   });
 });
 
+describe('APP Persistence composition', () => {
+  it('prefers a supplied session over session acquisition fallbacks', async () => {
+    const session = createFakePostgresSession();
+    const sessionFactory = vi.fn<
+      NonNullable<Parameters<typeof openComposedAppPersistence>[0][
+        'sessionFactory'
+      ]>
+    >();
+
+    const persistence = await openComposedAppPersistence({
+      driver: 'postgres',
+      connection: 'postgres://bridgekit:secret@db/bridgekit',
+      session,
+      sessionFactory,
+      sessionModule: 'not-imported',
+    });
+    await persistence.close();
+
+    expect(sessionFactory).not.toHaveBeenCalled();
+  });
+
+  it('prefers a session factory over a serializable module', async () => {
+    const session = createFakePostgresSession();
+    const sessionFactory = vi.fn(async () => session);
+
+    const persistence = await openComposedAppPersistence({
+      driver: 'postgres',
+      connection: 'postgres://bridgekit:secret@db/bridgekit',
+      sessionFactory,
+      sessionModule: 'not-imported',
+    });
+    await persistence.close();
+
+    expect(sessionFactory).toHaveBeenCalledOnce();
+  });
+
+  it('loads a serializable session module when no session is supplied',
+    async () => {
+      const session = createFakePostgresSession();
+      const moduleState = globalThis as typeof globalThis & {
+        bridgekitCompositionSession?: AsyncAppPersistenceSession;
+      };
+      moduleState.bridgekitCompositionSession = session;
+      try {
+        const persistence = await openComposedAppPersistence({
+          driver: 'postgres',
+          connection: 'postgres://bridgekit:secret@db/bridgekit',
+          sessionModule:
+            'data:text/javascript,export async function ' +
+            'createDatabaseAdapter(){return ' +
+            'globalThis.bridgekitCompositionSession}',
+        });
+        await persistence.close();
+        expect(session.close).toHaveBeenCalledOnce();
+      } finally {
+        delete moduleState.bridgekitCompositionSession;
+      }
+    });
+
+  it('closes a mismatched supplied session before rejecting it', async () => {
+    const session = createFakePostgresSession();
+
+    await expect(openComposedAppPersistence({
+      driver: 'mysql',
+      connection: 'mysql://bridgekit:secret@db/bridgekit',
+      session,
+    })).rejects.toThrow(
+      'APP Database session dialect postgres does not match ' +
+        'a MySQL-family persistence driver',
+    );
+    expect(session.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps compatibility opener exports delegated to composition', () => {
+    expect(openAsyncAppPersistence).toBe(openComposedAppPersistence);
+    expect(openSyncPersistence).toBe(openComposedSyncPersistence);
+  });
+});
+
 describe.each(['postgres', 'mysql', 'mariadb'] as const)(
   '%s remote APP persistence execution contract',
   (driver) => {
+    it('rejects a Database Session for another dialect', async () => {
+      const mismatchDialect = driver === 'postgres' ? 'mysql' : 'postgres';
+      const session: AsyncAppPersistenceSession = {
+        dialect: mismatchDialect,
+        execute: vi.fn(async () => ({ rows: [], affectedRows: 0 })),
+        transaction: async (operation) => operation(session),
+        health: async () => ({
+          dialect: mismatchDialect,
+          healthy: true,
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+
+      await expect(driver === 'postgres'
+        ? openPostgresAppPersistence(session)
+        : openMysqlAppPersistence(session),
+      ).rejects.toThrow('does not match');
+      expect(() => driver === 'postgres'
+        ? openReadOnlyPostgresAppPersistence(session)
+        : openReadOnlyMysqlAppPersistence(session),
+      ).toThrow('does not match');
+    });
+
     it('rejects side-effecting SELECT statements during read-only inspection',
       async () => {
         const execute = vi.fn<
@@ -1263,3 +1407,20 @@ describe.each(liveAppDatabaseCases())(
       });
   },
 );
+
+function createFakePostgresSession(): AsyncAppPersistenceSession {
+  const execute = vi.fn<AsyncAppPersistenceSession['execute']>(
+    async (sql) => ({
+      rows: postgresRows(sql),
+      affectedRows: 0,
+    }),
+  );
+  const session: AsyncAppPersistenceSession = {
+    dialect: 'postgres',
+    execute,
+    transaction: async (operation) => operation(session),
+    health: async () => ({ dialect: 'postgres', healthy: true }),
+    close: vi.fn().mockResolvedValue(undefined),
+  };
+  return session;
+}

@@ -195,7 +195,7 @@ export type {
 
 export {
   openSyncPersistence,
-} from './persistence/database.js';
+} from './persistence/app-persistence.js';
 export type {
   AppPersistenceOptions,
   AsyncAppPersistence,

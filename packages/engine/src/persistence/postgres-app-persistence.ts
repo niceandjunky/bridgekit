@@ -50,6 +50,12 @@ export function openReadOnlyPostgresAppPersistence(
     emptyAsyncEntityPersistenceContribution,
   syncContributions: SyncPersistenceContributionsProvider = {},
 ): RemoteAppPersistence {
+  if (session.dialect !== 'postgres') {
+    throw new Error(
+      `APP Database session dialect ${session.dialect} does not match ` +
+        'persistence driver postgres',
+    );
+  }
   return new RemoteAppPersistence(
     new RemoteReadOnlySession(
       session,

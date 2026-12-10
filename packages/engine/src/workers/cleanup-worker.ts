@@ -16,6 +16,8 @@ import { z } from 'zod';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
   openAsyncAppPersistence,
+} from '../persistence/app-persistence.js';
+import {
   type AsyncAppPersistence,
 } from '../persistence/database.js';
 import { errorCategory } from '../error-category.js';

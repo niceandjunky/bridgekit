@@ -24,6 +24,8 @@ import {
 } from '../contracts/sync-schedule.js';
 import {
   openAsyncAppPersistence,
+} from '../persistence/app-persistence.js';
+import {
   type AsyncAppPersistence,
 } from '../persistence/database.js';
 import { AsyncSyncScheduleService } from '../sync/async-schedule.js';

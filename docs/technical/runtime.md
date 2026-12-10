@@ -181,8 +181,16 @@ migration, and close operations are awaitable. Public Client Project
 migrations, repositories, materializers, and transactions use that same
 `execute(...)`-based Database Session contract; the package root no longer
 publishes the synchronous SQLite callback object. The facade does not open
-database clients. Composition supplies the Database Session and the SQLite
-adapter used by the Engine-owned persistence implementation.
+database clients.
+
+APP Persistence Composition owns APP dialect selection, Database Session
+acquisition, writable and read-only opening, Sync Persistence opening, and
+failure cleanup. Dialect-specific APP Persistence Adapters validate the
+Database Session Dialect and initialize the matching persistence behavior but
+do not acquire Database Sessions. SQLite internals, including its Database
+Session bridge and migrations, remain local to the SQLite APP Persistence
+Adapter.
+
 Client Project composition supplies the remote Database Session factory and a
 serializable module reference for isolated workers. This preserves Engine
 package independence from Baseline while remote connections retain Baseline's

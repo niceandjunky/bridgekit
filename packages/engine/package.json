@@ -28,7 +28,7 @@
     "dist/workers/sync-schedule-worker.js.map"
   ],
   "scripts": {
-    "build": "tsup src/index.ts --format esm --platform node --target node22 --dts --sourcemap --clean --out-dir dist && tsup src/workers/action-delivery-worker.ts src/workers/cleanup-worker.ts src/workers/processing-worker.ts src/workers/sync-schedule-worker.ts --format esm --platform node --target node22 --sourcemap --splitting false --out-dir dist/workers",
+    "build": "tsup src/index.ts --format esm --platform node --target node22 --dts --sourcemap --splitting false --clean --out-dir dist && tsup src/workers/action-delivery-worker.ts src/workers/cleanup-worker.ts src/workers/processing-worker.ts src/workers/sync-schedule-worker.ts --format esm --platform node --target node22 --sourcemap --splitting false --out-dir dist/workers",
     "prepack": "npm run build"
   },
   "engines": {
