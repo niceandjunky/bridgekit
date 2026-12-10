@@ -9,7 +9,7 @@ import type {
 import type {
   RemoteAppPersistenceExecutionHost,
   RemoteAppPersistenceLogActionContext,
-} from './remote-app-persistence-execution.js';
+} from './remote-app-persistence-execution-contract.js';
 
 export interface RemoteDeliveryAttemptWriters {
   insertAttempt(

@@ -14,7 +14,7 @@ import type {
 import type {
   RemoteAppPersistenceDialect,
   RemoteAppPersistenceExecution,
-} from './remote-app-persistence-execution.js';
+} from './remote-app-persistence-execution-contract.js';
 import {
   normalizeRemotePendingAction,
   parseRemoteJsonObject,

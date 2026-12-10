@@ -335,71 +335,6 @@ function localImportGraph(
   ]));
 }
 
-function runtimeImportGraph(
-  sourceModules: readonly SourceModule[],
-): Map<string, readonly string[]> {
-  return new Map(sourceModules.map((module) => {
-    const sourceFile = ts.createSourceFile(
-      module.relativePath,
-      module.contents,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const imports = new Set<string>();
-    for (const statement of sourceFile.statements) {
-      if (ts.isImportDeclaration(statement)) {
-        const clause = statement.importClause;
-        const hasRuntimeBinding =
-          clause !== undefined
-          && !clause.isTypeOnly
-          && (
-            clause.name !== undefined ||
-            clause.namedBindings === undefined ||
-            ts.isNamespaceImport(clause.namedBindings) ||
-            clause.namedBindings.elements.some(
-              (element) => !element.isTypeOnly,
-            )
-          );
-        if (hasRuntimeBinding || clause === undefined) {
-          imports.add(statement.moduleSpecifier.getText(sourceFile).slice(1, -1));
-        }
-      } else if (
-        ts.isExportDeclaration(statement) &&
-        statement.moduleSpecifier !== undefined &&
-        !statement.isTypeOnly &&
-        !(
-          statement.exportClause !== undefined &&
-          ts.isNamedExports(statement.exportClause) &&
-          statement.exportClause.elements.every(
-            (element) => element.isTypeOnly,
-          )
-        )
-      ) {
-        imports.add(statement.moduleSpecifier.getText(sourceFile).slice(1, -1));
-      }
-    }
-    const visit = (node: ts.Node): void => {
-      if (
-        ts.isCallExpression(node) &&
-        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-        node.arguments[0] !== undefined &&
-        ts.isStringLiteralLike(node.arguments[0])
-      ) {
-        imports.add(node.arguments[0].text);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sourceFile);
-    return [
-      module.relativePath,
-      [...imports]
-        .map((specifier) => resolveImport(module.relativePath, specifier))
-        .filter((resolved): resolved is string => resolved !== undefined),
-    ];
-  }));
-}
-
 function referencesProcessGlobal(
   filePath: string,
   program: ts.Program,
@@ -707,7 +642,8 @@ describe('architecture boundaries', () => {
 
     const facadeViolations = productionConsumers.flatMap((module) => {
       return module.imports.some((specifier) =>
-        specifier.endsWith('/persistence/database.js'))
+        resolveImport(module.relativePath, specifier) ===
+          'persistence/database.ts')
         ? [`${module.relativePath} imports the compatibility facade`]
         : [];
     });
@@ -833,7 +769,7 @@ describe('architecture boundaries', () => {
       topLayers.includes(relativePath),
     )).toEqual([]);
 
-    const focusedGraph = runtimeImportGraph(enginePackageModules);
+    const focusedGraph = localImportGraph(enginePackageModules);
     const focusedModulePaths = new Set(
       enginePackageModules
         .filter((module) =>
@@ -872,7 +808,7 @@ describe('architecture boundaries', () => {
       'remote-app-persistence.ts',
       'postgres-app-persistence.ts',
       'mysql-app-persistence.ts',
-      'remote-app-persistence-execution.ts',
+      'remote-app-persistence-execution-contract.ts',
       'postgres-app-persistence-execution.ts',
       'mysql-app-persistence-execution.ts',
       'postgres-sync-persistence.ts',
