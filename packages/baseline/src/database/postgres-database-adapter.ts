@@ -125,17 +125,26 @@ async function executePostgres<Row extends DatabaseRow>(
   parameters: readonly unknown[],
 ): Promise<DatabaseResult<Row>> {
   try {
-    const result = await queryable.query(
-      sql,
-      parameters.map((value) =>
-        normalizeDatabaseParameter(value, 'native')),
+    const normalized = parameters.map((value) =>
+      normalizeDatabaseParameter(value, 'native'),
     );
+    const rawResult = normalized.length === 0
+      ? await queryable.query(sql)
+      : await queryable.query(sql, normalized);
+    const results = Array.isArray(rawResult) ? rawResult : [rawResult];
     return {
-      rows: result.rows.map((row) =>
-        normalizePostgresRow(row as QueryResultRow)) as Row[],
-        affectedRows: affectedRowCommand(result.command, sql)
-          ? result.rowCount ?? 0
-          : 0,
+        rows: results.flatMap((result) =>
+          result.rows.map((row) =>
+            normalizePostgresRow(row as QueryResultRow)),
+        ) as Row[],
+        affectedRows: results.reduce(
+          (count, result) =>
+            count +
+            (affectedRowCommand(result.command, sql)
+              ? result.rowCount ?? 0
+              : 0),
+          0,
+        ),
     };
   } catch (error) {
     throw classifyPostgresError(error, sql);
