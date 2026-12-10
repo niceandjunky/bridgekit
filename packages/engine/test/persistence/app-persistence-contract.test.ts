@@ -841,13 +841,28 @@ describe.each(liveAppDatabaseCases())(
         const contribution = createAsyncEntityPersistenceContribution({
           migrations: [{
             name: firstMigration,
-            apply: (database) => database.execute(`
-              CREATE TABLE ${tableName} (
-                id VARCHAR(64) PRIMARY KEY,
-                payload JSON,
-                recorded_at TIMESTAMP NOT NULL
-              )
-            `),
+            apply: async (database) => {
+              await database.execute(`
+                CREATE TABLE ${tableName} (
+                  id VARCHAR(64) PRIMARY KEY,
+                  payload JSON,
+                  recorded_at TIMESTAMP NOT NULL
+                )
+              `);
+              await database.execute(`
+                CREATE TABLE desired_projections (
+                  entity_id VARCHAR(64) NOT NULL,
+                  internal_id VARCHAR(64) NOT NULL,
+                  target_system_id VARCHAR(64) NOT NULL,
+                  delivered_projection JSON,
+                  PRIMARY KEY (
+                    entity_id,
+                    internal_id,
+                    target_system_id
+                  )
+                )
+              `);
+            },
           }],
         });
         const upgradedContribution =
