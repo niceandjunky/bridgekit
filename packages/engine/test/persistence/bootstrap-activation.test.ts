@@ -236,148 +236,204 @@ describe('Sync Bootstrap activation persistence', () => {
       }]);
     });
 
-  it.each(['postgres', 'mysql', 'mariadb'] as const)(
+  it.each(['sqlite', 'postgres', 'mysql', 'mariadb'] as const)(
     'marks a %s zero-Action activation as successfully delivered',
     async (driver) => {
       let activated = false;
       let triggerInserted = false;
       let deliveryStatus = 'PENDING';
       const now = new Date();
-      const session: AsyncAppPersistenceSession = {
-        dialect: driver,
-        execute: async (sql) => {
-          if (
-            sql.includes('FROM sync_bootstrap_runs') &&
-            sql.includes('SELECT *')
-          ) {
-            return {
-              rows: [{
-                id: 'remote-zero-action',
-                process_name: 'orders-to-fulfillment',
-                status: activated ? 'SUCCESS' : 'AWAITING_ACTIVATION',
-                sync_run_id: 'sync-remote-zero-action',
-                started_at: now,
-                completed_at: activated ? now : null,
-                error_message: null,
-                source_system_id: 'orders',
-                target_system_id: 'fulfillment',
-                source_polling_run_id: 'poll-source-remote',
-                target_polling_run_id: 'poll-target-remote',
-                schedule_was_enabled: 0,
-                delivery_status: deliveryStatus,
-                report: null,
-              }],
-              affectedRows: 0,
-            };
-          }
-          if (sql.includes('FROM sync_bootstrap_review_cases')) {
-            return { rows: [], affectedRows: 0 };
-          }
-          if (sql.includes('SELECT enabled, next_due_at FROM sync_schedules')) {
-            return {
-              rows: [{
-                enabled: 0,
-                next_due_at: now,
-              }],
-              affectedRows: 0,
-            };
-          }
-          if (sql.includes('COUNT(actions.id) AS action_count')) {
-            return {
-              rows: triggerInserted
-                ? [{
-                    id: 'remote-zero-action',
-                    action_count: 0,
-                    pending_count: 0,
-                    processing_count: 0,
-                    success_count: 0,
-                    failed_count: 0,
-                  }]
-                : [],
-              affectedRows: 0,
-            };
-          }
-          if (sql.includes('SELECT id FROM sync_bootstrap_runs')) {
-            return {
-              rows: [{ id: 'remote-zero-action' }],
-              affectedRows: 0,
-            };
-          }
-          if (sql.includes('SELECT id, completed_at FROM polling_runs')) {
-            return {
-              rows: [
-                { id: 'poll-source-remote', completed_at: now },
-                { id: 'poll-target-remote', completed_at: now },
-              ],
-              affectedRows: 0,
-            };
-          }
-          if (
-            sql.includes('UPDATE sync_bootstrap_runs') &&
-            sql.includes("SET status = 'SUCCESS'")
-          ) {
-            activated = true;
-            return { rows: [], affectedRows: 1 };
-          }
-          if (
-            sql.includes('SELECT source_system_id, target_system_id, entity_id')
-          ) {
-            return {
-              rows: [{
-                source_system_id: 'orders',
-                target_system_id: 'fulfillment',
-                entity_id: 'order',
-                source_polling_run_id: 'poll-source-remote',
-                target_polling_run_id: 'poll-target-remote',
-              }],
-              affectedRows: 0,
-            };
-          }
-          if (
-            sql.includes('FROM sync_logs') ||
-            sql.includes('FROM sync_bootstrap_outcomes')
-          ) {
-            return { rows: [], affectedRows: 0 };
-          }
-          if (sql.includes('INSERT INTO triggers')) {
-            triggerInserted = true;
-            return { rows: [], affectedRows: 1 };
-          }
-          if (
-            sql.includes('UPDATE sync_bootstrap_runs') &&
-            sql.includes('delivery_status =')
-          ) {
-            deliveryStatus = 'SUCCESS';
-            return { rows: [], affectedRows: 1 };
-          }
-          return {
-            rows: driver === 'postgres'
-              ? postgresSessionRows(sql)
-              : mysqlSessionRows(sql),
-            affectedRows: 0,
-          };
+      const syncContributions = {
+        bootstrapActivation: {
+          processName: 'orders-to-fulfillment',
+          contribute: () => ({
+            sourceSystem: 'orders',
+            eventType: 'orders-bootstrap-activated',
+            sourceId: 'no-work',
+            payload: { bootstrapRunId: 'remote-zero-action' },
+            actions: [],
+          }),
         },
-        transaction: async (operation) => operation(session),
-        health: async () => ({ dialect: driver, healthy: true }),
-        close: async () => undefined,
       };
-      const persistence = await openAsyncAppPersistence({
-        driver,
-        connection: `${driver}://bridgekit:secret@db/bridgekit`,
-        session,
-        syncContributions: {
-          bootstrapActivation: {
-            processName: 'orders-to-fulfillment',
-            contribute: () => ({
-              sourceSystem: 'orders',
-              eventType: 'orders-bootstrap-activated',
-              sourceId: 'no-work',
-              payload: { bootstrapRunId: 'remote-zero-action' },
-              actions: [],
-            }),
+      let persistence: Awaited<ReturnType<typeof openAsyncAppPersistence>>;
+      if (driver === 'sqlite') {
+        persistence = await openAsyncAppPersistence({
+          driver,
+          connection: ':memory:',
+          syncContributions,
+        });
+      } else {
+        const session: AsyncAppPersistenceSession = {
+          dialect: driver,
+          execute: async (sql) => {
+            if (
+              sql.includes('FROM sync_bootstrap_runs') &&
+              sql.includes('SELECT *')
+            ) {
+              return {
+                rows: [{
+                  id: 'remote-zero-action',
+                  process_name: 'orders-to-fulfillment',
+                  status: activated ? 'SUCCESS' : 'AWAITING_ACTIVATION',
+                  sync_run_id: 'sync-remote-zero-action',
+                  started_at: now,
+                  completed_at: activated ? now : null,
+                  error_message: null,
+                  source_system_id: 'orders',
+                  target_system_id: 'fulfillment',
+                  source_polling_run_id: 'poll-source-remote',
+                  target_polling_run_id: 'poll-target-remote',
+                  schedule_was_enabled: 0,
+                  delivery_status: deliveryStatus,
+                  report: null,
+                }],
+                affectedRows: 0,
+              };
+            }
+            if (sql.includes('FROM sync_bootstrap_review_cases')) {
+              return { rows: [], affectedRows: 0 };
+            }
+            if (
+              sql.includes('SELECT enabled, next_due_at FROM sync_schedules')
+            ) {
+              return {
+                rows: [{ enabled: 0, next_due_at: now }],
+                affectedRows: 0,
+              };
+            }
+            if (sql.includes('COUNT(actions.id) AS action_count')) {
+              return {
+                rows: triggerInserted
+                  ? [{
+                      id: 'remote-zero-action',
+                      action_count: 0,
+                      pending_count: 0,
+                      processing_count: 0,
+                      success_count: 0,
+                      failed_count: 0,
+                    }]
+                  : [],
+                affectedRows: 0,
+              };
+            }
+            if (sql.includes('SELECT id FROM sync_bootstrap_runs')) {
+              return {
+                rows: [{ id: 'remote-zero-action' }],
+                affectedRows: 0,
+              };
+            }
+            if (sql.includes('SELECT id, completed_at FROM polling_runs')) {
+              return {
+                rows: [
+                  { id: 'poll-source-remote', completed_at: now },
+                  { id: 'poll-target-remote', completed_at: now },
+                ],
+                affectedRows: 0,
+              };
+            }
+            if (
+              sql.includes('UPDATE sync_bootstrap_runs') &&
+              sql.includes("SET status = 'SUCCESS'")
+            ) {
+              activated = true;
+              return { rows: [], affectedRows: 1 };
+            }
+            if (
+              sql.includes(
+                'SELECT source_system_id, target_system_id, entity_id',
+              )
+            ) {
+              return {
+                rows: [{
+                  source_system_id: 'orders',
+                  target_system_id: 'fulfillment',
+                  entity_id: 'order',
+                  source_polling_run_id: 'poll-source-remote',
+                  target_polling_run_id: 'poll-target-remote',
+                }],
+                affectedRows: 0,
+              };
+            }
+            if (
+              sql.includes('FROM sync_logs') ||
+              sql.includes('FROM sync_bootstrap_outcomes')
+            ) {
+              return { rows: [], affectedRows: 0 };
+            }
+            if (sql.includes('INSERT INTO triggers')) {
+              triggerInserted = true;
+              return { rows: [], affectedRows: 1 };
+            }
+            if (
+              sql.includes('UPDATE sync_bootstrap_runs') &&
+              sql.includes('delivery_status =')
+            ) {
+              deliveryStatus = 'SUCCESS';
+              return { rows: [], affectedRows: 1 };
+            }
+            return {
+              rows: driver === 'postgres'
+                ? postgresSessionRows(sql)
+                : mysqlSessionRows(sql),
+              affectedRows: 0,
+            };
           },
-        },
-      });
+          transaction: async (operation) => operation(session),
+          health: async () => ({ dialect: driver, healthy: true }),
+          close: async () => undefined,
+        };
+        persistence = await openAsyncAppPersistence({
+          driver,
+          connection: `${driver}://bridgekit:secret@db/bridgekit`,
+          session,
+          syncContributions,
+        });
+      }
+      if (driver === 'sqlite') {
+        await persistence.execute(`
+          INSERT INTO systems (id, name, type)
+          VALUES ('orders', 'Orders', 'api'),
+                 ('fulfillment', 'Fulfillment', 'api')
+        `);
+        await persistence.execute(`
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('order', 'Order', '{}')
+        `);
+        await persistence.execute(`
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, completed_at, record_count, status
+          ) VALUES
+            ('poll-source-remote', 'orders', 'order',
+             CURRENT_TIMESTAMP, 0, 'SUCCESS'),
+            ('poll-target-remote', 'fulfillment', 'order',
+             CURRENT_TIMESTAMP, 0, 'SUCCESS')
+        `);
+        await persistence.execute(`
+          INSERT INTO sync_schedules (
+            process_name, source_system, event_type, bootstrap_policy,
+            recurrence, time_zone, enabled, next_due_at,
+            bootstrap_was_enabled
+          ) VALUES (
+            'orders-to-fulfillment', 'orders', 'orders-sync',
+            'required-once', '{"type":"hourly","minute":0}', 'UTC',
+            0, ?, 0
+          )
+        `, [
+          new Date(Date.now() + 60_000).toISOString(),
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, target_polling_run_id,
+            status, schedule_was_enabled
+          ) VALUES (
+            'remote-zero-action', 'orders-to-fulfillment',
+            'orders', 'fulfillment', 'order', 'sync-remote-zero-action',
+            'poll-source-remote', 'poll-target-remote',
+            'AWAITING_ACTIVATION', 0
+          )
+        `);
+      }
       const before = await persistence.sync.inspectBootstrap({
         processName: 'orders-to-fulfillment',
       });

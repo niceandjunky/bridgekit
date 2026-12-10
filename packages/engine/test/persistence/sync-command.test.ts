@@ -69,59 +69,85 @@ describe('Sync persistence commands', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it.each(['postgres', 'mysql', 'mariadb'] as const)(
+  it.each(['sqlite', 'postgres', 'mysql', 'mariadb'] as const)(
     'prioritizes the %s Bootstrap gate over disabled intent',
     async (driver) => {
-      const session: AsyncAppPersistenceSession = {
-        dialect: driver,
-        execute: async (sql) => {
-          if (sql.includes('SELECT * FROM sync_schedules')) {
+      let persistence: Awaited<ReturnType<typeof openAsyncAppPersistence>>;
+      if (driver === 'sqlite') {
+        persistence = await openAsyncAppPersistence({
+          driver,
+          connection: ':memory:',
+        });
+        await persistence.execute(`
+          INSERT INTO sync_schedules (
+            process_name, source_system, event_type, bootstrap_policy,
+            recurrence, time_zone, enabled, next_due_at
+          ) VALUES (
+            'orders-to-fulfillment', 'orders', 'orders-sync',
+            'required-once', '{"type":"hourly","minute":0}', 'UTC', 0,
+            '2026-01-10T11:00:00.000Z'
+          )
+        `);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, sync_run_id, status
+          ) VALUES (
+            'bootstrap-gate', 'orders-to-fulfillment', 'orders',
+            'sync-gate', 'AWAITING_START'
+          )
+        `);
+      } else {
+        const session: AsyncAppPersistenceSession = {
+          dialect: driver,
+          execute: async (sql) => {
+            if (sql.includes('SELECT * FROM sync_schedules')) {
+              return {
+                rows: [{
+                  process_name: 'orders-to-fulfillment',
+                  source_system: 'orders',
+                  event_type: 'orders-sync',
+                  bootstrap_policy: 'required-once',
+                  recurrence: '{"type":"hourly","minute":0}',
+                  time_zone: 'UTC',
+                  enabled: 0,
+                  next_due_at: new Date('2026-01-10T11:00:00.000Z'),
+                  last_occurrence_at: null,
+                  active_run_id: null,
+                  bootstrap_was_enabled: null,
+                  revision: 0,
+                }],
+                affectedRows: 0,
+              };
+            }
+            if (sql.includes('SELECT status FROM sync_bootstrap_runs')) {
+              return {
+                rows: [{ status: 'AWAITING_START' }],
+                affectedRows: 0,
+              };
+            }
+            if (sql.includes('SELECT bootstrap_policy FROM sync_schedules')) {
+              return {
+                rows: [{ bootstrap_policy: 'required-once' }],
+                affectedRows: 0,
+              };
+            }
             return {
-              rows: [{
-                process_name: 'orders-to-fulfillment',
-                source_system: 'orders',
-                event_type: 'orders-sync',
-                bootstrap_policy: 'required-once',
-                recurrence: '{"type":"hourly","minute":0}',
-                time_zone: 'UTC',
-                enabled: 0,
-                next_due_at: new Date('2026-01-10T11:00:00.000Z'),
-                last_occurrence_at: null,
-                active_run_id: null,
-                bootstrap_was_enabled: null,
-                revision: 0,
-              }],
+              rows: driver === 'postgres'
+                ? postgresSessionRows(sql)
+                : mysqlSessionRows(sql),
               affectedRows: 0,
             };
-          }
-          if (sql.includes('SELECT status FROM sync_bootstrap_runs')) {
-            return {
-              rows: [{ status: 'AWAITING_START' }],
-              affectedRows: 0,
-            };
-          }
-          if (sql.includes('SELECT bootstrap_policy FROM sync_schedules')) {
-            return {
-              rows: [{ bootstrap_policy: 'required-once' }],
-              affectedRows: 0,
-            };
-          }
-          return {
-            rows: driver === 'postgres'
-              ? postgresSessionRows(sql)
-              : mysqlSessionRows(sql),
-            affectedRows: 0,
-          };
-        },
-        transaction: async (operation) => operation(session),
-        health: async () => ({ dialect: driver, healthy: true }),
-        close: async () => undefined,
-      };
-      const persistence = await openAsyncAppPersistence({
-        driver,
-        connection: `${driver}://bridgekit:secret@db/bridgekit`,
-        session,
-      });
+          },
+          transaction: async (operation) => operation(session),
+          health: async () => ({ dialect: driver, healthy: true }),
+          close: async () => undefined,
+        };
+        persistence = await openAsyncAppPersistence({
+          driver,
+          connection: `${driver}://bridgekit:secret@db/bridgekit`,
+          session,
+        });
+      }
 
       await expect(persistence.sync.requestManualSyncRun({
         processName: 'orders-to-fulfillment',
