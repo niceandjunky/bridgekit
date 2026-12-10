@@ -299,7 +299,9 @@ export type AsyncPersistenceModule<Module extends object> = {
 
 export interface AsyncAppPersistenceTransaction {
   readonly tar: AsyncPersistenceModule<TarPersistence>;
-  readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
+  readonly sync: AsyncPersistenceModule<
+    SyncPersistenceModule & InternalSyncSchedulePersistence
+  >;
   execute<Row extends Record<string, unknown> = Record<string, unknown>>(
     sql: string,
     parameters?: readonly unknown[],
@@ -678,7 +680,7 @@ interface InternalSyncSchedulePersistence {
   ): SyncPersistenceOccurrenceResult;
 }
 
-interface SetSyncProcessPhaseCommand {
+export interface SetSyncProcessPhaseCommand {
   kind: 'SET_SYNC_PROCESS_PHASE';
   syncRunId: string;
   leaseOwner: string;
@@ -688,7 +690,7 @@ interface SetSyncProcessPhaseCommand {
   reconciliationRunId?: string;
 }
 
-interface CompleteSyncClaimCommand {
+export interface CompleteSyncClaimCommand {
   kind: 'COMPLETE_SYNC_CLAIM';
   syncRunId: string;
   leaseOwner: string;
@@ -3876,7 +3878,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
 class SessionAppPersistenceOperations
 implements AsyncAppPersistenceTransaction {
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
-  public readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
+  public   readonly sync: AsyncPersistenceModule<
+    SyncPersistenceModule & InternalSyncSchedulePersistence
+  >;
 
   public constructor(
     private readonly persistence: AppPersistence,

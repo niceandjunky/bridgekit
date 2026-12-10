@@ -2,6 +2,7 @@
 import type {
   AsyncEntityPersistenceContribution,
   AsyncEntityPersistenceDatabase,
+  AsyncEntityPersistenceSession,
 } from '../contracts/entity-persistence.js';
 import {
   emptyAsyncEntityPersistenceContribution,
@@ -26,7 +27,9 @@ import {
   type SyncObservability,
   type TarPersistence,
 } from './database.js';
-import { migratePostgresAppSchema } from './migrations/postgres-schema.js';
+import {
+  migratePostgresAppSchemaInTransaction,
+} from './migrations/postgres-schema.js';
 import {
   createPostgresSyncPersistence,
   type PostgresSyncPersistenceModule,
@@ -51,8 +54,7 @@ export async function openPostgresAppPersistence(
     syncContributions,
   );
   try {
-    await migratePostgresAppSchema(persistence);
-    await persistence.migrate(entityPersistence, registry);
+    await persistence.initialize(entityPersistence, registry);
     return persistence;
   } catch (error) {
     await persistence.close();
@@ -134,7 +136,22 @@ implements AsyncAppPersistence {
     contribution: AsyncEntityPersistenceContribution,
     registry?: unknown,
   ): Promise<void> {
-    await runAsyncEntityPersistenceMigrations(this, contribution, registry);
+    await this.withPostgresMigrationLock(
+      async () => undefined,
+      contribution,
+      registry,
+    );
+  }
+
+  public async initialize(
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void> {
+    await this.withPostgresMigrationLock(
+      migratePostgresAppSchemaInTransaction,
+      contribution,
+      registry,
+    );
   }
 
   public async checkHealth(): Promise<{
@@ -365,6 +382,26 @@ implements AsyncAppPersistence {
 
   public getSyncObservability(): Promise<SyncObservability> {
     return readPostgresSyncObservability(this);
+  }
+
+  private async withPostgresMigrationLock(
+    migrateEngine: (
+      database: AsyncEntityPersistenceDatabase,
+    ) => Promise<void>,
+    contribution: AsyncEntityPersistenceContribution,
+    registry?: unknown,
+  ): Promise<void> {
+    await this.transaction(async (transaction) => {
+      await transaction.execute(
+        'SELECT pg_advisory_xact_lock(70102, 24024)',
+      );
+      await migrateEngine(transaction);
+      await runAsyncEntityPersistenceMigrations(
+        migrationSession(transaction),
+        contribution,
+        registry,
+      );
+    });
   }
 }
 
@@ -692,6 +729,17 @@ function normalizeParameters(
       ? JSON.stringify(value)
       : value;
   });
+}
+
+function migrationSession(
+  transaction: AsyncAppPersistenceTransaction,
+): AsyncEntityPersistenceSession {
+  return {
+    dialect: 'postgres',
+    execute: (sql, parameters) =>
+      transaction.execute(sql, parameters),
+    transaction: (operation) => operation(transaction),
+  };
 }
 
 class ReadOnlyPostgresSession

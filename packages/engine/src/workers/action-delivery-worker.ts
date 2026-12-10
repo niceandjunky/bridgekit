@@ -5,6 +5,7 @@ import { ActionDelivery } from '../webhooks/action-delivery.js';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import {
   createActionDeliveryDriverRegistry,
+  databaseSystemConnectionSchema,
   systemConnectionAvailabilitySchema,
   systemConnectionsSchema,
   type ActionDeliveryDriverContribution,
@@ -61,7 +62,7 @@ const actionDeliveryWorkerDataSchema = z.object({
   workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
-  appDatabase: z.custom<DatabaseSystemConnection>().optional(),
+  appDatabase: databaseSystemConnectionSchema.optional(),
   databaseSessionModule: z.string().min(1).optional(),
   systemConnections: systemConnectionsSchema,
   mappingSystemIds: z.record(z.string(), z.string()),

@@ -401,16 +401,22 @@ export async function migratePostgresAppSchema(
     await transaction.execute(
       'SELECT pg_advisory_xact_lock(70102, 24024)',
     );
-    await transaction.execute(POSTGRES_APP_SCHEMA);
-    for (const version of POSTGRES_SCHEMA_VERSIONS) {
-      await transaction.execute(`
-        INSERT INTO _schema_version (version)
-        VALUES (?)
-        ON CONFLICT(version) DO NOTHING
-      `, [version]);
-    }
-    await validatePostgresAppSchema(transaction);
+    await migratePostgresAppSchemaInTransaction(transaction);
   });
+}
+
+export async function migratePostgresAppSchemaInTransaction(
+  transaction: AsyncEntityPersistenceDatabase,
+): Promise<void> {
+  await transaction.execute(POSTGRES_APP_SCHEMA);
+  for (const version of POSTGRES_SCHEMA_VERSIONS) {
+    await transaction.execute(`
+      INSERT INTO _schema_version (version)
+      VALUES (?)
+      ON CONFLICT(version) DO NOTHING
+    `, [version]);
+  }
+  await validatePostgresAppSchema(transaction);
 }
 
 async function validatePostgresAppSchema(
@@ -450,6 +456,144 @@ async function validatePostgresAppSchema(
   if (missing.length > 0) {
     throw new Error(
       `PostgreSQL APP schema validation failed; missing ${missing.join(', ')}`,
+    );
+  }
+
+  const expectedColumns: Readonly<Record<string, readonly string[]>> = {
+    triggers: [
+      'id', 'source_system', 'event_type', 'source_id', 'raw_payload',
+      'status', 'processing_started_at', 'processing_attempts',
+      'processing_error',
+    ],
+    actions: [
+      'id', 'transaction_id', 'action_index', 'target_system',
+      'transformed_payload', 'status', 'delivery_attempts',
+      'delivery_started_at', 'delivery_phase', 'dependency_action_indexes',
+    ],
+    results: [
+      'id', 'transaction_id', 'action_index', 'http_status',
+      'response_payload', 'status',
+    ],
+    mappings: [
+      'id', 'entity_id', 'system_id', 'internal_id', 'external_id',
+      'state', 'archived_at',
+    ],
+    sync_runs: [
+      'id', 'process_name', 'phase', 'attempts', 'lease_owner',
+      'lease_expires_at', 'completed_at',
+    ],
+  };
+  const columnRows = (await database.execute<{
+    table_name: string;
+    column_name: string;
+  }>(`
+    SELECT table_name, column_name
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name IN ('triggers', 'actions', 'results', 'mappings',
+                        'sync_runs')
+  `)).rows;
+  for (const [table, columns] of Object.entries(expectedColumns)) {
+    const actualColumns = new Set(
+      columnRows
+        .filter(({ table_name }) => table_name === table)
+        .map(({ column_name }) => column_name),
+    );
+    const missingColumns = columns.filter((column) =>
+      !actualColumns.has(column),
+    );
+    if (missingColumns.length > 0) {
+      throw new Error(
+        `PostgreSQL APP schema validation failed for ${table}; missing ` +
+          missingColumns.join(', '),
+      );
+    }
+  }
+
+  const expectedIndexes = [
+    'idx_actions_status',
+    'idx_action_delivery_attempts_action',
+    'idx_mappings_one_mapped_external_record',
+    'idx_mappings_one_mapped_per_canonical',
+    'idx_polling_runs_snapshot_identity',
+    'idx_sync_runs_active',
+    'idx_sync_bootstrap_waiting_start',
+  ];
+  const indexes = await database.execute<{ indexname: string }>(`
+    SELECT indexname
+    FROM pg_indexes
+    WHERE schemaname = 'public'
+      AND indexname IN (
+        ?, ?, ?, ?, ?, ?, ?
+      )
+  `, expectedIndexes);
+  const actualIndexes = new Set(
+    indexes.rows.map(({ indexname }) => indexname),
+  );
+  const missingIndexes = expectedIndexes.filter((index) =>
+    !actualIndexes.has(index),
+  );
+  if (missingIndexes.length > 0) {
+    throw new Error(
+      'PostgreSQL APP schema validation failed; missing indexes ' +
+        missingIndexes.join(', '),
+    );
+  }
+
+  const foreignKeys = (await database.execute<{
+    table_name: string;
+    column_name: string;
+    foreign_table_name: string;
+  }>(`
+    SELECT
+        usage.table_name,
+        usage.column_name,
+        target.table_name AS foreign_table_name
+    FROM information_schema.referential_constraints AS reference
+    INNER JOIN information_schema.key_column_usage AS usage
+        ON usage.constraint_name = reference.constraint_name
+     AND usage.constraint_schema = reference.constraint_schema
+    INNER JOIN information_schema.constraint_column_usage AS target
+        ON target.constraint_name = reference.unique_constraint_name
+     AND target.constraint_schema = reference.unique_constraint_schema
+    WHERE usage.table_schema = 'public'
+  `)).rows;
+  const expectedForeignKeys = [
+    ['actions', 'transaction_id', 'triggers'],
+    ['action_delivery_attempts', 'action_id', 'actions'],
+    ['mappings', 'entity_id', 'entities'],
+    ['mappings', 'system_id', 'systems'],
+    ['sync_runs', 'process_name', 'sync_schedules'],
+    ['sync_runs', 'trigger_id', 'triggers'],
+  ];
+  const missingForeignKeys = expectedForeignKeys.filter(([table, column,
+    target]) =>
+    !foreignKeys.some((foreignKey) =>
+        foreignKey.table_name === table &&
+        foreignKey.column_name === column &&
+        foreignKey.foreign_table_name === target,
+    ),
+  );
+  if (missingForeignKeys.length > 0) {
+    throw new Error(
+        'PostgreSQL APP schema validation failed; missing foreign keys ' +
+          missingForeignKeys.map((key) => key.join('.')).join(', '),
+    );
+  }
+
+  const history = await database.execute<{ version: number }>(
+    'SELECT version FROM _schema_version',
+  );
+  const appliedVersions = history.rows.map(({ version }) =>
+    Number(version),
+  );
+  const missingVersions = POSTGRES_SCHEMA_VERSIONS.filter((version) =>
+    !appliedVersions.includes(version),
+  );
+  if (missingVersions.length > 0) {
+    throw new Error(
+      'PostgreSQL APP migration history validation failed; missing ' +
+        missingVersions.join(', '),
     );
   }
 }

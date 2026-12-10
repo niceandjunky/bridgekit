@@ -69,6 +69,8 @@ import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import type {
   AsyncAppPersistenceTransaction,
   AsyncPersistenceModule,
+  CompleteSyncClaimCommand,
+  SetSyncProcessPhaseCommand,
   SyncPersistenceContributionsProvider,
 } from './database.js';
 
@@ -980,6 +982,65 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           UPDATE triggers SET status = ? WHERE id = ?
         `, [trigger.trigger_status, transactionId]);
       }
+    });
+  }
+
+  public async advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): Promise<SyncPersistenceOccurrenceResult> {
+    return this.transaction((database) =>
+      advancePostgresSyncProcess(database, input),
+    );
+  }
+
+  public async completeSyncClaim(
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): Promise<SyncPersistenceOccurrenceResult> {
+    return this.transaction(async (database) => {
+      await advancePostgresSyncProcess(database, {
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        phase: 'RECONCILING',
+        pollingRunId: input.pollingRunId,
+        ...(input.leaseFenceAt === undefined
+          ? {}
+          : { leaseFenceAt: input.leaseFenceAt }),
+      });
+      await execute(database, `
+        INSERT INTO reconciliation_runs (
+          id, source_system_id, target_system_id, entity_id,
+          matched_count, unmapped_count, pending_manual_review_count,
+          status, policy_satisfied, completed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(id) DO UPDATE SET
+          matched_count = EXCLUDED.matched_count,
+          unmapped_count = EXCLUDED.unmapped_count,
+          pending_manual_review_count =
+            EXCLUDED.pending_manual_review_count,
+          status = EXCLUDED.status,
+          policy_satisfied = EXCLUDED.policy_satisfied,
+          completed_at = EXCLUDED.completed_at
+      `, [
+        input.reconciliationRunId,
+        input.sourceSystemId,
+        input.targetSystemId,
+        input.entityId,
+        input.result.matchedCount,
+        input.result.unmappedCount,
+        input.result.pendingManualReviewCount,
+        input.result.status,
+        input.result.policySatisfied ? 1 : 0,
+      ]);
+      return advancePostgresSyncProcess(database, {
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        phase: 'ACTIONS_READY',
+        pollingRunId: input.pollingRunId,
+        reconciliationRunId: input.reconciliationRunId,
+        ...(input.leaseFenceAt === undefined
+          ? {}
+          : { leaseFenceAt: input.leaseFenceAt }),
+      });
     });
   }
 
@@ -3437,6 +3498,132 @@ function genericResult(
       durableState,
     }),
   };
+}
+
+async function advancePostgresSyncProcess(
+  database: SyncDatabase,
+  input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+): Promise<SyncPersistenceOccurrenceResult> {
+  const run = await selectOne<{
+    phase: string;
+    lease_owner: string | null;
+    lease_expires_at: string | Date | null;
+  }>(
+    database,
+    `SELECT phase, lease_owner, lease_expires_at
+     FROM sync_runs
+     WHERE id = ? AND completed_at IS NULL
+     FOR UPDATE`,
+    [input.syncRunId],
+  );
+  if (
+    run === undefined ||
+    run.lease_owner !== input.leaseOwner ||
+    (
+      input.leaseFenceAt !== undefined &&
+      (
+        run.lease_expires_at === null ||
+        new Date(run.lease_expires_at).getTime() <=
+          new Date(input.leaseFenceAt).getTime()
+      )
+    )
+  ) {
+    throw new SyncPersistenceCommandError(
+      input.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
+      `Sync Run ${input.syncRunId} has no active lease for ` +
+        input.leaseOwner,
+    );
+  }
+  const allowedPreviousPhases: Readonly<Record<
+    SetSyncProcessPhaseCommand['phase'],
+    readonly string[]
+  >> = {
+    POLLING: ['PENDING_POLL', 'POLLING'],
+    RECONCILING: ['POLLING', 'RECONCILING'],
+    ACTIONS_READY: ['RECONCILING', 'ACTIONS_READY'],
+  };
+  if (!allowedPreviousPhases[input.phase].includes(run.phase)) {
+    throw new SyncPersistenceCommandError(
+      'INVALID_PHASE',
+      `Sync Run ${input.syncRunId} cannot advance from ${run.phase} ` +
+        `to ${input.phase}`,
+    );
+  }
+  if (input.phase === 'RECONCILING') {
+    const polling = await selectOne(
+      database,
+      `SELECT id
+       FROM polling_runs
+       WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
+       LIMIT 1`,
+      [input.pollingRunId ?? '', input.syncRunId],
+    );
+    if (polling === undefined) {
+      throw new SyncPersistenceCommandError(
+        'INVALID_PHASE',
+        `Sync Run ${input.syncRunId} cannot reconcile before a Poll Run ` +
+          'completes',
+      );
+    }
+  }
+  if (input.phase === 'ACTIONS_READY') {
+    const reconciliation = input.pollingRunId === undefined ||
+      input.reconciliationRunId === undefined
+      ? undefined
+      : await selectOne(
+          database,
+          `SELECT reconciliation.id
+           FROM reconciliation_runs AS reconciliation
+           INNER JOIN polling_runs AS polling
+             ON polling.id = ?
+            AND polling.sync_run_id = ?
+            AND polling.status = 'SUCCESS'
+           WHERE reconciliation.id = ?
+             AND reconciliation.source_system_id = polling.system_id
+             AND reconciliation.entity_id = polling.entity_id
+             AND reconciliation.status IN ('SUCCESS', 'PARTIAL')
+             AND reconciliation.completed_at >= polling.completed_at
+           LIMIT 1`,
+          [
+            input.pollingRunId,
+            input.syncRunId,
+            input.reconciliationRunId,
+          ],
+        );
+    if (reconciliation === undefined) {
+      throw new SyncPersistenceCommandError(
+        'INVALID_PHASE',
+        `Sync Run ${input.syncRunId} requires a completed Reconciliation ` +
+          'Run before Actions are ready',
+      );
+    }
+  }
+  const updated = await execute(database, `
+    UPDATE sync_runs
+    SET phase = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND lease_owner = ? AND completed_at IS NULL
+      AND (?::timestamptz IS NULL OR lease_expires_at > ?::timestamptz)
+  `, [
+    input.phase,
+    input.syncRunId,
+    input.leaseOwner,
+    input.leaseFenceAt ?? null,
+    input.leaseFenceAt ?? null,
+  ]);
+  if (updated.affectedRows !== 1) {
+    throw new SyncPersistenceCommandError(
+      input.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
+      `Sync Run ${input.syncRunId} has no active lease for ` +
+        input.leaseOwner,
+    );
+  }
+  return genericResult(
+    'SET_SYNC_PROCESS_PHASE',
+    'SYNC_RUN',
+    input.syncRunId,
+    input.phase,
+    input,
+  );
 }
 
 function digest(value: unknown): string {

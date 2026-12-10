@@ -43,6 +43,9 @@ import { logWorkerInfo } from './worker-logger.js';
 import type {
   DatabaseSystemConnection,
 } from '../contracts/action-delivery-driver.js';
+import {
+  databaseSystemConnectionSchema,
+} from '../contracts/action-delivery-driver.js';
 
 export interface ProcessingWorkerData {
   workerInfoLogsEnabled?: boolean;
@@ -64,7 +67,7 @@ const processingWorkerDataSchema = z.object({
   workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
-  appDatabase: z.custom<DatabaseSystemConnection>().optional(),
+  appDatabase: databaseSystemConnectionSchema.optional(),
   databaseSessionModule: z.string().min(1).optional(),
   processingIntervalSeconds: z.number().int().positive(),
   operationContracts: z.array(serializableActionOperationContractSchema),

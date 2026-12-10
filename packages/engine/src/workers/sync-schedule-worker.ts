@@ -12,6 +12,9 @@ import type {
   DatabaseSystemConnection,
 } from '../contracts/action-delivery-driver.js';
 import {
+  databaseSystemConnectionSchema,
+} from '../contracts/action-delivery-driver.js';
+import {
   syncScheduleDefinitionSchema,
   type SyncClaimProcessResult,
   type SyncRunClaim,
@@ -89,7 +92,7 @@ const syncScheduleWorkerDataSchema = z.object({
   workerInfoLogsEnabled: z.boolean().default(true),
   dbPath: z.string().min(1),
   driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
-  appDatabase: z.custom<DatabaseSystemConnection>().optional(),
+  appDatabase: databaseSystemConnectionSchema.optional(),
   databaseSessionModule: z.string().min(1).optional(),
   schedules: z.array(syncScheduleDefinitionSchema),
   owner: z.string().min(1).optional(),
