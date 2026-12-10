@@ -13,7 +13,7 @@ import {
   type PendingAction,
   type PendingTrigger,
   type StoredResult,
-} from '../persistence/sqlite-tar-repository.js';
+} from '../persistence/app-persistence-contract.js';
 
 export {
   TriggerLogError,

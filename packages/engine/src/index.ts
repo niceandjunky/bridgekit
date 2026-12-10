@@ -197,12 +197,26 @@ export {
   openSyncPersistence,
 } from './persistence/database.js';
 export type {
+  ActionDefinition,
+  AppPersistence,
+  AppPersistenceOptions,
   AsyncAppPersistence,
   AsyncAppPersistenceSession,
+  AsyncAppPersistenceSessionFactory,
   AsyncAppPersistenceTransaction,
   AsyncPersistenceModule,
+  DeliveryAttemptRecord,
   OpenedSyncPersistence,
-} from './persistence/database.js';
+  OpenSyncPersistenceOptions,
+  PendingAction,
+  PendingTrigger,
+  PersistenceRunResult,
+  PersistenceStatement,
+  StoredResult,
+  SyncObservability,
+  SyncPersistenceContributionsProvider,
+  TarPersistence,
+} from './persistence/app-persistence-contract.js';
 
 export {
   requireSyncBootstrapOperatorResult,

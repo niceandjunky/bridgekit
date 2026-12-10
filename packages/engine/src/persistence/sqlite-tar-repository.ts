@@ -8,81 +8,25 @@
 
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
-import type { MappingIntent } from '../contracts/process-reaction.js';
 import type { ActionOperation } from '../contracts/action-operation.js';
+import type { MappingIntent } from '../contracts/process-reaction.js';
+import {
+  TriggerLogError,
+  type ActionDefinition,
+  type DeliveryAttemptRecord,
+  type PendingAction,
+  type PendingTrigger,
+  type StoredResult,
+} from './app-persistence-contract.js';
 
-export class TriggerLogError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'TriggerLogError';
-  }
-}
-
-export interface PendingTrigger {
-  id: string;
-  source_system: string;
-  event_type: string;
-  raw_payload: string;
-  processing_attempts: number;
-}
-
-export interface StoredResult {
-  status: string;
-  http_status: number | null;
-  response_payload: string | null;
-}
-
-export interface ActionDefinition {
-  actionIndex: number;
-  targetSystem: string;
-  transformedPayload: unknown;
-  operation: ActionOperation;
-  targetId?: string;
-  mappingIntent?: MappingIntent;
-  dependencyActionIndexes?: readonly number[];
-}
-
-export interface PendingAction {
-  id: string;
-  transaction_id: string;
-  action_index: number;
-  target_system: string;
-  transformed_payload: string;
-  status: 'PENDING' | 'PROCESSING';
-  idempotency_key: string;
-  operation: ActionOperation;
-  target_id: string | null;
-  mapping_intent: string | null;
-  dependency_action_indexes: string | null;
-  delivery_attempts: number;
-  delivery_phase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
-  delivery_completed_at: string | null;
-  delivery_http_status: number | null;
-  delivery_external_id: string | null;
-  delivery_response_payload: string | null;
-}
-
-export interface DeliveryAttemptRecord {
-  actionId: string;
-  transactionId: string;
-  actionIndex: number;
-  attemptNumber: number;
-  phase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
-  status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
-  ambiguous?: boolean;
-  httpStatus: number | null;
-  responsePayload: unknown;
-  message?: string;
-  idempotencyKey?: string;
-  nextActionStatus: 'PENDING' | 'SUCCESS' | 'FAILED';
-  nextPhase?: 'DELIVERY' | 'MAPPING_PERSISTENCE';
-  deliveryCompleted?: {
-    at: string;
-    httpStatus: number | null;
-    responsePayload: unknown;
-    externalId?: string;
-  };
-}
+export {
+  TriggerLogError,
+  type ActionDefinition,
+  type DeliveryAttemptRecord,
+  type PendingAction,
+  type PendingTrigger,
+  type StoredResult,
+};
 
 export class SqliteTarRepository {
   public listPendingTriggers(

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   openAsyncAppPersistence,
@@ -24,6 +26,65 @@ import {
   openTestAppPersistence,
   openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
+
+describe('dialect-neutral APP Persistence contract boundary', () => {
+  it('loads independently of SQLite and composition', async () => {
+    const contractModule = await import(
+      '../../src/persistence/app-persistence-contract.js'
+    );
+    const contractSource = await readFile(
+      fileURLToPath(new URL(
+        '../../src/persistence/app-persistence-contract.ts',
+        import.meta.url,
+      )),
+      'utf8',
+    );
+
+    expect(contractModule.TriggerLogError).toBeTypeOf('function');
+    expect(contractSource).not.toMatch(/better-sqlite3/u);
+    expect(contractSource).not.toMatch(
+      /from ['"]\.\/(?:database|sqlite-tar-repository)\.js['"]/u,
+    );
+  });
+
+  it('keeps compatibility and dialect adapters on the shared seam',
+    async () => {
+      const source = async (name: string) => readFile(
+        fileURLToPath(new URL(
+          `../../src/persistence/${name}.ts`,
+          import.meta.url,
+        )),
+        'utf8',
+      );
+      const [
+        compatibility,
+        ...implementations
+      ] = await Promise.all([
+        source('database'),
+        source('remote-app-persistence'),
+        source('postgres-app-persistence'),
+        source('mysql-app-persistence'),
+        source('remote-app-persistence-execution'),
+        source('postgres-app-persistence-execution'),
+        source('mysql-app-persistence-execution'),
+        source('postgres-sync-persistence'),
+        source('remote-values'),
+      ]);
+
+      expect(compatibility).toMatch(
+        /from ['"]\.\/app-persistence-contract\.js['"]/u,
+      );
+      for (const adapter of implementations) {
+        expect(adapter).toMatch(
+          /from ['"]\.\/app-persistence-contract\.js['"]/u,
+        );
+        expect(adapter).not.toMatch(/from ['"]\.\/database\.js['"]/u);
+        expect(adapter).not.toMatch(
+          /from ['"]\.\/sqlite-tar-repository\.js['"]/u,
+        );
+      }
+    });
+});
 
 describe.each(['postgres', 'mysql', 'mariadb'] as const)(
   '%s remote APP persistence execution contract',

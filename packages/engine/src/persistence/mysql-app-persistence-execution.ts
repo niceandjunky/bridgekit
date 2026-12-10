@@ -10,7 +10,7 @@ import {
 import type {
   DeliveryAttemptRecord,
   PendingAction,
-} from './sqlite-tar-repository.js';
+} from './app-persistence-contract.js';
 import type {
   RemoteAppPersistenceDialect,
   RemoteAppPersistenceExecution,
