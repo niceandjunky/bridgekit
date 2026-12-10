@@ -11,6 +11,9 @@ import type {
   SyncScheduleDefinition,
 } from './contracts/sync-schedule.js';
 import type { EngineConfiguration } from './engine-configuration.js';
+import {
+  createWorkerAppDatabaseInput,
+} from './workers/worker-app-database.js';
 
 export interface EngineWorkerJob {
   name: string;
@@ -66,14 +69,10 @@ export function createEngineWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           workerInfoLogsEnabled,
-          dbPath: options.appDatabase.connectionString,
-          driver: options.appDatabase.type,
-          ...(options.appDatabase.type === 'sqlite'
-            ? {}
-            : { appDatabase: options.appDatabase }),
-          ...(options.databaseSessionModule === undefined
-            ? {}
-            : { databaseSessionModule: options.databaseSessionModule }),
+          ...createWorkerAppDatabaseInput(
+            options.appDatabase,
+            options.databaseSessionModule,
+          ),
           processingIntervalSeconds: policy.processingIntervalSeconds,
           operationContracts: options.operationContracts,
           triggerProcessingMaxAttempts:
@@ -96,14 +95,10 @@ export function createEngineWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           workerInfoLogsEnabled,
-          dbPath: options.appDatabase.connectionString,
-          driver: options.appDatabase.type,
-          ...(options.appDatabase.type === 'sqlite'
-            ? {}
-            : { appDatabase: options.appDatabase }),
-          ...(options.databaseSessionModule === undefined
-            ? {}
-            : { databaseSessionModule: options.databaseSessionModule }),
+          ...createWorkerAppDatabaseInput(
+            options.appDatabase,
+            options.databaseSessionModule,
+          ),
           systemConnections: options.systemConnections,
           actionDeliveryDriverModules: options.actionDeliveryDriverModules,
           hostContributionModules: options.hostContributionModules,
@@ -129,14 +124,10 @@ export function createEngineWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           workerInfoLogsEnabled,
-          dbPath: options.appDatabase.connectionString,
-          driver: options.appDatabase.type,
-          ...(options.appDatabase.type === 'sqlite'
-            ? {}
-            : { appDatabase: options.appDatabase }),
-          ...(options.databaseSessionModule === undefined
-            ? {}
-            : { databaseSessionModule: options.databaseSessionModule }),
+          ...createWorkerAppDatabaseInput(
+            options.appDatabase,
+            options.databaseSessionModule,
+          ),
           retentionDays: policy.retentionDays,
           syncRetentionDays: policy.syncLogRetentionDays,
         },
@@ -155,14 +146,10 @@ export function createEngineWorkerJobs(
         ...(workerExtension === '.ts' ? { execArgv: ['--import=tsx'] } : {}),
         workerData: {
           workerInfoLogsEnabled,
-          dbPath: options.appDatabase.connectionString,
-          ...(options.appDatabase.type === 'sqlite'
-            ? {}
-            : { appDatabase: options.appDatabase }),
-          ...(options.databaseSessionModule === undefined
-            ? {}
-            : { databaseSessionModule: options.databaseSessionModule }),
-          driver: options.appDatabase.type,
+          ...createWorkerAppDatabaseInput(
+            options.appDatabase,
+            options.databaseSessionModule,
+          ),
           schedules: options.syncSchedules,
           hostContributionModules: options.hostContributionModules,
           systemConnections: options.systemConnections,

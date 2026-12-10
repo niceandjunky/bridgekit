@@ -5,11 +5,9 @@ import { ActionDelivery } from '../webhooks/action-delivery.js';
 import { AppDatabaseClient } from '../webhooks/app-client.js';
 import {
   createActionDeliveryDriverRegistry,
-  databaseSystemConnectionSchema,
   systemConnectionAvailabilitySchema,
   systemConnectionsSchema,
   type ActionDeliveryDriverContribution,
-  type DatabaseSystemConnection,
   type SystemConnectionAvailability,
   type SystemConnections,
 } from '../contracts/action-delivery-driver.js';
@@ -39,13 +37,16 @@ import {
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
 import { logWorkerInfo } from './worker-logger.js';
+import {
+  requiredWorkerAppDatabaseInputSchema,
+  workerAppPersistenceOptions,
+  type WorkerAppDatabaseDriver,
+  type WorkerAppDatabaseInput,
+} from './worker-app-database.js';
 
-export interface ActionDeliveryWorkerData {
+export interface ActionDeliveryWorkerData extends WorkerAppDatabaseInput {
   workerInfoLogsEnabled?: boolean;
-  dbPath: string;
-  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-  appDatabase?: DatabaseSystemConnection;
-  databaseSessionModule?: string;
+  driver: WorkerAppDatabaseDriver;
   systemConnections: SystemConnections;
   actionDeliveryDriverModules: readonly string[];
   hostContributionModules: readonly string[];
@@ -58,12 +59,9 @@ export interface ActionDeliveryWorkerData {
   operationContracts: readonly SerializableActionOperationContract[];
 }
 
-const actionDeliveryWorkerDataSchema = z.object({
+const actionDeliveryWorkerDataSchema =
+  requiredWorkerAppDatabaseInputSchema.extend({
   workerInfoLogsEnabled: z.boolean().default(true),
-  dbPath: z.string().min(1),
-  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']),
-  appDatabase: databaseSystemConnectionSchema.optional(),
-  databaseSessionModule: z.string().min(1).optional(),
   systemConnections: systemConnectionsSchema,
   mappingSystemIds: z.record(z.string(), z.string()),
   registryConfiguration: workerRegistryConfigurationSchema.optional(),
@@ -119,16 +117,13 @@ export async function runActionDeliveryWorker(
   );
   const db = await openAsyncAppPersistence(
     {
-      connection: config.dbPath,
-      driver: config.driver,
+      ...workerAppPersistenceOptions(config),
       entityPersistence: !composed.hasSyncContributions
         ? createAsyncEntityPersistenceContribution({
             mappingSystemIds: config.mappingSystemIds,
           })
         : composed.entityPersistence,
       syncContributions: composed.syncContributions,
-      databaseConfiguration: config.appDatabase,
-      sessionModule: config.databaseSessionModule,
     },
     !composed.hasSyncContributions
       ? undefined

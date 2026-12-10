@@ -20,29 +20,20 @@ import {
 } from '../persistence/database.js';
 import { errorCategory } from '../error-category.js';
 import { logWorkerInfo } from './worker-logger.js';
-import type {
-  DatabaseSystemConnection,
-} from '../contracts/action-delivery-driver.js';
 import {
-  databaseSystemConnectionSchema,
-} from '../contracts/action-delivery-driver.js';
+  workerAppDatabaseInputSchema,
+  workerAppPersistenceOptions,
+  type WorkerAppDatabaseInput,
+} from './worker-app-database.js';
 
-export interface WorkerData {
+export interface WorkerData extends WorkerAppDatabaseInput {
   workerInfoLogsEnabled?: boolean;
-  dbPath: string;
-  driver?: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
-  appDatabase?: DatabaseSystemConnection;
-  databaseSessionModule?: string;
   retentionDays: number;
   syncRetentionDays?: number;
 }
 
-const cleanupWorkerDataSchema = z.object({
+const cleanupWorkerDataSchema = workerAppDatabaseInputSchema.extend({
   workerInfoLogsEnabled: z.boolean().default(true),
-  dbPath: z.string().min(1),
-  driver: z.enum(['sqlite', 'postgres', 'mysql', 'mariadb']).optional(),
-  appDatabase: databaseSystemConnectionSchema.optional(),
-  databaseSessionModule: z.string().min(1).optional(),
   retentionDays: z.number().int().positive(),
   syncRetentionDays: z.number().int().positive().optional(),
 });
@@ -61,12 +52,9 @@ async function runCleanupWorker(configData: WorkerData): Promise<void> {
       workerInfoLogsEnabled,
     );
 
-    const database = await openAsyncAppPersistence({
-      connection: configData.dbPath,
-      driver: configData.driver ?? 'sqlite',
-      databaseConfiguration: configData.appDatabase,
-      sessionModule: configData.databaseSessionModule,
-    });
+    const database = await openAsyncAppPersistence(
+      workerAppPersistenceOptions(configData),
+    );
     db = database;
 
     const syncRetentionDays = configData.syncRetentionDays
