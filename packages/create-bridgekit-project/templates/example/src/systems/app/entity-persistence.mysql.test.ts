@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
+import { existsSync } from 'node:fs';
 import {
   createEngine,
   defineEngineConfiguration,
@@ -8,6 +9,14 @@ import {
 import {
   bridgekitSystemContribution,
 } from '../contribution.js';
+
+const builtContributionModule = new URL(
+  '../../../dist/systems/contribution.js',
+  import.meta.url,
+);
+const contributionModule = existsSync(builtContributionModule)
+  ? builtContributionModule.href
+  : new URL('../contribution.ts', import.meta.url).href;
 
 describe.each(['mysql', 'mariadb'] as const)(
   '%s Client APP migrations',
@@ -42,10 +51,7 @@ describe.each(['mysql', 'mariadb'] as const)(
           },
           systemConnections: {},
           integration: {
-            contributionModule: new URL(
-              '../contribution.ts',
-              import.meta.url,
-            ).href,
+            contributionModule,
             systems: bridgekitSystemContribution.systems,
             mappingSystemIds: bridgekitSystemContribution.mappingSystemIds,
           },
