@@ -219,6 +219,35 @@ function hasDialectSqlBranch(contents: string): boolean {
   return found;
 }
 
+function hasBroadDialectSqlTranslation(contents: string): boolean {
+  const sourceFile = ts.createSourceFile(
+    'persistence.ts',
+    contents,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const dialectSqlShape =
+    /ON CONFLICT|RETURNING\s+id|AUTOINCREMENT|PRAGMA\s+table_info|jsonb_array_elements_text|excluded\\.|INSERT OR IGNORE|::(?:text|integer|bigint|timestamptz|timestamp|double precision)/iu;
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      (
+        node.expression.name.text === 'replace' ||
+        node.expression.name.text === 'replaceAll'
+      ) &&
+      dialectSqlShape.test(node.getText(sourceFile))
+    ) {
+      found = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found;
+}
+
 function collectPrimitiveSyncCommandKinds(
   program: ts.Program,
   checker: ts.TypeChecker,
@@ -612,18 +641,23 @@ describe('architecture boundaries', () => {
       enginePackageSourceRoot,
       'persistence',
     );
-    const sharedPersistenceModules = [
-      'postgres-app-persistence.ts',
-      'postgres-sync-persistence.ts',
-      'remote-app-persistence-execution.ts',
-      'remote-sync-cleanup.ts',
-      'remote-sync-persistence-statements.ts',
-    ];
     const adapterModules = [
       'postgres-app-persistence-execution.ts',
       'mysql-app-persistence-execution.ts',
       'mysql-sync-persistence-statements.ts',
     ];
+    const sharedPersistenceModules = readdirSync(
+      persistenceRoot,
+      { withFileTypes: true },
+    )
+      .filter((entry) =>
+        entry.isFile() &&
+        entry.name.endsWith('.ts') &&
+        !entry.name.endsWith('.test.ts') &&
+        !adapterModules.includes(entry.name) &&
+        entry.name !== 'database.ts' &&
+        entry.name !== 'sqlite-tar-repository.ts')
+      .map((entry) => entry.name);
 
     for (const module of sharedPersistenceModules) {
       const contents = readFileSync(
@@ -634,6 +668,7 @@ describe('architecture boundaries', () => {
         /\b(?:(?:mysql|postgres)Sql|translate(?:\w+)?Sql|rewrite(?:\w+)?Sql)\b/u,
       );
       expect(hasDialectSqlBranch(contents), module).toBe(false);
+      expect(hasBroadDialectSqlTranslation(contents), module).toBe(false);
     }
 
     for (const module of adapterModules) {
@@ -645,6 +680,12 @@ describe('architecture boundaries', () => {
         /\btranslate(?:Postgres|Mysql)(?:App|RemoteRuntime)Sql\b/u,
       );
     }
+
+    expect(hasBroadDialectSqlTranslation(`
+      function adaptRenamedSql(sql: string): string {
+        return sql.replace(/ON CONFLICT/u, 'ON DUPLICATE KEY UPDATE');
+      }
+    `)).toBe(true);
   });
 
   it('pins Baseline to the exact matching Engine version', () => {
