@@ -34,6 +34,7 @@ import {
   selectRemoteAppPersistenceExecution,
   type RemoteAppPersistenceDialect,
   type RemoteAppPersistenceExecution,
+  type RemoteAppPersistenceLogAction,
 } from './remote-app-persistence-execution.js';
 import {
   createPostgresSyncPersistence,
@@ -43,7 +44,7 @@ import {
 export type { RemoteAppPersistenceDialect } from
   './remote-app-persistence-execution.js';
 
-export interface RemoteAppPersistenceOptions {
+interface RemoteAppPersistenceOptions {
   readonly dialect: RemoteAppPersistenceDialect;
   readonly execution?: RemoteAppPersistenceExecution;
   migrateEngine(
@@ -798,14 +799,16 @@ function postgresTarPersistence(
       database,
       executionDatabase,
       execution,
-      transactionId,
-      actionIndex,
-      targetSystem,
-      transformedPayload,
-      operation,
-      targetId,
-      mappingIntent,
-      dependencyActionIndexes,
+      {
+        transactionId,
+        actionIndex,
+        targetSystem,
+        transformedPayload,
+        operation,
+        targetId,
+        mappingIntent,
+        dependencyActionIndexes,
+      },
       dialect,
     ),
     listPendingActions: (staleBefore, limit) => tarOperation(
@@ -1064,41 +1067,25 @@ async function logRemoteAction(
   legacyDatabase: AsyncEntityPersistenceDatabase,
   executionDatabase: AsyncEntityPersistenceDatabase,
   execution: RemoteAppPersistenceExecution | undefined,
-  transactionId: string,
-  actionIndex: number,
-  targetSystem: string,
-  transformedPayload: unknown,
-  operation?: ActionDefinition['operation'],
-  targetId?: string,
-  mappingIntent?: ActionDefinition['mappingIntent'],
-  dependencyActionIndexes?: readonly number[],
+  action: RemoteAppPersistenceLogAction,
   dialect: RemoteAppPersistenceDialect = 'postgres',
 ): Promise<string> {
   if (execution === undefined) {
     return logPostgresAction(
       legacyDatabase,
-      transactionId,
-      actionIndex,
-      targetSystem,
-      transformedPayload,
-      operation,
-      targetId,
-      mappingIntent,
-      dependencyActionIndexes,
+      action.transactionId,
+      action.actionIndex,
+      action.targetSystem,
+      action.transformedPayload,
+      action.operation,
+      action.targetId,
+      action.mappingIntent,
+      action.dependencyActionIndexes,
       dialect,
     );
   }
   try {
-    return await execution.logAction(executionDatabase, {
-      transactionId,
-      actionIndex,
-      targetSystem,
-      transformedPayload,
-      operation,
-      targetId,
-      mappingIntent,
-      dependencyActionIndexes,
-    });
+    return await execution.logAction(executionDatabase, action);
   } catch (error) {
     if (error instanceof TriggerLogError) throw error;
     throw new TriggerLogError(

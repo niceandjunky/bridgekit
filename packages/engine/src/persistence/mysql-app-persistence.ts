@@ -13,7 +13,6 @@ import type {
 import {
   PostgresAppPersistence,
   type RemoteAppPersistenceDialect,
-  type RemoteAppPersistenceOptions,
 } from './postgres-app-persistence.js';
 import {
   migrateMysqlAppSchemaInTransaction,
@@ -74,7 +73,7 @@ export function openReadOnlyMysqlAppPersistence(
 
 function mysqlPersistenceOptions(
   dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
-): RemoteAppPersistenceOptions {
+) {
   return {
     dialect,
     execution: selectRemoteAppPersistenceExecution(dialect),
