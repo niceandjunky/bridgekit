@@ -10,8 +10,10 @@ import type {
   SyncPersistenceModule,
   SyncPersistenceOccurrenceResult,
 } from '../contracts/sync-persistence.js';
-import type { DatabaseSystemConnection } from
-  '../contracts/action-delivery-driver.js';
+import type {
+  DatabaseConnectionType,
+  DatabaseSystemConnection,
+} from '../contracts/action-delivery-driver.js';
 import type { ActionOperation } from '../contracts/action-operation.js';
 import type { MappingIntent } from '../contracts/process-reaction.js';
 
@@ -21,6 +23,8 @@ export class TriggerLogError extends Error {
     this.name = 'TriggerLogError';
   }
 }
+
+export type DatabaseDialect = DatabaseConnectionType;
 
 export interface PendingTrigger {
   id: string;
@@ -295,7 +299,7 @@ export interface AppPersistence {
 
 export interface AsyncAppPersistenceSession
   extends AsyncEntityPersistenceDatabase {
-  readonly dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  readonly dialect: DatabaseDialect;
   transaction<Result>(
     operation: (
       transaction: AsyncEntityPersistenceDatabase,
@@ -307,7 +311,7 @@ export interface AsyncAppPersistenceSession
     ) => Promise<Result>,
   ): Promise<Result>;
   health(): Promise<{
-    dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+    dialect: DatabaseDialect;
     healthy: true;
   }>;
   close(): Promise<void>;
@@ -402,7 +406,7 @@ export type AsyncAppPersistenceSessionFactory = (
 ) => Promise<AsyncAppPersistenceSession>;
 
 export interface AppPersistenceOptions {
-  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  driver: DatabaseDialect;
   connection: string;
   entityPersistence?: AsyncEntityPersistenceContribution;
   syncContributions?: SyncPersistenceContributionsProvider;
@@ -420,7 +424,7 @@ export type OpenedSyncPersistence =
     });
 
 export interface OpenSyncPersistenceOptions {
-  driver: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
+  driver: DatabaseDialect;
   connection: string;
   entityPersistence?: AsyncEntityPersistenceContribution;
   readonly?: boolean;

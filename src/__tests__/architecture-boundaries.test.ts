@@ -630,6 +630,49 @@ describe('launch contracts', () => {
 });
 
 describe('architecture boundaries', () => {
+  it('keeps APP persistence contracts dialect-neutral', () => {
+    const persistenceRoot = path.join(
+      enginePackageSourceRoot,
+      'persistence',
+    );
+    const contractSource = readFileSync(
+      path.join(persistenceRoot, 'app-persistence-contract.ts'),
+      'utf8',
+    );
+    const implementations = [
+      'remote-app-persistence.ts',
+      'postgres-app-persistence.ts',
+      'mysql-app-persistence.ts',
+      'remote-app-persistence-execution.ts',
+      'postgres-app-persistence-execution.ts',
+      'mysql-app-persistence-execution.ts',
+      'postgres-sync-persistence.ts',
+      'remote-values.ts',
+    ];
+
+    expect(contractSource).not.toMatch(/better-sqlite3/u);
+    expect(contractSource).not.toMatch(
+      /from ['"]\.\/(?:database|sqlite-tar-repository)\.js['"]/u,
+    );
+    expect(readFileSync(
+      path.join(persistenceRoot, 'database.ts'),
+      'utf8',
+    )).toMatch(/from ['"]\.\/app-persistence-contract\.js['"]/u);
+
+    for (const implementation of implementations) {
+      const source = readFileSync(
+        path.join(persistenceRoot, implementation),
+        'utf8',
+      );
+      expect(source, implementation).toMatch(
+        /from ['"]\.\/app-persistence-contract\.js['"]/u,
+      );
+      expect(source, implementation).not.toMatch(
+        /from ['"]\.\/(?:database|sqlite-tar-repository)\.js['"]/u,
+      );
+    }
+  });
+
   it('keeps broad SQL translation out of shared APP and Sync persistence', () => {
     const persistenceRoot = path.join(
       enginePackageSourceRoot,
