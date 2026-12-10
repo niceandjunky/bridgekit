@@ -6,7 +6,6 @@
  * Handles idempotency keys to ensure transactional integrity.
  */
 
-import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import type { ActionOperation } from '../contracts/action-operation.js';
 import type { MappingIntent } from '../contracts/process-reaction.js';
@@ -18,6 +17,7 @@ import {
   type PendingTrigger,
   type StoredResult,
 } from './app-persistence-contract.js';
+import type { SqliteDatabase } from './sqlite-app-persistence.js';
 
 export {
   TriggerLogError,
@@ -30,7 +30,7 @@ export {
 
 export class SqliteTarRepository {
   public listPendingTriggers(
-    db: Database.Database,
+    db: SqliteDatabase,
     staleBefore: string,
     limit: number,
   ): PendingTrigger[] {
@@ -51,7 +51,7 @@ export class SqliteTarRepository {
   }
 
   public loadResult(
-    db: Database.Database,
+    db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
   ): StoredResult | undefined {
@@ -69,7 +69,7 @@ export class SqliteTarRepository {
   }
 
   public logActionSet(
-    db: Database.Database,
+    db: SqliteDatabase,
     transactionId: string,
     actions: readonly ActionDefinition[],
   ): void {
@@ -102,7 +102,7 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   logTrigger(
-    db: Database.Database,
+    db: SqliteDatabase,
     transactionId: string,
     sourceSystem: string,
     eventType: string,
@@ -145,7 +145,7 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   logAction(
-    db: Database.Database,
+    db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
     targetSystem: string,
@@ -199,7 +199,7 @@ export class SqliteTarRepository {
   }
 
   public listPendingActions(
-      db: Database.Database,
+      db: SqliteDatabase,
       staleBefore: string,
       limit: number,
     ): PendingAction[] {
@@ -228,7 +228,7 @@ export class SqliteTarRepository {
   }
 
   public claimAction(
-      db: Database.Database,
+      db: SqliteDatabase,
       actionId: string,
       staleBefore = '',
     ): boolean {
@@ -268,7 +268,7 @@ export class SqliteTarRepository {
   }
 
   public loadAction(
-      db: Database.Database,
+      db: SqliteDatabase,
       actionId: string,
     ): PendingAction | undefined {
       return db.prepare(`
@@ -284,7 +284,7 @@ export class SqliteTarRepository {
   }
 
   public recordDeliveryAttempt(
-      db: Database.Database,
+      db: SqliteDatabase,
       record: DeliveryAttemptRecord,
     ): void {
       const message = record.message ?? null;
@@ -348,7 +348,7 @@ export class SqliteTarRepository {
   }
 
   public markActionDeliveryExhausted(
-    db: Database.Database,
+    db: SqliteDatabase,
     action: PendingAction,
   ): void {
     const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
@@ -385,7 +385,7 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   logResult(
-    db: Database.Database,
+    db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
     httpStatus: number | null,
@@ -430,7 +430,7 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   updateActionStatus(
-    db: Database.Database,
+    db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
     status: 'PENDING' | 'FAILED' | 'PROCESSING' | 'SUCCESS'
@@ -453,7 +453,7 @@ export class SqliteTarRepository {
    * @returns true if this caller won the claim
    * @throws TriggerLogError on database errors
    */
-  claimTrigger(db: Database.Database, transactionId: string, staleBefore?: string): boolean {
+  claimTrigger(db: SqliteDatabase, transactionId: string, staleBefore?: string): boolean {
     try {
       const result = db
         .prepare(`
@@ -483,7 +483,7 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   updateTriggerStatus(
-    db: Database.Database,
+    db: SqliteDatabase,
     transactionId: string,
     status: 'pending' | 'processing' | 'processed' | 'failed',
     error?: string,
