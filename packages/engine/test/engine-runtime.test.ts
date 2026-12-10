@@ -93,4 +93,3 @@ describe('Engine package lifecycle', () => {
     expect(engine.configuration.appDatabase.type).toBe('postgres');
   });
 });
-

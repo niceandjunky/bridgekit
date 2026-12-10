@@ -647,6 +647,7 @@ async function validatePostgresAppSchema(
   `)).rows;
   const expectedForeignKeys = [
     ['actions', 'transaction_id', 'triggers'],
+    ['results', 'transaction_id', 'triggers'],
     ['action_delivery_attempts', 'action_id', 'actions'],
     ['mappings', 'entity_id', 'entities'],
     ['mappings', 'system_id', 'systems'],

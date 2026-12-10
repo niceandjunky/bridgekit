@@ -305,4 +305,3 @@ describe('PostgreSQL APP persistence contract', () => {
     expect(session.close).toHaveBeenCalledOnce();
   });
 });
-
