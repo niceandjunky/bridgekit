@@ -204,6 +204,10 @@ export function mysqlSql(sql: string): string {
     .replace(
       /\bTIMESTAMP\b/giu,
       'DATETIME(6)',
+    )
+    .replace(
+      /\bDEFAULT CURRENT_TIMESTAMP(?!\s*\()/giu,
+      'DEFAULT CURRENT_TIMESTAMP(6)',
     );
 
   if (
