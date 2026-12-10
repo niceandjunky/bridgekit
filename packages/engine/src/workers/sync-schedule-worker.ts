@@ -5,9 +5,14 @@ import { randomUUID } from 'crypto';
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
 import {
+  systemConnectionAvailabilitySchema,
   systemConnectionsSchema,
 } from '../contracts/action-delivery-driver.js';
-import type { SystemConnections } from '../contracts/action-delivery-driver.js';
+import type {
+  SystemConnectionAvailability,
+  SystemConnectionRuntimeContext,
+  SystemConnections,
+} from '../contracts/action-delivery-driver.js';
 import {
   syncScheduleDefinitionSchema,
   type SyncClaimProcessResult,
@@ -39,6 +44,12 @@ import {
   workerAppPersistenceOptions,
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
+import {
+  closeExternalSystemConnections,
+  externalDatabaseSessions,
+  initializeExternalSystemConnections,
+  type ExternalSystemConnectionState,
+} from '../external-system-connections.js';
 
 type ScheduleWorkerLogger = Pick<Console, 'info' | 'error'>;
 type ScheduleWorkerService = Pick<
@@ -77,6 +88,9 @@ export interface SyncScheduleWorkerData extends WorkerAppDatabaseInput {
   owner?: string;
   leaseDurationMs?: number;
   systemConnections?: SystemConnections;
+  systemConnectionAvailability?: SystemConnectionAvailability;
+  externalDatabaseSessionModule?: string;
+  mockOutbound?: boolean;
   bootstrapProcessModule?: string;
   syncProcessModule?: string;
   registryConfiguration?: RegistryConfiguration;
@@ -89,6 +103,10 @@ const syncScheduleWorkerDataSchema = workerAppDatabaseInputSchema.extend({
   owner: z.string().min(1).optional(),
   leaseDurationMs: z.number().int().positive().optional(),
   systemConnections: systemConnectionsSchema.optional(),
+  systemConnectionAvailability:
+    systemConnectionAvailabilitySchema.default({}),
+  externalDatabaseSessionModule: z.string().min(1).optional(),
+  mockOutbound: z.boolean().default(false),
   bootstrapProcessModule: z.string().min(1).optional(),
   syncProcessModule: z.string().min(1).optional(),
   registryConfiguration: workerRegistryConfigurationSchema.optional(),
@@ -215,6 +233,8 @@ export async function runSyncScheduleWorker(
   input?: SyncScheduleWorkerData,
 ): Promise<number> {
   let database: AsyncAppPersistence | undefined;
+  let connections:
+    Readonly<Record<string, ExternalSystemConnectionState>> = {};
   try {
     const data = input === undefined
       ? undefined
@@ -243,6 +263,20 @@ export async function runSyncScheduleWorker(
       entityPersistence: composed.entityPersistence,
       syncContributions: composed.syncContributions,
     }, createContractRegistry(composed.registryConfiguration));
+    if (data?.mockOutbound === true) {
+      return 0;
+    }
+    connections = await initializeExternalSystemConnections(
+      data?.systemConnections ?? {},
+      {
+        mockOutbound: false,
+        sessionModule: data?.externalDatabaseSessionModule,
+        availability: data?.systemConnectionAvailability,
+      },
+    );
+    const runtimeContext: SystemConnectionRuntimeContext = {
+      databaseSessions: externalDatabaseSessions(connections),
+    };
     const processBootstrap =
       data?.systemConnections === undefined ||
       data.bootstrapProcessModule === undefined
@@ -251,6 +285,7 @@ export async function runSyncScheduleWorker(
             data.bootstrapProcessModule,
             database,
             data.systemConnections,
+            runtimeContext,
           );
     const processClaim =
       data?.systemConnections === undefined ||
@@ -260,6 +295,7 @@ export async function runSyncScheduleWorker(
             data.syncProcessModule,
             database,
             data.systemConnections,
+            runtimeContext,
           );
     return await new SyncScheduleWorker(
       new AsyncSyncScheduleService(database),
@@ -287,7 +323,11 @@ export async function runSyncScheduleWorker(
     }
     return 0;
   } finally {
-    await database?.close();
+    try {
+      await closeExternalSystemConnections(connections);
+    } finally {
+      await database?.close();
+    }
   }
 }
 
@@ -295,6 +335,7 @@ async function loadClaimProcessor(
   moduleReference: string,
   persistence: AsyncAppPersistence,
   connections: SystemConnections,
+  runtimeContext: SystemConnectionRuntimeContext,
 ): Promise<SyncScheduleWorkerOptions['processClaim']> {
   const imported: Record<string, unknown> = await import(moduleReference);
   if (typeof imported.processSyncClaim !== 'function') {
@@ -308,15 +349,17 @@ async function loadClaimProcessor(
     connections: SystemConnections,
     claim: SyncRunClaim,
     signal: AbortSignal,
+    runtimeContext: SystemConnectionRuntimeContext,
   ) => Promise<SyncClaimProcessResult | undefined>;
   return (claim, signal) =>
-    processor(persistence, connections, claim, signal);
+    processor(persistence, connections, claim, signal, runtimeContext);
 }
 
 async function loadBootstrapProcessor(
   moduleReference: string,
   persistence: AsyncAppPersistence,
   connections: SystemConnections,
+  runtimeContext: SystemConnectionRuntimeContext,
 ): Promise<SyncScheduleWorkerOptions['processBootstrap']> {
   const imported: Record<string, unknown> = await import(moduleReference);
   if (typeof imported.processSyncBootstrap !== 'function') {
@@ -329,9 +372,10 @@ async function loadBootstrapProcessor(
     persistence: AsyncAppPersistence,
     connections: SystemConnections,
     processName: string,
+    runtimeContext: SystemConnectionRuntimeContext,
   ) => Promise<void>;
   return (processName) =>
-    processor(persistence, connections, processName);
+    processor(persistence, connections, processName, runtimeContext);
 }
 
 if (parentPort) {

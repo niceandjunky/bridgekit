@@ -85,6 +85,274 @@ afterEach(() => {
 });
 
 describe('runActionDeliveryWorker', () => {
+  it('passes a normalized Database Session to a database Driver and closes it', async () => {
+    seedPendingDestinationAction();
+    const databaseSessionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        let closed = false;
+        export function isClosed() {
+          return closed;
+        }
+        export async function createDatabaseAdapter(connection) {
+          if (connection.type !== 'postgres') {
+            throw new Error('expected the canonical postgres connection type');
+          }
+          return {
+            dialect: 'postgres',
+            async execute(sql, parameters) {
+              return {
+                rows: [{ id: parameters[0] }],
+                affectedRows: 1
+              };
+            },
+            async transaction(operation) {
+              return operation(this);
+            },
+            async health() {
+              return { dialect: 'postgres', healthy: true };
+            },
+            async close() {
+              closed = true;
+            }
+          };
+        }
+      `)
+    }`;
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          drivers: [{
+            name: 'destination-postgres',
+            system: 'destination',
+            connectionType: 'postgres',
+            requiredRuntimeConfiguration: ['connectionString'],
+            factory({ connection, databaseSession }) {
+              if (connection.type !== 'postgres') {
+                throw new Error('expected a postgres connection');
+              }
+              if (
+                databaseSession === undefined ||
+                databaseSession.dialect !== 'postgres'
+              ) {
+                throw new Error('expected a normalized Database Session');
+              }
+              return {
+                async deliver(request) {
+                  const result = await databaseSession.execute(
+                    'INSERT INTO client_profiles (id) VALUES (?)',
+                    [request.idempotencyKey]
+                  );
+                  return {
+                    status: 'success',
+                    externalId: String(result.rows[0].id)
+                  };
+                }
+              };
+            }
+          }]
+        };
+      `)
+    }`;
+
+    await expect(runActionDeliveryWorker(workerData({
+      externalDatabaseSessionModule: databaseSessionModule,
+      systemConnections: {
+        destination: {
+          type: 'postgresql',
+          connectionString:
+            'postgresql://bridgekit:secret@destination.example.test/bridgekit',
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+      },
+      actionDeliveryDriverModules: [contributionModule],
+      mockOutbound: false,
+      systemConnectionAvailability: {
+        destination: { status: 'connected' },
+      },
+    }))).resolves.toBe(1);
+
+    const sessionModule = await import(databaseSessionModule) as {
+      isClosed(): boolean;
+    };
+    expect(sessionModule.isClosed()).toBe(true);
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT delivery_external_id, status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get('transaction-1')).toEqual({
+      delivery_external_id: 'transaction-1#0',
+      status: 'SUCCESS',
+    });
+    resultDb.close();
+  });
+
+  it('records an unavailable database connection as an explicit Result', async () => {
+    seedPendingDestinationAction();
+    const databaseSessionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        let closed = false;
+        export function isClosed() {
+          return closed;
+        }
+        export async function createDatabaseAdapter() {
+          return {
+            dialect: 'mysql',
+            async execute() {
+              return { rows: [], affectedRows: 0 };
+            },
+            async transaction(operation) {
+              return operation(this);
+            },
+            async health() {
+              throw new Error('destination database is temporarily unavailable');
+            },
+            async close() {
+              closed = true;
+            }
+          };
+        }
+      `)
+    }`;
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          drivers: [{
+            name: 'destination-mysql',
+            system: 'destination',
+            connectionType: 'mysql',
+            requiredRuntimeConfiguration: ['connectionString'],
+            factory() {
+              throw new Error('unavailable Driver factory must not run');
+            }
+          }]
+        };
+      `)
+    }`;
+
+    await expect(runActionDeliveryWorker(workerData({
+      externalDatabaseSessionModule: databaseSessionModule,
+      systemConnections: {
+        destination: {
+          type: 'mysql',
+          connectionString:
+            'mysql://bridgekit:secret@destination.example.test/bridgekit',
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+      },
+      actionDeliveryDriverModules: [contributionModule],
+      mockOutbound: false,
+      systemConnectionAvailability: {
+        destination: { status: 'connected' },
+      },
+    }))).resolves.toBe(1);
+
+    const sessionModule = await import(databaseSessionModule) as {
+      isClosed(): boolean;
+    };
+    expect(sessionModule.isClosed()).toBe(true);
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT status, message
+      FROM results
+      WHERE transaction_id = ?
+    `).get('transaction-1')).toEqual({
+      status: 'FAILED',
+      message:
+        'DELIVERY: System Connection destination is unavailable: ' +
+        'destination database is temporarily unavailable',
+    });
+    resultDb.close();
+  });
+
+  it('does not open a database socket in Mock Outbound Mode', async () => {
+    seedPendingDestinationAction();
+    const databaseSessionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export async function createDatabaseAdapter() {
+          throw new Error('Mock Outbound Mode opened a database socket');
+        }
+      `)
+    }`;
+    const contributionModule = `data:text/javascript,${
+      encodeURIComponent(`
+        export default {
+          drivers: [{
+            name: 'destination-postgres',
+            system: 'destination',
+            connectionType: 'postgres',
+            requiredRuntimeConfiguration: ['connectionString'],
+            factory({ databaseSession, mockOutbound }) {
+              if (!mockOutbound || databaseSession !== undefined) {
+                throw new Error('expected an adapter-free mock factory context');
+              }
+              return {
+                async deliver() {
+                  return {
+                    status: 'success',
+                    externalId: 'mock-destination-1'
+                  };
+                }
+              };
+            }
+          }]
+        };
+      `)
+    }`;
+
+    await expect(runActionDeliveryWorker(workerData({
+      externalDatabaseSessionModule: databaseSessionModule,
+      systemConnections: {
+        destination: {
+          type: 'postgres',
+          connectionString:
+            'postgres://bridgekit:secret@destination.example.test/bridgekit',
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+      },
+      actionDeliveryDriverModules: [contributionModule],
+      mockOutbound: true,
+      systemConnectionAvailability: {
+        destination: { status: 'connected' },
+      },
+    }))).resolves.toBe(1);
+
+    const resultDb = initializeDatabase(testDbPath);
+    expect(resultDb.prepare(`
+      SELECT delivery_external_id, status
+      FROM actions
+      WHERE transaction_id = ?
+    `).get('transaction-1')).toEqual({
+      delivery_external_id: 'mock-destination-1',
+      status: 'SUCCESS',
+    });
+    resultDb.close();
+  });
+
   it('accepts remote database System Connections and TLS policy in worker data', async () => {
     initializeDatabase(testDbPath).close();
     const contributionModule = `data:text/javascript,${

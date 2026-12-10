@@ -62,8 +62,8 @@ export async function main(
     },
     hmacVerify: parsedEnvironment.HMAC_VERIFY === 'true',
     syncSchedules: options.syncSchedules ?? bridgekitSyncSchedules,
-    appDatabaseSessionFactory: createDatabaseAdapter,
-    appDatabaseSessionModule: '@niceandjunky/bridgekit-baseline',
+    databaseSessionFactory: createDatabaseAdapter,
+    databaseSessionModule: '@niceandjunky/bridgekit-baseline',
   });
   let removeSignalHandlers = (): void => {};
 

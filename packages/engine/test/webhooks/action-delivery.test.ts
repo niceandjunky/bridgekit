@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import {
+  createDatabaseAdapter,
+} from '@niceandjunky/bridgekit-baseline';
 import { ActionOperationRegistry } from '../../src/contracts/action-operation.js';
 import {
   initializeDatabase,
@@ -640,6 +643,10 @@ describe('ActionDelivery', () => {
         email: 'avery@example.test',
       },
     });
+    const databaseSession = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString,
+    });
 
     try {
       await new ActionDelivery(db, {
@@ -654,6 +661,8 @@ describe('ActionDelivery', () => {
               connectionString,
             },
           },
+          false,
+          { destination: databaseSession },
         ),
       }).processPending();
 
@@ -674,6 +683,7 @@ describe('ActionDelivery', () => {
         message: null,
       });
     } finally {
+      await databaseSession.close();
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });

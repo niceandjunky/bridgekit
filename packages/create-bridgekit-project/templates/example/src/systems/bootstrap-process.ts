@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   AsyncAppPersistence,
+  DatabaseAdapterSession,
   SyncPersistenceConnection,
   SyncPersistenceContributionContext,
   SyncBootstrapRefreshProcess,
+  SystemConnectionRuntimeContext,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
@@ -13,6 +15,10 @@ import { runEmployeeBootstrap } from './app/sync/employee-bootstrap.js';
 import {
   getPersonEmployeeRegistry,
 } from './contracts/person-employee.registry.js';
+import {
+  requireSystemDatabaseSession,
+  withSystemDatabaseSessions,
+} from './system-database-sessions.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
 
@@ -22,83 +28,114 @@ export async function processSyncBootstrap(
     | Pick<AsyncAppPersistence, 'sync'>,
   connections: SystemConnections,
   processName = PROCESS_NAME,
+  runtimeContext?: SystemConnectionRuntimeContext,
 ): Promise<void> {
   if (processName !== PROCESS_NAME) return;
-  const previous = await database.sync.getLatestBootstrapRun(
-    processName,
+  await withSystemDatabaseSessions(
+    connections,
+    runtimeContext?.databaseSessions,
+    async (sessions) => {
+      const previous = await database.sync.getLatestBootstrapRun(
+        processName,
+      );
+      const hr = connections.hr;
+      const learning = connections.learning;
+      if (hr === undefined || learning === undefined) return;
+      if (hr.type !== 'sqlite') {
+        throw new Error(
+          'hr-employees-learning Bootstrap requires a sqlite HR source',
+        );
+      }
+
+      await runEmployeeBootstrap({
+        appDatabase: database,
+        hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(
+          requireSystemDatabaseSession(sessions, 'hr', hr),
+        ),
+        learningEmployeeSource:
+          learning.type === 'api'
+            ? new HttpLearningEmployeeSource({
+                baseUrl: learning.apiUrl,
+                token: learning.apiToken,
+              })
+            : new SqliteLearningEmployeeSnapshotSource(
+                requireSystemDatabaseSession(
+                  sessions,
+                  'learning',
+                  learning,
+                ),
+              ),
+        ...(previous === undefined
+          ? {}
+          : {
+              bootstrapRunId: previous.id,
+              syncRunId: previous.syncRunId,
+            }),
+        skipWhenIneligible: true,
+        allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
+      });
+    },
   );
-
-  const hr = connections.hr;
-  const learning = connections.learning;
-  if (hr === undefined || learning === undefined) return;
-  if (hr.type !== 'sqlite') {
-    throw new Error(
-      'hr-employees-learning Bootstrap requires a sqlite HR source',
-    );
-  }
-
-  await runEmployeeBootstrap({
-    appDatabase: database,
-    hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(hr.connectionString),
-    learningEmployeeSource:
-      learning.type === 'api'
-        ? new HttpLearningEmployeeSource({
-            baseUrl: learning.apiUrl,
-            token: learning.apiToken,
-          })
-        : new SqliteLearningEmployeeSnapshotSource(
-            learning.connectionString,
-          ),
-    ...(previous === undefined
-      ? {}
-      : {
-          bootstrapRunId: previous.id,
-          syncRunId: previous.syncRunId,
-        }),
-    skipWhenIneligible: true,
-    allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
-  });
 }
 
 export function createSyncBootstrapRefreshProcess(
   context: SyncPersistenceContributionContext,
   connections: SystemConnections,
+  options: { mockOutbound?: boolean } = {},
 ): SyncBootstrapRefreshProcess {
   return {
     processName: PROCESS_NAME,
     refresh: async (input) => {
-      const snapshotSources = input.snapshot === 'source'
-        ? {
-            refreshSnapshot: 'source' as const,
-            hrEmployeeSource: createHrEmployeeSource(connections),
-          }
-        : {
-            refreshSnapshot: 'target' as const,
-            learningEmployeeSource: createLearningEmployeeSource(connections),
+      if (options.mockOutbound === true) {
+        throw new Error(
+          'External bootstrap refresh is disabled in Mock Outbound Mode',
+        );
+      }
+      return withSystemDatabaseSessions(
+        connections,
+        undefined,
+        async (sessions) => {
+          const snapshotSources = input.snapshot === 'source'
+            ? {
+                refreshSnapshot: 'source' as const,
+                hrEmployeeSource: createHrEmployeeSource(
+                  connections,
+                  sessions,
+                ),
+              }
+            : {
+                refreshSnapshot: 'target' as const,
+                learningEmployeeSource: createLearningEmployeeSource(
+                  connections,
+                  sessions,
+                ),
+              };
+          const inspection = await context.sync.inspectBootstrap({
+            processName: PROCESS_NAME,
+            bootstrapRunId: input.bootstrapRunId,
+          });
+          const report = await runEmployeeBootstrap({
+            appDatabase: context,
+            contractRegistry: getPersonEmployeeRegistry(),
+            processName: PROCESS_NAME,
+            bootstrapRunId: input.bootstrapRunId,
+            deferBootstrapLifecycle: true,
+            allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
+            ...snapshotSources,
+          });
+          return {
+            ...report,
+            syncRunId: inspection.syncRunId,
           };
-      const inspection = await context.sync.inspectBootstrap({
-        processName: PROCESS_NAME,
-        bootstrapRunId: input.bootstrapRunId,
-      });
-      const report = await runEmployeeBootstrap({
-        appDatabase: context,
-        contractRegistry: getPersonEmployeeRegistry(),
-        processName: PROCESS_NAME,
-        bootstrapRunId: input.bootstrapRunId,
-        deferBootstrapLifecycle: true,
-        allowEmptySnapshot: process.env.MOCK_OUTBOUND === 'true',
-        ...snapshotSources,
-      });
-      return {
-        ...report,
-        syncRunId: inspection.syncRunId,
-      };
+        },
+      );
     },
   };
 }
 
 function createHrEmployeeSource(
   connections: SystemConnections,
+  sessions: Readonly<Record<string, DatabaseAdapterSession>>,
 ): SqliteHrEmployeeSnapshotSource {
   const hr = connections.hr;
   if (hr === undefined) {
@@ -111,11 +148,14 @@ function createHrEmployeeSource(
       'hr-employees-learning source refresh requires a sqlite HR source',
     );
   }
-  return new SqliteHrEmployeeSnapshotSource(hr.connectionString);
+  return new SqliteHrEmployeeSnapshotSource(
+    requireSystemDatabaseSession(sessions, 'hr', hr),
+  );
 }
 
 function createLearningEmployeeSource(
   connections: SystemConnections,
+  sessions: Readonly<Record<string, DatabaseAdapterSession>>,
 ) {
   const learning = connections.learning;
   if (learning === undefined) {
@@ -129,6 +169,6 @@ function createLearningEmployeeSource(
         token: learning.apiToken,
       })
     : new SqliteLearningEmployeeSnapshotSource(
-        learning.connectionString,
+        requireSystemDatabaseSession(sessions, 'learning', learning),
       );
 }

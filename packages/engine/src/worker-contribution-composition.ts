@@ -8,8 +8,12 @@ import type {
 import {
   getEntityPersistenceContribution,
   getSyncPersistenceContributionsFactory,
+  validateHostDriverContributions,
   validateHostContribution,
 } from './contracts/host-contribution.js';
+import type {
+  ActionDeliveryDriverContribution,
+} from './contracts/action-delivery-driver.js';
 import {
   canonicalEntityDefinitionSchema,
   mappingTransformDefinitionSchema,
@@ -70,6 +74,21 @@ export async function loadWorkerHostContributions(
         ...contribution.transforms,
       ],
     };
+  }
+  return contributions;
+}
+
+export async function loadWorkerDriverContributions(
+  moduleReferences: readonly string[],
+): Promise<ActionDeliveryDriverContribution[]> {
+  const contributions: ActionDeliveryDriverContribution[] = [];
+  for (const moduleReference of moduleReferences) {
+    const imported = await import(moduleReference) as {
+      default: unknown;
+    };
+    contributions.push(
+      ...validateHostDriverContributions(imported.default),
+    );
   }
   return contributions;
 }

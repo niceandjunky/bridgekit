@@ -40,7 +40,8 @@ export interface EngineWorkerJobOptions {
   syncSchedules: readonly SyncScheduleDefinition[];
   syncBootstrapProcessModule?: string;
   syncProcessModule?: string;
-  databaseSessionModule?: string;
+  appDatabaseSessionModule?: string;
+  externalDatabaseSessionModule?: string;
 }
 
 const modulePath = fileURLToPath(import.meta.url);
@@ -71,7 +72,7 @@ export function createEngineWorkerJobs(
           workerInfoLogsEnabled,
           ...createWorkerAppDatabaseInput(
             options.appDatabase,
-            options.databaseSessionModule,
+            options.appDatabaseSessionModule,
           ),
           processingIntervalSeconds: policy.processingIntervalSeconds,
           operationContracts: options.operationContracts,
@@ -97,8 +98,10 @@ export function createEngineWorkerJobs(
           workerInfoLogsEnabled,
           ...createWorkerAppDatabaseInput(
             options.appDatabase,
-            options.databaseSessionModule,
+            options.appDatabaseSessionModule,
           ),
+          externalDatabaseSessionModule:
+            options.externalDatabaseSessionModule,
           systemConnections: options.systemConnections,
           actionDeliveryDriverModules: options.actionDeliveryDriverModules,
           hostContributionModules: options.hostContributionModules,
@@ -126,7 +129,7 @@ export function createEngineWorkerJobs(
           workerInfoLogsEnabled,
           ...createWorkerAppDatabaseInput(
             options.appDatabase,
-            options.databaseSessionModule,
+            options.appDatabaseSessionModule,
           ),
           retentionDays: policy.retentionDays,
           syncRetentionDays: policy.syncLogRetentionDays,
@@ -148,11 +151,16 @@ export function createEngineWorkerJobs(
           workerInfoLogsEnabled,
           ...createWorkerAppDatabaseInput(
             options.appDatabase,
-            options.databaseSessionModule,
+            options.appDatabaseSessionModule,
           ),
+          externalDatabaseSessionModule:
+            options.externalDatabaseSessionModule,
           schedules: options.syncSchedules,
           hostContributionModules: options.hostContributionModules,
           systemConnections: options.systemConnections,
+          systemConnectionAvailability:
+            options.systemConnectionAvailability,
+          mockOutbound: policy.mockOutbound,
           bootstrapProcessModule: options.syncBootstrapProcessModule,
           syncProcessModule: options.syncProcessModule,
           registryConfiguration: options.registryConfiguration,

@@ -819,6 +819,9 @@ export async function runSyncCli(
           bootstrapRefresh: createSyncBootstrapRefreshProcess(
             operator,
             connections,
+            {
+              mockOutbound: environment.MOCK_OUTBOUND === 'true',
+            },
           ),
         }),
       );

@@ -69,6 +69,13 @@ import {
 import {
   SqliteHrEmployeeSnapshotSource,
 } from '../../../drivers/sqlite/hr-employee-snapshot-source.js';
+import type {
+  SystemConnectionRuntimeContext,
+} from '@niceandjunky/bridgekit-engine';
+import {
+  requireSystemDatabaseSession,
+  withSystemDatabaseSessions,
+} from '../../system-database-sessions.js';
 import {
   hrManagerSystemRecordIdSchema,
 } from '../../hr/entities/employee.js';
@@ -165,6 +172,7 @@ export async function processSyncClaim(
   connections: SystemConnections,
   claim: SyncRunClaim,
   signal: AbortSignal,
+  runtimeContext?: SystemConnectionRuntimeContext,
 ): Promise<SyncClaimProcessResult> {
   const connection = connections.hr;
   if (connection === undefined) {
@@ -176,29 +184,35 @@ export async function processSyncClaim(
     );
   }
   signal.throwIfAborted();
-  const result = await runHrEmployeeSync({
-    appDatabase: database,
-    hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(
-      connection.connectionString,
-    ),
-    syncRunId: claim.id,
-    triggerId: claim.triggerId,
-    processName: claim.processName,
-  });
-  signal.throwIfAborted();
-  return {
-    pollingRunId: result.pollingRunId,
-    reconciliation: {
-      sourceSystemId: 'system-hr',
-      targetSystemId: 'system-learning',
-      entityId: 'entity-employee',
-      matchedCount: Math.max(result.recordCount - result.reviewCount, 0),
-      unmappedCount: 0,
-      pendingManualReviewCount: result.reviewCount,
-      status: result.status === 'COMPLETE' ? 'SUCCESS' : 'PARTIAL',
-      policySatisfied: result.reviewCount === 0,
+  return withSystemDatabaseSessions(
+    connections,
+    runtimeContext?.databaseSessions,
+    async (sessions) => {
+      const result = await runHrEmployeeSync({
+        appDatabase: database,
+        hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(
+          requireSystemDatabaseSession(sessions, 'hr', connection),
+        ),
+        syncRunId: claim.id,
+        triggerId: claim.triggerId,
+        processName: claim.processName,
+      });
+      signal.throwIfAborted();
+      return {
+        pollingRunId: result.pollingRunId,
+        reconciliation: {
+          sourceSystemId: 'system-hr',
+          targetSystemId: 'system-learning',
+          entityId: 'entity-employee',
+          matchedCount: Math.max(result.recordCount - result.reviewCount, 0),
+          unmappedCount: 0,
+          pendingManualReviewCount: result.reviewCount,
+          status: result.status === 'COMPLETE' ? 'SUCCESS' : 'PARTIAL',
+          policySatisfied: result.reviewCount === 0,
+        },
+      };
     },
-  };
+  );
 }
 
 export const processHrEmployeeSyncClaim = processSyncClaim;

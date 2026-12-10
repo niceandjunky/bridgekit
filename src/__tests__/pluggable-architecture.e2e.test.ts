@@ -14,6 +14,7 @@ import {
 } from '../../packages/engine/src/persistence/database.js';
 import {
   createEngine,
+  type DatabaseAdapterSession,
   type Engine,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -296,6 +297,266 @@ describe('pluggable architecture runtime e2e', () => {
     );
     return runtimeDatabaseHandle;
   }
+
+  it('health-checks and closes an external Database Session with the Engine', async () => {
+    const health = vi.fn(async () => ({
+      dialect: 'postgres' as const,
+      healthy: true as const,
+    }));
+    const close = vi.fn(async () => {});
+    const session: DatabaseAdapterSession = {
+      dialect: 'postgres',
+      execute: vi.fn(async () => ({ rows: [], affectedRows: 0 })),
+      transaction: vi.fn(async (operation) => operation(session)),
+      health,
+      close,
+    };
+    const sessionFactory = vi.fn(async () => session);
+    const contributionModule = new URL(
+      './fixtures/external-database-contribution.ts',
+      import.meta.url,
+    ).href;
+    const configuration = defineEngineConfiguration({
+      policy: {
+        role: 'http',
+        processingIntervalSeconds: 60,
+        triggerProcessingMaxAttempts: 3,
+        actionDeliveryMaxAttempts: 3,
+        stuckThresholdSeconds: 300,
+        cleanupIntervalSeconds: 600,
+        retentionDays: 30,
+        syncLogRetentionDays: 7,
+        mockOutbound: false,
+      },
+      appDatabase: {
+        type: 'sqlite',
+        connectionString: databasePath,
+      },
+      systemConnections: {
+        'database-destination': {
+          type: 'postgres',
+          connectionString:
+            'postgres://bridgekit:secret@destination.example.test/bridgekit',
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+      },
+      integration: {
+        contributionModule,
+      },
+    });
+    engine = createEngine(configuration, {
+      host: '127.0.0.1',
+      port: 0,
+      hmacVerify: false,
+      databaseSessionFactory: sessionFactory,
+    });
+
+    await engine.start();
+
+    expect(sessionFactory).toHaveBeenCalledOnce();
+    expect(sessionFactory).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'postgres' }),
+    );
+    expect(health).toHaveBeenCalledOnce();
+
+    await engine.stop();
+    expect(close).toHaveBeenCalledOnce();
+    engine = undefined;
+  });
+
+  it('keeps an unavailable external database non-fatal at Engine startup', async () => {
+    const contributionModule = new URL(
+      './fixtures/external-database-contribution.ts',
+      import.meta.url,
+    ).href;
+    const configuration = defineEngineConfiguration({
+      policy: {
+        role: 'http',
+        processingIntervalSeconds: 60,
+        triggerProcessingMaxAttempts: 3,
+        actionDeliveryMaxAttempts: 3,
+        stuckThresholdSeconds: 300,
+        cleanupIntervalSeconds: 600,
+        retentionDays: 30,
+        syncLogRetentionDays: 7,
+        mockOutbound: false,
+      },
+      appDatabase: {
+        type: 'sqlite',
+        connectionString: databasePath,
+      },
+      systemConnections: {
+        'database-destination': {
+          type: 'postgres',
+          connectionString:
+            'postgres://bridgekit:secret@destination.example.test/bridgekit',
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+      },
+      integration: {
+        contributionModule,
+      },
+    });
+    engine = createEngine(configuration, {
+      host: '127.0.0.1',
+      port: 0,
+      hmacVerify: false,
+      databaseSessionFactory: async () => {
+        throw new Error('external database unavailable');
+      },
+    });
+
+    await expect(engine.start()).resolves.toBeUndefined();
+  });
+
+  it('does not open external databases during Mock Outbound startup', async () => {
+    const contributionModule = new URL(
+      './fixtures/external-database-contribution.ts',
+      import.meta.url,
+    ).href;
+    const sessionFactory = vi.fn(async (): Promise<DatabaseAdapterSession> => {
+      throw new Error('Mock Outbound Mode opened an external database');
+    });
+    const configuration = defineEngineConfiguration({
+      policy: {
+        role: 'http',
+        processingIntervalSeconds: 60,
+        triggerProcessingMaxAttempts: 3,
+        actionDeliveryMaxAttempts: 3,
+        stuckThresholdSeconds: 300,
+        cleanupIntervalSeconds: 600,
+        retentionDays: 30,
+        syncLogRetentionDays: 7,
+        mockOutbound: true,
+      },
+      appDatabase: {
+        type: 'sqlite',
+        connectionString: databasePath,
+      },
+      systemConnections: {
+        'database-destination': {
+          type: 'postgres',
+          connectionString:
+            'postgres://bridgekit:secret@destination.example.test/bridgekit',
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+      },
+      integration: {
+        contributionModule,
+      },
+    });
+    engine = createEngine(configuration, {
+      host: '127.0.0.1',
+      port: 0,
+      hmacVerify: false,
+      databaseSessionFactory: sessionFactory,
+    });
+
+    await expect(engine.start()).resolves.toBeUndefined();
+    expect(sessionFactory).not.toHaveBeenCalled();
+  });
+
+  it('closes external pools when bootstrap fails after connection initialization', async () => {
+    const close = vi.fn(async () => {});
+    const session: DatabaseAdapterSession = {
+      dialect: 'postgres',
+      execute: vi.fn(async () => ({ rows: [], affectedRows: 0 })),
+      transaction: vi.fn(async (operation) => operation(session)),
+      health: vi.fn(async () => ({
+        dialect: 'postgres' as const,
+        healthy: true as const,
+      })),
+      close,
+    };
+    const contributionModule = new URL(
+      './fixtures/external-database-contribution.ts',
+      import.meta.url,
+    ).href;
+    const configuration = defineEngineConfiguration({
+      policy: {
+        role: 'http',
+        processingIntervalSeconds: 60,
+        triggerProcessingMaxAttempts: 3,
+        actionDeliveryMaxAttempts: 3,
+        stuckThresholdSeconds: 300,
+        cleanupIntervalSeconds: 600,
+        retentionDays: 30,
+        syncLogRetentionDays: 7,
+        mockOutbound: false,
+      },
+      appDatabase: {
+        type: 'sqlite',
+        connectionString: databasePath,
+      },
+      systemConnections: {
+        'database-destination': {
+          type: 'postgres',
+          connectionString:
+            'postgres://bridgekit:secret@destination.example.test/bridgekit',
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+      },
+      integration: {
+        contributionModule,
+      },
+    });
+    engine = createEngine(configuration, {
+      host: '127.0.0.1',
+      port: 0,
+      hmacVerify: false,
+      databaseSessionFactory: async () => session,
+      syncSchedules: [{
+        processName: 'database-destination-sync',
+        sourceSystem: 'database-destination',
+        eventType: 'polled',
+        bootstrapPolicy: 'none',
+        recurrence: {
+          type: 'interval',
+          milliseconds: 60000,
+        },
+        timeZone: 'invalid/time-zone',
+        enabled: true,
+      }],
+    });
+
+    await expect(engine.start()).rejects.toThrow(
+      'schedule registration',
+    );
+    expect(close).toHaveBeenCalledOnce();
+    engine = undefined;
+  });
 
   const lifecycleManager = {
     id: 701,

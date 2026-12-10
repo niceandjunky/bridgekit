@@ -33,6 +33,8 @@ export interface CreateEngineOptions {
   appDatabaseSession?: AsyncAppPersistenceSession;
   appDatabaseSessionFactory?: AsyncAppPersistenceSessionFactory;
   appDatabaseSessionModule?: string;
+  databaseSessionFactory?: AsyncAppPersistenceSessionFactory;
+  databaseSessionModule?: string;
 }
 
 export interface EngineRuntimeHost {
@@ -293,6 +295,8 @@ export function createEngine(
       options.appDatabaseSession,
       options.appDatabaseSessionFactory,
       options.appDatabaseSessionModule,
+      options.databaseSessionFactory,
+      options.databaseSessionModule,
     ),
     options,
   );

@@ -1689,6 +1689,7 @@ describe('Bootstrap CLI', () => {
       HR_CONNECTION_STRING: hrPath,
       LEARNING_CONNECTION_TYPE: 'sqlite',
       LEARNING_CONNECTION_STRING: learningPath,
+      MOCK_OUTBOUND: 'false',
     }, staleIo.io)).toBe(1);
     expect(staleIo.stdout).toEqual([]);
     expect(staleIo.stderr.join('\n')).toContain('stale revision');
@@ -1699,6 +1700,7 @@ describe('Bootstrap CLI', () => {
       HR_CONNECTION_STRING: hrPath,
       LEARNING_CONNECTION_TYPE: 'sqlite',
       LEARNING_CONNECTION_STRING: learningPath,
+      MOCK_OUTBOUND: 'false',
     }, io);
 
     expect(exitCode).toBe(0);

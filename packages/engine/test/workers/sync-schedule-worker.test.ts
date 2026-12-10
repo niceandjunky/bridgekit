@@ -15,7 +15,10 @@ import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
 import { AsyncSyncScheduleService } from '../../src/sync/async-schedule.js';
 import { SyncBootstrapOperatorService } from '../../src/sync/bootstrap-operator.js';
-import { SyncScheduleWorker } from '../../src/workers/sync-schedule-worker.js';
+import {
+  runSyncScheduleWorker,
+  SyncScheduleWorker,
+} from '../../src/workers/sync-schedule-worker.js';
 
 const databases: DatabaseConnection[] = [];
 const directories: string[] = [];
@@ -29,6 +32,45 @@ afterEach(() => {
   for (const directory of directories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+it('does not open external database sockets in Mock Outbound Mode', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-sync-worker-'));
+  directories.push(directory);
+  const databaseSessionModule = `data:text/javascript,${
+    encodeURIComponent(`
+      export async function createDatabaseAdapter() {
+        throw new Error('Mock Outbound Mode opened an external database');
+      }
+    `)
+  }`;
+
+  await expect(runSyncScheduleWorker({
+    dbPath: path.join(directory, 'app.db'),
+    driver: 'sqlite',
+    schedules: [],
+    systemConnections: {
+      source: {
+        type: 'postgres',
+        connectionString:
+          'postgres://bridgekit:secret@source.example.test/bridgekit',
+        tls: {
+          enabled: false,
+          rejectUnauthorized: true,
+        },
+        pool: {
+          maxConnections: 5,
+          acquisitionTimeoutMs: 5000,
+          idleTimeoutMs: 30000,
+        },
+      },
+    },
+    systemConnectionAvailability: {
+      source: { status: 'connected' },
+    },
+    mockOutbound: true,
+    externalDatabaseSessionModule: databaseSessionModule,
+  })).resolves.toBe(0);
 });
 
 function createContext(): {
