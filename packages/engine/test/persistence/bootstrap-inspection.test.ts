@@ -40,6 +40,9 @@ function commandFailureAdapter(
     },
     classifyBootstrapTargetOnly: (input) =>
       persistence.classifyBootstrapTargetOnly(input),
+    acceptBootstrapProposals: () => {
+      throw failure;
+    },
     activateBootstrap: (input) => persistence.activateBootstrap(input),
     refreshBootstrap: (input) => persistence.refreshBootstrap(input),
   };
@@ -77,6 +80,327 @@ describe('SyncBootstrapOperatorService', () => {
       result: {
         bootstrapRunId: 'run-command',
         phase: 'AWAITING_REVIEW',
+      },
+    });
+    database.close();
+  });
+
+  it('approves all eligible Bootstrap proposals through the command interface',
+    () => {
+      const database = initializeDatabase(':memory:');
+      database.exec(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id, entity_id,
+          sync_run_id, source_polling_run_id, target_polling_run_id,
+          status
+        ) VALUES (
+          'run-approve-all', 'orders-to-fulfillment', 'orders',
+          'fulfillment', 'order', 'sync-approve-all', 'poll-source',
+          'poll-target', 'AWAITING_REVIEW'
+        );
+        INSERT INTO sync_bootstrap_outcomes (
+          bootstrap_run_id, system_id, external_id, outcome, reason,
+          candidate_ids, evidence, proposal
+        ) VALUES
+          (
+            'run-approve-all', 'orders', 'auto-source', 'AUTO_MATCH',
+            'EXACT_MATCH', '["auto-target"]', '{}',
+            '{"kind":"APPROVE_MAPPING","sourceSystemRecordId":"auto-source","targetSystemRecordId":"auto-target"}'
+          ),
+          (
+            'run-approve-all', 'fulfillment', 'auto-target', 'AUTO_MATCH',
+            'EXACT_MATCH', '["auto-source"]', '{}',
+            '{"kind":"APPROVE_MAPPING","sourceSystemRecordId":"auto-source","targetSystemRecordId":"auto-target"}'
+          ),
+          (
+            'run-approve-all', 'orders', 'ambiguous-source',
+            'PENDING_MANUAL_REVIEW', 'AMBIGUOUS',
+            '["ambiguous-target-1","ambiguous-target-2"]', '{}',
+            '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["ambiguous-target-1","ambiguous-target-2"]}'
+          );
+        INSERT INTO sync_bootstrap_review_cases (
+          id, bootstrap_run_id, system_id, external_id, reason,
+          candidate_ids, evidence, proposal, outcome,
+          required_for_activation, snapshot_status
+        ) VALUES (
+          'case-ambiguous', 'run-approve-all', 'orders', 'ambiguous-source',
+          'AMBIGUOUS', '["ambiguous-target-1","ambiguous-target-2"]', '{}',
+          '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["ambiguous-target-1","ambiguous-target-2"]}',
+          'PENDING_MANUAL_REVIEW', 1, 'CURRENT'
+        );
+      `);
+      const service = new SyncBootstrapOperatorService(database.sync);
+
+      const outcome = service.execute({
+        kind: 'APPROVE_ALL',
+        processName: 'orders-to-fulfillment',
+        input: {
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          reviewer: 'operator@example.test',
+          reason: 'accept definite proposal baseline',
+        },
+      } as unknown as SyncBootstrapOperatorCommand);
+
+      expect(outcome).toMatchObject({
+        ok: true,
+        kind: 'APPROVE_ALL',
+        result: {
+          acceptedProposalGroupCount: 1,
+          acceptedCounts: {
+            autoMatches: 1,
+            plannedCreates: 0,
+            oneCandidateMappings: 0,
+            unmanaged: 0,
+          },
+          userDecidedSkipCount: 0,
+          ambiguousSkipCount: 1,
+          status: {
+            bootstrapRunId: 'run-approve-all',
+            phase: 'AWAITING_REVIEW',
+          },
+        },
+      });
+      if (!outcome.ok || outcome.kind !== 'APPROVE_ALL') {
+        throw new Error('Expected APPROVE_ALL success');
+      }
+      expect(outcome.result.cases.cases).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          externalId: 'auto-source',
+          state: 'RESOLVED',
+        }),
+        expect.objectContaining({
+          externalId: 'ambiguous-source',
+          state: 'OPEN',
+        }),
+      ]));
+      const repeated = service.execute({
+        kind: 'APPROVE_ALL',
+        processName: 'orders-to-fulfillment',
+        expectedRevision: outcome.result.status.revision,
+        input: {
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          reviewer: 'other-operator@example.test',
+          reason: 'repeat accepted proposals',
+        },
+      });
+      expect(repeated).toMatchObject({
+        ok: true,
+        kind: 'APPROVE_ALL',
+        result: {
+          reviewer: 'other-operator@example.test',
+          acceptedProposalGroupCount: 0,
+          acceptedCounts: {
+            autoMatches: 0,
+            plannedCreates: 0,
+            oneCandidateMappings: 0,
+            unmanaged: 0,
+          },
+          userDecidedSkipCount: 1,
+          ambiguousSkipCount: 1,
+        },
+      });
+      database.close();
+    });
+
+  it('tags stale Bootstrap proposal acceptance evidence', () => {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id, status
+      ) VALUES (
+        'run-stale-approve-all', 'stale-approve-all', 'orders',
+        'fulfillment', 'order', 'sync-stale-approve-all', 'poll-source',
+        'poll-target', 'AWAITING_REVIEW'
+      );
+    `);
+    const service = new SyncBootstrapOperatorService(database.sync);
+
+    expect(service.execute({
+      kind: 'APPROVE_ALL',
+      processName: 'stale-approve-all',
+      input: {
+        expectedSourcePollingRunId: 'stale-source',
+        expectedTargetPollingRunId: 'poll-target',
+        reviewer: 'operator@example.test',
+        reason: 'accept current baseline',
+      },
+    })).toMatchObject({
+      ok: false,
+      kind: 'STALE_EVIDENCE',
+      command: 'APPROVE_ALL',
+    });
+    database.close();
+  });
+
+  it('tags a missing run for Bootstrap proposal acceptance', () => {
+    const database = initializeDatabase(':memory:');
+    const service = new SyncBootstrapOperatorService(database.sync);
+
+    expect(service.execute({
+      kind: 'APPROVE_ALL',
+      processName: 'missing-approve-all',
+      input: {
+        expectedSourcePollingRunId: 'poll-source',
+        expectedTargetPollingRunId: 'poll-target',
+        reviewer: 'operator@example.test',
+        reason: 'accept current baseline',
+      },
+    })).toMatchObject({
+      ok: false,
+      kind: 'MISSING_RUN',
+      command: 'APPROVE_ALL',
+    });
+    database.close();
+  });
+
+  it.each([
+    ['STALE_REVISION', 'stale revision', 'STALE_REVISION'],
+    ['INVALID_PHASE', 'invalid phase', 'INVALID_PHASE'],
+  ] as const)(
+    'tags %s persistence failures for bulk acceptance',
+    (code, message, expectedKind) => {
+      const database = initializeDatabase(':memory:');
+      database.exec(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id, entity_id,
+          sync_run_id, status
+        ) VALUES (
+          'run-failed-approve-all', 'failed-approve-all', 'orders',
+          'fulfillment', 'order', 'sync-failed-approve-all',
+          'AWAITING_REVIEW'
+        );
+      `);
+      const service = new SyncBootstrapOperatorService(
+        commandFailureAdapter(
+          database.sync,
+          new SyncPersistenceCommandError(code, message),
+        ),
+      );
+
+      expect(service.execute({
+        kind: 'APPROVE_ALL',
+        processName: 'failed-approve-all',
+        input: {
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          reviewer: 'operator@example.test',
+          reason: 'accept current baseline',
+        },
+      })).toMatchObject({
+        ok: false,
+        kind: expectedKind,
+        command: 'APPROVE_ALL',
+      });
+      database.close();
+    },
+  );
+
+  it('keeps unknown bulk acceptance failures visible', () => {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, status
+      ) VALUES (
+        'run-unknown-approve-all', 'unknown-approve-all', 'orders',
+        'fulfillment', 'order', 'sync-unknown-approve-all',
+        'AWAITING_REVIEW'
+      );
+    `);
+    const failure = new Error('unexpected bulk acceptance failure');
+    const service = new SyncBootstrapOperatorService(
+      commandFailureAdapter(database.sync, failure),
+    );
+
+    expect(service.execute({
+      kind: 'APPROVE_ALL',
+      processName: 'unknown-approve-all',
+      input: {
+        expectedSourcePollingRunId: 'poll-source',
+        expectedTargetPollingRunId: 'poll-target',
+        reviewer: 'operator@example.test',
+        reason: 'accept current baseline',
+      },
+    })).toMatchObject({
+      ok: false,
+      kind: 'UNKNOWN_FAILURE',
+      command: 'APPROVE_ALL',
+      message: failure.message,
+      error: failure,
+    });
+    database.close();
+  });
+
+  it('validates bulk acceptance attribution at the operator boundary', () => {
+    const database = initializeDatabase(':memory:');
+    const service = new SyncBootstrapOperatorService(database.sync);
+
+    expect(service.execute({
+      kind: 'APPROVE_ALL',
+      processName: 'invalid-approve-all',
+      input: {
+        expectedSourcePollingRunId: 'poll-source',
+        expectedTargetPollingRunId: 'poll-target',
+        reviewer: 'operator@example.test',
+        reason: '   ',
+      },
+    } as unknown as SyncBootstrapOperatorCommand)).toMatchObject({
+      ok: false,
+      kind: 'INVALID_COMMAND',
+      command: 'APPROVE_ALL',
+    });
+    database.close();
+  });
+
+  it('supports bulk acceptance through asynchronous persistence', async () => {
+    const database = initializeDatabase(':memory:');
+    database.exec(`
+      INSERT INTO sync_bootstrap_runs (
+        id, process_name, source_system_id, target_system_id, entity_id,
+        sync_run_id, source_polling_run_id, target_polling_run_id, status
+      ) VALUES (
+        'run-async-approve-all', 'async-approve-all', 'orders',
+        'fulfillment', 'order', 'sync-async-approve-all', 'poll-source',
+        'poll-target', 'AWAITING_REVIEW'
+      );
+    `);
+    const persistence = database.sync;
+    const service = new SyncBootstrapOperatorService({
+      asynchronous: true,
+      inspectBootstrap: async (input) => persistence.inspectBootstrap(input),
+      startBootstrap: async (input) => persistence.startBootstrap(input),
+      reviewBootstrapPairing: async (input) =>
+        persistence.reviewBootstrapPairing(input),
+      classifyBootstrapTargetOnly: async (input) =>
+        persistence.classifyBootstrapTargetOnly(input),
+      acceptBootstrapProposals: async (input) =>
+        persistence.acceptBootstrapProposals(input),
+      activateBootstrap: async (input) =>
+        persistence.activateBootstrap(input),
+      refreshBootstrap: async (input) =>
+        persistence.refreshBootstrap(input),
+    });
+
+    await expect(service.execute({
+      kind: 'APPROVE_ALL',
+      processName: 'async-approve-all',
+      input: {
+        expectedSourcePollingRunId: 'poll-source',
+        expectedTargetPollingRunId: 'poll-target',
+        reviewer: 'operator@example.test',
+        reason: 'accept current baseline',
+      },
+    })).resolves.toMatchObject({
+      ok: true,
+      kind: 'APPROVE_ALL',
+      result: {
+        acceptedProposalGroupCount: 0,
+        status: {
+          bootstrapRunId: 'run-async-approve-all',
+        },
       },
     });
     database.close();

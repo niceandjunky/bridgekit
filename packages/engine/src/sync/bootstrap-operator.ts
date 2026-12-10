@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto';
 import type {
+  AcceptSyncBootstrapProposalsInput,
   ActivateBootstrapReviewInput,
   ApproveBootstrapMappingInput,
   BootstrapMappingDecisionResult,
@@ -8,6 +9,8 @@ import type {
   SyncBootstrapActivationResult,
   SyncBootstrapInspectionReviewCase,
   SyncBootstrapPairing,
+  SyncBootstrapProposalAcceptanceCounts,
+  SyncBootstrapProposalAcceptanceResult,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceModule,
 } from '../contracts/sync-persistence.js';
@@ -73,6 +76,15 @@ export interface SyncBootstrapActivationCommand
   input: Omit<ActivateBootstrapReviewInput, 'bootstrapRunId'>;
 }
 
+export interface SyncBootstrapApproveAllCommand
+  extends SyncBootstrapOperatorCommandBase {
+  kind: 'APPROVE_ALL';
+  input: Omit<
+    AcceptSyncBootstrapProposalsInput,
+    'bootstrapRunId' | 'processName' | 'expectedRevision'
+  >;
+}
+
 export type SyncBootstrapOperatorCommand =
   | SyncBootstrapStatusCommand
   | SyncBootstrapCasesCommand
@@ -80,7 +92,8 @@ export type SyncBootstrapOperatorCommand =
   | SyncBootstrapRefreshCommand
   | SyncBootstrapPairingCommand
   | SyncBootstrapClassificationCommand
-  | SyncBootstrapActivationCommand;
+  | SyncBootstrapActivationCommand
+  | SyncBootstrapApproveAllCommand;
 
 const nonBlankString = z.string().min(1).refine(
   (value) => value.trim().length > 0,
@@ -143,6 +156,14 @@ const syncBootstrapOperatorCommandSchema =
         now: z.date().optional(),
       }),
     }),
+    z.object({
+      ...commandSelection,
+      kind: z.literal('APPROVE_ALL'),
+      input: z.object({
+        ...reviewInput,
+        now: z.date().optional(),
+      }),
+    }),
   ]) satisfies z.ZodType<SyncBootstrapOperatorCommand>;
 
 export interface SyncBootstrapStatusSuccess {
@@ -198,6 +219,24 @@ export interface SyncBootstrapActivationSuccess {
   result: SyncBootstrapOperatorActivation;
 }
 
+export interface SyncBootstrapProposalAcceptance {
+  reviewer: string;
+  reason: string;
+  acceptedAt: string;
+  acceptedProposalGroupCount: number;
+  acceptedCounts: SyncBootstrapProposalAcceptanceCounts;
+  userDecidedSkipCount: number;
+  ambiguousSkipCount: number;
+  status: SyncBootstrapStatus;
+  cases: SyncBootstrapCases;
+}
+
+export interface SyncBootstrapProposalAcceptanceSuccess {
+  ok: true;
+  kind: 'APPROVE_ALL';
+  result: SyncBootstrapProposalAcceptance;
+}
+
 export interface SyncBootstrapCommandFailure {
   ok: false;
   kind:
@@ -222,6 +261,7 @@ export type SyncBootstrapOperatorOutcome =
   | SyncBootstrapPairingSuccess
   | SyncBootstrapClassificationSuccess
   | SyncBootstrapActivationSuccess
+  | SyncBootstrapProposalAcceptanceSuccess
   | SyncBootstrapCommandFailure;
 
 export type SyncBootstrapImmediateOperatorOutcome =
@@ -298,6 +338,7 @@ type SyncBootstrapOperatorMethods =
   | 'startBootstrap'
   | 'reviewBootstrapPairing'
   | 'classifyBootstrapTargetOnly'
+  | 'acceptBootstrapProposals'
   | 'activateBootstrap'
   | 'refreshBootstrap';
 
@@ -338,6 +379,14 @@ export class SyncBootstrapOperatorService {
     command: SyncBootstrapActivationCommand,
   ): Promise<SyncBootstrapActivationSuccess | SyncBootstrapCommandFailure>;
   public execute(
+    command: SyncBootstrapApproveAllCommand,
+  ):
+    | SyncBootstrapProposalAcceptanceSuccess
+    | SyncBootstrapCommandFailure
+    | Promise<
+        SyncBootstrapProposalAcceptanceSuccess | SyncBootstrapCommandFailure
+      >;
+  public execute(
     command: SyncBootstrapOperatorCommand,
   ): SyncBootstrapOperatorOutcome | Promise<SyncBootstrapOperatorOutcome> {
     const rawKindCandidate = typeof command === 'object' &&
@@ -353,7 +402,8 @@ export class SyncBootstrapOperatorService {
         rawKindCandidate === 'APPROVE_PAIRING' ||
         rawKindCandidate === 'REJECT_PAIRING' ||
         rawKindCandidate === 'CLASSIFY_TARGET_ONLY' ||
-        rawKindCandidate === 'ACTIVATE'
+        rawKindCandidate === 'ACTIVATE' ||
+        rawKindCandidate === 'APPROVE_ALL'
       ? rawKindCandidate
       : 'UNKNOWN';
     const parsed = syncBootstrapOperatorCommandSchema.safeParse(command);
@@ -438,6 +488,18 @@ export class SyncBootstrapOperatorService {
         }
         case 'ACTIVATE':
           return this.executeActivation(validatedCommand);
+        case 'APPROVE_ALL': {
+          const result = this.approveAllResult(
+            validatedCommand.processName,
+            validatedCommand.input,
+            validatedCommand,
+          );
+          return {
+            ok: true,
+            kind: 'APPROVE_ALL',
+            result,
+          };
+        }
       }
     } catch (error) {
       return this.failure(validatedCommand.kind, error);
@@ -582,6 +644,22 @@ export class SyncBootstrapOperatorService {
               },
             };
           }
+          case 'APPROVE_ALL': {
+            const after = await this.executeAsyncOperatorCommand(before, () =>
+              asAsyncBootstrapPersistence(this.persistence)
+                .acceptBootstrapProposals({
+                  processName: command.processName,
+                  bootstrapRunId: before.bootstrapRunId,
+                  expectedRevision:
+                    command.expectedRevision ?? before.revision,
+                  ...command.input,
+                }));
+            return {
+              ok: true,
+              kind: 'APPROVE_ALL',
+              result: this.toProposalAcceptance(after),
+            };
+          }
           case 'REFRESH': {
             const after = await asAsyncBootstrapPersistence(this.persistence)
               .refreshBootstrap({
@@ -690,6 +768,27 @@ export class SyncBootstrapOperatorService {
           options.expectedRevision ?? inspection.revision,
         ...input,
       }));
+  }
+
+  private approveAllResult(
+    processName: string,
+    input: Omit<
+      AcceptSyncBootstrapProposalsInput,
+      'bootstrapRunId' | 'processName' | 'expectedRevision'
+    >,
+    options: SyncBootstrapCommandOptions,
+  ): SyncBootstrapProposalAcceptance {
+    const inspection = this.inspect(processName, options);
+    return this.toProposalAcceptance(
+      this.executeOperatorCommand(inspection, () =>
+        asSyncBootstrapPersistence(this.persistence).acceptBootstrapProposals({
+          processName,
+          bootstrapRunId: inspection.bootstrapRunId,
+          expectedRevision:
+            options.expectedRevision ?? inspection.revision,
+          ...input,
+        })),
+    );
   }
 
   private async activateResult(
@@ -870,10 +969,12 @@ export class SyncBootstrapOperatorService {
     }
   }
 
-  private executeOperatorCommand(
+  private executeOperatorCommand<
+    Result extends SyncPersistenceBootstrapInspection,
+  >(
     inspection: SyncPersistenceBootstrapInspection,
-    operation: () => SyncPersistenceBootstrapInspection,
-  ): SyncPersistenceBootstrapInspection {
+    operation: () => Result,
+  ): Result {
     try {
       return operation();
     } catch (error) {
@@ -908,10 +1009,12 @@ export class SyncBootstrapOperatorService {
     }
   }
 
-  private async executeAsyncOperatorCommand(
+  private async executeAsyncOperatorCommand<
+    Result extends SyncPersistenceBootstrapInspection,
+  >(
     inspection: SyncPersistenceBootstrapInspection,
-    operation: () => Promise<SyncPersistenceBootstrapInspection>,
-  ): Promise<SyncPersistenceBootstrapInspection> {
+    operation: () => Promise<Result>,
+  ): Promise<Result> {
     try {
       return await operation();
     } catch (error) {
@@ -1005,6 +1108,22 @@ export class SyncBootstrapOperatorService {
         : { actionCounts: inspection.actionCounts }),
       reviewCounts: inspection.reviewCounts,
       schedule: inspection.schedule,
+    };
+  }
+
+  private toProposalAcceptance(
+    result: SyncBootstrapProposalAcceptanceResult,
+  ): SyncBootstrapProposalAcceptance {
+    return {
+      reviewer: result.reviewer,
+      reason: result.reason,
+      acceptedAt: result.acceptedAt,
+      acceptedProposalGroupCount: result.acceptedProposalGroupCount,
+      acceptedCounts: result.acceptedCounts,
+      userDecidedSkipCount: result.userDecidedSkipCount,
+      ambiguousSkipCount: result.ambiguousSkipCount,
+      status: this.toStatus(result),
+      cases: this.toCases(result),
     };
   }
 
