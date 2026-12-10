@@ -521,12 +521,12 @@ async function validateMysqlAppSchema(
     referenced_table_name: string;
   }>(`
     SELECT
-      usage.table_name,
-      usage.column_name,
-      usage.referenced_table_name
-    FROM information_schema.key_column_usage AS usage
-    WHERE usage.table_schema = DATABASE()
-      AND usage.referenced_table_name IS NOT NULL
+      key_usage.table_name,
+      key_usage.column_name,
+      key_usage.referenced_table_name
+    FROM information_schema.key_column_usage AS key_usage
+    WHERE key_usage.table_schema = DATABASE()
+      AND key_usage.referenced_table_name IS NOT NULL
   `)).rows;
   const missingForeignKeys = APP_SCHEMA_FOREIGN_KEYS.filter(
     ([table, column, target]) =>

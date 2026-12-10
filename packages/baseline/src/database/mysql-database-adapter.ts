@@ -58,6 +58,7 @@ export class MysqlDatabaseAdapter implements DatabaseSession {
       dateStrings: true,
       supportBigNumbers: true,
       bigNumberStrings: true,
+      allowPublicKeyRetrieval: true,
       ...(tls ? { ssl: tls } : {}),
     });
     return new MysqlDatabaseAdapter(connection, pool);
