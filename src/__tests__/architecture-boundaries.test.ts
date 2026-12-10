@@ -164,15 +164,8 @@ function hasDialectSqlBranch(contents: string): boolean {
   let found = false;
   const dialectLiterals = new Set(['postgres', 'mysql', 'mariadb']);
   const isDialectCondition = (condition: ts.Expression): boolean => {
-    let foundDialect = false;
     let foundLiteral = false;
     const inspect = (node: ts.Node): void => {
-      if (ts.isIdentifier(node) && (
-        node.text === 'dialect' ||
-        node.text === 'driver'
-      )) {
-        foundDialect = true;
-      }
       if (
         ts.isStringLiteral(node) &&
         dialectLiterals.has(node.text)
@@ -182,7 +175,7 @@ function hasDialectSqlBranch(contents: string): boolean {
       ts.forEachChild(node, inspect);
     };
     inspect(condition);
-    return foundDialect && foundLiteral;
+    return foundLiteral;
   };
   const containsSqlShape = (node: ts.Node): boolean =>
     /\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b|\.execute\s*\(|\bsql\b/iu
@@ -219,7 +212,7 @@ function hasDialectSqlBranch(contents: string): boolean {
   return found;
 }
 
-function hasBroadDialectSqlTranslation(contents: string): boolean {
+function hasDisallowedSharedSqlReplacement(contents: string): boolean {
   const sourceFile = ts.createSourceFile(
     'persistence.ts',
     contents,
@@ -227,9 +220,10 @@ function hasBroadDialectSqlTranslation(contents: string): boolean {
     true,
     ts.ScriptKind.TS,
   );
-  const dialectSqlShape =
-    /ON CONFLICT|RETURNING\s+id|AUTOINCREMENT|PRAGMA\s+table_info|jsonb_array_elements_text|excluded\\.|INSERT OR IGNORE|::(?:text|integer|bigint|timestamptz|timestamp|double precision)/iu;
   let found = false;
+  const allowed = new Set([
+    "retentionPredicate.replaceAll('candidate.', 'sync_runs.')",
+  ]);
   const visit = (node: ts.Node): void => {
     if (
       ts.isCallExpression(node) &&
@@ -238,7 +232,7 @@ function hasBroadDialectSqlTranslation(contents: string): boolean {
         node.expression.name.text === 'replace' ||
         node.expression.name.text === 'replaceAll'
       ) &&
-      dialectSqlShape.test(node.getText(sourceFile))
+      !allowed.has(node.getText(sourceFile))
     ) {
       found = true;
     }
@@ -646,29 +640,26 @@ describe('architecture boundaries', () => {
       'mysql-app-persistence-execution.ts',
       'mysql-sync-persistence-statements.ts',
     ];
-    const sharedPersistenceModules = readdirSync(
-      persistenceRoot,
-      { withFileTypes: true },
-    )
-      .filter((entry) =>
-        entry.isFile() &&
-        entry.name.endsWith('.ts') &&
-        !entry.name.endsWith('.test.ts') &&
-        !adapterModules.includes(entry.name) &&
-        entry.name !== 'database.ts' &&
-        entry.name !== 'sqlite-tar-repository.ts')
-      .map((entry) => entry.name);
+    const persistenceModules =
+      collectSourceModules(persistenceRoot, persistenceRoot);
+    const sharedPersistenceModules = persistenceModules.filter((module) =>
+      !adapterModules.includes(module.relativePath) &&
+      !module.relativePath.startsWith('migrations/') &&
+      module.relativePath !== 'database.ts' &&
+      module.relativePath !== 'sqlite-tar-repository.ts');
 
     for (const module of sharedPersistenceModules) {
-      const contents = readFileSync(
-        path.join(persistenceRoot, module),
-        'utf8',
-      );
-      expect(contents, module).not.toMatch(
+      expect(module.contents, module.relativePath).not.toMatch(
         /\b(?:(?:mysql|postgres)Sql|translate(?:\w+)?Sql|rewrite(?:\w+)?Sql)\b/u,
       );
-      expect(hasDialectSqlBranch(contents), module).toBe(false);
-      expect(hasBroadDialectSqlTranslation(contents), module).toBe(false);
+      expect(
+        hasDialectSqlBranch(module.contents),
+        module.relativePath,
+      ).toBe(false);
+      expect(
+        hasDisallowedSharedSqlReplacement(module.contents),
+        module.relativePath,
+      ).toBe(false);
     }
 
     for (const module of adapterModules) {
@@ -681,9 +672,9 @@ describe('architecture boundaries', () => {
       );
     }
 
-    expect(hasBroadDialectSqlTranslation(`
+    expect(hasDisallowedSharedSqlReplacement(`
       function adaptRenamedSql(sql: string): string {
-        return sql.replace(/ON CONFLICT/u, 'ON DUPLICATE KEY UPDATE');
+        return sql.replaceAll('excluded.status', 'VALUES(status)');
       }
     `)).toBe(true);
   });
