@@ -3,7 +3,7 @@ import { ZodError } from 'zod';
 import type {
   AppPersistence,
   AsyncAppPersistence,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 import type {
   CompleteSyncTriggerProcessingInput,
   SyncTriggerDesireEffect,

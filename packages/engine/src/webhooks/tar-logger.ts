@@ -2,7 +2,7 @@
 import type {
   AppPersistence,
   AsyncAppPersistence,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 import type {
   CompleteSyncTriggerProcessingInput,
 } from '../contracts/sync-persistence.js';

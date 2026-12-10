@@ -18,7 +18,7 @@ import { randomUUID } from 'crypto';
 import type {
   AppPersistence,
   AsyncAppPersistence,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 import { validateHMACSignature } from './hmac.js';
 import { PayloadValidator, ValidationError } from './payload-validator.js';
 import { DeduplicationEngine } from './deduplication-engine.js';

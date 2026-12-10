@@ -3,7 +3,7 @@ import type {
   AppPersistence,
   AsyncAppPersistence,
   AsyncAppPersistenceTransaction,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 import {
   emptyAsyncEntityPersistenceContribution,
   EntityPersistenceRegistry,
