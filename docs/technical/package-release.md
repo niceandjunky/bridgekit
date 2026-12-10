@@ -35,19 +35,32 @@ Client Project -> Baseline -> Engine
 Engine does not depend on Baseline or the Client Project. Consumers import only
 the supported package roots; implementation paths are not public.
 
-## Coordinated async persistence migration
+## Major-release migration notes: asynchronous persistence and databases
 
-The APP persistence release is a source-breaking migration for Client
-Projects. Replace synchronous Entity migration and repository callbacks that
-use `prepare`, `get`, `all`, `run`, or `transaction(() => ...)` with the public
-asynchronous Database Session contract. Migrations, repositories,
-materializers, and transaction operations must return and await promises.
+The multi-database release is a source-breaking migration for Client Projects.
+Replace synchronous Entity migration and repository callbacks that use
+`prepare`, `get`, `all`, `run`, or `transaction(() => ...)` with the public
+asynchronous Database Session contract. Migrations, repositories, and
+materializers must return and await promises; transaction callbacks are
+asynchronous and receive an asynchronous transaction object.
 
 Upgrade intentionally: existing SQLite APP data remains supported, but the
 synchronous Engine callback types and factories are no longer part of the
 published package surface. The generated Blank and Example projects are the
 reference migration shape and import only the supported Engine and Baseline
 package roots.
+
+Repositories should execute portable, parameterized SQL through the supplied
+session rather than retain a vendor client or a synchronous SQLite callback.
+Dialect-specific SQL remains a Client Project responsibility, with the
+canonical Dialect available from `session.dialect`. Test migration and
+repository behavior on every selected APP server.
+
+APP databases may now be SQLite, PostgreSQL 16, MySQL 8.0, or MariaDB 10.11.
+`postgresql` normalizes to `postgres`. Selecting a fresh APP target does not
+transfer the existing SQLite history; automatic SQLite-to-remote APP migration
+is deferred. Major-release adopters need a reviewed backup and transfer or
+restore plan before changing APP targets.
 
 ## Installation
 
@@ -97,8 +110,11 @@ Before publication, the workflow:
    the same coordinated version;
 2. installs from the lockfile and runs package, initializer, architecture, type, lint,
    license, build, and smoke checks;
-3. packs Engine, Baseline, and the initializer and validates each archive;
-4. stores the three archives as workflow artifacts.
+3. requires the real PostgreSQL 16, MySQL 8.0, and MariaDB 10.11 database matrix
+   to pass, including migrations, transactions, Sync, Bootstrap, cleanup,
+   read-only inspection, and TLS coverage;
+4. packs Engine, Baseline, and the initializer and validates each archive;
+5. stores the three archives as workflow artifacts.
 
 Only the published-release event proceeds to npm. The registry steps are:
 

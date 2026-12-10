@@ -78,7 +78,22 @@ The stable Bridgekit registration of a System's machine name, label, role, and e
 
 ### Connection Type
 
-The selected transport or storage capability boundary for a System Connection.
+The selected transport or storage capability for a System Connection. Database
+connection types select a SQLite, MySQL, MariaDB, or PostgreSQL contract;
+Action Delivery may also select `api`. `postgresql` is an input alias for the
+canonical `postgres` type.
+
+### Database Dialect
+
+The canonical SQL and normalization family used after Connection Type
+validation. It identifies the database behavior a Driver or persistence
+component observes without exposing a vendor client.
+
+### Database Adapter
+
+The asynchronous session boundary that opens one validated database connection,
+executes caller-owned SQL, manages transactions and health, and closes its pool
+or client. It owns transport concerns, not an external schema or business query.
 
 ### Action Delivery Driver
 
@@ -137,6 +152,13 @@ health, and shutdown without owning external queries or schemas. Higher-level
 Adapters, route handlers, and generic delivery orchestration use persistence
 or driver interfaces. Driver support and database operations are owned by the
 [runtime guide](./docs/technical/runtime.md).
+
+### APP Data Transfer
+
+The intentional migration of existing authoritative APP history from one APP
+Database connection to another. No automatic transfer is Current; changing the
+configured Connection Type does not make a newly created database equivalent to
+the prior APP history.
 
 ### Trigger Processing
 

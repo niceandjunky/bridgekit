@@ -53,7 +53,10 @@ The canonical operator entry point is:
 npm run sync --workspace @niceandjunky/bridgekit-example -- <command>
 ```
 
-Build the workspace and point the CLI at the Engine's existing APP Database:
+Build the workspace and point the CLI at the Engine's existing APP Database.
+SQLite is used below, but inspection and lifecycle commands also support
+PostgreSQL 16, MySQL 8.0, and MariaDB 10.11 with complete URLs and the matching
+`APP_TLS_*` and `APP_POOL_*` settings. `postgresql` normalizes to `postgres`.
 
 ```bash
 npm run build --workspace @niceandjunky/bridgekit-example
@@ -91,6 +94,9 @@ Bootstrap, lease, mapping, TAR, retry, or delivery state directly.
 Schedule commands call the Sync Persistence module directly.
 `SyncBootstrapOperatorService` owns the Bootstrap operator operations, while
 Client Project modules contribute concrete refresh and activation semantics.
+Read-only `inspect`, `status`, and `cases` sessions run no migrations and reject
+mutations. State-changing commands open the same supported APP connection for
+writing.
 
 Human-readable output is the default. Add `--json` to any command for structured
 success or failure output; failures still exit non-zero. `schedule run-now`
@@ -115,6 +121,10 @@ For direct state inspection, use the
 Do not approve, reject, refresh, classify, activate, replay, force, or recover
 operations with SQL. Delivery retry and worker lease recovery remain
 worker-owned.
+
+Changing `APP_CONNECTION_TYPE` to a fresh remote database does not transfer APP
+history from the prior SQLite file. Automatic SQLite-to-remote APP data transfer
+is deferred; use an explicit reviewed migration or restore plan before startup.
 
 ## Documentation
 

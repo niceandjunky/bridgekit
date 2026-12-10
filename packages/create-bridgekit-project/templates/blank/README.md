@@ -38,12 +38,18 @@ Copy `.env.example` to `.env` and select SQLite, MySQL, MariaDB, PostgreSQL,
 or the `postgresql` alias with `APP_CONNECTION_TYPE`. Remote databases accept
 the `APP_TLS_*` and `APP_POOL_*` settings shown in `.env.example`;
 `APP_CONNECTION_STRING` may be relative to the process working directory for
-SQLite.
+SQLite and must be a complete matching database URL for a remote server.
+`postgresql` normalizes to `postgres`.
 `MOCK_OUTBOUND=true` keeps development and verification from making live
 outbound requests.
 
 Do not commit `.env`, local databases, credentials, `dist`, or dependency
 artifacts.
+
+The configured APP Database is authoritative. Changing to a fresh database does
+not transfer the previous history; automatic SQLite-to-remote APP data transfer
+is deferred. Use a reviewed backup and transfer or restore plan before changing
+targets.
 
 ## Verification
 
@@ -63,9 +69,9 @@ rerunning the initializer is not an automatic migration mechanism.
 For Debian/RHEL prerequisites and copy-ready systemd, environment-file, APP
 Database permission, ingress, backup, shutdown, and upgrade procedures, use the
 [Bridgekit installation guide](https://github.com/niceandjunky/bridgekit/blob/master/docs/technical/installation.md).
-Use a dedicated operating-system account and make the APP Database directory
-writable only to that account. A service deployment must send `SIGTERM` and
-stop the service before taking a closed-database backup.
+Use a dedicated operating-system account and restrict the APP Database. A
+service deployment must send `SIGTERM` so Engine, worker, and database
+resources close cleanly, and must use the selected database's backup procedure.
 
 The starter files are provided under Apache-2.0. Licensing and ownership of
 later project-specific additions remain your responsibility.

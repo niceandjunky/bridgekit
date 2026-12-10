@@ -2,7 +2,7 @@
 
 > **Audience:** Maintainers and operators responsible for APP persistence decisions.
 
-**Status:** Accepted
+**Status:** Accepted (driver scope superseded in part by ADR-0014)
 **Date:** 2026-11-25
 **Authors:** @niceandjunky, Copilot
 
@@ -10,8 +10,11 @@
 
 The selected APP Database is the sole authoritative store for Triggers, Actions, Results, mappings, and retry state. Bridgekit persists webhook Triggers locally before acknowledging ingestion and never depends on a separate Core ledger.
 
-SQLite, PostgreSQL 16, MySQL 8.0, and MariaDB 10.11 are Current APP Database
-drivers.
+APP Database driver support is governed by
+[ADR-0014](./0014-multi-database-persistence-and-connections.md). That record
+supersedes only this decision's former SQLite-only Current-driver scope. This
+ADR remains authoritative for the APP rule: the selected APP Database is the
+sole source of truth for authoritative Bridgekit history.
 
 Application and worker code depends on the driver-neutral `AppPersistence` or
 asynchronous persistence boundary. Driver selection occurs before
@@ -40,4 +43,5 @@ Migration 12 rebuilds legacy TAR tables without shipping timestamps. Existing Tr
 
 - [Technical architecture](../technical/architecture.md)
 - [Runtime overview](../technical/runtime.md)
+- [ADR-0014: Multi-Database APP Persistence and System Connections](./0014-multi-database-persistence-and-connections.md)
 - [GLOSSARY](../../GLOSSARY.md)

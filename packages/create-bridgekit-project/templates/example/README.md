@@ -20,7 +20,10 @@ npm run dev
 ```
 
 The APP Database defaults to `./.data/app.db`. The directory is created by the
-SQLite driver when the Engine starts.
+SQLite driver when the Engine starts. SQLite, PostgreSQL 16, MySQL 8.0, and
+MariaDB 10.11 are Current APP options. Select one with `APP_CONNECTION_TYPE`,
+use a complete URL for a remote database, and configure `APP_TLS_*` and
+`APP_POOL_*` as needed. `postgresql` is accepted as an alias for `postgres`.
 
 ## Architecture
 
@@ -43,7 +46,9 @@ The Client Project owns:
 
 The Engine owns HTTP hosting, TAR persistence, worker lifecycle, generic Sync
 mechanics, retries, cleanup, and delivery coordination. The Baseline owns
-generic HTTP and SQLite transport capabilities.
+generic HTTP and asynchronous SQLite, MySQL, MariaDB, and PostgreSQL transport
+capabilities. A Database Adapter supplies a normalized session; the Client
+Project's Action Delivery Driver still owns every external System query.
 
 ## Concrete Sync process
 
@@ -88,6 +93,8 @@ activation but does not prove that Action Delivery has finished.
 External connections are opt-in. Configure one branch for each System:
 
 - SQLite: set the System `CONNECTION_TYPE` and `CONNECTION_STRING`.
+- MySQL, MariaDB, or PostgreSQL: set the System `CONNECTION_TYPE`, a complete
+  matching database URL, and any `<SYSTEM>_TLS_*` or `<SYSTEM>_POOL_*` policy.
 - API: set the System `CONNECTION_TYPE`, `API_URL`, and `API_TOKEN`.
 
 Leave the other branch blank. Set `MOCK_OUTBOUND=false` only after both the
@@ -97,6 +104,11 @@ and provide `HR_WEBHOOK_SECRET` for non-local deployments.
 
 Do not add credentials to `.env.example` or commit `.env`.
 
+The selected APP Database is the sole authoritative history. Changing from
+SQLite to a fresh remote database does not transfer existing records.
+Automatic SQLite-to-remote APP data transfer is deferred; make target changes
+only with an explicit backup and reviewed transfer or restore plan.
+
 ## Verification and operations
 
 `npm test` runs focused Client Project tests for contribution registration,
@@ -105,10 +117,11 @@ System registry behavior, Employee contracts, and the Learning Drivers.
 compilation. Production startup uses `npm start`.
 
 For a service deployment, run the project as a dedicated user with write access
-to the APP Database path, provide environment values outside the source tree,
-and stop the process with `SIGTERM` so the Engine closes workers and database
-resources cleanly. Back up the APP Database using SQLite's supported backup
-procedure while retaining required operational history.
+to the APP Database, provide environment values outside the source tree, and
+stop the process with `SIGTERM` so the Engine closes workers and database
+resources cleanly. Use the selected database's consistent backup procedure:
+SQLite backup for the file, `pg_dump` for PostgreSQL, or a reviewed logical
+backup for MySQL/MariaDB. Retain the complete Engine and Client APP schema.
 
 This generated project is independent. Upgrades to Engine, Baseline, migrations,
 or project behavior are owned by its maintainer; rerunning the initializer is
@@ -117,9 +130,9 @@ not an automatic migration mechanism.
 For Debian/RHEL prerequisites and copy-ready systemd, environment-file, APP
 Database permission, ingress, backup, shutdown, and upgrade procedures, use the
 [Bridgekit installation guide](https://github.com/niceandjunky/bridgekit/blob/master/docs/technical/installation.md).
-Use a dedicated operating-system account and make the APP Database directory
-writable only to that account. A service deployment must send `SIGTERM` and
-stop the service before taking a closed-database backup.
+Use a dedicated operating-system account and make the APP Database location
+available only to the authorized account. A service deployment must send
+`SIGTERM`; stop the service before a closed-database backup or restore.
 
 The copied Bridgekit starter files retain Apache-2.0 licensing. Licensing and
 ownership of your own integration additions remain your responsibility.
