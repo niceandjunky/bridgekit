@@ -15,6 +15,10 @@ import {
 import {
   createPostgresAppPersistenceExecution,
 } from './postgres-app-persistence-execution.js';
+import {
+  isRemoteSyncPersistenceStatement,
+  type RemoteSyncPersistenceStatement,
+} from './remote-sync-persistence-statements.js';
 
 export type RemoteAppPersistenceDialect = 'postgres' | 'mysql' | 'mariadb';
 
@@ -38,6 +42,15 @@ export interface RemoteAppPersistenceExecutionHost {
   ): Promise<Result>;
 }
 
+export interface RemoteSyncPersistenceDatabase
+extends AsyncEntityPersistenceDatabase {
+  transaction<Result>(
+    operation: (
+      database: RemoteSyncPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+}
+
 export type RemoteAppPersistenceLogActionContext =
   | AsyncEntityPersistenceDatabase
   | RemoteAppPersistenceExecutionHost;
@@ -49,6 +62,15 @@ export interface RemoteAppPersistenceMappedTargetState {
 
 export interface RemoteAppPersistenceExecution {
   readonly dialect: RemoteAppPersistenceDialect;
+  executeSync<Row extends Record<string, unknown> = Record<string, unknown>>(
+    host: RemoteAppPersistenceExecutionHost,
+    operation: RemoteSyncPersistenceStatement,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
+  deleteExpiredSyncRecords(
+    host: RemoteAppPersistenceExecutionHost,
+    retentionDays: number,
+  ): Promise<number>;
   listPendingTriggers(
     host: RemoteAppPersistenceExecutionHost,
     staleBefore: string,
@@ -186,4 +208,29 @@ export function selectRemoteAppPersistenceExecution(
   return dialect === 'postgres'
     ? createPostgresAppPersistenceExecution()
     : createMysqlAppPersistenceExecution(dialect);
+}
+
+export function createRemoteSyncPersistenceDatabase(
+  execution: RemoteAppPersistenceExecution,
+  host: RemoteAppPersistenceExecutionHost,
+): RemoteSyncPersistenceDatabase {
+  return {
+    execute: <Row extends Record<string, unknown>>(
+      operation: string,
+      parameters: readonly unknown[] = [],
+    ) => {
+      if (!isRemoteSyncPersistenceStatement(operation)) {
+        throw new Error(
+          'Remote Sync persistence requires a semantic Dialect operation',
+        );
+      }
+      return execution.executeSync<Row>(host, operation, parameters);
+    },
+    transaction: (operation) => host.transaction((database) =>
+      operation(createRemoteSyncPersistenceDatabase(execution, {
+        database,
+        transaction: (nested) => nested(database),
+      })),
+    ),
+  };
 }

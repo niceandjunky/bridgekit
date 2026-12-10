@@ -9,6 +9,7 @@ import type {
 } from '../contracts/entity-persistence.js';
 import type {
   RemoteAppPersistenceExecution,
+  RemoteAppPersistenceExecutionHost,
   RemoteAppPersistenceLogAction,
 } from './remote-app-persistence-execution.js';
 import {
@@ -18,11 +19,45 @@ import {
   remoteLogActionDatabase,
   stringifyRemoteJson,
 } from './remote-values.js';
+import {
+  deleteExpiredRemoteSyncRecords,
+} from './remote-sync-cleanup.js';
+import {
+  resolveRemoteSyncStatement,
+} from './remote-sync-persistence-statements.js';
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
   return {
     dialect: 'postgres',
+
+    executeSync(host, operation, parameters = []) {
+      return postgresSyncExecute(
+        host,
+        resolveRemoteSyncStatement(operation, parameters),
+        parameters,
+      );
+    },
+
+    deleteExpiredSyncRecords(host, retentionDays) {
+      return deleteExpiredRemoteSyncRecords(
+        host,
+        retentionDays,
+        `candidate.completed_at < CURRENT_TIMESTAMP -
+          (?::double precision * interval '1 day')`,
+        `SELECT EXISTS (
+          SELECT 1
+          FROM information_schema.tables
+          WHERE table_schema = 'public'
+            AND table_name = 'desired_projections'
+        ) AS exists`,
+        (database, sql, parameters = []) => postgresSyncExecute(
+          { database, transaction: (operation) => operation(database) },
+          sql,
+          parameters,
+        ),
+      );
+    },
 
     async listPendingTriggers(host, staleBefore, limit) {
       return (await host.database.execute<{
@@ -103,6 +138,7 @@ export function createPostgresAppPersistenceExecution(
       if (row === undefined) {
         throw new Error(`Action ${idempotencyKey} was not returned`);
       }
+
       return row.id;
     },
 
@@ -616,5 +652,34 @@ async function insertResult(
     message,
     `${transactionId}#${actionIndex}#result`,
   ]);
+}
+
+function postgresSyncExecute<
+  Row extends Record<string, unknown> = Record<string, unknown>,
+>(
+  host: RemoteAppPersistenceExecutionHost,
+  sql: string,
+  parameters: readonly unknown[] = [],
+): Promise<{ rows: Row[]; affectedRows: number }> {
+  let parameter = 0;
+  return host.database.execute<Row>(
+    sql.replaceAll('?', () => `$${++parameter}`),
+    normalizePostgresParameters(parameters),
+  );
+}
+
+export function normalizePostgresParameters(
+  parameters: readonly unknown[],
+): readonly unknown[] {
+  return parameters.map((value) => {
+    if (typeof value === 'boolean') return value ? 1 : 0;
+    return Array.isArray(value) || (
+      value !== null &&
+      typeof value === 'object' &&
+      Object.getPrototypeOf(value) === Object.prototype
+    )
+      ? JSON.stringify(value)
+      : value;
+  });
 }
 

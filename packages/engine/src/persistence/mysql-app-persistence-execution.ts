@@ -18,12 +18,49 @@ import {
   remoteLogActionDatabase,
   stringifyRemoteJson,
 } from './remote-values.js';
+import {
+  deleteExpiredRemoteSyncRecords,
+} from './remote-sync-cleanup.js';
+import {
+  resolveRemoteSyncStatement,
+} from './remote-sync-persistence-statements.js';
 
 export function createMysqlAppPersistenceExecution(
   dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
 ): RemoteAppPersistenceExecution {
   return {
     dialect,
+
+    executeSync(host, operation, parameters = []) {
+      return mysqlExecute(
+        host.database,
+        translateMysqlRemoteRuntimeSql(
+          resolveRemoteSyncStatement(operation, parameters),
+        ),
+        parameters,
+      );
+    },
+
+    deleteExpiredSyncRecords(host, retentionDays) {
+      return deleteExpiredRemoteSyncRecords(
+        host,
+        retentionDays,
+        `candidate.completed_at < DATE_SUB(
+          CURRENT_TIMESTAMP, INTERVAL ? DAY
+        )`,
+        `SELECT EXISTS (
+          SELECT 1
+          FROM information_schema.tables
+          WHERE table_schema = DATABASE()
+            AND table_name = 'desired_projections'
+        ) AS exists`,
+        (database, sql, parameters = []) => mysqlExecute(
+          database,
+          translateMysqlRemoteRuntimeSql(sql),
+          parameters,
+        ),
+      );
+    },
 
     async listPendingTriggers(host, staleBefore, limit) {
       return (await mysqlExecute<{
@@ -685,6 +722,42 @@ function mysqlExecute<
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {
   return database.execute<Row>(sql, normalizeMysqlParameters(parameters));
+}
+
+export function translateMysqlRemoteRuntimeSql(sql: string): string {
+  return sql
+    .replace(
+      /ON CONFLICT\s*\(([^)]+)\)\s*DO NOTHING/giu,
+      (_match, conflict: string) => {
+        const column = conflict.split(',')[0]?.trim() ?? 'id';
+        return `ON DUPLICATE KEY UPDATE ${column} = ${column}`;
+      },
+    )
+    .replace(
+      /ON CONFLICT\s*\([^)]+\)\s*DO UPDATE SET/giu,
+      'ON DUPLICATE KEY UPDATE',
+    )
+    .replace(/\bexcluded\.([A-Za-z_][A-Za-z0-9_]*)/giu, 'VALUES($1)')
+    .replace(/\s+RETURNING\s+id\b/giu, '')
+    .replace(
+      /CURRENT_TIMESTAMP\s*-\s*\(\s*\?::double precision\s*\*\s*interval '1 day'\s*\)/giu,
+      'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? DAY)',
+    )
+    .replace(
+      /FROM jsonb_array_elements_text\(\s*COALESCE\(\s*actions\.dependency_action_indexes,\s*'\[\]'\s*\)::jsonb\s*\)\s*AS dependency\(value\)/giu,
+      `FROM JSON_TABLE(
+        COALESCE(actions.dependency_action_indexes, '[]'),
+        '$[*]' COLUMNS (value INTEGER PATH '$')
+      ) AS dependency`,
+    )
+    .replace(/\b([A-Za-z_][A-Za-z0-9_.]*)::text\b/giu, 'CAST($1 AS CHAR)')
+    .replace(
+      /\?::(?:timestamptz|timestamp|double precision|integer|bigint)\b/giu,
+      '?',
+    )
+    .replace(/::integer\b/giu, '')
+    .replace(/\bINSERT OR IGNORE INTO\b/giu, 'INSERT IGNORE INTO')
+    .replace(/'system-'\s*\|\|\s*\?/giu, "CONCAT('system-', ?)");
 }
 
 export function normalizeMysqlParameters(
