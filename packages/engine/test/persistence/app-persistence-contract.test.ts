@@ -21,7 +21,7 @@ import {
 describe.each(['postgres', 'mysql', 'mariadb'] as const)(
   '%s remote APP persistence execution contract',
   (driver) => {
-    it('preserves semantic behavior while migrating one narrow operation',
+    it('returns generated Action IDs and resolved canonical identities',
       async () => {
         const execute = vi.fn<
           AsyncAppPersistenceSession['execute']
@@ -83,22 +83,6 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
           'system-source',
           'external-1',
         )).resolves.toBe('canonical-entity-id');
-
-        const statements = execute.mock.calls.map(([sql]) => String(sql));
-        const actionInsert = statements.find((sql) =>
-          sql.includes('INSERT INTO actions'),
-        );
-        const mappingLookup = statements.find((sql) =>
-          sql.includes('SELECT internal_id'),
-        );
-        expect(actionInsert).toContain(
-          driver === 'postgres'
-            ? 'ON CONFLICT(transaction_id, action_index)'
-            : 'ON DUPLICATE KEY UPDATE',
-        );
-        expect(mappingLookup).toContain(
-          driver === 'postgres' ? 'system_id IN ($2, ' : "CONCAT('system-', ?)",
-        );
         await persistence.close();
       });
   },
@@ -143,7 +127,7 @@ describe.each(['mysql', 'mariadb'] as const)(
       await persistence.close();
     });
 
-    it('persists and claims Actions without PostgreSQL-only SQL', async () => {
+    it('persists and claims dependency-constrained Actions', async () => {
       const execute = vi.fn<
         AsyncAppPersistenceSession['execute']
       >(async (sql) => {
@@ -209,23 +193,6 @@ describe.each(['mysql', 'mariadb'] as const)(
         'action-1',
         '2026-01-01T00:00:00.000Z',
       )).resolves.toBe(true);
-
-      const statements = execute.mock.calls.map(([sql]) => String(sql));
-      expect(statements.some((sql) =>
-        sql.includes('INSERT INTO actions'),
-      )).toBe(true);
-      expect(statements.some((sql) =>
-        sql.includes('ON DUPLICATE KEY UPDATE'),
-      )).toBe(true);
-      expect(statements.some((sql) =>
-        sql.includes('FOR UPDATE') &&
-        sql.includes('dependency_action_indexes'),
-      )).toBe(true);
-      expect(statements.some((sql) =>
-        sql.includes('SELECT action_index, status'),
-      )).toBe(true);
-      expect(statements.join('\n')).not.toContain('RETURNING');
-      expect(statements.join('\n')).not.toContain('jsonb_array_elements_text');
       await persistence.close();
     });
 
@@ -600,6 +567,19 @@ describe('PostgreSQL APP persistence contract', () => {
       if (String(sql).includes('RETURNING id')) {
         return { rows: [{ id: 'action-1' }], affectedRows: 1 };
       }
+      if (
+        String(sql).includes('SELECT status, http_status, response_payload') &&
+        String(sql).includes('FROM results')
+      ) {
+        return {
+          rows: [{
+            status: 'RETRY_PENDING',
+            http_status: 503,
+            response_payload: '{"retry":true}',
+          }],
+          affectedRows: 0,
+        };
+      }
       return { rows: [], affectedRows: 1 };
     });
     const session: AsyncAppPersistenceSession = {
@@ -639,15 +619,14 @@ describe('PostgreSQL APP persistence contract', () => {
       message: 'retry',
       nextActionStatus: 'PENDING',
     });
-
-    const statements = execute.mock.calls.map(([sql]) => String(sql));
-    expect(statements.some((sql) =>
-      sql.includes('INSERT INTO action_delivery_attempts'),
-    )).toBe(true);
-    expect(statements.some((sql) =>
-      sql.includes('jsonb_array_elements_text'),
-    )).toBe(true);
-    expect(statements.some((sql) => sql.includes('?'))).toBe(false);
+    await expect(persistence.tar.loadResult(
+      'trigger-1',
+      0,
+    )).resolves.toEqual({
+      status: 'RETRY_PENDING',
+      http_status: 503,
+      response_payload: '{"retry":true}',
+    });
     await persistence.close();
   });
 
@@ -855,16 +834,35 @@ describe.each(liveAppDatabaseCases())(
         const secondMigration = `matrix-contract-upgrade-${suffix}`;
         const triggerId = `matrix-trigger-${suffix}`;
         const sourceId = `matrix-source-${suffix}`;
+        const entityId = `matrix-entity-${suffix}`;
+        const sourceSystemId = `system-matrix-source-${suffix}`;
+        const targetSystemId = `system-matrix-target-${suffix}`;
+        const internalId = `matrix-internal-${suffix}`;
         const contribution = createAsyncEntityPersistenceContribution({
           migrations: [{
             name: firstMigration,
-            apply: (database) => database.execute(`
-              CREATE TABLE ${tableName} (
-                id VARCHAR(64) PRIMARY KEY,
-                payload JSON,
-                recorded_at TIMESTAMP NOT NULL
-              )
-            `),
+            apply: async (database) => {
+              await database.execute(`
+                CREATE TABLE ${tableName} (
+                  id VARCHAR(64) PRIMARY KEY,
+                  payload JSON,
+                  recorded_at TIMESTAMP NOT NULL
+                )
+              `);
+              await database.execute(`
+                CREATE TABLE desired_projections (
+                  entity_id VARCHAR(64) NOT NULL,
+                  internal_id VARCHAR(64) NOT NULL,
+                  target_system_id VARCHAR(64) NOT NULL,
+                  delivered_projection JSON,
+                  PRIMARY KEY (
+                    entity_id,
+                    internal_id,
+                    target_system_id
+                  )
+                )
+              `);
+            },
           }],
         });
         const upgradedContribution =
@@ -909,6 +907,21 @@ describe.each(liveAppDatabaseCases())(
             throw new Error('roll back matrix fixture');
           })).rejects.toThrow('roll back matrix fixture');
 
+          await persistence.execute(`
+            INSERT INTO entities (id, name, zod_schema)
+            VALUES (?, ?, ?)
+          `, [entityId, entityId, '{}']);
+          await persistence.execute(`
+            INSERT INTO systems (id, name, type)
+            VALUES (?, ?, ?), (?, ?, ?)
+          `, [
+            sourceSystemId,
+            sourceSystemId,
+            'database',
+            targetSystemId,
+            targetSystemId,
+            'database',
+          ]);
           await persistence.tar.logTrigger(
             triggerId,
             'matrix-source',
@@ -916,6 +929,20 @@ describe.each(liveAppDatabaseCases())(
             sourceId,
             { phase: 'trigger' },
           );
+          const triggerClaims = await Promise.all([
+            persistence.tar.claimTrigger(triggerId),
+            persistence.tar.claimTrigger(triggerId),
+          ]);
+          expect(triggerClaims.filter(Boolean)).toHaveLength(1);
+          const pendingTriggers = await persistence.tar.listPendingTriggers(
+            '2100-01-01T00:00:00.000Z',
+            1000,
+          );
+          expect(pendingTriggers).toContainEqual(expect.objectContaining({
+            id: triggerId,
+            raw_payload: '{"phase":"trigger"}',
+            processing_attempts: 1,
+          }));
           const actionId = await persistence.tar.logAction(
             triggerId,
             0,
@@ -923,15 +950,25 @@ describe.each(liveAppDatabaseCases())(
             { phase: 'action' },
             'matrix.operation',
           );
+          await expect(persistence.tar.logAction(
+            triggerId,
+            0,
+            'matrix-destination',
+            { phase: 'action' },
+            'matrix.operation',
+          )).resolves.toBe(actionId);
+          const pendingActions = await persistence.tar.listPendingActions(
+            '2000-01-01T00:00:00.000Z',
+            1000,
+          );
+          expect(pendingActions).toContainEqual(expect.objectContaining({
+            id: actionId,
+            transformed_payload: '{"phase":"action"}',
+            status: 'PENDING',
+          }));
           const claims = await Promise.all([
-            persistence.tar.claimAction(
-              actionId,
-              '2000-01-01T00:00:00.000Z',
-            ),
-            persistence.tar.claimAction(
-              actionId,
-              '2000-01-01T00:00:00.000Z',
-            ),
+            persistence.tar.claimAction(actionId),
+            persistence.tar.claimAction(actionId),
           ]);
           expect(claims.filter(Boolean)).toHaveLength(1);
           await persistence.tar.recordDeliveryAttempt({
@@ -939,6 +976,28 @@ describe.each(liveAppDatabaseCases())(
             transactionId: triggerId,
             actionIndex: 0,
             attemptNumber: 1,
+            phase: 'DELIVERY',
+            status: 'RETRY_PENDING',
+            ambiguous: true,
+            httpStatus: 503,
+            responsePayload: { phase: 'retry' },
+            message: 'retry',
+            nextActionStatus: 'PENDING',
+          });
+          await expect(persistence.tar.loadAction(actionId))
+            .resolves.toMatchObject({
+              id: actionId,
+              status: 'PENDING',
+              transformed_payload: '{"phase":"action"}',
+              delivery_attempts: 1,
+            });
+          await expect(persistence.tar.claimAction(actionId))
+            .resolves.toBe(true);
+          await persistence.tar.recordDeliveryAttempt({
+            actionId,
+            transactionId: triggerId,
+            actionIndex: 0,
+            attemptNumber: 2,
             phase: 'DELIVERY',
             status: 'SUCCESS',
             ambiguous: false,
@@ -952,6 +1011,72 @@ describe.each(liveAppDatabaseCases())(
               responsePayload: { phase: 'result' },
             },
           });
+          await expect(persistence.tar.loadResult(triggerId, 0))
+            .resolves.toMatchObject({
+              status: 'SUCCESS',
+              http_status: 200,
+              response_payload: '{"phase":"result"}',
+            });
+
+          await persistence.replaceMapping(
+            entityId,
+            internalId,
+            sourceSystemId,
+            'External-Case',
+          );
+          await expect(persistence.resolveCanonicalIdentity(
+            entityId,
+            sourceSystemId.replace('system-', ''),
+            'External-Case',
+          )).resolves.toBe(internalId);
+          await expect(persistence.resolveCanonicalIdentity(
+            entityId,
+            sourceSystemId.replace('system-', ''),
+            'external-case',
+          )).resolves.toBeUndefined();
+          await persistence.replaceMapping(
+            entityId,
+            internalId,
+            targetSystemId,
+            'Destination-Case',
+          );
+          await persistence.replaceMapping(
+            entityId,
+            internalId,
+            targetSystemId,
+            'Destination-Case-Updated',
+          );
+          await expect(persistence.getMappedTargetState(
+            entityId,
+            internalId,
+            targetSystemId,
+          )).resolves.toEqual({
+            externalId: 'Destination-Case-Updated',
+            deliveredProjection: undefined,
+          });
+          await expect(persistence.resolveMapping(
+            entityId,
+            internalId,
+            targetSystemId,
+          )).resolves.toBe('Destination-Case-Updated');
+          const replacementInternalId =
+            `${internalId}-replacement`;
+          await persistence.replaceMapping(
+            entityId,
+            replacementInternalId,
+            targetSystemId,
+            'Destination-Case-Updated',
+          );
+          await expect(persistence.resolveMapping(
+            entityId,
+            internalId,
+            targetSystemId,
+          )).resolves.toBeUndefined();
+          await expect(persistence.resolveMapping(
+            entityId,
+            replacementInternalId,
+            targetSystemId,
+          )).resolves.toBe('Destination-Case-Updated');
 
           await persistence.cacheEvent('Matrix-System', 'External-Case');
           await expect(persistence.isDuplicate(
@@ -1002,6 +1127,18 @@ describe.each(liveAppDatabaseCases())(
             await persistence.execute(
               'DELETE FROM dedup_cache WHERE source_system = ?',
               ['Matrix-System'],
+            );
+            await persistence.execute(
+              'DELETE FROM mappings WHERE entity_id = ?',
+              [entityId],
+            );
+            await persistence.execute(
+              'DELETE FROM systems WHERE id IN (?, ?)',
+              [sourceSystemId, targetSystemId],
+            );
+            await persistence.execute(
+              'DELETE FROM entities WHERE id = ?',
+              [entityId],
             );
             await persistence.close();
           }

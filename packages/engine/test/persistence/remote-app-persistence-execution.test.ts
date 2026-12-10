@@ -6,28 +6,13 @@ import {
 } from '../../src/persistence/remote-app-persistence-execution.js';
 
 describe.each([
-  {
-    dialect: 'postgres',
-    expectedSql: 'ON CONFLICT(transaction_id, action_index) DO UPDATE SET',
-    unexpectedSql: 'ON DUPLICATE KEY UPDATE',
-    expectedPlaceholder: '$1',
-  },
-  {
-    dialect: 'mysql',
-    expectedSql: 'ON DUPLICATE KEY UPDATE',
-    unexpectedSql: 'ON CONFLICT(transaction_id, action_index)',
-    expectedPlaceholder: '?',
-  },
-  {
-    dialect: 'mariadb',
-    expectedSql: 'ON DUPLICATE KEY UPDATE',
-    unexpectedSql: 'ON CONFLICT(transaction_id, action_index)',
-    expectedPlaceholder: '?',
-  },
+  { dialect: 'postgres' },
+  { dialect: 'mysql' },
+  { dialect: 'mariadb' },
 ] as const)(
   '$dialect APP persistence operation execution',
-  ({ dialect, expectedSql, unexpectedSql, expectedPlaceholder }) => {
-    it('owns native logAction execution for its Database Dialect', async () => {
+  ({ dialect }) => {
+    it('returns the persisted Action identifier', async () => {
       const execute = vi.fn<
         AsyncEntityPersistenceDatabase['execute']
       >(async (sql) => ({
@@ -38,9 +23,10 @@ describe.each([
         affectedRows: 1,
       }));
       const execution = selectRemoteAppPersistenceExecution(dialect);
+      const database = { execute };
 
       await expect(execution.logAction(
-        { execute },
+        database,
         {
           transactionId: 'trigger-1',
           actionIndex: 2,
@@ -54,12 +40,6 @@ describe.each([
       )).resolves.toBe('persisted-action-id');
 
       expect(execution.dialect).toBe(dialect);
-      const statements = execute.mock.calls.map(([sql]) => String(sql));
-      expect(statements.some((sql) => sql.includes(expectedSql))).toBe(true);
-      expect(statements.some((sql) =>
-        sql.includes(unexpectedSql),
-      )).toBe(false);
-      expect(statements.join('\n')).toContain(expectedPlaceholder);
     });
   },
 );
