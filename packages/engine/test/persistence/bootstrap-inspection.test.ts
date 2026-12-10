@@ -1429,6 +1429,73 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
       }
     },
   );
+
+  it.each(allAppDatabaseCases())(
+    'rejects bulk acceptance for a superseded run in $driver',
+    async (testCase) => {
+      const suffix = crypto.randomUUID();
+      const processName = `orders-to-fulfillment-${suffix}`;
+      const oldRunId = `bootstrap-old-${suffix}`;
+      const persistence = await openTestAppPersistence(testCase);
+      try {
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, target_polling_run_id,
+            status, started_at
+          ) VALUES
+            (?, ?, 'orders', 'fulfillment', 'order', ?,
+             'poll-old-source', 'poll-old-target', 'AWAITING_REVIEW',
+             '2026-01-01 00:00:00'),
+            (?, ?, 'orders', 'fulfillment', 'order', ?,
+             'poll-new-source', 'poll-new-target', 'AWAITING_REVIEW',
+             '2026-01-02 00:00:00')
+        `, [
+          oldRunId,
+          processName,
+          `sync-old-${suffix}`,
+          `bootstrap-new-${suffix}`,
+          processName,
+          `sync-new-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_outcomes (
+            bootstrap_run_id, system_id, external_id, outcome, reason,
+            candidate_ids, evidence, proposal
+          ) VALUES (
+            ?, 'orders', 'old-create', 'PLANNED_CREATE', 'NO_MATCH',
+            '[]', '{}', '{"kind":"CREATE"}'
+          )
+        `, [oldRunId]);
+        const oldRun = await persistence.sync.inspectBootstrap({
+          processName,
+          bootstrapRunId: oldRunId,
+        });
+
+        await expect(persistence.sync.acceptBootstrapProposals({
+          processName,
+          bootstrapRunId: oldRunId,
+          expectedRevision: oldRun.revision,
+          expectedSourcePollingRunId: 'poll-old-source',
+          expectedTargetPollingRunId: 'poll-old-target',
+          reviewer: 'operator@example.test',
+          reason: 'accept only the latest run',
+        })).rejects.toMatchObject({
+          code: 'STALE_EVIDENCE',
+        });
+
+        expect(await persistence.sync.inspectBootstrap({
+          processName,
+          bootstrapRunId: oldRunId,
+        })).toMatchObject({
+          phase: 'AWAITING_REVIEW',
+          cases: [],
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
 });
 
 describe('SQLite Sync Bootstrap inspection persistence', () => {

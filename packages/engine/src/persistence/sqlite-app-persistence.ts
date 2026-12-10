@@ -456,6 +456,9 @@ function retainedBootstrapOutcomeProposal(
     evidence: string;
     proposal: string;
     decision: string | null;
+    decision_reason: string | null;
+    reviewer: string | null;
+    decided_at: string | null;
     approved_source_polling_run_id: string | null;
     approved_target_polling_run_id: string | null;
     approval_valid: number;
@@ -464,14 +467,30 @@ function retainedBootstrapOutcomeProposal(
   proposal: Record<string, unknown>,
   report: SyncBootstrapReport,
   record: SyncBootstrapReport['records'][number],
-): { proposal: Record<string, unknown> } {
-  if (previous === undefined || previous.approval_valid !== 1) {
-    return { proposal };
+): {
+  proposal: Record<string, unknown>;
+  reviewProposal: Record<string, unknown>;
+} {
+  if (previous === undefined) {
+    return { proposal, reviewProposal: proposal };
   }
   const previousProposal = JSON.parse(previous.proposal) as Record<
     string,
     unknown
   >;
+  const previousHistory = previousProposal.decisionHistory;
+  if (previousHistory !== undefined && !Array.isArray(previousHistory)) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      'Bootstrap review case decision history must be an array',
+    );
+  }
+  const history = previousHistory === undefined ? [] : [...previousHistory];
+  const reviewProposal = { ...proposal };
+  if (history.length > 0) reviewProposal.decisionHistory = history;
+  if (previous.approval_valid !== 1) {
+    return { proposal, reviewProposal };
+  }
   const previousEvidence = JSON.parse(previous.evidence) as Record<
     string,
     unknown
@@ -490,7 +509,19 @@ function retainedBootstrapOutcomeProposal(
       proposal,
     )
   ) {
-    return { proposal };
+    if (previous.decision !== null) {
+      reviewProposal.decisionHistory = [...history, {
+        decision: previous.decision,
+        reason: previous.decision_reason,
+        reviewer: previous.reviewer,
+        decidedAt: previous.decided_at,
+        sourcePollingRunId:
+          previous.approved_source_polling_run_id,
+        targetPollingRunId:
+          previous.approved_target_polling_run_id,
+      }];
+    }
+    return { proposal, reviewProposal };
   }
   if (
     previous.decision === 'APPROVE_MAPPING' &&
@@ -508,6 +539,7 @@ function retainedBootstrapOutcomeProposal(
           mappingKey: 'System Record ID',
         },
       },
+      reviewProposal,
     };
   }
   if (previous.decision === 'CLASSIFY_TARGET_ONLY') {
@@ -516,9 +548,10 @@ function retainedBootstrapOutcomeProposal(
         ...proposal,
         approvedClassification: 'UNMANAGED',
       },
+      reviewProposal,
     };
   }
-  return { proposal };
+  return { proposal, reviewProposal };
 }
 
 export interface DatabaseConnection extends AppPersistence {
@@ -2453,6 +2486,22 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           command.expectedSourcePollingRunId,
           command.expectedTargetPollingRunId,
         );
+        const latest = this.#persistence.getLatestSyncBootstrapRun(
+          command.processName,
+        );
+        if (latest?.id !== command.bootstrapRunId) {
+          throw new SyncPersistenceCommandError(
+            'STALE_EVIDENCE',
+            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
+          );
+        }
+        if (inspection.targetSystemId === undefined) {
+          throw new SyncPersistenceCommandError(
+            'CORRUPT_STATE',
+            `Sync Bootstrap run ${inspection.bootstrapRunId} ` +
+              'has no target system',
+          );
+        }
         const reviewer = command.reviewer.trim();
         const reason = command.reason.trim();
         if (reviewer.length === 0 || reason.length === 0) {
@@ -5032,6 +5081,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       `).run(report.bootstrapRunId);
       const priorReviews = this.database.prepare(`
         SELECT system_id, external_id, evidence, proposal, decision,
+               decision_reason, reviewer, decided_at,
                approved_source_polling_run_id,
                approved_target_polling_run_id, approval_valid
         FROM sync_bootstrap_review_cases
@@ -5042,6 +5092,9 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         evidence: string;
         proposal: string;
         decision: string | null;
+        decision_reason: string | null;
+        reviewer: string | null;
+        decided_at: string | null;
         approved_source_polling_run_id: string | null;
         approved_target_polling_run_id: string | null;
         approval_valid: number;
@@ -5173,7 +5226,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           report.targetSystemId,
         );
         const evidenceJson = JSON.stringify(evidence);
-        const proposalJson = JSON.stringify(proposal);
         const retained = retainedBootstrapOutcomeProposal(
           priorReviews.find((review) =>
             review.system_id === record.systemId &&
@@ -5206,7 +5258,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             record.reason,
             JSON.stringify(record.candidateIds),
             evidenceJson,
-            proposalJson,
+            JSON.stringify(retained.reviewProposal),
             record.outcome,
             report.targetPollingRunId,
             report.sourcePollingRunId,

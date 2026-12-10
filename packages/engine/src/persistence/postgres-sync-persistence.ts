@@ -3638,10 +3638,32 @@ function retainBootstrapReviewDecision(
       proposal,
     );
   if (!valid) {
+    const previousHistory = previousProposal.decisionHistory;
+    if (previousHistory !== undefined && !Array.isArray(previousHistory)) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        'Bootstrap review case decision history must be an array',
+      );
+    }
+    const history = previousHistory === undefined ? [] : [...previousHistory];
+    if (booleanValue(previous.approval_valid) && previous.decision !== null) {
+      history.push({
+        decision: previous.decision,
+        reason: previous.decision_reason,
+        reviewer: previous.reviewer,
+        decidedAt: previous.decided_at === null
+          ? null
+          : timestamp(previous.decided_at),
+        sourcePollingRunId: previous.approved_source_polling_run_id,
+        targetPollingRunId: previous.approved_target_polling_run_id,
+      });
+    }
     return {
       valid: false,
       state: 'OPEN',
-      proposal,
+      proposal: history.length === 0
+        ? proposal
+        : { ...proposal, decisionHistory: history },
       decision: null,
       decisionReason: null,
       reviewer: null,
@@ -3661,6 +3683,7 @@ function retainBootstrapReviewDecision(
     'reason',
     'reviewedAt',
     'pairingDecisions',
+    'decisionHistory',
   ] as const) {
     if (previousProposal[field] !== undefined) {
       retainedProposal[field] = previousProposal[field];
