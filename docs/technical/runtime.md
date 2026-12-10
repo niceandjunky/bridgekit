@@ -155,7 +155,13 @@ visible; routine worker messages remain enabled in development and test.
 
 Webhook authentication variables and signature behavior are defined in the [webhook contract](./webhooks.md).
 
-Relative SQLite paths resolve from the process working directory. Bootstrap never creates external SQLite files or migrates external schemas. Configuring the `sqlite` branch requires only `<SYSTEM>_CONNECTION_STRING`; configuring the `api` branch requires only `<SYSTEM>_API_URL` and `<SYSTEM>_API_TOKEN`.
+Relative SQLite paths resolve from the process working directory. Opening an
+external SQLite connection can create a missing database file when its parent
+directory exists, but Bridgekit never creates or migrates that System's
+schema. The System-owned Driver subsequently fails explicitly if required
+tables or columns are absent. Configuring the `sqlite` branch requires only
+`<SYSTEM>_CONNECTION_STRING`; configuring the `api` branch requires only
+`<SYSTEM>_API_URL` and `<SYSTEM>_API_TOKEN`.
 
 The selected branch is exclusive. Variables for the other Connection Type must
 be unset or blank; startup rejects populated cross-branch variables. TLS and

@@ -20,16 +20,10 @@ orchestration.
 
 ### Canonical terms
 
-- A **Connection Type** is the validated capability selected for one APP or
-  external System connection.
-- A **Database Dialect** is the canonical SQL family exposed to code:
-  `sqlite`, `mysql`, `mariadb`, or `postgres`.
-- A **Database Adapter** is a Baseline-owned asynchronous session that executes
-  caller-supplied SQL, manages transactions, health, pooling, TLS, and clean
-  close, and normalizes failures.
-- An **Action Delivery Driver** is a Client-owned implementation of one
-  destination operation for one System and Connection Type. It may use a
-  Database Adapter but is neither the adapter nor a generic database driver.
+Connection Type, Database Dialect, Database Adapter, and Action Delivery Driver
+are defined in the [glossary](../../GLOSSARY.md). Their package and dependency
+boundaries are defined by the [technical
+architecture](../technical/architecture.md#database-terminology-and-boundary).
 
 ### Supported databases
 
@@ -38,12 +32,9 @@ options. External Systems additionally support `api`. The `postgresql` input
 value is an accepted alias and always normalizes to the canonical `postgres`
 Connection Type and Dialect.
 
-Every database connection has one complete `connectionString`. Remote strings
-must match the selected type and include a host, database, username, and
-password. SQLite paths are not remote URLs. Remote database TLS and pool
-policy are structured configuration, not vendor URL overrides. Defaults are a
-five-connection pool, 5000 ms acquisition timeout, and 30000 ms idle timeout
-per long-lived process or worker.
+Database configuration details, structured TLS and pool policy, and
+operational failure behavior are owned by the [runtime
+guide](../technical/runtime.md#configuration).
 
 ### APP persistence
 
