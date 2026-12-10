@@ -39,6 +39,74 @@ const updateEmployeeSchema = createEmployeeSchema
 
 const deactivateEmployeeSchema = z.object({}).passthrough();
 
+interface LearningDatabaseDialect {
+  readonly label: string;
+  readonly columnsQuery: {
+    sql: string;
+    parameters: readonly unknown[];
+  };
+  readonly insertReturnsIdentity: boolean;
+  readonly identityQuery?: string;
+  quoteIdentifier(identifier: string): string;
+  parameter(index: number): string;
+}
+
+const employeeColumns = `
+  SELECT name
+  FROM pragma_table_info('employees')
+`;
+const mysqlDialect: LearningDatabaseDialect = {
+  label: 'MySQL',
+  columnsQuery: {
+    sql: `
+      SELECT COLUMN_NAME AS name
+      FROM information_schema.columns
+      WHERE table_schema = DATABASE()
+        AND table_name = ?
+    `,
+    parameters: ['employees'],
+  },
+  insertReturnsIdentity: false,
+  identityQuery: 'SELECT LAST_INSERT_ID() AS id',
+  quoteIdentifier: (identifier) => `\`${identifier}\``,
+  parameter: () => '?',
+};
+const learningDatabaseDialects: Readonly<
+  Record<DatabaseConnectionType, LearningDatabaseDialect>
+> = {
+  sqlite: {
+    label: 'SQLite',
+    columnsQuery: {
+      sql: employeeColumns,
+      parameters: [],
+    },
+    insertReturnsIdentity: false,
+    identityQuery: 'SELECT last_insert_rowid() AS id',
+    quoteIdentifier: (identifier) => identifier,
+    parameter: () => '?',
+  },
+  mysql: mysqlDialect,
+  mariadb: {
+    ...mysqlDialect,
+    label: 'MariaDB',
+  },
+  postgres: {
+    label: 'PostgreSQL',
+    columnsQuery: {
+      sql: `
+        SELECT column_name AS name
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = $1
+      `,
+      parameters: ['employees'],
+    },
+    insertReturnsIdentity: true,
+    quoteIdentifier: (identifier) => `"${identifier}"`,
+    parameter: (index) => `$${index}`,
+  },
+};
+
 export interface LearningDatabaseDriverOptions {
   connectionType?: DatabaseConnectionType;
   databaseSession?: DatabaseAdapterSession;
@@ -48,6 +116,7 @@ export interface LearningDatabaseDriverOptions {
 export class LearningDatabaseDriver implements ActionDeliveryDriver {
   private readonly options: LearningDatabaseDriverOptions;
   private readonly dialect: DatabaseConnectionType;
+  private readonly dialectSql: LearningDatabaseDialect;
 
   public constructor(options: LearningDatabaseDriverOptions) {
     if (!options.mockOutbound && options.databaseSession === undefined) {
@@ -56,6 +125,7 @@ export class LearningDatabaseDriver implements ActionDeliveryDriver {
     this.dialect = options.databaseSession?.dialect
       ?? options.connectionType
       ?? 'sqlite';
+    this.dialectSql = learningDatabaseDialects[this.dialect];
     this.options = options;
   }
 
@@ -171,22 +241,28 @@ export class LearningDatabaseDriver implements ActionDeliveryDriver {
       'department',
       'startDate',
       'managerId',
-    ].map((column) => this.quoteIdentifier(column));
-    const returning = this.dialect === 'postgres'
-      ? ` RETURNING ${this.quoteIdentifier('id')}`
+    ].map((column) => this.dialectSql.quoteIdentifier(column));
+    const returning = this.dialectSql.insertReturnsIdentity
+      ? ` RETURNING ${this.dialectSql.quoteIdentifier('id')}`
       : '';
     const result = await database.execute<{ id: number | string }>(
-      `INSERT INTO ${this.quoteIdentifier('employees')} (${columns.join(', ')}) ` +
+      `INSERT INTO ${this.dialectSql.quoteIdentifier('employees')} ` +
+        `(${columns.join(', ')}) ` +
         `VALUES (${this.parameterPlaceholders(parameters.length)})${returning}`,
       parameters,
     );
-    const identity = this.dialect === 'postgres'
-      ? result
-      : await database.execute<{ id: number | string }>(
-          this.dialect === 'sqlite'
-            ? 'SELECT last_insert_rowid() AS id'
-            : 'SELECT LAST_INSERT_ID() AS id',
+    let identity = result;
+    if (!this.dialectSql.insertReturnsIdentity) {
+      const identityQuery = this.dialectSql.identityQuery;
+      if (identityQuery === undefined) {
+        throw new Error(
+          `Learning ${this.dialectSql.label} generated-ID query is missing`,
         );
+      }
+      identity = await database.execute<{ id: number | string }>(
+        identityQuery,
+      );
+    }
     return {
       status: 'success',
       externalId: String(identity.rows[0]?.id),
@@ -207,11 +283,12 @@ export class LearningDatabaseDriver implements ActionDeliveryDriver {
     const entries = Object.entries(payload)
       .filter((entry) => entry[1] !== undefined);
     const result = await database.execute(
-      `UPDATE ${this.quoteIdentifier('employees')} SET ${
+      `UPDATE ${this.dialectSql.quoteIdentifier('employees')} SET ${
         entries.map(([column], index) =>
-          `${this.quoteIdentifier(column)} = ${this.parameter(index + 1)}`)
+          `${this.dialectSql.quoteIdentifier(column)} = ` +
+          this.parameter(index + 1))
           .join(', ')
-      } WHERE ${this.quoteIdentifier('id')} = ${
+      } WHERE ${this.dialectSql.quoteIdentifier('id')} = ${
         this.parameter(entries.length + 1)
       }`,
       [
@@ -248,9 +325,10 @@ export class LearningDatabaseDriver implements ActionDeliveryDriver {
     );
     if (schemaFailure !== undefined) return schemaFailure;
     const result = await database.execute(
-      `UPDATE ${this.quoteIdentifier('employees')} ` +
-        `SET ${this.quoteIdentifier('active')} = ${this.parameter(1)} ` +
-        `WHERE ${this.quoteIdentifier('id')} = ${this.parameter(2)}`,
+      `UPDATE ${this.dialectSql.quoteIdentifier('employees')} ` +
+        `SET ${this.dialectSql.quoteIdentifier('active')} = ` +
+        `${this.parameter(1)} WHERE ` +
+        `${this.dialectSql.quoteIdentifier('id')} = ${this.parameter(2)}`,
       [
         0,
         targetId,
@@ -269,10 +347,9 @@ export class LearningDatabaseDriver implements ActionDeliveryDriver {
     database: DatabaseAdapterTransaction,
     requiresActive = false,
   ): Promise<DeliveryOutcome | undefined> {
-    const query = this.employeeColumnsQuery();
     const result = await database.execute<{ name: string }>(
-      query.sql,
-      query.parameters,
+      this.dialectSql.columnsQuery.sql,
+      this.dialectSql.columnsQuery.parameters,
     );
     return validateEmployeeColumns(
       result.rows.map(({ name }) => name),
@@ -281,48 +358,8 @@ export class LearningDatabaseDriver implements ActionDeliveryDriver {
     );
   }
 
-  private employeeColumnsQuery(): {
-    sql: string;
-    parameters: readonly unknown[];
-  } {
-    if (this.dialect === 'sqlite') {
-      return {
-        sql: "SELECT name FROM pragma_table_info('employees')",
-        parameters: [],
-      };
-    }
-    if (this.dialect === 'postgres') {
-      return {
-        sql: `
-          SELECT column_name AS name
-          FROM information_schema.columns
-          WHERE table_schema = current_schema()
-            AND table_name = $1
-        `,
-        parameters: ['employees'],
-      };
-    }
-    return {
-      sql: `
-        SELECT COLUMN_NAME AS name
-        FROM information_schema.columns
-        WHERE table_schema = DATABASE()
-          AND table_name = ?
-      `,
-      parameters: ['employees'],
-    };
-  }
-
-  private quoteIdentifier(identifier: string): string {
-    if (this.dialect === 'postgres') return `"${identifier}"`;
-    if (this.dialect === 'mysql' || this.dialect === 'mariadb') {
-      return `\`${identifier}\``;
-    }
-    return identifier;
-  }
-
   private parameter(index: number): string {
-    return this.dialect === 'postgres' ? `$${index}` : '?';
+    return this.dialectSql.parameter(index);
   }
 
   private parameterPlaceholders(count: number): string {
@@ -370,10 +407,7 @@ function learningDatabaseSessionFailure(
 }
 
 function databaseLabel(dialect: DatabaseConnectionType): string {
-  if (dialect === 'mysql') return 'MySQL';
-  if (dialect === 'mariadb') return 'MariaDB';
-  if (dialect === 'postgres') return 'PostgreSQL';
-  return 'SQLite';
+  return learningDatabaseDialects[dialect].label;
 }
 
 function validateEmployeeColumns(
