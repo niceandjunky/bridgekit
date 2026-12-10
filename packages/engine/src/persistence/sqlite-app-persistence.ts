@@ -687,6 +687,24 @@ export function initializeDatabase(
   );
 }
 
+export function initializeAppPersistence(
+  options: AppPersistenceOptions,
+  contractRegistry?: ContractRegistry,
+): AppPersistence {
+  if (options.driver !== 'sqlite') {
+    throw new Error(
+      `APP Database driver ${options.driver} is Planned; ` +
+        'the only Current driver is sqlite',
+    );
+  }
+  return initializeDatabase(
+    options.connection,
+    contractRegistry,
+    options.entityPersistence,
+    options.syncContributions,
+  );
+}
+
 export function createAsyncAppPersistence(
   session: AsyncAppPersistenceSession,
   persistence: AppPersistence,
@@ -1053,6 +1071,18 @@ export function openReadOnlySqliteSyncBootstrapInspection(
         inspectionErrorMessage(error),
     );
   }
+}
+
+export function openReadOnlySyncBootstrapInspection(
+  options: Pick<AppPersistenceOptions, 'driver' | 'connection'>,
+): SyncBootstrapInspectionPersistence {
+  if (options.driver !== 'sqlite') {
+    throw new SyncBootstrapInspectionError(
+      `APP Database driver ${options.driver} is Planned; ` +
+        'the only Current inspection driver is sqlite',
+    );
+  }
+  return openReadOnlySqliteSyncBootstrapInspection(options);
 }
 
 

@@ -630,6 +630,112 @@ describe('launch contracts', () => {
 });
 
 describe('architecture boundaries', () => {
+  it('keeps Engine APP Persistence composition on focused modules', () => {
+    const modulesByPath = new Map(
+      enginePackageModules.map((module) => [module.relativePath, module]),
+    );
+    const productionConsumers = [
+      'index.ts',
+      'engine-bootstrap.ts',
+      'engine-runtime.ts',
+      'workers/worker-app-database.ts',
+      'workers/action-delivery-worker.ts',
+      'workers/cleanup-worker.ts',
+      'workers/processing-worker.ts',
+      'workers/sync-schedule-worker.ts',
+    ];
+
+    const facadeViolations = productionConsumers.flatMap((relativePath) => {
+      const module = modulesByPath.get(relativePath);
+      if (module === undefined) return [`${relativePath} is missing`];
+      return module.imports.includes('./persistence/database.js') ||
+        module.imports.includes('../persistence/database.js')
+        ? [`${relativePath} imports the compatibility facade`]
+        : [];
+    });
+    expect(facadeViolations).toEqual([]);
+
+    for (const relativePath of [
+      'index.ts',
+      'engine-bootstrap.ts',
+      'workers/action-delivery-worker.ts',
+      'workers/cleanup-worker.ts',
+      'workers/processing-worker.ts',
+      'workers/sync-schedule-worker.ts',
+    ]) {
+      expect(
+        modulesByPath.get(relativePath)?.imports.some((specifier) =>
+          specifier.endsWith('/persistence/app-persistence.js')
+          || specifier === './persistence/app-persistence.js'),
+        relativePath,
+      ).toBe(true);
+    }
+    for (const relativePath of [
+      'engine-runtime.ts',
+      'workers/worker-app-database.ts',
+    ]) {
+      expect(
+        modulesByPath.get(relativePath)?.imports.some((specifier) =>
+          specifier.endsWith('/persistence/app-persistence-contract.js')),
+        relativePath,
+      ).toBe(true);
+    }
+  });
+
+  it('keeps the APP Persistence compatibility facade export-only', () => {
+    const facadePath = path.join(
+      enginePackageSourceRoot,
+      'persistence/database.ts',
+    );
+    const sourceFile = ts.createSourceFile(
+      facadePath,
+      readFileSync(facadePath, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+
+    expect(sourceFile.statements.filter(
+      (statement) => !ts.isExportDeclaration(statement),
+    ).map((statement) => statement.getText(sourceFile))).toEqual([]);
+  });
+
+  it('keeps the APP Persistence graph acyclic and locally removable', () => {
+    const modulesByPath = new Map(
+      enginePackageModules.map((module) => [module.relativePath, module]),
+    );
+    const contract = modulesByPath.get(
+      'persistence/app-persistence-contract.ts',
+    );
+    const composition = modulesByPath.get(
+      'persistence/app-persistence.ts',
+    );
+    const sqliteAdapter = modulesByPath.get(
+      'persistence/sqlite-app-persistence.ts',
+    );
+    const dialectAdapters = [
+      'persistence/sqlite-app-persistence.ts',
+      'persistence/postgres-app-persistence.ts',
+      'persistence/mysql-app-persistence.ts',
+    ];
+
+    expect(contract?.imports).not.toContain(
+      './app-persistence.js',
+    );
+    expect(composition?.imports).not.toContain('./database.js');
+    expect(sqliteAdapter?.imports).not.toContain('./app-persistence.js');
+    expect(dialectAdapters.flatMap((relativePath) =>
+      modulesByPath.get(relativePath)?.imports.filter(
+        (specifier) => specifier === './app-persistence.js',
+      ) ?? [],
+    )).toEqual([]);
+    expect(
+      composition?.imports.filter((specifier) =>
+        specifier.includes('app-persistence.js')
+        && specifier !== './app-persistence-contract.js'),
+    ).not.toEqual([]);
+  });
+
   it('keeps APP persistence contracts dialect-neutral', () => {
     const persistenceRoot = path.join(
       enginePackageSourceRoot,

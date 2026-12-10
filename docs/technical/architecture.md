@@ -52,7 +52,11 @@ published and is not an extension API.
 | --- | --- | --- |
 | Connection Type | Validated selection of `sqlite`, `mysql`, `mariadb`, `postgres`, or (for external Action Delivery) `api` | Engine configuration contract |
 | Database Dialect | Canonical SQL family after normalization: `sqlite`, `mysql`, `mariadb`, or `postgres` | Engine/Baseline shared contract |
-| Database Adapter | Long-lived asynchronous session with execution, transactions, health, pooling/TLS, normalization, and close | Baseline |
+| APP Persistence Contract | Dialect-neutral persistence facade, options, observability, and Database Session types | Engine |
+| APP Persistence Composition | Writable and read-only APP opener; owns APP Dialect selection, Database Session acquisition, adapter construction, and initialization cleanup | Engine |
+| APP Persistence Adapter | Dialect-specific validation and construction of APP persistence behavior; PostgreSQL and MySQL-family adapters do not acquire sessions | Engine |
+| SQLite internals | SQLite schema state, migrations, synchronous persistence, Sync Persistence, and asynchronous Database Session bridge | SQLite APP Persistence Adapter |
+| Baseline Database Session | Long-lived asynchronous execution with transactions, health, pooling/TLS, normalization, and close | Baseline |
 | Action Delivery Driver | One Client-owned destination operation selected by System and Connection Type | Client Project |
 
 `postgresql` is accepted configuration input for the `postgres` alias and is
@@ -277,11 +281,33 @@ the canonical identity, persistent identity projection, relationships, and
 mappings needed for transformation and reconciliation. External database
 schemas are System-owned and are never migrated by Bridgekit's Engine.
 
+The Engine dependency direction is:
+
+```text
+APP Persistence Contract
+        ^
+        |
+Dialect APP Persistence Adapter
+        ^
+        |
+APP Persistence Composition
+        ^
+        |
+Engine production composition
+```
+
+The compatibility facade sits beside this graph and only re-exports focused
+symbols for legacy internal imports. Adapters never depend on Composition, and
+Composition never depends on the compatibility facade. Consequently, removing
+Composition strands production openers without changing the SQLite adapter;
+the SQLite adapter and its SQLite internals remain testable without loading
+remote Composition.
+
 Engine APP persistence, Client Project APP repositories and migrations, and
 Client Project System Drivers own schema-specific SQL at their respective
-boundaries. Baseline Database Adapters execute that supplied SQL through
-normalized session operations. Process Reactions, HTTP handlers, and generic
-delivery orchestration remain SQL-agnostic.
+boundaries. Baseline Database Sessions execute that supplied SQL through
+normalized operations. Process Reactions, HTTP handlers, and generic delivery
+orchestration remain SQL-agnostic.
 
 ## Extension and dependency rules
 
