@@ -3,7 +3,7 @@ import type {
   DatabaseAdapterSession,
 } from '@niceandjunky/bridgekit-engine';
 
-export class SqliteLearningEmployeeSnapshotSource {
+export class DatabaseLearningEmployeeSnapshotSource {
   public constructor(private readonly session: DatabaseAdapterSession) {}
 
   public async listEmployees(): Promise<readonly Record<string, unknown>[]> {
@@ -11,3 +11,8 @@ export class SqliteLearningEmployeeSnapshotSource {
     return result.rows;
   }
 }
+
+export {
+  DatabaseLearningEmployeeSnapshotSource
+    as SqliteLearningEmployeeSnapshotSource,
+};

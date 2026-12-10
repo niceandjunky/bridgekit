@@ -515,10 +515,10 @@ The delivery worker claims durable Actions independently and owns each attempt a
   Connections, Driver contribution modules, operation contracts, retry policy,
   and Mock Outbound Mode. Missing or malformed Driver contribution data fails
   before an Action is claimed.
-- Learning API and SQLite Driver factories are Client Project registrations;
-  their credentials and paths are carried only as generic System Connections.
-  The SQLite Driver receives the normalized Database Session from Engine
-  composition and does not receive a raw vendor connection object.
+- Learning API and database Driver factories are Client Project registrations;
+  their credentials and connection strings are carried only as generic System
+  Connections. Database Drivers receive the normalized Database Session from
+  Engine composition and do not receive raw vendor connection objects.
 - The same registered operation contract validates the durable Driver input before transport dispatch, including inside isolated workers. Unregistered operations and invalid driver payloads produce terminal contract Results.
 - Drivers return transport-neutral success, retryable failure, or terminal failure outcomes; HTTP details remain optional transport metadata.
 - Unconfigured System Connections and unsupported driver capabilities produce explicit terminal Results.
@@ -531,10 +531,18 @@ The delivery worker claims durable Actions independently and owns each attempt a
   destination succeeds. A failed or pending delivery retains the prior Delivered
   Projection.
 - The Learning API driver treats HTTP 4xx responses as terminal and HTTP 5xx or ambiguous network outcomes as retryable.
-- The Learning SQLite driver requires an existing file and `employees` table with the canonical camelCase employee columns; Bridgekit does not create or migrate External System SQLite schemas.
-- The Learning SQLite driver treats open, busy, and locked database failures as retryable, while missing schema or columns, constraints, invalid payloads, and missing update targets are terminal.
+- The Learning database driver requires an existing `employees` table with the
+  canonical camelCase employee columns; the Client Project owns dialect-specific
+  identifier quoting and generated-ID lookup. Bridgekit does not create or
+  migrate external System schemas.
+- The Learning database driver treats retryable normalized Database Adapter
+  failures as retryable, while missing schema or columns, constraints, invalid
+  payloads, and missing update targets are terminal.
 - Ambiguous delivery reuses the Action's stable idempotency key.
-- The SQLite driver accepts the stable Action key but does not enforce an external idempotency contract. If a prior commit was not recorded by Bridgekit, a retry can duplicate the write in an External System that does not enforce uniqueness.
+- The Learning database drivers accept the stable Action key but do not enforce
+  an external idempotency contract. If a prior commit was not recorded by
+  Bridgekit, a retry can duplicate the write in an External System that does
+  not enforce uniqueness.
 - Retryable mapping persistence after a successful create retries only the mapping write.
 
 The retry cap and counter are independent of Trigger Processing. Attempt caps

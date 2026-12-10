@@ -5,6 +5,7 @@ import {
 } from '@niceandjunky/bridgekit-baseline';
 import type {
   ActionDeliveryDriver,
+  DatabaseConnectionType,
   DatabaseAdapterSession,
   DatabaseAdapterTransaction,
   DeliveryOutcome,
@@ -39,17 +40,22 @@ const updateEmployeeSchema = createEmployeeSchema
 const deactivateEmployeeSchema = z.object({}).passthrough();
 
 export interface LearningSqliteDriverOptions {
+  connectionType?: DatabaseConnectionType;
   databaseSession?: DatabaseAdapterSession;
   mockOutbound?: boolean;
 }
 
 export class LearningSqliteDriver implements ActionDeliveryDriver {
   private readonly options: LearningSqliteDriverOptions;
+  private readonly dialect: DatabaseConnectionType;
 
   public constructor(options: LearningSqliteDriverOptions) {
     if (!options.mockOutbound && options.databaseSession === undefined) {
-      throw new Error('Learning SQLite Driver requires a Database Session');
+      throw new Error('Learning Database Driver requires a Database Session');
     }
+    this.dialect = options.databaseSession?.dialect
+      ?? options.connectionType
+      ?? 'sqlite';
     this.options = options;
   }
 
@@ -112,14 +118,14 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
           ? { externalId: `mock-${request.idempotencyKey}` }
           : {}),
         transportMetadata: {
-          transport: 'sqlite',
+          transport: this.dialect,
           mock: true,
         },
       };
     }
 
     if (this.options.databaseSession === undefined) {
-      throw new Error('Learning SQLite Driver requires a Database Session');
+      throw new Error('Learning Database Driver requires a Database Session');
     }
     try {
       return await this.options.databaseSession.transaction(
@@ -138,7 +144,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
               ),
       );
     } catch (error) {
-      return learningDatabaseSessionFailure(error);
+      return learningDatabaseSessionFailure(error, this.dialect);
     }
   }
 
@@ -146,19 +152,9 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     database: DatabaseAdapterTransaction,
     payload: z.infer<typeof createEmployeeSchema>,
   ): Promise<DeliveryOutcome> {
-    const schemaFailure = await validateEmployeeSchemaWithSession(database);
+    const schemaFailure = await this.validateEmployeeSchema(database);
     if (schemaFailure !== undefined) return schemaFailure;
-    const result = await database.execute(`
-      INSERT INTO employees (
-        employeeId,
-        firstName,
-        lastName,
-        email,
-        department,
-        startDate,
-        managerId
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [
+    const parameters = [
       payload.employeeId ?? null,
       payload.firstName,
       payload.lastName,
@@ -166,15 +162,36 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
       payload.department ?? null,
       payload.startDate ?? null,
       payload.managerId ?? null,
-    ]);
-    const identity = await database.execute<{ id: number | string }>(
-      'SELECT last_insert_rowid() AS id',
+    ];
+    const columns = [
+      'employeeId',
+      'firstName',
+      'lastName',
+      'email',
+      'department',
+      'startDate',
+      'managerId',
+    ].map((column) => this.quoteIdentifier(column));
+    const returning = this.dialect === 'postgres'
+      ? ` RETURNING ${this.quoteIdentifier('id')}`
+      : '';
+    const result = await database.execute<{ id: number | string }>(
+      `INSERT INTO ${this.quoteIdentifier('employees')} (${columns.join(', ')}) ` +
+        `VALUES (${this.parameterPlaceholders(parameters.length)})${returning}`,
+      parameters,
     );
+    const identity = this.dialect === 'postgres'
+      ? result
+      : await database.execute<{ id: number | string }>(
+          this.dialect === 'sqlite'
+            ? 'SELECT last_insert_rowid() AS id'
+            : 'SELECT LAST_INSERT_ID() AS id',
+        );
     return {
       status: 'success',
       externalId: String(identity.rows[0]?.id),
       transportMetadata: {
-        transport: 'sqlite',
+        transport: this.dialect,
         changes: result.affectedRows,
       },
     };
@@ -185,14 +202,18 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     targetId: string,
     payload: z.infer<typeof updateEmployeeSchema>,
   ): Promise<DeliveryOutcome> {
-    const schemaFailure = await validateEmployeeSchemaWithSession(database);
+    const schemaFailure = await this.validateEmployeeSchema(database);
     if (schemaFailure !== undefined) return schemaFailure;
     const entries = Object.entries(payload)
       .filter((entry) => entry[1] !== undefined);
     const result = await database.execute(
-      `UPDATE employees SET ${
-        entries.map(([column]) => `${column} = ?`).join(', ')
-      } WHERE id = ?`,
+      `UPDATE ${this.quoteIdentifier('employees')} SET ${
+        entries.map(([column], index) =>
+          `${this.quoteIdentifier(column)} = ${this.parameter(index + 1)}`)
+          .join(', ')
+      } WHERE ${this.quoteIdentifier('id')} = ${
+        this.parameter(entries.length + 1)
+      }`,
       [
         ...entries.map(([, value]) => value),
         targetId,
@@ -203,7 +224,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
         status: 'terminal_failure',
         message: `Learning employee ${targetId} does not exist`,
         transportMetadata: {
-          transport: 'sqlite',
+          transport: this.dialect,
           changes: 0,
         },
       };
@@ -211,7 +232,7 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     return {
       status: 'success',
       transportMetadata: {
-        transport: 'sqlite',
+        transport: this.dialect,
         changes: result.affectedRows,
       },
     };
@@ -221,27 +242,106 @@ export class LearningSqliteDriver implements ActionDeliveryDriver {
     database: DatabaseAdapterTransaction,
     targetId: string,
   ): Promise<DeliveryOutcome> {
-    const schemaFailure = await validateEmployeeSchemaWithSession(
+    const schemaFailure = await this.validateEmployeeSchema(
       database,
       true,
     );
     if (schemaFailure !== undefined) return schemaFailure;
     const result = await database.execute(
-      'UPDATE employees SET active = 0 WHERE id = ?',
-      [targetId],
+      `UPDATE ${this.quoteIdentifier('employees')} ` +
+        `SET ${this.quoteIdentifier('active')} = ${this.parameter(1)} ` +
+        `WHERE ${this.quoteIdentifier('id')} = ${this.parameter(2)}`,
+      [
+        0,
+        targetId,
+      ],
     );
     return {
       status: 'success',
       transportMetadata: {
-        transport: 'sqlite',
+        transport: this.dialect,
         changes: result.affectedRows,
       },
     };
   }
 
+  private async validateEmployeeSchema(
+    database: DatabaseAdapterTransaction,
+    requiresActive = false,
+  ): Promise<DeliveryOutcome | undefined> {
+    const query = this.employeeColumnsQuery();
+    const result = await database.execute<{ name: string }>(
+      query.sql,
+      query.parameters,
+    );
+    return validateEmployeeColumns(
+      result.rows.map(({ name }) => name),
+      requiresActive,
+      this.dialect,
+    );
+  }
+
+  private employeeColumnsQuery(): {
+    sql: string;
+    parameters: readonly unknown[];
+  } {
+    if (this.dialect === 'sqlite') {
+      return {
+        sql: "SELECT name FROM pragma_table_info('employees')",
+        parameters: [],
+      };
+    }
+    if (this.dialect === 'postgres') {
+      return {
+        sql: `
+          SELECT column_name AS name
+          FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = $1
+        `,
+        parameters: ['employees'],
+      };
+    }
+    return {
+      sql: `
+        SELECT COLUMN_NAME AS name
+        FROM information_schema.columns
+        WHERE table_schema = DATABASE()
+          AND table_name = ?
+      `,
+      parameters: ['employees'],
+    };
+  }
+
+  private quoteIdentifier(identifier: string): string {
+    if (this.dialect === 'postgres') return `"${identifier}"`;
+    if (this.dialect === 'mysql' || this.dialect === 'mariadb') {
+      return `\`${identifier}\``;
+    }
+    return identifier;
+  }
+
+  private parameter(index: number): string {
+    return this.dialect === 'postgres' ? `$${index}` : '?';
+  }
+
+  private parameterPlaceholders(count: number): string {
+    return Array.from(
+      { length: count },
+      (_, index) => this.parameter(index + 1),
+    ).join(', ');
+  }
 }
 
-function learningDatabaseSessionFailure(error: unknown): DeliveryOutcome {
+export {
+  LearningSqliteDriver as LearningDatabaseDriver,
+};
+export type LearningDatabaseDriverOptions = LearningSqliteDriverOptions;
+
+function learningDatabaseSessionFailure(
+  error: unknown,
+  dialect: DatabaseConnectionType,
+): DeliveryOutcome {
   const failure = error instanceof DatabaseAdapterError
     ? error
     : {
@@ -257,10 +357,10 @@ function learningDatabaseSessionFailure(error: unknown): DeliveryOutcome {
         ? 'retryable_failure'
         : 'terminal_failure',
     message: failure.kind === 'open'
-      ? `Could not open Learning SQLite database: ${failure.detail}`
+      ? `Could not open Learning ${databaseLabel(dialect)} database: ${failure.detail}`
       : failure.kind === 'schema' || failure.kind === 'constraint'
-        ? `Learning SQLite rejected the Action: ${failure.detail}`
-        : `Learning SQLite delivery failed: ${failure.detail}`,
+        ? `Learning ${databaseLabel(dialect)} rejected the Action: ${failure.detail}`
+        : `Learning ${databaseLabel(dialect)} delivery failed: ${failure.detail}`,
     ...(
       failure.retryable
         ? { ambiguous: failure.ambiguous }
@@ -269,28 +369,24 @@ function learningDatabaseSessionFailure(error: unknown): DeliveryOutcome {
   };
 }
 
-async function validateEmployeeSchemaWithSession(
-  database: DatabaseAdapterTransaction,
-  requiresActive = false,
-): Promise<DeliveryOutcome | undefined> {
-  const result = await database.execute<{ name: string }>(`
-    SELECT name
-    FROM pragma_table_info('employees')
-  `);
-  return validateEmployeeColumns(
-    result.rows.map(({ name }) => name),
-    requiresActive,
-  );
+function databaseLabel(dialect: DatabaseConnectionType): string {
+  if (dialect === 'mysql') return 'MySQL';
+  if (dialect === 'mariadb') return 'MariaDB';
+  if (dialect === 'postgres') return 'PostgreSQL';
+  return 'SQLite';
 }
 
 function validateEmployeeColumns(
   columns: readonly string[],
   requiresActive: boolean,
+  dialect: DatabaseConnectionType,
 ): DeliveryOutcome | undefined {
   if (columns.length === 0) {
     return {
       status: 'terminal_failure',
-      message: 'Learning SQLite schema is invalid: no such table: employees',
+      message: dialect === 'sqlite'
+        ? 'Learning SQLite schema is invalid: no such table: employees'
+        : 'Learning database schema is invalid: no such table: employees',
     };
   }
 
@@ -314,7 +410,9 @@ function validateEmployeeColumns(
   if (missingColumn !== undefined) {
     return {
       status: 'terminal_failure',
-      message: `Learning SQLite schema is invalid: no column named ${missingColumn}`,
+      message: dialect === 'sqlite'
+        ? `Learning SQLite schema is invalid: no column named ${missingColumn}`
+        : `Learning database schema is invalid: no column named ${missingColumn}`,
     };
   }
   return undefined;

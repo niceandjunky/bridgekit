@@ -67,7 +67,7 @@ import {
   sourceVersionFromObservation,
 } from '@niceandjunky/bridgekit-engine';
 import {
-  SqliteHrEmployeeSnapshotSource,
+  DatabaseHrEmployeeSnapshotSource,
 } from '../../../drivers/sqlite/hr-employee-snapshot-source.js';
 import type {
   SystemConnectionRuntimeContext,
@@ -178,9 +178,9 @@ export async function processSyncClaim(
   if (connection === undefined) {
     throw new Error('hr-employees-learning requires an HR connection');
   }
-  if (connection.type !== 'sqlite') {
+  if (connection.type === 'api') {
     throw new Error(
-      'hr-employees-learning normal reconciliation requires a sqlite HR source',
+      'hr-employees-learning normal reconciliation requires a database HR source',
     );
   }
   signal.throwIfAborted();
@@ -190,7 +190,7 @@ export async function processSyncClaim(
     async (sessions) => {
       const result = await runHrEmployeeSync({
         appDatabase: database,
-        hrEmployeeSource: new SqliteHrEmployeeSnapshotSource(
+        hrEmployeeSource: new DatabaseHrEmployeeSnapshotSource(
           requireSystemDatabaseSession(sessions, 'hr', connection),
         ),
         syncRunId: claim.id,

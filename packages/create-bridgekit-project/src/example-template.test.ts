@@ -73,6 +73,14 @@ describe('Example template generation', () => {
     expect(environment).toMatch(/^MOCK_OUTBOUND=true$/mu);
     expect(environment).toMatch(/^HR_CONNECTION_TYPE=$/mu);
     expect(environment).toMatch(/^LEARNING_CONNECTION_TYPE=$/mu);
+    for (const prefix of ['APP', 'HR', 'LEARNING']) {
+      expect(environment).toMatch(
+        new RegExp(`^${prefix}_TLS_ENABLED=$`, 'mu'),
+      );
+      expect(environment).toMatch(
+        new RegExp(`^${prefix}_POOL_MAX_CONNECTIONS=$`, 'mu'),
+      );
+    }
     expect(readFileSync(path.join(targetDirectory, 'README.md'), 'utf8'))
       .toContain('# Acme Learning Bridge');
 
@@ -148,6 +156,35 @@ describe('Example template generation', () => {
         'src/systems/bootstrap-process.ts',
       )),
     ).toBe(true);
+  });
+
+  it('materializes the supported APP Database connection model in Blank projects', async () => {
+    const targetDirectory = path.join(
+      mkdtempSync(path.join(tmpdir(), 'bridgekit-blank-template-')),
+      'acme-bridgekit',
+    );
+
+    await generateProject({
+      directory: targetDirectory,
+      displayName: 'Acme Bridge',
+      install: false,
+      packageName: '@acme/bridge',
+      template: 'blank',
+    });
+
+    const environment = readFileSync(
+      path.join(targetDirectory, '.env.example'),
+      'utf8',
+    );
+    const index = readFileSync(
+      path.join(targetDirectory, 'src/index.ts'),
+      'utf8',
+    );
+    expect(environment).toMatch(/^APP_CONNECTION_TYPE=sqlite$/mu);
+    expect(environment).toMatch(/^APP_TLS_ENABLED=$/mu);
+    expect(environment).toMatch(/^APP_POOL_MAX_CONNECTIONS=$/mu);
+    expect(index).toContain('validateAppDatabaseConnection(environment)');
+    expect(index).not.toContain("type: 'sqlite'");
   });
 });
 

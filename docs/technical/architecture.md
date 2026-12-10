@@ -253,11 +253,11 @@ canonical state in a generic JSON table.
 
 External Systems retain authority over their own records. Bridgekit stores only
 the canonical identity, persistent identity projection, relationships, and
-mappings needed for transformation and reconciliation. External SQLite schemas
-are System-owned and are never migrated by Bridgekit's Engine.
+mappings needed for transformation and reconciliation. External database
+schemas are System-owned and are never migrated by Bridgekit's Engine.
 
 Direct SQL is allowed only inside the APP persistence boundary and inside a
-System-specific SQLite Driver. Process Reactions, HTTP handlers, and generic
+System-specific database Driver. Process Reactions, HTTP handlers, and generic
 delivery orchestration remain SQL-agnostic.
 
 ## Extension and dependency rules

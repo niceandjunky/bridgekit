@@ -34,8 +34,11 @@ through the public Engine interfaces when they are needed.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and keep `APP_CONNECTION_TYPE=sqlite`.
-`APP_CONNECTION_STRING` may be relative to the process working directory.
+Copy `.env.example` to `.env` and select SQLite, MySQL, MariaDB, PostgreSQL,
+or the `postgresql` alias with `APP_CONNECTION_TYPE`. Remote databases accept
+the `APP_TLS_*` and `APP_POOL_*` settings shown in `.env.example`;
+`APP_CONNECTION_STRING` may be relative to the process working directory for
+SQLite.
 `MOCK_OUTBOUND=true` keeps development and verification from making live
 outbound requests.
 
