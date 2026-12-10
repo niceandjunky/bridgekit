@@ -163,20 +163,92 @@ export function postgresSessionRows(
   if (statement.includes('FROM pg_indexes')) {
     return indexNames.map((indexname) => ({ indexname }));
   }
-  if (statement.includes('information_schema.referential_constraints')) {
+  if (
+    statement.includes('information_schema.referential_constraints') ||
+    statement.includes('information_schema.key_column_usage')
+  ) {
     return foreignKeys.map(
       ([table_name, column_name, foreign_table_name]) => ({
         table_name,
         column_name,
         foreign_table_name,
+        referenced_table_name: foreign_table_name,
       }),
     );
   }
   if (statement.includes('SELECT version FROM _schema_version')) {
+    if (statement.includes('WHERE version = ?')) return [];
     return [
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
       15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
     ].map((version) => ({ version }));
+  }
+  return [];
+}
+
+export function mysqlSessionRows(
+  sql: unknown,
+): Array<Record<string, unknown>> {
+  const statement = String(sql);
+  const tableInfo = statement.match(
+    /AND table_name = '([A-Za-z_][A-Za-z0-9_]*)'/u,
+  );
+  if (
+    statement.includes('column_name AS name') &&
+    tableInfo?.[1] !== undefined
+  ) {
+    return (tableColumns[tableInfo[1]] ?? []).map((name) => ({
+      name,
+      type: name === 'created_at' ||
+        name === 'updated_at' ||
+        name === 'deleted_at'
+        ? 'datetime'
+        : 'varchar',
+      notnull: 1,
+      pk: name === 'id' ? 1 : 0,
+    }));
+  }
+  if (
+    statement.includes("column_name AS `from`") &&
+    tableInfo?.[1] !== undefined
+  ) {
+    return foreignKeys
+      .filter(([table_name]) => table_name === tableInfo[1])
+      .map(([, column_name, foreign_table_name]) => ({
+        from: column_name,
+        table: foreign_table_name,
+        to: 'id',
+      }));
+  }
+  if (statement.includes('information_schema.tables')) {
+    return postgresTables().map((table_name) => ({ table_name }));
+  }
+  if (statement.includes('information_schema.columns')) {
+    return Object.entries(tableColumns).flatMap(([table_name, names]) =>
+      names.map((column_name) => ({ table_name, column_name })),
+    );
+  }
+  if (statement.includes('information_schema.statistics')) {
+    return indexNames.map((index_name) => ({ index_name }));
+  }
+  if (statement.includes('information_schema.key_column_usage')) {
+    return foreignKeys.map(
+      ([table_name, column_name, foreign_table_name]) => ({
+        table_name,
+        column_name,
+        referenced_table_name: foreign_table_name,
+      }),
+    );
+  }
+  if (statement.includes('SELECT version FROM _schema_version')) {
+    if (statement.includes('WHERE version = ?')) return [];
+    return [
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+      15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+    ].map((version) => ({ version }));
+  }
+  if (statement.includes('GET_LOCK')) {
+    return [{ acquired: 1 }];
   }
   return [];
 }

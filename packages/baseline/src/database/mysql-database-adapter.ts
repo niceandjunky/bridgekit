@@ -36,6 +36,7 @@ export class MysqlDatabaseAdapter implements DatabaseSession {
   public readonly dialect: 'mysql' | 'mariadb';
   #closed = false;
   #closePromise: Promise<void> | undefined;
+  #utcConnections = new WeakSet<object>();
 
   public static async create(
     connection: MysqlConnection,
@@ -83,8 +84,24 @@ export class MysqlDatabaseAdapter implements DatabaseSession {
   public async transaction<Result>(
     operation: (transaction: DatabaseTransaction) => Promise<Result>,
   ): Promise<Result> {
+    return this.runTransaction(operation, false);
+  }
+
+  public async readonlyTransaction<Result>(
+    operation: (transaction: DatabaseTransaction) => Promise<Result>,
+  ): Promise<Result> {
+    return this.runTransaction(operation, true);
+  }
+
+  private async runTransaction<Result>(
+    operation: (transaction: DatabaseTransaction) => Promise<Result>,
+    readonly: boolean,
+  ): Promise<Result> {
     return this.withConnection(async (connection) => {
       try {
+        if (readonly) {
+          await connection.execute('SET TRANSACTION READ ONLY');
+        }
         await connection.beginTransaction();
       } catch (error) {
         throw classifyMysqlError(error, 'BEGIN');
@@ -139,10 +156,23 @@ export class MysqlDatabaseAdapter implements DatabaseSession {
     }
     const connection = await this.acquireConnection();
     try {
+      await this.ensureUtcConnection(connection);
       return await operation(connection);
     } finally {
       connection.release();
     }
+  }
+
+  private async ensureUtcConnection(
+    connection: PoolConnection,
+  ): Promise<void> {
+    if (this.#utcConnections.has(connection)) return;
+    try {
+      await connection.execute("SET SESSION time_zone = '+00:00'");
+    } catch (error) {
+      throw classifyMysqlError(error, 'SET SESSION time_zone');
+    }
+    this.#utcConnections.add(connection);
   }
 
   private async acquireConnection(): Promise<PoolConnection> {

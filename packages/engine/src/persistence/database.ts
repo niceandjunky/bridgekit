@@ -147,6 +147,10 @@ import {
   openPostgresAppPersistence,
   openReadOnlyPostgresAppPersistence,
 } from './postgres-app-persistence.js';
+import {
+  openMysqlAppPersistence,
+  openReadOnlyMysqlAppPersistence,
+} from './mysql-app-persistence.js';
 
 type WithoutDatabase<F> = F extends (
   database: Database.Database,
@@ -277,6 +281,11 @@ export interface AsyncAppPersistenceSession
   extends AsyncEntityPersistenceDatabase {
   readonly dialect: 'sqlite' | 'postgres' | 'mysql' | 'mariadb';
   transaction<Result>(
+    operation: (
+      transaction: AsyncEntityPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  readonlyTransaction?<Result>(
     operation: (
       transaction: AsyncEntityPersistenceDatabase,
     ) => Promise<Result>,
@@ -921,10 +930,14 @@ export async function openAsyncAppPersistence(
   readonly connection: DatabaseConnection | AsyncAppPersistence;
 }> {
   if (options.driver !== 'sqlite') {
-    if (options.driver === 'postgres') {
+    if (
+      options.driver === 'postgres' ||
+      options.driver === 'mysql' ||
+      options.driver === 'mariadb'
+    ) {
       const session = options.session ?? await createConfiguredDatabaseSession(
         options.databaseConfiguration ?? {
-          type: 'postgres',
+          type: options.driver,
           connectionString: options.connection,
           tls: {
             enabled: false,
@@ -939,12 +952,19 @@ export async function openAsyncAppPersistence(
         options.sessionFactory,
         options.sessionModule,
       );
-      const asynchronous = await openPostgresAppPersistence(
-        session,
-        options.entityPersistence,
-        contractRegistry,
-        options.syncContributions,
-      );
+      const asynchronous = options.driver === 'postgres'
+        ? await openPostgresAppPersistence(
+            session,
+            options.entityPersistence,
+            contractRegistry,
+            options.syncContributions,
+          )
+        : await openMysqlAppPersistence(
+            session,
+            options.entityPersistence,
+            contractRegistry,
+            options.syncContributions,
+          );
       return Object.assign(asynchronous, {
         connection: asynchronous,
       });
@@ -980,7 +1000,9 @@ export async function openSyncPersistence(
 ): Promise<OpenedSyncPersistence> {
   if (
     options.driver !== 'sqlite' &&
-    options.driver !== 'postgres'
+    options.driver !== 'postgres' &&
+    options.driver !== 'mysql' &&
+    options.driver !== 'mariadb'
   ) {
     throw new SyncBootstrapInspectionError(
       `APP Database driver ${options.driver} is Planned; ` +
@@ -1010,10 +1032,10 @@ export async function openSyncPersistence(
     });
   }
 
-  if (options.driver === 'postgres') {
+  if (options.driver !== 'sqlite') {
     const session = options.session ?? await createConfiguredDatabaseSession(
       options.databaseConfiguration ?? {
-        type: 'postgres',
+        type: options.driver,
         connectionString: options.connection,
         tls: {
           enabled: false,
@@ -1028,11 +1050,17 @@ export async function openSyncPersistence(
       options.sessionFactory,
       options.sessionModule,
     );
-    const persistence = openReadOnlyPostgresAppPersistence(
-      session,
-      options.entityPersistence,
-      syncContributions,
-    );
+    const persistence = options.driver === 'postgres'
+      ? openReadOnlyPostgresAppPersistence(
+          session,
+          options.entityPersistence,
+          syncContributions,
+        )
+      : openReadOnlyMysqlAppPersistence(
+          session,
+          options.entityPersistence,
+          syncContributions,
+        );
     return Object.assign(persistence.sync, {
       asynchronous: true as const,
       close: () => persistence.close(),

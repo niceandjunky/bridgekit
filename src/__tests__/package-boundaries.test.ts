@@ -110,6 +110,7 @@ const reviewedInitializerPackPaths = [
   'templates/example/src/systems/app/entities/employee.test.ts',
   'templates/example/src/systems/app/entities/employee.ts',
   'templates/example/src/systems/app/entities/person.ts',
+  'templates/example/src/systems/app/entity-persistence.mysql.test.ts',
   'templates/example/src/systems/app/entity-persistence.ts',
   'templates/example/src/systems/app/migrations/014_canonical_person_employee.ts',
   'templates/example/src/systems/app/migrations/015_canonical_employee_id.ts',

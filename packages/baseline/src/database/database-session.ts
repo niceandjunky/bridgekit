@@ -25,6 +25,9 @@ export interface DatabaseSession extends DatabaseTransaction {
   transaction<Result>(
     operation: (transaction: DatabaseTransaction) => Promise<Result>,
   ): Promise<Result>;
+  readonlyTransaction?<Result>(
+    operation: (transaction: DatabaseTransaction) => Promise<Result>,
+  ): Promise<Result>;
   health(): Promise<DatabaseHealth>;
   close(): Promise<void>;
 }

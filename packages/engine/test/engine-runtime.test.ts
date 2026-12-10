@@ -8,6 +8,7 @@ import {
   type AsyncAppPersistenceSession,
 } from '@niceandjunky/bridgekit-engine';
 import {
+  mysqlSessionRows,
   postgresSessionRows,
 } from './support/postgres-schema-fixture.js';
 
@@ -92,4 +93,53 @@ describe('Engine package lifecycle', () => {
     expect(session.close).toHaveBeenCalledOnce();
     expect(engine.configuration.appDatabase.type).toBe('postgres');
   });
+
+  it.each(['mysql', 'mariadb'] as const)(
+    'constructs, starts, and stops a %s HTTP runtime',
+    async (type) => {
+      const execute = vi.fn<AsyncAppPersistenceSession['execute']>(
+        async (sql) => ({
+          rows: mysqlSessionRows(sql),
+          affectedRows: 0,
+        }),
+      );
+      const session: AsyncAppPersistenceSession = {
+        dialect: type,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: type, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const engine = createEngine(defineEngineConfiguration({
+        policy: {
+          role: 'http',
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 3,
+          actionDeliveryMaxAttempts: 3,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: true,
+        },
+        appDatabase: {
+          type,
+          connectionString:
+            `${type}://bridgekit:secret@database.example.test/bridgekit`,
+        },
+        systemConnections: {},
+        integration: {},
+      }), {
+        host: '127.0.0.1',
+        port: 0,
+        appDatabaseSession: session,
+      });
+
+      await engine.start();
+      await engine.stop();
+
+      expect(session.close).toHaveBeenCalledOnce();
+      expect(engine.configuration.appDatabase.type).toBe(type);
+    },
+  );
 });

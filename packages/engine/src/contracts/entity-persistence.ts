@@ -476,7 +476,12 @@ export async function runAsyncEntityPersistenceMigrations(
   contribution: AsyncEntityPersistenceContribution,
   registry?: unknown,
 ): Promise<void> {
-  if (session.dialect !== 'sqlite' && session.dialect !== 'postgres') {
+  if (
+    session.dialect !== 'sqlite' &&
+    session.dialect !== 'postgres' &&
+    session.dialect !== 'mysql' &&
+    session.dialect !== 'mariadb'
+  ) {
     throw new Error(
       `APP Database driver ${session.dialect} does not yet support ` +
         'asynchronous entity migrations',
@@ -496,9 +501,16 @@ export async function runAsyncEntityPersistenceMigrations(
       WHERE table_schema = 'public'
         AND table_name = '_entity_schema_version'
     `)
-    : await session.execute<{ name: string }>(
-        'PRAGMA table_info(_entity_schema_version)',
-      );
+    : session.dialect === 'mysql' || session.dialect === 'mariadb'
+      ? await session.execute<{ name: string }>(`
+        SELECT column_name AS name
+        FROM information_schema.columns
+        WHERE table_schema = DATABASE()
+          AND table_name = '_entity_schema_version'
+      `)
+      : await session.execute<{ name: string }>(
+          'PRAGMA table_info(_entity_schema_version)',
+        );
   if (!versionColumns.rows.some(({ name }) => name === 'version')) {
     await session.execute(
       'ALTER TABLE _entity_schema_version ADD COLUMN version INTEGER',

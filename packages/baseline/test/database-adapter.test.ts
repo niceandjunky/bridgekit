@@ -331,9 +331,13 @@ describe('Database Adapters', () => {
     'classifies redacted MySQL %s failures as %s',
     async (code, kind, retryable, ambiguous) => {
       const secret = 'password=database-secret';
-      const execute = vi.fn().mockRejectedValue({
+      const failure = {
         code,
         message: `driver exposed ${secret}`,
+      };
+      const execute = vi.fn(async (sql: string) => {
+        if (sql.startsWith('SET SESSION time_zone')) return [[], []];
+        throw failure;
       });
       mysqlDriver.createPool.mockReturnValue({
         getConnection: vi.fn().mockResolvedValue({
@@ -431,9 +435,13 @@ describe('Database Adapters', () => {
     'EXPLAIN (ANALYZE TRUE) UPDATE records SET active = 1',
     'EXPLAIN ANALYZE CREATE TABLE copied AS SELECT * FROM records',
   ])('marks executable mutations as ambiguous after connection loss', async (sql) => {
-    const execute = vi.fn().mockRejectedValue({
+    const failure = {
       code: 'PROTOCOL_CONNECTION_LOST',
       message: 'connection lost',
+    };
+    const execute = vi.fn(async (sql: string) => {
+      if (sql.startsWith('SET SESSION time_zone')) return [[], []];
+      throw failure;
     });
     mysqlDriver.createPool.mockReturnValue({
       getConnection: vi.fn().mockResolvedValue({
@@ -473,9 +481,13 @@ describe('Database Adapters', () => {
     'EXPLAIN UPDATE records SET active = 1',
     'EXPLAIN (ANALYZE FALSE) UPDATE records SET active = 1',
   ])('does not mark a read-only statement as ambiguous', async (sql) => {
-    const execute = vi.fn().mockRejectedValue({
+    const failure = {
       code: 'PROTOCOL_CONNECTION_LOST',
       message: 'connection lost',
+    };
+    const execute = vi.fn(async (sql: string) => {
+      if (sql.startsWith('SET SESSION time_zone')) return [[], []];
+      throw failure;
     });
     mysqlDriver.createPool.mockReturnValue({
       getConnection: vi.fn().mockResolvedValue({
@@ -852,6 +864,48 @@ describe('Database Adapters', () => {
     expect(connection.rollback).not.toHaveBeenCalled();
     expect(connection.release).toHaveBeenCalledTimes(1);
   });
+
+  it('sets MySQL transaction read-only mode before beginning a transaction',
+    async () => {
+      const execute = vi.fn().mockResolvedValue([[], []]);
+      const connection = {
+        beginTransaction: vi.fn().mockResolvedValue(undefined),
+        execute,
+        commit: vi.fn().mockResolvedValue(undefined),
+        rollback: vi.fn().mockResolvedValue(undefined),
+        release: vi.fn(),
+      };
+      mysqlDriver.createPool.mockReturnValue({
+        getConnection: vi.fn().mockResolvedValue(connection),
+        end: vi.fn().mockResolvedValue(undefined),
+      });
+      const session = await createDatabaseAdapter({
+        type: 'mariadb',
+        connectionString:
+          'mariadb://test-user:test-password@database.example.test/bridgekit',
+        tls: {
+          enabled: false,
+          rejectUnauthorized: true,
+        },
+        pool: {
+          maxConnections: 1,
+          acquisitionTimeoutMs: 100,
+          idleTimeoutMs: 100,
+        },
+      });
+      sessions.push(session);
+
+      await session.readonlyTransaction?.((transaction) =>
+        transaction.execute('SELECT 1 AS healthy'));
+
+      expect(execute).toHaveBeenNthCalledWith(
+        2,
+        'SET TRANSACTION READ ONLY',
+      );
+      expect(connection.beginTransaction).toHaveBeenCalledOnce();
+      expect(connection.commit).toHaveBeenCalledOnce();
+    },
+  );
 
   it('executes PostgreSQL transactions and normalizes affected rows', async () => {
     const query = vi.fn()

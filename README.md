@@ -23,14 +23,13 @@ integration fit the client.
 **Available now:** build a production-style HR-to-Learning integration that
 processes `new-employee-joins` and `employee-updated` events, and synchronizes a
 complete HR employee snapshot through review, activation, reconciliation, and
-create/update/deactivate delivery. The same runtime supports SQLite and
-PostgreSQL 16 APP Databases, HMAC-verified webhooks, separate Trigger
-Processing and Action Delivery, and outbound mock mode for safe local
-development.
+create/update/deactivate delivery. The same runtime supports SQLite,
+PostgreSQL 16, MySQL 8.0, and MariaDB 10.11 APP Databases, HMAC-verified
+webhooks, separate Trigger Processing and Action Delivery, and outbound mock
+mode for safe local development.
 
 **On the roadmap:** more polling patterns, routine reads from destination
-systems, MySQL and MariaDB APP Database drivers, and integrations beyond HR to
-Learning.
+systems, and integrations beyond HR to Learning.
 
 Bridgekit is intentionally CLI-operated: there is no built-in management UI or
 extra HTTP management API to learn, host, or secure. Define the runtime through
