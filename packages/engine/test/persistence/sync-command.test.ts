@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { defineSyncPersistenceContribution } from '../../src/contracts/sync-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
-import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  initializeDatabase,
+} from '../../src/persistence/database.js';
+import {
+  createPostgresSyncPersistence,
+} from '../../src/persistence/postgres-sync-persistence.js';
+import {
+  withTestTransaction,
+} from '../support/transactional-persistence.js';
+import {
+  allAppDatabaseCases,
+  openTestAppPersistence,
+} from '../support/live-app-database.js';
 
 const databases: DatabaseConnection[] = [];
 
@@ -14,6 +26,86 @@ afterEach(() => {
 });
 
 describe('Sync persistence commands', () => {
+  it('rejects an incomplete remote Sync Action set before publication',
+    async () => {
+      const execute = vi.fn(async () => ({
+        rows: [],
+        affectedRows: 1,
+      }));
+      const persistence = createPostgresSyncPersistence(
+        withTestTransaction({ execute }),
+      );
+
+      await expect(persistence.completeTriggerProcessing({
+        transactionId: 'sync-trigger',
+        mappings: [],
+        desires: [],
+        actions: [{
+          actionIndex: 0,
+          targetSystem: 'fulfillment',
+          transformedPayload: { orderId: 'order-1' },
+          operation: 'fulfillment.createOrder',
+          dependencyActionIndexes: [1],
+        }],
+      })).rejects.toThrow(/depends on missing Action/u);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+  it('requires a transaction for remote Action publication', async () => {
+    const execute = vi.fn(async () => ({
+      rows: [],
+      affectedRows: 1,
+    }));
+    const persistence = createPostgresSyncPersistence({ execute });
+
+    await expect(persistence.completeTriggerProcessing({
+      transactionId: 'sync-trigger',
+      mappings: [],
+      desires: [],
+      actions: [],
+    })).rejects.toThrow(/requires an active APP Database transaction/u);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(allAppDatabaseCases())(
+    'prioritizes the $driver Bootstrap gate over disabled intent',
+    async (testCase) => {
+      const suffix = crypto.randomUUID();
+      const processName = `orders-to-fulfillment-${suffix}`;
+      const persistence = await openTestAppPersistence(testCase);
+      try {
+        await persistence.execute(`
+          INSERT INTO sync_schedules (
+            process_name, source_system, event_type, bootstrap_policy,
+            recurrence, time_zone, enabled, next_due_at
+          ) VALUES (
+            ?, 'orders', 'orders-sync', 'required-once',
+            '{"type":"hourly","minute":0}', 'UTC', 0, ?
+          )
+        `, [processName, '2026-01-10T11:00:00.000Z']);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, sync_run_id, status
+          ) VALUES (?, ?, 'orders', ?, 'AWAITING_START')
+        `, [
+          `bootstrap-gate-${suffix}`,
+          processName,
+          `sync-gate-${suffix}`,
+        ]);
+
+        await expect(persistence.sync.requestManualSyncRun({
+          processName,
+          requestedAt: new Date('2026-01-10T10:30:00.000Z'),
+        })).resolves.toMatchObject({
+          accepted: false,
+          reason: 'BOOTSTRAP_REQUIRED',
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
   it('registers contributions only during construction', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);

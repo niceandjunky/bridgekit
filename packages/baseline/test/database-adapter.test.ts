@@ -148,6 +148,7 @@ describe('Database Adapters', () => {
         expect.objectContaining({
           connectionLimit: 4,
           idleTimeout: 500,
+          allowPublicKeyRetrieval: true,
           connectTimeout: 250,
           host: 'database.example.test',
           user: 'test-user',

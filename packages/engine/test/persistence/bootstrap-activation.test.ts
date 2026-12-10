@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
-import type { DatabaseConnection } from '../../src/persistence/database.js';
-import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  initializeDatabase,
+  type DatabaseConnection,
+} from '../../src/persistence/database.js';
+import {
+  allAppDatabaseCases,
+  openTestAppPersistence,
+} from '../support/live-app-database.js';
 import {
   SyncBootstrapOperatorService,
 } from '../../src/sync/bootstrap-operator.js';
@@ -63,6 +69,264 @@ function arrangeActivationPlan(database: DatabaseConnection): void {
 }
 
 describe('Sync Bootstrap activation persistence', () => {
+  it('activates the operator-approved candidate from ambiguous evidence',
+    async () => {
+      let activatedRecords: unknown;
+      const database = initializeDatabase(
+        ':memory:',
+        undefined,
+        undefined,
+        {
+          bootstrapActivation: {
+            processName: 'orders-to-fulfillment',
+            contribute: (plan) => {
+              activatedRecords = plan.records;
+              return {
+                sourceSystem: 'orders',
+                eventType: 'orders-bootstrap-activated',
+                sourceId: 'approved-target',
+                payload: {},
+                actions: [],
+              };
+            },
+          },
+          bootstrapRefresh: {
+            processName: 'orders-to-fulfillment',
+            refresh: async () => report,
+          },
+        },
+      );
+      databases.push(database);
+      database.exec(`
+        INSERT INTO systems (id, name, type)
+        VALUES
+          ('orders', 'Orders', 'api'),
+          ('fulfillment', 'Fulfillment', 'api');
+        INSERT INTO entities (id, name, zod_schema)
+        VALUES ('order', 'Order', '{}');
+        INSERT INTO polling_runs (
+          id, system_id, entity_id, completed_at, record_count, status
+        ) VALUES
+          ('poll-source-approved', 'orders', 'order',
+           CURRENT_TIMESTAMP, 1, 'SUCCESS'),
+          ('poll-target-approved', 'fulfillment', 'order',
+           CURRENT_TIMESTAMP, 2, 'SUCCESS');
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id, entity_id,
+          sync_run_id, status
+        ) VALUES (
+          'bootstrap-approved', 'orders-to-fulfillment',
+          'orders', 'fulfillment', 'order', 'sync-approved', 'BOOTSTRAPPING'
+        );
+        INSERT INTO sync_logs (
+          id, system_id, entity_id, external_id, payload,
+          identity_projection, transfer_projection, source_representation,
+          sync_run_id, polling_run_id
+        ) VALUES
+          ('source-approved', 'orders', 'order', 'order-1',
+           '{"id":"order-1"}', '{"email":"one@example.test"}',
+           '{"name":"One"}', '{}', 'sync-approved', 'poll-source-approved'),
+          ('target-approved-1', 'fulfillment', 'order', 'fulfillment-1',
+           '{}', '{"email":"candidate-1@example.test"}',
+           '{"name":"Candidate One"}', '{}', 'sync-approved',
+           'poll-target-approved'),
+          ('target-approved-2', 'fulfillment', 'order', 'fulfillment-2',
+           '{}', '{"email":"one@example.test"}',
+           '{"name":"Candidate Two"}', '{}', 'sync-approved',
+           'poll-target-approved');
+      `);
+      const begun = database.sync.inspectBootstrap({
+        processName: 'orders-to-fulfillment',
+      });
+      const report = {
+        bootstrapRunId: 'bootstrap-approved',
+        processName: 'orders-to-fulfillment',
+        sourceSystemId: 'orders',
+        targetSystemId: 'fulfillment',
+        syncRunId: 'sync-approved',
+        sourcePollingRunId: 'poll-source-approved',
+        targetPollingRunId: 'poll-target-approved',
+        status: 'PARTIAL' as const,
+        records: [
+          {
+            systemId: 'orders',
+            externalId: 'order-1',
+            outcome: 'PENDING_MANUAL_REVIEW' as const,
+            reason: 'AMBIGUOUS',
+            candidateIds: ['fulfillment-1', 'fulfillment-2'],
+          },
+          {
+            systemId: 'fulfillment',
+            externalId: 'fulfillment-1',
+            outcome: 'PENDING_MANUAL_REVIEW' as const,
+            reason: 'AMBIGUOUS',
+            candidateIds: ['order-1'],
+          },
+          {
+            systemId: 'fulfillment',
+            externalId: 'fulfillment-2',
+            outcome: 'PENDING_MANUAL_REVIEW' as const,
+            reason: 'AMBIGUOUS',
+            candidateIds: ['order-1'],
+          },
+        ],
+        counts: {
+          total: 3,
+          autoMatches: 0,
+          plannedCreates: 0,
+          unmanaged: 0,
+          pendingManualReview: 3,
+        },
+      };
+      const reviewing = database.sync.completeBootstrap({
+        processName: report.processName,
+        bootstrapRunId: report.bootstrapRunId,
+        expectedRevision: begun.revision,
+        report,
+      });
+      const approved = database.sync.reviewBootstrapPairing({
+        kind: 'APPROVE_BOOTSTRAP_PAIRING',
+        processName: report.processName,
+        bootstrapRunId: report.bootstrapRunId,
+        expectedRevision: reviewing.revision,
+        expectedSourcePollingRunId: report.sourcePollingRunId,
+        expectedTargetPollingRunId: report.targetPollingRunId,
+        sourceSystemRecordId: 'order-1',
+        targetSystemRecordId: 'fulfillment-2',
+        reviewer: 'operator@example.test',
+        reason: 'select the reviewed candidate',
+      });
+      const resolved = database.sync.reviewBootstrapPairing({
+        kind: 'REJECT_BOOTSTRAP_PAIRING',
+        processName: report.processName,
+        bootstrapRunId: report.bootstrapRunId,
+        expectedRevision: approved.revision,
+        expectedSourcePollingRunId: report.sourcePollingRunId,
+        expectedTargetPollingRunId: report.targetPollingRunId,
+        sourceSystemRecordId: 'order-1',
+        targetSystemRecordId: 'fulfillment-1',
+        reviewer: 'operator@example.test',
+        reason: 'reject the other candidate',
+      });
+      const refreshed = await database.sync.refreshBootstrap({
+        processName: report.processName,
+        bootstrapRunId: report.bootstrapRunId,
+        expectedRevision: resolved.revision,
+        snapshot: 'source',
+      });
+
+      await database.sync.activateBootstrap({
+        processName: report.processName,
+        bootstrapRunId: report.bootstrapRunId,
+        expectedRevision: refreshed.revision,
+        expectedSourcePollingRunId: report.sourcePollingRunId,
+        expectedTargetPollingRunId: report.targetPollingRunId,
+        reviewer: 'operator@example.test',
+        reason: 'activate the reviewed mapping',
+        maximumSnapshotAgeMs: 60_000,
+        now: new Date(),
+      });
+
+      expect(activatedRecords).toMatchObject([{
+        sourceSystemRecordId: 'order-1',
+        targetSystemRecordId: 'fulfillment-2',
+        deliveredProjection: { name: 'Candidate Two' },
+      }]);
+    });
+
+  it.each(allAppDatabaseCases())(
+    'marks a $driver zero-Action activation as successfully delivered',
+    async (testCase) => {
+      const suffix = crypto.randomUUID();
+      const processName = `orders-to-fulfillment-${suffix}`;
+      const bootstrapRunId = `remote-zero-action-${suffix}`;
+      const now = new Date();
+      const syncContributions = {
+        bootstrapActivation: {
+          processName,
+          contribute: () => ({
+            sourceSystem: 'orders',
+            eventType: 'orders-bootstrap-activated',
+            sourceId: `no-work-${suffix}`,
+            payload: { bootstrapRunId },
+            actions: [],
+          }),
+        },
+      };
+      const persistence = await openTestAppPersistence(testCase, {
+        syncContributions,
+      });
+      try {
+        await persistence.execute(`
+          INSERT INTO systems (id, name, type)
+          VALUES ('orders', 'Orders', 'api'),
+                 ('fulfillment', 'Fulfillment', 'api')
+        `);
+        await persistence.execute(`
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('order', 'Order', '{}')
+        `);
+        await persistence.execute(`
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, completed_at, record_count, status
+          ) VALUES
+            ('poll-source-remote', 'orders', 'order',
+             CURRENT_TIMESTAMP, 0, 'SUCCESS'),
+            ('poll-target-remote', 'fulfillment', 'order',
+             CURRENT_TIMESTAMP, 0, 'SUCCESS')
+        `);
+        await persistence.execute(`
+          INSERT INTO sync_schedules (
+            process_name, source_system, event_type, bootstrap_policy,
+            recurrence, time_zone, enabled, next_due_at,
+            bootstrap_was_enabled
+          ) VALUES (
+            ?, 'orders', 'orders-sync',
+            'required-once', '{"type":"hourly","minute":0}', 'UTC',
+            0, ?, 0
+          )
+        `, [
+          processName,
+          new Date(now.getTime() + 60_000).toISOString(),
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, target_polling_run_id,
+            status, schedule_was_enabled
+          ) VALUES (
+            ?, ?,
+            'orders', 'fulfillment', 'order', 'sync-remote-zero-action',
+            'poll-source-remote', 'poll-target-remote',
+            'AWAITING_ACTIVATION', 0
+          )
+        `, [bootstrapRunId, processName]);
+        const before = await persistence.sync.inspectBootstrap({
+          processName,
+        });
+
+        const result = await persistence.sync.activateBootstrap({
+          processName,
+          bootstrapRunId,
+          expectedRevision: before.revision,
+          expectedSourcePollingRunId: 'poll-source-remote',
+          expectedTargetPollingRunId: 'poll-target-remote',
+          reviewer: 'operator@example.test',
+          reason: 'approve no-work activation',
+          maximumSnapshotAgeMs: 60_000,
+          now,
+        });
+
+        expect(result).toMatchObject({
+          phase: 'SUCCESS',
+          deliveryStatus: 'SUCCESS',
+          actionCount: 0,
+        });
+      } finally {
+        await persistence.close();
+      }
+    });
+
   it('rejects lifecycle commands outside Bootstrap execution', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);

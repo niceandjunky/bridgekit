@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
   EntityPersistenceRegistry,
   emptyAsyncEntityPersistenceContribution,
@@ -64,7 +65,13 @@ import {
   type SyncProcessContributionEvidence,
   type SyncScheduleInspection,
   type UpdateSyncScheduleRecurrenceInput,
+  updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
+import { nextOccurrence } from '../sync/schedule.js';
+import {
+  bootstrapReviewEvidenceMatches,
+} from '../sync/bootstrap-review-evidence.js';
+import { normalizeRemoteTimestamp } from './remote-values.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import type {
   AsyncAppPersistenceTransaction,
@@ -91,6 +98,7 @@ interface ScheduleRow extends Row {
   next_due_at: string | Date;
   last_occurrence_at: string | Date | null;
   active_run_id: string | null;
+  bootstrap_was_enabled: number | boolean | null;
   revision: number;
 }
 
@@ -109,6 +117,20 @@ interface BootstrapRunRow extends Row {
   schedule_was_enabled: number | boolean | null;
   delivery_status: 'PENDING' | 'SUCCESS' | 'FAILED';
   report: string | Record<string, unknown> | null;
+}
+
+interface BootstrapReviewDecisionRow extends Row {
+  system_id: string;
+  external_id: string;
+  evidence: string | Record<string, unknown>;
+  proposal: string | Record<string, unknown>;
+  decision: string | null;
+  decision_reason: string | null;
+  reviewer: string | null;
+  decided_at: string | Date | null;
+  approved_source_polling_run_id: string | null;
+  approved_target_polling_run_id: string | null;
+  approval_valid: number | boolean;
 }
 
 export interface PostgresSyncPersistenceOptions {
@@ -198,59 +220,63 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async enableSyncSchedule(
     input: EnableSyncScheduleInput,
   ): Promise<SyncScheduleRegistration> {
-    return this.transaction(async (database) => {
-      const current = await selectOne<ScheduleRow>(
-        database,
-        `SELECT * FROM sync_schedules
-         WHERE process_name = ? FOR UPDATE`,
-        [input.processName],
-      );
-      if (current === undefined) {
-        throw new Error(`Sync Schedule ${input.processName} was not found`);
-      }
-      const required = await this.bootstrapRequired(
-        database,
-        input.processName,
-      );
-      if (required) {
-        await execute(database, `
-          UPDATE sync_schedules
-          SET bootstrap_was_enabled = 1, enabled = 0,
-              revision = revision + 1, updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `, [input.processName]);
-      } else {
-        await execute(database, `
-          UPDATE sync_schedules
-          SET enabled = 1, bootstrap_was_enabled = NULL,
-              revision = revision + 1, updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `, [input.processName]);
-      }
-      return this.requireScheduleIn(database, input.processName)
-        .then((row) => scheduleRegistration(row));
-    });
+    return this.setScheduleEnabled(input.processName, true, input.now);
   }
 
   public async disableSyncSchedule(
     input: DisableSyncScheduleInput,
   ): Promise<SyncScheduleRegistration> {
+    return this.setScheduleEnabled(input.processName, false);
+  }
+
+  private async setScheduleEnabled(
+    processName: string,
+    enabled: boolean,
+    now = new Date(),
+  ): Promise<SyncScheduleRegistration> {
     return this.transaction(async (database) => {
-      await requireOne(
+      const current = await requireOne<ScheduleRow>(
         database,
-        `SELECT 1 AS present FROM sync_schedules
+        `SELECT * FROM sync_schedules
          WHERE process_name = ? FOR UPDATE`,
-        [input.processName],
-        `Sync Schedule ${input.processName} was not found`,
+        [processName],
+        `Sync Schedule ${processName} was not found`,
       );
+      const required = await this.bootstrapRequired(database, processName);
+      const previousIntent = current.bootstrap_was_enabled ??
+        Number(booleanValue(current.enabled));
+      const desired = Number(enabled);
+      const revisionIncrement =
+        Number(previousIntent) === desired ? 0 : 1;
       await execute(database, `
         UPDATE sync_schedules
-        SET enabled = 0, revision = revision + 1,
+        SET bootstrap_was_enabled = ?,
+            enabled = ?,
+            revision = revision + ?,
             updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
-      `, [input.processName]);
+      `, [
+        required ? desired : null,
+        required ? 0 : desired,
+        revisionIncrement,
+        processName,
+      ]);
+      if (enabled && current.active_run_id === null) {
+        const recurrence = parseJsonObject(
+          current.recurrence,
+          'schedule recurrence',
+        ) as SyncScheduleRegistration['recurrence'];
+        await execute(database, `
+          UPDATE sync_schedules
+          SET next_due_at = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `, [
+          nextOccurrence(recurrence, current.time_zone, now).toISOString(),
+          processName,
+        ]);
+      }
       return scheduleRegistration(
-        await this.requireScheduleIn(database, input.processName),
+        await this.requireScheduleIn(database, processName),
       );
     });
   }
@@ -258,28 +284,46 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async updateSyncScheduleRecurrence(
     input: UpdateSyncScheduleRecurrenceInput,
   ): Promise<SyncScheduleInspection> {
+    const command = updateSyncScheduleRecurrenceInputSchema.parse(input);
+    assertTimeZone(command.timeZone);
+    const now = command.now ?? new Date();
     return this.transaction(async (database) => {
       const row = await requireOne<ScheduleRow>(
         database,
         `SELECT * FROM sync_schedules
          WHERE process_name = ? FOR UPDATE`,
-        [input.processName],
-        `Sync Schedule ${input.processName} was not found`,
+        [command.processName],
+        `Sync Schedule ${command.processName} was not found`,
       );
-      if (scheduleRevision(row) !== input.expectedRevision) {
+      if (scheduleRevision(row) !== command.expectedRevision) {
         throw new SyncPersistenceCommandError(
           'STALE_REVISION',
-          `Sync Schedule ${input.processName} has a stale revision`,
+          `Sync Schedule ${command.processName} has a stale revision`,
         );
+      }
+      if (
+        row.recurrence === JSON.stringify(command.recurrence) &&
+        row.time_zone === command.timeZone
+      ) {
+        return this.scheduleInspection(row, now);
       }
       await execute(database, `
         UPDATE sync_schedules
-        SET recurrence = ?, time_zone = ?, revision = revision + 1,
+        SET recurrence = ?, time_zone = ?, next_due_at = ?,
+            revision = revision + 1,
             updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
-      `, [JSON.stringify(input.recurrence), input.timeZone, input.processName]);
-      const updated = await this.requireScheduleIn(database, input.processName);
-      return this.scheduleInspection(updated, input.now ?? new Date());
+      `, [
+        JSON.stringify(command.recurrence),
+        command.timeZone,
+        nextOccurrence(command.recurrence, command.timeZone, now).toISOString(),
+        command.processName,
+      ]);
+      const updated = await this.requireScheduleIn(
+        database,
+        command.processName,
+      );
+      return this.scheduleInspection(updated, now);
     });
   }
 
@@ -296,11 +340,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       if (schedule === undefined) {
         return rejectedRun(input.processName, 'SCHEDULE_NOT_REGISTERED');
       }
-      if (!booleanValue(schedule.enabled)) {
-        return rejectedRun(input.processName, 'SCHEDULE_DISABLED');
-      }
       if (await this.bootstrapRequired(database, input.processName)) {
         return rejectedRun(input.processName, 'BOOTSTRAP_REQUIRED');
+      }
+      if (!booleanValue(schedule.enabled)) {
+        return rejectedRun(input.processName, 'SCHEDULE_DISABLED');
       }
       if (schedule.active_run_id !== null) {
         return rejectedRun(
@@ -326,17 +370,21 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       const runId = randomUUID();
       const triggerId = randomUUID();
       await execute(database, `
-        INSERT INTO triggers (id, source_system, event_type, source_id, raw_payload)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload,
+          status, idempotency_key
+        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
       `, [
         triggerId,
         schedule.source_system,
         schedule.event_type,
-        `schedule:${runId}`,
+        `manual:${input.processName}:${occurrenceAt}`,
         JSON.stringify({
           processName: input.processName,
           scheduledOccurrenceAt: occurrenceAt,
+          manual: true,
         }),
+        `${triggerId}#trigger`,
       ]);
       await execute(database, `
         INSERT INTO sync_runs (
@@ -401,6 +449,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     input: CompleteSyncTriggerProcessingInput,
   ): Promise<void> {
     return this.transaction(async (database) => {
+      validateActionDependencies(input.actions);
       for (const mapping of input.mappings) {
         await this.replaceMapping(
           database,
@@ -414,12 +463,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         await execute(database, `
           INSERT INTO actions (
             id, transaction_id, action_index, target_system,
-            transformed_payload, operation, target_id, mapping_intent,
-            dependency_action_indexes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            transformed_payload, status, idempotency_key, operation,
+            target_id, mapping_intent, dependency_action_indexes
+          ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)
           ON CONFLICT(transaction_id, action_index) DO UPDATE SET
             target_system = excluded.target_system,
             transformed_payload = excluded.transformed_payload,
+            status = excluded.status,
+            idempotency_key = excluded.idempotency_key,
             operation = excluded.operation,
             target_id = excluded.target_id,
             mapping_intent = excluded.mapping_intent,
@@ -431,9 +482,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           action.actionIndex,
           action.targetSystem,
           stringifyJson(action.transformedPayload),
+          `${input.transactionId}#${action.actionIndex}#action`,
           action.operation,
           action.targetId ?? null,
-          action.mappingIntent ?? null,
+          action.mappingIntent === undefined
+            ? null
+            : stringifyJson(action.mappingIntent),
           action.dependencyActionIndexes === undefined
             ? null
             : JSON.stringify(action.dependencyActionIndexes),
@@ -982,6 +1036,42 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           UPDATE triggers SET status = ? WHERE id = ?
         `, [trigger.trigger_status, transactionId]);
       }
+      const syncRun = await selectOne<{ id: string }>(
+        database,
+        `SELECT id FROM sync_runs WHERE trigger_id = ?
+           AND phase IN ('COMPLETE', 'PARTIAL', 'ACTIONS_READY')`,
+        [transactionId],
+      );
+      if (syncRun !== undefined) {
+        const aggregate = await selectOne<{
+          has_review: number | boolean;
+          has_incomplete_action: number | boolean;
+        }>(
+          database,
+          `SELECT EXISTS (
+             SELECT 1 FROM sync_logs
+             WHERE sync_run_id = ?
+               AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
+           ) AS has_review,
+           EXISTS (
+             SELECT 1 FROM actions
+             WHERE transaction_id = ?
+               AND status != 'SUCCESS'
+           ) AS has_incomplete_action`,
+          [syncRun.id, transactionId],
+        );
+        await execute(database, `
+          UPDATE sync_runs
+          SET phase = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `, [
+          booleanValue(aggregate?.has_review) ||
+          booleanValue(aggregate?.has_incomplete_action)
+            ? 'PARTIAL'
+            : 'COMPLETE',
+          syncRun.id,
+        ]);
+      }
     });
   }
 
@@ -1188,13 +1278,15 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       `SELECT id, bootstrap_run_id, system_id, external_id, reason,
               outcome, state, candidate_ids, snapshot_status, proposal
        FROM sync_bootstrap_review_cases
-       WHERE bootstrap_run_id = ?
-         AND required_for_activation = 1
-         AND snapshot_status = 'CURRENT'
-       ORDER BY id`,
+      WHERE bootstrap_run_id = ? ORDER BY id`,
       [run.id],
     );
-    const cases = reviewRows.map((review): SyncBootstrapInspectionReviewCase => {
+    const cases = reviewRows.flatMap((
+      review,
+    ): SyncBootstrapInspectionReviewCase[] => {
+      if (review.snapshot_status !== 'CURRENT') {
+        return [];
+      }
       const proposal = parseJsonObject(review.proposal, 'bootstrap proposal');
       const candidates = parseJsonValue(review.candidate_ids, 'candidate IDs');
       if (
@@ -1207,7 +1299,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           `Sync Bootstrap review case ${review.id} has malformed proposal data`,
         );
       }
-      return {
+      return [{
         caseId: review.id,
         bootstrapRunId: review.bootstrap_run_id,
         systemId: review.system_id,
@@ -1218,7 +1310,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         candidateRecordIds: candidates,
         snapshotStatus: 'CURRENT',
         proposalKind: proposal.kind,
-      };
+      }];
     });
     const schedule = await selectOne<{
       enabled: number | boolean;
@@ -1669,6 +1761,34 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       command.expectedTargetPollingRunId,
       review.id,
     ]);
+    const outcome = await selectOne<{
+      proposal: string | Record<string, unknown>;
+    }>(
+      database,
+      `SELECT proposal FROM sync_bootstrap_outcomes
+       WHERE bootstrap_run_id = ? AND system_id = ?
+         AND external_id = ?`,
+      [
+        command.bootstrapRunId,
+        inspection.targetSystemId,
+        command.targetSystemRecordId,
+      ],
+    );
+    const outcomeProposal = outcome === undefined
+      ? {}
+      : parseJsonObject(outcome.proposal, 'bootstrap outcome proposal');
+    outcomeProposal.approvedClassification = 'UNMANAGED';
+    await execute(database, `
+      UPDATE sync_bootstrap_outcomes
+      SET proposal = ?
+      WHERE bootstrap_run_id = ? AND system_id = ?
+        AND external_id = ?
+    `, [
+      JSON.stringify(outcomeProposal),
+      command.bootstrapRunId,
+      inspection.targetSystemId,
+      command.targetSystemRecordId,
+    ]);
     await this.advanceBootstrapIfReady(database, command.bootstrapRunId);
   }
 
@@ -1746,7 +1866,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       pollingRuns.length !== 2 ||
       pollingRuns.some(({ completed_at }) =>
         completed_at === null ||
-        now.getTime() - new Date(completed_at).getTime() >
+        now.getTime() - Date.parse(timestamp(completed_at)) >
           command.maximumSnapshotAgeMs
       )
     ) {
@@ -1797,6 +1917,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         { cause: error },
       );
     }
+    validateActionDependencies(effects.actions);
     for (const mapping of effects.mappingEffects ?? []) {
       await this.replaceMapping(
         database,
@@ -1827,12 +1948,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       await execute(database, `
         INSERT INTO actions (
           id, transaction_id, action_index, target_system,
-          transformed_payload, operation, target_id, mapping_intent,
-          dependency_action_indexes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          transformed_payload, status, idempotency_key, operation,
+          target_id, mapping_intent, dependency_action_indexes
+        ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)
         ON CONFLICT(transaction_id, action_index) DO UPDATE SET
           target_system = excluded.target_system,
           transformed_payload = excluded.transformed_payload,
+          status = excluded.status,
+          idempotency_key = excluded.idempotency_key,
           operation = excluded.operation, target_id = excluded.target_id,
           mapping_intent = excluded.mapping_intent,
           dependency_action_indexes = excluded.dependency_action_indexes
@@ -1842,14 +1965,25 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         action.actionIndex,
         action.targetSystem,
         stringifyJson(action.transformedPayload),
+        `${triggerId}#${action.actionIndex}#action`,
         action.operation,
         action.targetId ?? null,
-        action.mappingIntent ?? null,
+        action.mappingIntent === undefined
+          ? null
+          : stringifyJson(action.mappingIntent),
         action.dependencyActionIndexes === undefined
           ? null
           : JSON.stringify(action.dependencyActionIndexes),
       ]);
     }
+    await execute(database, `
+      UPDATE sync_bootstrap_runs
+      SET delivery_status = ?, delivery_error = NULL
+      WHERE id = ?
+    `, [
+      effects.actions.length === 0 ? 'SUCCESS' : 'PENDING',
+      command.bootstrapRunId,
+    ]);
     const schedule = await selectOne<{
       bootstrap_was_enabled: number | boolean | null;
       enabled: number | boolean;
@@ -3054,6 +3188,16 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     await execute(database, `
       DELETE FROM sync_bootstrap_outcomes WHERE bootstrap_run_id = ?
     `, [report.bootstrapRunId]);
+    const priorReviews = await selectAll<BootstrapReviewDecisionRow>(
+      database,
+      `SELECT system_id, external_id, evidence, proposal, decision,
+              decision_reason, reviewer, decided_at,
+              approved_source_polling_run_id,
+              approved_target_polling_run_id, approval_valid
+       FROM sync_bootstrap_review_cases
+       WHERE bootstrap_run_id = ?`,
+      [report.bootstrapRunId],
+    );
     await execute(database, `
       UPDATE sync_bootstrap_review_cases
       SET required_for_activation = 0, snapshot_status = 'STALE',
@@ -3116,6 +3260,22 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         report.sourceSystemId,
         report.targetSystemId,
       );
+      const retained = retainBootstrapReviewDecision(
+        priorReviews.find((review) =>
+          review.system_id === record.systemId &&
+          review.external_id === record.externalId
+        ),
+        evidence,
+        proposal,
+        report,
+        record,
+      );
+      if (retained.approvedMapping !== undefined) {
+        proposal.approvedMapping = retained.approvedMapping;
+      }
+      if (retained.approvedClassification !== undefined) {
+        proposal.approvedClassification = retained.approvedClassification;
+      }
       await execute(database, `
         INSERT INTO sync_bootstrap_outcomes (
           bootstrap_run_id, system_id, external_id, outcome, reason,
@@ -3139,15 +3299,28 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           INSERT INTO sync_bootstrap_review_cases (
             id, bootstrap_run_id, system_id, external_id, reason,
             candidate_ids, evidence, proposal, outcome,
-            required_for_activation, snapshot_status, state, approval_valid
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CURRENT', 'OPEN', 0)
+            required_for_activation, snapshot_status, state,
+            decision, decision_reason, reviewer, decided_at,
+            approved_source_polling_run_id,
+            approved_target_polling_run_id, approval_valid
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CURRENT', ?, ?, ?, ?, ?, ?, ?, ?
+          )
           ON CONFLICT(bootstrap_run_id, system_id, external_id)
           DO UPDATE SET reason = excluded.reason,
             candidate_ids = excluded.candidate_ids,
             evidence = excluded.evidence, proposal = excluded.proposal,
             outcome = excluded.outcome, required_for_activation = 1,
-            snapshot_status = 'CURRENT', state = 'OPEN',
-            approval_valid = 0, updated_at = CURRENT_TIMESTAMP
+            snapshot_status = 'CURRENT', state = excluded.state,
+            decision = excluded.decision,
+            decision_reason = excluded.decision_reason,
+            reviewer = excluded.reviewer, decided_at = excluded.decided_at,
+            approved_source_polling_run_id =
+              excluded.approved_source_polling_run_id,
+            approved_target_polling_run_id =
+              excluded.approved_target_polling_run_id,
+            approval_valid = excluded.approval_valid,
+            updated_at = CURRENT_TIMESTAMP
         `, [
           randomUUID(),
           report.bootstrapRunId,
@@ -3156,8 +3329,16 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           record.reason,
           JSON.stringify(record.candidateIds),
           JSON.stringify(evidence),
-          JSON.stringify(proposal),
+          JSON.stringify(retained.proposal),
           record.outcome,
+          retained.state,
+          retained.decision,
+          retained.decisionReason,
+          retained.reviewer,
+          retained.decidedAt,
+          retained.sourcePollingRunId,
+          retained.targetPollingRunId,
+          Number(retained.valid),
         ]);
       }
     }
@@ -3252,12 +3433,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       const proposal = parseJsonObject(outcome.proposal, 'bootstrap proposal');
       const approvedMapping = asOptionalObject(proposal.approvedMapping);
       const targetSystemRecordId =
-        typeof proposal.targetSystemRecordId === 'string'
-          ? proposal.targetSystemRecordId
+        typeof approvedMapping?.targetSystemRecordId === 'string'
+          ? approvedMapping.targetSystemRecordId
           : typeof proposal.approvedTargetSystemRecordId === 'string'
             ? proposal.approvedTargetSystemRecordId
-            : typeof approvedMapping?.targetSystemRecordId === 'string'
-              ? approvedMapping.targetSystemRecordId
+            : typeof proposal.targetSystemRecordId === 'string'
+              ? proposal.targetSystemRecordId
               : undefined;
       if (
         outcome.outcome !== 'PLANNED_CREATE' &&
@@ -3395,7 +3576,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       timeZone: row.time_zone,
       nextDueAt: timestamp(row.next_due_at),
       due: booleanValue(row.enabled) &&
-        new Date(row.next_due_at).getTime() <= now.getTime(),
+        Date.parse(timestamp(row.next_due_at)) <= now.getTime(),
       lastOccurrenceAt: row.last_occurrence_at === null
         ? undefined
         : timestamp(row.last_occurrence_at),
@@ -3433,8 +3614,18 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ): Promise<Result>;
       }>
     ).transaction;
-    if (typeof transaction !== 'function') return operation(this.#database);
-    return transaction.call(this.#database, operation) as Promise<Result>;
+    if (typeof transaction === 'function') {
+      return transaction.call(this.#database, operation) as Promise<Result>;
+    }
+    if (
+      'sync' in this.#database &&
+      'tar' in this.#database
+    ) {
+      return operation(this.#database);
+    }
+    throw new Error(
+      'Remote Sync persistence requires an active APP Database transaction',
+    );
   }
 }
 
@@ -3534,7 +3725,7 @@ async function advancePostgresSyncProcess(
       input.leaseFenceAt !== undefined &&
       (
         run.lease_expires_at === null ||
-        new Date(run.lease_expires_at).getTime() <=
+        Date.parse(timestamp(run.lease_expires_at)) <=
           new Date(input.leaseFenceAt).getTime()
       )
     )
@@ -3642,19 +3833,7 @@ function digest(value: unknown): string {
 }
 
 function scheduleRevision(row: ScheduleRow): string {
-  return digest({
-    processName: row.process_name,
-    revision: row.revision,
-    recurrence: row.recurrence,
-    timeZone: row.time_zone,
-    enabled: booleanValue(row.enabled),
-    nextDueAt: timestamp(row.next_due_at),
-    lastOccurrenceAt: row.last_occurrence_at === null
-      ? null
-      : timestamp(row.last_occurrence_at),
-    activeRunId: row.active_run_id,
-    bootstrapPolicy: row.bootstrap_policy,
-  });
+  return String(row.revision);
 }
 
 function scheduleRegistration(row: ScheduleRow): SyncScheduleRegistration {
@@ -3838,6 +4017,126 @@ function buildProposal(
   };
 }
 
+function retainBootstrapReviewDecision(
+  previous: BootstrapReviewDecisionRow | undefined,
+  evidence: Record<string, unknown>,
+  proposal: Record<string, unknown>,
+  report: SyncBootstrapReport,
+  record: SyncBootstrapReport['records'][number],
+): {
+  valid: boolean;
+  state: 'OPEN' | 'RESOLVED';
+  proposal: Record<string, unknown>;
+  decision: string | null;
+  decisionReason: string | null;
+  reviewer: string | null;
+  decidedAt: string | null;
+  sourcePollingRunId: string | null;
+  targetPollingRunId: string | null;
+  approvedMapping?: {
+    sourceSystemRecordId: string;
+    targetSystemRecordId: string;
+    mappingKey: string;
+  };
+  approvedClassification?: 'UNMANAGED';
+} {
+  if (previous === undefined) {
+    return {
+      valid: false,
+      state: 'OPEN',
+      proposal,
+      decision: null,
+      decisionReason: null,
+      reviewer: null,
+      decidedAt: null,
+      sourcePollingRunId: null,
+      targetPollingRunId: null,
+    };
+  }
+  const previousEvidence = parseJsonObject(
+    previous.evidence,
+    'bootstrap evidence',
+  );
+  const previousProposal = parseJsonObject(
+    previous.proposal,
+    'bootstrap proposal',
+  );
+  const sourceMatches =
+    record.outcome === 'UNMANAGED' ||
+    previous.approved_source_polling_run_id === report.sourcePollingRunId;
+  const valid = booleanValue(previous.approval_valid) &&
+    previous.approved_target_polling_run_id === report.targetPollingRunId &&
+    sourceMatches &&
+    bootstrapReviewEvidenceMatches(
+      previousEvidence,
+      evidence,
+      previousProposal,
+      proposal,
+    );
+  if (!valid) {
+    return {
+      valid: false,
+      state: 'OPEN',
+      proposal,
+      decision: null,
+      decisionReason: null,
+      reviewer: null,
+      decidedAt: null,
+      sourcePollingRunId: null,
+      targetPollingRunId: null,
+    };
+  }
+  const retainedProposal = { ...proposal };
+  for (const field of [
+    'approvedSourceSystemRecordId',
+    'approvedTargetSystemRecordId',
+    'rejectedSourceSystemRecordId',
+    'rejectedTargetSystemRecordId',
+    'approvedClassification',
+    'reviewer',
+    'reason',
+    'reviewedAt',
+    'pairingDecisions',
+  ] as const) {
+    if (previousProposal[field] !== undefined) {
+      retainedProposal[field] = previousProposal[field];
+    }
+  }
+  const approvedMapping =
+    previous.decision === 'APPROVE_MAPPING' &&
+    typeof previousProposal.approvedSourceSystemRecordId === 'string' &&
+    typeof previousProposal.approvedTargetSystemRecordId === 'string'
+      ? {
+          sourceSystemRecordId:
+            previousProposal.approvedSourceSystemRecordId,
+          targetSystemRecordId:
+            previousProposal.approvedTargetSystemRecordId,
+          mappingKey: 'System Record ID',
+        }
+      : undefined;
+  const approvedClassification =
+    previous.decision === 'CLASSIFY_TARGET_ONLY'
+      ? 'UNMANAGED' as const
+      : undefined;
+  return {
+    valid: true,
+    state: 'RESOLVED',
+    proposal: retainedProposal,
+    decision: previous.decision,
+    decisionReason: previous.decision_reason,
+    reviewer: previous.reviewer,
+    decidedAt: previous.decided_at === null
+      ? null
+      : timestamp(previous.decided_at),
+    sourcePollingRunId: previous.approved_source_polling_run_id,
+    targetPollingRunId: previous.approved_target_polling_run_id,
+    ...(approvedMapping === undefined ? {} : { approvedMapping }),
+    ...(approvedClassification === undefined
+      ? {}
+      : { approvedClassification }),
+  };
+}
+
 function parseJsonValue(
   value: string | unknown,
   description: string,
@@ -3884,8 +4183,16 @@ function booleanValue(value: unknown): boolean {
   return value === true || value === 1 || value === '1';
 }
 
+function assertTimeZone(timeZone: string): void {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date());
+  } catch (error) {
+    throw new Error(`Invalid IANA time zone "${timeZone}"`, { cause: error });
+  }
+}
+
 function timestamp(value: string | Date): string {
-  return value instanceof Date ? value.toISOString() : value;
+  return normalizeRemoteTimestamp(value);
 }
 
 function errorMessage(error: unknown): string {

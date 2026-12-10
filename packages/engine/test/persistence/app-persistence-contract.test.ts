@@ -155,6 +155,9 @@ describe.each(['mysql', 'mariadb'] as const)(
       expect(statements.join('\n')).toContain(
         'BIGINT AUTO_INCREMENT PRIMARY KEY',
       );
+      expect(statements.join('\n')).toContain(
+        'DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6)',
+      );
       expect(statements.some((sql) =>
         sql.includes('INSERT INTO _entity_schema_version (name, version)'),
       )).toBe(true);

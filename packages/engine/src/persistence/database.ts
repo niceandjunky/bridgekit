@@ -126,6 +126,9 @@ import {
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
 import { resolveBootstrapPairing } from '../sync/bootstrap-pairing.js';
+import {
+  bootstrapReviewEvidenceMatches,
+} from '../sync/bootstrap-review-evidence.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
   emptyAsyncEntityPersistenceContribution,
@@ -633,6 +636,76 @@ function buildBootstrapProposal(
       ? {}
       : JSON.parse(sourceLog.transfer_projection),
   };
+}
+
+function retainedBootstrapOutcomeProposal(
+  previous: {
+    evidence: string;
+    proposal: string;
+    decision: string | null;
+    approved_source_polling_run_id: string | null;
+    approved_target_polling_run_id: string | null;
+    approval_valid: number;
+  } | undefined,
+  evidenceJson: string,
+  proposal: Record<string, unknown>,
+  report: SyncBootstrapReport,
+  record: SyncBootstrapReport['records'][number],
+): { proposal: Record<string, unknown> } {
+  if (previous === undefined || previous.approval_valid !== 1) {
+    return { proposal };
+  }
+  const previousProposal = JSON.parse(previous.proposal) as Record<
+    string,
+    unknown
+  >;
+  const previousEvidence = JSON.parse(previous.evidence) as Record<
+    string,
+    unknown
+  >;
+  const evidence = JSON.parse(evidenceJson) as Record<string, unknown>;
+  const sourceMatches =
+    record.outcome === 'UNMANAGED' ||
+    previous.approved_source_polling_run_id === report.sourcePollingRunId;
+  if (
+    !sourceMatches ||
+    previous.approved_target_polling_run_id !== report.targetPollingRunId ||
+    !bootstrapReviewEvidenceMatches(
+      previousEvidence,
+      evidence,
+      previousProposal,
+      proposal,
+    )
+  ) {
+    return { proposal };
+  }
+  if (
+    previous.decision === 'APPROVE_MAPPING' &&
+    typeof previousProposal.approvedSourceSystemRecordId === 'string' &&
+    typeof previousProposal.approvedTargetSystemRecordId === 'string'
+  ) {
+    return {
+      proposal: {
+        ...proposal,
+        approvedMapping: {
+          sourceSystemRecordId:
+            previousProposal.approvedSourceSystemRecordId,
+          targetSystemRecordId:
+            previousProposal.approvedTargetSystemRecordId,
+          mappingKey: 'System Record ID',
+        },
+      },
+    };
+  }
+  if (previous.decision === 'CLASSIFY_TARGET_ONLY') {
+    return {
+      proposal: {
+        ...proposal,
+        approvedClassification: 'UNMANAGED',
+      },
+    };
+  }
+  return { proposal };
 }
 
 export interface DatabaseConnection extends AppPersistence {
@@ -5210,6 +5283,22 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         DELETE FROM sync_bootstrap_outcomes
         WHERE bootstrap_run_id = ?
       `).run(report.bootstrapRunId);
+      const priorReviews = this.database.prepare(`
+        SELECT system_id, external_id, evidence, proposal, decision,
+               approved_source_polling_run_id,
+               approved_target_polling_run_id, approval_valid
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = ?
+      `).all(report.bootstrapRunId) as Array<{
+        system_id: string;
+        external_id: string;
+        evidence: string;
+        proposal: string;
+        decision: string | null;
+        approved_source_polling_run_id: string | null;
+        approved_target_polling_run_id: string | null;
+        approval_valid: number;
+      }>;
       this.database.prepare(`
         UPDATE sync_bootstrap_review_cases
         SET required_for_activation = 0,
@@ -5338,6 +5427,16 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         );
         const evidenceJson = JSON.stringify(evidence);
         const proposalJson = JSON.stringify(proposal);
+        const retained = retainedBootstrapOutcomeProposal(
+          priorReviews.find((review) =>
+            review.system_id === record.systemId &&
+            review.external_id === record.externalId
+          ),
+          evidenceJson,
+          proposal,
+          report,
+          record,
+        );
         insertOutcome.run(
           report.bootstrapRunId,
           record.systemId,
@@ -5346,7 +5445,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           record.reason,
           JSON.stringify(record.candidateIds),
           evidenceJson,
-          proposalJson,
+          JSON.stringify(retained.proposal),
         );
         if (
           record.outcome === 'PENDING_MANUAL_REVIEW' ||
@@ -5925,10 +6024,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         const approvedMapping =
           proposal.approvedMapping as Record<string, unknown> | undefined;
         const targetSystemRecordId =
-          typeof proposal.targetSystemRecordId === 'string'
-            ? proposal.targetSystemRecordId
-            : typeof approvedMapping?.targetSystemRecordId === 'string'
-              ? approvedMapping.targetSystemRecordId
+          typeof approvedMapping?.targetSystemRecordId === 'string'
+            ? approvedMapping.targetSystemRecordId
+            : typeof proposal.targetSystemRecordId === 'string'
+              ? proposal.targetSystemRecordId
               : undefined;
         if (
           outcome.outcome !== 'PLANNED_CREATE' &&

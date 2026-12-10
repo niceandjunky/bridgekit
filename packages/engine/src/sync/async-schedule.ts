@@ -22,6 +22,7 @@ import {
 } from '../contracts/sync-schedule.js';
 import { errorCategory } from '../error-category.js';
 import { nextOccurrence, latestOccurrenceAtOrBefore } from './schedule.js';
+import { normalizeRemoteTimestamp } from '../persistence/remote-values.js';
 
 interface ScheduleRow {
   process_name: string;
@@ -31,21 +32,21 @@ interface ScheduleRow {
   revision: number;
   recurrence: string;
   time_zone: string;
-  enabled: number;
-  next_due_at: string;
-  last_occurrence_at: string | null;
+  enabled: number | boolean;
+  next_due_at: string | Date;
+  last_occurrence_at: string | Date | null;
   active_run_id: string | null;
 }
 
 interface RunRow {
   id: string;
   process_name: string;
-  scheduled_occurrence_at: string;
+  scheduled_occurrence_at: string | Date;
   trigger_id: string;
   phase: SyncRunClaim['phase'];
   attempts: number;
   lease_owner: string | null;
-  lease_expires_at: string | null;
+  lease_expires_at: string | Date | null;
 }
 
 type AsyncPersistenceOperation =
@@ -356,7 +357,6 @@ export class AsyncSyncScheduleService {
       clearInterval(heartbeat);
     }
   }
-
   private async claimDue(
     processName: string,
     options: ScheduleClaimOptions,
@@ -386,7 +386,9 @@ export class AsyncSyncScheduleService {
           processName,
         );
       }
-      if (schedule.nextDueAt > now.toISOString()) return undefined;
+      if (new Date(schedule.nextDueAt).getTime() > now.getTime()) {
+        return undefined;
+      }
       const occurrenceAt = latestOccurrenceAtOrBefore(
         schedule.recurrence,
         schedule.timeZone,
@@ -534,7 +536,7 @@ export class AsyncSyncScheduleService {
     if (activeRun.phase === 'ACTIONS_READY') return undefined;
     if (
       activeRun.lease_expires_at !== null &&
-      activeRun.lease_expires_at > now.toISOString()
+      new Date(activeRun.lease_expires_at).getTime() > now.getTime()
     ) {
       return activeRun.lease_owner === owner
         ? this.toClaim(activeRun)
@@ -767,11 +769,15 @@ export class AsyncSyncScheduleService {
       revision: String(row.revision),
       recurrence: JSON.parse(row.recurrence) as SyncRecurrence,
       timeZone: row.time_zone,
-      enabled: row.enabled === 1,
-      nextDueAt: row.next_due_at,
+      enabled: row.enabled === true || row.enabled === 1,
+      nextDueAt: normalizeRemoteTimestamp(row.next_due_at),
       ...(row.last_occurrence_at === null
         ? {}
-        : { lastOccurrenceAt: row.last_occurrence_at }),
+        : {
+            lastOccurrenceAt: normalizeRemoteTimestamp(
+              row.last_occurrence_at,
+            ),
+          }),
       ...(row.active_run_id === null
         ? {}
         : { activeRunId: row.active_run_id }),
@@ -785,12 +791,14 @@ export class AsyncSyncScheduleService {
     return {
       id: row.id,
       processName: row.process_name,
-      scheduledOccurrenceAt: row.scheduled_occurrence_at,
+      scheduledOccurrenceAt: normalizeRemoteTimestamp(
+        row.scheduled_occurrence_at,
+      ),
       triggerId: row.trigger_id,
       phase: row.phase,
       attempts: row.attempts,
       leaseOwner: row.lease_owner,
-      leaseExpiresAt: row.lease_expires_at,
+      leaseExpiresAt: normalizeRemoteTimestamp(row.lease_expires_at),
     };
   }
 

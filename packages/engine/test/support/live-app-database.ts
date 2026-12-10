@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
+import type {
+  DatabaseSystemConnection,
+} from '@niceandjunky/bridgekit-engine';
+import {
+  openAsyncAppPersistence,
+  type AppPersistenceOptions,
+} from '../../src/persistence/database.js';
+
+export type TestAppDatabaseDriver =
+  | 'sqlite'
+  | 'postgres'
+  | 'mysql'
+  | 'mariadb';
+
+export interface TestAppDatabaseCase {
+  readonly driver: TestAppDatabaseDriver;
+  readonly connection: string;
+  readonly databaseConfiguration?: DatabaseSystemConnection;
+}
+
+const liveConnections = {
+  postgres: process.env.TEST_POSTGRES_CONNECTION,
+  mysql: process.env.TEST_MYSQL_CONNECTION,
+  mariadb: process.env.TEST_MARIADB_CONNECTION,
+} as const;
+
+export function liveAppDatabaseCases(): readonly TestAppDatabaseCase[] {
+  return [
+    ...(['postgres', 'mysql', 'mariadb'] as const).flatMap((driver) => {
+      const connection = liveConnections[driver];
+      if (connection === undefined) return [];
+      return [{
+        driver,
+        connection,
+        databaseConfiguration: {
+          type: driver,
+          connectionString: connection,
+          tls: {
+            enabled: false,
+            rejectUnauthorized: true,
+          },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        } satisfies DatabaseSystemConnection,
+      }];
+    }),
+  ];
+}
+
+export function allAppDatabaseCases(): readonly TestAppDatabaseCase[] {
+  return [{
+    driver: 'sqlite',
+    connection: ':memory:',
+  }, ...liveAppDatabaseCases()];
+}
+
+export async function openTestAppPersistence(
+  testCase: TestAppDatabaseCase,
+  options: Pick<
+    AppPersistenceOptions,
+    'entityPersistence' | 'syncContributions'
+  > = {},
+) {
+  return openAsyncAppPersistence({
+    driver: testCase.driver,
+    connection: testCase.connection,
+    ...(testCase.databaseConfiguration === undefined
+      ? {}
+      : {
+          databaseConfiguration: testCase.databaseConfiguration,
+          sessionFactory: createDatabaseAdapter,
+        }),
+    ...options,
+  });
+}
