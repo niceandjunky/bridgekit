@@ -2,14 +2,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { defineSyncPersistenceContribution } from '../../src/contracts/sync-persistence.js';
-import type {
-  AsyncEntityPersistenceDatabase,
-} from '../../src/contracts/entity-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
-import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  initializeDatabase,
+  openAsyncAppPersistence,
+  type AsyncAppPersistenceSession,
+} from '../../src/persistence/database.js';
 import {
   createPostgresSyncPersistence,
 } from '../../src/persistence/postgres-sync-persistence.js';
+import {
+  withTestTransaction,
+} from '../support/transactional-persistence.js';
+import {
+  mysqlSessionRows,
+  postgresSessionRows,
+} from '../support/postgres-schema-fixture.js';
 
 const databases: DatabaseConnection[] = [];
 
@@ -26,7 +34,9 @@ describe('Sync persistence commands', () => {
         rows: [],
         affectedRows: 1,
       }));
-      const persistence = createPostgresSyncPersistence({ execute });
+      const persistence = createPostgresSyncPersistence(
+        withTestTransaction({ execute }),
+      );
 
       await expect(persistence.completeTriggerProcessing({
         transactionId: 'sync-trigger',
@@ -43,10 +53,27 @@ describe('Sync persistence commands', () => {
       expect(execute).not.toHaveBeenCalled();
     });
 
+  it('requires a transaction for remote Action publication', async () => {
+    const execute = vi.fn(async () => ({
+      rows: [],
+      affectedRows: 1,
+    }));
+    const persistence = createPostgresSyncPersistence({ execute });
+
+    await expect(persistence.completeTriggerProcessing({
+      transactionId: 'sync-trigger',
+      mappings: [],
+      desires: [],
+      actions: [],
+    })).rejects.toThrow(/requires an active APP Database transaction/u);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it.each(['postgres', 'mysql', 'mariadb'] as const)(
     'prioritizes the %s Bootstrap gate over disabled intent',
-    async () => {
-      const database: AsyncEntityPersistenceDatabase = {
+    async (driver) => {
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
         execute: async (sql) => {
           if (sql.includes('SELECT * FROM sync_schedules')) {
             return {
@@ -79,18 +106,31 @@ describe('Sync persistence commands', () => {
               affectedRows: 0,
             };
           }
-          return { rows: [], affectedRows: 0 };
+          return {
+            rows: driver === 'postgres'
+              ? postgresSessionRows(sql)
+              : mysqlSessionRows(sql),
+            affectedRows: 0,
+          };
         },
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: async () => undefined,
       };
-      const persistence = createPostgresSyncPersistence(database);
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+      });
 
-      await expect(persistence.requestManualSyncRun({
+      await expect(persistence.sync.requestManualSyncRun({
         processName: 'orders-to-fulfillment',
         requestedAt: new Date('2026-01-10T10:30:00.000Z'),
       })).resolves.toMatchObject({
         accepted: false,
         reason: 'BOOTSTRAP_REQUIRED',
       });
+      await persistence.close();
     },
   );
 

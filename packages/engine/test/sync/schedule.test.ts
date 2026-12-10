@@ -19,6 +19,9 @@ import {
 import type {
   AsyncEntityPersistenceDatabase,
 } from '../../src/contracts/entity-persistence.js';
+import {
+  withTestTransaction,
+} from '../support/transactional-persistence.js';
 import { SyncBootstrapOperatorService } from '../../src/sync/bootstrap-operator.js';
 import type {
   SyncClaimProcessResult,
@@ -155,7 +158,9 @@ describe('SyncScheduleService', () => {
           return { rows: [], affectedRows: 1 };
         },
       };
-      const persistence = createPostgresSyncPersistence(database);
+      const persistence = createPostgresSyncPersistence(
+        withTestTransaction(database),
+      );
       const before = await persistence.inspectSyncSchedule({
         processName: 'remote-recurrence',
       });
@@ -218,7 +223,9 @@ describe('SyncScheduleService', () => {
           return { rows: [], affectedRows: 1 };
         },
       };
-      const persistence = createPostgresSyncPersistence(database);
+      const persistence = createPostgresSyncPersistence(
+        withTestTransaction(database),
+      );
       const before = await persistence.inspectSyncSchedule({
         processName: 'remote-enable',
       });

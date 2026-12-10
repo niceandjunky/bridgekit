@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
-import type { DatabaseConnection } from '../../src/persistence/database.js';
-import { initializeDatabase } from '../../src/persistence/database.js';
 import {
-  createPostgresSyncPersistence,
-} from '../../src/persistence/postgres-sync-persistence.js';
-import type {
-  AsyncEntityPersistenceDatabase,
-} from '../../src/contracts/entity-persistence.js';
+  initializeDatabase,
+  openAsyncAppPersistence,
+  type AsyncAppPersistenceSession,
+  type DatabaseConnection,
+} from '../../src/persistence/database.js';
+import {
+  mysqlSessionRows,
+  postgresSessionRows,
+} from '../support/postgres-schema-fixture.js';
 import {
   SyncBootstrapOperatorService,
 } from '../../src/sync/bootstrap-operator.js';
@@ -236,12 +238,13 @@ describe('Sync Bootstrap activation persistence', () => {
 
   it.each(['postgres', 'mysql', 'mariadb'] as const)(
     'marks a %s zero-Action activation as successfully delivered',
-    async () => {
+    async (driver) => {
       let activated = false;
       let triggerInserted = false;
       let deliveryStatus = 'PENDING';
       const now = new Date();
-      const database: AsyncEntityPersistenceDatabase = {
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
         execute: async (sql) => {
           if (
             sql.includes('FROM sync_bootstrap_runs') &&
@@ -347,13 +350,22 @@ describe('Sync Bootstrap activation persistence', () => {
             deliveryStatus = 'SUCCESS';
             return { rows: [], affectedRows: 1 };
           }
-          return { rows: [], affectedRows: 1 };
+          return {
+            rows: driver === 'postgres'
+              ? postgresSessionRows(sql)
+              : mysqlSessionRows(sql),
+            affectedRows: 0,
+          };
         },
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: async () => undefined,
       };
-      const persistence = createPostgresSyncPersistence(
-        database,
-        undefined,
-        {
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+        syncContributions: {
           bootstrapActivation: {
             processName: 'orders-to-fulfillment',
             contribute: () => ({
@@ -365,12 +377,12 @@ describe('Sync Bootstrap activation persistence', () => {
             }),
           },
         },
-      );
-      const before = await persistence.inspectBootstrap({
+      });
+      const before = await persistence.sync.inspectBootstrap({
         processName: 'orders-to-fulfillment',
       });
 
-      const result = await persistence.activateBootstrap({
+      const result = await persistence.sync.activateBootstrap({
         processName: 'orders-to-fulfillment',
         bootstrapRunId: 'remote-zero-action',
         expectedRevision: before.revision,
@@ -387,6 +399,7 @@ describe('Sync Bootstrap activation persistence', () => {
         deliveryStatus: 'SUCCESS',
         actionCount: 0,
       });
+      await persistence.close();
     });
 
   it('rejects lifecycle commands outside Bootstrap execution', () => {

@@ -126,6 +126,9 @@ import {
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
 import { resolveBootstrapPairing } from '../sync/bootstrap-pairing.js';
+import {
+  bootstrapReviewEvidenceMatches,
+} from '../sync/bootstrap-review-evidence.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
   emptyAsyncEntityPersistenceContribution,
@@ -667,9 +670,12 @@ function retainedBootstrapOutcomeProposal(
   if (
     !sourceMatches ||
     previous.approved_target_polling_run_id !== report.targetPollingRunId ||
-    stableBootstrapJson(previousEvidence) !== stableBootstrapJson(evidence) ||
-    stableBootstrapJson(withoutBootstrapReviewFields(previousProposal)) !==
-      stableBootstrapJson(withoutBootstrapReviewFields(proposal))
+    !bootstrapReviewEvidenceMatches(
+      previousEvidence,
+      evidence,
+      previousProposal,
+      proposal,
+    )
   ) {
     return { proposal };
   }
@@ -700,43 +706,6 @@ function retainedBootstrapOutcomeProposal(
     };
   }
   return { proposal };
-}
-
-function withoutBootstrapReviewFields(
-  proposal: Record<string, unknown>,
-): Record<string, unknown> {
-  const base = { ...proposal };
-  for (const field of [
-    'approvedSourceSystemRecordId',
-    'approvedTargetSystemRecordId',
-    'rejectedSourceSystemRecordId',
-    'rejectedTargetSystemRecordId',
-    'approvedClassification',
-    'reviewer',
-    'reason',
-    'reviewedAt',
-    'pairingDecisions',
-    'approvedMapping',
-  ]) {
-    delete base[field];
-  }
-  return base;
-}
-
-function stableBootstrapJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableBootstrapJson).join(',')}]`;
-  }
-  if (typeof value !== 'object' || value === null) {
-    return JSON.stringify(value) ?? 'undefined';
-  }
-  return `{${
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) =>
-        `${JSON.stringify(key)}:${stableBootstrapJson(entry)}`)
-      .join(',')
-  }}`;
 }
 
 export interface DatabaseConnection extends AppPersistence {

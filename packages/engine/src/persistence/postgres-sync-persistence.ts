@@ -68,6 +68,10 @@ import {
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
 import { nextOccurrence } from '../sync/schedule.js';
+import {
+  bootstrapReviewEvidenceMatches,
+} from '../sync/bootstrap-review-evidence.js';
+import { normalizeRemoteTimestamp } from './remote-values.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import type {
   AsyncAppPersistenceTransaction,
@@ -3610,8 +3614,18 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ): Promise<Result>;
       }>
     ).transaction;
-    if (typeof transaction !== 'function') return operation(this.#database);
-    return transaction.call(this.#database, operation) as Promise<Result>;
+    if (typeof transaction === 'function') {
+      return transaction.call(this.#database, operation) as Promise<Result>;
+    }
+    if (
+      'sync' in this.#database &&
+      'tar' in this.#database
+    ) {
+      return operation(this.#database);
+    }
+    throw new Error(
+      'Remote Sync persistence requires an active APP Database transaction',
+    );
   }
 }
 
@@ -4053,9 +4067,12 @@ function retainBootstrapReviewDecision(
   const valid = booleanValue(previous.approval_valid) &&
     previous.approved_target_polling_run_id === report.targetPollingRunId &&
     sourceMatches &&
-    stableJson(previousEvidence) === stableJson(evidence) &&
-    stableJson(withoutBootstrapDecision(previousProposal)) ===
-      stableJson(withoutBootstrapDecision(proposal));
+    bootstrapReviewEvidenceMatches(
+      previousEvidence,
+      evidence,
+      previousProposal,
+      proposal,
+    );
   if (!valid) {
     return {
       valid: false,
@@ -4120,42 +4137,6 @@ function retainBootstrapReviewDecision(
   };
 }
 
-function withoutBootstrapDecision(
-  proposal: Record<string, unknown>,
-): Record<string, unknown> {
-  const base = { ...proposal };
-  for (const field of [
-    'approvedSourceSystemRecordId',
-    'approvedTargetSystemRecordId',
-    'rejectedSourceSystemRecordId',
-    'rejectedTargetSystemRecordId',
-    'approvedClassification',
-    'reviewer',
-    'reason',
-    'reviewedAt',
-    'pairingDecisions',
-  ]) {
-    delete base[field];
-  }
-  return base;
-}
-
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableJson).join(',')}]`;
-  }
-  if (typeof value !== 'object' || value === null) {
-    return JSON.stringify(value) ?? 'undefined';
-  }
-  return `{${
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) =>
-        `${JSON.stringify(key)}:${stableJson(entry)}`)
-      .join(',')
-  }}`;
-}
-
 function parseJsonValue(
   value: string | unknown,
   description: string,
@@ -4211,12 +4192,7 @@ function assertTimeZone(timeZone: string): void {
 }
 
 function timestamp(value: string | Date): string {
-  if (value instanceof Date) return value.toISOString();
-  const mysqlUtc = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.(\d+))?$/u
-    .exec(value);
-  if (mysqlUtc === null) return value;
-  const fraction = (mysqlUtc[3] ?? '').padEnd(3, '0').slice(0, 3);
-  return `${mysqlUtc[1]}T${mysqlUtc[2]}.${fraction}Z`;
+  return normalizeRemoteTimestamp(value);
 }
 
 function errorMessage(error: unknown): string {
