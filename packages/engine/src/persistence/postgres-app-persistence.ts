@@ -1246,7 +1246,7 @@ async function deleteExpiredPostgresRecords(
   dialect: RemoteAppPersistenceDialect,
 ): Promise<number> {
   const expired = `
-    SELECT triggers.id
+    SELECT ${dialect === 'postgres' ? '' : 'DISTINCT '}triggers.id
     FROM triggers
     WHERE triggers.created_at < CURRENT_TIMESTAMP -
       (?::double precision * interval '1 day')
@@ -1313,7 +1313,7 @@ async function deleteExpiredPostgresSyncRecords(
     `
     : '';
   const expired = `
-    SELECT candidate.id
+    SELECT ${dialect === 'postgres' ? '' : 'DISTINCT '}candidate.id
     FROM polling_runs AS candidate
     WHERE candidate.completed_at < CURRENT_TIMESTAMP -
       (?::double precision * interval '1 day')

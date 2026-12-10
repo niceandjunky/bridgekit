@@ -442,7 +442,13 @@ describe.each(['mysql', 'mariadb'] as const)(
         /DELETE FROM triggers[\s\S]+SELECT expired\.id FROM \(/u,
       );
       expect(cleanupSql).toMatch(
+        /DELETE FROM triggers[\s\S]+SELECT DISTINCT triggers\.id/u,
+      );
+      expect(cleanupSql).toMatch(
         /DELETE FROM polling_runs[\s\S]+SELECT expired\.id FROM \(/u,
+      );
+      expect(cleanupSql).toMatch(
+        /DELETE FROM polling_runs[\s\S]+SELECT DISTINCT candidate\.id/u,
       );
       expect(cleanupSql).not.toContain("interval '1 day'");
       expect(cleanupSql).not.toContain('::');
