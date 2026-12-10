@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import type {
   AppPersistence,
   AsyncAppPersistence,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 import { TARLogger } from '../webhooks/tar-logger.js';
 import { errorCategory } from '../error-category.js';
 

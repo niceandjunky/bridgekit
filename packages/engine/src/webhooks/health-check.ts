@@ -10,7 +10,7 @@ import {
   type AppPersistence,
   type AsyncAppPersistence,
   type SyncObservability,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 
 export type SyncHealth = SyncObservability;
 

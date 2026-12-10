@@ -9,7 +9,7 @@ import type {
 import type {
   AsyncAppPersistenceSession,
   AsyncAppPersistenceSessionFactory,
-} from './persistence/database.js';
+} from './persistence/app-persistence-contract.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
 import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
 import { TARLogger } from './webhooks/tar-logger.js';

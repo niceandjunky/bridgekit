@@ -80,7 +80,7 @@ import type {
 } from './app-persistence-contract.js';
 import type {
   RemoteSyncPersistenceDatabase,
-} from './remote-app-persistence-execution.js';
+} from './remote-app-persistence-execution-contract.js';
 import {
   remoteSyncStatements,
   type RemoteSyncPersistenceStatement,

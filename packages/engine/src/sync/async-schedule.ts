@@ -6,7 +6,7 @@ import type {
 import type {
   AsyncAppPersistence,
   AsyncAppPersistenceTransaction,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 import {
   SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';

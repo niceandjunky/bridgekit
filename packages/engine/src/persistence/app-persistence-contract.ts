@@ -24,6 +24,12 @@ export class TriggerLogError extends Error {
   }
 }
 
+export function checkAppPersistenceHealth(
+  persistence: Pick<AppPersistence, 'checkHealth'>,
+): void {
+  persistence.checkHealth();
+}
+
 export type DatabaseDialect = DatabaseConnectionType;
 
 export interface PendingTrigger {

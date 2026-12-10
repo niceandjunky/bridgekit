@@ -7,6 +7,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import type Database from 'better-sqlite3';
 import type { ActionOperation } from '../contracts/action-operation.js';
 import type { MappingIntent } from '../contracts/process-reaction.js';
 import {
@@ -17,7 +18,8 @@ import {
   type PendingTrigger,
   type StoredResult,
 } from './app-persistence-contract.js';
-import type { SqliteDatabase } from './sqlite-app-persistence.js';
+
+type SqliteDatabase = Database.Database;
 
 export {
   TriggerLogError,

@@ -4,7 +4,7 @@ import type {
 } from '../contracts/entity-persistence.js';
 import type {
   RemoteAppPersistenceExecutionHost,
-} from './remote-app-persistence-execution.js';
+} from './remote-app-persistence-execution-contract.js';
 
 type Execute = <Row extends Record<string, unknown>>(
   database: AsyncEntityPersistenceDatabase,

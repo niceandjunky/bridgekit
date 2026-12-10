@@ -21,10 +21,12 @@ import {
 import {
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,
-  type RemoteAppPersistenceDialect,
-  type RemoteAppPersistenceExecution,
-  type RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution.js';
+import type {
+  RemoteAppPersistenceDialect,
+  RemoteAppPersistenceExecution,
+  RemoteAppPersistenceExecutionHost,
+} from './remote-app-persistence-execution-contract.js';
 import {
   createPostgresSyncPersistence,
   type PostgresSyncPersistenceModule,
@@ -34,7 +36,7 @@ import {
 } from './remote-sync-persistence-statements.js';
 
 export type { RemoteAppPersistenceDialect } from
-  './remote-app-persistence-execution.js';
+  './remote-app-persistence-execution-contract.js';
 
 abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;

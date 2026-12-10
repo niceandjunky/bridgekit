@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type {
   AppPersistence,
   AsyncAppPersistence,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 import type {
   MappingIntent,
 } from '../contracts/process-reaction.js';

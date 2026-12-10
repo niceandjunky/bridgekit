@@ -6,7 +6,7 @@ import {
 } from '../contracts/action-delivery-driver.js';
 import type {
   AppPersistenceOptions,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 
 export type WorkerAppDatabaseDriver = DatabaseSystemConnection['type'];
 

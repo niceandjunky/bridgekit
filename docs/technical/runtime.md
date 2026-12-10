@@ -175,21 +175,27 @@ API tokens.
 
 The configured APP Database is authoritative for Triggers, Actions, Results, mappings, retry state, and operational history. Webhook ingestion writes a pending Trigger before returning `202`; Trigger Processing later atomically creates a complete Action set; Action Delivery records target outcomes independently.
 
-The Engine publishes an asynchronous APP persistence facade over a supplied
-Baseline Database Session. TAR, mapping, Sync, Bootstrap, health, transaction,
-migration, and close operations are awaitable. Public Client Project
-migrations, repositories, materializers, and transactions use that same
-`execute(...)`-based Database Session contract; the package root no longer
-publishes the synchronous SQLite callback object. The facade does not open
-database clients.
+The Engine publishes one dialect-neutral asynchronous APP Persistence
+Contract. TAR, mapping, Sync, Bootstrap, health, transaction, migration, and
+close operations are awaitable. Public Client Project migrations,
+repositories, materializers, and transactions use the same `execute(...)`-based
+Baseline Database Session contract; the package root no longer publishes the
+synchronous SQLite callback object. The Contract does not open database
+clients.
 
-APP Persistence Composition owns APP dialect selection, Database Session
-acquisition, writable and read-only opening, Sync Persistence opening, and
-failure cleanup. Dialect-specific APP Persistence Adapters validate the
-Database Session Dialect and initialize the matching persistence behavior but
-do not acquire Database Sessions. SQLite internals, including its Database
-Session bridge and migrations, remain local to the SQLite APP Persistence
-Adapter.
+Engine APP Persistence Composition owns APP Dialect selection, Baseline
+Database Session acquisition, writable and read-only opening, Sync Persistence
+opening, and failure cleanup. Dialect APP Persistence Adapters validate the
+Baseline Database Session Dialect and initialize matching persistence behavior
+without acquiring sessions. SQLite internals, including schema state,
+migrations, synchronous persistence, Sync Persistence, and the asynchronous
+Database Session bridge, remain local to the SQLite APP Persistence Adapter.
+
+Engine bootstrap and worker production callers import these focused Contract
+and Composition modules directly. The legacy internal APP persistence facade
+is export-only: it preserves direct import compatibility without owning
+selection or adapter behavior. The package root remains the only published
+Engine extension surface and preserves the established API.
 
 Client Project composition supplies the remote Database Session factory and a
 serializable module reference for isolated workers. This preserves Engine

@@ -6,7 +6,9 @@
  * Prevents duplicate Trigger records from retries or accidental webhook duplicates.
  */
 
-import type { AppPersistence } from '../persistence/database.js';
+import type {
+  AppPersistence,
+} from '../persistence/app-persistence-contract.js';
 import { CloudEvent } from './schemas.js';
 
 export interface DeduplicationResult {

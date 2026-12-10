@@ -1055,7 +1055,6 @@ export function openReadOnlySqliteSyncBootstrapInspection(
   }
 }
 
-
 export function openReadOnlySqliteSyncPersistence(
   connection: string,
 ): OpenedSyncPersistence {

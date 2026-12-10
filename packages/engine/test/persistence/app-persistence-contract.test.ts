@@ -83,6 +83,27 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
       vi.resetModules();
     }
   });
+
+  it('loads the SQLite adapter without loading APP composition', async () => {
+    vi.resetModules();
+    vi.doMock('../../src/persistence/app-persistence.js', () => {
+      throw new Error('SQLite adapter loaded APP composition');
+    });
+    try {
+      const { initializeDatabase } = await import(
+        '../../src/persistence/sqlite-app-persistence.js'
+      );
+      const persistence = initializeDatabase(':memory:');
+      try {
+        expect(persistence.driver).toBe('sqlite');
+      } finally {
+        persistence.close();
+      }
+    } finally {
+      vi.doUnmock('../../src/persistence/app-persistence.js');
+      vi.resetModules();
+    }
+  });
 });
 
 describe('APP Persistence composition', () => {

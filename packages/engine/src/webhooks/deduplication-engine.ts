@@ -9,7 +9,7 @@
 import type {
   AppPersistence,
   AsyncAppPersistence,
-} from '../persistence/database.js';
+} from '../persistence/app-persistence-contract.js';
 
 export class DeduplicationError extends Error {
   constructor(message: string) {

@@ -26,12 +26,14 @@ import type {
 import {
   openAsyncAppPersistence,
 } from './persistence/app-persistence.js';
-import {
-  type AsyncAppPersistenceSession,
-  type AsyncAppPersistenceSessionFactory,
-  type AsyncAppPersistence,
-  type DatabaseConnection,
-} from './persistence/database.js';
+import type {
+  AsyncAppPersistenceSession,
+  AsyncAppPersistenceSessionFactory,
+  AsyncAppPersistence,
+} from './persistence/app-persistence-contract.js';
+import type {
+  DatabaseConnection,
+} from './persistence/sqlite-app-persistence.js';
 import { SyncScheduleService } from './sync/schedule.js';
 import { AsyncSyncScheduleService } from './sync/async-schedule.js';
 import type { EngineConfiguration } from './engine-configuration.js';
