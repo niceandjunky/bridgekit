@@ -796,14 +796,17 @@ describe.each(liveAppDatabaseCases())(
             { phase: 'action' },
             'matrix.operation',
           );
-          await expect(persistence.tar.claimAction(
-            actionId,
-            '2000-01-01T00:00:00.000Z',
-          )).resolves.toBe(true);
-          await expect(persistence.tar.claimAction(
-            actionId,
-            '2000-01-01T00:00:00.000Z',
-          )).resolves.toBe(false);
+          const claims = await Promise.all([
+            persistence.tar.claimAction(
+              actionId,
+              '2000-01-01T00:00:00.000Z',
+            ),
+            persistence.tar.claimAction(
+              actionId,
+              '2000-01-01T00:00:00.000Z',
+            ),
+          ]);
+          expect(claims.filter(Boolean)).toHaveLength(1);
           await persistence.tar.recordDeliveryAttempt({
             actionId,
             transactionId: triggerId,

@@ -46,7 +46,7 @@ export function createDatabaseMatrixPlan(
       '--maxWorkers=1',
       'packages/engine/test/persistence/' +
         'app-persistence-contract.test.ts',
-      'packages/engine/test/sync-contract.test.ts',
+      'packages/engine/test/persistence/sync-contract.test.ts',
       'packages/baseline/test/database-adapter.test.ts',
     ],
     environment: {

@@ -31,7 +31,7 @@ describe('database matrix runner', () => {
         'run',
         '--maxWorkers=1',
         'packages/engine/test/persistence/app-persistence-contract.test.ts',
-        'packages/engine/test/sync-contract.test.ts',
+        'packages/engine/test/persistence/sync-contract.test.ts',
         'packages/baseline/test/database-adapter.test.ts',
       ]);
     },
@@ -71,8 +71,24 @@ describe.each([
     'utf8',
   );
 
-  it('starts isolated service-container jobs for all server dialects', () => {
+  it('requires the shared database contract workflow', () => {
     expect(workflow).toContain('database-contract:');
+    expect(workflow).toContain(
+      'uses: ./.github/workflows/database-contract.yml',
+    );
+  });
+});
+
+describe('shared database contract workflow', () => {
+  const workflow = readFileSync(
+    new URL(
+      '.github/workflows/database-contract.yml',
+      `${pathToFileUrl(repositoryRoot)}/`,
+    ),
+    'utf8',
+  );
+
+  it('starts isolated service-container jobs for all server dialects', () => {
     expect(workflow).toContain('fail-fast: false');
     expect(workflow.match(/dialect: (?:postgres|mysql|mariadb)/gu))
       .toHaveLength(3);
@@ -80,12 +96,22 @@ describe.each([
     expect(workflow).toContain('DATABASE_MATRIX_CONNECTION');
   });
 
-  it('runs the same matrix runner serially before the package gate', () => {
+  it('runs the same matrix runner serially', () => {
     expect(workflow).toContain(
       'node scripts/test-database-matrix.ts ' +
       '${{ matrix.dialect }}',
     );
-    expect(workflow).toContain('needs: database-contract');
+  });
+
+  it('blocks package publication until every dialect succeeds', () => {
+    const releaseWorkflow = readFileSync(
+      new URL(
+        '.github/workflows/package-release.yml',
+        `${pathToFileUrl(repositoryRoot)}/`,
+      ),
+      'utf8',
+    );
+    expect(releaseWorkflow).toContain('needs: database-contract');
   });
 });
 

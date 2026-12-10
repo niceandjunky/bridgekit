@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { AsyncSyncScheduleService } from '../src/sync/async-schedule.js';
+import {
+  AsyncSyncScheduleService,
+} from '../../src/sync/async-schedule.js';
 import {
   liveAppDatabaseCases,
   openTestAppPersistence,
   openTestReadOnlySyncPersistence,
-} from './support/live-app-database.js';
+} from '../support/live-app-database.js';
 
 const liveCases = liveAppDatabaseCases();
 
@@ -77,6 +79,79 @@ describe.each(liveCases)(
           } finally {
             await inspection.close();
           }
+
+          const syncProcessName = `matrix-sync-run-${randomUUID()}`;
+          const sourceSystemId = `matrix-source-${randomUUID()}`;
+          const targetSystemId = `matrix-target-${randomUUID()}`;
+          const entityId = `matrix-entity-${randomUUID()}`;
+          const syncDefinition = {
+            processName: syncProcessName,
+            sourceSystem: sourceSystemId,
+            eventType: 'matrix.sync',
+            bootstrapPolicy: 'none' as const,
+            recurrence: { type: 'hourly' as const, minute: 0 },
+            timeZone: 'UTC',
+          };
+          await persistence.execute(`
+            INSERT INTO systems (id, name, type) VALUES
+              (?, ?, 'api'),
+              (?, ?, 'api')
+          `, [
+            sourceSystemId,
+            sourceSystemId,
+            targetSystemId,
+            targetSystemId,
+          ]);
+          await persistence.execute(`
+            INSERT INTO entities (id, name, zod_schema)
+            VALUES (?, ?, '{}')
+          `, [entityId, entityId]);
+          await service.register(
+            syncDefinition,
+            new Date('2026-02-03T04:05:06.000Z'),
+          );
+          const syncOutcome = await service.advance(syncDefinition, {
+            owner: 'matrix-worker',
+            now: new Date('2026-02-03T05:01:00.000Z'),
+            processClaim: async (claim) => {
+              const pollingRunId = `matrix-poll-${randomUUID()}`;
+              await persistence.sync.acquirePolling({
+                pollingRunId,
+                system: {
+                  id: sourceSystemId,
+                  name: sourceSystemId,
+                  connectionType: 'api',
+                },
+                entity: {
+                  id: entityId,
+                  name: entityId,
+                  schema: {},
+                },
+                syncRunId: claim.id,
+                failureName: 'Matrix polling failed',
+                emptySnapshotMessage: 'Matrix polling was empty',
+                allowEmptySnapshot: true,
+                loadRecords: async () => [],
+              });
+              return {
+                pollingRunId,
+                reconciliation: {
+                  sourceSystemId,
+                  targetSystemId,
+                  entityId,
+                  matchedCount: 0,
+                  unmappedCount: 0,
+                  pendingManualReviewCount: 0,
+                  status: 'SUCCESS',
+                  policySatisfied: true,
+                },
+              };
+            },
+          });
+          expect(syncOutcome).toMatchObject({
+            status: 'ACTIONS_READY',
+            processName: syncProcessName,
+          });
         } finally {
           await persistence.execute(
             'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',

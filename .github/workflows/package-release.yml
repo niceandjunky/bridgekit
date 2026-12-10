@@ -15,78 +15,7 @@ concurrency:
 
 jobs:
   database-contract:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - dialect: postgres
-            image: postgres:16
-            host_port: 5432
-            container_port: 5432
-            connection: postgres://bridgekit:bridgekit-test@127.0.0.1:5432/bridgekit
-            options: >-
-              --health-cmd "pg_isready -U bridgekit -d bridgekit"
-              --health-interval 10s
-              --health-timeout 5s
-              --health-retries 10
-          - dialect: mysql
-            image: mysql:8.0
-            host_port: 3306
-            container_port: 3306
-            connection: mysql://bridgekit:bridgekit-test@127.0.0.1:3306/bridgekit
-            options: >-
-              --health-cmd "mysqladmin ping -h 127.0.0.1 -u root
-              -pbridgekit-root"
-              --health-interval 10s
-              --health-timeout 5s
-              --health-retries 20
-          - dialect: mariadb
-            image: mariadb:10.11
-            host_port: 3307
-            container_port: 3306
-            connection: mariadb://bridgekit:bridgekit-test@127.0.0.1:3307/bridgekit
-            options: >-
-              --health-cmd "mariadb-admin ping -h 127.0.0.1 -u root
-              -pbridgekit-root"
-              --health-interval 10s
-              --health-timeout 5s
-              --health-retries 20
-    services:
-      database:
-        image: ${{ matrix.image }}
-        env:
-          POSTGRES_DB: bridgekit
-          POSTGRES_USER: bridgekit
-          POSTGRES_PASSWORD: bridgekit-test
-          MYSQL_DATABASE: bridgekit
-          MYSQL_USER: bridgekit
-          MYSQL_PASSWORD: bridgekit-test
-          MYSQL_ROOT_PASSWORD: bridgekit-root
-          MARIADB_DATABASE: bridgekit
-          MARIADB_USER: bridgekit
-          MARIADB_PASSWORD: bridgekit-test
-          MARIADB_ROOT_PASSWORD: bridgekit-root
-        ports:
-          - '${{ matrix.host_port }}:${{ matrix.container_port }}'
-        options: ${{ matrix.options }}
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run ${{ matrix.dialect }} database contracts
-        run: node scripts/test-database-matrix.ts ${{ matrix.dialect }}
-        env:
-          DATABASE_MATRIX_CONNECTION: ${{ matrix.connection }}
+    uses: ./.github/workflows/database-contract.yml
 
   release:
     needs: database-contract
