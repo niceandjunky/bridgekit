@@ -99,6 +99,11 @@ factories receive a normalized session rather than a vendor client, and
 Client-owned Drivers remain the only external boundary that contributes
 System-specific SQL.
 
+The isolated Sync worker reuses the same Database Session lifecycle for
+Client-owned polling processes. The normalized sessions are supplied through
+the process runtime context; generic sync orchestration does not construct
+external SQL.
+
 The private local runtime maps environment variables at startup. Start from
 `.env.example` and supply:
 
@@ -541,8 +546,10 @@ After an Action is durable, `MOCK_OUTBOUND=true` skips external HTTP and
 database interaction and records a simulated successful Result. External
 database configuration and Driver contributions are still validated, but
 Engine startup and isolated workers do not construct a Database Adapter or
-open a socket. Mock mode does not bypass validation, Action construction,
-mapping behavior, or APP persistence.
+open a socket. Scheduled external polling is not admitted in this mode; Action
+Delivery still follows the durable Action and simulated Result path. Mock mode
+does not bypass validation, Action construction, mapping behavior, or APP
+persistence.
 
 ## Cleanup
 

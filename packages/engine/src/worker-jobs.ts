@@ -153,6 +153,9 @@ export function createEngineWorkerJobs(
           schedules: options.syncSchedules,
           hostContributionModules: options.hostContributionModules,
           systemConnections: options.systemConnections,
+          systemConnectionAvailability:
+            options.systemConnectionAvailability,
+          mockOutbound: policy.mockOutbound,
           bootstrapProcessModule: options.syncBootstrapProcessModule,
           syncProcessModule: options.syncProcessModule,
           registryConfiguration: options.registryConfiguration,

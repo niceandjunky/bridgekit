@@ -4,15 +4,19 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
+import {
+  createDatabaseAdapter,
+  type DatabaseSession,
+} from '@niceandjunky/bridgekit-baseline';
 import { LearningSqliteDriver } from './learning-sqlite-driver.js';
 
 describe('LearningSqliteDriver', () => {
   let directory: string;
   let connectionString: string;
   let fixture: Database.Database;
+  let databaseSession: DatabaseSession;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgekit-learning-'));
     connectionString = path.join(directory, 'learning.db');
     fixture = new Database(connectionString);
@@ -29,15 +33,24 @@ describe('LearningSqliteDriver', () => {
         active INTEGER NOT NULL DEFAULT 1
       )
     `);
+    databaseSession = await createDatabaseAdapter({
+      type: 'sqlite',
+      connectionString,
+    });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await databaseSession.close();
     fixture.close();
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
+  function createDriver(): LearningSqliteDriver {
+    return new LearningSqliteDriver({ databaseSession });
+  }
+
   it('rejects operations outside its Employee contract', async () => {
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -51,7 +64,7 @@ describe('LearningSqliteDriver', () => {
   });
 
   it('creates a canonical employee and returns the generated identifier', async () => {
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     const outcome = await driver.deliver({
       targetSystem: 'learning',
@@ -90,37 +103,26 @@ describe('LearningSqliteDriver', () => {
   });
 
   it('executes Client-owned SQL through a normalized Database Session', async () => {
-    const databaseSession = await createDatabaseAdapter({
-      type: 'sqlite',
-      connectionString,
-    });
-    const driver = new LearningSqliteDriver({
-      connectionString,
-      databaseSession,
-    });
+    const driver = createDriver();
 
-    try {
-      await expect(driver.deliver({
-        targetSystem: 'learning',
-        operation: 'learning.createEmployee',
-        payload: {
-          employeeId: 'employee-session',
-          firstName: 'Avery',
-          lastName: 'Stone',
-          email: 'session@example.test',
-        },
-        idempotencyKey: 'transaction-session#0',
-      })).resolves.toMatchObject({
-        status: 'success',
-        externalId: '1',
-        transportMetadata: {
-          transport: 'sqlite',
-          changes: 1,
-        },
-      });
-    } finally {
-      await databaseSession.close();
-    }
+    await expect(driver.deliver({
+      targetSystem: 'learning',
+      operation: 'learning.createEmployee',
+      payload: {
+        employeeId: 'employee-session',
+        firstName: 'Avery',
+        lastName: 'Stone',
+        email: 'session@example.test',
+      },
+      idempotencyKey: 'transaction-session#0',
+    })).resolves.toMatchObject({
+      status: 'success',
+      externalId: '1',
+      transportMetadata: {
+        transport: 'sqlite',
+        changes: 1,
+      },
+    });
 
     expect(fixture.prepare(
       'SELECT employeeId FROM employees WHERE id = 1',
@@ -128,7 +130,7 @@ describe('LearningSqliteDriver', () => {
   });
 
   it('creates an employee when the business employeeId is omitted', async () => {
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -168,7 +170,7 @@ describe('LearningSqliteDriver', () => {
       '2026-10-01',
       'learning-manager-8',
     );
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     const outcome = await driver.deliver({
       targetSystem: 'learning',
@@ -219,7 +221,7 @@ describe('LearningSqliteDriver', () => {
       'avery@example.test',
       'learning-manager-8',
     );
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -242,7 +244,7 @@ describe('LearningSqliteDriver', () => {
         email
       ) VALUES (?, ?, ?, ?)
     `).run('employee-1', 'Avery', 'Stone', 'avery@example.test');
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     const outcome = await driver.deliver({
       targetSystem: 'learning',
@@ -270,7 +272,7 @@ describe('LearningSqliteDriver', () => {
         employeeId, firstName, lastName, email, active
       ) VALUES (?, ?, ?, ?, 0)
     `).run('employee-1', 'Avery', 'Stone', 'avery@example.test');
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -285,7 +287,7 @@ describe('LearningSqliteDriver', () => {
   });
 
   it('treats an already-missing deactivation target as an idempotent success', async () => {
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -303,7 +305,7 @@ describe('LearningSqliteDriver', () => {
   });
 
   it('treats an update with no matching target as terminal', async () => {
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     const outcome = await driver.deliver({
       targetSystem: 'learning',
@@ -323,33 +325,9 @@ describe('LearningSqliteDriver', () => {
     });
   });
 
-  it('keeps open failures retryable without creating the configured file', async () => {
-    const missingPath = path.join(directory, 'missing.db');
-    const driver = new LearningSqliteDriver({
-      connectionString: missingPath,
-    });
-
-    await expect(driver.deliver({
-      targetSystem: 'learning',
-      operation: 'learning.createEmployee',
-      payload: {
-        employeeId: 'employee-1',
-        firstName: 'Avery',
-        lastName: 'Stone',
-        email: 'avery@example.test',
-      },
-      idempotencyKey: 'transaction-4#0',
-    })).resolves.toEqual({
-      status: 'retryable_failure',
-      message: expect.stringContaining('open Learning SQLite'),
-      ambiguous: false,
-    });
-    expect(fs.existsSync(missingPath)).toBe(false);
-  });
-
   it('treats a missing employees schema as terminal', async () => {
     fixture.exec('DROP TABLE employees');
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -378,7 +356,7 @@ describe('LearningSqliteDriver', () => {
         email TEXT NOT NULL
       )
     `);
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -411,7 +389,7 @@ describe('LearningSqliteDriver', () => {
         managerId TEXT
       )
     `);
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -439,7 +417,7 @@ describe('LearningSqliteDriver', () => {
         managerId TEXT
       )
     `);
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -466,7 +444,7 @@ describe('LearningSqliteDriver', () => {
         email
       ) VALUES (?, ?, ?, ?)
     `).run('employee-1', 'Avery', 'Stone', 'avery@example.test');
-    const driver = new LearningSqliteDriver({ connectionString });
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -480,16 +458,14 @@ describe('LearningSqliteDriver', () => {
       idempotencyKey: 'transaction-6#0',
     })).resolves.toEqual({
       status: 'terminal_failure',
-      message: expect.stringContaining('UNIQUE constraint failed'),
+      message: expect.stringContaining('constraint failed'),
     });
   });
 
   it('returns locked databases as retryable', async () => {
+    await databaseSession.execute('PRAGMA busy_timeout = 10');
     fixture.exec('BEGIN EXCLUSIVE');
-    const driver = new LearningSqliteDriver({
-      connectionString,
-      busyTimeoutMs: 10,
-    });
+    const driver = createDriver();
     const startedAt = Date.now();
 
     const outcome = await driver.deliver({
@@ -509,16 +485,13 @@ describe('LearningSqliteDriver', () => {
     expect(outcome).toEqual({
       status: 'retryable_failure',
       ambiguous: false,
-      message: expect.stringContaining('database is busy'),
+      message: expect.stringContaining('timed out'),
     });
     expect(elapsedMs).toBeLessThan(1_000);
   });
 
-  it('rejects a missing update target before opening the database', async () => {
-    const missingPath = path.join(directory, 'missing.db');
-    const driver = new LearningSqliteDriver({
-      connectionString: missingPath,
-    });
+  it('rejects a missing update target before executing database work', async () => {
+    const driver = createDriver();
 
     await expect(driver.deliver({
       targetSystem: 'learning',
@@ -529,6 +502,5 @@ describe('LearningSqliteDriver', () => {
       status: 'terminal_failure',
       message: 'Learning employee update requires a resolved target identifier',
     });
-    expect(fs.existsSync(missingPath)).toBe(false);
   });
 });

@@ -96,6 +96,10 @@ export type DatabaseAdapterSessionFactory = (
   connection: DatabaseSystemConnection,
 ) => Promise<DatabaseAdapterSession>;
 
+export interface SystemConnectionRuntimeContext {
+  databaseSessions: Readonly<Record<string, DatabaseAdapterSession>>;
+}
+
 const sqliteConnectionSchema = z.object({
   type: z.literal('sqlite'),
   connectionString: z.string().trim().min(1),

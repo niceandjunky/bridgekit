@@ -36,7 +36,6 @@ export const learningActionDeliveryDriverContributions = [
         throw new Error('Learning SQLite Driver requires a Database Session');
       }
       return new LearningSqliteDriver({
-        connectionString: connection.connectionString,
         mockOutbound,
         ...(databaseSession === undefined ? {} : { databaseSession }),
       });

@@ -75,8 +75,8 @@ export async function bootstrapEngine(
   configuration: EngineConfiguration,
   configuredSchedules?: readonly SyncScheduleDefinition[],
   appDatabaseSession?: AsyncAppPersistenceSession,
-  appDatabaseSessionFactory?: AsyncAppPersistenceSessionFactory,
-  appDatabaseSessionModule?: string,
+  databaseSessionFactory?: AsyncAppPersistenceSessionFactory,
+  databaseSessionModule?: string,
 ): Promise<EngineBootstrapContext> {
   let contribution: HostContribution;
   let workerRegistryConfiguration: RegistryConfiguration;
@@ -121,8 +121,8 @@ export async function bootstrapEngine(
       connection: configuration.appDatabase.connectionString,
       databaseConfiguration: configuration.appDatabase,
       session: appDatabaseSession,
-      sessionFactory: appDatabaseSessionFactory,
-      sessionModule: appDatabaseSessionModule,
+      sessionFactory: databaseSessionFactory,
+      sessionModule: databaseSessionModule,
       entityPersistence,
       syncContributions: contribution.syncPersistenceContributions === undefined
         ? {}
@@ -141,8 +141,8 @@ export async function bootstrapEngine(
     configuration.systemConnections,
     {
       mockOutbound: configuration.policy.mockOutbound,
-      sessionFactory: appDatabaseSessionFactory,
-      sessionModule: appDatabaseSessionModule,
+      sessionFactory: databaseSessionFactory,
+      sessionModule: databaseSessionModule,
     },
   );
   try {
@@ -183,7 +183,7 @@ export async function bootstrapEngine(
         ? [moduleReference]
         : [],
     syncSchedules,
-    databaseSessionModule: appDatabaseSessionModule,
+    databaseSessionModule,
     syncBootstrapProcessModule: contribution.syncBootstrapProcessModule,
     syncProcessModule: contribution.syncProcessModule,
   });
