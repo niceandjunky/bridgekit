@@ -4,6 +4,28 @@ import type { AsyncEntityPersistenceDatabase } from '../../src/contracts/entity-
 import {
   selectRemoteAppPersistenceExecution,
 } from '../../src/persistence/remote-app-persistence-execution.js';
+import {
+  resolveMysqlRemoteSyncStatement,
+} from '../../src/persistence/mysql-sync-persistence-statements.js';
+import {
+  remoteSyncStatements,
+} from '../../src/persistence/remote-sync-persistence-statements.js';
+
+describe('MySQL APP persistence statement adaptation', () => {
+  it('resolves every Sync operation to native MySQL SQL', () => {
+    const parameters = Array.from(
+      { length: 20 },
+      (_value, index) => `fixture-${index}`,
+    );
+
+    for (const operation of Object.values(remoteSyncStatements)) {
+      const sql = resolveMysqlRemoteSyncStatement(operation, parameters);
+      expect(sql, operation).not.toMatch(
+        /\bON CONFLICT\b|\bexcluded\.|RETURNING\s+id\b|::(?:text|integer|bigint|timestamptz|timestamp|double precision)\b|jsonb_array_elements_text|\bINSERT OR IGNORE INTO\b|'system-'\s*\|\|\s*\?/u,
+      );
+    }
+  });
+});
 
 describe.each([
   { dialect: 'postgres' },
