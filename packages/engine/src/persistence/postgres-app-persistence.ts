@@ -653,6 +653,8 @@ type AtomicPostgresOperation = <Result>(
   ) => Promise<Result>,
 ) => Promise<Result>;
 
+const NO_STALE_CLAIM_BEFORE = '1970-01-01T00:00:00.000Z';
+
 function postgresTarPersistence(
   database: AsyncAppPersistenceTransaction,
   atomic: AtomicPostgresOperation,
@@ -752,7 +754,7 @@ function postgresTarPersistence(
         () => execution.claimAction(
           executionHost,
           actionId,
-          staleBefore,
+          staleBefore === '' ? NO_STALE_CLAIM_BEFORE : staleBefore,
         ),
       ),
     loadAction: (actionId) =>
@@ -799,7 +801,7 @@ function postgresTarPersistence(
         () => execution.claimTrigger(
           executionHost,
           transactionId,
-          staleBefore,
+          staleBefore === '' ? NO_STALE_CLAIM_BEFORE : staleBefore,
         ),
       ),
     updateTriggerStatus: (

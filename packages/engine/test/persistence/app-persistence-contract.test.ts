@@ -915,14 +915,8 @@ describe.each(liveAppDatabaseCases())(
             { phase: 'trigger' },
           );
           const triggerClaims = await Promise.all([
-            persistence.tar.claimTrigger(
-              triggerId,
-              '2000-01-01T00:00:00.000Z',
-            ),
-            persistence.tar.claimTrigger(
-              triggerId,
-              '2000-01-01T00:00:00.000Z',
-            ),
+            persistence.tar.claimTrigger(triggerId),
+            persistence.tar.claimTrigger(triggerId),
           ]);
           expect(triggerClaims.filter(Boolean)).toHaveLength(1);
           const pendingTriggers = await persistence.tar.listPendingTriggers(
@@ -958,14 +952,8 @@ describe.each(liveAppDatabaseCases())(
             status: 'PENDING',
           }));
           const claims = await Promise.all([
-            persistence.tar.claimAction(
-              actionId,
-              '2000-01-01T00:00:00.000Z',
-            ),
-            persistence.tar.claimAction(
-              actionId,
-              '2000-01-01T00:00:00.000Z',
-            ),
+            persistence.tar.claimAction(actionId),
+            persistence.tar.claimAction(actionId),
           ]);
           expect(claims.filter(Boolean)).toHaveLength(1);
           await persistence.tar.recordDeliveryAttempt({
@@ -988,10 +976,7 @@ describe.each(liveAppDatabaseCases())(
               transformed_payload: '{"phase":"action"}',
               delivery_attempts: 1,
             });
-          await expect(persistence.tar.claimAction(
-            actionId,
-            '2000-01-01T00:00:00.000Z',
-          ))
+          await expect(persistence.tar.claimAction(actionId))
             .resolves.toBe(true);
           await persistence.tar.recordDeliveryAttempt({
             actionId,

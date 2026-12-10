@@ -156,6 +156,30 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
         'SELECT id FROM action_delivery_attempts WHERE action_id = ?',
         [actionId],
       )).rows).toHaveLength(1);
+      await first.tar.logTrigger(
+        'postgres-default-claim-trigger',
+        'fixture-source',
+        'created',
+        'postgres-default-claim-source',
+        { live: true },
+      );
+      const defaultClaimActionId = await first.tar.logAction(
+        'postgres-default-claim-trigger',
+        0,
+        'fixture-destination',
+        { live: true },
+        'fixture.create',
+      );
+      const triggerClaims = await Promise.all([
+        first.tar.claimTrigger('postgres-default-claim-trigger'),
+        first.tar.claimTrigger('postgres-default-claim-trigger'),
+      ]);
+      const actionClaims = await Promise.all([
+        first.tar.claimAction(defaultClaimActionId),
+        first.tar.claimAction(defaultClaimActionId),
+      ]);
+      expect(triggerClaims.filter(Boolean)).toHaveLength(1);
+      expect(actionClaims.filter(Boolean)).toHaveLength(1);
       const history = await second.execute<{
         name: string;
         version: number;

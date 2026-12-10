@@ -9,9 +9,15 @@ import type {
 } from '../contracts/entity-persistence.js';
 import type {
   RemoteAppPersistenceExecution,
-  RemoteAppPersistenceLogActionContext,
   RemoteAppPersistenceLogAction,
 } from './remote-app-persistence-execution.js';
+import {
+  normalizeRemotePendingAction,
+  parseRemoteJsonObject,
+  recordRemoteDeliveryAttempt,
+  remoteLogActionDatabase,
+  stringifyRemoteJson,
+} from './remote-values.js';
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
@@ -71,7 +77,7 @@ export function createPostgresAppPersistenceExecution(
     },
 
     async logAction(host, action) {
-      const database = logActionDatabase(host);
+      const database = remoteLogActionDatabase(host);
       const idempotencyKey =
         `${action.transactionId}#${action.actionIndex}#action`;
       const row = (await database.execute<{ id: string }>(`
@@ -120,7 +126,7 @@ export function createPostgresAppPersistenceExecution(
           )
         ORDER BY created_at, action_index
         LIMIT $2
-      `, [staleBefore, limit])).rows.map(normalizePendingAction);
+      `, [staleBefore, limit])).rows.map(normalizeRemotePendingAction);
     },
 
     async claimAction(host, actionId, staleBefore) {
@@ -171,22 +177,14 @@ export function createPostgresAppPersistenceExecution(
         FROM actions
         WHERE id = $1
       `, [actionId])).rows[0];
-      return row === undefined ? undefined : normalizePendingAction(row);
+      return row === undefined ? undefined : normalizeRemotePendingAction(row);
     },
 
     async recordDeliveryAttempt(host, record) {
-      await host.transaction(async (database) => {
-        await insertDeliveryAttempt(database, record);
-        await insertResult(
-          database,
-          record.transactionId,
-          record.actionIndex,
-          record.httpStatus,
-          record.responsePayload,
-          record.status,
-          record.message ?? null,
-        );
-        await updateActionFromAttempt(database, record);
+      await recordRemoteDeliveryAttempt(host, record, {
+        insertAttempt: insertDeliveryAttempt,
+        insertResult,
+        updateAction: updateActionFromAttempt,
       });
     },
 
@@ -346,7 +344,7 @@ export function createPostgresAppPersistenceExecution(
         externalId: row.external_id,
         deliveredProjection: row.delivered_projection === null
           ? undefined
-          : parseJsonObject(row.delivered_projection),
+          : parseRemoteJsonObject(row.delivered_projection),
       };
     },
 
@@ -523,19 +521,13 @@ function postgresLogActionParameters(
     action.transactionId,
     action.actionIndex,
     action.targetSystem,
-    stringifyJson(action.transformedPayload),
+    stringifyRemoteJson(action.transformedPayload),
     idempotencyKey,
     action.operation ?? null,
     action.targetId ?? null,
-    stringifyJson(action.mappingIntent),
-    stringifyJson(action.dependencyActionIndexes),
+    stringifyRemoteJson(action.mappingIntent),
+    stringifyRemoteJson(action.dependencyActionIndexes),
   ];
-}
-
-function logActionDatabase(
-  context: RemoteAppPersistenceLogActionContext,
-): AsyncEntityPersistenceDatabase {
-  return 'database' in context ? context.database : context;
 }
 
 async function insertDeliveryAttempt(
@@ -555,7 +547,7 @@ async function insertDeliveryAttempt(
     record.status,
     record.ambiguous ? 1 : 0,
     record.httpStatus,
-    stringifyJson(record.responsePayload),
+    stringifyRemoteJson(record.responsePayload),
     record.message ?? null,
     record.idempotencyKey ?? null,
   ]);
@@ -619,34 +611,10 @@ async function insertResult(
     transactionId,
     actionIndex,
     httpStatus,
-    stringifyJson(responsePayload),
+    stringifyRemoteJson(responsePayload),
     status,
     message,
     `${transactionId}#${actionIndex}#result`,
   ]);
 }
 
-function normalizePendingAction(
-  row: PendingAction & Record<string, unknown>,
-): PendingAction {
-  return {
-    ...row,
-    transformed_payload: stringifyJson(row.transformed_payload) ?? '',
-    mapping_intent: stringifyJson(row.mapping_intent),
-    delivery_response_payload: stringifyJson(row.delivery_response_payload),
-    dependency_action_indexes: stringifyJson(row.dependency_action_indexes),
-  };
-}
-
-function parseJsonObject(
-  value: string | Record<string, unknown>,
-): Record<string, unknown> {
-  return typeof value === 'string'
-    ? JSON.parse(value) as Record<string, unknown>
-    : value;
-}
-
-function stringifyJson(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  return typeof value === 'string' ? value : JSON.stringify(value);
-}

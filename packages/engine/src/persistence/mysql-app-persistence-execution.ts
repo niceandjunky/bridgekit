@@ -10,8 +10,14 @@ import type {
 import type {
   RemoteAppPersistenceDialect,
   RemoteAppPersistenceExecution,
-  RemoteAppPersistenceLogActionContext,
 } from './remote-app-persistence-execution.js';
+import {
+  normalizeRemotePendingAction,
+  parseRemoteJsonObject,
+  recordRemoteDeliveryAttempt,
+  remoteLogActionDatabase,
+  stringifyRemoteJson,
+} from './remote-values.js';
 
 export function createMysqlAppPersistenceExecution(
   dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
@@ -72,7 +78,7 @@ export function createMysqlAppPersistenceExecution(
     },
 
     async logAction(host, action) {
-      const database = logActionDatabase(host);
+      const database = remoteLogActionDatabase(host);
       const idempotencyKey =
         `${action.transactionId}#${action.actionIndex}#action`;
       const id = randomUUID();
@@ -97,12 +103,12 @@ export function createMysqlAppPersistenceExecution(
         action.transactionId,
         action.actionIndex,
         action.targetSystem,
-        stringifyJson(action.transformedPayload),
+        stringifyRemoteJson(action.transformedPayload),
         idempotencyKey,
         action.operation ?? null,
         action.targetId ?? null,
-        stringifyJson(action.mappingIntent),
-        stringifyJson(action.dependencyActionIndexes),
+        stringifyRemoteJson(action.mappingIntent),
+        stringifyRemoteJson(action.dependencyActionIndexes),
       ]);
       return (await mysqlExecute<{ id: string }>(database, `
         SELECT id
@@ -131,7 +137,7 @@ export function createMysqlAppPersistenceExecution(
           )
         ORDER BY created_at, action_index
         LIMIT ?
-      `, [staleBefore, limit])).rows.map(normalizePendingAction);
+      `, [staleBefore, limit])).rows.map(normalizeRemotePendingAction);
     },
 
     async claimAction(host, actionId, staleBefore) {
@@ -204,22 +210,14 @@ export function createMysqlAppPersistenceExecution(
         FROM actions
         WHERE id = ?
       `, [actionId])).rows[0];
-      return row === undefined ? undefined : normalizePendingAction(row);
+      return row === undefined ? undefined : normalizeRemotePendingAction(row);
     },
 
     async recordDeliveryAttempt(host, record) {
-      await host.transaction(async (database) => {
-        await insertDeliveryAttempt(database, record);
-        await insertResult(
-          database,
-          record.transactionId,
-          record.actionIndex,
-          record.httpStatus,
-          record.responsePayload,
-          record.status,
-          record.message ?? null,
-        );
-        await updateActionFromAttempt(database, record);
+      await recordRemoteDeliveryAttempt(host, record, {
+        insertAttempt: insertDeliveryAttempt,
+        insertResult,
+        updateAction: updateActionFromAttempt,
       });
     },
 
@@ -379,7 +377,7 @@ export function createMysqlAppPersistenceExecution(
         externalId: row.external_id,
         deliveredProjection: row.delivered_projection === null
           ? undefined
-          : parseJsonObject(row.delivered_projection),
+          : parseRemoteJsonObject(row.delivered_projection),
       };
     },
 
@@ -571,7 +569,7 @@ async function insertDeliveryAttempt(
     record.status,
     record.ambiguous ? 1 : 0,
     record.httpStatus,
-    stringifyJson(record.responsePayload),
+    stringifyRemoteJson(record.responsePayload),
     record.message ?? null,
     record.idempotencyKey ?? null,
   ]);
@@ -635,7 +633,7 @@ async function insertResult(
     transactionId,
     actionIndex,
     httpStatus,
-    stringifyJson(responsePayload),
+    stringifyRemoteJson(responsePayload),
     status,
     message,
     `${transactionId}#${actionIndex}#result`,
@@ -659,12 +657,6 @@ function actionIsClaimable(
     toTimestamp(previousAttemptAt) < Date.parse(staleBefore);
 }
 
-function logActionDatabase(
-  context: RemoteAppPersistenceLogActionContext,
-): AsyncEntityPersistenceDatabase {
-  return 'database' in context ? context.database : context;
-}
-
 function toTimestamp(value: string | Date): number {
   if (value instanceof Date) return value.getTime();
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/u.test(value)) {
@@ -683,31 +675,6 @@ function parseDependencyActionIndexes(value: unknown): readonly number[] {
     throw new Error('Invalid Action dependency indexes in APP Database');
   }
   return parsed as number[];
-}
-
-function normalizePendingAction(
-  row: PendingAction & Record<string, unknown>,
-): PendingAction {
-  return {
-    ...row,
-    transformed_payload: stringifyJson(row.transformed_payload) ?? '',
-    mapping_intent: stringifyJson(row.mapping_intent),
-    delivery_response_payload: stringifyJson(row.delivery_response_payload),
-    dependency_action_indexes: stringifyJson(row.dependency_action_indexes),
-  };
-}
-
-function parseJsonObject(
-  value: string | Record<string, unknown>,
-): Record<string, unknown> {
-  return typeof value === 'string'
-    ? JSON.parse(value) as Record<string, unknown>
-    : value;
-}
-
-function stringifyJson(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
 function mysqlExecute<
