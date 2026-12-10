@@ -10,9 +10,9 @@ import type {
   SyncPersistenceContributionsProvider,
 } from './database.js';
 import {
-  PostgresAppPersistence,
+  RemoteAppPersistence,
   RemoteReadOnlySession,
-} from './postgres-app-persistence.js';
+} from './remote-app-persistence.js';
 import {
   selectRemoteAppPersistenceExecution,
 } from './remote-app-persistence-execution.js';
@@ -23,14 +23,14 @@ export async function openMysqlAppPersistence(
     emptyAsyncEntityPersistenceContribution,
   registry?: unknown,
   syncContributions: SyncPersistenceContributionsProvider = {},
-): Promise<PostgresAppPersistence> {
+): Promise<RemoteAppPersistence> {
   if (session.dialect !== 'mysql' && session.dialect !== 'mariadb') {
     throw new Error(
       `APP Database session dialect ${session.dialect} does not match ` +
         'a MySQL-family persistence driver',
     );
   }
-  const persistence = new PostgresAppPersistence(
+  const persistence = new RemoteAppPersistence(
     session,
     entityPersistence,
     syncContributions,
@@ -50,7 +50,7 @@ export function openReadOnlyMysqlAppPersistence(
   entityPersistence: AsyncEntityPersistenceContribution =
     emptyAsyncEntityPersistenceContribution,
   syncContributions: SyncPersistenceContributionsProvider = {},
-): PostgresAppPersistence {
+): RemoteAppPersistence {
   if (session.dialect !== 'mysql' && session.dialect !== 'mariadb') {
     throw new Error(
       `APP Database session dialect ${session.dialect} does not match ` +
@@ -58,7 +58,7 @@ export function openReadOnlyMysqlAppPersistence(
     );
   }
   const execution = selectRemoteAppPersistenceExecution(session.dialect);
-  return new PostgresAppPersistence(
+  return new RemoteAppPersistence(
     new RemoteReadOnlySession(session, execution),
     entityPersistence,
     syncContributions,
