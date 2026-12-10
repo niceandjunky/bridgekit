@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
 import type {
+  DeliveryAttemptRecord,
+  PendingAction,
+} from './sqlite-tar-repository.js';
+import type {
+  AsyncEntityPersistenceDatabase,
+} from '../contracts/entity-persistence.js';
+import type {
   RemoteAppPersistenceExecution,
+  RemoteAppPersistenceLogActionContext,
   RemoteAppPersistenceLogAction,
 } from './remote-app-persistence-execution.js';
 
@@ -9,7 +17,61 @@ export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
   return {
     dialect: 'postgres',
-    async logAction(database, action) {
+
+    async listPendingTriggers(host, staleBefore, limit) {
+      return (await host.database.execute<{
+        id: string;
+        source_system: string;
+        event_type: string;
+        raw_payload: string;
+        processing_attempts: number;
+      }>(`
+        SELECT id, source_system, event_type, raw_payload, processing_attempts
+        FROM triggers
+        WHERE status = 'pending'
+          OR (status = 'processing' AND processing_started_at < $1)
+        ORDER BY created_at
+        LIMIT $2
+      `, [staleBefore, limit])).rows;
+    },
+
+    async loadResult(host, transactionId, actionIndex) {
+      return (await host.database.execute<{
+        status: string;
+        http_status: number | null;
+        response_payload: string | null;
+      }>(`
+        SELECT status, http_status, response_payload
+        FROM results
+        WHERE transaction_id = $1 AND action_index = $2
+      `, [transactionId, actionIndex])).rows[0];
+    },
+
+    async logTrigger(
+      host,
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    ) {
+      await host.database.execute(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload,
+          status, idempotency_key
+        ) VALUES ($1, $2, $3, $4, $5, 'pending', $6)
+      `, [
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        JSON.stringify(rawPayload),
+        `${transactionId}#trigger`,
+      ]);
+    },
+
+    async logAction(host, action) {
+      const database = logActionDatabase(host);
       const idempotencyKey =
         `${action.transactionId}#${action.actionIndex}#action`;
       const row = (await database.execute<{ id: string }>(`
@@ -37,6 +99,418 @@ export function createPostgresAppPersistenceExecution(
       }
       return row.id;
     },
+
+    async listPendingActions(host, staleBefore, limit) {
+      return (await host.database.execute<
+        PendingAction & Record<string, unknown>
+      >(`
+        SELECT
+          id, transaction_id, action_index, target_system, transformed_payload,
+          status, idempotency_key, operation, target_id, mapping_intent,
+          delivery_attempts, delivery_phase, delivery_completed_at,
+          delivery_http_status, delivery_external_id, delivery_response_payload,
+          dependency_action_indexes
+        FROM actions
+        WHERE status = 'PENDING'
+          OR (
+            status = 'PROCESSING'
+            AND COALESCE(
+              delivery_started_at, updated_at, created_at
+            ) < $1
+          )
+        ORDER BY created_at, action_index
+        LIMIT $2
+      `, [staleBefore, limit])).rows.map(normalizePendingAction);
+    },
+
+    async claimAction(host, actionId, staleBefore) {
+      const updated = await host.database.execute(`
+        UPDATE actions
+        SET
+          status = 'PROCESSING',
+          delivery_started_at = CURRENT_TIMESTAMP,
+          delivery_attempts = delivery_attempts + 1,
+          delivery_error = NULL
+        WHERE id = $1
+          AND (
+            status = 'PENDING'
+            OR (
+              status = 'PROCESSING'
+              AND COALESCE(
+                delivery_started_at, updated_at, created_at
+              ) < $2
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements_text(
+              COALESCE(
+                actions.dependency_action_indexes, '[]'
+              )::jsonb
+            ) AS dependency(value)
+            LEFT JOIN actions AS prerequisite
+              ON prerequisite.transaction_id = actions.transaction_id
+             AND prerequisite.action_index::text = dependency.value
+            WHERE prerequisite.id IS NULL
+               OR prerequisite.status <> 'SUCCESS'
+          )
+      `, [actionId, staleBefore]);
+      return updated.affectedRows === 1;
+    },
+
+    async loadAction(host, actionId) {
+      const row = (await host.database.execute<
+        PendingAction & Record<string, unknown>
+      >(`
+        SELECT
+          id, transaction_id, action_index, target_system, transformed_payload,
+          status, idempotency_key, operation, target_id, mapping_intent,
+          delivery_attempts, delivery_phase, delivery_completed_at,
+          delivery_http_status, delivery_external_id, delivery_response_payload,
+          dependency_action_indexes
+        FROM actions
+        WHERE id = $1
+      `, [actionId])).rows[0];
+      return row === undefined ? undefined : normalizePendingAction(row);
+    },
+
+    async recordDeliveryAttempt(host, record) {
+      await host.transaction(async (database) => {
+        await insertDeliveryAttempt(database, record);
+        await insertResult(
+          database,
+          record.transactionId,
+          record.actionIndex,
+          record.httpStatus,
+          record.responsePayload,
+          record.status,
+          record.message ?? null,
+        );
+        await updateActionFromAttempt(database, record);
+      });
+    },
+
+    async markActionDeliveryExhausted(host, action) {
+      const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
+      await host.transaction(async (database) => {
+        await insertResult(
+          database,
+          action.transaction_id,
+          action.action_index,
+          action.delivery_http_status,
+          action.delivery_response_payload === null
+            ? null
+            : JSON.parse(action.delivery_response_payload),
+          'FAILED',
+          message,
+        );
+        await database.execute(`
+          UPDATE actions
+          SET status = 'FAILED', delivery_error = $1
+          WHERE id = $2
+        `, [message, action.id]);
+      });
+    },
+
+    async logResult(
+      host,
+      transactionId,
+      actionIndex,
+      httpStatus,
+      responsePayload,
+      status,
+      message,
+    ) {
+      await insertResult(
+        host.database,
+        transactionId,
+        actionIndex,
+        httpStatus,
+        responsePayload,
+        status,
+        message ?? null,
+      );
+    },
+
+    async updateActionStatus(
+      host,
+      transactionId,
+      actionIndex,
+      status,
+    ) {
+      await host.database.execute(`
+        UPDATE actions
+        SET status = $1, updated_at = CURRENT_TIMESTAMP
+        WHERE transaction_id = $2 AND action_index = $3
+      `, [status, transactionId, actionIndex]);
+    },
+
+    async claimTrigger(host, transactionId, staleBefore) {
+      const updated = await host.database.execute(`
+        UPDATE triggers
+        SET
+          status = 'processing',
+          processing_started_at = CURRENT_TIMESTAMP,
+          processing_attempts = processing_attempts + 1,
+          processing_error = NULL
+        WHERE id = $1
+          AND (
+            status = 'pending'
+            OR (
+              status = 'processing'
+              AND processing_started_at < $2
+            )
+          )
+      `, [transactionId, staleBefore]);
+      return updated.affectedRows === 1;
+    },
+
+    async updateTriggerStatus(
+      host,
+      transactionId,
+      status,
+      error,
+    ) {
+      await host.database.execute(`
+        UPDATE triggers
+        SET status = $1, processing_error = $2
+        WHERE id = $3
+      `, [status, error ?? null, transactionId]);
+    },
+
+    async resolveCanonicalIdentity(
+      host,
+      entityId,
+      systemId,
+      externalId,
+    ) {
+      return (await host.database.execute<{ internal_id: string }>(`
+        SELECT internal_id
+        FROM mappings
+        WHERE entity_id = $1
+          AND system_id IN ($2, 'system-' || $3)
+          AND external_id = $4
+          AND state = 'MAPPED'
+        LIMIT 1
+      `, [entityId, systemId, systemId, externalId]))
+        .rows[0]?.internal_id;
+    },
+
+    async resolveMapping(
+      host,
+      entityId,
+      internalId,
+      targetSystem,
+    ) {
+      return (await host.database.execute<{ external_id: string }>(`
+        SELECT target.external_id
+        FROM mappings AS source
+        INNER JOIN mappings AS target
+          ON target.entity_id = source.entity_id
+         AND target.internal_id = source.internal_id
+         AND target.system_id = $1
+         AND target.state = 'MAPPED'
+        WHERE source.entity_id = $2
+          AND (source.internal_id = $3 OR source.external_id = $4)
+          AND source.state = 'MAPPED'
+        LIMIT 1
+      `, [targetSystem, entityId, internalId, internalId]))
+        .rows[0]?.external_id;
+    },
+
+    async getMappedTargetState(
+      host,
+      entityId,
+      internalId,
+      targetSystem,
+    ) {
+      const row = (await host.database.execute<{
+        external_id: string;
+        delivered_projection: string | Record<string, unknown> | null;
+      }>(`
+        SELECT mappings.external_id,
+               desired_projections.delivered_projection
+        FROM mappings
+        LEFT JOIN desired_projections
+          ON desired_projections.entity_id = mappings.entity_id
+         AND desired_projections.internal_id = mappings.internal_id
+         AND desired_projections.target_system_id = mappings.system_id
+        WHERE mappings.entity_id = $1
+          AND mappings.internal_id = $2
+          AND mappings.system_id = $3
+          AND mappings.state = 'MAPPED'
+        LIMIT 1
+      `, [entityId, internalId, targetSystem])).rows[0];
+      if (row === undefined) return undefined;
+      return {
+        externalId: row.external_id,
+        deliveredProjection: row.delivered_projection === null
+          ? undefined
+          : parseJsonObject(row.delivered_projection),
+      };
+    },
+
+    async replaceMapping(
+      host,
+      entityId,
+      internalId,
+      targetSystem,
+      externalId,
+    ) {
+      await host.transaction(async (database) => {
+        const active = (await database.execute<{
+          id: string;
+          internal_id: string;
+          external_id: string;
+        }>(`
+          SELECT id, internal_id, external_id
+          FROM mappings
+          WHERE entity_id = $1
+            AND system_id = $2
+            AND (internal_id = $3 OR external_id = $4)
+            AND state = 'MAPPED'
+          FOR UPDATE
+        `, [entityId, targetSystem, internalId, externalId])).rows;
+        if (active.some((mapping) =>
+          mapping.internal_id === internalId &&
+          mapping.external_id === externalId,
+        )) {
+          return;
+        }
+        for (const mapping of active) {
+          await database.execute(`
+            UPDATE mappings
+            SET
+              state = 'ARCHIVED',
+              updated_at = CURRENT_TIMESTAMP,
+              archived_at = CURRENT_TIMESTAMP
+            WHERE id = $1
+          `, [mapping.id]);
+        }
+        await database.execute(`
+          INSERT INTO mappings (
+            id, entity_id, system_id, internal_id, external_id, state
+          ) VALUES ($1, $2, $3, $4, $5, 'MAPPED')
+        `, [randomUUID(), entityId, targetSystem, internalId, externalId]);
+      });
+    },
+
+    async updateDeliveredProjection(
+      host,
+      entityId,
+      internalId,
+      targetSystem,
+      projection,
+    ) {
+      await host.database.execute(`
+        UPDATE desired_projections
+        SET
+          delivered_projection = $1,
+          delivered_at = CURRENT_TIMESTAMP,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE entity_id = $2
+          AND internal_id = $3
+          AND target_system_id = $4
+      `, [JSON.stringify(projection), entityId, internalId, targetSystem]);
+    },
+
+    async archiveMapping(
+      host,
+      entityId,
+      internalId,
+      targetSystem,
+    ) {
+      await host.database.execute(`
+        UPDATE mappings
+        SET
+          state = 'ARCHIVED',
+          updated_at = CURRENT_TIMESTAMP,
+          archived_at = CURRENT_TIMESTAMP
+        WHERE entity_id = $1
+          AND system_id = $2
+          AND internal_id = $3
+          AND state = 'MAPPED'
+      `, [entityId, targetSystem, internalId]);
+    },
+
+    async archiveMappingByExternalId(
+      host,
+      entityId,
+      targetSystem,
+      externalId,
+    ) {
+      await host.database.execute(`
+        UPDATE mappings
+        SET
+          state = 'ARCHIVED',
+          updated_at = CURRENT_TIMESTAMP,
+          archived_at = CURRENT_TIMESTAMP
+        WHERE entity_id = $1
+          AND system_id = $2
+          AND external_id = $3
+          AND state = 'MAPPED'
+      `, [entityId, targetSystem, externalId]);
+    },
+
+    async isDuplicate(host, sourceSystem, sourceId, ttlMs) {
+      await host.database.execute(
+        'DELETE FROM dedup_cache WHERE seen_at < $1',
+        [new Date(Date.now() - ttlMs).toISOString()],
+      );
+      return (await host.database.execute(`
+        SELECT 1
+        FROM dedup_cache
+        WHERE source_system = $1 AND source_id = $2
+      `, [sourceSystem, sourceId])).rows.length > 0;
+    },
+
+    async cacheEvent(host, sourceSystem, sourceId) {
+      await host.database.execute(`
+        INSERT INTO dedup_cache (source_system, source_id, seen_at)
+        VALUES ($1, $2, CURRENT_TIMESTAMP)
+        ON CONFLICT(source_system, source_id)
+        DO UPDATE SET seen_at = EXCLUDED.seen_at
+      `, [sourceSystem, sourceId]);
+    },
+
+    async deleteExpiredRecords(host, retentionDays) {
+      const expired = `
+        SELECT triggers.id
+        FROM triggers
+        WHERE triggers.created_at < CURRENT_TIMESTAMP -
+          ($1::double precision * interval '1 day')
+          AND NOT EXISTS (
+            SELECT 1
+            FROM actions
+            WHERE actions.transaction_id = triggers.id
+              AND actions.status IN ('PENDING', 'PROCESSING')
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM sync_runs
+            WHERE sync_runs.trigger_id = triggers.id
+              AND (
+                sync_runs.completed_at IS NULL
+                OR EXISTS (
+                  SELECT 1
+                  FROM sync_schedules
+                  WHERE sync_schedules.active_run_id = sync_runs.id
+                )
+              )
+          )
+      `;
+      return host.transaction(async (database) => {
+        await database.execute(`
+          DELETE FROM sync_runs
+          WHERE trigger_id IN (${expired})
+            AND completed_at IS NOT NULL
+        `, [retentionDays]);
+        return (await database.execute(`
+          DELETE FROM triggers
+          WHERE id IN (${expired})
+        `, [retentionDays])).affectedRows;
+      });
+    },
   };
 }
 
@@ -58,6 +532,121 @@ function postgresLogActionParameters(
   ];
 }
 
+function logActionDatabase(
+  context: RemoteAppPersistenceLogActionContext,
+): AsyncEntityPersistenceDatabase {
+  return 'database' in context ? context.database : context;
+}
+
+async function insertDeliveryAttempt(
+  database: AsyncEntityPersistenceDatabase,
+  record: DeliveryAttemptRecord,
+): Promise<void> {
+  await database.execute(`
+    INSERT INTO action_delivery_attempts (
+      id, action_id, attempt_number, phase, status, ambiguous,
+      http_status, response_payload, message, idempotency_key
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+  `, [
+    randomUUID(),
+    record.actionId,
+    record.attemptNumber,
+    record.phase,
+    record.status,
+    record.ambiguous ? 1 : 0,
+    record.httpStatus,
+    stringifyJson(record.responsePayload),
+    record.message ?? null,
+    record.idempotencyKey ?? null,
+  ]);
+}
+
+async function updateActionFromAttempt(
+  database: AsyncEntityPersistenceDatabase,
+  record: DeliveryAttemptRecord,
+): Promise<void> {
+  const completed = record.deliveryCompleted;
+  await database.execute(`
+    UPDATE actions
+    SET
+      status = $1,
+      delivery_phase = $2,
+      delivery_completed_at = COALESCE($3, delivery_completed_at),
+      delivery_http_status = COALESCE($4, delivery_http_status),
+      delivery_external_id = COALESCE($5, delivery_external_id),
+      delivery_response_payload = COALESCE(
+        $6, delivery_response_payload
+      ),
+      delivery_error = $7,
+      updated_at = CURRENT_TIMESTAMP
+    WHERE id = $8
+  `, [
+    record.nextActionStatus,
+    record.nextPhase ?? record.phase,
+    completed?.at ?? null,
+    completed?.httpStatus ?? null,
+    completed?.externalId ?? null,
+    completed === undefined
+      ? null
+      : JSON.stringify(completed.responsePayload),
+    record.message ?? null,
+    record.actionId,
+  ]);
+}
+
+async function insertResult(
+  database: AsyncEntityPersistenceDatabase,
+  transactionId: string,
+  actionIndex: number,
+  httpStatus: number | null,
+  responsePayload: unknown,
+  status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING',
+  message: string | null,
+): Promise<void> {
+  await database.execute(`
+    INSERT INTO results (
+      id, transaction_id, action_index, http_status, response_payload,
+      status, message, idempotency_key
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    ON CONFLICT(transaction_id, action_index) DO UPDATE SET
+      http_status = EXCLUDED.http_status,
+      response_payload = EXCLUDED.response_payload,
+      status = EXCLUDED.status,
+      message = EXCLUDED.message,
+      idempotency_key = EXCLUDED.idempotency_key
+  `, [
+    randomUUID(),
+    transactionId,
+    actionIndex,
+    httpStatus,
+    stringifyJson(responsePayload),
+    status,
+    message,
+    `${transactionId}#${actionIndex}#result`,
+  ]);
+}
+
+function normalizePendingAction(
+  row: PendingAction & Record<string, unknown>,
+): PendingAction {
+  return {
+    ...row,
+    transformed_payload: stringifyJson(row.transformed_payload) ?? '',
+    mapping_intent: stringifyJson(row.mapping_intent),
+    delivery_response_payload: stringifyJson(row.delivery_response_payload),
+    dependency_action_indexes: stringifyJson(row.dependency_action_indexes),
+  };
+}
+
+function parseJsonObject(
+  value: string | Record<string, unknown>,
+): Record<string, unknown> {
+  return typeof value === 'string'
+    ? JSON.parse(value) as Record<string, unknown>
+    : value;
+}
+
 function stringifyJson(value: unknown): string | null {
-  return value === null || value === undefined ? null : JSON.stringify(value);
+  if (value === null || value === undefined) return null;
+  return typeof value === 'string' ? value : JSON.stringify(value);
 }

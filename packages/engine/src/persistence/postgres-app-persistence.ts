@@ -8,14 +8,8 @@ import {
   emptyAsyncEntityPersistenceContribution,
   runAsyncEntityPersistenceMigrations,
 } from '../contracts/entity-persistence.js';
-import { randomUUID } from 'node:crypto';
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
-  type ActionDefinition,
-  type DeliveryAttemptRecord,
-  type PendingAction,
-  type PendingTrigger,
-  type StoredResult,
   TriggerLogError,
 } from './sqlite-tar-repository.js';
 import {
@@ -34,7 +28,7 @@ import {
   selectRemoteAppPersistenceExecution,
   type RemoteAppPersistenceDialect,
   type RemoteAppPersistenceExecution,
-  type RemoteAppPersistenceLogAction,
+  type RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution.js';
 import {
   createPostgresSyncPersistence,
@@ -46,7 +40,7 @@ export type { RemoteAppPersistenceDialect } from
 
 interface RemoteAppPersistenceOptions {
   readonly dialect: RemoteAppPersistenceDialect;
-  readonly execution?: RemoteAppPersistenceExecution;
+  readonly execution: RemoteAppPersistenceExecution;
   migrateEngine(
     database: AsyncEntityPersistenceDatabase,
   ): Promise<void>;
@@ -114,6 +108,9 @@ export function openReadOnlyPostgresAppPersistence(
 
 abstract class PostgresPersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
+  protected abstract readonly execution: RemoteAppPersistenceExecution;
+  protected abstract readonly executionHost:
+    RemoteAppPersistenceExecutionHost;
 
   public abstract execute<
     Row extends Record<string, unknown> = Record<string, unknown>,
@@ -133,16 +130,12 @@ abstract class PostgresPersistenceOperations {
     systemId: string,
     externalId: string,
   ): Promise<string | undefined> {
-    const row = (await this.execute<{ internal_id: string }>(`
-      SELECT internal_id
-      FROM mappings
-      WHERE entity_id = ?
-        AND system_id IN (?, 'system-' || ?)
-        AND external_id = ?
-        AND state = 'MAPPED'
-      LIMIT 1
-    `, [entityId, systemId, systemId, externalId])).rows[0];
-    return row?.internal_id;
+    return this.execution.resolveCanonicalIdentity(
+      this.executionHost,
+      entityId,
+      systemId,
+      externalId,
+    );
   }
 
   public async resolveMapping(
@@ -150,24 +143,12 @@ abstract class PostgresPersistenceOperations {
     internalId: string,
     targetSystem: string,
   ): Promise<string | undefined> {
-    return (await this.execute<{ external_id: string }>(`
-      SELECT target.external_id
-      FROM mappings AS source
-      INNER JOIN mappings AS target
-        ON target.entity_id = source.entity_id
-       AND target.internal_id = source.internal_id
-       AND target.system_id = ?
-       AND target.state = 'MAPPED'
-      WHERE source.entity_id = ?
-        AND (source.internal_id = ? OR source.external_id = ?)
-        AND source.state = 'MAPPED'
-      LIMIT 1
-    `, [
-      targetSystem,
+    return this.execution.resolveMapping(
+      this.executionHost,
       entityId,
       internalId,
-      internalId,
-    ])).rows[0]?.external_id;
+      targetSystem,
+    );
   }
 
   public async getMappedTargetState(
@@ -178,30 +159,12 @@ abstract class PostgresPersistenceOperations {
     externalId: string;
     deliveredProjection: Record<string, unknown> | undefined;
   } | undefined> {
-    const row = (await this.execute<{
-      external_id: string;
-      delivered_projection: string | Record<string, unknown> | null;
-    }>(`
-      SELECT mappings.external_id,
-             desired_projections.delivered_projection
-      FROM mappings
-      LEFT JOIN desired_projections
-        ON desired_projections.entity_id = mappings.entity_id
-       AND desired_projections.internal_id = mappings.internal_id
-       AND desired_projections.target_system_id = mappings.system_id
-      WHERE mappings.entity_id = ?
-        AND mappings.internal_id = ?
-        AND mappings.system_id = ?
-        AND mappings.state = 'MAPPED'
-      LIMIT 1
-    `, [entityId, internalId, targetSystem])).rows[0];
-    if (row === undefined) return undefined;
-    return {
-      externalId: row.external_id,
-      deliveredProjection: row.delivered_projection === null
-        ? undefined
-        : parseJsonObject(row.delivered_projection),
-    };
+    return this.execution.getMappedTargetState(
+      this.executionHost,
+      entityId,
+      internalId,
+      targetSystem,
+    );
   }
 
   public replaceMapping(
@@ -210,42 +173,13 @@ abstract class PostgresPersistenceOperations {
     targetSystem: string,
     externalId: string,
   ): Promise<void> {
-    return this.atomic(async (transaction) => {
-      const active = (await transaction.execute<{
-        id: string;
-        internal_id: string;
-        external_id: string;
-      }>(`
-        SELECT id, internal_id, external_id
-        FROM mappings
-        WHERE entity_id = ?
-          AND system_id = ?
-          AND (internal_id = ? OR external_id = ?)
-          AND state = 'MAPPED'
-        FOR UPDATE
-      `, [entityId, targetSystem, internalId, externalId])).rows;
-      if (active.some((mapping) =>
-        mapping.internal_id === internalId &&
-        mapping.external_id === externalId,
-      )) {
-        return;
-      }
-      for (const mapping of active) {
-        await transaction.execute(`
-          UPDATE mappings
-          SET
-            state = 'ARCHIVED',
-            updated_at = CURRENT_TIMESTAMP,
-            archived_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `, [mapping.id]);
-      }
-      await transaction.execute(`
-        INSERT INTO mappings (
-          id, entity_id, system_id, internal_id, external_id, state
-        ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-      `, [randomUUID(), entityId, targetSystem, internalId, externalId]);
-    });
+    return this.execution.replaceMapping(
+      this.executionHost,
+      entityId,
+      internalId,
+      targetSystem,
+      externalId,
+    );
   }
 
   public updateDeliveredProjection(
@@ -254,21 +188,13 @@ abstract class PostgresPersistenceOperations {
     targetSystem: string,
     projection: Readonly<Record<string, unknown>>,
   ): Promise<void> {
-    return this.execute(`
-      UPDATE desired_projections
-      SET
-        delivered_projection = ?,
-        delivered_at = CURRENT_TIMESTAMP,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ?
-        AND internal_id = ?
-        AND target_system_id = ?
-    `, [
-      JSON.stringify(projection),
+    return this.execution.updateDeliveredProjection(
+      this.executionHost,
       entityId,
       internalId,
       targetSystem,
-    ]).then(() => undefined);
+      projection,
+    );
   }
 
   public archiveMapping(
@@ -276,17 +202,12 @@ abstract class PostgresPersistenceOperations {
     internalId: string,
     targetSystem: string,
   ): Promise<void> {
-    return this.execute(`
-      UPDATE mappings
-      SET
-        state = 'ARCHIVED',
-        updated_at = CURRENT_TIMESTAMP,
-        archived_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ?
-        AND system_id = ?
-        AND internal_id = ?
-        AND state = 'MAPPED'
-    `, [entityId, targetSystem, internalId]).then(() => undefined);
+    return this.execution.archiveMapping(
+      this.executionHost,
+      entityId,
+      internalId,
+      targetSystem,
+    );
   }
 
   public archiveMappingByExternalId(
@@ -294,17 +215,12 @@ abstract class PostgresPersistenceOperations {
     targetSystem: string,
     externalId: string,
   ): Promise<void> {
-    return this.execute(`
-      UPDATE mappings
-      SET
-        state = 'ARCHIVED',
-        updated_at = CURRENT_TIMESTAMP,
-        archived_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ?
-        AND system_id = ?
-        AND external_id = ?
-        AND state = 'MAPPED'
-    `, [entityId, targetSystem, externalId]).then(() => undefined);
+    return this.execution.archiveMappingByExternalId(
+      this.executionHost,
+      entityId,
+      targetSystem,
+      externalId,
+    );
   }
 
   public async isDuplicate(
@@ -312,36 +228,29 @@ abstract class PostgresPersistenceOperations {
     sourceId: string,
     ttlMs: number,
   ): Promise<boolean> {
-    await this.execute(
-      'DELETE FROM dedup_cache WHERE seen_at < ?',
-      [new Date(Date.now() - ttlMs).toISOString()],
+    return this.execution.isDuplicate(
+      this.executionHost,
+      sourceSystem,
+      sourceId,
+      ttlMs,
     );
-    return (await this.execute(`
-      SELECT 1
-      FROM dedup_cache
-      WHERE source_system = ? AND source_id = ?
-    `, [sourceSystem, sourceId])).rows.length > 0;
   }
 
   public cacheEvent(
     sourceSystem: string,
     sourceId: string,
   ): Promise<void> {
-    return this.execute(`
-      INSERT INTO dedup_cache (source_system, source_id, seen_at)
-      VALUES (?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(source_system, source_id)
-      DO UPDATE SET seen_at = EXCLUDED.seen_at
-    `, [sourceSystem, sourceId]).then(() => undefined);
+    return this.execution.cacheEvent(
+      this.executionHost,
+      sourceSystem,
+      sourceId,
+    );
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
-    return this.atomic((transaction) =>
-      deleteExpiredPostgresRecords(
-        transaction,
-        retentionDays,
-        this.dialect,
-      ),
+    return this.execution.deleteExpiredRecords(
+      this.executionHost,
+      retentionDays,
     );
   }
 
@@ -369,6 +278,17 @@ implements AsyncAppPersistence {
   public readonly sync: PostgresSyncPersistenceModule;
   #closed = false;
 
+  protected get execution(): RemoteAppPersistenceExecution {
+    return this.remoteOptions.execution;
+  }
+
+  protected get executionHost(): RemoteAppPersistenceExecutionHost {
+    return {
+      database: this.session,
+      transaction: (operation) => this.session.transaction(operation),
+    };
+  }
+
   public constructor(
     private readonly session: AsyncAppPersistenceSession,
     private readonly entityPersistence: AsyncEntityPersistenceContribution =
@@ -384,9 +304,8 @@ implements AsyncAppPersistence {
     this.tar = postgresTarPersistence(
       this,
       (operation) => this.transaction(operation),
-      this.dialect,
       this.remoteOptions.execution,
-      session,
+      this.executionHost,
     );
     this.sync = createPostgresSyncPersistence(
       this,
@@ -503,6 +422,17 @@ implements AsyncAppPersistenceTransaction {
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
   public readonly sync: PostgresSyncPersistenceModule;
 
+  protected get execution(): RemoteAppPersistenceExecution {
+    return this.remoteOptions.execution;
+  }
+
+  protected get executionHost(): RemoteAppPersistenceExecutionHost {
+    return {
+      database: this.database,
+      transaction: (operation) => operation(this.database),
+    };
+  }
+
   public constructor(
     private readonly database: AsyncEntityPersistenceDatabase,
     entityPersistence: AsyncEntityPersistenceContribution,
@@ -514,9 +444,8 @@ implements AsyncAppPersistenceTransaction {
     this.tar = postgresTarPersistence(
       this,
       async (operation) => operation(this),
-      remoteOptions.dialect,
       remoteOptions.execution,
-      this.database,
+      this.executionHost,
     );
     this.sync = createPostgresSyncPersistence(
       this,
@@ -727,32 +656,28 @@ type AtomicPostgresOperation = <Result>(
 function postgresTarPersistence(
   database: AsyncAppPersistenceTransaction,
   atomic: AtomicPostgresOperation,
-  dialect: RemoteAppPersistenceDialect,
-  execution: RemoteAppPersistenceExecution | undefined,
-  executionDatabase: AsyncEntityPersistenceDatabase,
+  execution: RemoteAppPersistenceExecution,
+  executionHost: RemoteAppPersistenceExecutionHost,
 ): AsyncPersistenceModule<TarPersistence> {
   return {
-    listPendingTriggers: (staleBefore, limit) => tarOperation(
-      'list pending triggers',
-      async () => (await database.execute<
-        PendingTrigger & Record<string, unknown>
-      >(`
-        SELECT id, source_system, event_type, raw_payload, processing_attempts
-        FROM triggers
-        WHERE status = 'pending'
-          OR (status = 'processing' AND processing_started_at < ?)
-        ORDER BY created_at
-        LIMIT ?
-      `, [staleBefore, limit])).rows,
-    ),
-    loadResult: (transactionId, actionIndex) => tarOperation(
-      'load result',
-      async () => (await database.execute<StoredResult & Record<string, unknown>>(`
-        SELECT status, http_status, response_payload
-        FROM results
-        WHERE transaction_id = ? AND action_index = ?
-      `, [transactionId, actionIndex])).rows[0],
-    ),
+    listPendingTriggers: (staleBefore, limit) =>
+      tarOperation(
+        'list pending triggers',
+        () => execution.listPendingTriggers(
+          executionHost,
+          staleBefore,
+          limit,
+        ),
+      ),
+    loadResult: (transactionId, actionIndex) =>
+      tarOperation(
+        'load result',
+        () => execution.loadResult(
+          executionHost,
+          transactionId,
+          actionIndex,
+        ),
+      ),
     logActionSet: async (transactionId, actions) => {
       validateActionDependencies(actions);
       await atomic(async (transaction) => {
@@ -770,22 +695,23 @@ function postgresTarPersistence(
         }
       });
     },
-    logTrigger: (transactionId, sourceSystem, eventType, sourceId, rawPayload) =>
-      tarOperation('log trigger', async () => {
-        await database.execute(`
-          INSERT INTO triggers (
-            id, source_system, event_type, source_id, raw_payload,
-            status, idempotency_key
-          ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-        `, [
-          transactionId,
-          sourceSystem,
-          eventType,
-          sourceId,
-          JSON.stringify(rawPayload),
-          `${transactionId}#trigger`,
-        ]);
-      }),
+    logTrigger: (
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    ) => tarOperation(
+      'log trigger',
+      () => execution.logTrigger(
+        executionHost,
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        rawPayload,
+      ),
+    ),
     logAction: (
       transactionId,
       actionIndex,
@@ -795,123 +721,49 @@ function postgresTarPersistence(
       targetId,
       mappingIntent,
       dependencyActionIndexes,
-    ) => logRemoteAction(
-      database,
-      executionDatabase,
-      execution,
-      {
-        transactionId,
-        actionIndex,
-        targetSystem,
-        transformedPayload,
-        operation,
-        targetId,
-        mappingIntent,
-        dependencyActionIndexes,
-      },
-      dialect,
+    ) => tarOperation(
+      'log action',
+      () => execution.logAction(
+        executionHost,
+        {
+          transactionId,
+          actionIndex,
+          targetSystem,
+          transformedPayload,
+          operation,
+          targetId,
+          mappingIntent,
+          dependencyActionIndexes,
+        },
+      ),
     ),
-    listPendingActions: (staleBefore, limit) => tarOperation(
-      'list pending actions',
-      async () => (await database.execute<PendingAction & Record<string, unknown>>(`
-        SELECT
-          id, transaction_id, action_index, target_system, transformed_payload,
-          status, idempotency_key, operation, target_id, mapping_intent,
-          delivery_attempts, delivery_phase, delivery_completed_at,
-          delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
-        FROM actions
-        WHERE status = 'PENDING'
-          OR (
-            status = 'PROCESSING'
-            AND COALESCE(
-              delivery_started_at, updated_at, created_at
-            ) < ?
-          )
-        ORDER BY created_at, action_index
-        LIMIT ?
-      `, [staleBefore, limit])).rows.map(normalizePendingAction),
-    ),
-    claimAction: (actionId, staleBefore = '') => tarOperation(
-      'claim action',
-      async () => {
-        if (dialect !== 'postgres') {
-          return claimMysqlAction(atomic, actionId, staleBefore);
-        }
-        const updated = await database.execute(`
-          UPDATE actions
-          SET
-            status = 'PROCESSING',
-            delivery_started_at = CURRENT_TIMESTAMP,
-            delivery_attempts = delivery_attempts + 1,
-            delivery_error = NULL
-          WHERE id = ?
-            AND (
-              status = 'PENDING'
-              OR (
-                status = 'PROCESSING'
-                AND COALESCE(
-                  delivery_started_at, updated_at, created_at
-                ) < ?
-              )
-            )
-            AND NOT EXISTS (
-              SELECT 1
-              FROM jsonb_array_elements_text(
-                COALESCE(
-                  actions.dependency_action_indexes, '[]'
-                )::jsonb
-              ) AS dependency(value)
-              LEFT JOIN actions AS prerequisite
-                ON prerequisite.transaction_id = actions.transaction_id
-               AND prerequisite.action_index::text = dependency.value
-              WHERE prerequisite.id IS NULL
-                 OR prerequisite.status <> 'SUCCESS'
-            )
-        `, [actionId, staleBefore]);
-        return updated.affectedRows === 1;
-      },
-    ),
-    loadAction: (actionId) => tarOperation(
-      'load action',
-      async () => {
-        const row = (await database.execute<
-          PendingAction & Record<string, unknown>
-        >(`
-          SELECT
-            id, transaction_id, action_index, target_system, transformed_payload,
-            status, idempotency_key, operation, target_id, mapping_intent,
-            delivery_attempts, delivery_phase, delivery_completed_at,
-            delivery_http_status, delivery_external_id, delivery_response_payload,
-            dependency_action_indexes
-          FROM actions
-          WHERE id = ?
-        `, [actionId])).rows[0];
-        return row === undefined ? undefined : normalizePendingAction(row);
-      },
-    ),
-    recordDeliveryAttempt: (record) => atomic(async (transaction) => {
-      await recordPostgresDeliveryAttempt(transaction, record);
-    }),
-    markActionDeliveryExhausted: (action) => atomic(async (transaction) => {
-      const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
-      await logPostgresResult(
-        transaction,
-        action.transaction_id,
-        action.action_index,
-        action.delivery_http_status,
-        action.delivery_response_payload === null
-          ? null
-          : JSON.parse(action.delivery_response_payload),
-        'FAILED',
-        message,
-      );
-      await transaction.execute(`
-        UPDATE actions
-        SET status = 'FAILED', delivery_error = ?
-        WHERE id = ?
-      `, [message, action.id]);
-    }),
+    listPendingActions: (staleBefore, limit) =>
+      tarOperation(
+        'list pending actions',
+        () => execution.listPendingActions(
+          executionHost,
+          staleBefore,
+          limit,
+        ),
+      ),
+    claimAction: (actionId, staleBefore = '') =>
+      tarOperation(
+        'claim action',
+        () => execution.claimAction(
+          executionHost,
+          actionId,
+          staleBefore,
+        ),
+      ),
+    loadAction: (actionId) =>
+      tarOperation(
+        'load action',
+        () => execution.loadAction(executionHost, actionId),
+      ),
+    recordDeliveryAttempt: (record) =>
+      execution.recordDeliveryAttempt(executionHost, record),
+    markActionDeliveryExhausted: (action) =>
+      execution.markActionDeliveryExhausted(executionHost, action),
     logResult: (
       transactionId,
       actionIndex,
@@ -919,344 +771,51 @@ function postgresTarPersistence(
       responsePayload,
       status,
       message,
-    ) => logPostgresResult(
-      database,
-      transactionId,
-      actionIndex,
-      httpStatus,
-      responsePayload,
-      status,
-      message,
+    ) => tarOperation(
+      'log result',
+      () => execution.logResult(
+        executionHost,
+        transactionId,
+        actionIndex,
+        httpStatus,
+        responsePayload,
+        status,
+        message,
+      ),
     ),
-    updateActionStatus: (transactionId, actionIndex, status) => tarOperation(
-      'update action status',
-      async () => {
-        await database.execute(`
-          UPDATE actions
-          SET status = ?, updated_at = CURRENT_TIMESTAMP
-          WHERE transaction_id = ? AND action_index = ?
-        `, [status, transactionId, actionIndex]);
-      },
-    ),
-    claimTrigger: (transactionId, staleBefore = '') => tarOperation(
-      'claim trigger',
-      async () => {
-        const updated = await database.execute(`
-          UPDATE triggers
-          SET
-            status = 'processing',
-            processing_started_at = CURRENT_TIMESTAMP,
-            processing_attempts = processing_attempts + 1,
-            processing_error = NULL
-          WHERE id = ?
-            AND (
-              status = 'pending'
-              OR (
-                status = 'processing'
-                AND processing_started_at < ?
-              )
-            )
-        `, [transactionId, staleBefore]);
-        return updated.affectedRows === 1;
-      },
-    ),
+    updateActionStatus: (transactionId, actionIndex, status) =>
+      tarOperation(
+        'update action status',
+        () => execution.updateActionStatus(
+          executionHost,
+          transactionId,
+          actionIndex,
+          status,
+        ),
+      ),
+    claimTrigger: (transactionId, staleBefore = '') =>
+      tarOperation(
+        'claim trigger',
+        () => execution.claimTrigger(
+          executionHost,
+          transactionId,
+          staleBefore,
+        ),
+      ),
     updateTriggerStatus: (
       transactionId,
       status,
       error,
-    ) => tarOperation('update trigger status', async () => {
-      await database.execute(`
-        UPDATE triggers
-        SET status = ?, processing_error = ?
-        WHERE id = ?
-      `, [status, error ?? null, transactionId]);
-    }),
-  };
-}
-
-async function claimMysqlAction(
-  atomic: AtomicPostgresOperation,
-  actionId: string,
-  staleBefore: string,
-): Promise<boolean> {
-  return atomic(async (transaction) => {
-    const action = (await transaction.execute<{
-      id: string;
-      transaction_id: string;
-      status: string;
-      dependency_action_indexes: unknown;
-      delivery_started_at: string | Date | null;
-      updated_at: string | Date;
-      created_at: string | Date;
-    }>(`
-      SELECT
-        id, transaction_id, status, dependency_action_indexes,
-        delivery_started_at, updated_at, created_at
-      FROM actions
-      WHERE id = ?
-      FOR UPDATE
-    `, [actionId])).rows[0];
-    if (action === undefined || !actionIsClaimable(action, staleBefore)) {
-      return false;
-    }
-    const dependencyIndexes = parseDependencyActionIndexes(
-      action.dependency_action_indexes,
-    );
-    if (dependencyIndexes.length > 0) {
-      const prerequisites = (await transaction.execute<{
-        action_index: number;
-        status: string;
-      }>(`
-        SELECT action_index, status
-        FROM actions
-        WHERE transaction_id = ?
-      `, [action.transaction_id])).rows;
-      const prerequisiteStatus = new Map(
-        prerequisites.map((row) => [Number(row.action_index), row.status]),
-      );
-      if (dependencyIndexes.some((index) =>
-        prerequisiteStatus.get(index) !== 'SUCCESS')) {
-        return false;
-      }
-    }
-    const updated = await transaction.execute(`
-      UPDATE actions
-      SET
-        status = 'PROCESSING',
-        delivery_started_at = CURRENT_TIMESTAMP,
-        delivery_attempts = delivery_attempts + 1,
-        delivery_error = NULL
-      WHERE id = ?
-    `, [actionId]);
-    return updated.affectedRows === 1;
-  });
-}
-
-function actionIsClaimable(
-  action: {
-    status: string;
-    delivery_started_at: string | Date | null;
-    updated_at: string | Date;
-    created_at: string | Date;
-  },
-  staleBefore: string,
-): boolean {
-  if (action.status === 'PENDING') return true;
-  if (action.status !== 'PROCESSING') return false;
-  const previousAttemptAt =
-    action.delivery_started_at ?? action.updated_at ?? action.created_at;
-  const timestamp = previousAttemptAt instanceof Date
-    ? previousAttemptAt.toISOString()
-    : previousAttemptAt;
-  return staleBefore !== '' && timestamp < staleBefore;
-}
-
-function parseDependencyActionIndexes(value: unknown): readonly number[] {
-  if (value === null || value === undefined) return [];
-  const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : value;
-  if (
-    !Array.isArray(parsed)
-    || parsed.some((index) => !Number.isInteger(index))
-  ) {
-    throw new Error('Invalid Action dependency indexes in APP Database');
-  }
-  return parsed as number[];
-}
-
-async function logRemoteAction(
-  legacyDatabase: AsyncEntityPersistenceDatabase,
-  executionDatabase: AsyncEntityPersistenceDatabase,
-  execution: RemoteAppPersistenceExecution | undefined,
-  action: RemoteAppPersistenceLogAction,
-  dialect: RemoteAppPersistenceDialect = 'postgres',
-): Promise<string> {
-  if (execution === undefined) {
-    return logPostgresAction(
-      legacyDatabase,
-      action.transactionId,
-      action.actionIndex,
-      action.targetSystem,
-      action.transformedPayload,
-      action.operation,
-      action.targetId,
-      action.mappingIntent,
-      action.dependencyActionIndexes,
-      dialect,
-    );
-  }
-  try {
-    return await execution.logAction(executionDatabase, action);
-  } catch (error) {
-    if (error instanceof TriggerLogError) throw error;
-    throw new TriggerLogError(
-      `Failed to log action: ${errorMessage(error)}`,
-    );
-  }
-}
-
-async function logPostgresAction(
-  database: AsyncEntityPersistenceDatabase,
-  transactionId: string,
-  actionIndex: number,
-  targetSystem: string,
-  transformedPayload: unknown,
-  operation?: ActionDefinition['operation'],
-  targetId?: string,
-  mappingIntent?: ActionDefinition['mappingIntent'],
-  dependencyActionIndexes?: readonly number[],
-  dialect: RemoteAppPersistenceDialect = 'postgres',
-): Promise<string> {
-  const idempotencyKey = `${transactionId}#${actionIndex}#action`;
-  try {
-    const id = randomUUID();
-    const row = (await database.execute<{ id: string }>(`
-      INSERT INTO actions (
-        id, transaction_id, action_index, target_system,
-        transformed_payload, status, idempotency_key, operation,
-        target_id, mapping_intent, dependency_action_indexes
-      ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)
-      ON CONFLICT(transaction_id, action_index) DO UPDATE SET
-        target_system = EXCLUDED.target_system,
-        transformed_payload = EXCLUDED.transformed_payload,
-        status = EXCLUDED.status,
-        idempotency_key = EXCLUDED.idempotency_key,
-        operation = EXCLUDED.operation,
-        target_id = EXCLUDED.target_id,
-        mapping_intent = EXCLUDED.mapping_intent,
-        dependency_action_indexes = EXCLUDED.dependency_action_indexes,
-        updated_at = CURRENT_TIMESTAMP
-      RETURNING id
-    `, [
-    id,
-      transactionId,
-      actionIndex,
-      targetSystem,
-      transformedPayload === null || transformedPayload === undefined
-        ? null
-        : JSON.stringify(transformedPayload),
-      idempotencyKey,
-      operation ?? null,
-      targetId ?? null,
-      mappingIntent === undefined ? null : JSON.stringify(mappingIntent),
-      dependencyActionIndexes === undefined
-        ? null
-        : JSON.stringify(dependencyActionIndexes),
-    ])).rows[0];
-    if (dialect !== 'postgres') {
-      return (await database.execute<{ id: string }>(`
-        SELECT id
-        FROM actions
-        WHERE transaction_id = ? AND action_index = ?
-      `, [transactionId, actionIndex])).rows[0]?.id ?? id;
-    }
-    if (row === undefined) {
-      throw new Error(`Action ${idempotencyKey} was not returned`);
-    }
-    return row.id;
-  } catch (error) {
-    throw new TriggerLogError(
-      `Failed to log action: ${errorMessage(error)}`,
-    );
-  }
-}
-
-async function recordPostgresDeliveryAttempt(
-  database: AsyncEntityPersistenceDatabase,
-  record: DeliveryAttemptRecord,
-): Promise<void> {
-  const responsePayload = record.responsePayload === null ||
-    record.responsePayload === undefined
-    ? null
-    : JSON.stringify(record.responsePayload);
-  const completed = record.deliveryCompleted;
-  await database.execute(`
-    INSERT INTO action_delivery_attempts (
-      id, action_id, attempt_number, phase, status, ambiguous,
-      http_status, response_payload, message, idempotency_key
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `, [
-    randomUUID(),
-    record.actionId,
-    record.attemptNumber,
-    record.phase,
-    record.status,
-    record.ambiguous ? 1 : 0,
-    record.httpStatus,
-    responsePayload,
-    record.message ?? null,
-    record.idempotencyKey ?? null,
-  ]);
-  await logPostgresResult(
-    database,
-    record.transactionId,
-    record.actionIndex,
-    record.httpStatus,
-    record.responsePayload,
-    record.status,
-    record.message ?? null,
-  );
-  await database.execute(`
-    UPDATE actions
-    SET
-      status = ?,
-      delivery_phase = ?,
-      delivery_completed_at = COALESCE(?, delivery_completed_at),
-      delivery_http_status = COALESCE(?, delivery_http_status),
-      delivery_external_id = COALESCE(?, delivery_external_id),
-      delivery_response_payload = COALESCE(
-        ?, delivery_response_payload
+    ) => tarOperation(
+      'update trigger status',
+      () => execution.updateTriggerStatus(
+        executionHost,
+        transactionId,
+        status,
+        error,
       ),
-      delivery_error = ?,
-      updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `, [
-    record.nextActionStatus,
-    record.nextPhase ?? record.phase,
-    completed?.at ?? null,
-    completed?.httpStatus ?? null,
-    completed?.externalId ?? null,
-    completed === undefined
-      ? null
-      : JSON.stringify(completed.responsePayload),
-    record.message ?? null,
-    record.actionId,
-  ]);
-}
-
-async function logPostgresResult(
-  database: AsyncEntityPersistenceDatabase,
-  transactionId: string,
-  actionIndex: number,
-  httpStatus: number | null,
-  responsePayload: unknown,
-  status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING',
-  message: string | null = null,
-): Promise<void> {
-  await tarOperation('log result', async () => {
-    await database.execute(`
-      INSERT INTO results (
-        id, transaction_id, action_index, http_status, response_payload,
-        status, message, idempotency_key
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(transaction_id, action_index) DO UPDATE SET
-        http_status = EXCLUDED.http_status,
-        response_payload = EXCLUDED.response_payload,
-        status = EXCLUDED.status,
-        message = EXCLUDED.message,
-        idempotency_key = EXCLUDED.idempotency_key
-    `, [
-      randomUUID(),
-      transactionId,
-      actionIndex,
-      httpStatus,
-      responsePayload === null || responsePayload === undefined
-        ? null
-        : JSON.stringify(responsePayload),
-      status,
-      message,
-      `${transactionId}#${actionIndex}#result`,
-    ]);
-  });
+    ),
+  };
 }
 
 async function tarOperation<Result>(
@@ -1270,102 +829,6 @@ async function tarOperation<Result>(
       `Failed to ${action}: ${errorMessage(error)}`,
     );
   }
-}
-
-function normalizePendingAction(
-  row: PendingAction & Record<string, unknown>,
-): PendingAction {
-  return {
-    ...row,
-    transformed_payload: stringifyJson(row.transformed_payload),
-    mapping_intent: row.mapping_intent === null
-      ? null
-      : stringifyJson(row.mapping_intent),
-    delivery_response_payload: row.delivery_response_payload === null
-      ? null
-      : stringifyJson(row.delivery_response_payload),
-    dependency_action_indexes: row.dependency_action_indexes === null
-      ? null
-      : stringifyJson(row.dependency_action_indexes),
-  };
-}
-
-async function deleteExpiredPostgresRecords(
-  database: AsyncAppPersistenceTransaction,
-  retentionDays: number,
-  dialect: RemoteAppPersistenceDialect,
-): Promise<number> {
-  const expired = `
-    SELECT triggers.id
-    FROM triggers
-    WHERE triggers.created_at < CURRENT_TIMESTAMP -
-      (?::double precision * interval '1 day')
-      AND NOT EXISTS (
-        SELECT 1
-        FROM actions
-        WHERE actions.transaction_id = triggers.id
-          AND actions.status IN ('PENDING', 'PROCESSING')
-      )
-      AND NOT EXISTS (
-        SELECT 1
-        FROM sync_runs
-        WHERE sync_runs.trigger_id = triggers.id
-          AND (
-            sync_runs.completed_at IS NULL
-            OR EXISTS (
-              SELECT 1
-              FROM sync_schedules
-              WHERE sync_schedules.active_run_id = sync_runs.id
-            )
-          )
-      )
-  `;
-  if (dialect !== 'postgres') {
-    return deleteExpiredMysqlTriggers(
-      database,
-      expired,
-      retentionDays,
-    );
-  }
-  await database.execute(`
-    DELETE FROM sync_runs
-    WHERE trigger_id IN (${expired})
-      AND completed_at IS NOT NULL
-  `, [retentionDays]);
-  return (await database.execute(`
-    DELETE FROM triggers
-    WHERE id IN (${
-      dialect === 'postgres'
-        ? expired
-        : `SELECT expired.id FROM (${expired}) AS expired`
-    })
-  `, [retentionDays])).affectedRows;
-}
-
-async function deleteExpiredMysqlTriggers(
-  database: AsyncAppPersistenceTransaction,
-  expired: string,
-  retentionDays: number,
-): Promise<number> {
-  const triggerIds = (await database.execute<{ id: string }>(
-    expired,
-    [retentionDays],
-  )).rows.map((row) => row.id);
-  let deleted = 0;
-  for (let offset = 0; offset < triggerIds.length; offset += 500) {
-    const batch = triggerIds.slice(offset, offset + 500);
-    const placeholders = batch.map(() => '?').join(', ');
-    await database.execute(`
-      DELETE FROM sync_runs
-      WHERE trigger_id IN (${placeholders})
-        AND completed_at IS NOT NULL
-    `, batch);
-    deleted += (await database.execute(`
-      DELETE FROM triggers
-      WHERE id IN (${placeholders})
-    `, batch)).affectedRows;
-  }
-  return deleted;
 }
 
 async function deleteExpiredPostgresSyncRecords(
@@ -1696,18 +1159,6 @@ async function readPostgresSyncObservability(
       createdAt: review.created_at,
     },
   };
-}
-
-function parseJsonObject(
-  value: string | Record<string, unknown>,
-): Record<string, unknown> {
-  return typeof value === 'string'
-    ? JSON.parse(value) as Record<string, unknown>
-    : value;
-}
-
-function stringifyJson(value: unknown): string {
-  return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
 function errorMessage(error: unknown): string {

@@ -18,6 +18,9 @@ import {
   migrateMysqlAppSchemaInTransaction,
 } from './migrations/mysql-schema.js';
 import {
+  normalizeMysqlParameters,
+} from './mysql-app-persistence-execution.js';
+import {
   selectRemoteAppPersistenceExecution,
 } from './remote-app-persistence-execution.js';
 
@@ -260,29 +263,6 @@ function mappingGeneratedColumns(): string {
         active_internal_key
       ),
 `;
-}
-
-function normalizeMysqlParameters(
-  parameters: readonly unknown[],
-): readonly unknown[] {
-  return parameters.map((value) => {
-    if (
-      typeof value === 'string' &&
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value)
-    ) {
-      return `${value.slice(0, 19).replace('T', ' ')}.${
-        value.slice(20, -1).padEnd(6, '0')
-      }`.replace(' .', ' .000000');
-    }
-    if (typeof value === 'boolean') return value ? 1 : 0;
-    return Array.isArray(value) || (
-      value !== null &&
-      typeof value === 'object' &&
-      Object.getPrototypeOf(value) === Object.prototype
-    )
-      ? JSON.stringify(value)
-      : value;
-  });
 }
 
 class ReadOnlyMysqlSession implements AsyncAppPersistenceSession {
