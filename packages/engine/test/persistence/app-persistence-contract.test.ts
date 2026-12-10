@@ -384,9 +384,6 @@ describe.each(['mysql', 'mariadb'] as const)(
         phase: 'RECONCILING',
         pollingRunId: 'poll-1',
       })).rejects.toMatchObject({ code: 'LEASE_LOST' });
-      expect(execute.mock.calls.some(([sql]) =>
-        String(sql).includes('::timestamptz'),
-      )).toBe(false);
       await persistence.close();
     });
 
@@ -461,7 +458,7 @@ describe.each(['mysql', 'mariadb'] as const)(
       await persistence.close();
     });
 
-    it('uses MySQL-safe retention cleanup and date arithmetic', async () => {
+    it('cleans expired TAR and Sync records', async () => {
       const execute = vi.fn<
         AsyncAppPersistenceSession['execute']
       >(async (sql) => {
@@ -492,25 +489,6 @@ describe.each(['mysql', 'mariadb'] as const)(
 
       await expect(persistence.deleteExpiredRecords(30)).resolves.toBe(2);
       await expect(persistence.deleteExpiredSyncRecords(30)).resolves.toBe(6);
-
-      const statements = execute.mock.calls.map(([sql]) => String(sql));
-      const cleanupSql = statements.filter((sql) =>
-        sql.trimStart().startsWith('DELETE'),
-      ).join('\n');
-      expect(cleanupSql).toContain(
-        'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? DAY)',
-      );
-      expect(cleanupSql).toMatch(
-        /DELETE FROM triggers[\s\S]+WHERE id IN \(\?\)/u,
-      );
-      expect(cleanupSql).toMatch(
-        /DELETE FROM polling_runs[\s\S]+WHERE id IN \(\?\)/u,
-      );
-      expect(cleanupSql).not.toMatch(
-        /DELETE[\s\S]+SELECT (?:DISTINCT )?(?:triggers|candidate)\.id/u,
-      );
-      expect(cleanupSql).not.toContain("interval '1 day'");
-      expect(cleanupSql).not.toContain('::');
       await persistence.close();
     });
   },

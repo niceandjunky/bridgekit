@@ -6,7 +6,6 @@ import {
   EntityPersistenceRegistry,
   emptyAsyncEntityPersistenceContribution,
   type AsyncEntityPersistenceContribution,
-  type AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import {
   compareSourceVersions,
@@ -74,16 +73,16 @@ import {
 import { normalizeRemoteTimestamp } from './remote-values.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import type {
-  AsyncAppPersistenceTransaction,
   AsyncPersistenceModule,
   CompleteSyncClaimCommand,
   SetSyncProcessPhaseCommand,
   SyncPersistenceContributionsProvider,
 } from './database.js';
+import type {
+  RemoteSyncPersistenceDatabase,
+} from './remote-app-persistence-execution.js';
 
-type SyncDatabase =
-  | AsyncEntityPersistenceDatabase
-  | AsyncAppPersistenceTransaction;
+type SyncDatabase = RemoteSyncPersistenceDatabase;
 
 type Row = Record<string, unknown>;
 
@@ -3608,24 +3607,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     operation: (database: SyncDatabase) => Promise<Result>,
   ): Promise<Result> {
     const transaction = (
-      this.#database as Partial<{
-        transaction<Result>(
-          callback: (database: AsyncEntityPersistenceDatabase) => Promise<Result>,
-        ): Promise<Result>;
-      }>
+      this.#database as Partial<RemoteSyncPersistenceDatabase>
     ).transaction;
-    if (typeof transaction === 'function') {
-      return transaction.call(this.#database, operation) as Promise<Result>;
+    if (typeof transaction !== 'function') {
+      throw new Error(
+        'Remote Sync persistence requires an active APP Database transaction',
+      );
     }
-    if (
-      'sync' in this.#database &&
-      'tar' in this.#database
-    ) {
-      return operation(this.#database);
-    }
-    throw new Error(
-      'Remote Sync persistence requires an active APP Database transaction',
-    );
+    return transaction.call(this.#database, operation);
   }
 }
 
