@@ -5194,8 +5194,9 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 '$.reviewer',
                 '$.reason',
                 '$.reviewedAt',
-                '$.pairingDecisions'
-              ) = excluded.proposal
+                '$.pairingDecisions',
+                '$.decisionHistory'
+              ) = json_remove(excluded.proposal, '$.decisionHistory')
             THEN 1
             ELSE 0
           END,
