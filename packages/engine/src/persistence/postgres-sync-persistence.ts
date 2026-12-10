@@ -240,7 +240,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.transaction(async (database) => {
       const current = await requireOne<ScheduleRow>(
         database,
-        remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate0c0c,
+        remoteSyncStatements.lockSyncSchedule,
         [processName],
         `Sync Schedule ${processName} was not found`,
       );
@@ -281,7 +281,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.transaction(async (database) => {
       const row = await requireOne<ScheduleRow>(
         database,
-        remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate0c0c,
+        remoteSyncStatements.lockSyncSchedule,
         [command.processName],
         `Sync Schedule ${command.processName} was not found`,
       );
@@ -317,7 +317,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.transaction(async (database) => {
       const schedule = await selectOne<ScheduleRow>(
         database,
-        remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate0c0c,
+        remoteSyncStatements.lockSyncSchedule,
         [input.processName],
       );
       if (schedule === undefined) {
@@ -383,7 +383,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<string | undefined> {
     const row = await selectOne<{ internal_id: string }>(
       this.#database,
-      remoteSyncStatements.selectMappingsByEntityIdAndSystemId7afb,
+      remoteSyncStatements.selectCanonicalIdentity,
       [entityId, systemId, systemId, externalId],
     );
     return row?.internal_id;
@@ -424,7 +424,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       }
       for (const action of input.actions) {
-        await execute(database, remoteSyncStatements.insertActionsOnConflict9c5d, [
+        await execute(database, remoteSyncStatements.upsertSyncAction, [
           `${input.transactionId}:${action.actionIndex}`,
           input.transactionId,
           action.actionIndex,
@@ -472,7 +472,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           }
         }
       }
-      await execute(database, remoteSyncStatements.updateTriggersSetStatusById9440, [input.transactionId]);
+      await execute(database, remoteSyncStatements.completeBootstrapActivationTrigger, [input.transactionId]);
       await this.completeSyncProcessIn(database, input.transactionId);
     });
   }
@@ -558,7 +558,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
         const existing = await selectOne<{ id: string }>(
           database,
-          remoteSyncStatements.selectPollingRunsBySystemIdAndEntityIde68f,
+          remoteSyncStatements.selectCompletedPollingRunForSync,
           [input.system.id, input.entity.id, input.syncRunId],
         );
         if (existing !== undefined) return;
@@ -597,7 +597,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncProcessContributionEvidence> {
     const row = await requireOne<{ raw_payload: string }>(
       this.#database,
-      remoteSyncStatements.selectTriggersById88f2,
+      remoteSyncStatements.selectSyncProcessPayload,
       [transactionId],
       `Sync Process occurrence ${transactionId} was not found`,
       'CORRUPT_STATE',
@@ -668,7 +668,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       status: PersistedSyncBootstrapRun['status'];
     }>(
       this.#database,
-      remoteSyncStatements.selectSyncBootstrapRunsByProcessName3c82,
+      remoteSyncStatements.selectLatestBootstrapSummary,
       [processName],
     );
     return row === undefined
@@ -684,7 +684,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       target_polling_run_id: string | null;
     }>(
       this.#database,
-      remoteSyncStatements.selectSyncBootstrapRunsById021a,
+      remoteSyncStatements.selectBootstrapSnapshots,
       [bootstrapRunId],
     );
     return row === undefined
@@ -706,7 +706,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<{ pollingRunId: string; recordCount: number } | undefined> {
     const row = await selectOne<{ id: string; record_count: number }>(
       this.#database,
-      remoteSyncStatements.selectPollingRunsBySystemIdAndEntityIdb9a8,
+      remoteSyncStatements.selectCompletedPollingRun,
       [systemId, entityId, syncRunId],
     );
     return row === undefined
@@ -720,7 +720,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<string | undefined> {
     const row = await selectOne<{ id: string }>(
       this.#database,
-      remoteSyncStatements.selectPollingRunsBySystemIdAndEntityId133d,
+      remoteSyncStatements.selectLatestCompletePollingRun,
       [systemId, entityId],
     );
     return row?.id;
@@ -732,7 +732,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<PersistedSyncLog[]> {
     return selectAll<PersistedSyncLog>(
       this.#database,
-      remoteSyncStatements.selectPollingRunsBySystemIdAndEntityIdd119,
+      remoteSyncStatements.selectLatestSyncLogs,
       [systemId, entityId],
     );
   }
@@ -744,7 +744,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<PersistedSyncLog[]> {
     return selectAll<PersistedSyncLog>(
       this.#database,
-      remoteSyncStatements.selectSyncLogsByPollingRunIdAndSystemId1757,
+      remoteSyncStatements.selectSyncLogsForPollingRun,
       [pollingRunId, systemId, entityId],
     );
   }
@@ -784,7 +784,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<boolean> {
     return (await selectOne(
       this.#database,
-      remoteSyncStatements.selectMappingsByEntityIdAndSystemIde9cd,
+      remoteSyncStatements.selectOtherMappedExternalRecord,
       [entityId, log.system_id, internalId, log.external_id],
     )) !== undefined;
   }
@@ -795,7 +795,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<boolean> {
     return (await selectOne(
       this.#database,
-      remoteSyncStatements.selectMappingsByEntityIdAndInternalIdde19,
+      remoteSyncStatements.selectActiveIdentityMapping,
       [entityId, internalId],
     )) !== undefined;
   }
@@ -884,7 +884,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           : anyFailed
             ? 'FAILED'
             : 'PENDING';
-        await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetDeliveryStatusByIdddd7, [status, transactionId]);
+        await execute(database, remoteSyncStatements.updateBootstrapDeliveryStatus, [status, transactionId]);
       }
       const trigger = await selectOne<{
         trigger_status: string;
@@ -892,11 +892,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         pending: number | string;
       }>(
         database,
-        remoteSyncStatements.selectTriggersById8b5b,
+        remoteSyncStatements.selectTriggerDeliverySummary,
         [transactionId],
       );
       if (trigger !== undefined && Number(trigger.pending ?? 0) === 0) {
-        await execute(database, remoteSyncStatements.updateTriggersSetStatusByIde66b, [trigger.trigger_status, transactionId]);
+        await execute(database, remoteSyncStatements.updateTriggerStatusFromActionResult, [trigger.trigger_status, transactionId]);
       }
       const syncRun = await selectOne<{ id: string }>(
         database,
@@ -926,7 +926,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async lockSyncSchedule(processName: string): Promise<void> {
     await selectOne(
       this.#database,
-      remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate3b1a,
+      remoteSyncStatements.lockSyncSchedulePresence,
       [processName],
     );
   }
@@ -952,7 +952,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           ? {}
           : { leaseFenceAt: input.leaseFenceAt }),
       });
-      await execute(database, remoteSyncStatements.insertReconciliationRunsOnConflict00b8, [
+      await execute(database, remoteSyncStatements.completeReconciliationRun, [
         input.reconciliationRunId,
         input.sourceSystemId,
         input.targetSystemId,
@@ -989,7 +989,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       delivered_projection: string | Record<string, unknown> | null;
     }>(
       this.#database,
-      remoteSyncStatements.selectMappingsByEntityIdAndInternalId376c,
+      remoteSyncStatements.selectMappedTargetState,
       [entityId, internalId, targetSystemId],
     );
     return row === undefined
@@ -1066,8 +1066,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     const run = await selectOne<BootstrapRunRow>(
       database,
       input.bootstrapRunId === undefined
-        ? remoteSyncStatements.selectSyncBootstrapRunsByProcessNamee228
-        : remoteSyncStatements.selectSyncBootstrapRunsByIda57c,
+        ? remoteSyncStatements.selectLatestBootstrapRun
+        : remoteSyncStatements.selectBootstrapRunById,
       [input.bootstrapRunId ?? input.processName],
     );
     if (run === undefined) {
@@ -1096,7 +1096,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       proposal: string | Record<string, unknown>;
     }>(
       database,
-      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunId1100,
+      remoteSyncStatements.selectBootstrapInspectionReviewCases,
       [run.id],
     );
     const cases = reviewRows.flatMap((
@@ -1135,7 +1135,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       next_due_at: string | Date;
     }>(
       database,
-      remoteSyncStatements.selectSyncSchedulesByProcessNamef958,
+      remoteSyncStatements.selectScheduleInspectionState,
       [input.processName],
     );
     const activation = await selectOne<{
@@ -1147,7 +1147,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       failed_count: number | string;
     }>(
       database,
-      remoteSyncStatements.selectTriggersByIdee2b,
+      remoteSyncStatements.selectBootstrapActivationActionCounts,
       [run.id],
     );
     return {
@@ -1227,7 +1227,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           }
           const schedule = await selectOne<{ enabled: number | boolean }>(
             database,
-            remoteSyncStatements.selectSyncSchedulesByProcessNameb06b,
+            remoteSyncStatements.selectEffectiveScheduleEnabled,
             [command.processName],
           );
           await execute(database, remoteSyncStatements.insertSyncBootstrapRuns, [
@@ -1245,7 +1245,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         }
         const schedule = await selectOne<{ enabled: number | boolean }>(
           database,
-          remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdatee6e3,
+          remoteSyncStatements.lockEffectiveScheduleEnabled,
           [command.processName],
         );
         await execute(database, remoteSyncStatements.insertSyncBootstrapRunsOnConflict, [
@@ -1259,14 +1259,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             ? null
             : Number(booleanValue(schedule.enabled)),
         ]);
-        await execute(database, remoteSyncStatements.updateSyncSchedulesSetEnabledByProcessNamefc67, [command.processName]);
+        await execute(database, remoteSyncStatements.disableSyncScheduleForBootstrap, [command.processName]);
         return this.inspectBootstrapIn(database, command);
       }
       const inspection = await this.inspectBootstrapIn(database, command);
       assertRevision(inspection, command.expectedRevision);
       if (command.kind === 'START_BOOTSTRAP') {
         await this.requirePhase(inspection, 'AWAITING_START');
-        const updated = await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetStatusById6287, [command.bootstrapRunId]);
+        const updated = await execute(database, remoteSyncStatements.startBootstrapRun, [command.bootstrapRunId]);
         if (updated.affectedRows !== 1) throw phaseError(inspection, 'start');
       } else if (command.kind === 'COMPLETE_BOOTSTRAP') {
         await this.requirePhase(inspection, 'BOOTSTRAPPING');
@@ -1274,7 +1274,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         await this.completeBootstrapReport(database, command.report);
       } else if (command.kind === 'FAIL_BOOTSTRAP') {
         await this.requirePhase(inspection, 'BOOTSTRAPPING');
-        await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetStatusById9e4d, [command.message, command.bootstrapRunId]);
+        await execute(database, remoteSyncStatements.failBootstrapRun, [command.message, command.bootstrapRunId]);
       } else if (
         command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
         command.kind === 'REJECT_BOOTSTRAP_PAIRING'
@@ -1399,7 +1399,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         proposal.approvedTargetSystemRecordId =
           approved[0].targetSystemRecordId;
       }
-      await execute(database, remoteSyncStatements.updateSyncBootstrapReviewCasesSetStateById05cd, [
+      await execute(database, remoteSyncStatements.recordBootstrapPairingDecision, [
         resolved ? 'RESOLVED' : 'OPEN',
         decision,
         reason,
@@ -1492,7 +1492,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     proposal.reviewer = command.reviewer.trim();
     proposal.reason = command.reason.trim();
     proposal.reviewedAt = new Date().toISOString();
-    await execute(database, remoteSyncStatements.updateSyncBootstrapReviewCasesSetStateById5cb9, [
+    await execute(database, remoteSyncStatements.classifyBootstrapTargetOnly, [
       command.reason,
       command.reviewer,
       JSON.stringify(proposal),
@@ -1606,7 +1606,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         'Bootstrap activation exceeds the snapshot maximum age',
       );
     }
-    const activated = await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetStatusById58a8, [
+    const activated = await execute(database, remoteSyncStatements.activateBootstrapRun, [
       reviewer,
       reason,
       command.expectedSourcePollingRunId,
@@ -1653,7 +1653,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       await this.upsertDesiredProjection(database, desired.entityId, desired.desired);
     }
     const triggerId = command.bootstrapRunId;
-    await execute(database, remoteSyncStatements.insertTriggersOnConflictc5f2, [
+    await execute(database, remoteSyncStatements.recordProcessedSyncTrigger, [
       triggerId,
       effects.sourceSystem,
       effects.eventType,
@@ -1661,7 +1661,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       stringifyJson(effects.payload),
     ]);
     for (const action of effects.actions) {
-      await execute(database, remoteSyncStatements.insertActionsOnConflict0ae5, [
+      await execute(database, remoteSyncStatements.upsertBootstrapActivationAction, [
         `${triggerId}:${action.actionIndex}`,
         triggerId,
         action.actionIndex,
@@ -1678,7 +1678,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           : JSON.stringify(action.dependencyActionIndexes),
       ]);
     }
-    await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetDeliveryStatusById098d, [
+    await execute(database, remoteSyncStatements.resetBootstrapDeliveryError, [
       effects.actions.length === 0 ? 'SUCCESS' : 'PENDING',
       command.bootstrapRunId,
     ]);
@@ -1687,7 +1687,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       enabled: number | boolean;
     }>(
       database,
-      remoteSyncStatements.selectSyncSchedulesByProcessNameForUpdate237b,
+      remoteSyncStatements.lockBootstrapScheduleIntent,
       [command.processName],
     );
     if (schedule !== undefined) {
@@ -1695,7 +1695,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ? inspection.schedule.wasEnabledBeforeBootstrap ??
             booleanValue(schedule.enabled)
         : booleanValue(schedule.bootstrap_was_enabled);
-      await execute(database, remoteSyncStatements.updateSyncSchedulesSetEnabledByProcessNamee71e, [Number(restoreEnabled), command.processName]);
+      await execute(database, remoteSyncStatements.restoreSyncScheduleAfterBootstrap, [Number(restoreEnabled), command.processName]);
     }
   }
 
@@ -1892,7 +1892,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       });
     } catch (error) {
       if (plan.beginReconciliation !== undefined) {
-        await execute(this.#database, remoteSyncStatements.updateReconciliationRunsSetCompletedAtById9506, [
+        await execute(this.#database, remoteSyncStatements.failReconciliationRun, [
           `Reconciliation failed: ${errorMessage(error)}`,
           plan.beginReconciliation.reconciliationRunId,
         ]);
@@ -2061,12 +2061,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     const polling = input.pollingRunId === undefined
       ? await selectOne<{ status: string }>(
           this.#database,
-          remoteSyncStatements.selectPollingRunsBySystemIdAndEntityId0c0e,
+          remoteSyncStatements.selectLatestPollingStatus,
           [input.sourceSystemId, input.entityId],
         )
       : await selectOne<{ status: string }>(
           this.#database,
-          remoteSyncStatements.selectPollingRunsByIdAndSyncRunIdb57f,
+          remoteSyncStatements.selectPollingRunForReconciliation,
           [
             input.pollingRunId,
             input.syncRunId,
@@ -2075,7 +2075,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           ],
         );
     if (polling?.status !== 'SUCCESS') {
-      await execute(this.#database, remoteSyncStatements.insertReconciliationRunsOnConflict0d66, [
+      await execute(this.#database, remoteSyncStatements.failIncompleteReconciliationRun, [
         input.reconciliationRunId,
         input.sourceSystemId,
         input.targetSystemId,
@@ -2107,7 +2107,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     };
   }): Promise<void> {
     const result = effect.result;
-    await execute(this.#database, remoteSyncStatements.updateReconciliationRunsSetCompletedAtById0993, [
+    await execute(this.#database, remoteSyncStatements.completeReconciliationRunResult, [
       result.matchedCount,
       result.unmappedCount,
       result.pendingManualReviewCount,
@@ -2133,7 +2133,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     createTrigger: boolean;
   }): Promise<void> {
     if (input.createTrigger) {
-      await execute(this.#database, remoteSyncStatements.insertTriggersOnConflictd452, [
+      await execute(this.#database, remoteSyncStatements.upsertSyncProcessTrigger, [
         input.transactionId,
         input.sourceSystem,
         input.eventType,
@@ -2192,7 +2192,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     ]);
     const hasActiveMappings = await selectOne(
       this.#database,
-      remoteSyncStatements.selectMappingsByEntityIdAndInternalIdde19,
+      remoteSyncStatements.selectActiveIdentityMapping,
       [input.entityId, input.internalId],
     ) !== undefined;
     return {
@@ -2265,7 +2265,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.transaction(async (database) => {
       const existing = await selectOne<{ internal_id: string }>(
         database,
-        remoteSyncStatements.selectMappingsByEntityIdAndSystemIdForUpdate9e72,
+        remoteSyncStatements.lockMappedIdentity,
         [entityId, mapping.log.system_id, mapping.log.external_id],
       );
       if (existing !== undefined) {
@@ -2280,7 +2280,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         }
         return;
       }
-      await execute(database, remoteSyncStatements.insertMappingsOnConflict309e, [
+      await execute(database, remoteSyncStatements.upsertReconciliationMapping, [
         randomUUID(),
         entityId,
         mapping.log.system_id,
@@ -2307,7 +2307,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       );
       const rows = await selectAll<{ id: string; internal_id: string }>(
         this.#database,
-        remoteSyncStatements.selectMappingsByEntityIdAndSystemIdForUpdate165c,
+        remoteSyncStatements.lockUnresolvedIdentityMapping,
         [entityId, log.system_id, log.external_id],
       );
       for (const row of rows) {
@@ -2325,8 +2325,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     systemId: string,
     externalId: string,
   ): Promise<void> {
-    await execute(database, remoteSyncStatements.updateMappingsSetStateByEntityIdAndSystemId2259, [entityId, systemId, internalId, externalId]);
-    await execute(database, remoteSyncStatements.insertMappingsOnConflicte0f1, [randomUUID(), entityId, systemId, internalId, externalId]);
+    await execute(database, remoteSyncStatements.archiveSupersededMappings, [entityId, systemId, internalId, externalId]);
+    await execute(database, remoteSyncStatements.upsertMappedIdentity, [randomUUID(), entityId, systemId, internalId, externalId]);
   }
 
   private async upsertDesiredProjection(
@@ -2360,7 +2360,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           });
     if (observed?.accepted === false) return false;
     if (desired.desireGeneration !== undefined) {
-      const bound = await execute(database, remoteSyncStatements.updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdb3c3, [
+      const bound = await execute(database, remoteSyncStatements.supersedeDesireObservationInternalId, [
         desired.internalId,
         entityId,
         desired.log.system_id,
@@ -2458,7 +2458,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             observation.internalId !== undefined &&
             current.internal_id === null
           ) {
-            await execute(database, remoteSyncStatements.updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemId0c23, [
+            await execute(database, remoteSyncStatements.backfillDesireObservationInternalId, [
               observation.internalId,
               observation.entityId,
               observation.sourceSystemId,
@@ -2495,7 +2495,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       const superseded =
         current.desired_signature !== observation.desiredSignature;
       const generation = current.generation + Number(superseded);
-      await execute(database, remoteSyncStatements.updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdd8ca, [
+      await execute(database, remoteSyncStatements.advanceDesireObservation, [
         observation.internalId ?? null,
         observation.sourceVersion?.kind ?? null,
         observation.sourceVersion?.value ?? null,
@@ -2602,7 +2602,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         [input.entity.id, input.system.id, ...externalIds],
       );
     } else if (input.preserveMappings !== true) {
-      await execute(database, remoteSyncStatements.updateMappingsSetStateByEntityIdAndSystemId7207, [input.entity.id, input.system.id]);
+      await execute(database, remoteSyncStatements.archiveUnpresentedMappings, [input.entity.id, input.system.id]);
     }
     await execute(database, remoteSyncStatements.updatePollingRunsSetRecordCountById, [records.length, input.syncRunId, input.pollingRunId]);
   }
@@ -2651,7 +2651,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     await execute(database, remoteSyncStatements.deleteSyncBootstrapOutcomesByBootstrapRunId, [report.bootstrapRunId]);
     const priorReviews = await selectAll<BootstrapReviewDecisionRow>(
       database,
-      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunId606f,
+      remoteSyncStatements.selectBootstrapReviewDecisions,
       [report.bootstrapRunId],
     );
     await execute(database, remoteSyncStatements.updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId, [report.bootstrapRunId]);
@@ -2788,7 +2788,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       target_polling_run_id: string | null;
     }>(
       database,
-      remoteSyncStatements.selectSyncBootstrapRunsById7bfb,
+      remoteSyncStatements.selectBootstrapActivationEvidence,
       [bootstrapRunId],
       `Sync Bootstrap run ${bootstrapRunId} was not found`,
     );
@@ -2809,7 +2809,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       transfer_projection: string | Record<string, unknown>;
     }>(
       database,
-      remoteSyncStatements.selectSyncLogsByPollingRunIdAndSystemIddd75,
+      remoteSyncStatements.selectBootstrapActivationLogs,
       [run.source_polling_run_id, run.source_system_id, run.entity_id],
     );
     const sourceLogsByExternalId = new Map(
@@ -2820,7 +2820,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       transfer_projection: string | Record<string, unknown>;
     }>(
       database,
-      remoteSyncStatements.selectSyncLogsByPollingRunIdAndSystemIdc4ce,
+      remoteSyncStatements.selectBootstrapActivationProjections,
       [run.target_polling_run_id, run.target_system_id, run.entity_id],
     );
     const targetLogsByExternalId = new Map(
@@ -2898,10 +2898,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<void> {
     const open = await selectOne<{ present: number }>(
       database,
-      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunId3a59,
+      remoteSyncStatements.selectOpenBootstrapReviewCase,
       [bootstrapRunId],
     );
-    await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetStatusById9dcc, [
+    await execute(database, remoteSyncStatements.advanceBootstrapRunPhase, [
       open === undefined ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
       bootstrapRunId,
     ]);
@@ -2913,7 +2913,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<{ id: string } | undefined> {
     return selectOne(
       database,
-      remoteSyncStatements.selectSyncBootstrapRunsByProcessName448d,
+      remoteSyncStatements.selectLatestBootstrapRunId,
       [processName],
     );
   }
@@ -2924,12 +2924,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<boolean> {
     const latest = await selectOne<{ status: string }>(
       database,
-      remoteSyncStatements.selectSyncBootstrapRunsByProcessName5f05,
+      remoteSyncStatements.selectLatestBootstrapStatus,
       [processName],
     );
     const schedule = await selectOne<{ bootstrap_policy: string }>(
       database,
-      remoteSyncStatements.selectSyncSchedulesByProcessNamea9e5,
+      remoteSyncStatements.selectBootstrapPolicy,
       [processName],
     );
     if (latest?.status === 'AWAITING_START') {
@@ -2943,7 +2943,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     if (schedule?.bootstrap_policy !== 'required-once') return false;
     return (await selectOne(
       database,
-      remoteSyncStatements.selectSyncBootstrapRunsByProcessName3133,
+      remoteSyncStatements.selectSuccessfulBootstrapRun,
       [processName],
     )) === undefined;
   }
@@ -2958,7 +2958,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<ScheduleRow> {
     return requireOne(
       database,
-      remoteSyncStatements.selectSyncSchedulesByProcessNameed03,
+      remoteSyncStatements.selectSyncSchedule,
       [processName],
       `Sync Schedule ${processName} was not found`,
     );
@@ -3148,7 +3148,7 @@ async function advancePostgresSyncProcess(
   if (input.phase === 'RECONCILING') {
     const polling = await selectOne(
       database,
-      remoteSyncStatements.selectPollingRunsByIdAndSyncRunId62ef,
+      remoteSyncStatements.selectSuccessfulPollingRunForSync,
       [input.pollingRunId ?? '', input.syncRunId],
     );
     if (polling === undefined) {

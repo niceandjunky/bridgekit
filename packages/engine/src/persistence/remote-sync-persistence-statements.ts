@@ -3,17 +3,17 @@
 export const remoteSyncStatements = {
   deleteSyncBootstrapOutcomesByBootstrapRunId: 'deleteSyncBootstrapOutcomesByBootstrapRunId',
   deleteSyncLogsByPollingRunId: 'deleteSyncLogsByPollingRunId',
-  insertActionsOnConflict0ae5: 'insertActionsOnConflict0ae5',
-  insertActionsOnConflict9c5d: 'insertActionsOnConflict9c5d',
+  upsertBootstrapActivationAction: 'upsertBootstrapActivationAction',
+  upsertSyncAction: 'upsertSyncAction',
   insertDesireObservationsOnConflict: 'insertDesireObservationsOnConflict',
   insertDesiredProjectionsOnConflict: 'insertDesiredProjectionsOnConflict',
   insertEntitiesOnConflict: 'insertEntitiesOnConflict',
-  insertMappingsOnConflict309e: 'insertMappingsOnConflict309e',
-  insertMappingsOnConflicte0f1: 'insertMappingsOnConflicte0f1',
+  upsertReconciliationMapping: 'upsertReconciliationMapping',
+  upsertMappedIdentity: 'upsertMappedIdentity',
   insertPollingRunsOnConflict: 'insertPollingRunsOnConflict',
-  insertReconciliationRunsOnConflict00b8: 'insertReconciliationRunsOnConflict00b8',
+  completeReconciliationRun: 'completeReconciliationRun',
   insertReconciliationRuns: 'insertReconciliationRuns',
-  insertReconciliationRunsOnConflict0d66: 'insertReconciliationRunsOnConflict0d66',
+  failIncompleteReconciliationRun: 'failIncompleteReconciliationRun',
   insertSyncBootstrapOutcomes: 'insertSyncBootstrapOutcomes',
   insertSyncBootstrapReviewCasesOnConflict: 'insertSyncBootstrapReviewCasesOnConflict',
   insertSyncBootstrapRunsOnConflict: 'insertSyncBootstrapRunsOnConflict',
@@ -21,9 +21,9 @@ export const remoteSyncStatements = {
   insertSyncLogsOnConflict: 'insertSyncLogsOnConflict',
   insertSyncRuns: 'insertSyncRuns',
   insertSystemsOnConflict: 'insertSystemsOnConflict',
-  insertTriggersOnConflictc5f2: 'insertTriggersOnConflictc5f2',
+  recordProcessedSyncTrigger: 'recordProcessedSyncTrigger',
   insertTriggers: 'insertTriggers',
-  insertTriggersOnConflictd452: 'insertTriggersOnConflictd452',
+  upsertSyncProcessTrigger: 'upsertSyncProcessTrigger',
   selectActionDeliveryAttemptsByActionId: 'selectActionDeliveryAttemptsByActionId',
   selectActionsByTransactionId: 'selectActionsByTransactionId',
   selectActionsById: 'selectActionsById',
@@ -35,22 +35,22 @@ export const remoteSyncStatements = {
   selectDesiredProjectionsByEntityIdAndSourceSystemId: 'selectDesiredProjectionsByEntityIdAndSourceSystemId',
   selectDesiredProjectionsByEntityIdAndInternalIdForUpdate: 'selectDesiredProjectionsByEntityIdAndInternalIdForUpdate',
   selectMappingsByEntityId: 'selectMappingsByEntityId',
-  selectMappingsByEntityIdAndSystemId7afb: 'selectMappingsByEntityIdAndSystemId7afb',
-  selectMappingsByEntityIdAndInternalIdde19: 'selectMappingsByEntityIdAndInternalIdde19',
-  selectMappingsByEntityIdAndSystemIdForUpdate165c: 'selectMappingsByEntityIdAndSystemIdForUpdate165c',
-  selectMappingsByEntityIdAndSystemIdForUpdate9e72: 'selectMappingsByEntityIdAndSystemIdForUpdate9e72',
-  selectMappingsByEntityIdAndSystemIde9cd: 'selectMappingsByEntityIdAndSystemIde9cd',
-  selectMappingsByEntityIdAndInternalId376c: 'selectMappingsByEntityIdAndInternalId376c',
+  selectCanonicalIdentity: 'selectCanonicalIdentity',
+  selectActiveIdentityMapping: 'selectActiveIdentityMapping',
+  lockUnresolvedIdentityMapping: 'lockUnresolvedIdentityMapping',
+  lockMappedIdentity: 'lockMappedIdentity',
+  selectOtherMappedExternalRecord: 'selectOtherMappedExternalRecord',
+  selectMappedTargetState: 'selectMappedTargetState',
   selectPollingRunsByIdForUpdate: 'selectPollingRunsByIdForUpdate',
-  selectPollingRunsBySystemIdAndEntityId133d: 'selectPollingRunsBySystemIdAndEntityId133d',
-  selectPollingRunsBySystemIdAndEntityIdb9a8: 'selectPollingRunsBySystemIdAndEntityIdb9a8',
+  selectLatestCompletePollingRun: 'selectLatestCompletePollingRun',
+  selectCompletedPollingRun: 'selectCompletedPollingRun',
   selectPollingRunsByIdAndSystemIdForUpdate: 'selectPollingRunsByIdAndSystemIdForUpdate',
-  selectPollingRunsBySystemIdAndEntityIdd119: 'selectPollingRunsBySystemIdAndEntityIdd119',
-  selectPollingRunsByIdAndSyncRunId62ef: 'selectPollingRunsByIdAndSyncRunId62ef',
-  selectPollingRunsByIdAndSyncRunIdb57f: 'selectPollingRunsByIdAndSyncRunIdb57f',
+  selectLatestSyncLogs: 'selectLatestSyncLogs',
+  selectSuccessfulPollingRunForSync: 'selectSuccessfulPollingRunForSync',
+  selectPollingRunForReconciliation: 'selectPollingRunForReconciliation',
   selectPollingRunsById: 'selectPollingRunsById',
-  selectPollingRunsBySystemIdAndEntityId0c0e: 'selectPollingRunsBySystemIdAndEntityId0c0e',
-  selectPollingRunsBySystemIdAndEntityIde68f: 'selectPollingRunsBySystemIdAndEntityIde68f',
+  selectLatestPollingStatus: 'selectLatestPollingStatus',
+  selectCompletedPollingRunForSync: 'selectCompletedPollingRunForSync',
   selectPollingRunsByIdAndSystemId: 'selectPollingRunsByIdAndSystemId',
   selectReconciliationRunsById: 'selectReconciliationRunsById',
   selectReconciliationRunsBySyncRunIdAndId: 'selectReconciliationRunsBySyncRunIdAndId',
@@ -58,77 +58,77 @@ export const remoteSyncStatements = {
   selectSyncBootstrapOutcomesByBootstrapRunIdAndSystemId: 'selectSyncBootstrapOutcomesByBootstrapRunIdAndSystemId',
   selectSyncBootstrapOutcomesByBootstrapRunIdAndExternalIdForUpdate: 'selectSyncBootstrapOutcomesByBootstrapRunIdAndExternalIdForUpdate',
   selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate: 'selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate',
-  selectSyncBootstrapReviewCasesByBootstrapRunId3a59: 'selectSyncBootstrapReviewCasesByBootstrapRunId3a59',
-  selectSyncBootstrapReviewCasesByBootstrapRunId1100: 'selectSyncBootstrapReviewCasesByBootstrapRunId1100',
+  selectOpenBootstrapReviewCase: 'selectOpenBootstrapReviewCase',
+  selectBootstrapInspectionReviewCases: 'selectBootstrapInspectionReviewCases',
   selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate: 'selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate',
-  selectSyncBootstrapReviewCasesByBootstrapRunId606f: 'selectSyncBootstrapReviewCasesByBootstrapRunId606f',
-  selectSyncBootstrapRunsByProcessName3133: 'selectSyncBootstrapRunsByProcessName3133',
+  selectBootstrapReviewDecisions: 'selectBootstrapReviewDecisions',
+  selectSuccessfulBootstrapRun: 'selectSuccessfulBootstrapRun',
   selectSyncBootstrapRunsByProcessNameForUpdate: 'selectSyncBootstrapRunsByProcessNameForUpdate',
-  selectSyncBootstrapRunsById7bfb: 'selectSyncBootstrapRunsById7bfb',
-  selectSyncBootstrapRunsByIda57c: 'selectSyncBootstrapRunsByIda57c',
-  selectSyncBootstrapRunsByProcessName448d: 'selectSyncBootstrapRunsByProcessName448d',
-  selectSyncBootstrapRunsById021a: 'selectSyncBootstrapRunsById021a',
-  selectSyncBootstrapRunsByProcessName5f05: 'selectSyncBootstrapRunsByProcessName5f05',
-  selectSyncBootstrapRunsByProcessName3c82: 'selectSyncBootstrapRunsByProcessName3c82',
-  selectSyncBootstrapRunsByProcessNamee228: 'selectSyncBootstrapRunsByProcessNamee228',
+  selectBootstrapActivationEvidence: 'selectBootstrapActivationEvidence',
+  selectBootstrapRunById: 'selectBootstrapRunById',
+  selectLatestBootstrapRunId: 'selectLatestBootstrapRunId',
+  selectBootstrapSnapshots: 'selectBootstrapSnapshots',
+  selectLatestBootstrapStatus: 'selectLatestBootstrapStatus',
+  selectLatestBootstrapSummary: 'selectLatestBootstrapSummary',
+  selectLatestBootstrapRun: 'selectLatestBootstrapRun',
   selectSyncLogsByPollingRunId: 'selectSyncLogsByPollingRunId',
-  selectSyncLogsByPollingRunIdAndSystemId1757: 'selectSyncLogsByPollingRunIdAndSystemId1757',
-  selectSyncLogsByPollingRunIdAndSystemIddd75: 'selectSyncLogsByPollingRunIdAndSystemIddd75',
-  selectSyncLogsByPollingRunIdAndSystemIdc4ce: 'selectSyncLogsByPollingRunIdAndSystemIdc4ce',
+  selectSyncLogsForPollingRun: 'selectSyncLogsForPollingRun',
+  selectBootstrapActivationLogs: 'selectBootstrapActivationLogs',
+  selectBootstrapActivationProjections: 'selectBootstrapActivationProjections',
   selectSyncLogsBySyncRunIdAndTransactionId: 'selectSyncLogsBySyncRunIdAndTransactionId',
   selectSyncRunsByTriggerIdAndPhase: 'selectSyncRunsByTriggerIdAndPhase',
   selectSyncRunsByIdForUpdate: 'selectSyncRunsByIdForUpdate',
   selectSyncRunsByProcessNameAndScheduledOccurrenceAt: 'selectSyncRunsByProcessNameAndScheduledOccurrenceAt',
-  selectSyncSchedulesByProcessNameForUpdatee6e3: 'selectSyncSchedulesByProcessNameForUpdatee6e3',
-  selectSyncSchedulesByProcessNamef958: 'selectSyncSchedulesByProcessNamef958',
-  selectSyncSchedulesByProcessNameForUpdate237b: 'selectSyncSchedulesByProcessNameForUpdate237b',
-  selectSyncSchedulesByProcessNameForUpdate0c0c: 'selectSyncSchedulesByProcessNameForUpdate0c0c',
-  selectSyncSchedulesByProcessNamea9e5: 'selectSyncSchedulesByProcessNamea9e5',
-  selectSyncSchedulesByProcessNameb06b: 'selectSyncSchedulesByProcessNameb06b',
-  selectSyncSchedulesByProcessNameed03: 'selectSyncSchedulesByProcessNameed03',
-  selectSyncSchedulesByProcessNameForUpdate3b1a: 'selectSyncSchedulesByProcessNameForUpdate3b1a',
-  selectTriggersById8b5b: 'selectTriggersById8b5b',
-  selectTriggersByIdee2b: 'selectTriggersByIdee2b',
-  selectTriggersById88f2: 'selectTriggersById88f2',
+  lockEffectiveScheduleEnabled: 'lockEffectiveScheduleEnabled',
+  selectScheduleInspectionState: 'selectScheduleInspectionState',
+  lockBootstrapScheduleIntent: 'lockBootstrapScheduleIntent',
+  lockSyncSchedule: 'lockSyncSchedule',
+  selectBootstrapPolicy: 'selectBootstrapPolicy',
+  selectEffectiveScheduleEnabled: 'selectEffectiveScheduleEnabled',
+  selectSyncSchedule: 'selectSyncSchedule',
+  lockSyncSchedulePresence: 'lockSyncSchedulePresence',
+  selectTriggerDeliverySummary: 'selectTriggerDeliverySummary',
+  selectBootstrapActivationActionCounts: 'selectBootstrapActivationActionCounts',
+  selectSyncProcessPayload: 'selectSyncProcessPayload',
   updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId: 'updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId',
   updateActionsSetDesireEntityIdByTransactionIdAndActionIndex: 'updateActionsSetDesireEntityIdByTransactionIdAndActionIndex',
-  updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdd8ca: 'updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdd8ca',
-  updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemId0c23: 'updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemId0c23',
-  updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdb3c3: 'updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdb3c3',
+  advanceDesireObservation: 'advanceDesireObservation',
+  backfillDesireObservationInternalId: 'backfillDesireObservationInternalId',
+  supersedeDesireObservationInternalId: 'supersedeDesireObservationInternalId',
   updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId: 'updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId',
   updateMappingsSetStateById: 'updateMappingsSetStateById',
   updateMappingsSetStateByEntityIdAndInternalId: 'updateMappingsSetStateByEntityIdAndInternalId',
-  updateMappingsSetStateByEntityIdAndSystemId7207: 'updateMappingsSetStateByEntityIdAndSystemId7207',
-  updateMappingsSetStateByEntityIdAndSystemId2259: 'updateMappingsSetStateByEntityIdAndSystemId2259',
+  archiveUnpresentedMappings: 'archiveUnpresentedMappings',
+  archiveSupersededMappings: 'archiveSupersededMappings',
   updatePollingRunsSetRecordCountById: 'updatePollingRunsSetRecordCountById',
   updatePollingRunsSetStatusById: 'updatePollingRunsSetStatusById',
-  updateReconciliationRunsSetCompletedAtById0993: 'updateReconciliationRunsSetCompletedAtById0993',
-  updateReconciliationRunsSetCompletedAtById9506: 'updateReconciliationRunsSetCompletedAtById9506',
+  completeReconciliationRunResult: 'completeReconciliationRunResult',
+  failReconciliationRun: 'failReconciliationRun',
   updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId: 'updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId',
   updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId: 'updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId',
-  updateSyncBootstrapReviewCasesSetStateById5cb9: 'updateSyncBootstrapReviewCasesSetStateById5cb9',
-  updateSyncBootstrapReviewCasesSetStateById05cd: 'updateSyncBootstrapReviewCasesSetStateById05cd',
-  updateSyncBootstrapRunsSetDeliveryStatusByIdddd7: 'updateSyncBootstrapRunsSetDeliveryStatusByIdddd7',
-  updateSyncBootstrapRunsSetStatusById6287: 'updateSyncBootstrapRunsSetStatusById6287',
-  updateSyncBootstrapRunsSetDeliveryStatusById098d: 'updateSyncBootstrapRunsSetDeliveryStatusById098d',
-  updateSyncBootstrapRunsSetStatusById9e4d: 'updateSyncBootstrapRunsSetStatusById9e4d',
-  updateSyncBootstrapRunsSetStatusById9dcc: 'updateSyncBootstrapRunsSetStatusById9dcc',
-  updateSyncBootstrapRunsSetStatusById58a8: 'updateSyncBootstrapRunsSetStatusById58a8',
+  classifyBootstrapTargetOnly: 'classifyBootstrapTargetOnly',
+  recordBootstrapPairingDecision: 'recordBootstrapPairingDecision',
+  updateBootstrapDeliveryStatus: 'updateBootstrapDeliveryStatus',
+  startBootstrapRun: 'startBootstrapRun',
+  resetBootstrapDeliveryError: 'resetBootstrapDeliveryError',
+  failBootstrapRun: 'failBootstrapRun',
+  advanceBootstrapRunPhase: 'advanceBootstrapRunPhase',
+  activateBootstrapRun: 'activateBootstrapRun',
   updateSyncBootstrapRunsSetSourcePollingRunIdById: 'updateSyncBootstrapRunsSetSourcePollingRunIdById',
   updateSyncLogsSetReconciliationStateById: 'updateSyncLogsSetReconciliationStateById',
   updateSyncRunsSetPhaseByIdAndLeaseOwner: 'updateSyncRunsSetPhaseByIdAndLeaseOwner',
   updateSyncRunsSetPhaseById: 'updateSyncRunsSetPhaseById',
   updateSyncRunsSetPhaseByTriggerId: 'updateSyncRunsSetPhaseByTriggerId',
-  updateSyncSchedulesSetEnabledByProcessNamefc67: 'updateSyncSchedulesSetEnabledByProcessNamefc67',
-  updateSyncSchedulesSetEnabledByProcessNamee71e: 'updateSyncSchedulesSetEnabledByProcessNamee71e',
+  disableSyncScheduleForBootstrap: 'disableSyncScheduleForBootstrap',
+  restoreSyncScheduleAfterBootstrap: 'restoreSyncScheduleAfterBootstrap',
   updateSyncSchedulesSetActiveRunIdByActiveRunIdAndTriggerId: 'updateSyncSchedulesSetActiveRunIdByActiveRunIdAndTriggerId',
   updateSyncSchedulesSetRecurrenceByProcessName: 'updateSyncSchedulesSetRecurrenceByProcessName',
   updateSyncSchedulesSetActiveRunIdByProcessName: 'updateSyncSchedulesSetActiveRunIdByProcessName',
   updateSyncSchedulesSetBootstrapWasEnabledByProcessName: 'updateSyncSchedulesSetBootstrapWasEnabledByProcessName',
   updateSyncSchedulesSetNextDueAtByProcessName: 'updateSyncSchedulesSetNextDueAtByProcessName',
-  updateTriggersSetStatusByIde66b: 'updateTriggersSetStatusByIde66b',
+  updateTriggerStatusFromActionResult: 'updateTriggerStatusFromActionResult',
   updateTriggersSetRawPayloadById: 'updateTriggersSetRawPayloadById',
-  updateTriggersSetStatusById9440: 'updateTriggersSetStatusById9440',
+  completeBootstrapActivationTrigger: 'completeBootstrapActivationTrigger',
   selectActiveReconciliationMapping: 'selectActiveReconciliationMapping',
   selectSpecificReconciliationMapping: 'selectSpecificReconciliationMapping',
   updateDesiredProjectionsSetSourcePresentByEntityIdAndSourceSystemId: 'updateDesiredProjectionsSetSourcePresentByEntityIdAndSourceSystemId',
@@ -159,7 +159,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
       DELETE FROM sync_bootstrap_outcomes WHERE bootstrap_run_id = ?
     `,
   deleteSyncLogsByPollingRunId: `DELETE FROM sync_logs WHERE polling_run_id = ?`,
-  insertActionsOnConflict0ae5: `
+  upsertBootstrapActivationAction: `
         INSERT INTO actions (
           id, transaction_id, action_index, target_system,
           transformed_payload, status, idempotency_key, operation,
@@ -174,7 +174,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           mapping_intent = excluded.mapping_intent,
           dependency_action_indexes = excluded.dependency_action_indexes
       `,
-  insertActionsOnConflict9c5d: `
+  upsertSyncAction: `
           INSERT INTO actions (
             id, transaction_id, action_index, target_system,
             transformed_payload, status, idempotency_key, operation,
@@ -229,7 +229,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
       INSERT INTO entities (id, name, zod_schema)
       VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING
     `,
-  insertMappingsOnConflict309e: `
+  upsertReconciliationMapping: `
         INSERT INTO mappings (
           id, entity_id, system_id, internal_id, external_id,
           identifier, state
@@ -242,7 +242,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           END,
           updated_at = CURRENT_TIMESTAMP
       `,
-  insertMappingsOnConflicte0f1: `
+  upsertMappedIdentity: `
       INSERT INTO mappings (
         id, entity_id, system_id, internal_id, external_id, state
       ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
@@ -256,7 +256,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
       ) VALUES (?, ?, ?, 0, 'RUNNING')
       ON CONFLICT(id) DO NOTHING
     `,
-  insertReconciliationRunsOnConflict00b8: `
+  completeReconciliationRun: `
         INSERT INTO reconciliation_runs (
           id, source_system_id, target_system_id, entity_id,
           matched_count, unmapped_count, pending_manual_review_count,
@@ -276,7 +276,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
         id, source_system_id, target_system_id, entity_id
       ) VALUES (?, ?, ?, ?)
     `,
-  insertReconciliationRunsOnConflict0d66: `
+  failIncompleteReconciliationRun: `
         INSERT INTO reconciliation_runs (
           id, source_system_id, target_system_id, entity_id,
           status, completed_at, policy_satisfied, status_message
@@ -360,7 +360,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
       INSERT INTO systems (id, name, type, enabled)
       VALUES (?, ?, ?, 1) ON CONFLICT(id) DO NOTHING
     `,
-  insertTriggersOnConflictc5f2: `
+  recordProcessedSyncTrigger: `
       INSERT INTO triggers (
         id, source_system, event_type, source_id, raw_payload, status
       ) VALUES (?, ?, ?, ?, ?, 'processed')
@@ -373,7 +373,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           status, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
       `,
-  insertTriggersOnConflictd452: `
+  upsertSyncProcessTrigger: `
         INSERT INTO triggers (
           id, source_system, event_type, source_id, raw_payload
         ) VALUES (?, ?, ?, ?, ?)
@@ -437,24 +437,24 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
          WHERE entity_id = ? AND state = 'MAPPED'
          GROUP BY system_id, internal_id HAVING COUNT(*) > 1
        ) AS violations`,
-  selectMappingsByEntityIdAndSystemId7afb: `SELECT internal_id FROM mappings
+  selectCanonicalIdentity: `SELECT internal_id FROM mappings
        WHERE entity_id = ?
          AND system_id IN (?, 'system-' || ?)
          AND external_id = ?
          AND state = 'MAPPED'
        LIMIT 1`,
-  selectMappingsByEntityIdAndInternalIdde19: `SELECT 1 AS present FROM mappings
+  selectActiveIdentityMapping: `SELECT 1 AS present FROM mappings
        WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED' LIMIT 1`,
-  selectMappingsByEntityIdAndSystemIdForUpdate165c: `SELECT id, internal_id FROM mappings
+  lockUnresolvedIdentityMapping: `SELECT id, internal_id FROM mappings
          WHERE entity_id = ? AND system_id = ? AND external_id = ?
            AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED') FOR UPDATE`,
-  selectMappingsByEntityIdAndSystemIdForUpdate9e72: `SELECT internal_id FROM mappings
+  lockMappedIdentity: `SELECT internal_id FROM mappings
          WHERE entity_id = ? AND system_id = ? AND external_id = ?
            AND state = 'MAPPED' FOR UPDATE`,
-  selectMappingsByEntityIdAndSystemIde9cd: `SELECT 1 AS present FROM mappings
+  selectOtherMappedExternalRecord: `SELECT 1 AS present FROM mappings
        WHERE entity_id = ? AND system_id = ? AND internal_id = ?
          AND external_id != ? AND state = 'MAPPED' LIMIT 1`,
-  selectMappingsByEntityIdAndInternalId376c: `SELECT mappings.external_id,
+  selectMappedTargetState: `SELECT mappings.external_id,
               desired_projections.delivered_projection
        FROM mappings LEFT JOIN desired_projections
          ON desired_projections.entity_id = mappings.entity_id
@@ -465,16 +465,16 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        LIMIT 1`,
   selectPollingRunsByIdForUpdate: `SELECT id, completed_at FROM polling_runs
        WHERE id IN (?, ?) AND status = 'SUCCESS' FOR UPDATE`,
-  selectPollingRunsBySystemIdAndEntityId133d: `SELECT id FROM polling_runs
+  selectLatestCompletePollingRun: `SELECT id FROM polling_runs
        WHERE system_id = ? AND entity_id = ? AND status = 'SUCCESS'
        ORDER BY completed_at DESC, started_at DESC, id DESC LIMIT 1`,
-  selectPollingRunsBySystemIdAndEntityIdb9a8: `SELECT id, record_count FROM polling_runs
+  selectCompletedPollingRun: `SELECT id, record_count FROM polling_runs
        WHERE system_id = ? AND entity_id = ? AND sync_run_id = ?
          AND status = 'SUCCESS' LIMIT 1`,
   selectPollingRunsByIdAndSystemIdForUpdate: `SELECT 1 AS present FROM polling_runs
            WHERE id = ? AND system_id = ? AND entity_id = ?
              AND status = 'RUNNING' FOR UPDATE`,
-  selectPollingRunsBySystemIdAndEntityIdd119: `WITH latest_poll AS (
+  selectLatestSyncLogs: `WITH latest_poll AS (
          SELECT id FROM polling_runs
          WHERE system_id = ? AND entity_id = ? AND status = 'SUCCESS'
          ORDER BY completed_at DESC, started_at DESC, id DESC LIMIT 1
@@ -484,19 +484,19 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM sync_logs
        WHERE polling_run_id = (SELECT id FROM latest_poll)
        ORDER BY external_id`,
-  selectPollingRunsByIdAndSyncRunId62ef: `SELECT id
+  selectSuccessfulPollingRunForSync: `SELECT id
        FROM polling_runs
        WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
        LIMIT 1`,
-  selectPollingRunsByIdAndSyncRunIdb57f: `SELECT status FROM polling_runs
+  selectPollingRunForReconciliation: `SELECT status FROM polling_runs
            WHERE id = ? AND sync_run_id = ?
              AND system_id = ? AND entity_id = ?`,
   selectPollingRunsById: `SELECT id, status, completed_at, record_count, error_message
        FROM polling_runs WHERE id = ?`,
-  selectPollingRunsBySystemIdAndEntityId0c0e: `SELECT status FROM polling_runs
+  selectLatestPollingStatus: `SELECT status FROM polling_runs
            WHERE system_id = ? AND entity_id = ?
            ORDER BY started_at DESC, id DESC LIMIT 1`,
-  selectPollingRunsBySystemIdAndEntityIde68f: `SELECT id FROM polling_runs
+  selectCompletedPollingRunForSync: `SELECT id FROM polling_runs
            WHERE system_id = ? AND entity_id = ? AND sync_run_id = ?
              AND status = 'SUCCESS' LIMIT 1`,
   selectPollingRunsByIdAndSystemId: `SELECT 1 AS present FROM polling_runs
@@ -533,10 +533,10 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ? AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' FOR UPDATE`,
-  selectSyncBootstrapReviewCasesByBootstrapRunId3a59: `SELECT 1 AS present FROM sync_bootstrap_review_cases
+  selectOpenBootstrapReviewCase: `SELECT 1 AS present FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ? AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' AND state = 'OPEN' LIMIT 1`,
-  selectSyncBootstrapReviewCasesByBootstrapRunId1100: `SELECT id, bootstrap_run_id, system_id, external_id, reason,
+  selectBootstrapInspectionReviewCases: `SELECT id, bootstrap_run_id, system_id, external_id, reason,
               outcome, state, candidate_ids, snapshot_status, proposal
        FROM sync_bootstrap_review_cases
       WHERE bootstrap_run_id = ? ORDER BY id`,
@@ -544,47 +544,47 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        WHERE bootstrap_run_id = ? AND system_id = ? AND external_id = ?
          AND outcome = 'UNMANAGED' AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' FOR UPDATE`,
-  selectSyncBootstrapReviewCasesByBootstrapRunId606f: `SELECT system_id, external_id, evidence, proposal, decision,
+  selectBootstrapReviewDecisions: `SELECT system_id, external_id, evidence, proposal, decision,
               decision_reason, reviewer, decided_at,
               approved_source_polling_run_id,
               approved_target_polling_run_id, approval_valid
        FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ?`,
-  selectSyncBootstrapRunsByProcessName3133: `SELECT 1 AS present FROM sync_bootstrap_runs
+  selectSuccessfulBootstrapRun: `SELECT 1 AS present FROM sync_bootstrap_runs
        WHERE process_name = ? AND status = 'SUCCESS' LIMIT 1`,
   selectSyncBootstrapRunsByProcessNameForUpdate: `SELECT * FROM sync_bootstrap_runs
            WHERE process_name = ?
            ORDER BY started_at DESC, id DESC LIMIT 1 FOR UPDATE`,
-  selectSyncBootstrapRunsById7bfb: `SELECT source_system_id, target_system_id, entity_id,
+  selectBootstrapActivationEvidence: `SELECT source_system_id, target_system_id, entity_id,
               source_polling_run_id, target_polling_run_id
        FROM sync_bootstrap_runs WHERE id = ?`,
-  selectSyncBootstrapRunsByIda57c: `SELECT * FROM sync_bootstrap_runs WHERE id = ?`,
-  selectSyncBootstrapRunsByProcessName448d: `SELECT id FROM sync_bootstrap_runs WHERE process_name = ?
+  selectBootstrapRunById: `SELECT * FROM sync_bootstrap_runs WHERE id = ?`,
+  selectLatestBootstrapRunId: `SELECT id FROM sync_bootstrap_runs WHERE process_name = ?
        ORDER BY started_at DESC, id DESC LIMIT 1`,
-  selectSyncBootstrapRunsById021a: `SELECT source_polling_run_id, target_polling_run_id
+  selectBootstrapSnapshots: `SELECT source_polling_run_id, target_polling_run_id
        FROM sync_bootstrap_runs
        WHERE id = ? AND source_polling_run_id IS NOT NULL
          AND target_polling_run_id IS NOT NULL`,
-  selectSyncBootstrapRunsByProcessName5f05: `SELECT status FROM sync_bootstrap_runs WHERE process_name = ?
+  selectLatestBootstrapStatus: `SELECT status FROM sync_bootstrap_runs WHERE process_name = ?
        ORDER BY started_at DESC, id DESC LIMIT 1`,
-  selectSyncBootstrapRunsByProcessName3c82: `SELECT id, sync_run_id, status FROM sync_bootstrap_runs
+  selectLatestBootstrapSummary: `SELECT id, sync_run_id, status FROM sync_bootstrap_runs
        WHERE process_name = ?
        ORDER BY started_at DESC, id DESC LIMIT 1`,
-  selectSyncBootstrapRunsByProcessNamee228: `SELECT * FROM sync_bootstrap_runs
+  selectLatestBootstrapRun: `SELECT * FROM sync_bootstrap_runs
            WHERE process_name = ?
            ORDER BY started_at DESC, id DESC LIMIT 1`,
   selectSyncLogsByPollingRunId: `SELECT id, system_id, external_id, identity_projection,
               transfer_projection, polling_run_id
        FROM sync_logs WHERE polling_run_id IN (?, ?)`,
-  selectSyncLogsByPollingRunIdAndSystemId1757: `SELECT id, system_id, external_id, identifier, payload,
+  selectSyncLogsForPollingRun: `SELECT id, system_id, external_id, identifier, payload,
               transfer_projection, observation_metadata, polling_run_id
        FROM sync_logs
        WHERE polling_run_id = ? AND system_id = ? AND entity_id = ?
        ORDER BY external_id`,
-  selectSyncLogsByPollingRunIdAndSystemIddd75: `SELECT external_id, payload, transfer_projection
+  selectBootstrapActivationLogs: `SELECT external_id, payload, transfer_projection
        FROM sync_logs WHERE polling_run_id = ? AND system_id = ?
          AND entity_id = ?`,
-  selectSyncLogsByPollingRunIdAndSystemIdc4ce: `SELECT external_id, transfer_projection
+  selectBootstrapActivationProjections: `SELECT external_id, transfer_projection
        FROM sync_logs WHERE polling_run_id = ? AND system_id = ?
          AND entity_id = ?`,
   selectSyncLogsBySyncRunIdAndTransactionId: `SELECT EXISTS (
@@ -605,30 +605,30 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
      FOR UPDATE`,
   selectSyncRunsByProcessNameAndScheduledOccurrenceAt: `SELECT id FROM sync_runs
          WHERE process_name = ? AND scheduled_occurrence_at = ?`,
-  selectSyncSchedulesByProcessNameForUpdatee6e3: `SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
+  lockEffectiveScheduleEnabled: `SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
            FROM sync_schedules WHERE process_name = ? FOR UPDATE`,
-  selectSyncSchedulesByProcessNamef958: `SELECT enabled, next_due_at FROM sync_schedules
+  selectScheduleInspectionState: `SELECT enabled, next_due_at FROM sync_schedules
        WHERE process_name = ?`,
-  selectSyncSchedulesByProcessNameForUpdate237b: `SELECT bootstrap_was_enabled, enabled FROM sync_schedules
+  lockBootstrapScheduleIntent: `SELECT bootstrap_was_enabled, enabled FROM sync_schedules
        WHERE process_name = ? FOR UPDATE`,
-  selectSyncSchedulesByProcessNameForUpdate0c0c: `SELECT * FROM sync_schedules
+  lockSyncSchedule: `SELECT * FROM sync_schedules
          WHERE process_name = ? FOR UPDATE`,
-  selectSyncSchedulesByProcessNamea9e5: `SELECT bootstrap_policy FROM sync_schedules WHERE process_name = ?`,
-  selectSyncSchedulesByProcessNameb06b: `SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
+  selectBootstrapPolicy: `SELECT bootstrap_policy FROM sync_schedules WHERE process_name = ?`,
+  selectEffectiveScheduleEnabled: `SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
              FROM sync_schedules WHERE process_name = ?`,
-  selectSyncSchedulesByProcessNameed03: `SELECT * FROM sync_schedules WHERE process_name = ?`,
-  selectSyncSchedulesByProcessNameForUpdate3b1a: `SELECT process_name
+  selectSyncSchedule: `SELECT * FROM sync_schedules WHERE process_name = ?`,
+  lockSyncSchedulePresence: `SELECT process_name
        FROM sync_schedules
        WHERE process_name = ?
        FOR UPDATE`,
-  selectTriggersById8b5b: `SELECT triggers.status AS trigger_status,
+  selectTriggerDeliverySummary: `SELECT triggers.status AS trigger_status,
                 COUNT(actions.id) AS action_count,
                 SUM(CASE WHEN actions.status IN ('PENDING', 'PROCESSING')
                          THEN 1 ELSE 0 END) AS pending
          FROM triggers LEFT JOIN actions
            ON actions.transaction_id = triggers.id
          WHERE triggers.id = ? GROUP BY triggers.id`,
-  selectTriggersByIdee2b: `SELECT triggers.id, COUNT(actions.id) AS action_count,
+  selectBootstrapActivationActionCounts: `SELECT triggers.id, COUNT(actions.id) AS action_count,
               COALESCE(SUM(CASE WHEN actions.status = 'PENDING'
                                THEN 1 ELSE 0 END), 0) AS pending_count,
               COALESCE(SUM(CASE WHEN actions.status = 'PROCESSING'
@@ -640,7 +640,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM triggers LEFT JOIN actions
          ON actions.transaction_id = triggers.id
        WHERE triggers.id = ? GROUP BY triggers.id`,
-  selectTriggersById88f2: `SELECT raw_payload FROM triggers WHERE id = ?`,
+  selectSyncProcessPayload: `SELECT raw_payload FROM triggers WHERE id = ?`,
   updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId: `
           UPDATE actions
           SET status = 'SUPERSEDED',
@@ -662,7 +662,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           desire_target_system_id = ?, desire_generation = ?
       WHERE transaction_id = ? AND action_index = ?
     `,
-  updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdd8ca: `
+  advanceDesireObservation: `
         UPDATE desire_observations
         SET internal_id = COALESCE(?, internal_id), source_version_kind = ?,
             source_version = ?, observed_at = ?, complete_snapshot = ?,
@@ -670,13 +670,13 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
         WHERE entity_id = ? AND source_system_id = ?
           AND source_external_id = ? AND target_system_id = ?
       `,
-  updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemId0c23: `
+  backfillDesireObservationInternalId: `
               UPDATE desire_observations SET internal_id = ?,
                 updated_at = CURRENT_TIMESTAMP
               WHERE entity_id = ? AND source_system_id = ?
                 AND source_external_id = ? AND target_system_id = ?
             `,
-  updateDesireObservationsSetInternalIdByEntityIdAndSourceSystemIdb3c3: `
+  supersedeDesireObservationInternalId: `
         UPDATE desire_observations SET internal_id = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE entity_id = ? AND source_system_id = ?
@@ -702,12 +702,12 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
         WHERE entity_id = ? AND internal_id = ? AND system_id = ?
           AND external_id = ? AND state = 'MAPPED'
       `,
-  updateMappingsSetStateByEntityIdAndSystemId7207: `
+  archiveUnpresentedMappings: `
         UPDATE mappings SET state = 'ARCHIVED',
           updated_at = CURRENT_TIMESTAMP
         WHERE entity_id = ? AND system_id = ? AND state != 'ARCHIVED'
       `,
-  updateMappingsSetStateByEntityIdAndSystemId2259: `
+  archiveSupersededMappings: `
       UPDATE mappings SET state = 'ARCHIVED',
         updated_at = CURRENT_TIMESTAMP
       WHERE entity_id = ? AND system_id = ? AND state = 'MAPPED'
@@ -725,14 +725,14 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
               completed_at = CURRENT_TIMESTAMP
           WHERE id = ?
         `,
-  updateReconciliationRunsSetCompletedAtById0993: `
+  completeReconciliationRunResult: `
       UPDATE reconciliation_runs
       SET completed_at = CURRENT_TIMESTAMP, matched_count = ?,
           unmapped_count = ?, pending_manual_review_count = ?,
           status = ?, policy_satisfied = ?, status_message = ?
       WHERE id = ?
     `,
-  updateReconciliationRunsSetCompletedAtById9506: `
+  failReconciliationRun: `
           UPDATE reconciliation_runs
           SET completed_at = CURRENT_TIMESTAMP, status = 'PARTIAL',
               policy_satisfied = 0, status_message = ?
@@ -750,7 +750,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           updated_at = CURRENT_TIMESTAMP
       WHERE bootstrap_run_id = ?
     `,
-  updateSyncBootstrapReviewCasesSetStateById5cb9: `
+  classifyBootstrapTargetOnly: `
       UPDATE sync_bootstrap_review_cases
       SET state = 'RESOLVED', decision = 'CLASSIFY_TARGET_ONLY',
           decision_reason = ?, reviewer = ?, decided_at = CURRENT_TIMESTAMP,
@@ -760,7 +760,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `,
-  updateSyncBootstrapReviewCasesSetStateById05cd: `
+  recordBootstrapPairingDecision: `
         UPDATE sync_bootstrap_review_cases
         SET state = ?, decision = ?, decision_reason = ?, reviewer = ?,
             decided_at = CURRENT_TIMESTAMP,
@@ -769,31 +769,31 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
             approval_valid = ?, proposal = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `,
-  updateSyncBootstrapRunsSetDeliveryStatusByIdddd7: `
+  updateBootstrapDeliveryStatus: `
           UPDATE sync_bootstrap_runs
           SET delivery_status = ?
           WHERE id = ?
         `,
-  updateSyncBootstrapRunsSetStatusById6287: `
+  startBootstrapRun: `
           UPDATE sync_bootstrap_runs SET status = 'BOOTSTRAPPING'
           WHERE id = ? AND status = 'AWAITING_START'
         `,
-  updateSyncBootstrapRunsSetDeliveryStatusById098d: `
+  resetBootstrapDeliveryError: `
       UPDATE sync_bootstrap_runs
       SET delivery_status = ?, delivery_error = NULL
       WHERE id = ?
     `,
-  updateSyncBootstrapRunsSetStatusById9e4d: `
+  failBootstrapRun: `
           UPDATE sync_bootstrap_runs SET status = 'FAILED',
             error_message = ?, completed_at = CURRENT_TIMESTAMP
           WHERE id = ?
         `,
-  updateSyncBootstrapRunsSetStatusById9dcc: `
+  advanceBootstrapRunPhase: `
       UPDATE sync_bootstrap_runs
       SET status = ?
       WHERE id = ? AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
     `,
-  updateSyncBootstrapRunsSetStatusById58a8: `
+  activateBootstrapRun: `
       UPDATE sync_bootstrap_runs
       SET status = 'SUCCESS', activated_by = ?, activation_reason = ?,
           activated_source_polling_run_id = ?,
@@ -835,11 +835,11 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           lease_expires_at = NULL
       WHERE trigger_id = ?
     `,
-  updateSyncSchedulesSetEnabledByProcessNamefc67: `
+  disableSyncScheduleForBootstrap: `
           UPDATE sync_schedules SET enabled = 0,
             updated_at = CURRENT_TIMESTAMP WHERE process_name = ?
         `,
-  updateSyncSchedulesSetEnabledByProcessNamee71e: `
+  restoreSyncScheduleAfterBootstrap: `
         UPDATE sync_schedules
         SET enabled = ?, bootstrap_was_enabled = NULL,
             updated_at = CURRENT_TIMESTAMP
@@ -878,13 +878,13 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           SET next_due_at = ?, updated_at = CURRENT_TIMESTAMP
           WHERE process_name = ?
         `,
-  updateTriggersSetStatusByIde66b: `
+  updateTriggerStatusFromActionResult: `
           UPDATE triggers SET status = ? WHERE id = ?
         `,
   updateTriggersSetRawPayloadById: `
         UPDATE triggers SET raw_payload = ? WHERE id = ?
       `,
-  updateTriggersSetStatusById9440: `
+  completeBootstrapActivationTrigger: `
         UPDATE triggers
         SET status = 'processed'
         WHERE id = ?
