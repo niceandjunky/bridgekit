@@ -1005,6 +1005,29 @@ describe('Bootstrap CLI', () => {
         'Unresolved cases still require individual review before activation.',
       );
 
+      const unexpectedConfirm = createIo();
+      expect(await runBootstrapCli([
+        'approve-all',
+        '--bootstrap-run-id',
+        'cli-approve-all',
+        '--source-snapshot-id',
+        'poll-source-approve-all',
+        '--target-snapshot-id',
+        'poll-target-approve-all',
+        '--reviewer',
+        'identity-operator',
+        '--reason',
+        'Confirmation is not part of bulk acceptance.',
+        '--confirm',
+        '--json',
+      ], cliEnv(databasePath), unexpectedConfirm.io)).toBe(1);
+      expect(JSON.parse(unexpectedConfirm.stderr[0] ?? '{}')).toMatchObject({
+        ok: false,
+        command: 'bootstrap approve-all',
+        failure: 'INVALID_COMMAND',
+        error: expect.stringContaining('does not accept --confirm'),
+      });
+
       const repeated = createIo();
       expect(await runBootstrapCli([
         'approve-all',

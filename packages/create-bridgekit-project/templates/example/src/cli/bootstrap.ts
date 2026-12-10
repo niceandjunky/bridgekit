@@ -617,6 +617,16 @@ export async function runSyncCli(
     emitFailure(io, jsonOutput, 'bootstrap apply requires --confirm');
     return 1;
   }
+  if (group === 'bootstrap' && command === 'approve-all' && confirmed) {
+    emitFailure(
+      io,
+      jsonOutput,
+      'bootstrap approve-all does not accept --confirm',
+      commandName,
+      'INVALID_COMMAND',
+    );
+    return 1;
+  }
   if (group === 'bootstrap' &&
       command === 'refresh' &&
       refreshSource === refreshTarget) {
