@@ -558,7 +558,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
         const existing = await selectOne<{ id: string }>(
           database,
-          remoteSyncStatements.selectCompletedPollingRunForSync,
+          remoteSyncStatements.selectPublishedPollingRunForSync,
           [input.system.id, input.entity.id, input.syncRunId],
         );
         if (existing !== undefined) return;
@@ -706,7 +706,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<{ pollingRunId: string; recordCount: number } | undefined> {
     const row = await selectOne<{ id: string; record_count: number }>(
       this.#database,
-      remoteSyncStatements.selectCompletedPollingRun,
+      remoteSyncStatements.selectCompletedPollingRunSummary,
       [systemId, entityId, syncRunId],
     );
     return row === undefined
@@ -3148,7 +3148,7 @@ async function advancePostgresSyncProcess(
   if (input.phase === 'RECONCILING') {
     const polling = await selectOne(
       database,
-      remoteSyncStatements.selectSuccessfulPollingRunForSync,
+      remoteSyncStatements.selectReconciliationPollingPrerequisite,
       [input.pollingRunId ?? '', input.syncRunId],
     );
     if (polling === undefined) {
