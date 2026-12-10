@@ -367,7 +367,11 @@ export class AsyncSyncScheduleService {
       now.getTime() + leaseDurationMs,
     ).toISOString();
     return await this.database.transaction(async (transaction) => {
-      const schedule = await this.loadSchedule(transaction, processName);
+      const schedule = await this.loadSchedule(
+        transaction,
+        processName,
+        this.database.driver === 'postgres',
+      );
       if (
         schedule === undefined ||
         !schedule.enabled ||
@@ -681,6 +685,7 @@ export class AsyncSyncScheduleService {
   private async loadSchedule(
     database: AsyncPersistenceOperation,
     processName: string,
+    lock = false,
   ): Promise<SyncScheduleRegistration | undefined> {
     const row = await this.one<ScheduleRow>(database, `
       SELECT process_name, source_system, event_type, recurrence, time_zone,
@@ -688,6 +693,7 @@ export class AsyncSyncScheduleService {
              active_run_id, revision
       FROM sync_schedules
       WHERE process_name = ?
+      ${lock ? 'FOR UPDATE' : ''}
     `, [processName]);
     return row === undefined ? undefined : this.toRegistration(row);
   }
