@@ -30,12 +30,29 @@ export class ActionOperationRegistry {
   }>();
 
   public register(contract: ActionOperationContract): this {
-    if (!namespacedOperationPattern.test(contract.operation)) {
+    const parsed = serializableActionOperationContractSchema.safeParse(contract);
+    if (!parsed.success) {
       throw new ActionOperationContractError(
-        `INVALID_OPERATION: ${contract.operation} must be namespaced`,
+        `INVALID_CONTRACT: ${z.prettifyError(parsed.error)}`,
+        contract.operation,
       );
     }
-    return this.add(contract);
+    if (!namespacedOperationPattern.test(parsed.data.operation)) {
+      throw new ActionOperationContractError(
+        `INVALID_OPERATION: ${parsed.data.operation} must be namespaced`,
+      );
+    }
+    try {
+      return this.add(parsed.data);
+    } catch (error) {
+      if (error instanceof ActionOperationContractError) throw error;
+      throw new ActionOperationContractError(
+        `INVALID_CONTRACT: ${parsed.data.operation}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        parsed.data.operation,
+      );
+    }
   }
 
   private add(contract: ActionOperationContract): this {

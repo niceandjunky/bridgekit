@@ -77,10 +77,12 @@ export class EngineLifecycle {
   }
 
   private async startInternal(): Promise<void> {
-    await this.host.initialize();
-    this.initialized = true;
-
     try {
+      await this.host.initialize();
+      this.initialized = true;
+
+      if (this.stopPromise !== undefined) return;
+
       if (this.role === 'workers' || this.role === 'all') {
         await this.host.startWorkers();
       }

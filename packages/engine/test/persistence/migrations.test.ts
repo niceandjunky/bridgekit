@@ -1642,8 +1642,47 @@ describe('Database Migrations', () => {
         version: 1,
         name: 'client-orders',
       });
+      expect(db.prepare(`
+        SELECT COUNT(*) AS count
+        FROM _entity_schema_version
+        WHERE name = 'client-orders'
+      `).get()).toEqual({ count: 1 });
       db.close();
       expect(calls).toEqual(['apply', 'validate', 'validate']);
+    });
+
+    it('records a Client migration adopted from an Engine migration marker', () => {
+      const apply = vi.fn();
+      const contribution = createEntityPersistenceContribution({
+        migrations: [{
+          version: 1,
+          name: 'client-orders',
+          adoptedEngineVersion: 21,
+          apply,
+        }],
+      });
+
+      initializeDatabase(
+        testDbPath,
+        getFixtureRegistry(),
+        contribution,
+      ).close();
+
+      const db = new Database(testDbPath);
+      expect(db.prepare(`
+        SELECT name, version FROM _entity_schema_version
+        WHERE name = 'client-orders'
+      `).all()).toEqual([{
+        name: 'client-orders',
+        version: 1,
+      }]);
+      expect(db.prepare(`
+        SELECT COUNT(*) AS count
+        FROM _entity_schema_version
+        WHERE name = 'client-orders'
+      `).get()).toEqual({ count: 1 });
+      db.close();
+      expect(apply).not.toHaveBeenCalled();
     });
 
     it('rejects a Client Project migration version changed under the same name', () => {
@@ -1677,6 +1716,20 @@ describe('Database Migrations', () => {
       )).toThrow(
         'Migration client-orders is already recorded with version 1, not 2',
       );
+      const db = new Database(testDbPath);
+      expect(db.prepare(`
+        SELECT name, version FROM _entity_schema_version
+        WHERE name = 'client-orders'
+      `).all()).toEqual([{
+        name: 'client-orders',
+        version: 1,
+      }]);
+      expect(db.prepare(`
+        SELECT COUNT(*) AS count
+        FROM _entity_schema_version
+        WHERE name = 'client-orders'
+      `).get()).toEqual({ count: 1 });
+      db.close();
       expect(changed.migrations[0].apply).not.toHaveBeenCalled();
     });
 
