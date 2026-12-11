@@ -10,8 +10,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import os from 'node:os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
 import {
@@ -37,21 +37,25 @@ import {
 import {
   fixtureEntityPersistence,
 } from '../support/fixture-persistence.js';
+import {
+  createOwnedResourceTracker,
+} from '../support/owned-resource-tracker.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const testDbPath = path.join(__dirname, '../../../../.test-data/test-app.db');
+let testDirectory: string;
+let testDbPath: string;
+const ownedConnections = createOwnedResourceTracker();
 
 function initializeDatabase(
   dbPath?: string,
   contractRegistry = getFixtureRegistry(),
   entityPersistence = fixtureEntityPersistence,
 ) {
-  const database = initializeDatabaseWithContribution(
+  const database = ownedConnections.own(initializeDatabaseWithContribution(
     dbPath,
     contractRegistry,
     entityPersistence,
-  );
+  ));
   runEntityPersistenceMigrations(
     database,
     entityPersistence,
@@ -78,21 +82,17 @@ function expectClientMigrationHistory(
 
 describe('Database Migrations', () => {
   beforeEach(() => {
-    // Create test data directory if it doesn't exist
-    const testDataDir = path.dirname(testDbPath);
-    if (!fs.existsSync(testDataDir)) {
-      fs.mkdirSync(testDataDir, { recursive: true });
-    }
-    // Clean up any existing test database
-    if (fs.existsSync(testDbPath)) {
-      fs.unlinkSync(testDbPath);
-    }
+    testDirectory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'bridgekit-migrations-'),
+    );
+    testDbPath = path.join(testDirectory, 'test-app.db');
   });
 
-  afterEach(() => {
-    // Clean up test database
-    if (fs.existsSync(testDbPath)) {
-      fs.unlinkSync(testDbPath);
+  afterEach(async () => {
+    try {
+      await ownedConnections.closeAll();
+    } finally {
+      fs.rmSync(testDirectory, { recursive: true, force: true });
     }
   });
 
@@ -114,10 +114,10 @@ describe('Database Migrations', () => {
     });
 
     it('initializes and exposes the selected SQLite persistence driver', () => {
-      const persistence = initializeAppPersistence({
+      const persistence = ownedConnections.own(initializeAppPersistence({
         driver: 'sqlite',
         connection: testDbPath,
-      });
+      }));
 
       expect(persistence.driver).toBe('sqlite');
       expect(() => persistence.checkHealth()).not.toThrow();
@@ -126,10 +126,10 @@ describe('Database Migrations', () => {
 
     it('exposes the selected SQLite lifecycle through an async session', async () => {
       const persistence = initializeDatabase(testDbPath);
-      const session = await createDatabaseAdapter({
+      const session = ownedConnections.own(await createDatabaseAdapter({
         type: 'sqlite',
         connectionString: testDbPath,
-      });
+      }));
       const asyncPersistence = createAsyncAppPersistence(
         session,
         persistence,
@@ -222,10 +222,10 @@ describe('Database Migrations', () => {
       if (fs.existsSync(asyncPath)) fs.unlinkSync(asyncPath);
       const synchronous = initializeDatabase(testDbPath);
       const compatibilityPersistence = initializeDatabase(asyncPath);
-      const session = await createDatabaseAdapter({
+      const session = ownedConnections.own(await createDatabaseAdapter({
         type: 'sqlite',
         connectionString: asyncPath,
-      });
+      }));
       const asynchronous = createAsyncAppPersistence(
         session,
         compatibilityPersistence,
@@ -294,7 +294,7 @@ describe('Database Migrations', () => {
     it('accepts waiting starts and preserves existing Bootstrap phases', () => {
       const current = initializeDatabase(testDbPath);
       current.close();
-      const legacy = new Database(testDbPath);
+      const legacy = ownedConnections.own(new Database(testDbPath));
       legacy.pragma('foreign_keys = OFF');
       legacy.exec(`
         CREATE TABLE sync_bootstrap_runs_legacy (
@@ -1057,26 +1057,14 @@ describe('Database Migrations', () => {
   });
 
   describe('database file location', () => {
-    it('should create database at the default APP Database location', () => {
-      const dbPath = path.join(__dirname, '../../../.data/app.db');
-      const dataDir = path.dirname(dbPath);
-
-      // Clean up if exists
-      if (fs.existsSync(dbPath)) {
-        fs.unlinkSync(dbPath);
-      }
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
-      }
+    it('creates the database at the requested APP Database location', () => {
+      const dbPath = path.join(testDirectory, 'app.db');
 
       const db = initializeDatabase(dbPath);
 
       expect(fs.existsSync(dbPath)).toBe(true);
 
       db.close();
-
-      // Clean up
-      fs.unlinkSync(dbPath);
     });
   });
 
@@ -1638,7 +1626,7 @@ describe('Database Migrations', () => {
           },
         }],
       });
-      const db = new Database(':memory:');
+      const db = ownedConnections.own(new Database(':memory:'));
       db.exec(`
         CREATE TABLE _schema_version (version INTEGER PRIMARY KEY);
         INSERT INTO _schema_version (version) VALUES (21);
@@ -1665,7 +1653,7 @@ describe('Database Migrations', () => {
           apply,
         }],
       });
-      const db = new Database(':memory:');
+      const db = ownedConnections.own(new Database(':memory:'));
       db.exec(`
         CREATE TABLE _schema_version (version INTEGER PRIMARY KEY);
         INSERT INTO _schema_version (version) VALUES (21);
@@ -1698,7 +1686,7 @@ describe('Database Migrations', () => {
           apply: vi.fn(),
         }],
       });
-      const db = new Database(':memory:');
+      const db = ownedConnections.own(new Database(':memory:'));
       db.exec('CREATE TABLE _schema_version (version INTEGER PRIMARY KEY)');
 
       try {
@@ -1775,7 +1763,7 @@ describe('Database Migrations', () => {
 
       it('fails startup when identity schema drifts from the registry', () => {
         initializeDatabase(testDbPath).close();
-        const raw = new Database(testDbPath);
+        const raw = ownedConnections.own(new Database(testDbPath));
         raw.exec('ALTER TABLE identities ADD COLUMN unexpected TEXT');
         raw.close();
 
@@ -1884,7 +1872,7 @@ describe('Database Migrations', () => {
 
   describe('migration 11: trigger processing claim', () => {
     it('adds processing_started_at to a legacy triggers table and is idempotent', () => {
-      const legacy = new Database(':memory:');
+      const legacy = ownedConnections.own(new Database(':memory:'));
       legacy.exec('CREATE TABLE triggers (id TEXT PRIMARY KEY, status TEXT)');
 
       addTriggerProcessingClaim(legacy);
@@ -1898,7 +1886,7 @@ describe('Database Migrations', () => {
 
   describe('migration 12: authoritative APP storage', () => {
     it('removes shipping metadata while preserving legacy TAR and mapping records', () => {
-      const legacy = new Database(testDbPath);
+      const legacy = ownedConnections.own(new Database(testDbPath));
       legacy.exec(`
         CREATE TABLE _schema_version (
           version INTEGER PRIMARY KEY,
@@ -2026,7 +2014,7 @@ describe('Database Migrations', () => {
   });
 
   it('does not publish legacy Sync Logs without complete Poll Run evidence', () => {
-    const db = new Database(':memory:');
+    const db = ownedConnections.own(new Database(':memory:'));
     db.pragma('foreign_keys = ON');
     db.exec(`
       CREATE TABLE systems (

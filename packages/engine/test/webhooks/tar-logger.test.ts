@@ -41,6 +41,10 @@ describe('TARLogger', () => {
   describe('logTrigger()', () => {
     it('waits for asynchronous Trigger persistence to complete', async () => {
       let releasePersistence: (() => void) | undefined;
+      let markPersistenceEntered: (() => void) | undefined;
+      const persistenceEntered = new Promise<void>((resolve) => {
+        markPersistenceEntered = resolve;
+      });
       const persistenceBlocked = new Promise<void>((resolve) => {
         releasePersistence = resolve;
       });
@@ -48,6 +52,7 @@ describe('TARLogger', () => {
       const persistence = {
         tar: {
           async logTrigger() {
+            markPersistenceEntered?.();
             await persistenceBlocked;
             persisted = true;
           },
@@ -64,7 +69,7 @@ describe('TARLogger', () => {
       );
 
       expect(operation).toBeInstanceOf(Promise);
-      await Promise.resolve();
+      await persistenceEntered;
       expect(persisted).toBe(false);
       releasePersistence?.();
       await operation;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
 import {
   createAsyncEntityPersistenceContribution,
@@ -13,6 +13,9 @@ import {
   type AsyncEntityPersistenceSession,
   type EntityPersistenceDatabase,
 } from './entity-persistence.js';
+import {
+  createOwnedResourceTracker,
+} from '../../test/support/owned-resource-tracker.js';
 
 function createDatabase(): EntityPersistenceDatabase {
   const rows = new Map<string, number | undefined>();
@@ -56,6 +59,12 @@ function createDatabase(): EntityPersistenceDatabase {
   };
 }
 
+const ownedSessions = createOwnedResourceTracker();
+
+afterEach(async () => {
+  await ownedSessions.closeAll();
+});
+
 describe('entity persistence contribution', () => {
   it('runs reviewed migrations in declaration order before schema validation', () => {
     const calls: string[] = [];
@@ -83,10 +92,10 @@ describe('entity persistence contribution', () => {
   });
 
   it('runs asynchronous migrations in order with normalized values', async () => {
-    const session = await createDatabaseAdapter({
+    const session = ownedSessions.own(await createDatabaseAdapter({
       type: 'sqlite',
       connectionString: ':memory:',
-    });
+    }));
     const calls: string[] = [];
     const contribution = createAsyncEntityPersistenceContribution({
       migrations: [
@@ -144,10 +153,10 @@ describe('entity persistence contribution', () => {
   });
 
   it('rolls back a failed asynchronous SQLite migration', async () => {
-    const session = await createDatabaseAdapter({
+    const session = ownedSessions.own(await createDatabaseAdapter({
       type: 'sqlite',
       connectionString: ':memory:',
-    });
+    }));
     const contribution = createAsyncEntityPersistenceContribution({
       migrations: [
         {

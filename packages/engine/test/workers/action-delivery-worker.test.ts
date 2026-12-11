@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
+import os from 'node:os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { z } from 'zod';
-import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  initializeDatabase as initializeDatabaseWithContribution,
+  type DatabaseConnection,
+} from '../../src/persistence/database.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
   runActionDeliveryWorker,
@@ -14,16 +17,23 @@ import {
   createFixtureActionOperationRegistry,
 } from '../support/fixture-contracts.js';
 import hostContribution from '../support/host-process-contribution.js';
+import {
+  createOwnedResourceTracker,
+} from '../support/owned-resource-tracker.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const testDbPath = path.join(
-  __dirname,
-  '../../../../.test-data/action-delivery-worker.db',
-);
+let testDirectory: string;
+let testDbPath: string;
+const ownedDatabases = createOwnedResourceTracker();
 const fixtureActionDeliveryDriverModule = new URL(
   '../support/fixture-drivers.ts',
   import.meta.url,
 ).href;
+
+function initializeDatabase(dbPath: string): DatabaseConnection {
+  const database = initializeDatabaseWithContribution(dbPath);
+  ownedDatabases.own(database);
+  return database;
+}
 
 function workerData(
   overrides: Partial<ActionDeliveryWorkerData> = {},
@@ -79,9 +89,20 @@ function expectDestinationActionUnclaimed(): void {
   db.close();
 }
 
-afterEach(() => {
+beforeEach(() => {
+  testDirectory = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'bridgekit-action-delivery-worker-'),
+  );
+  testDbPath = path.join(testDirectory, 'action-delivery-worker.db');
+});
+
+afterEach(async () => {
   vi.restoreAllMocks();
-  fs.rmSync(testDbPath, { force: true });
+  try {
+    await ownedDatabases.closeAll();
+  } finally {
+    fs.rmSync(testDirectory, { recursive: true, force: true });
+  }
 });
 
 describe('runActionDeliveryWorker', () => {
