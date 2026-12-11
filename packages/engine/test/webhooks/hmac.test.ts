@@ -47,9 +47,7 @@ describe('validateHMACSignature', () => {
     expect(validateHMACSignature(payload, shortSignature, secret)).toBe(false);
   });
 
-  it('should use timing-safe comparison', () => {
-    // This test verifies that the function uses timingSafeEqual
-    // which prevents timing attacks
+  it('distinguishes a matching signature from a same-length different digest', () => {
     const correctSignature = createHmac('sha256', secret).update(payload).digest('hex');
     const wrongSignature = createHmac('sha256', 'wrong-secret').update(payload).digest('hex');
 

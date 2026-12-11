@@ -104,6 +104,9 @@ Deduplication uses:
 - CloudEvent `id`;
 - a fixed one-hour cache window.
 
+`DeduplicationEngine` is the canonical runtime implementation. Expired cache
+entries are discarded during a duplicate check.
+
 The cache key is `(system, id)`, not `(event, id)`. A duplicate within the window returns `202` and is not persisted as another Trigger. After the entry expires, the same source event can be accepted again.
 
 ## Response contract

@@ -40,9 +40,10 @@ describe('DeduplicationEngine', () => {
       expect(result.isDuplicate).toBe(true);
     });
 
-    it('returns isDuplicate: false for expired cache entry', () => {
-      // Insert an entry with a past timestamp (older than 1 hour)
-      const pastTime = new Date(Date.now() - 3700000).toISOString(); // 1 hour + 100ms ago
+    it('returns isDuplicate: false after the one-hour window expires', () => {
+      const pastTime = new Date(
+        Date.now() - 61 * 60 * 1000,
+      ).toISOString();
       db.prepare(`
         INSERT INTO dedup_cache (source_system, source_id, seen_at)
         VALUES (?, ?, ?)
