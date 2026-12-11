@@ -345,6 +345,37 @@ describe('Engine Sync lifecycle persistence contract', () => {
           },
         });
 
+        await expect(lifecycle.completeBootstrap({
+          processName,
+          bootstrapRunId,
+          expectedRevision: begun.revision,
+          report: {
+            bootstrapRunId,
+            processName: `${processName}-mismatch`,
+            sourceSystemId,
+            targetSystemId,
+            syncRunId: `contract-bootstrap-run-${suffix}`,
+            sourcePollingRunId: `contract-source-poll-${suffix}`,
+            targetPollingRunId: `contract-target-poll-${suffix}`,
+            status: 'SUCCESS',
+            records: [],
+            counts: {
+              total: 0,
+              autoMatches: 0,
+              plannedCreates: 0,
+              unmanaged: 0,
+              pendingManualReview: 0,
+            },
+          },
+        })).rejects.toMatchObject({ code: 'CONTRIBUTION_FAILED' });
+        await expect(lifecycle.inspectBootstrap({
+          processName,
+          bootstrapRunId,
+        })).resolves.toMatchObject({
+          phase: 'BOOTSTRAPPING',
+          revision: begun.revision,
+        });
+
         const completed = await lifecycle.completeBootstrap({
           processName,
           bootstrapRunId,

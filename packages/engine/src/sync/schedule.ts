@@ -27,6 +27,10 @@ import { errorCategory } from '../error-category.js';
 import {
   ensureSyncOccurrenceTrigger,
 } from './occurrence-trigger.js';
+import {
+  engineManualSyncRunRejection,
+  planEngineSyncScheduleIntent,
+} from '../persistence/engine-sync-lifecycle.js';
 
 interface ScheduleRow {
   process_name: string;
@@ -522,55 +526,41 @@ export class SyncScheduleService {
   ): ManualSyncRunRequest {
     return this.database.transaction(() => {
       const schedule = this.loadSchedule(processName);
-      if (schedule === undefined) {
-        return {
-          accepted: false,
-          status: 'REJECTED',
-          processName,
-          reason: 'SCHEDULE_NOT_REGISTERED',
-        };
-      }
-      if (this.requiresBootstrap(processName)) {
-        return {
-          accepted: false,
-          status: 'REJECTED',
-          processName,
-          reason: 'BOOTSTRAP_REQUIRED',
-        };
-      }
-      if (!schedule.enabled) {
-        return {
-          accepted: false,
-          status: 'REJECTED',
-          processName,
-          reason: 'SCHEDULE_DISABLED',
-        };
-      }
-      if (schedule.activeRunId !== undefined) {
-        return {
-          accepted: false,
-          status: 'REJECTED',
-          processName,
-          reason: 'ACTIVE_RUN',
-          activeRunId: schedule.activeRunId,
-        };
-      }
-
       const occurrenceAt = now.toISOString();
-      const existingRun = this.database.prepare(`
+      const existingRun = schedule === undefined
+        ? undefined
+        : this.database.prepare(`
         SELECT id
         FROM sync_runs
         WHERE process_name = ?
           AND scheduled_occurrence_at = ?
       `).get<{ id: string }>(processName, occurrenceAt);
-      if (existingRun !== undefined) {
+      const rejection = engineManualSyncRunRejection({
+        scheduleRegistered: schedule !== undefined,
+        bootstrapRequired: schedule !== undefined &&
+          this.requiresBootstrap(processName),
+        enabled: schedule?.enabled ?? false,
+        activeRunId: schedule?.activeRunId,
+        existingRunId: existingRun?.id,
+      });
+      if (rejection !== undefined) {
         return {
           accepted: false,
           status: 'REJECTED',
           processName,
-          reason: 'OCCURRENCE_EXISTS',
-          existingRunId: existingRun.id,
+          reason: rejection,
+          ...(rejection !== 'ACTIVE_RUN' ||
+              schedule?.activeRunId === undefined
+            ? {}
+            : { activeRunId: schedule.activeRunId }),
+          ...(rejection !== 'OCCURRENCE_EXISTS' ||
+              existingRun === undefined
+            ? {}
+            : { existingRunId: existingRun.id }),
         };
+      }
+      if (schedule === undefined) {
+        throw new Error('Manual Sync Schedule state was unexpectedly missing');
       }
       const run = this.persistOccurrence(schedule, {
         occurrenceAt,
@@ -764,8 +754,14 @@ export class SyncScheduleService {
       enabled: number;
       bootstrap_was_enabled: number | null;
     };
-    const previousIntent = state.bootstrap_was_enabled ?? state.enabled;
-    const revisionIncrement = previousIntent === (enabled ? 1 : 0) ? 0 : 1;
+    const intent = planEngineSyncScheduleIntent({
+      bootstrapRequired,
+      currentEnabled: state.enabled === 1,
+      storedBootstrapIntent: state.bootstrap_was_enabled === null
+        ? null
+        : state.bootstrap_was_enabled === 1,
+      requestedEnabled: enabled,
+    });
     this.database.prepare(`
       UPDATE sync_schedules
       SET bootstrap_was_enabled = CASE
@@ -781,10 +777,10 @@ export class SyncScheduleService {
       WHERE process_name = ?
     `).run(
       bootstrapRequired ? 1 : 0,
-      enabled ? 1 : 0,
+      Number(intent.bootstrapWasEnabled ?? false),
       bootstrapRequired ? 1 : 0,
-      enabled ? 1 : 0,
-      revisionIncrement,
+      Number(intent.enabled),
+      intent.revisionIncrement,
       processName,
     );
     return this.loadScheduleOrThrow(processName);

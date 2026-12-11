@@ -75,17 +75,33 @@ import {
 import { nextOccurrence } from '../sync/schedule.js';
 import {
   bootstrapProposalRecordKey,
-  planBootstrapProposalAcceptance,
 } from '../sync/bootstrap-proposal-acceptance.js';
 import {
   decodeBootstrapProposalAcceptanceEvidence,
   type BootstrapProposalOutcomeRow,
   type BootstrapProposalReviewCaseRow,
 } from './bootstrap-proposal-acceptance-storage.js';
-import {
-  bootstrapReviewEvidenceMatches,
-} from '../sync/bootstrap-review-evidence.js';
 import { normalizeRemoteTimestamp } from './remote-values.js';
+import {
+  assertEngineReconciliationContributionEvidence,
+  assertEngineSyncBootstrapEvidence,
+  assertEngineSyncBootstrapCurrent,
+  assertEngineSyncBootstrapPhase,
+  assertEngineSyncBootstrapRefreshEvidence,
+  assertEngineSyncBootstrapReport,
+  assertEngineSyncBootstrapReviewable,
+  assertEngineSyncBootstrapRevision,
+  assertEngineSyncOccurrenceTransition,
+  assertEngineSyncProcessContributionEvidence,
+  engineBootstrapReviewEvidenceMatches,
+  engineManualSyncRunRejection,
+  engineSyncBootstrapRequired,
+  evaluateEngineSyncBootstrapActivation,
+  normalizeEngineSyncBootstrapReview,
+  planEngineSyncBootstrapProposalAcceptance,
+  planEngineSyncScheduleIntent,
+  resolveEngineSyncBootstrapScheduleRestoration,
+} from './engine-sync-lifecycle.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import type {
   AsyncPersistenceModule,
@@ -260,15 +276,20 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         `Sync Schedule ${processName} was not found`,
       );
       const required = await this.bootstrapRequired(database, processName);
-      const previousIntent = current.bootstrap_was_enabled ??
-        Number(booleanValue(current.enabled));
-      const desired = Number(enabled);
-      const revisionIncrement =
-        Number(previousIntent) === desired ? 0 : 1;
+      const intent = planEngineSyncScheduleIntent({
+        bootstrapRequired: required,
+        currentEnabled: booleanValue(current.enabled),
+        storedBootstrapIntent: current.bootstrap_was_enabled === null
+          ? null
+          : booleanValue(current.bootstrap_was_enabled),
+        requestedEnabled: enabled,
+      });
       await execute(database, remoteSyncStatements.updateSyncSchedulesSetBootstrapWasEnabledByProcessName, [
-        required ? desired : null,
-        required ? 0 : desired,
-        revisionIncrement,
+        intent.bootstrapWasEnabled === null
+          ? null
+          : Number(intent.bootstrapWasEnabled),
+        Number(intent.enabled),
+        intent.revisionIncrement,
         processName,
       ]);
       if (enabled && current.active_run_id === null) {
@@ -335,34 +356,39 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         remoteSyncStatements.lockSyncSchedule,
         [input.processName],
       );
-      if (schedule === undefined) {
-        return rejectedRun(input.processName, 'SCHEDULE_NOT_REGISTERED');
-      }
-      if (await this.bootstrapRequired(database, input.processName)) {
-        return rejectedRun(input.processName, 'BOOTSTRAP_REQUIRED');
-      }
-      if (!booleanValue(schedule.enabled)) {
-        return rejectedRun(input.processName, 'SCHEDULE_DISABLED');
-      }
-      if (schedule.active_run_id !== null) {
-        return rejectedRun(
-          input.processName,
-          'ACTIVE_RUN',
-          { activeRunId: schedule.active_run_id },
-        );
-      }
       const occurrenceAt = (input.requestedAt ?? new Date()).toISOString();
-      const existing = await selectOne<{ id: string }>(
+      const existing = schedule === undefined
+        ? undefined
+        : await selectOne<{ id: string }>(
         database,
         remoteSyncStatements.selectSyncRunsByProcessNameAndScheduledOccurrenceAt,
         [input.processName, occurrenceAt],
       );
-      if (existing !== undefined) {
-        return rejectedRun(
-          input.processName,
-          'OCCURRENCE_EXISTS',
-          { existingRunId: existing.id },
-        );
+      const rejection = engineManualSyncRunRejection({
+        scheduleRegistered: schedule !== undefined,
+        bootstrapRequired: schedule === undefined
+          ? false
+          : await this.bootstrapRequired(database, input.processName),
+        enabled: schedule === undefined
+          ? false
+          : booleanValue(schedule.enabled),
+        activeRunId: schedule?.active_run_id ?? undefined,
+        existingRunId: existing?.id,
+      });
+      if (rejection !== undefined) {
+        return rejectedRun(input.processName, rejection, {
+          ...(rejection !== 'ACTIVE_RUN' ||
+              schedule?.active_run_id === null ||
+              schedule?.active_run_id === undefined
+            ? {}
+            : { activeRunId: schedule.active_run_id }),
+          ...(rejection !== 'OCCURRENCE_EXISTS' || existing === undefined
+            ? {}
+            : { existingRunId: existing.id }),
+        });
+      }
+      if (schedule === undefined) {
+        throw new Error('Manual Sync Schedule state was unexpectedly missing');
       }
       const runId = randomUUID();
       const triggerId = randomUUID();
@@ -1317,17 +1343,43 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         }
       }
       const inspection = await this.inspectBootstrapIn(database, command);
-      assertRevision(inspection, command.expectedRevision);
+      assertEngineSyncBootstrapRevision(
+        inspection,
+        command.expectedRevision,
+      );
       if (command.kind === 'START_BOOTSTRAP') {
-        await this.requirePhase(inspection, 'AWAITING_START');
+        const latest = await selectOne<{ id: string }>(
+          database,
+          remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
+          [command.processName],
+        );
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
+        assertEngineSyncBootstrapPhase(
+          inspection,
+          ['AWAITING_START'],
+          'start',
+        );
         const updated = await execute(database, remoteSyncStatements.startBootstrapRun, [command.bootstrapRunId]);
-        if (updated.affectedRows !== 1) throw phaseError(inspection, 'start');
+        if (updated.affectedRows !== 1) {
+          throw new SyncPersistenceCommandError(
+            'INVALID_PHASE',
+            `Sync Bootstrap run ${inspection.bootstrapRunId} could not start`,
+          );
+        }
       } else if (command.kind === 'COMPLETE_BOOTSTRAP') {
-        await this.requirePhase(inspection, 'BOOTSTRAPPING');
-        assertBootstrapReport(command.report, command, inspection);
+        assertEngineSyncBootstrapPhase(
+          inspection,
+          ['BOOTSTRAPPING'],
+          'complete',
+        );
+        assertEngineSyncBootstrapReport(command.report, command, inspection);
         await this.completeBootstrapReport(database, command.report);
       } else if (command.kind === 'FAIL_BOOTSTRAP') {
-        await this.requirePhase(inspection, 'BOOTSTRAPPING');
+        assertEngineSyncBootstrapPhase(
+          inspection,
+          ['BOOTSTRAPPING'],
+          'fail',
+        );
         await execute(database, remoteSyncStatements.failBootstrapRun, [command.message, command.bootstrapRunId]);
       } else if (
         command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
@@ -1357,10 +1409,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     >,
     inspection: SyncPersistenceBootstrapInspection,
   ): Promise<SyncBootstrapProposalAcceptanceResult> {
-    assertReviewable(
+    assertEngineSyncBootstrapReviewable(
       inspection,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
+      {
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+      },
     );
     if (inspection.targetSystemId === undefined) {
       throw new SyncPersistenceCommandError(
@@ -1368,13 +1422,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         `Sync Bootstrap run ${inspection.bootstrapRunId} has no target system`,
       );
     }
-    const reviewer = command.reviewer.trim();
-    const reason = command.reason.trim();
-    if (reviewer.length === 0 || reason.length === 0) {
-      throw new Error('Bootstrap review requires a reviewer and reason');
-    }
-    const acceptedDate = command.now ?? new Date();
-    const acceptedAt = acceptedDate.toISOString();
     const outcomes = await selectAll<BootstrapProposalOutcomeRow>(
       database,
       remoteSyncStatements.selectBootstrapProposalOutcomesForUpdate,
@@ -1389,15 +1436,21 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       outcomes,
       reviewCases,
     });
-    const plan = planBootstrapProposalAcceptance({
+    const {
+      plan,
+      reviewer,
+      reason,
+      acceptedAt,
+      acceptedDate,
+    } = planEngineSyncBootstrapProposalAcceptance({
       ...evidence,
       sourceSystemId: inspection.sourceSystemId,
       targetSystemId: inspection.targetSystemId,
       sourcePollingRunId: command.expectedSourcePollingRunId,
       targetPollingRunId: command.expectedTargetPollingRunId,
-      reviewer,
-      reason,
-      acceptedAt,
+      reviewer: command.reviewer,
+      reason: command.reason,
+      now: command.now,
     });
     const casesByRecord = new Map(
       reviewCases.map((reviewCase) => [
@@ -1500,16 +1553,15 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     >,
     inspection: SyncPersistenceBootstrapInspection,
   ): Promise<void> {
-    assertReviewable(
+    assertEngineSyncBootstrapReviewable(
       inspection,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
+      {
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+      },
     );
-    const reviewer = command.reviewer.trim();
-    const reason = command.reason.trim();
-    if (!reviewer || !reason) {
-      throw new Error('Bootstrap review requires a reviewer and reason');
-    }
+    const { reviewer, reason } =
+      normalizeEngineSyncBootstrapReview(command);
     const rows = await selectAll<{
       id: string;
       system_id: string;
@@ -1661,17 +1713,15 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     >,
     inspection: SyncPersistenceBootstrapInspection,
   ): Promise<void> {
-    assertReviewable(
+    assertEngineSyncBootstrapReviewable(
       inspection,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
+      {
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+      },
     );
-    if (
-      command.reviewer.trim().length === 0 ||
-      command.reason.trim().length === 0
-    ) {
-      throw new Error('Bootstrap review requires a reviewer and reason');
-    }
+    const { reviewer, reason } =
+      normalizeEngineSyncBootstrapReview(command);
     const review = await selectOne<{
       id: string;
       proposal: string | Record<string, unknown>;
@@ -1692,12 +1742,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     }
     const proposal = parseJsonObject(review.proposal, 'bootstrap proposal');
     proposal.approvedClassification = 'UNMANAGED';
-    proposal.reviewer = command.reviewer.trim();
-    proposal.reason = command.reason.trim();
+    proposal.reviewer = reviewer;
+    proposal.reason = reason;
     proposal.reviewedAt = new Date().toISOString();
     await execute(database, remoteSyncStatements.classifyBootstrapTargetOnly, [
-      command.reason,
-      command.reviewer,
+      reason,
+      reviewer,
       JSON.stringify(proposal),
       command.expectedSourcePollingRunId,
       command.expectedTargetPollingRunId,
@@ -1734,16 +1784,17 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     }>,
     inspection: SyncPersistenceBootstrapInspection,
   ): Promise<void> {
-    if (
-      inspection.phase !== 'AWAITING_REVIEW' &&
-      inspection.phase !== 'AWAITING_ACTIVATION'
-    ) {
-      throw phaseError(inspection, 'activated');
-    }
-    assertBootstrapEvidence(
+    assertEngineSyncBootstrapPhase(
       inspection,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
+      ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
+      'activated',
+    );
+    assertEngineSyncBootstrapEvidence(
+      inspection,
+      {
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+      },
     );
     if (inspection.reviewCounts.open !== 0) {
       throw new SyncPersistenceCommandError(
@@ -1763,28 +1814,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           command.processName,
       );
     }
-    const reviewer = command.reviewer.trim();
-    const reason = command.reason.trim();
-    const now = command.now ?? new Date();
-    if (
-      reviewer.length === 0 ||
-      reason.length === 0 ||
-      !Number.isFinite(command.maximumSnapshotAgeMs) ||
-      command.maximumSnapshotAgeMs < 0 ||
-      !Number.isFinite(now.getTime())
-    ) {
-      throw new Error(
-        'Bootstrap activation requires a reviewer, reason, valid time, ' +
-          'and non-negative maximum age',
-      );
-    }
     const latest = await this.latestBootstrapIn(database, command.processName);
-    if (latest?.id !== command.bootstrapRunId) {
-      throw new SyncPersistenceCommandError(
-        'STALE_EVIDENCE',
-        'Bootstrap activation run is not the current run',
-      );
-    }
     const pollingRuns = await selectAll<{
       id: string;
       completed_at: string | Date | null;
@@ -1796,19 +1826,19 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         command.expectedTargetPollingRunId,
       ],
     );
-    if (
-      pollingRuns.length !== 2 ||
-      pollingRuns.some(({ completed_at }) =>
-        completed_at === null ||
-        now.getTime() - Date.parse(timestamp(completed_at)) >
-          command.maximumSnapshotAgeMs
-      )
-    ) {
-      throw new SyncPersistenceCommandError(
-        'OVER_AGE_EVIDENCE',
-        'Bootstrap activation exceeds the snapshot maximum age',
-      );
-    }
+    const { reviewer, reason, now } =
+      evaluateEngineSyncBootstrapActivation({
+        inspection,
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+        reviewer: command.reviewer,
+        reason: command.reason,
+        maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
+        now: command.now,
+        latestBootstrapRunId: latest?.id,
+        pollingCompletedAt: pollingRuns.map(({ completed_at }) =>
+          completed_at === null ? null : timestamp(completed_at)),
+      });
     const activated = await execute(database, remoteSyncStatements.activateBootstrapRun, [
       reviewer,
       reason,
@@ -1894,10 +1924,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       [command.processName],
     );
     if (schedule !== undefined) {
-      const restoreEnabled = schedule.bootstrap_was_enabled === null
-        ? inspection.schedule.wasEnabledBeforeBootstrap ??
-            booleanValue(schedule.enabled)
-        : booleanValue(schedule.bootstrap_was_enabled);
+      const restoreEnabled = resolveEngineSyncBootstrapScheduleRestoration({
+        storedBootstrapIntent: schedule.bootstrap_was_enabled === null
+          ? null
+          : booleanValue(schedule.bootstrap_was_enabled),
+        scheduleWasEnabledBeforeBootstrap:
+          inspection.schedule.wasEnabledBeforeBootstrap,
+        currentEnabled: booleanValue(schedule.enabled),
+      });
       await execute(database, remoteSyncStatements.restoreSyncScheduleAfterBootstrap, [Number(restoreEnabled), command.processName]);
     }
   }
@@ -1906,13 +1940,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     command: RefreshSyncBootstrapCommand,
   ): Promise<SyncPersistenceBootstrapRefreshInspection> {
     const before = await this.inspectBootstrap(command);
-    assertRevision(before, command.expectedRevision);
-    if (
-      before.phase !== 'AWAITING_REVIEW' &&
-      before.phase !== 'AWAITING_ACTIVATION'
-    ) {
-      throw phaseError(before, 'refreshed');
-    }
+    assertEngineSyncBootstrapRevision(before, command.expectedRevision);
+    assertEngineSyncBootstrapPhase(
+      before,
+      ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
+      'refreshed',
+    );
     const contribution = this.#contributions.bootstrapRefresh;
     if (
       contribution === undefined ||
@@ -1937,28 +1970,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         { cause: error },
       );
     }
-    assertBootstrapReport(report, command, before);
-    if (
-      command.snapshot === 'source' &&
-      report.targetPollingRunId !== before.targetSnapshotId
-    ) {
-      throw new SyncPersistenceCommandError(
-        'STALE_EVIDENCE',
-        'Bootstrap source refresh changed the retained target snapshot',
-      );
-    }
-    if (
-      command.snapshot === 'target' &&
-      report.sourcePollingRunId !== before.sourceSnapshotId
-    ) {
-      throw new SyncPersistenceCommandError(
-        'STALE_EVIDENCE',
-        'Bootstrap target refresh changed the retained source snapshot',
-      );
-    }
+    assertEngineSyncBootstrapReport(report, command, before);
+    assertEngineSyncBootstrapRefreshEvidence(report, command, before);
     return this.transaction(async (database) => {
       const current = await this.inspectBootstrapIn(database, command);
-      assertRevision(current, command.expectedRevision);
+      assertEngineSyncBootstrapRevision(current, command.expectedRevision);
       const latest = await this.latestBootstrapIn(database, command.processName);
       if (latest?.id !== command.bootstrapRunId) {
         throw new SyncPersistenceCommandError(
@@ -2112,22 +2128,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     if (effect === undefined) return;
     const evidence = await this.getSyncProcessContributionEvidence(transactionId);
     const payload = parseJsonObject(effect.payload, 'process payload');
-    const invariant = outcome.invariant as Record<string, unknown>;
-    if (
-      typeof payload.processName !== 'string' ||
-      evidence.processName !== payload.processName ||
-      evidence.state !== outcome.state ||
-      evidence.syncRunId !== payload.syncRunId ||
-      evidence.recordCount !== payload.recordCount ||
-      evidence.reviewCount !== payload.reviewCount ||
-      evidence.recordCount !== invariant.recordCount ||
-      evidence.reviewCount !== invariant.reviewCount
-    ) {
-      throw new SyncPersistenceCommandError(
-        'CONTRIBUTION_FAILED',
-        'Sync contribution failed to persist its process effect',
-      );
-    }
+    assertEngineSyncProcessContributionEvidence({
+      outcome,
+      effect,
+      evidence,
+      payload,
+    });
   }
 
   private async verifyReconciliationEffect(
@@ -2139,25 +2145,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     const evidence = await this.getReconciliationContributionEvidence(
       effect.reconciliationRunId,
     );
-    const invariant = outcome.invariant as Record<string, unknown>;
-    if (
-      evidence.state !== outcome.state ||
-      evidence.matchedCount !== effect.result.matchedCount ||
-      evidence.unmappedCount !== effect.result.unmappedCount ||
-      evidence.pendingManualReviewCount !==
-        effect.result.pendingManualReviewCount ||
-      evidence.policySatisfied !== effect.result.policySatisfied ||
-      evidence.matchedCount !== invariant.matchedCount ||
-      evidence.unmappedCount !== invariant.unmappedCount ||
-      evidence.pendingManualReviewCount !==
-        invariant.pendingManualReviewCount ||
-      evidence.policySatisfied !== invariant.policySatisfied
-    ) {
-      throw new SyncPersistenceCommandError(
-        'CONTRIBUTION_FAILED',
-        'Sync contribution failed to persist its reconciliation effect',
-      );
-    }
+    assertEngineReconciliationContributionEvidence({
+      outcome,
+      effect,
+      evidence,
+    });
   }
 
   private async applyContributionEffect(
@@ -3222,20 +3214,23 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       remoteSyncStatements.selectBootstrapPolicy,
       [processName],
     );
-    if (latest?.status === 'AWAITING_START') {
-      return schedule?.bootstrap_policy === 'required-once';
-    }
-    if (
-      latest !== undefined &&
-      ['BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION']
-        .includes(latest.status)
-    ) return true;
-    if (schedule?.bootstrap_policy !== 'required-once') return false;
-    return (await selectOne(
+    const successful = await selectOne(
       database,
       remoteSyncStatements.selectSuccessfulBootstrapRun,
       [processName],
-    )) === undefined;
+    );
+    return engineSyncBootstrapRequired({
+      policy: schedule?.bootstrap_policy as
+        | 'none'
+        | 'required-once'
+        | undefined,
+      latestStatus: latest?.status as SyncPersistenceBootstrapInspection['phase']
+        | undefined,
+      hasActiveRun: latest !== undefined &&
+        ['BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION']
+          .includes(latest.status),
+      hasSuccessfulRun: successful !== undefined,
+    });
   }
 
   private async requireSchedule(processName: string): Promise<ScheduleRow> {
@@ -3280,19 +3275,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ),
       },
     };
-  }
-
-  private async requirePhase(
-    inspection: SyncPersistenceBootstrapInspection,
-    phase: SyncPersistenceBootstrapInspection['phase'],
-  ): Promise<void> {
-    if (inspection.phase !== phase) {
-      throw new SyncPersistenceCommandError(
-        'INVALID_PHASE',
-        `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
-          `${inspection.phase} and cannot transition from ${phase}`,
-      );
-    }
   }
 
   private async transaction<Result>(
@@ -3420,40 +3402,17 @@ async function advancePostgresSyncProcess(
         input.leaseOwner,
     );
   }
-  const allowedPreviousPhases: Readonly<Record<
-    SetSyncProcessPhaseCommand['phase'],
-    readonly string[]
-  >> = {
-    POLLING: ['PENDING_POLL', 'POLLING'],
-    RECONCILING: ['POLLING', 'RECONCILING'],
-    ACTIONS_READY: ['RECONCILING', 'ACTIONS_READY'],
-  };
-  if (!allowedPreviousPhases[input.phase].includes(run.phase)) {
-    throw new SyncPersistenceCommandError(
-      'INVALID_PHASE',
-      `Sync Run ${input.syncRunId} cannot advance from ${run.phase} ` +
-        `to ${input.phase}`,
-    );
-  }
-  if (input.phase === 'RECONCILING') {
-    const polling = await selectOne(
+  const polling = input.phase === 'RECONCILING'
+    ? await selectOne(
       database,
       remoteSyncStatements.selectReconciliationPollingPrerequisite,
       [input.pollingRunId ?? '', input.syncRunId],
-    );
-    if (polling === undefined) {
-      throw new SyncPersistenceCommandError(
-        'INVALID_PHASE',
-        `Sync Run ${input.syncRunId} cannot reconcile before a Poll Run ` +
-          'completes',
-      );
-    }
-  }
-  if (input.phase === 'ACTIONS_READY') {
-    const reconciliation = input.pollingRunId === undefined ||
-      input.reconciliationRunId === undefined
-      ? undefined
-      : await selectOne(
+    )
+    : undefined;
+  const reconciliation = input.phase === 'ACTIONS_READY' &&
+    input.pollingRunId !== undefined &&
+    input.reconciliationRunId !== undefined
+    ? await selectOne(
           database,
           remoteSyncStatements.selectReconciliationRunsBySyncRunIdAndId,
           [
@@ -3461,15 +3420,15 @@ async function advancePostgresSyncProcess(
             input.syncRunId,
             input.reconciliationRunId,
           ],
-        );
-    if (reconciliation === undefined) {
-      throw new SyncPersistenceCommandError(
-        'INVALID_PHASE',
-        `Sync Run ${input.syncRunId} requires a completed Reconciliation ` +
-          'Run before Actions are ready',
-      );
-    }
-  }
+        )
+    : undefined;
+  assertEngineSyncOccurrenceTransition({
+    syncRunId: input.syncRunId,
+    currentPhase: run.phase,
+    requestedPhase: input.phase,
+    pollingComplete: polling !== undefined,
+    reconciliationComplete: reconciliation !== undefined,
+  });
   const updated = await execute(database, remoteSyncStatements.updateSyncRunsSetPhaseByIdAndLeaseOwner, [
     input.phase,
     input.syncRunId,
@@ -3536,87 +3495,6 @@ function rejectedRun(
 
 function rejectedObservation(generation: number): DesireObservationResult {
   return { accepted: false, generation, superseded: false };
-}
-
-function assertRevision(
-  inspection: SyncPersistenceBootstrapInspection,
-  expectedRevision: string,
-): void {
-  if (inspection.revision !== expectedRevision) {
-    throw new SyncPersistenceCommandError(
-      'STALE_REVISION',
-      `Sync Bootstrap run ${inspection.bootstrapRunId} has a stale revision`,
-    );
-  }
-}
-
-function assertBootstrapEvidence(
-  inspection: SyncPersistenceBootstrapInspection,
-  sourceSnapshotId: string,
-  targetSnapshotId: string,
-): void {
-  if (
-    inspection.sourceSnapshotId !== sourceSnapshotId ||
-    inspection.targetSnapshotId !== targetSnapshotId
-  ) {
-    throw new SyncPersistenceCommandError(
-      'STALE_EVIDENCE',
-      `Sync Bootstrap run ${inspection.bootstrapRunId} does not match ` +
-        'the submitted Poll Run evidence',
-    );
-  }
-}
-
-function assertReviewable(
-  inspection: SyncPersistenceBootstrapInspection,
-  sourceSnapshotId: string,
-  targetSnapshotId: string,
-): void {
-  if (
-    inspection.phase !== 'AWAITING_REVIEW' &&
-    inspection.phase !== 'AWAITING_ACTIVATION'
-  ) {
-    throw new SyncPersistenceCommandError(
-      'INVALID_PHASE',
-      `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
-        `${inspection.phase} and cannot be reviewed`,
-    );
-  }
-  assertBootstrapEvidence(inspection, sourceSnapshotId, targetSnapshotId);
-}
-
-function assertBootstrapReport(
-  report: SyncBootstrapReport,
-  command: {
-    bootstrapRunId: string;
-    processName: string;
-  },
-  inspection: SyncPersistenceBootstrapInspection,
-): void {
-  if (
-    report.bootstrapRunId !== command.bootstrapRunId ||
-    report.processName !== command.processName ||
-    report.syncRunId !== inspection.syncRunId ||
-    report.sourceSystemId !== inspection.sourceSystemId ||
-    report.targetSystemId !== inspection.targetSystemId
-  ) {
-    throw new SyncPersistenceCommandError(
-      'CONTRIBUTION_FAILED',
-      'Bootstrap completion contribution returned mismatched ' +
-        'authoritative identities',
-    );
-  }
-}
-
-function phaseError(
-  inspection: SyncPersistenceBootstrapInspection,
-  action: string,
-): SyncPersistenceCommandError {
-  return new SyncPersistenceCommandError(
-    'INVALID_PHASE',
-    `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
-      `${inspection.phase} and cannot be ${action}`,
-  );
 }
 
 function buildProposal(
@@ -3732,7 +3610,7 @@ function retainBootstrapReviewDecision(
   const valid = booleanValue(previous.approval_valid) &&
     previous.approved_target_polling_run_id === report.targetPollingRunId &&
     sourceMatches &&
-    bootstrapReviewEvidenceMatches(
+    engineBootstrapReviewEvidenceMatches(
       previousEvidence,
       evidence,
       previousProposal,

@@ -54,7 +54,6 @@ import {
 } from '../contracts/desire-generation.js';
 import {
   bootstrapProposalRecordKey,
-  planBootstrapProposalAcceptance,
 } from '../sync/bootstrap-proposal-acceptance.js';
 import {
   decodeBootstrapProposalAcceptanceEvidence,
@@ -135,9 +134,6 @@ import {
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
 import { resolveBootstrapPairing } from '../sync/bootstrap-pairing.js';
-import {
-  bootstrapReviewEvidenceMatches,
-} from '../sync/bootstrap-review-evidence.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
   emptyAsyncEntityPersistenceContribution,
@@ -188,6 +184,22 @@ import type {
   PersistDesiredProjectionInput,
 } from './engine-identity-state.js';
 import {
+  assertEngineReconciliationContributionEvidence,
+  assertEngineSyncBootstrapEvidence,
+  assertEngineSyncBootstrapCurrent,
+  assertEngineSyncBootstrapPhase,
+  assertEngineSyncBootstrapRefreshEvidence,
+  assertEngineSyncBootstrapReport,
+  assertEngineSyncBootstrapReviewable,
+  assertEngineSyncBootstrapRevision,
+  assertEngineSyncOccurrenceTransition,
+  assertEngineSyncProcessContributionEvidence,
+  engineBootstrapReviewEvidenceMatches,
+  engineSyncBootstrapRequired,
+  evaluateEngineSyncBootstrapActivationFreshness,
+  normalizeEngineSyncBootstrapReview,
+  planEngineSyncBootstrapProposalAcceptance,
+  resolveEngineSyncBootstrapScheduleRestoration,
   registerAsyncEngineSyncLifecycle,
   registerSyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
@@ -224,10 +236,6 @@ export { TriggerLogError } from './app-persistence-contract.js';
 export type SqliteDatabase = Database.Database;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-class BootstrapActivationEvidenceAgeError extends Error {
-  public override readonly name = 'BootstrapActivationEvidenceAgeError';
-}
 
 interface BootstrapEvidenceLog {
   id: string;
@@ -529,7 +537,7 @@ function retainedBootstrapOutcomeProposal(
   if (
     !sourceMatches ||
     previous.approved_target_polling_run_id !== report.targetPollingRunId ||
-    !bootstrapReviewEvidenceMatches(
+    !engineBootstrapReviewEvidenceMatches(
       previousEvidence,
       evidence,
       previousProposal,
@@ -1988,23 +1996,19 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        this.assertRevision(inspection, command.expectedRevision);
+        assertEngineSyncBootstrapRevision(
+          inspection,
+          command.expectedRevision,
+        );
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        if (latest?.id !== command.bootstrapRunId) {
-          throw new SyncPersistenceCommandError(
-            'STALE_EVIDENCE',
-            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-          );
-        }
-        if (inspection.phase !== 'AWAITING_START') {
-          throw new SyncPersistenceCommandError(
-            'INVALID_PHASE',
-            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
-              `${inspection.phase} and cannot start`,
-          );
-        }
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
+        assertEngineSyncBootstrapPhase(
+          inspection,
+          ['AWAITING_START'],
+          'start',
+        );
         const started = this.#database.prepare(`
           UPDATE sync_bootstrap_runs
           SET status = 'BOOTSTRAPPING'
@@ -2029,27 +2033,20 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        this.assertRevision(inspection, command.expectedRevision);
-        if (inspection.phase !== 'BOOTSTRAPPING') {
-          throw new SyncPersistenceCommandError(
-            'INVALID_PHASE',
-            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
-              `${inspection.phase} and cannot complete`,
-          );
-        }
-        if (
-          command.report.bootstrapRunId !== command.bootstrapRunId ||
-          command.report.processName !== command.processName ||
-          command.report.syncRunId !== inspection.syncRunId ||
-          command.report.sourceSystemId !== inspection.sourceSystemId ||
-          command.report.targetSystemId !== inspection.targetSystemId
-        ) {
-          throw new SyncPersistenceCommandError(
-            'CORRUPT_STATE',
-            `Bootstrap completion contribution returned mismatched ` +
-              'authoritative identities',
-          );
-        }
+        assertEngineSyncBootstrapRevision(
+          inspection,
+          command.expectedRevision,
+        );
+        assertEngineSyncBootstrapPhase(
+          inspection,
+          ['BOOTSTRAPPING'],
+          'complete',
+        );
+        assertEngineSyncBootstrapReport(
+          command.report,
+          command,
+          inspection,
+        );
         this.#persistence.completeSyncBootstrap(command.report);
         return this.inspectBootstrap({
           processName: command.processName,
@@ -2063,14 +2060,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        this.assertRevision(inspection, command.expectedRevision);
-        if (inspection.phase !== 'BOOTSTRAPPING') {
-          throw new SyncPersistenceCommandError(
-            'INVALID_PHASE',
-            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
-              `${inspection.phase} and cannot fail`,
-          );
-        }
+        assertEngineSyncBootstrapRevision(
+          inspection,
+          command.expectedRevision,
+        );
+        assertEngineSyncBootstrapPhase(
+          inspection,
+          ['BOOTSTRAPPING'],
+          'fail',
+        );
         this.#persistence.failSyncBootstrap(
           command.bootstrapRunId,
           command.message,
@@ -2090,11 +2088,16 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        this.assertRevision(inspection, command.expectedRevision);
-        this.assertReviewable(
+        assertEngineSyncBootstrapRevision(
           inspection,
-          command.expectedSourcePollingRunId,
-          command.expectedTargetPollingRunId,
+          command.expectedRevision,
+        );
+        assertEngineSyncBootstrapReviewable(
+          inspection,
+          {
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          },
         );
         this.#persistence.resolveSyncBootstrapPairing(
           {
@@ -2124,11 +2127,16 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        this.assertRevision(inspection, command.expectedRevision);
-        this.assertReviewable(
+        assertEngineSyncBootstrapRevision(
           inspection,
-          command.expectedSourcePollingRunId,
-          command.expectedTargetPollingRunId,
+          command.expectedRevision,
+        );
+        assertEngineSyncBootstrapReviewable(
+          inspection,
+          {
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          },
         );
         this.#persistence.classifySyncBootstrapTargetOnly({
           bootstrapRunId: command.bootstrapRunId,
@@ -2153,21 +2161,21 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        this.assertRevision(inspection, command.expectedRevision);
-        this.assertReviewable(
+        assertEngineSyncBootstrapRevision(
           inspection,
-          command.expectedSourcePollingRunId,
-          command.expectedTargetPollingRunId,
+          command.expectedRevision,
+        );
+        assertEngineSyncBootstrapReviewable(
+          inspection,
+          {
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          },
         );
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        if (latest?.id !== command.bootstrapRunId) {
-          throw new SyncPersistenceCommandError(
-            'STALE_EVIDENCE',
-            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-          );
-        }
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
         if (inspection.targetSystemId === undefined) {
           throw new SyncPersistenceCommandError(
             'CORRUPT_STATE',
@@ -2175,12 +2183,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               'has no target system',
           );
         }
-        const reviewer = command.reviewer.trim();
-        const reason = command.reason.trim();
-        if (reviewer.length === 0 || reason.length === 0) {
-          throw new Error('Bootstrap review requires a reviewer and reason');
-        }
-        const acceptedAt = (command.now ?? new Date()).toISOString();
         const outcomes = this.#database.prepare(`
           SELECT system_id, external_id, outcome, reason,
                  candidate_ids, evidence, proposal
@@ -2201,15 +2203,20 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           outcomes,
           reviewCases,
         });
-        const plan = planBootstrapProposalAcceptance({
+        const {
+          plan,
+          reviewer,
+          reason,
+          acceptedAt,
+        } = planEngineSyncBootstrapProposalAcceptance({
           ...evidence,
           sourceSystemId: inspection.sourceSystemId,
           targetSystemId: inspection.targetSystemId,
           sourcePollingRunId: command.expectedSourcePollingRunId,
           targetPollingRunId: command.expectedTargetPollingRunId,
-          reviewer,
-          reason,
-          acceptedAt,
+          reviewer: command.reviewer,
+          reason: command.reason,
+          now: command.now,
         });
         const casesByRecord = new Map(
           reviewCases.map((reviewCase) => [
@@ -2334,21 +2341,21 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        this.assertRevision(inspection, command.expectedRevision);
-        if (
-          inspection.phase !== 'AWAITING_REVIEW' &&
-          inspection.phase !== 'AWAITING_ACTIVATION'
-        ) {
-          throw new SyncPersistenceCommandError(
-            'INVALID_PHASE',
-            `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
-              `${inspection.phase} and cannot be activated`,
-          );
-        }
-        this.assertBootstrapEvidence(
+        assertEngineSyncBootstrapRevision(
           inspection,
-          command.expectedSourcePollingRunId,
-          command.expectedTargetPollingRunId,
+          command.expectedRevision,
+        );
+        assertEngineSyncBootstrapPhase(
+          inspection,
+          ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
+          'activated',
+        );
+        assertEngineSyncBootstrapEvidence(
+          inspection,
+          {
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          },
         );
         if (inspection.reviewCounts.open !== 0) {
           throw new SyncPersistenceCommandError(
@@ -2369,28 +2376,17 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           );
         }
 
-        try {
-          this.#persistence.activateSyncBootstrapReview({
-            bootstrapRunId: command.bootstrapRunId,
-            expectedSourcePollingRunId:
-              command.expectedSourcePollingRunId,
-            expectedTargetPollingRunId:
-              command.expectedTargetPollingRunId,
-            reviewer: command.reviewer,
-            reason: command.reason,
-            maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
-            now: command.now,
-          });
-        } catch (error) {
-          if (error instanceof BootstrapActivationEvidenceAgeError) {
-            throw new SyncPersistenceCommandError(
-              'OVER_AGE_EVIDENCE',
-              error.message,
-              { cause: error },
-            );
-          }
-          throw error;
-        }
+        this.#persistence.activateSyncBootstrapReview({
+          bootstrapRunId: command.bootstrapRunId,
+          expectedSourcePollingRunId:
+            command.expectedSourcePollingRunId,
+          expectedTargetPollingRunId:
+            command.expectedTargetPollingRunId,
+          reviewer: command.reviewer,
+          reason: command.reason,
+          maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
+          now: command.now,
+        });
         const plan = this.#persistence.getSyncBootstrapActivationPlan(
           command.bootstrapRunId,
         );
@@ -2564,28 +2560,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               reviewCount?: unknown;
               processName?: unknown;
             };
-          const invariant = outcome.invariant as {
-            recordCount?: unknown;
-            reviewCount?: unknown;
-          };
-          if (
-            evidence.transactionId !==
-              outcome.effects.recordSyncProcess.transactionId ||
-            typeof processPayload.processName !== 'string' ||
-            evidence.processName !== processPayload.processName ||
-            evidence.state !== outcome.state ||
-            evidence.syncRunId !== processPayload.syncRunId ||
-            evidence.recordCount !== processPayload.recordCount ||
-            evidence.reviewCount !== processPayload.reviewCount ||
-            evidence.recordCount !== invariant.recordCount ||
-            evidence.reviewCount !== invariant.reviewCount
-          ) {
-            throw new SyncPersistenceCommandError(
-              'CONTRIBUTION_FAILED',
-              `Sync contribution ${command.contribution} failed to persist ` +
-                'its process effect',
-            );
-          }
+          assertEngineSyncProcessContributionEvidence({
+            outcome,
+            effect: outcome.effects.recordSyncProcess,
+            evidence,
+            payload: processPayload,
+          });
         }
 
         if (outcome.effects?.completeReconciliation !== undefined) {
@@ -2604,32 +2584,11 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           const evidence = this.getReconciliationContributionEvidence(
             effect.reconciliationRunId,
           );
-          const invariant = outcome.invariant as {
-            matchedCount?: unknown;
-            unmappedCount?: unknown;
-            pendingManualReviewCount?: unknown;
-            policySatisfied?: unknown;
-          };
-          if (
-            evidence.reconciliationRunId !== effect.reconciliationRunId ||
-            evidence.state !== outcome.state ||
-            evidence.matchedCount !== effect.result.matchedCount ||
-            evidence.unmappedCount !== effect.result.unmappedCount ||
-            evidence.pendingManualReviewCount !==
-              effect.result.pendingManualReviewCount ||
-            evidence.policySatisfied !== effect.result.policySatisfied ||
-            evidence.matchedCount !== invariant.matchedCount ||
-            evidence.unmappedCount !== invariant.unmappedCount ||
-            evidence.pendingManualReviewCount !==
-              invariant.pendingManualReviewCount ||
-            evidence.policySatisfied !== invariant.policySatisfied
-          ) {
-            throw new SyncPersistenceCommandError(
-              'CONTRIBUTION_FAILED',
-              `Sync contribution ${command.contribution} failed to persist ` +
-                'its reconciliation effect',
-            );
-          }
+          assertEngineReconciliationContributionEvidence({
+            outcome,
+            effect,
+            evidence,
+          });
         }
         return {
           ...this.genericResult(
@@ -2743,47 +2702,22 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             command.leaseOwner,
         );
       }
-      const allowedPreviousPhases: Readonly<Record<
-        'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
-        readonly string[]
-      >> = {
-        POLLING: ['PENDING_POLL', 'POLLING'],
-        RECONCILING: ['POLLING', 'RECONCILING'],
-        ACTIONS_READY: ['RECONCILING', 'ACTIONS_READY'],
-      };
-      if (!allowedPreviousPhases[command.phase].includes(activeRun.phase)) {
-        throw new SyncPersistenceCommandError(
-          'INVALID_PHASE',
-          `Sync Run ${command.syncRunId} cannot advance from ` +
-            `${activeRun.phase} to ${command.phase}`,
-        );
-      }
-      if (command.phase === 'RECONCILING') {
-        const completedPolling = command.pollingRunId === undefined
-          ? undefined
-          : this.#database.prepare(`
+      const completedPolling = command.phase === 'RECONCILING' &&
+        command.pollingRunId !== undefined
+        ? this.#database.prepare(`
           SELECT id
           FROM polling_runs
           WHERE id = ?
             AND sync_run_id = ?
             AND status = 'SUCCESS'
           LIMIT 1
-        `).get(command.pollingRunId, command.syncRunId);
-        if (completedPolling === undefined) {
-          throw new SyncPersistenceCommandError(
-            'INVALID_PHASE',
-            `Sync Run ${command.syncRunId} cannot reconcile before ` +
-              'a Poll Run completes',
-          );
-        }
-      }
-      if (command.phase === 'ACTIONS_READY') {
-        const pollingRunId = command.pollingRunId;
-        const reconciliationRunId = command.reconciliationRunId;
-        const completedReconciliation =
-          pollingRunId === undefined || reconciliationRunId === undefined
-            ? undefined
-            : this.#database.prepare(`
+        `).get(command.pollingRunId, command.syncRunId)
+        : undefined;
+      const completedReconciliation =
+        command.phase === 'ACTIONS_READY' &&
+        command.pollingRunId !== undefined &&
+        command.reconciliationRunId !== undefined
+          ? this.#database.prepare(`
                 SELECT reconciliation.id
                 FROM reconciliation_runs AS reconciliation
                 INNER JOIN polling_runs AS polling
@@ -2797,18 +2731,18 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                   AND reconciliation.completed_at >= polling.completed_at
                 LIMIT 1
               `).get(
-                pollingRunId,
+                command.pollingRunId,
                 command.syncRunId,
-                reconciliationRunId,
-              );
-        if (completedReconciliation === undefined) {
-          throw new SyncPersistenceCommandError(
-            'INVALID_PHASE',
-            `Sync Run ${command.syncRunId} requires a completed ` +
-              'Reconciliation Run before Actions are ready',
-          );
-        }
-      }
+                command.reconciliationRunId,
+              )
+          : undefined;
+      assertEngineSyncOccurrenceTransition({
+        syncRunId: command.syncRunId,
+        currentPhase: activeRun.phase,
+        requestedPhase: command.phase,
+        pollingComplete: completedPolling !== undefined,
+        reconciliationComplete: completedReconciliation !== undefined,
+      });
       this.#persistence.setSyncProcessPhase({
         syncRunId: command.syncRunId,
         leaseOwner: command.leaseOwner,
@@ -3176,26 +3110,16 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       processName: command.processName,
       bootstrapRunId: command.bootstrapRunId,
     });
-    this.assertRevision(before, command.expectedRevision);
-    if (
-      before.phase !== 'AWAITING_REVIEW' &&
-      before.phase !== 'AWAITING_ACTIVATION'
-    ) {
-      throw new SyncPersistenceCommandError(
-        'INVALID_PHASE',
-        `Sync Bootstrap run ${before.bootstrapRunId} has phase ` +
-          `${before.phase} and cannot be refreshed`,
-      );
-    }
+    assertEngineSyncBootstrapRevision(before, command.expectedRevision);
+    assertEngineSyncBootstrapPhase(
+      before,
+      ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
+      'refreshed',
+    );
     const latest = this.#persistence.getLatestSyncBootstrapRun(
       command.processName,
     );
-    if (latest?.id !== command.bootstrapRunId) {
-      throw new SyncPersistenceCommandError(
-        'STALE_EVIDENCE',
-        `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-      );
-    }
+    assertEngineSyncBootstrapCurrent(before, latest?.id);
     const contribution = this.contributions.bootstrapRefresh;
     if (
       contribution === undefined ||
@@ -3221,53 +3145,19 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         { cause: error },
       );
     }
-    if (
-      report.bootstrapRunId !== command.bootstrapRunId ||
-      report.processName !== command.processName ||
-      report.sourceSystemId !== before.sourceSystemId ||
-      report.targetSystemId !== before.targetSystemId ||
-      report.syncRunId !== before.syncRunId
-    ) {
-      throw new SyncPersistenceCommandError(
-        'CONTRIBUTION_FAILED',
-        `Bootstrap refresh contribution returned mismatched ` +
-          'authoritative identities',
-      );
-    }
-    if (
-      command.snapshot === 'source' &&
-      report.targetPollingRunId !== before.targetSnapshotId
-    ) {
-      throw new SyncPersistenceCommandError(
-        'STALE_EVIDENCE',
-        `Bootstrap source refresh changed the retained target snapshot`,
-      );
-    }
-    if (
-      command.snapshot === 'target' &&
-      report.sourcePollingRunId !== before.sourceSnapshotId
-    ) {
-      throw new SyncPersistenceCommandError(
-        'STALE_EVIDENCE',
-        `Bootstrap target refresh changed the retained source snapshot`,
-      );
-    }
+    assertEngineSyncBootstrapReport(report, command, before);
+    assertEngineSyncBootstrapRefreshEvidence(report, command, before);
 
     return this.#database.transaction(() => {
       const current = this.inspectBootstrap({
         processName: command.processName,
         bootstrapRunId: command.bootstrapRunId,
       });
-      this.assertRevision(current, command.expectedRevision);
+      assertEngineSyncBootstrapRevision(current, command.expectedRevision);
       const latest = this.#persistence.getLatestSyncBootstrapRun(
         command.processName,
       );
-      if (latest?.id !== command.bootstrapRunId) {
-        throw new SyncPersistenceCommandError(
-          'STALE_EVIDENCE',
-          `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-        );
-      }
+      assertEngineSyncBootstrapCurrent(current, latest?.id);
       this.#persistence.completeSyncBootstrap(report);
       const inspection = this.inspectBootstrap({
         processName: command.processName,
@@ -3281,57 +3171,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         },
       };
     })();
-  }
-
-  private assertRevision(
-    inspection: SyncPersistenceBootstrapInspection,
-    expectedRevision: string,
-  ): void {
-    if (inspection.revision !== expectedRevision) {
-      throw new SyncPersistenceCommandError(
-        'STALE_REVISION',
-        `Sync Bootstrap run ${inspection.bootstrapRunId} has a stale revision`,
-      );
-    }
-  }
-
-  private assertBootstrapEvidence(
-    inspection: SyncPersistenceBootstrapInspection,
-    sourceSnapshotId: string,
-    targetSnapshotId: string,
-  ): void {
-    if (
-      inspection.sourceSnapshotId !== sourceSnapshotId ||
-      inspection.targetSnapshotId !== targetSnapshotId
-    ) {
-      throw new SyncPersistenceCommandError(
-        'STALE_EVIDENCE',
-        `Sync Bootstrap run ${inspection.bootstrapRunId} does not match ` +
-          'the submitted Poll Run evidence',
-      );
-    }
-  }
-
-  private assertReviewable(
-    inspection: SyncPersistenceBootstrapInspection,
-    sourceSnapshotId: string,
-    targetSnapshotId: string,
-  ): void {
-    if (
-      inspection.phase !== 'AWAITING_REVIEW' &&
-      inspection.phase !== 'AWAITING_ACTIVATION'
-    ) {
-      throw new SyncPersistenceCommandError(
-        'INVALID_PHASE',
-        `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
-          `${inspection.phase} and cannot be reviewed`,
-      );
-    }
-    this.assertBootstrapEvidence(
-      inspection,
-      sourceSnapshotId,
-      targetSnapshotId,
-    );
   }
 
   private pollingResult(
@@ -5413,29 +5252,29 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       FROM sync_schedules
       WHERE process_name = ?
     `).get(processName) as { bootstrap_policy: string } | undefined;
-    if (latest?.status === 'AWAITING_START') {
-      return schedule?.bootstrap_policy === 'required-once';
-    }
-    if (active !== undefined) return true;
-    if (schedule?.bootstrap_policy !== 'required-once') return false;
-    return this.database.prepare(`
+    const successful = this.database.prepare(`
       SELECT 1
       FROM sync_bootstrap_runs
       WHERE process_name = ?
         AND status = 'SUCCESS'
       LIMIT 1
-    `).get(processName) === undefined;
+    `).get(processName);
+    return engineSyncBootstrapRequired({
+      policy: schedule?.bootstrap_policy as
+        | 'none'
+        | 'required-once'
+        | undefined,
+      latestStatus: latest?.status,
+      hasActiveRun: active !== undefined,
+      hasSuccessfulRun: successful !== undefined,
+    });
   }
 
   public resolveSyncBootstrapPairing(
     input: ApproveBootstrapMappingInput,
     decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
   ): BootstrapMappingDecisionResult {
-    const reviewer = input.reviewer.trim();
-    const reason = input.reason.trim();
-    if (reviewer.length === 0 || reason.length === 0) {
-      throw new Error('Bootstrap review requires a reviewer and reason');
-    }
+    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(input);
 
     return this.database.transaction(() => {
       const run = this.getReviewableBootstrapRun(input);
@@ -5600,11 +5439,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public classifySyncBootstrapTargetOnly(
     input: ClassifyBootstrapTargetOnlyInput,
   ): void {
-    const reviewer = input.reviewer.trim();
-    const reason = input.reason.trim();
-    if (reviewer.length === 0 || reason.length === 0) {
-      throw new Error('Bootstrap review requires a reviewer and reason');
-    }
+    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(input);
     if (input.classification !== 'UNMANAGED') {
       throw new Error(
         'Bootstrap target-only classification requires UNMANAGED',
@@ -5686,25 +5521,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
   ): ActivatedBootstrapReview {
-    const reviewer = input.reviewer.trim();
-    const reason = input.reason.trim();
-    const now = input.now ?? new Date();
-    if (
-      reviewer.length === 0 ||
-      reason.length === 0 ||
-      !Number.isFinite(input.maximumSnapshotAgeMs) ||
-      input.maximumSnapshotAgeMs < 0 ||
-      !Number.isFinite(now.getTime())
-    ) {
-      throw new Error(
-        'Bootstrap activation requires a reviewer, reason, valid time, ' +
-          'and non-negative maximum age',
-      );
-    }
-
     return this.database.transaction(() => {
       const run = this.database.prepare(`
-        SELECT process_name, source_polling_run_id, target_polling_run_id
+        SELECT process_name, source_polling_run_id, target_polling_run_id,
+               schedule_was_enabled
         FROM sync_bootstrap_runs
         WHERE id = ?
           AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
@@ -5713,6 +5533,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             process_name: string;
             source_polling_run_id: string | null;
             target_polling_run_id: string | null;
+            schedule_was_enabled: number | null;
           }
         | undefined;
       if (
@@ -5723,18 +5544,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         throw new Error('Bootstrap activation snapshot versions do not match');
       }
       const latest = this.getLatestSyncBootstrapRun(run.process_name);
-      if (latest?.id !== input.bootstrapRunId) {
-        throw new Error('Bootstrap activation run is not the current run');
-      }
-      if (this.syncBootstrapNeedsReview(
-        input.bootstrapRunId,
-        run.source_polling_run_id,
-        run.target_polling_run_id,
-      )) {
-        throw new Error(
-          'Bootstrap activation has unresolved bootstrap review cases',
-        );
-      }
       const pollingRuns = this.database.prepare(`
         SELECT id, completed_at
         FROM polling_runs
@@ -5744,17 +5553,17 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         run.source_polling_run_id,
         run.target_polling_run_id,
       ) as Array<{ id: string; completed_at: string }>;
-      if (
-        pollingRuns.length !== 2 ||
-        pollingRuns.some(({ completed_at }) =>
-          now.getTime() - parseSqlTimestamp(completed_at).getTime() >
-            input.maximumSnapshotAgeMs
-        )
-      ) {
-        throw new BootstrapActivationEvidenceAgeError(
-          'Bootstrap activation exceeds the snapshot maximum age',
-        );
-      }
+      const { reviewer, reason } =
+        evaluateEngineSyncBootstrapActivationFreshness({
+          bootstrapRunId: input.bootstrapRunId,
+          reviewer: input.reviewer,
+          reason: input.reason,
+          maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
+          now: input.now,
+          latestBootstrapRunId: latest?.id,
+          pollingCompletedAt: pollingRuns.map(({ completed_at }) =>
+            parseSqlTimestamp(completed_at)),
+        });
 
       const updated = this.database.prepare(`
         UPDATE sync_bootstrap_runs
@@ -5777,21 +5586,41 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       if (updated.changes !== 1) {
         throw new Error('Sync Bootstrap run is not awaiting activation');
       }
+      const schedule = this.database.prepare(`
+        SELECT enabled, bootstrap_was_enabled
+        FROM sync_schedules
+        WHERE process_name = ?
+      `).get(run.process_name) as
+        | {
+            enabled: number;
+            bootstrap_was_enabled: number | null;
+          }
+        | undefined;
+      if (schedule === undefined) {
+        return {
+          bootstrapRunId: input.bootstrapRunId,
+          status: 'SUCCESS' as const,
+          sourcePollingRunId: run.source_polling_run_id,
+          targetPollingRunId: run.target_polling_run_id,
+        };
+      }
+      const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
+        storedBootstrapIntent: schedule.bootstrap_was_enabled === null
+          ? null
+          : schedule.bootstrap_was_enabled === 1,
+        scheduleWasEnabledBeforeBootstrap:
+          run.schedule_was_enabled === null
+            ? undefined
+            : run.schedule_was_enabled === 1,
+        currentEnabled: schedule.enabled === 1,
+      });
       this.database.prepare(`
         UPDATE sync_schedules
-        SET enabled = COALESCE(
-              bootstrap_was_enabled,
-              (
-                SELECT sync_bootstrap_runs.schedule_was_enabled
-                FROM sync_bootstrap_runs
-                WHERE sync_bootstrap_runs.id = ?
-              ),
-              enabled
-            ),
+        SET enabled = ?,
             bootstrap_was_enabled = NULL,
             updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
-      `).run(input.bootstrapRunId, run.process_name);
+      `).run(restoredEnabled ? 1 : 0, run.process_name);
 
       return {
         bootstrapRunId: input.bootstrapRunId,
