@@ -13,10 +13,12 @@ import { WebhookHandler, WebhookHandlerConfig } from '../../src/webhooks/handler
 import { PayloadValidator } from '../../src/webhooks/payload-validator.js';
 import {
   DeduplicationEngine,
-  DeduplicationError,
 } from '../../src/webhooks/deduplication-engine.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import { ValidationError } from '../../src/webhooks/payload-validator.js';
+import {
+  EngineTarPersistenceError,
+} from '../../src/persistence/engine-tar.js';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
@@ -69,6 +71,7 @@ describe('WebhookHandler (Business Logic)', () => {
 
   describe('handleWebhook()', () => {
     it('returns statusCode 202 on valid webhook', async () => {
+      const preliminaryCheck = vi.spyOn(deduplicationEngine, 'checkDup');
       const payload = createValidCloudEvent();
       const rawBody = JSON.stringify(payload);
       const signature = signPayload(payload, 'test-secret');
@@ -78,6 +81,7 @@ describe('WebhookHandler (Business Logic)', () => {
       expect(result.statusCode).toBe(202);
       expect(result.transactionId).toBeDefined();
       expect(result.transactionId).not.toBe('duplicate');
+      expect(preliminaryCheck).not.toHaveBeenCalled();
     });
 
     it('logs trigger to database', async () => {
@@ -137,23 +141,22 @@ describe('WebhookHandler (Business Logic)', () => {
       const payload = createValidCloudEvent();
       const rawBody = JSON.stringify(payload);
       const signature = signPayload(payload, 'test-secret');
-      const checkDuplicate = deduplicationEngine.checkDup.bind(
+      const acceptEvent = deduplicationEngine.acceptEvent.bind(
         deduplicationEngine,
       );
-      let checked = 0;
-      let releaseChecks: (() => void) | undefined;
-      const bothChecked = new Promise<void>((resolve) => {
-        releaseChecks = resolve;
+      let acceptanceAttempts = 0;
+      let releaseAcceptances: (() => void) | undefined;
+      const bothAccepting = new Promise<void>((resolve) => {
+        releaseAcceptances = resolve;
       });
-      vi.spyOn(deduplicationEngine, 'checkDup').mockImplementation(
+      vi.spyOn(deduplicationEngine, 'acceptEvent').mockImplementation(
         async (...parameters) => {
-          const result = await checkDuplicate(...parameters);
-          checked += 1;
-          if (checked === 2) {
-            releaseChecks?.();
+          acceptanceAttempts += 1;
+          if (acceptanceAttempts === 2) {
+            releaseAcceptances?.();
           }
-          await bothChecked;
-          return result;
+          await bothAccepting;
+          return acceptEvent(...parameters);
         },
       );
 
@@ -272,7 +275,7 @@ describe('WebhookHandler (Business Logic)', () => {
       expect(result.statusCode).toBe(202);
     });
 
-    it('throws DeduplicationError when the deduplication database is closed', async () => {
+    it('throws an Engine TAR error when the acceptance database is closed', async () => {
       const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
@@ -283,7 +286,7 @@ describe('WebhookHandler (Business Logic)', () => {
 
       await expect(
         badHandler.handleWebhook('source', 'new-record', payload, rawBody, signature)
-      ).rejects.toThrow(DeduplicationError);
+      ).rejects.toThrow(EngineTarPersistenceError);
     });
 
     it('throws ValidationError when raw body is missing for HMAC verification', async () => {

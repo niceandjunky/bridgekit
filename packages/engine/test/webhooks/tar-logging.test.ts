@@ -215,17 +215,17 @@ describe('TAR Logging', () => {
       const persistenceBlocked = new Promise<void>((resolve) => {
         releasePersistence = resolve;
       });
-      const acceptWebhookTrigger = TARLogger.prototype.acceptWebhookTrigger;
+      const acceptWebhook = TARLogger.prototype.acceptWebhook;
       vi.spyOn(
         TARLogger.prototype,
-        'acceptWebhookTrigger',
+        'acceptWebhook',
       ).mockImplementationOnce(async function (
         this: TARLogger,
         ...parameters
       ) {
         markPersistenceEntered?.();
         await persistenceBlocked;
-        return acceptWebhookTrigger.apply(this, parameters);
+        return acceptWebhook.apply(this, parameters);
       });
 
       let settled = false;

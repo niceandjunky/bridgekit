@@ -46,18 +46,18 @@ We decompose the monolith into focused HTTP, persistence, processing, and health
 
 ### 2. **WebhookHandler** (Business Logic Orchestrator)
 - **Owns:** Webhook ingestion orchestration (synchronous only)
-- **Does:** Calls PayloadValidator, DeduplicationEngine, TARLogger in sequence; returns `{ transactionId, statusCode }` immediately
-- **Benefit:** Clear, testable business flow; no Fastify dependency; no knowledge of Adapters
+- **Does:** Validates with PayloadValidator, verifies HMAC, and crosses one DeduplicationEngine acceptance interface; returns `{ transactionId, statusCode }` immediately
+- **Benefit:** Clear, testable business flow; no Fastify dependency; no knowledge of Adapters or persistence transaction boundaries
 
 ### 3. **TARLogger** (Data Layer: Logging)
 - **Owns:** the application-facing TAR persistence contract
 - **Does:** delegates Trigger, Action, Result, and delivery-attempt operations through `AppPersistence`
 - **Benefit:** Logging logic is reusable; testable in isolation; easy to swap storage backend later
 
-### 4. **DeduplicationEngine** (Data Layer: Dedup Cache)
-- **Owns:** Duplicate detection and cache management
-- **Does:** Queries `dedup_cache` table, adds entries, respects TTL
-- **Benefit:** Dedup logic is focused; testable independently; easy to adjust TTL or strategy
+### 4. **DeduplicationEngine** (Webhook Acceptance Adapter)
+- **Owns:** The ingestion acceptance boundary and legacy deduplication-cache operations
+- **Does:** Delegates one acceptance operation to Engine TAR, which atomically claims deduplication evidence and writes the pending Trigger
+- **Benefit:** Webhook ingestion receives one domain-shaped `ACCEPTED` or `DUPLICATE` outcome while dialect-specific transaction rules stay in persistence
 
 ### 5. **PayloadValidator** (Business Logic: Validation)
 - **Owns:** CloudEvents and event type validation
@@ -91,8 +91,8 @@ RequestOrchestrator (Fastify adaptation)
      ↓
 WebhookHandler.handleWebhook()
      ├─ PayloadValidator.validate() → ✓ valid
-     ├─ DeduplicationEngine.checkDup() → ✓ not duplicate
-     ├─ TARLogger.logTrigger() → SQLite INSERT (status='pending')
+     ├─ DeduplicationEngine.acceptEvent()
+     │    └─ Engine TAR → atomic dedup claim + pending Trigger INSERT
      └─ Return { transactionId, statusCode: 202 }
      ↓
 RequestOrchestrator → HTTP 202 Accepted
@@ -136,7 +136,7 @@ ActionDelivery.processPending()
 
 | Phase | Owner | Responsibility |
 |-------|-------|---|
-| **Trigger Logging** | WebhookHandler + TARLogger | Validate, deduplicate, insert to SQLite, return 202 immediately |
+| **Trigger Logging** | WebhookHandler + DeduplicationEngine + Engine TAR | Validate and atomically accept or deduplicate before returning 202 |
 | **Adapter Lookup** | TriggerProcessor + AdapterRegistry | Claim pending Triggers, discover matching Adapters, prepare and transform each |
 | **Action Logging** | TriggerProcessor + TARLogger | Atomically persist the complete Action set |
 | **Action Delivery** | ActionDelivery + TARLogger | Deliver one Action, record attempts/Result, and persist mapping intent |

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Deduplication Engine
- * 
- * Manages dedup cache with TTL-based expiration.
- * Prevents duplicate Trigger records from retries or accidental webhook duplicates.
+ *
+ * Exposes webhook acceptance and the legacy deduplication-cache operations.
  */
 
 import type {
@@ -13,6 +12,7 @@ import type {
 import {
   WebhookDeduplicationCacheError,
 } from '../persistence/app-persistence-contract.js';
+import type { AcceptWebhookResult } from '../persistence/engine-tar.js';
 import type { TARLogger } from './tar-logger.js';
 
 export class DeduplicationError extends Error {
@@ -105,22 +105,24 @@ export class DeduplicationEngine {
     eventType: string,
     sourceId: string,
     rawPayload: unknown,
-  ): PersistenceResult<Database, boolean> {
+  ): PersistenceResult<Database, AcceptWebhookResult> {
     try {
-      const accepted = logger.acceptWebhookTrigger(
+      const accepted = logger.acceptWebhook(
         db,
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
+        {
+          transactionId,
+          sourceSystem,
+          eventType,
+          sourceId,
+          rawPayload,
+        },
       );
       if (isPromiseLike(accepted)) {
         return accepted.catch((error: unknown) => {
           throw this.acceptError(error);
-        }) as PersistenceResult<Database, boolean>;
+        }) as PersistenceResult<Database, AcceptWebhookResult>;
       }
-      return accepted as PersistenceResult<Database, boolean>;
+      return accepted as PersistenceResult<Database, AcceptWebhookResult>;
     } catch (error) {
       throw this.acceptError(error);
     }
