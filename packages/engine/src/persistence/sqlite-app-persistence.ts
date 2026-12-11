@@ -50,12 +50,14 @@ import {
   type DesireObservationResult,
 } from '../contracts/desire-generation.js';
 import {
-  acceptedBootstrapOutcomeProposal,
-  acceptedBootstrapProposalValues,
+  bootstrapProposalRecordKey,
   planBootstrapProposalAcceptance,
+} from '../sync/bootstrap-proposal-acceptance.js';
+import {
+  decodeBootstrapProposalAcceptanceEvidence,
   type BootstrapProposalOutcomeRow,
   type BootstrapProposalReviewCaseRow,
-} from './bootstrap-proposal-acceptance.js';
+} from './bootstrap-proposal-acceptance-storage.js';
 import type {
   AcceptSyncBootstrapProposalsInput,
   ActivateBootstrapReviewInput,
@@ -2171,35 +2173,41 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           WHERE bootstrap_run_id = ?
             AND snapshot_status = 'CURRENT'
         `).all(command.bootstrapRunId) as BootstrapProposalReviewCaseRow[];
-        const plan = planBootstrapProposalAcceptance({
+        const evidence = decodeBootstrapProposalAcceptanceEvidence({
           outcomes,
           reviewCases,
+        });
+        const plan = planBootstrapProposalAcceptance({
+          ...evidence,
           sourceSystemId: inspection.sourceSystemId,
           targetSystemId: inspection.targetSystemId,
           sourcePollingRunId: command.expectedSourcePollingRunId,
           targetPollingRunId: command.expectedTargetPollingRunId,
+          reviewer,
+          reason,
+          acceptedAt,
         });
         const casesByRecord = new Map(
           reviewCases.map((reviewCase) => [
-            `${reviewCase.system_id}:${reviewCase.external_id}`,
+            bootstrapProposalRecordKey({
+              systemId: reviewCase.system_id,
+              externalId: reviewCase.external_id,
+            }),
             reviewCase,
           ]),
         );
         for (const group of plan.acceptedGroups) {
-          for (const outcome of group.outcomeRows) {
+          for (const effect of group.effects) {
             const existingCase = casesByRecord.get(
-              `${outcome.system_id}:${outcome.external_id}`,
+              bootstrapProposalRecordKey(effect.record.identity),
             );
-            const accepted = acceptedBootstrapProposalValues({
-              group,
-              row: existingCase ?? outcome,
-              reviewer,
-              reason,
-              acceptedAt,
-              sourcePollingRunId: command.expectedSourcePollingRunId,
-              targetPollingRunId: command.expectedTargetPollingRunId,
-            });
-            if (existingCase === undefined) {
+            if (effect.reviewCaseAction === 'CREATE') {
+              if (existingCase !== undefined) {
+                throw new SyncPersistenceCommandError(
+                  'CORRUPT_STATE',
+                  'Bootstrap proposal plan requested a duplicate review case',
+                );
+              }
               this.#database.prepare(`
                 INSERT INTO sync_bootstrap_review_cases (
                   id, bootstrap_run_id, system_id, external_id, reason,
@@ -2216,19 +2224,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               `).run(
                 randomUUID(),
                 command.bootstrapRunId,
-                outcome.system_id,
-                outcome.external_id,
-                outcome.reason,
-                typeof outcome.candidate_ids === 'string'
-                  ? outcome.candidate_ids
-                  : JSON.stringify(outcome.candidate_ids),
-                typeof outcome.evidence === 'string'
-                  ? outcome.evidence
-                  : JSON.stringify(outcome.evidence),
-                JSON.stringify(accepted.proposal),
-                outcome.outcome,
-                accepted.requiredForActivation,
-                accepted.decision,
+                effect.record.identity.systemId,
+                effect.record.identity.externalId,
+                effect.record.reason,
+                JSON.stringify(effect.record.candidateRecordIds),
+                JSON.stringify(effect.record.evidence),
+                JSON.stringify(effect.reviewCaseProposal),
+                effect.record.outcome,
+                effect.requiredForActivation,
+                effect.decision,
                 reason,
                 reviewer,
                 acceptedAt,
@@ -2237,6 +2241,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                 acceptedAt,
               );
             } else {
+              if (existingCase === undefined) {
+                throw new SyncPersistenceCommandError(
+                  'CORRUPT_STATE',
+                  'Bootstrap proposal plan is missing its review case',
+                );
+              }
               this.#database.prepare(`
                 UPDATE sync_bootstrap_review_cases
                 SET state = 'RESOLVED',
@@ -2251,13 +2261,13 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                     updated_at = ?
                 WHERE id = ?
               `).run(
-                accepted.decision,
+                effect.decision,
                 reason,
                 reviewer,
                 acceptedAt,
                 command.expectedSourcePollingRunId,
                 command.expectedTargetPollingRunId,
-                JSON.stringify(accepted.proposal),
+                JSON.stringify(effect.reviewCaseProposal),
                 acceptedAt,
                 existingCase.id,
               );
@@ -2269,10 +2279,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                 AND system_id = ?
                 AND external_id = ?
             `).run(
-              JSON.stringify(acceptedBootstrapOutcomeProposal(group, outcome)),
+              JSON.stringify(effect.outcomeProposal),
               command.bootstrapRunId,
-              outcome.system_id,
-              outcome.external_id,
+              effect.record.identity.systemId,
+              effect.record.identity.externalId,
             );
           }
         }
