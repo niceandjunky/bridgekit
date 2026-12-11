@@ -671,15 +671,19 @@ function series<Item, Result>(
   const results: Result[] = [];
   let index = 0;
   const next = (): MaybePromise<Result[]> => {
-    if (index === items.length || shouldStop(results)) {
-      return results;
-    }
-    const item = items[index];
-    index += 1;
-    return chain(operation(item), (result) => {
+    while (index < items.length && !shouldStop(results)) {
+      const item = items[index];
+      index += 1;
+      const result = operation(item);
+      if (isPromiseLike(result)) {
+        return result.then((resolved) => {
+          if (resolved !== undefined) results.push(resolved);
+          return next();
+        });
+      }
       if (result !== undefined) results.push(result);
-      return next();
-    });
+    }
+    return results;
   };
   return next();
 }
