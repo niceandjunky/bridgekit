@@ -8,10 +8,8 @@
  * Flow:
  * 1. Validate CloudEvents payload and event type
  * 2. Verify HMAC signature (if enabled)
- * 3. Check for duplicates
- * 4. Log Trigger to SQLite (status: pending)
- * 5. Add to dedup cache
- * 6. Return { transactionId, statusCode: 202 }
+ * 3. Atomically accept the Trigger or classify it as a duplicate
+ * 4. Return { transactionId, statusCode: 202 }
  */
 
 import { randomUUID } from 'crypto';
@@ -44,8 +42,8 @@ export class WebhookHandler {
   ) {}
 
   /**
-   * Handle an incoming webhook. Validates, dedupes, and logs the Trigger; adapter
-   * dispatch happens later in the TriggerProcessor.
+   * Handle an incoming webhook. Validates and atomically accepts the Trigger;
+   * adapter dispatch happens later in the TriggerProcessor.
    *
    * @param system - The source system (e.g., 'source-system')
    * @param event - The event type (e.g., 'record-created')
@@ -86,19 +84,8 @@ export class WebhookHandler {
       }
     }
 
-    // 3. Extract dedup key and check for duplicates
+    // 3. Atomically persist the Trigger and its deduplication entry
     const sourceId = validatedPayload.id;
-    const dedupResult = await this.deduplicationEngine.checkDup(
-      this.db,
-      system,
-      sourceId,
-    );
-
-    if (dedupResult.isDuplicate) {
-      return { transactionId: 'duplicate', statusCode: 202 };
-    }
-
-    // 4. Atomically persist the Trigger and its deduplication entry
     const transactionId = randomUUID();
     const accepted = await this.deduplicationEngine.acceptEvent(
       this.db,
@@ -110,7 +97,7 @@ export class WebhookHandler {
       validatedPayload
     );
 
-    if (!accepted) {
+    if (accepted.outcome === 'DUPLICATE') {
       return { transactionId: 'duplicate', statusCode: 202 };
     }
 

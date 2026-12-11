@@ -104,23 +104,23 @@ Deduplication uses:
 - CloudEvent `id`;
 - a fixed one-hour cache window.
 
-`DeduplicationEngine` is the canonical runtime implementation.
+`DeduplicationEngine` exposes the runtime webhook acceptance boundary and
+delegates the atomic decision to Engine TAR.
 
 The cache key is `(system, id)`, not `(event, id)`. A duplicate within the
 window returns `202` and is not persisted as another Trigger.
 
-The APP Database enforces `(source_system, source_id)` uniqueness on durable
-Triggers. If two identical deliveries race, both requests may pass the cache
-read, but only one inserts a Trigger. The concurrent loser is classified as a
-duplicate and receives the same idempotent `202` result. Because the durable
-Trigger remains authoritative, the same `(system, id)` remains a duplicate
-even after its cache entry expires.
+If identical deliveries race, Engine TAR atomically claims the cache row and
+only one request inserts a Trigger. The concurrent loser is classified as a
+duplicate and receives the same idempotent `202` result. A delivery with the
+same `(system, id)` can be accepted again after the one-hour cache window
+expires.
 
-Trigger insertion and cache recording are one APP Database transaction. If the
-cache write fails, ingestion returns `500`, the Trigger insertion rolls back,
-and the caller can safely retry. A retry then either durably accepts the one
-Trigger or observes it as a duplicate; a cache failure never leaves an
-untracked Trigger for workers to process.
+Trigger insertion and cache recording are one APP Database transaction. Engine
+TAR claims deduplication evidence and inserts the Trigger without a separate
+preliminary duplicate check. If the cache write or Trigger insert fails,
+ingestion returns `500` and the transaction rolls back, leaving neither an
+accepted Trigger nor deduplication evidence. The caller can safely retry.
 
 ## Response contract
 
@@ -136,8 +136,8 @@ untracked Trigger for workers to process.
 
 1. `RequestOrchestrator` extracts `system`, `event`, body, and `x-zip-signature`.
 2. `PayloadValidator` validates the CloudEvent and event string.
-3. `WebhookHandler` verifies HMAC and one-hour deduplication.
-4. `TARLogger` atomically writes a pending Trigger and its deduplication entry to the APP Database.
+3. `WebhookHandler` verifies HMAC and calls the single webhook acceptance operation.
+4. Engine TAR atomically writes the deduplication evidence and pending Trigger to the APP Database.
 5. The handler returns `202`.
 6. The [runtime worker lifecycle](./runtime.md#worker-lifecycle) atomically creates the matching Actions, or none, and independently delivers durable Actions.
 

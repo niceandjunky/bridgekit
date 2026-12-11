@@ -8,17 +8,12 @@ import {
 import {
   createAsyncEngineTar,
   EngineTarPersistenceError,
-  type AcceptWebhookInput,
-  type ClaimActionsInput,
-  type ClaimTriggersInput,
-  type CompleteTriggerInput,
+  getAsyncEngineTar as getRegisteredAsyncEngineTar,
   type EngineTarStorage,
-  type RecordActionOutcomeInput,
 } from '../../src/persistence/engine-tar.js';
 import {
   WebhookDeduplicationCacheError,
 } from '../../src/persistence/app-persistence-contract.js';
-import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
   allAppDatabaseCases,
   openTestAppPersistence as openSharedTestAppPersistence,
@@ -1296,19 +1291,7 @@ describe('Engine TAR persistence contract', () => {
 });
 
 function getAsyncEngineTar(persistence: AsyncAppPersistence) {
-  const logger = new TARLogger();
-  return {
-    acceptWebhook: (input: AcceptWebhookInput) =>
-      logger.acceptWebhook(persistence, input),
-    claimTriggers: (input: ClaimTriggersInput) =>
-      logger.claimTriggers(persistence, input),
-    completeTrigger: (input: CompleteTriggerInput) =>
-      logger.completeTrigger(persistence, input),
-    claimActions: (input: ClaimActionsInput) =>
-      logger.claimActions(persistence, input),
-    recordActionOutcome: (input: RecordActionOutcomeInput) =>
-      logger.recordActionOutcome(persistence, input),
-  };
+  return getRegisteredAsyncEngineTar(persistence);
 }
 
 async function openTestAppPersistence(
