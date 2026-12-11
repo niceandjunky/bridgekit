@@ -107,6 +107,22 @@ export function planEngineMappingReplacement<
   }
 }
 
+export function selectEngineSupersededMappingIds<
+  Mapping extends {
+    readonly id: string;
+    readonly internalId: string;
+  },
+>(
+  mappings: readonly Mapping[],
+  desiredInternalIds: ReadonlySet<string>,
+  hasReconciliationOutcome: boolean,
+): string[] {
+  return mappings
+    .filter((mapping) =>
+      !hasReconciliationOutcome || !desiredInternalIds.has(mapping.internalId))
+    .map(({ id }) => id);
+}
+
 export interface SyncEngineIdentityState {
   resolveCanonicalIdentity(
     input: ResolveCanonicalIdentityInput,

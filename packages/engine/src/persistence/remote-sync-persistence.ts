@@ -70,6 +70,7 @@ import {
 } from '../contracts/sync-persistence.js';
 import {
   planEngineMappingReplacement,
+  selectEngineSupersededMappingIds,
   updateAsyncEngineDesiredProjection,
 } from './engine-identity-state.js';
 import { nextOccurrence } from '../sync/schedule.js';
@@ -2505,10 +2506,19 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         remoteSyncStatements.lockUnresolvedIdentityMapping,
         [entityId, log.system_id, log.external_id],
       );
-      for (const row of rows) {
-        if (!outcomes.has(log.id) || !desired.has(row.internal_id)) {
-          await execute(this.#database, remoteSyncStatements.updateMappingsSetStateById, [row.id]);
-        }
+      for (const mappingId of selectEngineSupersededMappingIds(
+        rows.map((row) => ({
+          id: row.id,
+          internalId: row.internal_id,
+        })),
+        desired,
+        outcomes.has(log.id),
+      )) {
+        await execute(
+          this.#database,
+          remoteSyncStatements.updateMappingsSetStateById,
+          [mappingId],
+        );
       }
     }
   }

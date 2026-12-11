@@ -17,7 +17,6 @@ export interface EngineRetentionResult {
 }
 
 export interface EngineRetentionSelection {
-  readonly retentionDays: number;
   readonly cutoffAt: string;
 }
 
@@ -162,7 +161,6 @@ export function createEngineRetentionSelection(
     throw new Error('Engine retention requires a valid reference time');
   }
   return {
-    retentionDays,
     cutoffAt: new Date(
       referenceTimestamp - retentionDays * 24 * 60 * 60 * 1000,
     ).toISOString(),

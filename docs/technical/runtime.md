@@ -195,6 +195,16 @@ SQLite internals, including schema state, migrations, synchronous persistence,
 Sync Persistence, and the asynchronous Database Session bridge, remain local to
 the SQLite APP Persistence Adapter.
 
+After composition, shared remaining-persistence lifecycle policy is internal
+to three Engine modules: identity state owns mapping and projection lifecycle,
+Sync lifecycle owns schedule/occurrence/Bootstrap/evidence policy, and retention
+owns cleanup eligibility. Adapters still own APP SQL, rows, normalization,
+timestamp expressions, transactions, leases, locks, revisions, migrations,
+batching, and Database Session behavior. HTTP, workers, and Client Projects use
+the established public or registered Engine seams; they do not reproduce these
+policies or coordinate storage primitives. The shared semantic suite runs with
+SQLite and in the live PostgreSQL, MySQL, and MariaDB release gate.
+
 If a Database Session is acquired and later setup fails, Composition always
 attempts to close it. A cleanup failure does not replace the original setup
 error: the setup failure remains primary, and the cleanup failure is retained

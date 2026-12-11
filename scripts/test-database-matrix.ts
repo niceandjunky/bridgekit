@@ -21,6 +21,16 @@ export interface DatabaseMatrixPlan {
   readonly environment: NodeJS.ProcessEnv;
 }
 
+export const databaseMatrixContractTests = [
+  'packages/engine/test/persistence/app-persistence-contract.test.ts',
+  'packages/engine/test/persistence/tar-persistence-contract.test.ts',
+  'packages/engine/test/persistence/remaining-persistence-contract.test.ts',
+  'packages/engine/test/persistence/' +
+    'bootstrap-proposal-acceptance-persistence.test.ts',
+  'packages/engine/test/persistence/sync-contract.test.ts',
+  'packages/baseline/test/database-adapter.test.ts',
+] as const;
+
 export function createDatabaseMatrixPlan(
   candidate: string,
   environment: NodeJS.ProcessEnv,
@@ -44,16 +54,7 @@ export function createDatabaseMatrixPlan(
       'vitest',
       'run',
       '--maxWorkers=1',
-      'packages/engine/test/persistence/' +
-        'app-persistence-contract.test.ts',
-      'packages/engine/test/persistence/' +
-        'tar-persistence-contract.test.ts',
-      'packages/engine/test/persistence/' +
-        'remaining-persistence-contract.test.ts',
-      'packages/engine/test/persistence/' +
-        'bootstrap-proposal-acceptance-persistence.test.ts',
-      'packages/engine/test/persistence/sync-contract.test.ts',
-      'packages/baseline/test/database-adapter.test.ts',
+      ...databaseMatrixContractTests,
     ],
     environment: {
       ...environment,

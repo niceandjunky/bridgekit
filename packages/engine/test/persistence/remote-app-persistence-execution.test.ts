@@ -74,7 +74,6 @@ describe('MySQL APP persistence statement adaptation', () => {
     const execution = selectRemoteAppPersistenceExecution(dialect);
 
     await execution.deleteExpiredSyncRecords(host, {
-      retentionDays: 30,
       cutoffAt: '2026-01-01T02:03:04.005Z',
     });
 
