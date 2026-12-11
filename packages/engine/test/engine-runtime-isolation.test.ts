@@ -158,6 +158,56 @@ describe('Engine lifecycle', () => {
     },
   );
 
+  it('cleans up when initialization rejects and keeps stop idempotent', async () => {
+    const failure = new Error('initialization failed');
+    const lifecycle: EngineRuntimeHost = {
+      initialize: vi.fn().mockRejectedValue(failure),
+      startHttp: vi.fn(),
+      startWorkers: vi.fn(),
+      close: vi.fn(),
+    };
+    const engine = new Engine(
+      defineEngineConfiguration(configuration()),
+      lifecycle,
+    );
+
+    await expect(engine.start()).rejects.toThrow(failure);
+    await Promise.all([engine.stop(), engine.stop()]);
+
+    expect(lifecycle.startHttp).not.toHaveBeenCalled();
+    expect(lifecycle.startWorkers).not.toHaveBeenCalled();
+    expect(lifecycle.close).toHaveBeenCalledOnce();
+  });
+
+  it('does not start components after stop is requested during initialization', async () => {
+    let finishInitialization = (): void => {
+      throw new Error('Initialization completion was not configured');
+    };
+    const initialization = new Promise<void>((resolve) => {
+      finishInitialization = resolve;
+    });
+    const lifecycle: EngineRuntimeHost = {
+      initialize: vi.fn(() => initialization),
+      startHttp: vi.fn(),
+      startWorkers: vi.fn(),
+      close: vi.fn(),
+    };
+    const engine = new Engine(
+      defineEngineConfiguration(configuration()),
+      lifecycle,
+    );
+
+    const start = engine.start();
+    await vi.waitFor(() => expect(lifecycle.initialize).toHaveBeenCalledOnce());
+    const stop = engine.stop();
+    finishInitialization();
+    await Promise.all([start, stop, engine.stop()]);
+
+    expect(lifecycle.startHttp).not.toHaveBeenCalled();
+    expect(lifecycle.startWorkers).not.toHaveBeenCalled();
+    expect(lifecycle.close).toHaveBeenCalledOnce();
+  });
+
   it('closes resources once across concurrent and repeated stop calls', async () => {
     const lifecycle: EngineRuntimeHost = {
       initialize: vi.fn(),

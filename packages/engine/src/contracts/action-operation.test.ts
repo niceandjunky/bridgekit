@@ -19,6 +19,36 @@ describe('ActionOperationRegistry', () => {
     );
   });
 
+  it('rejects malformed registration with the public contract error', () => {
+    const registry = new ActionOperationRegistry();
+
+    expect(() => registry.register({
+      operation: 'host.provisionRecord',
+      processOutputSchema: { type: 'not-a-json-schema-type' },
+      driverInputSchema: z.toJSONSchema(z.object({})),
+    })).toThrowError(ActionOperationContractError);
+  });
+
+  it('rejects a null registration with the public contract error', () => {
+    const registry = new ActionOperationRegistry();
+
+    expect(() => Reflect.apply(registry.register, registry, [null]))
+      .toThrowError(ActionOperationContractError);
+  });
+
+  it('rejects duplicate registration with the public contract error', () => {
+    const contract = {
+      operation: 'host.provisionRecord',
+      processOutputSchema: z.toJSONSchema(z.object({})),
+      driverInputSchema: z.toJSONSchema(z.object({})),
+    };
+    const registry = new ActionOperationRegistry().register(contract);
+
+    expect(() => registry.register(contract)).toThrowError(
+      ActionOperationContractError,
+    );
+  });
+
   it('validates a registered namespaced operation at Process and Driver seams', () => {
     const registry = new ActionOperationRegistry().register({
       operation: 'host.provisionRecord',

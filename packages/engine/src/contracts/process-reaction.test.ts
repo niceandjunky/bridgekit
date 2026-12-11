@@ -62,6 +62,28 @@ describe('ProcessReactionRegistry', () => {
     ]);
   });
 
+  it('breaks same-target ordering ties by reaction name', () => {
+    const registry = new ProcessReactionRegistry();
+    const event = {
+      sourceSystem: 'source',
+      event: 'record-created',
+    } as const;
+
+    registry
+      .register(event, reaction('update-reporting', 'reporting'))
+      .register(event, reaction('create-reporting', 'reporting'));
+
+    expect(
+      registry.find(event).map(({ reaction: selected, actionIndex }) => [
+        selected.name,
+        actionIndex,
+      ]),
+    ).toEqual([
+      ['create-reporting', 0],
+      ['update-reporting', 1],
+    ]);
+  });
+
   it('returns no reactions for an unregistered Business Event', () => {
     const registry = new ProcessReactionRegistry();
 

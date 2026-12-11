@@ -47,6 +47,13 @@ describe('desired generation source versions', () => {
     )).toBe(-1);
   });
 
+  it.each([
+    { kind: 'integer', value: '12' },
+    { kind: 'timestamp', value: '2026-11-30T06:00:00Z' },
+  ] as const)('returns a tie for equal $kind source versions', (version) => {
+    expect(compareSourceVersions(version, version)).toBe(0);
+  });
+
   it('rejects comparisons across ordering kinds', () => {
     expect(() => compareSourceVersions(
       { kind: 'integer', value: '1' },
