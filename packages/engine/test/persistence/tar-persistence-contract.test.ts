@@ -1341,10 +1341,20 @@ async function openTestAppPersistence(
   try {
     await persistence.transaction(async (transaction) => {
       await transaction.execute(
-        "DELETE FROM triggers WHERE source_system = 'contract-source'",
+        `DELETE FROM triggers
+         WHERE source_system IN (
+           'contract-source',
+           'contract-system',
+           'Contract-System'
+         )`,
       );
       await transaction.execute(
-        "DELETE FROM dedup_cache WHERE source_system = 'contract-source'",
+        `DELETE FROM dedup_cache
+         WHERE source_system IN (
+           'contract-source',
+           'contract-system',
+           'Contract-System'
+         )`,
       );
     });
     return persistence;
