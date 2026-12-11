@@ -27,6 +27,9 @@ import {
   workerAppPersistenceOptions,
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
+import {
+  getAsyncEngineRetention,
+} from '../persistence/engine-retention.js';
 
 export interface WorkerData extends WorkerAppDatabaseInput {
   workerInfoLogsEnabled?: boolean;
@@ -61,14 +64,15 @@ async function runCleanupWorker(configData: WorkerData): Promise<void> {
 
     const syncRetentionDays = configData.syncRetentionDays
       ?? configData.retentionDays;
-    const syncRowsDeleted =
-      await database.deleteExpiredSyncRecords(syncRetentionDays);
-    const tarRowsDeleted =
-      await database.deleteExpiredRecords(configData.retentionDays);
+    const result = await getAsyncEngineRetention(database).cleanup({
+      tarRetentionDays: configData.retentionDays,
+      syncRetentionDays,
+    });
 
     logWorkerInfo(
-      `[cleanup-worker] Cleanup completed: deleted ${tarRowsDeleted} TAR ` +
-      `record(s) and ${syncRowsDeleted} Poll & Sync record(s)`,
+      `[cleanup-worker] Cleanup completed: deleted ` +
+      `${result.tarRecordsDeleted} TAR record(s) and ` +
+      `${result.syncRecordsDeleted} Poll & Sync record(s)`,
       workerInfoLogsEnabled,
     );
 

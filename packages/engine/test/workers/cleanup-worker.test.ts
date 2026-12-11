@@ -324,4 +324,15 @@ describe('cleanup worker', () => {
     ).all('pending-trigger')).toEqual([{ id: 'pending-trigger' }]);
     cleaned.close();
   });
+
+  it('propagates cleanup failures instead of reporting success', async () => {
+    const { dbPath, database } = createDatabase();
+    database.exec('DROP TABLE sync_logs');
+    database.close();
+
+    await expect(runCleanupWorker({
+      dbPath,
+      retentionDays: 30,
+    })).rejects.toThrow('no such table: sync_logs');
+  });
 });

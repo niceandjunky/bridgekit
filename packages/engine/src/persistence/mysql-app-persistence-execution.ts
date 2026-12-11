@@ -34,6 +34,10 @@ import {
 import {
   planEngineMappingReplacement,
 } from './engine-identity-state.js';
+import {
+  selectEngineTarRetentionIds,
+  type EngineTarRetentionCandidate,
+} from './engine-retention.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
@@ -106,13 +110,12 @@ export function createMysqlAppPersistenceExecution(
       );
     },
 
-    deleteExpiredSyncRecords(host, retentionDays) {
+    deleteExpiredSyncRecords(host, selection) {
       return deleteExpiredRemoteSyncRecords(
         host,
-        retentionDays,
-        `candidate.completed_at < DATE_SUB(
-          CURRENT_TIMESTAMP, INTERVAL ? DAY
-        )`,
+        selection,
+        'candidate.completed_at <= CAST(? AS DATETIME(6))',
+        'candidate.completed_at < CAST(? AS DATETIME(6))',
         `SELECT EXISTS (
           SELECT 1
           FROM information_schema.tables
@@ -739,24 +742,25 @@ export function createMysqlAppPersistenceExecution(
       `, [sourceSystem, sourceId]);
     },
 
-    async deleteExpiredRecords(host, retentionDays) {
+    async deleteExpiredRecords(host, selection) {
       return host.transaction(async (database) => {
-        const triggerIds = (await mysqlExecute<{ id: string }>(database, `
-          SELECT triggers.id
-          FROM triggers
-          WHERE triggers.created_at < DATE_SUB(
-            CURRENT_TIMESTAMP, INTERVAL ? DAY
-          )
-            AND NOT EXISTS (
+        const candidates = (await mysqlExecute<
+          EngineTarRetentionCandidate
+        >(database, `
+          SELECT
+            candidate.id,
+            candidate.created_at <
+              CAST(? AS DATETIME(6)) AS expired,
+            EXISTS (
               SELECT 1
               FROM actions
-              WHERE actions.transaction_id = triggers.id
+              WHERE actions.transaction_id = candidate.id
                 AND actions.status IN ('PENDING', 'PROCESSING')
-            )
-            AND NOT EXISTS (
+            ) AS hasPendingDelivery,
+            EXISTS (
               SELECT 1
               FROM sync_runs
-              WHERE sync_runs.trigger_id = triggers.id
+              WHERE sync_runs.trigger_id = candidate.id
                 AND (
                   sync_runs.completed_at IS NULL
                   OR EXISTS (
@@ -765,8 +769,29 @@ export function createMysqlAppPersistenceExecution(
                     WHERE sync_schedules.active_run_id = sync_runs.id
                   )
                 )
-            )
-        `, [retentionDays])).rows.map((row) => row.id);
+            ) AS hasActiveRun,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              WHERE sync_runs.trigger_id = candidate.id
+                AND (
+                  EXISTS (
+                    SELECT 1
+                    FROM polling_runs
+                    WHERE polling_runs.sync_run_id = sync_runs.id
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
+                  )
+                )
+            ) AS hasProtectedSyncHistory
+          FROM triggers AS candidate
+          WHERE candidate.created_at <=
+            CAST(? AS DATETIME(6))
+        `, [selection.cutoffAt, selection.cutoffAt])).rows;
+        const triggerIds = selectEngineTarRetentionIds(candidates);
         let deleted = 0;
         for (let offset = 0; offset < triggerIds.length; offset += 500) {
           const batch = triggerIds.slice(offset, offset + 500);

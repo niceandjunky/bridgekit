@@ -8,11 +8,51 @@ import type {
 export interface EngineRetentionPolicy {
   readonly tarRetentionDays: number;
   readonly syncRetentionDays: number;
+  readonly referenceTime?: string | Date;
 }
 
 export interface EngineRetentionResult {
   readonly tarRecordsDeleted: number;
   readonly syncRecordsDeleted: number;
+}
+
+export interface EngineRetentionSelection {
+  readonly retentionDays: number;
+  readonly cutoffAt: string;
+}
+
+export type EngineRetentionFlag = boolean | number | string | null;
+
+export interface EngineTarRetentionCandidate extends Record<string, unknown> {
+  readonly id: string;
+  readonly expired: EngineRetentionFlag;
+  readonly hasPendingDelivery: EngineRetentionFlag;
+  readonly hasActiveRun: EngineRetentionFlag;
+  readonly hasProtectedSyncHistory: EngineRetentionFlag;
+}
+
+export interface EngineSyncSnapshotRetentionCandidate
+  extends Record<string, unknown> {
+  readonly id: string;
+  readonly expired: EngineRetentionFlag;
+  readonly isRunning: EngineRetentionFlag;
+  readonly hasNewerSuccessfulSnapshot: EngineRetentionFlag;
+  readonly hasPendingDelivery: EngineRetentionFlag;
+  readonly hasActiveRun: EngineRetentionFlag;
+  readonly hasOpenReview: EngineRetentionFlag;
+  readonly hasBootstrapEvidence: EngineRetentionFlag;
+  readonly hasOpenBootstrapReview: EngineRetentionFlag;
+  readonly hasActiveSchedule: EngineRetentionFlag;
+  readonly hasDesiredProjectionReference: EngineRetentionFlag;
+}
+
+export interface EngineSyncRunRetentionCandidate extends Record<string, unknown> {
+  readonly id: string;
+  readonly expired: EngineRetentionFlag;
+  readonly hasActiveSchedule: EngineRetentionFlag;
+  readonly hasSnapshot: EngineRetentionFlag;
+  readonly hasPendingDelivery: EngineRetentionFlag;
+  readonly hasBootstrapEvidence: EngineRetentionFlag;
 }
 
 export interface SyncEngineRetention {
@@ -24,13 +64,13 @@ export interface AsyncEngineRetention {
 }
 
 export interface SyncEngineRetentionAdapter {
-  deleteExpiredRecords(retentionDays: number): number;
-  deleteExpiredSyncRecords(retentionDays: number): number;
+  deleteExpiredRecords(selection: EngineRetentionSelection): number;
+  deleteExpiredSyncRecords(selection: EngineRetentionSelection): number;
 }
 
 export interface AsyncEngineRetentionAdapter {
-  deleteExpiredRecords(retentionDays: number): Promise<number>;
-  deleteExpiredSyncRecords(retentionDays: number): Promise<number>;
+  deleteExpiredRecords(selection: EngineRetentionSelection): Promise<number>;
+  deleteExpiredSyncRecords(selection: EngineRetentionSelection): Promise<number>;
 }
 
 const ENGINE_RETENTION_REGISTRATION = Symbol.for(
@@ -113,29 +153,115 @@ export function createAsyncEngineRetention(
 
 type EngineRetentionDeletedCount = number | Promise<number>;
 
+export function createEngineRetentionSelection(
+  retentionDays: number,
+  referenceTime: string | Date = new Date(),
+): EngineRetentionSelection {
+  const referenceTimestamp = new Date(referenceTime).getTime();
+  if (!Number.isFinite(referenceTimestamp)) {
+    throw new Error('Engine retention requires a valid reference time');
+  }
+  return {
+    retentionDays,
+    cutoffAt: new Date(
+      referenceTimestamp - retentionDays * 24 * 60 * 60 * 1000,
+    ).toISOString(),
+  };
+}
+
+export function selectEngineTarRetentionIds(
+  candidates: readonly EngineRetentionCandidateRow[],
+): string[] {
+  return candidates
+    .filter((candidate) =>
+      retentionCandidateFlag(candidate, 'expired')
+      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
+      && !retentionCandidateFlag(candidate, 'hasActiveRun')
+      && !retentionCandidateFlag(candidate, 'hasProtectedSyncHistory'))
+    .map(({ id }) => id);
+}
+
+export function selectEngineSyncSnapshotRetentionIds(
+  candidates: readonly EngineRetentionCandidateRow[],
+): string[] {
+  return candidates
+    .filter((candidate) =>
+      retentionCandidateFlag(candidate, 'expired')
+      && !retentionCandidateFlag(candidate, 'isRunning')
+      && retentionCandidateFlag(candidate, 'hasNewerSuccessfulSnapshot')
+      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
+      && !retentionCandidateFlag(candidate, 'hasActiveRun')
+      && !retentionCandidateFlag(candidate, 'hasOpenReview')
+      && !retentionCandidateFlag(candidate, 'hasBootstrapEvidence')
+      && !retentionCandidateFlag(candidate, 'hasOpenBootstrapReview')
+      && !retentionCandidateFlag(candidate, 'hasActiveSchedule')
+      && !retentionCandidateFlag(candidate, 'hasDesiredProjectionReference'))
+    .map(({ id }) => id);
+}
+
+export function selectEngineSyncRunRetentionIds(
+  candidates: readonly EngineRetentionCandidateRow[],
+): string[] {
+  return candidates
+    .filter((candidate) =>
+      retentionCandidateFlag(candidate, 'expired')
+      && !retentionCandidateFlag(candidate, 'hasActiveSchedule')
+      && !retentionCandidateFlag(candidate, 'hasSnapshot')
+      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
+      && !retentionCandidateFlag(candidate, 'hasBootstrapEvidence'))
+    .map(({ id }) => id);
+}
+
 function createEngineRetentionCleanup(
   adapter: {
     deleteExpiredRecords(
-      retentionDays: number,
+      selection: EngineRetentionSelection,
     ): EngineRetentionDeletedCount;
     deleteExpiredSyncRecords(
-      retentionDays: number,
+      selection: EngineRetentionSelection,
     ): EngineRetentionDeletedCount;
   },
 ): (
   policy: EngineRetentionPolicy,
 ) => EngineRetentionResult | Promise<EngineRetentionResult> {
-  return (policy) =>
-    mapMaybePromise(
-      adapter.deleteExpiredSyncRecords(policy.syncRetentionDays),
+  return (policy) => {
+    const referenceTime = policy.referenceTime ?? new Date();
+    const tarSelection = createEngineRetentionSelection(
+      policy.tarRetentionDays,
+      referenceTime,
+    );
+    const syncSelection = createEngineRetentionSelection(
+      policy.syncRetentionDays,
+      referenceTime,
+    );
+    return mapMaybePromise(
+      adapter.deleteExpiredSyncRecords(syncSelection),
       (syncRecordsDeleted) => mapMaybePromise(
-        adapter.deleteExpiredRecords(policy.tarRetentionDays),
+        adapter.deleteExpiredRecords(tarSelection),
         (tarRecordsDeleted) => ({
           tarRecordsDeleted,
           syncRecordsDeleted,
         }),
       ),
     );
+  };
+}
+
+function retentionCandidateFlag(
+  candidate: Record<string, unknown>,
+  key: string,
+): boolean {
+  return retentionFlag(
+    candidate[key] ?? candidate[key.toLowerCase()],
+  );
+}
+
+type EngineRetentionCandidateRow =
+  & { readonly id: string }
+  & Record<string, unknown>;
+
+function retentionFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === '1';
 }
 
 function mapMaybePromise<Value, Result>(

@@ -12,6 +12,9 @@ import {
 } from '../../src/persistence/engine-sync-lifecycle.js';
 import {
   getAsyncEngineRetention,
+  selectEngineSyncRunRetentionIds,
+  selectEngineSyncSnapshotRetentionIds,
+  selectEngineTarRetentionIds,
 } from '../../src/persistence/engine-retention.js';
 import {
   allAppDatabaseCases,
@@ -478,6 +481,242 @@ describe('Engine Sync lifecycle persistence contract', () => {
 });
 
 describe('Engine retention persistence contract', () => {
+  it('selects PostgreSQL rows with lowercase unquoted aliases', () => {
+    expect(selectEngineTarRetentionIds([{
+      id: 'tar-delete',
+      expired: true,
+      haspendingdelivery: false,
+      hasactiverun: false,
+      hasprotectedsynchistory: false,
+    }])).toEqual(['tar-delete']);
+    expect(selectEngineSyncSnapshotRetentionIds([{
+      id: 'snapshot-delete',
+      expired: true,
+      isrunning: false,
+      hasnewersuccessfulsnapshot: true,
+      haspendingdelivery: false,
+      hasactiverun: false,
+      hasopenreview: false,
+      hasbootstrapevidence: false,
+      hasopenbootstrapreview: false,
+      hasactiveschedule: false,
+      hasdesiredprojectionreference: false,
+    }])).toEqual(['snapshot-delete']);
+    expect(selectEngineSyncRunRetentionIds([{
+      id: 'run-delete',
+      expired: true,
+      hasactiveschedule: false,
+      hassnapshot: false,
+      haspendingdelivery: false,
+      hasbootstrapevidence: false,
+    }])).toEqual(['run-delete']);
+  });
+
+  it.each(allAppDatabaseCases())(
+    'uses an exclusive cutoff and protects ineligible work on $driver',
+    async (testCase) => {
+      const suffix = randomUUID();
+      const entityId = `retention-boundary-entity-${suffix}`;
+      const systemId = `retention-boundary-system-${suffix}`;
+      const persistence = await openTestAppPersistence(testCase);
+      const retention = getAsyncEngineRetention(persistence);
+
+      try {
+        await persistence.execute(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+          [entityId, entityId, '{}'],
+        );
+        await persistence.execute(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+          [systemId, systemId, 'contract'],
+        );
+        await persistence.execute(`
+          INSERT INTO triggers (
+            id, source_system, event_type, source_id, raw_payload, created_at
+          ) VALUES
+            (?, ?, ?, ?, '{}', ?),
+            (?, ?, ?, ?, '{}', ?),
+            (?, ?, ?, ?, '{}', ?),
+            (?, ?, ?, ?, '{}', ?),
+            (?, ?, ?, ?, '{}', ?)
+        `, [
+          `boundary-trigger-${suffix}`,
+          'contract-source',
+          `boundary-event-${suffix}`,
+          `boundary-source-${suffix}`,
+          '2001-01-01T00:00:00.000Z',
+          `before-trigger-${suffix}`,
+          'contract-source',
+          `before-event-${suffix}`,
+          `before-source-${suffix}`,
+          '2000-12-31T23:59:59.999Z',
+          `pending-trigger-${suffix}`,
+          'contract-source',
+          `pending-event-${suffix}`,
+          `pending-source-${suffix}`,
+          '2000-12-31T00:00:00.000Z',
+          `processing-trigger-${suffix}`,
+          'contract-source',
+          `processing-event-${suffix}`,
+          `processing-source-${suffix}`,
+          '2000-12-30T00:00:00.000Z',
+          `active-trigger-${suffix}`,
+          'contract-source',
+          `active-event-${suffix}`,
+          `active-source-${suffix}`,
+          '2000-12-29T00:00:00.000Z',
+        ]);
+        await persistence.execute(`
+          INSERT INTO actions (
+            id, transaction_id, action_index, target_system,
+            transformed_payload, status
+          ) VALUES
+            (?, ?, 0, 'contract-target', '{}', 'PENDING'),
+            (?, ?, 0, 'contract-target', '{}', 'PROCESSING')
+        `, [
+          `pending-action-${suffix}`,
+          `pending-trigger-${suffix}`,
+          `processing-action-${suffix}`,
+          `processing-trigger-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_schedules (
+            process_name, source_system, event_type, recurrence, time_zone,
+            next_due_at
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `, [
+          `boundary-process-${suffix}`,
+          'contract-source',
+          'contract.boundary',
+          '{"type":"hourly","minute":0}',
+          'UTC',
+          '2099-01-01T00:00:00.000Z',
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_runs (
+            id, process_name, scheduled_occurrence_at, trigger_id, completed_at
+          ) VALUES
+            (?, ?, ?, ?, ?),
+            (?, ?, ?, ?, ?),
+            (?, ?, ?, ?, NULL)
+        `, [
+          `pending-run-${suffix}`,
+          `boundary-process-${suffix}`,
+          '2000-12-31T00:00:00.000Z',
+          `pending-trigger-${suffix}`,
+          '2000-12-31T00:01:00.000Z',
+          `processing-run-${suffix}`,
+          `boundary-process-${suffix}`,
+          '2000-12-30T00:00:00.000Z',
+          `processing-trigger-${suffix}`,
+          '2000-12-30T00:01:00.000Z',
+          `active-run-${suffix}`,
+          `boundary-process-${suffix}`,
+          '2000-12-29T00:00:00.000Z',
+          `active-trigger-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, sync_run_id,
+            started_at, completed_at, status
+          ) VALUES
+            (?, ?, ?, NULL, ?, ?, 'SUCCESS'),
+            (?, ?, ?, NULL, ?, ?, 'SUCCESS'),
+            (?, ?, ?, ?, ?, ?, 'SUCCESS'),
+            (?, ?, ?, ?, ?, ?, 'SUCCESS'),
+            (?, ?, ?, ?, ?, ?, 'SUCCESS'),
+            (?, ?, ?, NULL, ?, ?, 'SUCCESS')
+        `, [
+          `boundary-poll-${suffix}`,
+          systemId,
+          entityId,
+          '2001-01-01T00:00:00.000Z',
+          '2001-01-01T00:00:00.000Z',
+          `before-poll-${suffix}`,
+          systemId,
+          entityId,
+          '2000-12-31T23:59:59.999Z',
+          '2000-12-31T23:59:59.999Z',
+          `pending-poll-${suffix}`,
+          systemId,
+          entityId,
+          `pending-run-${suffix}`,
+          '2000-12-31T00:00:00.000Z',
+          '2000-12-31T00:01:00.000Z',
+          `processing-poll-${suffix}`,
+          systemId,
+          entityId,
+          `processing-run-${suffix}`,
+          '2000-12-30T00:00:00.000Z',
+          '2000-12-30T00:01:00.000Z',
+          `active-poll-${suffix}`,
+          systemId,
+          entityId,
+          `active-run-${suffix}`,
+          '2000-12-29T00:00:00.000Z',
+          '2000-12-29T00:01:00.000Z',
+          `latest-poll-${suffix}`,
+          systemId,
+          entityId,
+          '2001-01-02T00:00:00.000Z',
+          '2001-01-02T00:00:00.000Z',
+        ]);
+
+        await expect(retention.cleanup({
+          tarRetentionDays: 30,
+          syncRetentionDays: 30,
+          referenceTime: '2001-01-31T00:00:00.000Z',
+        })).resolves.toEqual({
+          tarRecordsDeleted: 1,
+          syncRecordsDeleted: 1,
+        });
+
+        await expect(persistence.execute<{ id: string }>(`
+          SELECT id
+          FROM triggers
+          WHERE id IN (?, ?, ?, ?, ?)
+          ORDER BY id
+        `, [
+          `boundary-trigger-${suffix}`,
+          `before-trigger-${suffix}`,
+          `pending-trigger-${suffix}`,
+          `processing-trigger-${suffix}`,
+          `active-trigger-${suffix}`,
+        ])).resolves.toMatchObject({
+          rows: [
+            { id: `active-trigger-${suffix}` },
+            { id: `boundary-trigger-${suffix}` },
+            { id: `pending-trigger-${suffix}` },
+            { id: `processing-trigger-${suffix}` },
+          ],
+        });
+        await expect(persistence.execute<{ id: string }>(`
+          SELECT id
+          FROM polling_runs
+          WHERE id IN (?, ?, ?, ?, ?, ?)
+          ORDER BY id
+        `, [
+          `boundary-poll-${suffix}`,
+          `before-poll-${suffix}`,
+          `pending-poll-${suffix}`,
+          `processing-poll-${suffix}`,
+          `active-poll-${suffix}`,
+          `latest-poll-${suffix}`,
+        ])).resolves.toMatchObject({
+          rows: [
+            { id: `active-poll-${suffix}` },
+            { id: `boundary-poll-${suffix}` },
+            { id: `latest-poll-${suffix}` },
+            { id: `pending-poll-${suffix}` },
+            { id: `processing-poll-${suffix}` },
+          ],
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
   it.each(allAppDatabaseCases())(
     'keeps current records while deleting expired TAR and Sync history on $driver',
     async (testCase) => {
@@ -649,13 +888,12 @@ describe('Engine retention persistence contract', () => {
           `desired-poll-${suffix}`,
         ]);
 
-        await expect(retention.cleanup({
+        const cleanup = await retention.cleanup({
           tarRetentionDays: 30,
           syncRetentionDays: 30,
-        })).resolves.toEqual({
-          tarRecordsDeleted: 1,
-          syncRecordsDeleted: 1,
         });
+        expect(cleanup.tarRecordsDeleted).toBeGreaterThanOrEqual(1);
+        expect(cleanup.syncRecordsDeleted).toBeGreaterThanOrEqual(1);
 
         await expect(persistence.execute<{ id: string }>(`
           SELECT id

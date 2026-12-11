@@ -35,7 +35,9 @@ import {
   registerAsyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
 import {
+  createEngineRetentionSelection,
   registerAsyncEngineRetention,
+  type EngineRetentionSelection,
 } from './engine-retention.js';
 import {
   createRemoteSyncPersistenceDatabase,
@@ -137,10 +139,10 @@ abstract class RemotePersistenceOperations {
       module: () => this.sync,
     });
     registerAsyncEngineRetention(this, {
-      deleteExpiredRecords: (retentionDays) =>
-        this.deleteExpiredRecords(retentionDays),
-      deleteExpiredSyncRecords: (retentionDays) =>
-        this.deleteExpiredSyncRecords(retentionDays),
+      deleteExpiredRecords: (selection) =>
+        this.deleteExpiredRecordsAtSelection(selection),
+      deleteExpiredSyncRecords: (selection) =>
+        this.deleteExpiredSyncRecordsAtSelection(selection),
     });
     registerAsyncEngineTar(this, {
       transaction: (operation) => this.atomic(async (transaction) => {
@@ -316,16 +318,32 @@ abstract class RemotePersistenceOperations {
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
+    return this.deleteExpiredRecordsAtSelection(
+      createEngineRetentionSelection(retentionDays),
+    );
+  }
+
+  protected deleteExpiredRecordsAtSelection(
+    selection: EngineRetentionSelection,
+  ): Promise<number> {
     return this.execution.deleteExpiredRecords(
       this.executionHost,
-      retentionDays,
+      selection,
     );
   }
 
   public deleteExpiredSyncRecords(retentionDays: number): Promise<number> {
+    return this.deleteExpiredSyncRecordsAtSelection(
+      createEngineRetentionSelection(retentionDays),
+    );
+  }
+
+  protected deleteExpiredSyncRecordsAtSelection(
+    selection: EngineRetentionSelection,
+  ): Promise<number> {
     return this.execution.deleteExpiredSyncRecords(
       this.executionHost,
-      retentionDays,
+      selection,
     );
   }
 

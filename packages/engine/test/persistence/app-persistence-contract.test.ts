@@ -938,11 +938,57 @@ describe.each(['mysql', 'mariadb'] as const)(
         if (statement.includes('FROM desired_projections')) {
           throw new Error('fixture has no desired_projections table');
         }
-        if (statement.trimStart().startsWith('SELECT triggers.id')) {
-          return { rows: [{ id: 'expired-trigger' }], affectedRows: 0 };
+        if (
+          statement.includes('FROM triggers AS candidate')
+          && statement.includes('hasProtectedSyncHistory')
+        ) {
+          return {
+            rows: [{
+              id: 'expired-trigger',
+              expired: 1,
+              hasPendingDelivery: 0,
+              hasActiveRun: 0,
+              hasProtectedSyncHistory: 0,
+            }],
+            affectedRows: 0,
+          };
         }
-        if (statement.trimStart().startsWith('SELECT DISTINCT candidate.id')) {
-          return { rows: [{ id: 'expired-polling-run' }], affectedRows: 0 };
+        if (
+          statement.includes('FROM polling_runs AS candidate')
+          && statement.includes('hasNewerSuccessfulSnapshot')
+        ) {
+          return {
+            rows: [{
+              id: 'expired-polling-run',
+              expired: 1,
+              isRunning: 0,
+              hasNewerSuccessfulSnapshot: 1,
+              hasPendingDelivery: 0,
+              hasActiveRun: 0,
+              hasOpenReview: 0,
+              hasBootstrapEvidence: 0,
+              hasOpenBootstrapReview: 0,
+              hasActiveSchedule: 0,
+              hasDesiredProjectionReference: 0,
+            }],
+            affectedRows: 0,
+          };
+        }
+        if (
+          statement.includes('FROM sync_runs AS candidate')
+          && statement.includes('hasBootstrapEvidence')
+        ) {
+          return {
+            rows: [{
+              id: 'expired-sync-run',
+              expired: 1,
+              hasActiveSchedule: 0,
+              hasSnapshot: 0,
+              hasPendingDelivery: 0,
+              hasBootstrapEvidence: 0,
+            }],
+            affectedRows: 0,
+          };
         }
         return {
           rows: mysqlRows(sql),
