@@ -29,6 +29,13 @@ describe('ActionOperationRegistry', () => {
     })).toThrowError(ActionOperationContractError);
   });
 
+  it('rejects a null registration with the public contract error', () => {
+    const registry = new ActionOperationRegistry();
+
+    expect(() => Reflect.apply(registry.register, registry, [null]))
+      .toThrowError(ActionOperationContractError);
+  });
+
   it('rejects duplicate registration with the public contract error', () => {
     const contract = {
       operation: 'host.provisionRecord',

@@ -34,7 +34,7 @@ export class ActionOperationRegistry {
     if (!parsed.success) {
       throw new ActionOperationContractError(
         `INVALID_CONTRACT: ${z.prettifyError(parsed.error)}`,
-        contract.operation,
+        readOptionalOperation(contract),
       );
     }
     if (!namespacedOperationPattern.test(parsed.data.operation)) {
@@ -130,6 +130,18 @@ export function registerActionOperationContributions(
   for (const operation of contributions) {
     registry.register(operation);
   }
+}
+
+function readOptionalOperation(input: unknown): string | undefined {
+  if (
+    typeof input !== 'object'
+    || input === null
+    || !('operation' in input)
+    || typeof input.operation !== 'string'
+  ) {
+    return undefined;
+  }
+  return input.operation;
 }
 
 function readOperation(input: unknown, boundary: string): string {

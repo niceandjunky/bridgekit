@@ -60,6 +60,22 @@ function initializeDatabase(
   return database;
 }
 
+function expectClientMigrationHistory(
+  database: Database.Database,
+  name: string,
+  version: number,
+): void {
+  expect(database.prepare(`
+    SELECT name, version FROM _entity_schema_version
+    WHERE name = ?
+  `).all(name)).toEqual([{ name, version }]);
+  expect(database.prepare(`
+    SELECT COUNT(*) AS count
+    FROM _entity_schema_version
+    WHERE name = ?
+  `).get(name)).toEqual({ count: 1 });
+}
+
 describe('Database Migrations', () => {
   beforeEach(() => {
     // Create test data directory if it doesn't exist
@@ -1622,32 +1638,20 @@ describe('Database Migrations', () => {
           },
         }],
       });
+      const db = new Database(':memory:');
+      db.exec(`
+        CREATE TABLE _schema_version (version INTEGER PRIMARY KEY);
+        INSERT INTO _schema_version (version) VALUES (21);
+      `);
 
-      initializeDatabase(
-        testDbPath,
-        getFixtureRegistry(),
-        contribution,
-      ).close();
-      initializeDatabase(
-        testDbPath,
-        getFixtureRegistry(),
-        contribution,
-      ).close();
+      try {
+        runEntityPersistenceMigrations(db, contribution, getFixtureRegistry());
+        runEntityPersistenceMigrations(db, contribution, getFixtureRegistry());
 
-      const db = new Database(testDbPath);
-      expect(db.prepare(`
-        SELECT version, name FROM _entity_schema_version
-        WHERE name = 'client-orders'
-      `).get()).toEqual({
-        version: 1,
-        name: 'client-orders',
-      });
-      expect(db.prepare(`
-        SELECT COUNT(*) AS count
-        FROM _entity_schema_version
-        WHERE name = 'client-orders'
-      `).get()).toEqual({ count: 1 });
-      db.close();
+        expectClientMigrationHistory(db, 'client-orders', 1);
+      } finally {
+        db.close();
+      }
       expect(calls).toEqual(['apply', 'validate', 'validate']);
     });
 
@@ -1661,27 +1665,19 @@ describe('Database Migrations', () => {
           apply,
         }],
       });
+      const db = new Database(':memory:');
+      db.exec(`
+        CREATE TABLE _schema_version (version INTEGER PRIMARY KEY);
+        INSERT INTO _schema_version (version) VALUES (21);
+      `);
 
-      initializeDatabase(
-        testDbPath,
-        getFixtureRegistry(),
-        contribution,
-      ).close();
+      try {
+        runEntityPersistenceMigrations(db, contribution, getFixtureRegistry());
 
-      const db = new Database(testDbPath);
-      expect(db.prepare(`
-        SELECT name, version FROM _entity_schema_version
-        WHERE name = 'client-orders'
-      `).all()).toEqual([{
-        name: 'client-orders',
-        version: 1,
-      }]);
-      expect(db.prepare(`
-        SELECT COUNT(*) AS count
-        FROM _entity_schema_version
-        WHERE name = 'client-orders'
-      `).get()).toEqual({ count: 1 });
-      db.close();
+        expectClientMigrationHistory(db, 'client-orders', 1);
+      } finally {
+        db.close();
+      }
       expect(apply).not.toHaveBeenCalled();
     });
 
@@ -1702,34 +1698,23 @@ describe('Database Migrations', () => {
           apply: vi.fn(),
         }],
       });
+      const db = new Database(':memory:');
+      db.exec('CREATE TABLE _schema_version (version INTEGER PRIMARY KEY)');
 
-      initializeDatabase(
-        testDbPath,
-        getFixtureRegistry(),
-        first,
-      ).close();
+      try {
+        runEntityPersistenceMigrations(db, first, getFixtureRegistry());
 
-      expect(() => initializeDatabase(
-        testDbPath,
-        getFixtureRegistry(),
-        changed,
-      )).toThrow(
-        'Migration client-orders is already recorded with version 1, not 2',
-      );
-      const db = new Database(testDbPath);
-      expect(db.prepare(`
-        SELECT name, version FROM _entity_schema_version
-        WHERE name = 'client-orders'
-      `).all()).toEqual([{
-        name: 'client-orders',
-        version: 1,
-      }]);
-      expect(db.prepare(`
-        SELECT COUNT(*) AS count
-        FROM _entity_schema_version
-        WHERE name = 'client-orders'
-      `).get()).toEqual({ count: 1 });
-      db.close();
+        expect(() => runEntityPersistenceMigrations(
+          db,
+          changed,
+          getFixtureRegistry(),
+        )).toThrow(
+          'Migration client-orders is already recorded with version 1, not 2',
+        );
+        expectClientMigrationHistory(db, 'client-orders', 1);
+      } finally {
+        db.close();
+      }
       expect(changed.migrations[0].apply).not.toHaveBeenCalled();
     });
 
