@@ -183,13 +183,23 @@ Baseline Database Session contract; the package root no longer publishes the
 synchronous SQLite callback object. The Contract does not open database
 clients.
 
-Engine APP Persistence Composition owns APP Dialect selection, Baseline
-Database Session acquisition, writable and read-only opening, Sync Persistence
-opening, and failure cleanup. Dialect APP Persistence Adapters validate the
-Baseline Database Session Dialect and initialize matching persistence behavior
-without acquiring sessions. SQLite internals, including schema state,
-migrations, synchronous persistence, Sync Persistence, and the asynchronous
-Database Session bridge, remain local to the SQLite APP Persistence Adapter.
+Engine APP Persistence Composition is the sole internal owner of APP mode and
+Connection Type selection, APP Dialect selection, Baseline Database Session
+acquisition and ownership, writable and read-only opening, Sync Persistence
+opening, adapter construction, and failure cleanup. It checks deterministic
+preconditions before acquisition and uses a supplied session before a supplied
+factory, with a serializable session module as the final acquisition fallback.
+Dialect APP Persistence Adapters validate the Baseline Database Session Dialect
+and initialize matching persistence behavior without acquiring sessions.
+SQLite internals, including schema state, migrations, synchronous persistence,
+Sync Persistence, and the asynchronous Database Session bridge, remain local to
+the SQLite APP Persistence Adapter.
+
+If a Database Session is acquired and later setup fails, Composition always
+attempts to close it. A cleanup failure does not replace the original setup
+error: the setup failure remains primary, and the cleanup failure is retained
+as additional context where supported. A successfully opened persistence owns
+its session and closes it through the normal persistence close path.
 
 Engine bootstrap and worker production callers import these focused Contract
 and Composition modules directly. The legacy internal APP persistence facade
@@ -221,9 +231,14 @@ SQLite uses the default development path `.data/app.db`. Remote APP Databases
 receive the same Engine and Client migration history under a database-level
 lock, so concurrent process startup is serialized. PostgreSQL uses
 transaction-scoped advisory locks; MySQL 8.0 and MariaDB 10.11 use connection
-named locks because their DDL semantics auto-commit. The read-only Sync
-operator connection performs no migrations, uses a read-only transaction where
-the Database Session supports one, and rejects writes.
+named locks because their DDL semantics auto-commit.
+
+Read-only Sync Bootstrap inspection is available for SQLite, PostgreSQL,
+MySQL, and MariaDB through the same semantic inspection contract. It performs
+no migrations, uses a read-only transaction where the Database Session supports
+one, and rejects direct or indirectly side-effecting mutation. Dialect-specific
+SQL and transaction behavior remain in the persistence adapters; inspection
+does not weaken the single Engine-owned Sync Persistence Module seam.
 
 Inspect the selected APP Database with the operator CLI or approved read-only
 database tools. Bridgekit does not contact, replicate to, or backfill an
