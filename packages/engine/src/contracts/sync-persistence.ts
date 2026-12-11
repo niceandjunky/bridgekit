@@ -414,6 +414,57 @@ export interface AcceptSyncBootstrapProposalsCommand
   kind: 'ACCEPT_BOOTSTRAP_PROPOSALS';
 }
 
+export type ResolvedSyncBootstrapOperatorReviewDecision =
+  | {
+      decision: 'APPROVE' | 'REJECT';
+      sourceSystemRecordId: string;
+      targetSystemRecordId: string;
+    }
+  | {
+      decision: 'CLASSIFY';
+      targetSystemRecordId: string;
+      classification: 'UNMANAGED';
+    };
+
+export type ResolvedSyncBootstrapOperatorCommand =
+  | (SyncBootstrapCommandContext & {
+      kind: 'START';
+    })
+  | (SyncBootstrapCommandContext & {
+      kind: 'REFRESH';
+      snapshot: 'source' | 'target';
+    })
+  | (SyncBootstrapCommandContext &
+      Omit<SyncBootstrapReviewContext, 'bootstrapRunId'> &
+      ResolvedSyncBootstrapOperatorReviewDecision & {
+        kind: 'REVIEW';
+      })
+  | (SyncBootstrapCommandContext &
+      Omit<
+        AcceptSyncBootstrapProposalsInput,
+        'bootstrapRunId' | 'processName' | 'expectedRevision'
+      > & {
+        kind: 'APPROVE_ALL';
+      })
+  | (SyncBootstrapCommandContext &
+      Omit<ActivateBootstrapReviewInput, 'bootstrapRunId'> & {
+        kind: 'ACTIVATE';
+      });
+
+export type SyncBootstrapOperatorPersistenceResult =
+  | {
+      kind: 'START' | 'REVIEW' | 'ACTIVATE';
+      inspection: SyncPersistenceBootstrapInspection;
+    }
+  | {
+      kind: 'REFRESH';
+      inspection: SyncPersistenceBootstrapRefreshInspection;
+    }
+  | {
+      kind: 'APPROVE_ALL';
+      inspection: SyncBootstrapProposalAcceptanceResult;
+    };
+
 interface BeginPollingCommand {
   kind: 'BEGIN_POLLING';
   pollingRunId: string;
@@ -1269,50 +1320,31 @@ export interface SyncPersistenceModule {
   beginBootstrap(
     input: Omit<BeginSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection;
-  startBootstrap(
-    input: Omit<StartSyncBootstrapCommand, 'kind'>,
-  ): SyncPersistenceBootstrapInspection;
+  executeBootstrapOperatorCommand(
+    command: ResolvedSyncBootstrapOperatorCommand,
+  ):
+    | SyncBootstrapOperatorPersistenceResult
+    | Promise<SyncBootstrapOperatorPersistenceResult>;
   completeBootstrap(
     input: Omit<CompleteSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection;
   failBootstrap(
     input: Omit<FailSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection;
-  activateBootstrap(
-    input: Omit<ActivateSyncBootstrapCommand, 'kind'>,
-  ): Promise<SyncPersistenceBootstrapInspection>;
-  refreshBootstrap(
-    input: Omit<RefreshSyncBootstrapCommand, 'kind'>,
-  ): Promise<SyncPersistenceBootstrapRefreshInspection>;
-  reviewBootstrapPairing(
-    input: ReviewSyncBootstrapPairingCommand,
-  ): SyncPersistenceBootstrapInspection;
-  classifyBootstrapTargetOnly(
-    input: Omit<ClassifySyncBootstrapTargetOnlyCommand, 'kind'>,
-  ): SyncPersistenceBootstrapInspection;
-  acceptBootstrapProposals(
-    input: AcceptSyncBootstrapProposalsInput,
-  ): SyncBootstrapProposalAcceptanceResult;
 }
 
-type SyncBootstrapOperatorMethods =
-  | 'inspectBootstrap'
-  | 'startBootstrap'
-  | 'reviewBootstrapPairing'
-  | 'classifyBootstrapTargetOnly'
-  | 'acceptBootstrapProposals'
-  | 'activateBootstrap'
-  | 'refreshBootstrap';
-
-export type SyncBootstrapOperatorPersistence =
-  | Pick<SyncPersistenceModule, SyncBootstrapOperatorMethods>
-  | ({
-      readonly asynchronous: true;
-    } & {
-      [Method in SyncBootstrapOperatorMethods]:
-        (...parameters: Parameters<SyncPersistenceModule[Method]>) =>
-          Promise<Awaited<ReturnType<SyncPersistenceModule[Method]>>>;
-    });
+export type SyncBootstrapOperatorPersistence = {
+  inspectBootstrap(
+    input: InspectSyncBootstrapInput,
+  ):
+    | SyncPersistenceBootstrapInspection
+    | Promise<SyncPersistenceBootstrapInspection>;
+  executeBootstrapOperatorCommand(
+    command: ResolvedSyncBootstrapOperatorCommand,
+  ):
+    | SyncBootstrapOperatorPersistenceResult
+    | Promise<SyncBootstrapOperatorPersistenceResult>;
+};
 
 export interface SyncPersistenceConnection {
   readonly open: boolean;

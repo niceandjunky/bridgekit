@@ -14,8 +14,20 @@ import {
 } from '../../src/sync/bootstrap-operator.js';
 import { persistActionSet } from
   '../../src/persistence/engine-tar.js';
+import type {
+  ResolvedSyncBootstrapOperatorCommand,
+  SyncBootstrapOperatorPersistence,
+} from '../../src/contracts/sync-persistence.js';
 
 const databases: DatabaseConnection[] = [];
+
+async function executeBootstrapOperatorCommand(
+  persistence: SyncBootstrapOperatorPersistence,
+  command: ResolvedSyncBootstrapOperatorCommand,
+) {
+  return (await persistence.executeBootstrapOperatorCommand(command))
+    .inspection;
+}
 
 afterEach(() => {
   for (const database of databases.splice(0)) {
@@ -187,8 +199,9 @@ describe('Sync Bootstrap activation persistence', () => {
         expectedRevision: begun.revision,
         report,
       });
-      const approved = database.sync.reviewBootstrapPairing({
-        kind: 'APPROVE_BOOTSTRAP_PAIRING',
+      const approved = await executeBootstrapOperatorCommand(database.sync, {
+        kind: 'REVIEW',
+        decision: 'APPROVE',
         processName: report.processName,
         bootstrapRunId: report.bootstrapRunId,
         expectedRevision: reviewing.revision,
@@ -199,8 +212,9 @@ describe('Sync Bootstrap activation persistence', () => {
         reviewer: 'operator@example.test',
         reason: 'select the reviewed candidate',
       });
-      const resolved = database.sync.reviewBootstrapPairing({
-        kind: 'REJECT_BOOTSTRAP_PAIRING',
+      const resolved = await executeBootstrapOperatorCommand(database.sync, {
+        kind: 'REVIEW',
+        decision: 'REJECT',
         processName: report.processName,
         bootstrapRunId: report.bootstrapRunId,
         expectedRevision: approved.revision,
@@ -211,14 +225,16 @@ describe('Sync Bootstrap activation persistence', () => {
         reviewer: 'operator@example.test',
         reason: 'reject the other candidate',
       });
-      const refreshed = await database.sync.refreshBootstrap({
+      const refreshed = await executeBootstrapOperatorCommand(database.sync, {
+        kind: 'REFRESH',
         processName: report.processName,
         bootstrapRunId: report.bootstrapRunId,
         expectedRevision: resolved.revision,
         snapshot: 'source',
       });
 
-      await database.sync.activateBootstrap({
+      await executeBootstrapOperatorCommand(database.sync, {
+        kind: 'ACTIVATE',
         processName: report.processName,
         bootstrapRunId: report.bootstrapRunId,
         expectedRevision: refreshed.revision,
@@ -308,7 +324,8 @@ describe('Sync Bootstrap activation persistence', () => {
           processName,
         });
 
-        const result = await persistence.sync.activateBootstrap({
+        const result = await executeBootstrapOperatorCommand(persistence.sync, {
+          kind: 'ACTIVATE',
           processName,
           bootstrapRunId,
           expectedRevision: before.revision,
@@ -404,7 +421,9 @@ describe('Sync Bootstrap activation persistence', () => {
         const before = await persistence.sync.inspectBootstrap({
           processName,
         });
-        const accepted = await persistence.sync.acceptBootstrapProposals({
+        const accepted = await executeBootstrapOperatorCommand(
+          persistence.sync, {
+          kind: 'APPROVE_ALL',
           processName,
           bootstrapRunId,
           expectedRevision: before.revision,
@@ -424,7 +443,9 @@ describe('Sync Bootstrap activation persistence', () => {
           },
         });
 
-        const activated = await persistence.sync.activateBootstrap({
+        const activated = await executeBootstrapOperatorCommand(
+          persistence.sync, {
+          kind: 'ACTIVATE',
           processName,
           bootstrapRunId,
           expectedRevision: accepted.revision,
@@ -512,7 +533,8 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.activateBootstrap({
+    await expect(executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-missing',
       expectedRevision: inspection.revision,
@@ -557,7 +579,8 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const result = await database.sync.activateBootstrap({
+    const result = await executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -631,7 +654,8 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.activateBootstrap({
+    await expect(executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -687,7 +711,8 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const result = await database.sync.activateBootstrap({
+    const result = await executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -738,7 +763,8 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.activateBootstrap({
+    await expect(executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -782,7 +808,8 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.activateBootstrap({
+    await expect(executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -831,7 +858,8 @@ describe('Sync Bootstrap activation persistence', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.activateBootstrap({
+    await expect(executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',
       expectedRevision: inspection.revision,
@@ -936,7 +964,8 @@ describe('Sync Bootstrap activation persistence', () => {
     const inspection = database.sync.inspectBootstrap({
       processName: 'orders-to-fulfillment',
     });
-    await expect(database.sync.activateBootstrap({
+    await expect(executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-2',
       expectedRevision: inspection.revision,

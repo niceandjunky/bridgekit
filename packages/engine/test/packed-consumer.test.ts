@@ -211,54 +211,47 @@ beforeAll(() => {
           wasEnabledBeforeBootstrap: true,
         },
       }),
-      startBootstrap: () => {
-        throw new Error('not used');
-      },
-      reviewBootstrapPairing: () => {
-        throw new Error('not used');
-      },
-      classifyBootstrapTargetOnly: () => {
-        throw new Error('not used');
-      },
-      acceptBootstrapProposals: () => ({
-        revision: 'revision-2',
-        bootstrapRunId: 'run-1',
-        processName: 'orders-to-fulfillment',
-        phase: 'AWAITING_REVIEW',
-        syncRunId: 'sync-1',
-        startedAt: '2026-01-10 01:00:00',
-        completedAt: undefined,
-        errorMessage: undefined,
-        sourceSystemId: 'orders',
-        targetSystemId: 'fulfillment',
-        sourceSnapshotId: 'source-1',
-        targetSnapshotId: 'target-1',
-        reviewCounts: { current: 0, open: 0, resolved: 0 },
-        cases: [],
-        schedule: {
-          registered: true,
-          enabled: true,
-          nextDueAt: undefined,
-          wasEnabledBeforeBootstrap: true,
-        },
-        reviewer: 'operator@example.test',
-        reason: 'accept the definite proposals',
-        acceptedAt: '2026-01-10T01:05:00.000Z',
-        acceptedProposalGroupCount: 0,
-        acceptedCounts: {
-          autoMatches: 0,
-          plannedCreates: 0,
-          oneCandidateMappings: 0,
-          unmanaged: 0,
-        },
-        userDecidedSkipCount: 0,
-        ambiguousSkipCount: 0,
-      }),
-      activateBootstrap: () => {
-        throw new Error('not used');
-      },
-      refreshBootstrap: async () => {
-        throw new Error('not used');
+      executeBootstrapOperatorCommand: (command) => {
+        if (command.kind !== 'APPROVE_ALL') {
+          throw new Error('not used');
+        }
+        return {
+          kind: 'APPROVE_ALL',
+          inspection: {
+            revision: 'revision-2',
+            bootstrapRunId: 'run-1',
+            processName: 'orders-to-fulfillment',
+            phase: 'AWAITING_REVIEW',
+            syncRunId: 'sync-1',
+            startedAt: '2026-01-10 01:00:00',
+            completedAt: undefined,
+            errorMessage: undefined,
+            sourceSystemId: 'orders',
+            targetSystemId: 'fulfillment',
+            sourceSnapshotId: 'source-1',
+            targetSnapshotId: 'target-1',
+            reviewCounts: { current: 0, open: 0, resolved: 0 },
+            cases: [],
+            schedule: {
+              registered: true,
+              enabled: true,
+              nextDueAt: undefined,
+              wasEnabledBeforeBootstrap: true,
+            },
+            reviewer: 'operator@example.test',
+            reason: 'accept the definite proposals',
+            acceptedAt: '2026-01-10T01:05:00.000Z',
+            acceptedProposalGroupCount: 0,
+            acceptedCounts: {
+              autoMatches: 0,
+              plannedCreates: 0,
+              oneCandidateMappings: 0,
+              unmanaged: 0,
+            },
+            userDecidedSkipCount: 0,
+            ambiguousSkipCount: 0,
+          },
+        };
       },
     } satisfies Parameters<
       typeof createLocalSyncBootstrapOperatorPersistenceGateway

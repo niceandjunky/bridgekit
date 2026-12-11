@@ -44,17 +44,9 @@ function commandFailureAdapter(
 ): SyncBootstrapOperatorService {
   return localOperator({
     inspectBootstrap: (input) => persistence.inspectBootstrap(input),
-    startBootstrap: (input) => persistence.startBootstrap(input),
-    reviewBootstrapPairing: () => {
+    executeBootstrapOperatorCommand: () => {
       throw failure;
     },
-    classifyBootstrapTargetOnly: (input) =>
-      persistence.classifyBootstrapTargetOnly(input),
-    acceptBootstrapProposals: () => {
-      throw failure;
-    },
-    activateBootstrap: (input) => persistence.activateBootstrap(input),
-    refreshBootstrap: (input) => persistence.refreshBootstrap(input),
   });
 }
 
@@ -262,16 +254,18 @@ describe('SyncBootstrapOperatorService', () => {
           },
           userDecidedSkipCount: 0,
           ambiguousSkipCount: 1,
-          status: {
-            bootstrapRunId: 'run-approve-all',
-            phase: 'AWAITING_REVIEW',
+          after: {
+            status: {
+              bootstrapRunId: 'run-approve-all',
+              phase: 'AWAITING_REVIEW',
+            },
           },
         },
       });
       if (!outcome.ok || outcome.kind !== 'APPROVE_ALL') {
         throw new Error('Expected APPROVE_ALL success');
       }
-      expect(outcome.result.cases.cases).toEqual(expect.arrayContaining([
+      expect(outcome.result.after.cases.cases).toEqual(expect.arrayContaining([
         expect.objectContaining({
           externalId: 'auto-source',
           state: 'RESOLVED',
@@ -284,7 +278,7 @@ describe('SyncBootstrapOperatorService', () => {
       const repeated = await service.execute({
         kind: 'APPROVE_ALL',
         processName: 'orders-to-fulfillment',
-        expectedRevision: outcome.result.status.revision,
+        expectedRevision: outcome.result.after.status.revision,
         input: {
           expectedSourcePollingRunId: 'poll-source',
           expectedTargetPollingRunId: 'poll-target',
@@ -473,19 +467,9 @@ describe('SyncBootstrapOperatorService', () => {
     `);
     const persistence = database.sync;
     const service = localOperator({
-      asynchronous: true,
       inspectBootstrap: async (input) => persistence.inspectBootstrap(input),
-      startBootstrap: async (input) => persistence.startBootstrap(input),
-      reviewBootstrapPairing: async (input) =>
-        persistence.reviewBootstrapPairing(input),
-      classifyBootstrapTargetOnly: async (input) =>
-        persistence.classifyBootstrapTargetOnly(input),
-      acceptBootstrapProposals: async (input) =>
-        persistence.acceptBootstrapProposals(input),
-      activateBootstrap: async (input) =>
-        persistence.activateBootstrap(input),
-      refreshBootstrap: async (input) =>
-        persistence.refreshBootstrap(input),
+      executeBootstrapOperatorCommand: async (command) =>
+        persistence.executeBootstrapOperatorCommand(command),
     });
 
     await expect(service.execute({
@@ -502,8 +486,10 @@ describe('SyncBootstrapOperatorService', () => {
       kind: 'APPROVE_ALL',
       result: {
         acceptedProposalGroupCount: 0,
-        status: {
-          bootstrapRunId: 'run-async-approve-all',
+        after: {
+          status: {
+            bootstrapRunId: 'run-async-approve-all',
+          },
         },
       },
     });
@@ -544,9 +530,13 @@ describe('SyncBootstrapOperatorService', () => {
       ok: true,
       kind: 'START',
       result: {
-        bootstrapRunId: 'run-start',
-        phase: 'BOOTSTRAPPING',
-        revision: expect.not.stringMatching(before.revision),
+        after: {
+          status: {
+            bootstrapRunId: 'run-start',
+            phase: 'BOOTSTRAPPING',
+            revision: expect.not.stringMatching(before.revision),
+          },
+        },
       },
     });
     expect(database.prepare(`
@@ -770,6 +760,104 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
+  it('returns consistent post-command evidence for canonical REVIEW',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      database.exec(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id, entity_id,
+          sync_run_id, source_polling_run_id, target_polling_run_id, status
+        ) VALUES (
+          'run-review', 'review-bootstrap', 'orders', 'fulfillment', 'order',
+          'sync-review', 'poll-source', 'poll-target', 'AWAITING_REVIEW'
+        );
+        INSERT INTO sync_bootstrap_review_cases (
+          id, bootstrap_run_id, system_id, external_id, reason,
+          candidate_ids, evidence, proposal, outcome, state,
+          required_for_activation, snapshot_status
+        ) VALUES
+          (
+            'case-source-review', 'run-review', 'orders', 'source-1',
+            'PARTIAL_MATCH', '["target-1"]', '{}',
+            '{"kind":"REVIEW_MAPPING"}', 'PENDING_MANUAL_REVIEW', 'OPEN',
+            1, 'CURRENT'
+          ),
+          (
+            'case-target-review', 'run-review', 'fulfillment', 'target-1',
+            'PARTIAL_MATCH', '["source-1"]', '{}',
+            '{"kind":"REVIEW_MAPPING"}', 'PENDING_MANUAL_REVIEW', 'OPEN',
+            1, 'CURRENT'
+          );
+      `);
+      const service = localOperator(database.sync);
+
+      const outcome = await service.execute({
+        kind: 'REVIEW',
+        processName: 'review-bootstrap',
+        input: {
+          decision: 'APPROVE',
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          sourceSystemRecordId: 'source-1',
+          targetSystemRecordId: 'target-1',
+          reviewer: 'operator@example.test',
+          reason: 'approve the exact pairing',
+        },
+      });
+
+      expect(outcome).toMatchObject({
+        ok: true,
+        kind: 'REVIEW',
+        result: {
+          decision: 'APPROVE',
+          review: {
+            sourceSystemRecordId: 'source-1',
+            targetSystemRecordId: 'target-1',
+            resolvedCaseCount: 2,
+          },
+          after: {
+            status: {
+              bootstrapRunId: 'run-review',
+              reviewCounts: { open: 0, resolved: 2 },
+            },
+            cases: {
+              bootstrapRunId: 'run-review',
+            },
+          },
+        },
+      });
+      if (!outcome.ok || outcome.kind !== 'REVIEW') {
+        throw new Error('Expected canonical REVIEW success');
+      }
+      const legacy = await service.execute({
+        kind: 'APPROVE_PAIRING',
+        processName: 'review-bootstrap',
+        expectedRevision: outcome.result.after.status.revision,
+        input: {
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          sourceSystemRecordId: 'source-1',
+          targetSystemRecordId: 'target-1',
+          reviewer: 'legacy-operator@example.test',
+          reason: 'preserve the legacy pairing command',
+        },
+      });
+      expect(legacy).toMatchObject({
+        ok: true,
+        kind: 'APPROVE_PAIRING',
+        result: {
+          status: {
+            bootstrapRunId: 'run-review',
+          },
+          cases: {
+            bootstrapRunId: 'run-review',
+          },
+        },
+      });
+      database.close();
+    },
+  );
+
   it('groups mirrored cases by the stable logical pairing they represent',
     async () => {
       const database = initializeDatabase(':memory:');
@@ -916,6 +1004,9 @@ describe('SyncBootstrapOperatorService', () => {
       'snapshot maximum age exceeded',
       'OVER_AGE_EVIDENCE',
     ],
+    ['MISSING_CONTRIBUTION', 'missing contribution', 'MISSING_CONTRIBUTION'],
+    ['CONTRIBUTION_FAILED', 'contribution failed', 'CONTRIBUTION_FAILED'],
+    ['CORRUPT_STATE', 'corrupt state', 'CORRUPT_STATE'],
   ] as const)(
     'tags %s persistence failures (%s) as %s outcomes',
     async (code, message, expectedKind) => {
@@ -1033,12 +1124,14 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    const after = await database.sync.refreshBootstrap({
+    const transaction = await database.sync.executeBootstrapOperatorCommand({
+      kind: 'REFRESH',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-refresh-command',
       expectedRevision: before.revision,
       snapshot: 'source',
     });
+    const after = transaction.inspection;
 
     expect(after).toMatchObject({
       bootstrapRunId: 'run-refresh-command',
@@ -1105,7 +1198,8 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.refreshBootstrap({
+    await expect(database.sync.executeBootstrapOperatorCommand({
+      kind: 'REFRESH',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-racing-command',
       expectedRevision: before.revision,
@@ -1162,7 +1256,8 @@ describe('SyncBootstrapOperatorService', () => {
       processName: 'orders-to-fulfillment',
     });
 
-    await expect(database.sync.refreshBootstrap({
+    await expect(database.sync.executeBootstrapOperatorCommand({
+      kind: 'REFRESH',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-identity-command',
       expectedRevision: before.revision,
@@ -1257,6 +1352,87 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
+  it.each(allAppDatabaseCases())(
+    'rejects historical REVIEW commands in $driver',
+    async (testCase) => {
+      const suffix = crypto.randomUUID();
+      const processName = `historical-review-${suffix}`;
+      const oldRunId = `bootstrap-old-${suffix}`;
+      const persistence = await openTestAppPersistence(testCase);
+      try {
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, target_polling_run_id,
+            status, started_at
+          ) VALUES
+            (?, ?, 'orders', 'fulfillment', 'order', ?,
+             'poll-source-old', 'poll-target-old', 'AWAITING_REVIEW',
+             '2026-01-01 00:00:00'),
+            (?, ?, 'orders', 'fulfillment', 'order', ?,
+             'poll-source-new', 'poll-target-new', 'AWAITING_REVIEW',
+             '2026-01-02 00:00:00')
+        `, [
+          oldRunId,
+          processName,
+          `sync-old-${suffix}`,
+          `bootstrap-new-${suffix}`,
+          processName,
+          `sync-new-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_review_cases (
+            id, bootstrap_run_id, system_id, external_id, reason,
+            candidate_ids, evidence, proposal, outcome, state,
+            required_for_activation, snapshot_status
+          ) VALUES
+            (?, ?, 'orders', 'source-old', 'PARTIAL_MATCH',
+             '["target-old"]', '{}',
+             '{"kind":"REVIEW_MAPPING"}',
+             'PENDING_MANUAL_REVIEW', 'OPEN', 1, 'CURRENT'),
+            (?, ?, 'fulfillment', 'target-old', 'PARTIAL_MATCH',
+             '["source-old"]', '{}',
+             '{"kind":"REVIEW_MAPPING"}',
+             'PENDING_MANUAL_REVIEW', 'OPEN', 1, 'CURRENT')
+        `, [
+          `case-source-${suffix}`,
+          oldRunId,
+          `case-target-${suffix}`,
+          oldRunId,
+        ]);
+        const service = localOperator(persistence.sync);
+        const oldRun = await persistence.sync.inspectBootstrap({
+          processName,
+          bootstrapRunId: oldRunId,
+        });
+
+        const outcome = await service.execute({
+          kind: 'REVIEW',
+          processName,
+          bootstrapRunId: oldRunId,
+          expectedRevision: oldRun.revision,
+          input: {
+            decision: 'APPROVE',
+            expectedSourcePollingRunId: 'poll-source-old',
+            expectedTargetPollingRunId: 'poll-target-old',
+            sourceSystemRecordId: 'source-old',
+            targetSystemRecordId: 'target-old',
+            reviewer: 'operator@example.test',
+            reason: 'approve historical proposal',
+          },
+        });
+
+        expect(outcome).toMatchObject({
+          ok: false,
+          kind: 'STALE_EVIDENCE',
+          command: 'REVIEW',
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
   it('refreshes the latest active Bootstrap through a process contribution', async () => {
     const database = initializeDatabase(
       ':memory:',
@@ -1323,17 +1499,19 @@ describe('SyncBootstrapOperatorService', () => {
           targetSnapshotId: 'target-before',
         },
         after: {
-          phase: 'AWAITING_ACTIVATION',
-          sourceSnapshotId: 'source-after',
-          targetSnapshotId: 'target-before',
+          status: {
+            phase: 'AWAITING_ACTIVATION',
+            sourceSnapshotId: 'source-after',
+            targetSnapshotId: 'target-before',
+          },
+          cases: {
+            bootstrapRunId: 'run-current',
+          },
         },
         outcomes: {
           total: 1,
           autoMatches: 1,
           pendingManualReview: 0,
-        },
-        cases: {
-          bootstrapRunId: 'run-current',
         },
       },
     });

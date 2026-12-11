@@ -380,13 +380,14 @@ function formatBootstrapCases(result: SyncBootstrapCases): string {
 function formatBootstrapRefresh(result: SyncBootstrapRefresh): string {
   const sourceArrow =
     `${result.before.sourceSnapshotId ?? '(none)'} -> ` +
-    `${result.after.sourceSnapshotId ?? '(none)'}`;
+    `${result.after.status.sourceSnapshotId ?? '(none)'}`;
   const targetArrow =
     `${result.before.targetSnapshotId ?? '(none)'} -> ` +
-    `${result.after.targetSnapshotId ?? '(none)'}`;
+    `${result.after.status.targetSnapshotId ?? '(none)'}`;
   return [
     `Bootstrap refresh ${result.snapshot} for ${result.bootstrapRunId}`,
-    `  Phase:            ${result.before.phase} -> ${result.after.phase}`,
+    `  Phase:            ${result.before.phase} -> ` +
+      result.after.status.phase,
     `  Source snapshot:  ${sourceArrow}`,
     `  Target snapshot:  ${targetArrow}`,
     '  Outcomes:',
@@ -395,7 +396,7 @@ function formatBootstrapRefresh(result: SyncBootstrapRefresh): string {
     `    Planned creates: ${result.outcomes.plannedCreates}`,
     `    Unmanaged: ${result.outcomes.unmanaged}`,
     `    Pending review: ${result.outcomes.pendingManualReview}`,
-    formatBootstrapCases(result.cases),
+    formatBootstrapCases(result.after.cases),
   ].join('\n');
 }
 
@@ -420,7 +421,7 @@ function formatBootstrapProposalAcceptance(
   result: SyncBootstrapProposalAcceptance,
 ): string {
   return [
-    `Bootstrap run ${result.status.bootstrapRunId}`,
+    `Bootstrap run ${result.after.status.bootstrapRunId}`,
     `  Accepted proposal groups: ${result.acceptedProposalGroupCount}`,
     '  Accepted by proposal kind:',
     `    Auto matches: ${result.acceptedCounts.autoMatches}`,
@@ -431,8 +432,8 @@ function formatBootstrapProposalAcceptance(
     '  Skips:',
     `    User-decided skips: ${result.userDecidedSkipCount}`,
     `    Ambiguous skips: ${result.ambiguousSkipCount}`,
-    formatBootstrapStatus(result.status),
-    formatBootstrapCases(result.cases),
+    formatBootstrapStatus(result.after.status),
+    formatBootstrapCases(result.after.cases),
     'Previously decided and ambiguous proposal groups remain unchanged.',
     'Unresolved cases still require individual review before activation.',
   ].join('\n');
@@ -783,9 +784,12 @@ export async function runSyncCli(
                         });
                         reviewPresentation = { kind: 'classification', input };
                         return {
-                          kind: 'CLASSIFY_TARGET_ONLY' as const,
+                          kind: 'REVIEW' as const,
                           processName: selectedProcess,
-                          input,
+                          input: {
+                            ...input,
+                            decision: 'CLASSIFY' as const,
+                          },
                           ...selectedCommandOptions,
                         };
                       })()
@@ -800,11 +804,14 @@ export async function runSyncCli(
                         });
                         reviewPresentation = { kind: 'pairing', input };
                         return {
-                          kind: command === 'approve'
-                            ? 'APPROVE_PAIRING' as const
-                            : 'REJECT_PAIRING' as const,
+                          kind: 'REVIEW' as const,
                           processName: selectedProcess,
-                          input,
+                          input: {
+                            ...input,
+                            decision: command === 'approve'
+                              ? 'APPROVE' as const
+                              : 'REJECT' as const,
+                          },
                           ...selectedCommandOptions,
                         };
                       })();
@@ -821,7 +828,7 @@ export async function runSyncCli(
       case 'START': {
         const result = {
           previousPhase: 'AWAITING_START' as const,
-          ...presentBootstrapStatus(outcome.result),
+          ...presentBootstrapStatus(outcome.result.after.status),
         };
         emitSuccess(
           io,
@@ -853,18 +860,14 @@ export async function runSyncCli(
           formatBootstrapProposalAcceptance(outcome.result),
         );
         break;
-      case 'APPROVE_PAIRING':
-      case 'REJECT_PAIRING':
-      case 'CLASSIFY_TARGET_ONLY': {
+      case 'REVIEW': {
         if (reviewPresentation === undefined) {
           throw new Error('Bootstrap review presentation is missing');
         }
-        const status = outcome.result.status;
-        const cases = outcome.result.cases;
+        const status = outcome.result.after.status;
+        const cases = outcome.result.after.cases;
         const reviewResult: BootstrapMappingDecisionResult | undefined =
-          outcome.kind === 'CLASSIFY_TARGET_ONLY'
-            ? undefined
-            : outcome.result.review;
+          outcome.result.review;
         const humanLines = reviewPresentation.kind === 'classification'
           ? [
               `Classified target-only record ` +

@@ -103,7 +103,8 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           processName,
         });
 
-        const result = await persistence.sync.acceptBootstrapProposals({
+        const acceptance = await persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'APPROVE_ALL',
           processName,
           bootstrapRunId,
           expectedRevision: before.revision,
@@ -113,6 +114,7 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           reason: 'accept definite proposal baseline',
           now: new Date('2026-12-10T22:30:00.000Z'),
         });
+        const result = acceptance.inspection;
 
         expect(result).toMatchObject({
           bootstrapRunId,
@@ -165,7 +167,8 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
         ]));
         expect(result.cases.filter(({ state }) => state === 'OPEN'))
           .toHaveLength(3);
-        await expect(persistence.sync.acceptBootstrapProposals({
+        await expect(persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'APPROVE_ALL',
           processName,
           bootstrapRunId,
           expectedRevision: before.revision,
@@ -176,7 +179,9 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
         })).rejects.toMatchObject({
           code: 'STALE_REVISION',
         });
-        const repeated = await persistence.sync.acceptBootstrapProposals({
+        const repeatedTransaction =
+          await persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'APPROVE_ALL',
           processName,
           bootstrapRunId,
           expectedRevision: result.revision,
@@ -186,6 +191,7 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           reason: 'repeat accepted proposals',
           now: new Date('2026-12-10T22:31:00.000Z'),
         });
+        const repeated = repeatedTransaction.inspection;
         expect(repeated).toMatchObject({
           acceptedAt: '2026-12-10T22:31:00.000Z',
           acceptedProposalGroupCount: 0,
@@ -279,7 +285,9 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           processName,
         });
 
-        const result = await persistence.sync.acceptBootstrapProposals({
+        const acceptance =
+          await persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'APPROVE_ALL',
           processName,
           bootstrapRunId,
           expectedRevision: before.revision,
@@ -288,6 +296,7 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           reviewer: 'bulk-operator@example.test',
           reason: 'accept untouched proposals',
         });
+        const result = acceptance.inspection;
 
         expect(result).toMatchObject({
           acceptedProposalGroupCount: 0,
@@ -349,7 +358,8 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           processName,
         });
 
-        await expect(persistence.sync.acceptBootstrapProposals({
+        await expect(persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'APPROVE_ALL',
           processName,
           bootstrapRunId,
           expectedRevision: before.revision,
@@ -452,7 +462,9 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           processName,
         });
 
-        const accepted = await persistence.sync.acceptBootstrapProposals({
+        const acceptance =
+          await persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'APPROVE_ALL',
           processName,
           bootstrapRunId,
           expectedRevision: before.revision,
@@ -462,6 +474,7 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           reason: 'accept refreshed evidence',
           now: new Date('2026-12-10T22:32:00.000Z'),
         });
+        const accepted = acceptance.inspection;
         expect(accepted.acceptedProposalGroupCount).toBe(1);
 
         const history = await persistence.execute<{
@@ -534,7 +547,8 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
           bootstrapRunId: oldRunId,
         });
 
-        await expect(persistence.sync.acceptBootstrapProposals({
+        await expect(persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'APPROVE_ALL',
           processName,
           bootstrapRunId: oldRunId,
           expectedRevision: oldRun.revision,

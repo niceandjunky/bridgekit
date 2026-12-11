@@ -33,17 +33,21 @@ export async function approveBootstrapMapping(
   expectedRevision?: string,
 ): Promise<BootstrapMappingDecisionResult> {
   const { bootstrapRunId, ...intent } = input;
-  return requireSyncBootstrapOperatorResult(
+  const result = requireSyncBootstrapOperatorResult(
     await new SyncBootstrapOperatorService(
       createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
     ).execute({
-      kind: 'APPROVE_PAIRING',
+      kind: 'REVIEW',
       processName: PROCESS_NAME,
-      input: intent,
+      input: { ...intent, decision: 'APPROVE' },
       bootstrapRunId,
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
     }),
-  ).review;
+  );
+  if (result.review === undefined) {
+    throw new Error('Bootstrap approve returned no mapping decision');
+  }
+  return result.review;
 }
 
 export async function rejectBootstrapPairing(
@@ -52,17 +56,21 @@ export async function rejectBootstrapPairing(
   expectedRevision?: string,
 ): Promise<BootstrapMappingDecisionResult> {
   const { bootstrapRunId, ...intent } = input;
-  return requireSyncBootstrapOperatorResult(
+  const result = requireSyncBootstrapOperatorResult(
     await new SyncBootstrapOperatorService(
       createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
     ).execute({
-      kind: 'REJECT_PAIRING',
+      kind: 'REVIEW',
       processName: PROCESS_NAME,
-      input: intent,
+      input: { ...intent, decision: 'REJECT' },
       bootstrapRunId,
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
     }),
-  ).review;
+  );
+  if (result.review === undefined) {
+    throw new Error('Bootstrap reject returned no mapping decision');
+  }
+  return result.review;
 }
 
 export async function classifyBootstrapTargetOnly(
@@ -75,9 +83,9 @@ export async function classifyBootstrapTargetOnly(
     await new SyncBootstrapOperatorService(
       createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
     ).execute({
-      kind: 'CLASSIFY_TARGET_ONLY',
+      kind: 'REVIEW',
       processName: PROCESS_NAME,
-      input: intent,
+      input: { ...intent, decision: 'CLASSIFY' },
       bootstrapRunId,
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
     }),

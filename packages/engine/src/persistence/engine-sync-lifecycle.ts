@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   ManualSyncRunRequest,
+  ResolvedSyncBootstrapOperatorCommand,
   ReconciliationContributionEvidence,
+  SyncPersistenceBootstrapCommand,
   SyncBootstrapReport,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceContributionOutcome,
@@ -40,6 +42,48 @@ export interface EngineSyncScheduleIntent {
   readonly bootstrapWasEnabled: boolean | null;
   readonly enabled: boolean;
   readonly revisionIncrement: 0 | 1;
+}
+
+export function resolveEngineSyncBootstrapOperatorCommand(
+  command: ResolvedSyncBootstrapOperatorCommand,
+): SyncPersistenceBootstrapCommand {
+  switch (command.kind) {
+    case 'START':
+      return {
+        ...command,
+        kind: 'START_BOOTSTRAP',
+      };
+    case 'REFRESH':
+      return {
+        ...command,
+        kind: 'REFRESH_BOOTSTRAP',
+      };
+    case 'REVIEW': {
+      const { decision, ...review } = command;
+      if (decision === 'CLASSIFY') {
+        return {
+          ...review,
+          kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
+        };
+      }
+      return {
+        ...review,
+        kind: decision === 'APPROVE'
+          ? 'APPROVE_BOOTSTRAP_PAIRING'
+          : 'REJECT_BOOTSTRAP_PAIRING',
+      };
+    }
+    case 'APPROVE_ALL':
+      return {
+        ...command,
+        kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
+      };
+    case 'ACTIVATE':
+      return {
+        ...command,
+        kind: 'ACTIVATE_BOOTSTRAP',
+      };
+  }
 }
 
 export function planEngineSyncScheduleIntent(input: {
@@ -508,14 +552,9 @@ const SYNC_SCHEDULE_POLICY_METHODS = [
 const SYNC_BOOTSTRAP_LIFECYCLE_METHODS = [
   'inspectBootstrap',
   'beginBootstrap',
-  'startBootstrap',
+  'executeBootstrapOperatorCommand',
   'completeBootstrap',
   'failBootstrap',
-  'activateBootstrap',
-  'refreshBootstrap',
-  'reviewBootstrapPairing',
-  'classifyBootstrapTargetOnly',
-  'acceptBootstrapProposals',
 ] as const;
 
 const SYNC_OCCURRENCE_LIFECYCLE_METHODS = [

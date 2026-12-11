@@ -1,10 +1,10 @@
 {
-  "apps/example/src/cli/bootstrap.test.ts": "e2c3872ac41a17c2be1ea95702e2097db0cf46b32d84f9db487c6e3ff6442453",
+  "apps/example/src/cli/bootstrap.test.ts": "1c19e50cfebaa4779926c2008238fa6af1186b351c0d80c46d119762ba6bc04e",
   "apps/example/src/cli/sync-schedule-command.test.ts": "7825489d1ba9b3bbaebcd89d2ff9707bc8d8eba9ace92898fe0c176ccba9970f",
   "apps/example/src/systems/app/entities/employee-reconciliation.test.ts": "53744917d5a9d0043f62d009c2432b37eff0b25af38c4eaf48c874103d1ec639",
   "apps/example/src/systems/app/sync/bootstrap-review.test.ts": "8d0a6ddf4c9d99cee85a064fb00b3c3bff7c2eb88a434bb7b795fd2eec9eba81",
   "apps/example/src/systems/app/sync/employee-absence.test.ts": "cbf16f44f56a30d44ca00a7e1fec14efed07b813b9bc174503700cce6095d3a5",
-  "apps/example/src/systems/app/sync/employee-bootstrap.test.ts": "07d4318d847678aeb15d387fa3fb274bd76c6fc02aab07c633d69e8cb827cd4f",
+  "apps/example/src/systems/app/sync/employee-bootstrap.test.ts": "cc29e5ce690effbe8b54c5d1464685d239bc1cf85939ade9225de155169463ab",
   "apps/example/src/systems/bootstrap.integration.test.ts": "043001c8ff816eba71ec8c9a41eea33bae72497ab8fbb064ec8ae72eb3adb68e",
   "apps/example/src/systems/bootstrap.test.ts": "832fc5b00f676edbad0bd21f4a57b10def6d31ef335e07695f5997d47e55418c",
   "apps/example/src/systems/hr/sync/employee-polling.test.ts": "b66f0be6c91ba28462c90489c1b5e1ac03cd0d61551fc14210b74c7c7d4c6d7a",

@@ -1061,12 +1061,14 @@ describe('Bootstrap CLI', () => {
           },
           userDecidedSkipCount: 1,
           ambiguousSkipCount: 1,
-          status: {
-            bootstrapRunId: 'cli-approve-all',
-            phase: 'AWAITING_REVIEW',
-          },
-          cases: {
-            bootstrapRunId: 'cli-approve-all',
+          after: {
+            status: {
+              bootstrapRunId: 'cli-approve-all',
+              phase: 'AWAITING_REVIEW',
+            },
+            cases: {
+              bootstrapRunId: 'cli-approve-all',
+            },
           },
         },
       });
