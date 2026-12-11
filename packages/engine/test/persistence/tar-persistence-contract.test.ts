@@ -137,7 +137,6 @@ describe('Engine TAR persistence contract', () => {
       const persistence = await openTestAppPersistence(testCase);
       const tar = getAsyncEngineTar(persistence);
       const transactionId = randomUUID();
-
       try {
         await tar.acceptWebhook({
           transactionId,
@@ -185,6 +184,8 @@ describe('Engine TAR persistence contract', () => {
               transaction.sync.isActionEligibleForDelivery(actionId),
             updateDeliveryStatus: (transactionId) =>
               transaction.sync.updateDeliveryStatus(transactionId),
+            completeTriggerProcessing: (input) =>
+              transaction.sync.completeTriggerProcessing(input),
             claimWebhookDeduplication: async () => {
               throw new Error('dedup cache unavailable');
             },
@@ -244,6 +245,48 @@ describe('Engine TAR persistence contract', () => {
           limit: 10,
           maxAttempts: 3,
         })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'claims malformed Trigger payloads for terminal processing on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await persistence.transaction(async (transaction) => {
+          await transaction.execute(`
+            INSERT INTO triggers (
+              id, source_system, event_type, source_id, raw_payload,
+              idempotency_key
+            ) VALUES (?, ?, ?, ?, ?, ?)
+          `, [
+            transactionId,
+            'contract-source',
+            'contract.created',
+            randomUUID(),
+            'not-json',
+            `${transactionId}#trigger`,
+          ]);
+        });
+
+        await expect(tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([{
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          rawPayload: 'not-json',
+          rawPayloadError: expect.any(String),
+          processingAttempt: 1,
+        }]);
       } finally {
         await persistence.close();
       }
@@ -369,6 +412,68 @@ describe('Engine TAR persistence contract', () => {
   );
 
   it.each(allAppDatabaseCases())(
+    'commits Sync mappings with the complete Trigger on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+      const entityId = randomUUID();
+      const systemId = randomUUID();
+
+      try {
+        await persistence.transaction(async (transaction) => {
+          await transaction.execute(`
+            INSERT INTO entities (id, name, zod_schema)
+            VALUES (?, ?, ?)
+          `, [entityId, `Contract Entity ${entityId}`, '{}']);
+          await transaction.execute(`
+            INSERT INTO systems (id, name, type)
+            VALUES (?, ?, ?)
+          `, [systemId, `Contract System ${systemId}`, 'contract']);
+        });
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'contract-target',
+            transformedPayload: { record: 'mapped' },
+            operation: 'contract.create',
+          }],
+          mappings: [{
+            entityId,
+            internalId: 'contract-internal-id',
+            systemId,
+            externalId: 'contract-external-id',
+          }],
+          desires: [],
+        });
+
+        await expect(persistence.resolveMapping(
+          entityId,
+          'contract-internal-id',
+          systemId,
+        )).resolves.toBe('contract-external-id');
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
     'rolls back the complete Action set on $driver',
     async (testCase) => {
       const persistence = await openTestAppPersistence(testCase);
@@ -408,6 +513,76 @@ describe('Engine TAR persistence contract', () => {
           category: 'INTEGRITY',
         });
 
+        await expect(tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'rolls back Sync mappings with the Action set on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+      const entityId = randomUUID();
+      const systemId = randomUUID();
+
+      try {
+        await persistence.transaction(async (transaction) => {
+          await transaction.execute(`
+            INSERT INTO entities (id, name, zod_schema)
+            VALUES (?, ?, ?)
+          `, [entityId, `Contract Entity ${entityId}`, '{}']);
+          await transaction.execute(`
+            INSERT INTO systems (id, name, type)
+            VALUES (?, ?, ?)
+          `, [systemId, `Contract System ${systemId}`, 'contract']);
+        });
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+
+        await expect(tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: systemId,
+            transformedPayload: 1n,
+            operation: 'contract.create',
+          }],
+          mappings: [{
+            entityId,
+            internalId: 'contract-internal-id',
+            systemId,
+            externalId: 'contract-external-id',
+          }],
+          desires: [],
+        })).rejects.toMatchObject({
+          name: 'EngineTarPersistenceError',
+          category: 'INTEGRITY',
+        });
+
+        await expect(persistence.resolveMapping(
+          entityId,
+          'contract-internal-id',
+          systemId,
+        )).resolves.toBeUndefined();
         await expect(tar.claimActions({
           staleBefore: '1970-01-01T00:00:00.000Z',
           limit: 10,

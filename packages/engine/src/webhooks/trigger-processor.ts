@@ -3,6 +3,7 @@ import { ZodError } from 'zod';
 import type {
   AppPersistence,
   AsyncAppPersistence,
+  AsyncAppPersistenceTransaction,
 } from '../persistence/app-persistence-contract.js';
 import type {
   CompleteSyncTriggerProcessingInput,
@@ -106,77 +107,63 @@ export class TriggerProcessor {
     const staleBefore = formatSqlTimestamp(
       new Date(this.now().getTime() - this.claimTimeoutMs),
     );
-    const candidates = await this.tarLogger.listPendingTriggers(
-      this.db,
+    const candidates = await this.tarLogger.claimTriggers(this.db, {
       staleBefore,
-      this.batchSize,
-    );
+      limit: this.batchSize,
+      maxAttempts: this.maxAttempts,
+    });
 
     let processed = 0;
     for (const candidate of candidates) {
-      if (candidate.processing_attempts >= this.maxAttempts) {
-        await this.tarLogger.updateTriggerStatus(
-          this.db,
-          candidate.id,
-          'failed',
-          'PROCESSING_ATTEMPTS_EXHAUSTED',
-        );
-        continue;
-      }
-      if (!await this.tarLogger.claimTrigger(
-        this.db,
-        candidate.id,
-        staleBefore,
-      )) {
-        continue;
-      }
       try {
         await this.processTrigger(candidate);
         processed += 1;
       } catch (error) {
-        const attempt = candidate.processing_attempts + 1;
+        const attempt = candidate.processingAttempt;
         const retryable = !(error instanceof TriggerProcessingError)
           || error.retryable;
         const terminal = !retryable || attempt >= this.maxAttempts;
         const message = error instanceof Error ? error.message : String(error);
         console.error(
-          `[trigger-processor] FAILED to process trigger ${candidate.id}; ` +
+          `[trigger-processor] FAILED to process trigger ` +
+            `${candidate.transactionId}; ` +
             `reason=${errorCategory(error)}; message=${
               error instanceof Error ? error.message : String(error)
             }`,
         );
-        await this.tarLogger.updateTriggerStatus(
-          this.db,
-          candidate.id,
-          terminal ? 'failed' : 'pending',
-          terminal
+        await this.tarLogger.completeTrigger(this.db, {
+          transactionId: candidate.transactionId,
+          outcome: terminal ? 'FAILED' : 'RETRY',
+          error: terminal
             ? (retryable
               ? `PROCESSING_ATTEMPTS_EXHAUSTED: ${message}`
               : message)
             : message,
-        );
+        });
       }
     }
     return processed;
   }
 
   private async processTrigger(candidate: {
-    id: string;
-    source_system: string;
-    event_type: string;
-    raw_payload: string;
+    transactionId: string;
+    sourceSystem: string;
+    eventType: string;
+    rawPayload: unknown;
+    rawPayloadError?: string;
   }): Promise<void> {
-    let payload: unknown;
-    try {
-      payload = JSON.parse(candidate.raw_payload) as unknown;
-    } catch (error) {
-      throw new TriggerProcessingError('INVALID_INPUT', error, false);
+    if (candidate.rawPayloadError !== undefined) {
+      throw new TriggerProcessingError(
+        'INVALID_INPUT',
+        new Error(candidate.rawPayloadError),
+        false,
+      );
     }
     const trigger: ProcessReactionTrigger = {
-      transactionId: candidate.id,
-      system: candidate.source_system,
-      event: candidate.event_type,
-      payload,
+      transactionId: candidate.transactionId,
+      system: candidate.sourceSystem,
+      event: candidate.eventType,
+      payload: candidate.rawPayload,
     };
 
     const actions: Array<{
@@ -198,7 +185,12 @@ export class TriggerProcessor {
       nextActionIndex += prepared.length;
     }
 
-    const persistActionSet = async (): Promise<void> => {
+    const persistActionSet = async (
+      persistence:
+        | AppPersistence
+        | AsyncAppPersistence
+        | AsyncAppPersistenceTransaction,
+    ): Promise<void> => {
       const mappings: Array<
         CompleteSyncTriggerProcessingInput['mappings'][number]
       > = [];
@@ -227,14 +219,14 @@ export class TriggerProcessor {
           } = persistableOperation;
           const sourceSystem =
             this.entityPersistence.mappingSystemId(intent.sourceSystem);
-          internalId = await this.db.resolveCanonicalIdentity(
+          internalId = await persistence.resolveCanonicalIdentity(
             intent.entityId,
             sourceSystem,
             intent.sourceExternalId,
           );
           if (internalId === undefined) {
             internalId = (await this.entityPersistence.materialize(
-              this.db,
+              persistence,
               intent,
             )).internalId;
           }
@@ -247,6 +239,7 @@ export class TriggerProcessor {
           };
         }
         const desirePending = this.recordDesireObservation(
+          persistence,
           trigger,
           action,
           materializedOperation,
@@ -279,7 +272,7 @@ export class TriggerProcessor {
         }
         if (projectionIntent !== undefined) {
           await this.entityPersistence.updateProjection(
-            this.db,
+            persistence,
             projectionIntent.entity,
             String(projectionIntent.internalId),
             projectionIntent.projection,
@@ -339,7 +332,7 @@ export class TriggerProcessor {
           });
         }
       }
-      await this.tarLogger.completeTriggerProcessing(this.db, {
+      await this.tarLogger.completeTriggerProcessing(persistence, {
         transactionId: trigger.transactionId,
         mappings,
         actions: actionSet,
@@ -349,7 +342,7 @@ export class TriggerProcessor {
     if (hasExec(this.db)) {
       this.db.exec('BEGIN');
       try {
-        await persistActionSet();
+        await persistActionSet(this.db);
         this.db.exec('COMMIT');
       } catch (error) {
         this.db.exec('ROLLBACK');
@@ -361,6 +354,10 @@ export class TriggerProcessor {
   }
 
   private recordDesireObservation(
+    persistence:
+      | AppPersistence
+      | AsyncAppPersistence
+      | AsyncAppPersistenceTransaction,
     trigger: ProcessReactionTrigger,
     action: { targetSystem: string },
     operation: ProcessReactionOutput,
@@ -412,7 +409,7 @@ export class TriggerProcessor {
     }
     const targetSystemId =
       this.entityPersistence.mappingSystemId(action.targetSystem);
-    const observation = this.db.sync.observeDesire({
+    const observation = persistence.sync.observeDesire({
         entityId,
         internalId,
         sourceSystemId,

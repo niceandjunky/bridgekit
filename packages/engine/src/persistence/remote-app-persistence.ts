@@ -86,6 +86,8 @@ abstract class RemotePersistenceOperations {
         this.sync.isActionEligibleForDelivery(actionId),
       updateDeliveryStatus: (transactionId) =>
         this.sync.updateDeliveryStatus(transactionId),
+      completeTriggerProcessing: (input) =>
+        this.sync.completeTriggerProcessing(input),
       claimWebhookDeduplication: (sourceSystem, sourceId, expiresBefore) =>
         this.execution.claimWebhookDeduplication(
           this.executionHost,
@@ -446,6 +448,14 @@ implements AsyncAppPersistenceTransaction {
       entityPersistence,
       syncContributions,
     );
+  }
+
+  public transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return operation(this);
   }
 
   public execute<

@@ -4,11 +4,15 @@ import {
   WebhookDeduplicationCacheError,
   type AppPersistence,
   type AsyncAppPersistence,
+  type AsyncAppPersistenceTransaction,
   type ActionDefinition,
   type PendingAction,
   type TarPersistence,
 } from './app-persistence-contract.js';
 import type { ActionOperation } from '../contracts/action-operation.js';
+import type {
+  CompleteSyncTriggerProcessingInput,
+} from '../contracts/sync-persistence.js';
 
 const DEFAULT_WEBHOOK_DEDUPLICATION_TTL_MS = 60 * 60 * 1000;
 
@@ -36,6 +40,7 @@ export interface ClaimedTrigger {
   readonly sourceSystem: string;
   readonly eventType: string;
   readonly rawPayload: unknown;
+  readonly rawPayloadError?: string;
   readonly processingAttempt: number;
 }
 
@@ -44,6 +49,9 @@ export type CompleteTriggerInput =
       readonly transactionId: string;
       readonly outcome: 'SUCCESS';
       readonly actions: readonly ActionDefinition[];
+      readonly mappings?:
+        CompleteSyncTriggerProcessingInput['mappings'];
+      readonly desires?: CompleteSyncTriggerProcessingInput['desires'];
     }
   | {
       readonly transactionId: string;
@@ -158,6 +166,9 @@ export interface EngineTarStorage {
   readonly tar: EngineTarPersistence;
   isActionEligibleForDelivery(actionId: string): MaybePromise<boolean>;
   updateDeliveryStatus(transactionId: string): MaybePromise<void>;
+  completeTriggerProcessing(
+    input: CompleteSyncTriggerProcessingInput,
+  ): MaybePromise<void>;
   claimWebhookDeduplication(
     sourceSystem: string,
     sourceId: string,
@@ -248,7 +259,13 @@ export function getAsyncEngineTar(host: object): AsyncEngineTar {
 export function getEngineTar(host: AppPersistence): SyncEngineTar;
 export function getEngineTar(host: AsyncAppPersistence): AsyncEngineTar;
 export function getEngineTar(
-  host: AppPersistence | AsyncAppPersistence,
+  host: AsyncAppPersistenceTransaction,
+): AsyncEngineTar;
+export function getEngineTar(
+  host:
+    | AppPersistence
+    | AsyncAppPersistence
+    | AsyncAppPersistenceTransaction,
 ): SyncEngineTar | AsyncEngineTar;
 export function getEngineTar(
   host: object,
@@ -374,22 +391,36 @@ function claimTriggers(
           storage.tar.updateTriggerStatus(
             trigger.id,
             'failed',
-            'TRIGGER_PROCESSING_ATTEMPTS_EXHAUSTED',
+            'PROCESSING_ATTEMPTS_EXHAUSTED',
           ),
           () => undefined,
         );
       }
       return chain(
         storage.tar.claimTrigger(trigger.id, input.staleBefore),
-        (claimed) => claimed
-          ? {
+        (claimed) => {
+          if (!claimed) return undefined;
+          try {
+            return {
               transactionId: trigger.id,
               sourceSystem: trigger.source_system,
               eventType: trigger.event_type,
               rawPayload: JSON.parse(trigger.raw_payload) as unknown,
               processingAttempt: trigger.processing_attempts + 1,
-            }
-          : undefined,
+            };
+          } catch (error) {
+            return {
+              transactionId: trigger.id,
+              sourceSystem: trigger.source_system,
+              eventType: trigger.event_type,
+              rawPayload: trigger.raw_payload,
+              rawPayloadError: error instanceof Error
+                ? error.message
+                : String(error),
+              processingAttempt: trigger.processing_attempts + 1,
+            };
+          }
+        },
       );
     }),
   );
@@ -409,6 +440,14 @@ function completeTrigger(
         );
       }
       if (input.outcome === 'SUCCESS') {
+        if (input.mappings !== undefined || input.desires !== undefined) {
+          return storage.completeTriggerProcessing({
+            transactionId: input.transactionId,
+            mappings: input.mappings ?? [],
+            actions: input.actions,
+            desires: input.desires ?? [],
+          });
+        }
         return chain(
           storage.tar.logActionSet(input.transactionId, input.actions),
           () => storage.tar.updateTriggerStatus(
