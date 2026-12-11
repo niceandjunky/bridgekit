@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +11,53 @@ import {
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
 
 describe('database matrix runner', () => {
+  it.each([
+    ['missing', undefined],
+    ['blank', '   '],
+  ] as const)(
+    'reports %s local Sync contract evidence as unavailable',
+    (_state, connection) => {
+    const environment = { ...process.env, NO_COLOR: '1' };
+      for (const variable of [
+        'TEST_POSTGRES_CONNECTION',
+        'TEST_MYSQL_CONNECTION',
+        'TEST_MARIADB_CONNECTION',
+      ] as const) {
+        if (connection === undefined) {
+          delete environment[variable];
+        } else {
+          environment[variable] = connection;
+        }
+      }
+
+      const result = spawnSync('npx', [
+        'vitest',
+        'run',
+        '--reporter=verbose',
+        'packages/engine/test/persistence/sync-contract.test.ts',
+      ], {
+        cwd: repositoryRoot,
+        env: environment,
+        encoding: 'utf8',
+      });
+      const output = `${result.stdout}\n${result.stderr}`;
+
+      expect(result.status).toBe(0);
+      expect(output).toContain(
+        'UNCONFIGURED: live Sync contract requires a server database',
+      );
+      expect(output).toContain(
+        'node scripts/test-database-matrix.ts ' +
+        '<postgres|mysql|mariadb>',
+      );
+      expect(output).toContain(
+        '.github/workflows/database-contract.yml',
+      );
+      expect(output).toContain('1 skipped');
+      expect(output).not.toContain('1 passed');
+    },
+  );
+
   it.each([
     ['postgres', 'TEST_POSTGRES_CONNECTION'],
     ['mysql', 'TEST_MYSQL_CONNECTION'],
