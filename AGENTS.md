@@ -58,9 +58,14 @@ Do not copy or override canonical documentation from this entry point.
 - **Test-root discovery:** Before confirming test seams or creating the first red test in an unfamiliar package, inspect its authoritative test-runner configuration or package scripts. Record the applicable roots from `vitest.config.*` or package-level configuration and place the test under a configured root.
 - **ES Modules Only in Tests:** NEVER use `require()` inside `.test.ts` files. Do not rely on implicit Vitest globals—explicitly import only the Vitest helpers actually used in the file (e.g., `import { describe, it, expect } from 'vitest'`), with zero unused imports.
 - **Dynamic Imports & Mocking:** To load a module *after* mocking `process.env` or dependencies, call `vi.resetModules()` and use dynamic `await import('./path')` instead of `require()`. Use `vi.mock()` or `vi.spyOn()` for mocks.
+- **Behavioral Test Quality:** Prefer observable contracts and concrete, hardcoded assertions over assertions that recompute implementation logic. Preserve distinct tests for distinct rules or boundaries, and extract fixture helpers only when they make the behavior easier to understand.
+- **Database Test Isolation:** Test persistence against real isolated `:memory:` or per-test temporary SQLite databases. Close database handles and remove owned temp directories in teardown even when assertions fail. Test through a legitimate persistence interface rather than a mocked database.
+- **Mocking & Resource Seams:** Mock external or injected seams only when the test is not claiming their correctness. Keep clocks, outbound clients, and similar nondeterministic dependencies controlled at the seam, while exercising the module under test.
 - **Type-Checking & Linting:** `tsconfig.json` excludes `**/*.test.ts`, so `npm run type-check` skips test files. Always verify tests with `MOCK_OUTBOUND=true npx vitest run <file>` and check code style/imports with `npm run lint`.
 - Always run tests with `MOCK_OUTBOUND=true` so outbound HTTP calls remain mocked.
 - Foreign key constraints may be disabled in the test database environment when testing isolated fixtures, provided production migrations keep them enabled.
+
+Use `/test-review` for periodic audits of existing suites. See the [contributor testing guide](CONTRIBUTING.md#testing-strategy) for the full test portfolio and review rules.
 
 ## Ticket & Implementation Workflow
 
