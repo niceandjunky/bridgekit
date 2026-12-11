@@ -197,6 +197,7 @@ export type {
 } from './contracts/sync-persistence.js';
 
 export {
+  openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
 } from './persistence/app-persistence.js';
 export type {

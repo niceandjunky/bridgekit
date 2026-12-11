@@ -141,19 +141,16 @@ export async function openSyncPersistence(
   });
 }
 
-export function openComposedReadOnlySyncBootstrapInspection<Result>(
-  options: Pick<AppPersistenceOptions, 'driver' | 'connection'>,
-  openSqlite: (
-    options: Pick<AppPersistenceOptions, 'driver' | 'connection'>,
-  ) => Result,
-): Result {
-  if (options.driver !== 'sqlite') {
-    throw new SyncBootstrapInspectionError(
-      `APP Database Connection Type ${options.driver} is Current, but ` +
-        'read-only Sync Bootstrap inspection requires sqlite',
-    );
-  }
-  return openSqlite(options);
+export function openReadOnlySyncBootstrapInspection(
+  options: Omit<OpenSyncPersistenceOptions, 'readonly'>,
+  contractRegistry?: ContractRegistry,
+  syncContributions: SyncPersistenceContributionsProvider = {},
+): Promise<OpenedSyncPersistence> {
+  return openSyncPersistence(
+    { ...options, readonly: true },
+    contractRegistry,
+    syncContributions,
+  );
 }
 
 async function acquireRemoteSession(

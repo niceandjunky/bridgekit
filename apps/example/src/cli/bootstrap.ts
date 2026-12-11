@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
+  openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
@@ -923,10 +924,9 @@ export async function runSyncCli(
         await persistence.close();
       }
     }
-    const persistence = await openSyncPersistence(
+    const persistence = await openReadOnlySyncBootstrapInspection(
       {
         ...appDatabaseOptions,
-        readonly: true,
         entityPersistence: personEmployeeEntityPersistence,
       },
       getPersonEmployeeRegistry(),

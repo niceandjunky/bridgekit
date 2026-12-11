@@ -61,6 +61,7 @@ const publicRuntimeExports = [
   'mappingTransformDefinitionSchema',
   'mergeEntityPersistenceContributions',
   'normalisationPolicies',
+  'openReadOnlySyncBootstrapInspection',
   'openSyncPersistence',
   'parseObservationMetadata',
   'registerActionOperationContributions',
@@ -133,10 +134,13 @@ beforeAll(() => {
     import {
       defineEngineConfiguration,
       defineHostContribution,
+      openReadOnlySyncBootstrapInspection,
       requireSyncBootstrapOperatorResult,
       SyncBootstrapOperatorService,
+      createContractRegistry,
       createAsyncEntityPersistenceContribution,
       createEngine,
+      type AsyncAppPersistenceSession,
       type AsyncEntityPersistenceDatabase,
       type EngineConfigurationInput,
       type SyncBootstrapApproveAllCommand,
@@ -317,6 +321,44 @@ beforeAll(() => {
       });
     if (asyncEntityPersistence.migrations.length !== 1) {
       throw new Error('Async entity persistence contribution is incomplete');
+    }
+    let inspectionClosed = false;
+    const inspectionSession: AsyncAppPersistenceSession = {
+      dialect: 'postgres',
+      execute: async () => ({ rows: [], affectedRows: 0 }),
+      transaction: async (operation) => operation(inspectionSession),
+      health: async () => ({ dialect: 'postgres', healthy: true }),
+      close: async () => {
+        inspectionClosed = true;
+      },
+    };
+    const inspectionRegistry = createContractRegistry({
+      canonicalEntities: [],
+      systems: contribution.systems,
+      contracts: [],
+      transforms: [],
+    });
+    let inspectionContributionsResolved = false;
+    const inspection = await openReadOnlySyncBootstrapInspection({
+      driver: 'postgres',
+      connection: 'postgres://bridgekit:secret@db/bridgekit',
+      session: inspectionSession,
+    }, inspectionRegistry, () => {
+      inspectionContributionsResolved = true;
+      return {};
+    });
+    const latestBootstrap = await inspection.getLatestBootstrapRun(
+      'orders-to-fulfillment',
+    );
+    if (
+      !inspectionContributionsResolved ||
+      latestBootstrap !== undefined
+    ) {
+      throw new Error('Bootstrap inspection contract result is incomplete');
+    }
+    await inspection.close();
+    if (!inspectionClosed) {
+      throw new Error('Bootstrap inspection did not preserve close ownership');
     }
 
     const input: EngineConfigurationInput = {

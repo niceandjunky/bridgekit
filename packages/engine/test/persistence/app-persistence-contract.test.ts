@@ -3,11 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
   openAsyncAppPersistence,
+  openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
   type AsyncAppPersistenceSession,
 } from '../../src/persistence/database.js';
 import {
   openAsyncAppPersistence as openComposedAppPersistence,
+  openReadOnlySyncBootstrapInspection as
+    openComposedReadOnlySyncBootstrapInspection,
   openSyncPersistence as openComposedSyncPersistence,
 } from '../../src/persistence/app-persistence.js';
 import {
@@ -107,6 +110,22 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
 });
 
 describe('APP Persistence composition', () => {
+  it.each(['postgres', 'mysql', 'mariadb'] as const)(
+    'opens %s Sync Bootstrap inspection read-only',
+    async (driver) => {
+      const session = createFakeRemoteSession(driver);
+
+      const inspection = await openReadOnlySyncBootstrapInspection({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+      });
+
+      await inspection.close();
+      expect(session.close).toHaveBeenCalledOnce();
+    },
+  );
+
   it('prefers a supplied session over session acquisition fallbacks', async () => {
     const session = createFakePostgresSession();
     const sessionFactory = vi.fn<
@@ -179,20 +198,21 @@ describe('APP Persistence composition', () => {
     expect(session.close).toHaveBeenCalledOnce();
   });
 
-  it('closes an acquired session when read-only adapter setup fails',
-    async () => {
-      const session = createFakePostgresSession();
+  it.each(['postgres', 'mysql', 'mariadb'] as const)(
+    'closes a %s session when read-only adapter setup fails',
+    async (driver) => {
+      const session = createFakeRemoteSession(driver);
 
-      await expect(openSyncPersistence({
-        driver: 'postgres',
-        connection: 'postgres://bridgekit:secret@db/bridgekit',
-        readonly: true,
+      await expect(openReadOnlySyncBootstrapInspection({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
         session,
       }, undefined, () => {
         throw new Error('fixture Sync contribution failure');
       })).rejects.toThrow('fixture Sync contribution failure');
       expect(session.close).toHaveBeenCalledOnce();
-    });
+    },
+  );
 
   it('closes the session if persistence adapter construction fails', async () => {
     const setupError = new Error('fixture Sync contribution failure');
@@ -290,6 +310,8 @@ describe('APP Persistence composition', () => {
 
   it('keeps compatibility opener exports delegated to composition', () => {
     expect(openAsyncAppPersistence).toBe(openComposedAppPersistence);
+    expect(openReadOnlySyncBootstrapInspection)
+      .toBe(openComposedReadOnlySyncBootstrapInspection);
     expect(openSyncPersistence).toBe(openComposedSyncPersistence);
   });
 });
@@ -679,10 +701,9 @@ describe.each(['mysql', 'mariadb'] as const)(
       >(async (operation) => operation(session));
       session.readonlyTransaction = readonlyTransaction;
 
-      const inspection = await openSyncPersistence({
+      const inspection = await openReadOnlySyncBootstrapInspection({
         driver,
         connection: `${driver}://bridgekit:secret@db/bridgekit`,
-        readonly: true,
         session,
       });
 
@@ -1062,10 +1083,9 @@ describe('PostgreSQL APP persistence contract', () => {
       health: async () => ({ dialect: 'postgres', healthy: true }),
       close: vi.fn().mockResolvedValue(undefined),
     };
-    const inspection = await openSyncPersistence({
+    const inspection = await openReadOnlySyncBootstrapInspection({
       driver: 'postgres',
       connection: 'postgres://bridgekit:secret@db/bridgekit',
-      readonly: true,
       session,
     });
 
@@ -1571,17 +1591,23 @@ describe.each(liveAppDatabaseCases())(
 );
 
 function createFakePostgresSession(): AsyncAppPersistenceSession {
+  return createFakeRemoteSession('postgres');
+}
+
+function createFakeRemoteSession(
+  dialect: 'postgres' | 'mysql' | 'mariadb',
+): AsyncAppPersistenceSession {
   const execute = vi.fn<AsyncAppPersistenceSession['execute']>(
     async (sql) => ({
-      rows: postgresRows(sql),
+      rows: dialect === 'postgres' ? postgresRows(sql) : mysqlRows(sql),
       affectedRows: 0,
     }),
   );
   const session: AsyncAppPersistenceSession = {
-    dialect: 'postgres',
+    dialect,
     execute,
     transaction: async (operation) => operation(session),
-    health: async () => ({ dialect: 'postgres', healthy: true }),
+    health: async () => ({ dialect, healthy: true }),
     close: vi.fn().mockResolvedValue(undefined),
   };
   return session;
