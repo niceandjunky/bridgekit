@@ -170,45 +170,45 @@ export function createEngineRetentionSelection(
 }
 
 export function selectEngineTarRetentionIds(
-  candidates: readonly EngineTarRetentionCandidate[],
+  candidates: readonly EngineRetentionCandidateRow[],
 ): string[] {
   return candidates
     .filter((candidate) =>
-      retentionFlag(candidate.expired)
-      && !retentionFlag(candidate.hasPendingDelivery)
-      && !retentionFlag(candidate.hasActiveRun)
-      && !retentionFlag(candidate.hasProtectedSyncHistory))
+      retentionCandidateFlag(candidate, 'expired')
+      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
+      && !retentionCandidateFlag(candidate, 'hasActiveRun')
+      && !retentionCandidateFlag(candidate, 'hasProtectedSyncHistory'))
     .map(({ id }) => id);
 }
 
 export function selectEngineSyncSnapshotRetentionIds(
-  candidates: readonly EngineSyncSnapshotRetentionCandidate[],
+  candidates: readonly EngineRetentionCandidateRow[],
 ): string[] {
   return candidates
     .filter((candidate) =>
-      retentionFlag(candidate.expired)
-      && !retentionFlag(candidate.isRunning)
-      && retentionFlag(candidate.hasNewerSuccessfulSnapshot)
-      && !retentionFlag(candidate.hasPendingDelivery)
-      && !retentionFlag(candidate.hasActiveRun)
-      && !retentionFlag(candidate.hasOpenReview)
-      && !retentionFlag(candidate.hasBootstrapEvidence)
-      && !retentionFlag(candidate.hasOpenBootstrapReview)
-      && !retentionFlag(candidate.hasActiveSchedule)
-      && !retentionFlag(candidate.hasDesiredProjectionReference))
+      retentionCandidateFlag(candidate, 'expired')
+      && !retentionCandidateFlag(candidate, 'isRunning')
+      && retentionCandidateFlag(candidate, 'hasNewerSuccessfulSnapshot')
+      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
+      && !retentionCandidateFlag(candidate, 'hasActiveRun')
+      && !retentionCandidateFlag(candidate, 'hasOpenReview')
+      && !retentionCandidateFlag(candidate, 'hasBootstrapEvidence')
+      && !retentionCandidateFlag(candidate, 'hasOpenBootstrapReview')
+      && !retentionCandidateFlag(candidate, 'hasActiveSchedule')
+      && !retentionCandidateFlag(candidate, 'hasDesiredProjectionReference'))
     .map(({ id }) => id);
 }
 
 export function selectEngineSyncRunRetentionIds(
-  candidates: readonly EngineSyncRunRetentionCandidate[],
+  candidates: readonly EngineRetentionCandidateRow[],
 ): string[] {
   return candidates
     .filter((candidate) =>
-      retentionFlag(candidate.expired)
-      && !retentionFlag(candidate.hasActiveSchedule)
-      && !retentionFlag(candidate.hasSnapshot)
-      && !retentionFlag(candidate.hasPendingDelivery)
-      && !retentionFlag(candidate.hasBootstrapEvidence))
+      retentionCandidateFlag(candidate, 'expired')
+      && !retentionCandidateFlag(candidate, 'hasActiveSchedule')
+      && !retentionCandidateFlag(candidate, 'hasSnapshot')
+      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
+      && !retentionCandidateFlag(candidate, 'hasBootstrapEvidence'))
     .map(({ id }) => id);
 }
 
@@ -247,7 +247,20 @@ function createEngineRetentionCleanup(
   };
 }
 
-function retentionFlag(value: EngineRetentionFlag): boolean {
+function retentionCandidateFlag(
+  candidate: Record<string, unknown>,
+  key: string,
+): boolean {
+  return retentionFlag(
+    candidate[key] ?? candidate[key.toLowerCase()],
+  );
+}
+
+type EngineRetentionCandidateRow =
+  & { readonly id: string }
+  & Record<string, unknown>;
+
+function retentionFlag(value: unknown): boolean {
   return value === true || value === 1 || value === '1';
 }
 
