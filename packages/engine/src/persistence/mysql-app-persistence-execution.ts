@@ -34,6 +34,13 @@ import {
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
+function isMysqlDuplicateEntryError(error: unknown): boolean {
+  return typeof error === 'object'
+    && error !== null
+    && 'code' in error
+    && error.code === 'ER_DUP_ENTRY';
+}
+
 export function createMysqlAppPersistenceExecution(
   dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
 ): RemoteAppPersistenceExecution {
@@ -154,20 +161,45 @@ export function createMysqlAppPersistenceExecution(
       sourceId,
       rawPayload,
     ) {
-      const result = await mysqlExecute(host.database, `
-        INSERT IGNORE INTO triggers (
-          id, source_system, event_type, source_id, raw_payload,
-          status, idempotency_key
-        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-      `, [
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        JSON.stringify(rawPayload),
-        `${transactionId}#trigger`,
-      ]);
-      return result.affectedRows === 1;
+      try {
+        const result = await mysqlExecute(host.database, `
+          INSERT INTO triggers (
+            id, source_system, event_type, source_id, raw_payload,
+            status, idempotency_key
+          ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+        `, [
+          transactionId,
+          sourceSystem,
+          eventType,
+          sourceId,
+          JSON.stringify(rawPayload),
+          `${transactionId}#trigger`,
+        ]);
+        if (result.affectedRows !== 1) {
+          throw new Error(
+            'Trigger insert did not persist exactly one row',
+          );
+        }
+        return true;
+      } catch (error) {
+        if (!isMysqlDuplicateEntryError(error)) {
+          throw error;
+        }
+        const duplicate = await mysqlExecute<{ id: string }>(
+          host.database,
+          `
+            SELECT id
+            FROM triggers
+            WHERE source_system = ? AND source_id = ?
+            LIMIT 1
+          `,
+          [sourceSystem, sourceId],
+        );
+        if (duplicate.rows.length === 0) {
+          throw error;
+        }
+        return false;
+      }
     },
 
     async logAction(host, action) {
