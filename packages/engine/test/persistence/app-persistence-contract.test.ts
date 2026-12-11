@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
   initializeDatabase,
@@ -38,6 +39,7 @@ import {
   getSyncEngineIdentityState,
 } from '../../src/persistence/engine-identity-state.js';
 import {
+  createAsyncEngineRetention,
   getSyncEngineRetention,
 } from '../../src/persistence/engine-retention.js';
 import {
@@ -170,6 +172,21 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
         database.close();
       }
     });
+
+  it('assimilates cross-realm asynchronous retention results', async () => {
+    const retention = createAsyncEngineRetention({
+      deleteExpiredSyncRecords: () => runInNewContext('Promise.resolve(3)'),
+      deleteExpiredRecords: () => runInNewContext('Promise.resolve(4)'),
+    });
+
+    await expect(retention.cleanup({
+      tarRetentionDays: 30,
+      syncRetentionDays: 7,
+    })).resolves.toEqual({
+      tarRecordsDeleted: 4,
+      syncRecordsDeleted: 3,
+    });
+  });
 });
 
 describe('APP Persistence composition', () => {

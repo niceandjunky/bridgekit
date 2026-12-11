@@ -142,9 +142,17 @@ function mapMaybePromise<Value, Result>(
   value: Value | Promise<Value>,
   operation: (value: Value) => Result | Promise<Result>,
 ): Result | Promise<Result> {
-  return value instanceof Promise
-    ? value.then(operation)
+  return isPromiseLike(value)
+    ? Promise.resolve(value).then(operation)
     : operation(value);
+}
+
+function isPromiseLike<Value>(
+  value: Value | Promise<Value>,
+): value is Promise<Value> {
+  return typeof value === 'object'
+    && value !== null
+    && typeof Reflect.get(value, 'then') === 'function';
 }
 
 function registerEngineRetention(

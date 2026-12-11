@@ -9,43 +9,15 @@ import type {
   AsyncPersistenceModule,
 } from './app-persistence-contract.js';
 
-type SyncSchedulePolicyMethod =
-  | 'inspectSyncSchedule'
-  | 'enableSyncSchedule'
-  | 'disableSyncSchedule'
-  | 'updateSyncScheduleRecurrence'
-  | 'requestManualSyncRun';
-
-type SyncBootstrapLifecycleMethod =
-  | 'inspectBootstrap'
-  | 'beginBootstrap'
-  | 'startBootstrap'
-  | 'completeBootstrap'
-  | 'failBootstrap'
-  | 'activateBootstrap'
-  | 'refreshBootstrap'
-  | 'reviewBootstrapPairing'
-  | 'classifyBootstrapTargetOnly'
-  | 'acceptBootstrapProposals';
-
-type SyncOccurrenceLifecycleMethod =
-  | 'acquirePolling'
-  | 'applyReconciliationContribution'
-  | 'applyProcessContribution'
-  | 'applyFinalizationContribution'
-  | 'observeDesire'
-  | 'completeTriggerProcessing';
-
-type SyncEvidencePolicyMethod =
-  | 'getSyncProcessContributionEvidence'
-  | 'getReconciliationContributionEvidence';
-
-const ENGINE_SYNC_LIFECYCLE_METHODS = [
+const SYNC_SCHEDULE_POLICY_METHODS = [
   'inspectSyncSchedule',
   'enableSyncSchedule',
   'disableSyncSchedule',
   'updateSyncScheduleRecurrence',
   'requestManualSyncRun',
+] as const;
+
+const SYNC_BOOTSTRAP_LIFECYCLE_METHODS = [
   'inspectBootstrap',
   'beginBootstrap',
   'startBootstrap',
@@ -56,30 +28,55 @@ const ENGINE_SYNC_LIFECYCLE_METHODS = [
   'reviewBootstrapPairing',
   'classifyBootstrapTargetOnly',
   'acceptBootstrapProposals',
+] as const;
+
+const SYNC_OCCURRENCE_LIFECYCLE_METHODS = [
   'acquirePolling',
   'applyReconciliationContribution',
   'applyProcessContribution',
   'applyFinalizationContribution',
   'observeDesire',
   'completeTriggerProcessing',
+] as const;
+
+const SYNC_EVIDENCE_POLICY_METHODS = [
   'getSyncProcessContributionEvidence',
   'getReconciliationContributionEvidence',
+] as const;
+
+const ENGINE_SYNC_LIFECYCLE_METHODS = [
+  ...SYNC_SCHEDULE_POLICY_METHODS,
+  ...SYNC_BOOTSTRAP_LIFECYCLE_METHODS,
+  ...SYNC_OCCURRENCE_LIFECYCLE_METHODS,
+  ...SYNC_EVIDENCE_POLICY_METHODS,
 ] as const satisfies readonly (keyof SyncPersistenceModule)[];
 
 type EngineSyncLifecycleMethod =
   typeof ENGINE_SYNC_LIFECYCLE_METHODS[number];
 
 export type EngineSyncSchedulePolicy =
-  Pick<SyncPersistenceModule, SyncSchedulePolicyMethod>;
+  Pick<
+    SyncPersistenceModule,
+    typeof SYNC_SCHEDULE_POLICY_METHODS[number]
+  >;
 
 export type EngineSyncBootstrapLifecycle =
-  Pick<SyncPersistenceModule, SyncBootstrapLifecycleMethod>;
+  Pick<
+    SyncPersistenceModule,
+    typeof SYNC_BOOTSTRAP_LIFECYCLE_METHODS[number]
+  >;
 
 export type EngineSyncOccurrenceLifecycle =
-  Pick<SyncPersistenceModule, SyncOccurrenceLifecycleMethod>;
+  Pick<
+    SyncPersistenceModule,
+    typeof SYNC_OCCURRENCE_LIFECYCLE_METHODS[number]
+  >;
 
 export type EngineSyncEvidencePolicy =
-  Pick<SyncPersistenceModule, SyncEvidencePolicyMethod>;
+  Pick<
+    SyncPersistenceModule,
+    typeof SYNC_EVIDENCE_POLICY_METHODS[number]
+  >;
 
 export type SyncEngineSyncLifecycle =
   EngineSyncSchedulePolicy
