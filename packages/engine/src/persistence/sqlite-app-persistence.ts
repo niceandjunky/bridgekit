@@ -54,7 +54,6 @@ import {
 } from '../contracts/desire-generation.js';
 import {
   bootstrapProposalRecordKey,
-  planBootstrapProposalAcceptance,
 } from '../sync/bootstrap-proposal-acceptance.js';
 import {
   decodeBootstrapProposalAcceptanceEvidence,
@@ -187,6 +186,7 @@ import type {
 import {
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
+  assertEngineSyncBootstrapCurrent,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapRefreshEvidence,
   assertEngineSyncBootstrapReport,
@@ -198,6 +198,7 @@ import {
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivationFreshness,
   normalizeEngineSyncBootstrapReview,
+  planEngineSyncBootstrapProposalAcceptance,
   resolveEngineSyncBootstrapScheduleRestoration,
   registerAsyncEngineSyncLifecycle,
   registerSyncEngineSyncLifecycle,
@@ -2002,12 +2003,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        if (latest?.id !== command.bootstrapRunId) {
-          throw new SyncPersistenceCommandError(
-            'STALE_EVIDENCE',
-            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-          );
-        }
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
         assertEngineSyncBootstrapPhase(
           inspection,
           ['AWAITING_START'],
@@ -2173,12 +2169,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        if (latest?.id !== command.bootstrapRunId) {
-          throw new SyncPersistenceCommandError(
-            'STALE_EVIDENCE',
-            `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-          );
-        }
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
         if (inspection.targetSystemId === undefined) {
           throw new SyncPersistenceCommandError(
             'CORRUPT_STATE',
@@ -2211,7 +2202,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           outcomes,
           reviewCases,
         });
-        const plan = planBootstrapProposalAcceptance({
+        const plan = planEngineSyncBootstrapProposalAcceptance({
           ...evidence,
           sourceSystemId: inspection.sourceSystemId,
           targetSystemId: inspection.targetSystemId,
@@ -3120,12 +3111,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     const latest = this.#persistence.getLatestSyncBootstrapRun(
       command.processName,
     );
-    if (latest?.id !== command.bootstrapRunId) {
-      throw new SyncPersistenceCommandError(
-        'STALE_EVIDENCE',
-        `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-      );
-    }
+    assertEngineSyncBootstrapCurrent(before, latest?.id);
     const contribution = this.contributions.bootstrapRefresh;
     if (
       contribution === undefined ||
@@ -3163,12 +3149,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       const latest = this.#persistence.getLatestSyncBootstrapRun(
         command.processName,
       );
-      if (latest?.id !== command.bootstrapRunId) {
-        throw new SyncPersistenceCommandError(
-          'STALE_EVIDENCE',
-          `Sync Bootstrap run ${command.bootstrapRunId} is not the latest run`,
-        );
-      }
+      assertEngineSyncBootstrapCurrent(current, latest?.id);
       this.#persistence.completeSyncBootstrap(report);
       const inspection = this.inspectBootstrap({
         processName: command.processName,

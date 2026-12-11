@@ -75,7 +75,6 @@ import {
 import { nextOccurrence } from '../sync/schedule.js';
 import {
   bootstrapProposalRecordKey,
-  planBootstrapProposalAcceptance,
 } from '../sync/bootstrap-proposal-acceptance.js';
 import {
   decodeBootstrapProposalAcceptanceEvidence,
@@ -86,6 +85,7 @@ import { normalizeRemoteTimestamp } from './remote-values.js';
 import {
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
+  assertEngineSyncBootstrapCurrent,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapRefreshEvidence,
   assertEngineSyncBootstrapReport,
@@ -98,6 +98,7 @@ import {
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivation,
   normalizeEngineSyncBootstrapReview,
+  planEngineSyncBootstrapProposalAcceptance,
   planEngineSyncScheduleIntent,
   resolveEngineSyncBootstrapScheduleRestoration,
 } from './engine-sync-lifecycle.js';
@@ -1347,6 +1348,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         command.expectedRevision,
       );
       if (command.kind === 'START_BOOTSTRAP') {
+        const latest = await selectOne<{ id: string }>(
+          database,
+          remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
+          [command.processName],
+        );
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
         assertEngineSyncBootstrapPhase(
           inspection,
           ['AWAITING_START'],
@@ -1433,7 +1440,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       outcomes,
       reviewCases,
     });
-    const plan = planBootstrapProposalAcceptance({
+    const plan = planEngineSyncBootstrapProposalAcceptance({
       ...evidence,
       sourceSystemId: inspection.sourceSystemId,
       targetSystemId: inspection.targetSystemId,
@@ -1826,7 +1833,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         now: command.now,
         latestBootstrapRunId: latest?.id,
         pollingCompletedAt: pollingRuns.map(({ completed_at }) =>
-          completed_at),
+          completed_at === null ? null : timestamp(completed_at)),
       });
     const activated = await execute(database, remoteSyncStatements.activateBootstrapRun, [
       reviewer,

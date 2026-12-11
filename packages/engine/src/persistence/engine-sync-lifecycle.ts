@@ -16,6 +16,11 @@ import type {
   SetSyncProcessPhaseCommand,
 } from './app-persistence-contract.js';
 import { SyncPersistenceCommandError } from '../contracts/sync-persistence.js';
+import {
+  planBootstrapProposalAcceptance,
+  type BootstrapProposalAcceptanceContext,
+  type BootstrapProposalAcceptancePlan,
+} from '../sync/bootstrap-proposal-acceptance.js';
 
 type SyncBootstrapPhase = SyncPersistenceBootstrapInspection['phase'];
 type ManualRunRejectionReason =
@@ -122,6 +127,18 @@ export function assertEngineSyncBootstrapEvidence(
       'STALE_EVIDENCE',
       `Sync Bootstrap run ${inspection.bootstrapRunId} does not match ` +
         'the submitted Poll Run evidence',
+    );
+  }
+}
+
+export function assertEngineSyncBootstrapCurrent(
+  inspection: SyncPersistenceBootstrapInspection,
+  latestBootstrapRunId: string | undefined,
+): void {
+  if (latestBootstrapRunId !== inspection.bootstrapRunId) {
+    throw new SyncPersistenceCommandError(
+      'STALE_EVIDENCE',
+      `Sync Bootstrap run ${inspection.bootstrapRunId} is not the latest run`,
     );
   }
 }
@@ -302,6 +319,12 @@ export function evaluateEngineSyncBootstrapActivationFreshness(input: {
     );
   }
   return { ...review, now };
+}
+
+export function planEngineSyncBootstrapProposalAcceptance(
+  input: BootstrapProposalAcceptanceContext,
+): BootstrapProposalAcceptancePlan {
+  return planBootstrapProposalAcceptance(input);
 }
 
 export function assertEngineSyncOccurrenceTransition(input: {

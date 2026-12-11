@@ -71,7 +71,7 @@ export interface BootstrapProposalAcceptancePlan {
   ambiguousSkipCount: number;
 }
 
-interface BootstrapProposalAcceptanceContext {
+export interface BootstrapProposalAcceptanceContext {
   proposals: BootstrapProposalRecord[];
   reviewCases: BootstrapProposalReviewEvidence[];
   sourceSystemId: string;
