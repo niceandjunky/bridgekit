@@ -623,6 +623,73 @@ describe('Engine TAR persistence contract', () => {
   );
 
   it.each(allAppDatabaseCases())(
+    'fills a batch past an ineligible Action on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'generation-target',
+            transformedPayload: { generation: 2 },
+            operation: 'contract.update',
+          }, {
+            actionIndex: 1,
+            targetSystem: 'generation-target',
+            transformedPayload: { generation: 1 },
+            operation: 'contract.update',
+          }],
+        });
+        await persistence.execute(`
+          UPDATE actions
+          SET
+            desire_entity_id = ?,
+            desire_source_system_id = ?,
+            desire_source_external_id = ?,
+            desire_target_system_id = ?,
+            desire_generation = CASE action_index WHEN 0 THEN 2 ELSE 1 END
+          WHERE transaction_id = ?
+        `, [
+          'entity-record',
+          'system-source',
+          'source-record',
+          'system-target',
+          transactionId,
+        ]);
+
+        await expect(tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 1,
+          maxAttempts: 3,
+          excludeActionIds: [randomUUID()],
+        })).resolves.toMatchObject([{
+          actionIndex: 1,
+          deliveryAttempt: 1,
+        }]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
     'exhausts a retryable final outcome through the TAR seam on $driver',
     async (testCase) => {
       const persistence = await openTestAppPersistence(testCase);

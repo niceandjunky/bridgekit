@@ -440,8 +440,7 @@ function claimActions(
     (candidates) => chain(
       series(
         candidates
-          .filter((candidate) => !excluded.has(candidate.id))
-          .slice(0, input.limit),
+          .filter((candidate) => !excluded.has(candidate.id)),
         (candidate) => chain(
             storage.isActionEligibleForDelivery(candidate.id),
             (eligible) => {
@@ -484,6 +483,8 @@ function claimActions(
               );
             },
           ),
+        (claimedActions) =>
+          claimedActions.length + settledCount >= input.limit,
       ),
       (claimedActions) => claimedActionBatch(
         claimedActions,
@@ -636,11 +637,12 @@ function toClaimedAction(action: PendingAction): ClaimedAction {
 function series<Item, Result>(
   items: readonly Item[],
   operation: (item: Item) => MaybePromise<Result | undefined>,
+  shouldStop: (results: readonly Result[]) => boolean = () => false,
 ): MaybePromise<Result[]> {
   const results: Result[] = [];
   let index = 0;
   const next = (): MaybePromise<Result[]> => {
-    if (index === items.length) {
+    if (index === items.length || shouldStop(results)) {
       return results;
     }
     const item = items[index];
