@@ -1,13 +1,461 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
+  ManualSyncRunRequest,
+  ReconciliationContributionEvidence,
+  SyncBootstrapReport,
+  SyncPersistenceBootstrapInspection,
+  SyncPersistenceContributionOutcome,
   SyncPersistenceModule,
+  SyncProcessContributionEvidence,
 } from '../contracts/sync-persistence.js';
 import type {
   AppPersistence,
   AsyncAppPersistence,
   AsyncAppPersistenceTransaction,
   AsyncPersistenceModule,
+  SetSyncProcessPhaseCommand,
 } from './app-persistence-contract.js';
+import { SyncPersistenceCommandError } from '../contracts/sync-persistence.js';
+
+type SyncBootstrapPhase = SyncPersistenceBootstrapInspection['phase'];
+type ManualRunRejectionReason =
+  Extract<ManualSyncRunRequest, { accepted: false }>['reason'];
+
+export interface EngineSyncScheduleIntent {
+  readonly bootstrapWasEnabled: boolean | null;
+  readonly enabled: boolean;
+  readonly revisionIncrement: 0 | 1;
+}
+
+export function planEngineSyncScheduleIntent(input: {
+  readonly bootstrapRequired: boolean;
+  readonly currentEnabled: boolean;
+  readonly storedBootstrapIntent: boolean | null;
+  readonly requestedEnabled: boolean;
+}): EngineSyncScheduleIntent {
+  const previousIntent =
+    input.storedBootstrapIntent ?? input.currentEnabled;
+  return {
+    bootstrapWasEnabled: input.bootstrapRequired
+      ? input.requestedEnabled
+      : null,
+    enabled: input.bootstrapRequired ? false : input.requestedEnabled,
+    revisionIncrement: previousIntent === input.requestedEnabled ? 0 : 1,
+  };
+}
+
+export function resolveEngineSyncBootstrapScheduleRestoration(input: {
+  readonly storedBootstrapIntent: boolean | null;
+  readonly scheduleWasEnabledBeforeBootstrap: boolean | undefined;
+  readonly currentEnabled: boolean;
+}): boolean {
+  return input.storedBootstrapIntent ??
+    input.scheduleWasEnabledBeforeBootstrap ??
+    input.currentEnabled;
+}
+
+export function engineSyncBootstrapRequired(input: {
+  readonly policy: 'none' | 'required-once' | undefined;
+  readonly latestStatus: SyncBootstrapPhase | undefined;
+  readonly hasActiveRun: boolean;
+  readonly hasSuccessfulRun: boolean;
+}): boolean {
+  if (input.latestStatus === 'AWAITING_START') {
+    return input.policy === 'required-once';
+  }
+  if (input.hasActiveRun) return true;
+  if (input.policy !== 'required-once') return false;
+  return !input.hasSuccessfulRun;
+}
+
+export function engineManualSyncRunRejection(input: {
+  readonly scheduleRegistered: boolean;
+  readonly bootstrapRequired: boolean;
+  readonly enabled: boolean;
+  readonly activeRunId: string | undefined;
+  readonly existingRunId: string | undefined;
+}): ManualRunRejectionReason | undefined {
+  if (!input.scheduleRegistered) return 'SCHEDULE_NOT_REGISTERED';
+  if (input.bootstrapRequired) return 'BOOTSTRAP_REQUIRED';
+  if (!input.enabled) return 'SCHEDULE_DISABLED';
+  if (input.activeRunId !== undefined) return 'ACTIVE_RUN';
+  if (input.existingRunId !== undefined) return 'OCCURRENCE_EXISTS';
+  return undefined;
+}
+
+export function assertEngineSyncBootstrapRevision(
+  inspection: SyncPersistenceBootstrapInspection,
+  expectedRevision: string,
+): void {
+  if (inspection.revision !== expectedRevision) {
+    throw new SyncPersistenceCommandError(
+      'STALE_REVISION',
+      `Sync Bootstrap run ${inspection.bootstrapRunId} has a stale revision`,
+    );
+  }
+}
+
+export function assertEngineSyncBootstrapPhase(
+  inspection: SyncPersistenceBootstrapInspection,
+  allowedPhases: readonly SyncBootstrapPhase[],
+  action: string,
+): void {
+  if (!allowedPhases.includes(inspection.phase)) {
+    throw new SyncPersistenceCommandError(
+      'INVALID_PHASE',
+      `Sync Bootstrap run ${inspection.bootstrapRunId} has phase ` +
+        `${inspection.phase} and cannot be ${action}`,
+    );
+  }
+}
+
+export function assertEngineSyncBootstrapEvidence(
+  inspection: SyncPersistenceBootstrapInspection,
+  sourceSnapshotId: string,
+  targetSnapshotId: string,
+): void {
+  if (
+    inspection.sourceSnapshotId !== sourceSnapshotId ||
+    inspection.targetSnapshotId !== targetSnapshotId
+  ) {
+    throw new SyncPersistenceCommandError(
+      'STALE_EVIDENCE',
+      `Sync Bootstrap run ${inspection.bootstrapRunId} does not match ` +
+        'the submitted Poll Run evidence',
+    );
+  }
+}
+
+export function assertEngineSyncBootstrapReviewable(
+  inspection: SyncPersistenceBootstrapInspection,
+  sourceSnapshotId: string,
+  targetSnapshotId: string,
+): void {
+  assertEngineSyncBootstrapPhase(
+    inspection,
+    ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
+    'reviewed',
+  );
+  assertEngineSyncBootstrapEvidence(
+    inspection,
+    sourceSnapshotId,
+    targetSnapshotId,
+  );
+}
+
+export function assertEngineSyncBootstrapReport(
+  report: SyncBootstrapReport,
+  command: {
+    bootstrapRunId: string;
+    processName: string;
+  },
+  inspection: SyncPersistenceBootstrapInspection,
+): void {
+  if (
+    report.bootstrapRunId !== command.bootstrapRunId ||
+    report.processName !== command.processName ||
+    report.syncRunId !== inspection.syncRunId ||
+    report.sourceSystemId !== inspection.sourceSystemId ||
+    report.targetSystemId !== inspection.targetSystemId
+  ) {
+    throw new SyncPersistenceCommandError(
+      'CONTRIBUTION_FAILED',
+      'Bootstrap completion contribution returned mismatched ' +
+        'authoritative identities',
+    );
+  }
+}
+
+export function assertEngineSyncBootstrapRefreshEvidence(
+  report: SyncBootstrapReport,
+  command: {
+    snapshot: 'source' | 'target';
+  },
+  inspection: SyncPersistenceBootstrapInspection,
+): void {
+  if (
+    command.snapshot === 'source' &&
+    report.targetPollingRunId !== inspection.targetSnapshotId
+  ) {
+    throw new SyncPersistenceCommandError(
+      'STALE_EVIDENCE',
+      'Bootstrap source refresh changed the retained target snapshot',
+    );
+  }
+  if (
+    command.snapshot === 'target' &&
+    report.sourcePollingRunId !== inspection.sourceSnapshotId
+  ) {
+    throw new SyncPersistenceCommandError(
+      'STALE_EVIDENCE',
+      'Bootstrap target refresh changed the retained source snapshot',
+    );
+  }
+}
+
+export function normalizeEngineSyncBootstrapReview(
+  reviewer: string,
+  reason: string,
+): {
+  reviewer: string;
+  reason: string;
+} {
+  const normalizedReviewer = reviewer.trim();
+  const normalizedReason = reason.trim();
+  if (normalizedReviewer.length === 0 || normalizedReason.length === 0) {
+    throw new Error('Bootstrap review requires a reviewer and reason');
+  }
+  return {
+    reviewer: normalizedReviewer,
+    reason: normalizedReason,
+  };
+}
+
+export function evaluateEngineSyncBootstrapActivation(input: {
+  readonly inspection: SyncPersistenceBootstrapInspection;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly reviewer: string;
+  readonly reason: string;
+  readonly maximumSnapshotAgeMs: number;
+  readonly now?: Date;
+  readonly latestBootstrapRunId: string | undefined;
+  readonly pollingCompletedAt: readonly (string | Date | null)[];
+}): {
+  readonly reviewer: string;
+  readonly reason: string;
+  readonly now: Date;
+} {
+  assertEngineSyncBootstrapPhase(
+    input.inspection,
+    ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
+    'activated',
+  );
+  assertEngineSyncBootstrapEvidence(
+    input.inspection,
+    input.sourcePollingRunId,
+    input.targetPollingRunId,
+  );
+  if (input.inspection.reviewCounts.open !== 0) {
+    throw new SyncPersistenceCommandError(
+      'UNRESOLVED_REVIEW',
+      `Sync Bootstrap run ${input.inspection.bootstrapRunId} has ` +
+        `${input.inspection.reviewCounts.open} unresolved review cases`,
+    );
+  }
+  return evaluateEngineSyncBootstrapActivationFreshness({
+    bootstrapRunId: input.inspection.bootstrapRunId,
+    reviewer: input.reviewer,
+    reason: input.reason,
+    maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
+    now: input.now,
+    latestBootstrapRunId: input.latestBootstrapRunId,
+    pollingCompletedAt: input.pollingCompletedAt,
+  });
+}
+
+export function evaluateEngineSyncBootstrapActivationFreshness(input: {
+  readonly bootstrapRunId: string;
+  readonly reviewer: string;
+  readonly reason: string;
+  readonly maximumSnapshotAgeMs: number;
+  readonly now?: Date;
+  readonly latestBootstrapRunId: string | undefined;
+  readonly pollingCompletedAt: readonly (string | Date | null)[];
+}): {
+  readonly reviewer: string;
+  readonly reason: string;
+  readonly now: Date;
+} {
+  const review = normalizeEngineSyncBootstrapReview(
+    input.reviewer,
+    input.reason,
+  );
+  const now = input.now ?? new Date();
+  if (
+    !Number.isFinite(input.maximumSnapshotAgeMs) ||
+    input.maximumSnapshotAgeMs < 0 ||
+    !Number.isFinite(now.getTime())
+  ) {
+    throw new Error(
+      'Bootstrap activation requires a reviewer, reason, valid time, ' +
+        'and non-negative maximum age',
+    );
+  }
+  if (input.latestBootstrapRunId !== input.bootstrapRunId) {
+    throw new SyncPersistenceCommandError(
+      'STALE_EVIDENCE',
+      'Bootstrap activation run is not the current run',
+    );
+  }
+  if (
+    input.pollingCompletedAt.length !== 2 ||
+    input.pollingCompletedAt.some((completedAt) =>
+      completedAt === null ||
+      now.getTime() - new Date(completedAt).getTime() >
+        input.maximumSnapshotAgeMs
+    )
+  ) {
+    throw new SyncPersistenceCommandError(
+      'OVER_AGE_EVIDENCE',
+      'Bootstrap activation exceeds the snapshot maximum age',
+    );
+  }
+  return { ...review, now };
+}
+
+export function assertEngineSyncOccurrenceTransition(input: {
+  readonly syncRunId: string;
+  readonly currentPhase: string;
+  readonly requestedPhase: SetSyncProcessPhaseCommand['phase'];
+  readonly pollingComplete: boolean;
+  readonly reconciliationComplete: boolean;
+}): void {
+  const allowedPreviousPhases: Readonly<Record<
+    SetSyncProcessPhaseCommand['phase'],
+    readonly string[]
+  >> = {
+    POLLING: ['PENDING_POLL', 'POLLING'],
+    RECONCILING: ['POLLING', 'RECONCILING'],
+    ACTIONS_READY: ['RECONCILING', 'ACTIONS_READY'],
+  };
+  if (!allowedPreviousPhases[input.requestedPhase].includes(
+    input.currentPhase,
+  )) {
+    throw new SyncPersistenceCommandError(
+      'INVALID_PHASE',
+      `Sync Run ${input.syncRunId} cannot advance from ` +
+        `${input.currentPhase} to ${input.requestedPhase}`,
+    );
+  }
+  if (input.requestedPhase === 'RECONCILING' && !input.pollingComplete) {
+    throw new SyncPersistenceCommandError(
+      'INVALID_PHASE',
+      `Sync Run ${input.syncRunId} cannot reconcile before a Poll Run ` +
+        'completes',
+    );
+  }
+  if (
+    input.requestedPhase === 'ACTIONS_READY' &&
+    !input.reconciliationComplete
+  ) {
+    throw new SyncPersistenceCommandError(
+      'INVALID_PHASE',
+      `Sync Run ${input.syncRunId} requires a completed Reconciliation ` +
+        'Run before Actions are ready',
+    );
+  }
+}
+
+export function assertEngineSyncProcessContributionEvidence(input: {
+  readonly outcome: SyncPersistenceContributionOutcome;
+  readonly effect: NonNullable<
+    SyncPersistenceContributionOutcome['effects']
+  >['recordSyncProcess'];
+  readonly evidence: SyncProcessContributionEvidence;
+  readonly payload: Record<string, unknown>;
+}): void {
+  if (input.effect === undefined) return;
+  const invariant = input.outcome.invariant as Record<string, unknown>;
+  if (
+    input.evidence.transactionId !== input.effect.transactionId ||
+    typeof input.payload.processName !== 'string' ||
+    input.evidence.processName !== input.payload.processName ||
+    input.evidence.state !== input.outcome.state ||
+    input.evidence.syncRunId !== input.payload.syncRunId ||
+    input.evidence.recordCount !== input.payload.recordCount ||
+    input.evidence.reviewCount !== input.payload.reviewCount ||
+    input.evidence.recordCount !== invariant.recordCount ||
+    input.evidence.reviewCount !== invariant.reviewCount
+  ) {
+    throw new SyncPersistenceCommandError(
+      'CONTRIBUTION_FAILED',
+      'Sync contribution failed to persist its process effect',
+    );
+  }
+}
+
+export function assertEngineReconciliationContributionEvidence(input: {
+  readonly outcome: SyncPersistenceContributionOutcome;
+  readonly effect: NonNullable<
+    SyncPersistenceContributionOutcome['effects']
+  >['completeReconciliation'] & {};
+  readonly evidence: ReconciliationContributionEvidence;
+}): void {
+  const invariant = input.outcome.invariant as Record<string, unknown>;
+  if (
+    input.evidence.reconciliationRunId !==
+      input.effect.reconciliationRunId ||
+    input.evidence.state !== input.outcome.state ||
+    input.evidence.matchedCount !== input.effect.result.matchedCount ||
+    input.evidence.unmappedCount !== input.effect.result.unmappedCount ||
+    input.evidence.pendingManualReviewCount !==
+      input.effect.result.pendingManualReviewCount ||
+    input.evidence.policySatisfied !== input.effect.result.policySatisfied ||
+    input.evidence.matchedCount !== invariant.matchedCount ||
+    input.evidence.unmappedCount !== invariant.unmappedCount ||
+    input.evidence.pendingManualReviewCount !==
+      invariant.pendingManualReviewCount ||
+    input.evidence.policySatisfied !== invariant.policySatisfied
+  ) {
+    throw new SyncPersistenceCommandError(
+      'CONTRIBUTION_FAILED',
+      'Sync contribution failed to persist its reconciliation effect',
+    );
+  }
+}
+
+const BOOTSTRAP_REVIEW_FIELDS = [
+  'approvedSourceSystemRecordId',
+  'approvedTargetSystemRecordId',
+  'rejectedSourceSystemRecordId',
+  'rejectedTargetSystemRecordId',
+  'approvedClassification',
+  'approvedMapping',
+  'reviewer',
+  'reason',
+  'reviewedAt',
+  'pairingDecisions',
+  'decisionHistory',
+] as const;
+
+export function engineBootstrapReviewEvidenceMatches(
+  previousEvidence: Record<string, unknown>,
+  evidence: Record<string, unknown>,
+  previousProposal: Record<string, unknown>,
+  proposal: Record<string, unknown>,
+): boolean {
+  return stableJson(previousEvidence) === stableJson(evidence) &&
+    stableJson(withoutReviewFields(previousProposal)) ===
+      stableJson(withoutReviewFields(proposal));
+}
+
+function withoutReviewFields(
+  proposal: Record<string, unknown>,
+): Record<string, unknown> {
+  const base = { ...proposal };
+  for (const field of BOOTSTRAP_REVIEW_FIELDS) {
+    delete base[field];
+  }
+  return base;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(',')}]`;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return JSON.stringify(value) ?? 'undefined';
+  }
+  return `{${
+    Object.entries(value)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) =>
+        `${JSON.stringify(key)}:${stableJson(entry)}`)
+      .join(',')
+  }}`;
+}
+
 
 const SYNC_SCHEDULE_POLICY_METHODS = [
   'inspectSyncSchedule',
