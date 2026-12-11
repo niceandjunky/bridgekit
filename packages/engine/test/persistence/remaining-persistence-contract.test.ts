@@ -553,8 +553,16 @@ describe('Engine retention persistence contract', () => {
         });
 
         await expect(persistence.execute<{ id: string }>(`
-          SELECT id FROM triggers ORDER BY id
-        `)).resolves.toMatchObject({
+          SELECT id
+          FROM triggers
+          WHERE id IN (?, ?, ?, ?)
+          ORDER BY id
+        `, [
+          `expired-trigger-${suffix}`,
+          `current-trigger-${suffix}`,
+          `pending-trigger-${suffix}`,
+          `active-trigger-${suffix}`,
+        ])).resolves.toMatchObject({
           rows: [
             { id: `active-trigger-${suffix}` },
             { id: `current-trigger-${suffix}` },
@@ -562,8 +570,16 @@ describe('Engine retention persistence contract', () => {
           ],
         });
         await expect(persistence.execute<{ id: string }>(`
-          SELECT id FROM polling_runs ORDER BY id
-        `)).resolves.toMatchObject({
+          SELECT id
+          FROM polling_runs
+          WHERE id IN (?, ?, ?, ?)
+          ORDER BY id
+        `, [
+          `expired-poll-${suffix}`,
+          `current-poll-${suffix}`,
+          `review-poll-${suffix}`,
+          `desired-poll-${suffix}`,
+        ])).resolves.toMatchObject({
           rows: [
             { id: `current-poll-${suffix}` },
             { id: `desired-poll-${suffix}` },
