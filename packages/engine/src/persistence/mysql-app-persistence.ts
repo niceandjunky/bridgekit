@@ -24,26 +24,20 @@ export async function openMysqlAppPersistence(
   registry?: unknown,
   syncContributions: SyncPersistenceContributionsProvider = {},
 ): Promise<RemoteAppPersistence> {
-  let persistence: RemoteAppPersistence | undefined;
-  try {
-    if (session.dialect !== 'mysql' && session.dialect !== 'mariadb') {
-      throw new Error(
-        `APP Database session dialect ${session.dialect} does not match ` +
-          'a MySQL-family persistence driver',
-      );
-    }
-    persistence = new RemoteAppPersistence(
-      session,
-      entityPersistence,
-      syncContributions,
-      selectRemoteAppPersistenceExecution(session.dialect),
+  if (session.dialect !== 'mysql' && session.dialect !== 'mariadb') {
+    throw new Error(
+      `APP Database session dialect ${session.dialect} does not match ` +
+        'a MySQL-family persistence driver',
     );
-    await persistence.initialize(entityPersistence, registry);
-    return persistence;
-  } catch (error) {
-    await (persistence?.close() ?? session.close());
-    throw error;
   }
+  const persistence = new RemoteAppPersistence(
+    session,
+    entityPersistence,
+    syncContributions,
+    selectRemoteAppPersistenceExecution(session.dialect),
+  );
+  await persistence.initialize(entityPersistence, registry);
+  return persistence;
 }
 
 export function openReadOnlyMysqlAppPersistence(
