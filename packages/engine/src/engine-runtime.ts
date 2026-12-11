@@ -10,8 +10,9 @@ import type {
   AsyncAppPersistenceSession,
   AsyncAppPersistenceSessionFactory,
 } from './persistence/app-persistence-contract.js';
+import { getEngineTar } from './persistence/engine-tar.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
-import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
+import { EngineWebhookAcceptor } from './webhooks/webhook-acceptor.js';
 import { WebhookHandler } from './webhooks/handler.js';
 import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 import { HealthCheck } from './webhooks/health-check.js';
@@ -141,11 +142,11 @@ async function startHttpRuntime(
     console.log('[bootstrap] Initializing webhook handler components...');
 
     const validator = new PayloadValidator();
-    const deduplicationEngine = new DeduplicationEngine();
-    const webhookHandler = new WebhookHandler(db, {
+    const acceptor = new EngineWebhookAcceptor(getEngineTar(db));
+    const webhookHandler = new WebhookHandler({
       webhookSecrets: options.webhookSecrets ?? {},
       hmacVerify: options.hmacVerify ?? false,
-    }, validator, deduplicationEngine);
+    }, validator, acceptor);
     const orchestrator = new RequestOrchestrator(webhookHandler);
     const healthCheck = new HealthCheck(db);
 

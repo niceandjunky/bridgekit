@@ -15,7 +15,12 @@ import { AppDatabaseClient } from '../../../../packages/engine/src/webhooks/app-
 import {
   createSqliteAsyncAppPersistence,
 } from '../../../../packages/engine/src/persistence/database.js';
-import { DeduplicationEngine } from '../../../../packages/engine/src/webhooks/deduplication-engine.js';
+import {
+  EngineWebhookAcceptor,
+} from '../../../../packages/engine/src/webhooks/webhook-acceptor.js';
+import {
+  getSyncEngineTar,
+} from '../../../../packages/engine/src/persistence/engine-tar.js';
 import { WebhookHandler } from '../../../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../../../packages/engine/src/webhooks/payload-validator.js';
 import { TriggerProcessor } from '../../../../packages/engine/src/webhooks/trigger-processor.js';
@@ -405,10 +410,9 @@ describe('bootstrap integration', () => {
       getTransform,
     };
     const webhookHandler = new WebhookHandler(
-      context.database,
       { webhookSecrets: {}, hmacVerify: false },
       new PayloadValidator(),
-      new DeduplicationEngine(),
+      new EngineWebhookAcceptor(getSyncEngineTar(context.database)),
     );
     const result = await webhookHandler.handleWebhook(
       'hr',
@@ -425,6 +429,9 @@ describe('bootstrap integration', () => {
         },
       },
     );
+    if (result.outcome !== 'ACCEPTED') {
+      throw new Error('Expected accepted webhook');
+    }
 
     const processor = new TriggerProcessor(context.database, {
       appClient: new AppDatabaseClient(
@@ -443,7 +450,7 @@ describe('bootstrap integration', () => {
       SELECT status, processing_error
       FROM triggers
       WHERE id = ?
-    `).get(result.transactionId)).toMatchObject({
+    `).get(result.triggerId)).toMatchObject({
       status: 'failed',
       processing_error: expect.any(String),
     });

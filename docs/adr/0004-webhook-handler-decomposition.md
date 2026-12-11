@@ -46,17 +46,17 @@ We decompose the monolith into focused HTTP, persistence, processing, and health
 
 ### 2. **WebhookHandler** (Business Logic Orchestrator)
 - **Owns:** Webhook ingestion orchestration (synchronous only)
-- **Does:** Validates with PayloadValidator, verifies HMAC, and crosses one DeduplicationEngine acceptance interface; returns `{ transactionId, statusCode }` immediately
+- **Does:** Validates with PayloadValidator, verifies HMAC, and crosses one WebhookAcceptor interface; returns `ACCEPTED` with a Trigger ID or `DUPLICATE`
 - **Benefit:** Clear, testable business flow; no Fastify dependency; no knowledge of Adapters or persistence transaction boundaries
 
-### 3. **TARLogger** (Data Layer: Logging)
+### 3. **Engine TAR** (Persistence Layer)
 - **Owns:** the application-facing TAR persistence contract
-- **Does:** delegates Trigger, Action, Result, and delivery-attempt operations through `AppPersistence`
+- **Does:** owns the transaction boundaries for Trigger acceptance and the later Action/Result lifecycle
 - **Benefit:** Logging logic is reusable; testable in isolation; easy to swap storage backend later
 
-### 4. **DeduplicationEngine** (Webhook Acceptance Adapter)
-- **Owns:** The ingestion acceptance boundary and legacy deduplication-cache operations
-- **Does:** Delegates one acceptance operation to Engine TAR, which atomically claims deduplication evidence and writes the pending Trigger
+### 4. **WebhookAcceptor** (Webhook Acceptance Adapter)
+- **Owns:** The one-call webhook acceptance boundary
+- **Does:** Creates the Trigger ID, delegates one acceptance operation to Engine TAR, and returns the domain outcome
 - **Benefit:** Webhook ingestion receives one domain-shaped `ACCEPTED` or `DUPLICATE` outcome while dialect-specific transaction rules stay in persistence
 
 ### 5. **PayloadValidator** (Business Logic: Validation)
@@ -91,9 +91,9 @@ RequestOrchestrator (Fastify adaptation)
      ↓
 WebhookHandler.handleWebhook()
      ├─ PayloadValidator.validate() → ✓ valid
-     ├─ DeduplicationEngine.acceptEvent()
+     ├─ WebhookAcceptor.accept()
      │    └─ Engine TAR → atomic dedup claim + pending Trigger INSERT
-     └─ Return { transactionId, statusCode: 202 }
+     └─ Return ACCEPTED { triggerId } or DUPLICATE
      ↓
 RequestOrchestrator → HTTP 202 Accepted
      ↓
@@ -136,10 +136,10 @@ ActionDelivery.processPending()
 
 | Phase | Owner | Responsibility |
 |-------|-------|---|
-| **Trigger Logging** | WebhookHandler + DeduplicationEngine + Engine TAR | Validate and atomically accept or deduplicate before returning 202 |
+| **Trigger Logging** | WebhookHandler + WebhookAcceptor + Engine TAR | Validate and atomically accept or deduplicate before returning 202 |
 | **Adapter Lookup** | TriggerProcessor + AdapterRegistry | Claim pending Triggers, discover matching Adapters, prepare and transform each |
-| **Action Logging** | TriggerProcessor + TARLogger | Atomically persist the complete Action set |
-| **Action Delivery** | ActionDelivery + TARLogger | Deliver one Action, record attempts/Result, and persist mapping intent |
+| **Action Logging** | TriggerProcessor + Engine TAR | Atomically persist the complete Action set |
+| **Action Delivery** | ActionDelivery + Engine TAR | Deliver one Action, record attempts/Result, and persist mapping intent |
 | **HTTP Adaptation** | RequestOrchestrator | Translate Fastify → business logic → HTTP response |
 | **Health Reporting** | HealthCheck | Monitor system health signals independently |
 
@@ -166,7 +166,7 @@ ActionDelivery.processPending()
 
 ### Positive
 1. **Testability:** Each class tested in isolation without full Fastify instance
-2. **Reusability:** PayloadValidator, TARLogger, DeduplicationEngine used elsewhere
+2. **Reusability:** PayloadValidator and WebhookAcceptor are independently substitutable at the webhook boundary
 3. **Clarity:** Clear ownership; each class has one reason to change
 4. **Performance:** Webhook handler returns 202 immediately; expensive work deferred to Bree
 5. **Fault isolation:** Adapter failure (in Bree worker) doesn't crash HTTP server
@@ -182,7 +182,7 @@ ActionDelivery.processPending()
 ## Implementation Plan
 
 **Phase 1: Extract classes (preserve current behavior)**
-- Extract PayloadValidator, DeduplicationEngine, TARLogger, RequestOrchestrator into separate files
+- Extract PayloadValidator, WebhookAcceptor, Engine TAR, and RequestOrchestrator into focused modules
 - Refactor WebhookHandler to use injected dependencies
 - Update tests to cover new classes independently
 - Merge to `main`; no functional changes
@@ -207,9 +207,9 @@ ActionDelivery.processPending()
 | Component | Test Level | Setup |
 |-----------|-----------|-------|
 | **PayloadValidator** | Unit | No dependencies |
-| **DeduplicationEngine** | Unit | In-memory SQLite |
-| **TARLogger** | Unit | In-memory SQLite |
-| **WebhookHandler** | Integration | Mock dependencies (validator, engine, logger); no Fastify |
+| **WebhookAcceptor** | Unit | Local Engine TAR fake |
+| **Engine TAR webhook acceptance** | Persistence contract | Each supported APP Database dialect; race and rollback cases |
+| **WebhookHandler** | Unit | Local validator/acceptor dependencies; no Fastify |
 | **RequestOrchestrator** | Integration | Fastify instance + mocked WebhookHandler |
 | **TriggerProcessor** | Integration | In-memory SQLite + mocked Adapters + mocked HTTP calls |
 | **AdapterRegistry** | Unit | No dependencies |

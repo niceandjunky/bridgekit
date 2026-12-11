@@ -9,39 +9,28 @@
  * 1. Validate CloudEvents payload and event type
  * 2. Verify HMAC signature (if enabled)
  * 3. Atomically accept the Trigger or classify it as a duplicate
- * 4. Return { transactionId, statusCode: 202 }
+ * 4. Return the durable acceptance outcome
  */
 
-import { randomUUID } from 'crypto';
-import type {
-  AppPersistence,
-  AsyncAppPersistence,
-} from '../persistence/app-persistence-contract.js';
 import { validateHMACSignature } from './hmac.js';
 import { PayloadValidator, ValidationError } from './payload-validator.js';
-import { DeduplicationEngine } from './deduplication-engine.js';
 import {
-  getEngineTar,
-  type WebhookEngineTar,
-} from '../persistence/engine-tar.js';
+  type WebhookAcceptanceResult,
+  type WebhookAcceptor,
+} from './webhook-acceptor.js';
 
 export interface WebhookHandlerConfig {
   webhookSecrets: Record<string, string>;
   hmacVerify?: boolean;
 }
 
-export interface WebhookResult {
-  transactionId: string;
-  statusCode: number;
-}
+export type WebhookResult = WebhookAcceptanceResult;
 
 export class WebhookHandler {
   constructor(
-    private db: AppPersistence | AsyncAppPersistence,
     private config: WebhookHandlerConfig,
     private validator: PayloadValidator,
-    private deduplicationEngine: DeduplicationEngine,
-    private tar: WebhookEngineTar = getEngineTar(db),
+    private acceptor: WebhookAcceptor,
   ) {}
 
   /**
@@ -53,9 +42,9 @@ export class WebhookHandler {
    * @param payload - The CloudEvents payload
    * @param rawBody - The raw request body (for HMAC verification)
    * @param hmacSignature - The HMAC signature from request header
-   * @returns WebhookResult with transaction ID and 202 status code
+   * @returns The durable acceptance outcome
    * @throws ValidationError for invalid payloads or signatures
-   * @throws TriggerLogError for database errors
+   * @throws WebhookAcceptanceError for acceptance failures
    */
   async handleWebhook(
     system: string,
@@ -87,22 +76,11 @@ export class WebhookHandler {
       }
     }
 
-    // 3. Atomically persist the Trigger and its deduplication entry
-    const sourceId = validatedPayload.id;
-    const transactionId = randomUUID();
-    const accepted = await this.deduplicationEngine.acceptEvent(
-      this.tar,
-      transactionId,
-      system,
-      event,
-      sourceId,
-      validatedPayload
-    );
-
-    if (accepted.outcome === 'DUPLICATE') {
-      return { transactionId: 'duplicate', statusCode: 202 };
-    }
-
-    return { transactionId, statusCode: 202 };
+    return this.acceptor.accept({
+      sourceSystem: system,
+      eventType: event,
+      sourceId: validatedPayload.id,
+      payload: validatedPayload,
+    });
   }
 }

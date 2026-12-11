@@ -104,8 +104,8 @@ Deduplication uses:
 - CloudEvent `id`;
 - a fixed one-hour cache window.
 
-`DeduplicationEngine` exposes the runtime webhook acceptance boundary and
-delegates the atomic decision to Engine TAR.
+`WebhookAcceptor` exposes the runtime Webhook Acceptance boundary and delegates
+the atomic decision to Engine TAR.
 
 The cache key is `(system, id)`, not `(event, id)`. A duplicate within the
 window returns `202` and is not persisted as another Trigger.
@@ -117,10 +117,13 @@ same `(system, id)` can be accepted again after the one-hour cache window
 expires.
 
 Trigger insertion and cache recording are one APP Database transaction. Engine
-TAR claims deduplication evidence and inserts the Trigger without a separate
-preliminary duplicate check. If the cache write or Trigger insert fails,
-ingestion returns `500` and the transaction rolls back, leaving neither an
-accepted Trigger nor deduplication evidence. The caller can safely retry.
+TAR claims deduplication evidence and inserts the Trigger in the single
+acceptance operation, without a separate preliminary duplicate check. The
+acceptor creates the Trigger ID and returns `ACCEPTED` with that ID or
+`DUPLICATE`. If the cache write or Trigger insert fails, the acceptor normalizes
+the failure, HTTP ingestion returns `500`, and the transaction rolls back,
+leaving neither an accepted Trigger nor deduplication evidence. The caller can
+safely retry.
 
 ## Response contract
 
@@ -136,9 +139,9 @@ accepted Trigger nor deduplication evidence. The caller can safely retry.
 
 1. `RequestOrchestrator` extracts `system`, `event`, body, and `x-zip-signature`.
 2. `PayloadValidator` validates the CloudEvent and event string.
-3. `WebhookHandler` verifies HMAC and calls the single webhook acceptance operation.
+3. `WebhookHandler` verifies HMAC and calls the single `WebhookAcceptor` operation.
 4. Engine TAR atomically writes the deduplication evidence and pending Trigger to the APP Database.
-5. The handler returns `202`.
+5. `WebhookAcceptor` returns `ACCEPTED` or `DUPLICATE`; `RequestOrchestrator` translates either outcome to the corresponding `202` response.
 6. The [runtime worker lifecycle](./runtime.md#worker-lifecycle) atomically creates the matching Actions, or none, and independently delivers durable Actions.
 
 The `202` response confirms durable Trigger acceptance before any processing

@@ -12,7 +12,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import { createHmac, randomUUID } from 'crypto';
 import { WebhookHandler, WebhookHandlerConfig } from '../../src/webhooks/handler.js';
 import { PayloadValidator } from '../../src/webhooks/payload-validator.js';
-import { DeduplicationEngine } from '../../src/webhooks/deduplication-engine.js';
+import { EngineWebhookAcceptor } from '../../src/webhooks/webhook-acceptor.js';
 import { getSyncEngineTar } from '../../src/persistence/engine-tar.js';
 import { TriggerProcessor } from '../../src/webhooks/trigger-processor.js';
 import { MockAppClient } from '../../src/webhooks/app-client.js';
@@ -161,10 +161,9 @@ describe('TAR Logging', () => {
     };
 
     handler = new WebhookHandler(
-      db,
       config,
       new PayloadValidator(),
-      new DeduplicationEngine(),
+      new EngineWebhookAcceptor(getSyncEngineTar(db)),
     );
   });
 
@@ -216,21 +215,21 @@ describe('TAR Logging', () => {
       });
       const tar = getSyncEngineTar(db);
       handler = new WebhookHandler(
-        db,
         {
           webhookSecrets: {
             origin: TEST_SECRET,
           },
         },
         new PayloadValidator(),
-        new DeduplicationEngine(),
-        {
-          async acceptWebhook(input) {
-            markPersistenceEntered?.();
-            await persistenceBlocked;
-            return tar.acceptWebhook(input);
+        new EngineWebhookAcceptor(
+          {
+            async acceptWebhook(input) {
+              markPersistenceEntered?.();
+              await persistenceBlocked;
+              return tar.acceptWebhook(input);
+            },
           },
-        },
+        ),
       );
 
       let settled = false;
@@ -242,14 +241,19 @@ describe('TAR Logging', () => {
       await persistenceEntered;
       expect(settled).toBe(false);
       releasePersistence?.();
-      await expect(ingestion).resolves.toMatchObject({ statusCode: 202 });
+      await expect(ingestion).resolves.toMatchObject({
+        outcome: 'ACCEPTED',
+      });
     });
 
     it('should log Trigger -> Action -> Result in correct order', async () => {
       const ingested = await ingest(createValidCloudEvent());
 
-      expect(ingested.statusCode).toBe(202);
-      const transactionId = ingested.transactionId;
+      expect(ingested.outcome).toBe('ACCEPTED');
+      if (ingested.outcome !== 'ACCEPTED') {
+        throw new Error('Expected accepted webhook');
+      }
+      const transactionId = ingested.triggerId;
 
       // Trigger is logged synchronously on ingestion
       const trigger = db
@@ -284,7 +288,11 @@ describe('TAR Logging', () => {
     });
 
     it('should use same transactionId across Trigger, Action, Result', async () => {
-      const { transactionId } = await ingest(createValidCloudEvent());
+      const ingested = await ingest(createValidCloudEvent());
+      if (ingested.outcome !== 'ACCEPTED') {
+        throw new Error('Expected accepted webhook');
+      }
+      const transactionId = ingested.triggerId;
       await processTriggers();
 
       const trigger = db
@@ -306,7 +314,7 @@ describe('TAR Logging', () => {
       const event = createValidCloudEvent();
 
       const first = await ingest(event);
-      expect(first.statusCode).toBe(202);
+      expect(first.outcome).toBe('ACCEPTED');
       await processTriggers();
 
       const actionsAfterFirst = db
@@ -315,8 +323,7 @@ describe('TAR Logging', () => {
       expect(actionsAfterFirst.count).toBe(2);
 
       const second = await ingest(event);
-      expect(second.statusCode).toBe(202);
-      expect(second.transactionId).not.toBe(first.transactionId);
+      expect(second).toEqual({ outcome: 'DUPLICATE' });
       await processTriggers();
 
       const actionsAfterSecond = db
@@ -366,7 +373,11 @@ describe('TAR Logging', () => {
     });
 
     it('should reference correct Action in Result', async () => {
-      const { transactionId } = await ingest(createValidCloudEvent());
+      const ingested = await ingest(createValidCloudEvent());
+      if (ingested.outcome !== 'ACCEPTED') {
+        throw new Error('Expected accepted webhook');
+      }
+      const transactionId = ingested.triggerId;
       await processTriggers();
 
       const action = db

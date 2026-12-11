@@ -293,30 +293,6 @@ abstract class RemotePersistenceOperations {
     );
   }
 
-  public async isDuplicate(
-    sourceSystem: string,
-    sourceId: string,
-    ttlMs: number,
-  ): Promise<boolean> {
-    return this.execution.isDuplicate(
-      this.executionHost,
-      sourceSystem,
-      sourceId,
-      ttlMs,
-    );
-  }
-
-  public cacheEvent(
-    sourceSystem: string,
-    sourceId: string,
-  ): Promise<void> {
-    return this.execution.cacheEvent(
-      this.executionHost,
-      sourceSystem,
-      sourceId,
-    );
-  }
-
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
     return this.deleteExpiredRecordsAtSelection(
       createEngineRetentionSelection(retentionDays),

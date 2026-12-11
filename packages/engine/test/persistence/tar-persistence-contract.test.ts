@@ -79,6 +79,45 @@ describe('Engine TAR persistence contract', () => {
           .toHaveLength(1);
         expect(outcomes.filter(({ outcome }) => outcome === 'DUPLICATE'))
           .toHaveLength(1);
+        await expect(tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toHaveLength(1);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'scopes duplicate identity to the exact source system and source ID on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+
+      try {
+        await expect(tar.acceptWebhook({
+          transactionId: randomUUID(),
+          sourceSystem: 'Contract-System',
+          eventType: 'contract.created',
+          sourceId: 'External-Case',
+          rawPayload: {},
+        })).resolves.toEqual({ outcome: 'ACCEPTED' });
+        await expect(tar.acceptWebhook({
+          transactionId: randomUUID(),
+          sourceSystem: 'contract-system',
+          eventType: 'contract.created',
+          sourceId: 'External-Case',
+          rawPayload: {},
+        })).resolves.toEqual({ outcome: 'ACCEPTED' });
+        await expect(tar.acceptWebhook({
+          transactionId: randomUUID(),
+          sourceSystem: 'Contract-System',
+          eventType: 'contract.created',
+          sourceId: 'external-case',
+          rawPayload: {},
+        })).resolves.toEqual({ outcome: 'ACCEPTED' });
       } finally {
         await persistence.close();
       }

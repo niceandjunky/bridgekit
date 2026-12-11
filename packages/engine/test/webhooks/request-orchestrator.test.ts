@@ -19,8 +19,8 @@ import { RequestOrchestrator } from '../../src/webhooks/request-orchestrator.js'
 import { WebhookHandler } from '../../src/webhooks/handler.js';
 import { ValidationError } from '../../src/webhooks/payload-validator.js';
 import {
-  TriggerLogError,
-} from '../../src/persistence/app-persistence-contract.js';
+  WebhookAcceptanceError,
+} from '../../src/webhooks/webhook-acceptor.js';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {
@@ -78,8 +78,8 @@ describe('RequestOrchestrator', () => {
       const transactionId = randomUUID();
 
       mockHandler.mockResolvedValueOnce({
-        transactionId,
-        statusCode: 202,
+        outcome: 'ACCEPTED',
+        triggerId: transactionId,
       });
 
       const response = await fastify.inject({
@@ -96,8 +96,7 @@ describe('RequestOrchestrator', () => {
 
     it('returns 202 for duplicate webhook', async () => {
       mockHandler.mockResolvedValueOnce({
-        transactionId: 'duplicate',
-        statusCode: 202,
+        outcome: 'DUPLICATE',
       });
 
       const response = await fastify.inject({
@@ -127,9 +126,9 @@ describe('RequestOrchestrator', () => {
       expect(body.error).toBe('Invalid payload');
     });
 
-    it('returns 500 on TriggerLogError', async () => {
+    it('returns 500 on WebhookAcceptanceError', async () => {
       mockHandler.mockRejectedValueOnce(
-        new TriggerLogError('Database insert failed')
+        new WebhookAcceptanceError('Database insert failed')
       );
 
       const response = await fastify.inject({
@@ -160,8 +159,8 @@ describe('RequestOrchestrator', () => {
     it('passes parameters to handler', async () => {
       const payload = createValidCloudEvent();
       mockHandler.mockResolvedValueOnce({
-        transactionId: randomUUID(),
-        statusCode: 202,
+        outcome: 'ACCEPTED',
+        triggerId: randomUUID(),
       });
 
       await fastify.inject({
@@ -184,8 +183,8 @@ describe('RequestOrchestrator', () => {
       const signature = signPayload(payload, 'secret');
 
       mockHandler.mockResolvedValueOnce({
-        transactionId: randomUUID(),
-        statusCode: 202,
+        outcome: 'ACCEPTED',
+        triggerId: randomUUID(),
       });
 
       await fastify.inject({

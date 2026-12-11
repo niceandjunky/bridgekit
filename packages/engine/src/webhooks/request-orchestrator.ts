@@ -10,8 +10,7 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { WebhookHandler } from './handler.js';
 import { ValidationError } from './payload-validator.js';
-import { TriggerLogError } from
-  '../persistence/app-persistence-contract.js';
+import { WebhookAcceptanceError } from './webhook-acceptor.js';
 
 export class RequestOrchestrator {
   constructor(private handler: WebhookHandler) {}
@@ -44,14 +43,14 @@ export class RequestOrchestrator {
         hmacSignature
       );
 
-      if (result.transactionId === 'duplicate') {
+      if (result.outcome === 'DUPLICATE') {
         reply.status(202).send({ accepted: true, isDuplicate: true });
         return;
       }
 
-      reply.status(result.statusCode).send({
+      reply.status(202).send({
         accepted: true,
-        transactionId: result.transactionId,
+        transactionId: result.triggerId,
       });
     } catch (error) {
       if (error instanceof ValidationError) {
@@ -59,7 +58,7 @@ export class RequestOrchestrator {
         return;
       }
 
-      if (error instanceof TriggerLogError) {
+      if (error instanceof WebhookAcceptanceError) {
         reply.status(500).send({ error: error.message });
         return;
       }

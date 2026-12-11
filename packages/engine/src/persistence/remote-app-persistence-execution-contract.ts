@@ -234,17 +234,6 @@ export interface RemoteAppPersistenceExecution {
     targetSystem: string,
     externalId: string,
   ): Promise<void>;
-  isDuplicate(
-    host: RemoteAppPersistenceExecutionHost,
-    sourceSystem: string,
-    sourceId: string,
-    ttlMs: number,
-  ): Promise<boolean>;
-  cacheEvent(
-    host: RemoteAppPersistenceExecutionHost,
-    sourceSystem: string,
-    sourceId: string,
-  ): Promise<void>;
   deleteExpiredRecords(
     host: RemoteAppPersistenceExecutionHost,
     selection: EngineRetentionSelection,
