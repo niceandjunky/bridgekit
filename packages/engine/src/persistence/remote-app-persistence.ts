@@ -4,6 +4,9 @@ import type {
   AsyncEntityPersistenceDatabase,
   AsyncEntityPersistenceSession,
 } from '../contracts/entity-persistence.js';
+import type {
+  SyncPersistenceModule,
+} from '../contracts/sync-persistence.js';
 import {
   emptyAsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
@@ -53,10 +56,7 @@ export type { RemoteAppPersistenceDialect } from
 abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
   public abstract readonly tar: AsyncPersistenceModule<TarPersistence>;
-  public abstract readonly sync: {
-    isActionEligibleForDelivery(actionId: string): Promise<boolean>;
-    updateDeliveryStatus(transactionId: string): Promise<void>;
-  };
+  public abstract readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
   protected abstract readonly execution: RemoteAppPersistenceExecution;
   protected abstract readonly executionHost:
     RemoteAppPersistenceExecutionHost;

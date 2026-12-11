@@ -145,35 +145,13 @@ export function getAsyncEngineIdentityState(
 export function createSyncEngineIdentityState(
   adapter: SyncEngineIdentityStateAdapter,
 ): SyncEngineIdentityState {
-  return {
-    resolveCanonicalIdentity: (input) =>
-      adapter.resolveCanonicalIdentity(input),
-    resolveTargetMapping: (input) => adapter.resolveTargetMapping(input),
-    loadMappedTargetState: (input) => adapter.loadMappedTargetState(input),
-    replaceMapping: (input) => adapter.replaceMapping(input),
-    archiveMapping: (input) => adapter.archiveMapping(input),
-    archiveMappingByExternalId: (input) =>
-      adapter.archiveMappingByExternalId(input),
-    recordDeliveredProjection: (input) =>
-      adapter.recordDeliveredProjection(input),
-  };
+  return adapter;
 }
 
 export function createAsyncEngineIdentityState(
   adapter: AsyncEngineIdentityStateAdapter,
 ): AsyncEngineIdentityState {
-  return {
-    resolveCanonicalIdentity: (input) =>
-      adapter.resolveCanonicalIdentity(input),
-    resolveTargetMapping: (input) => adapter.resolveTargetMapping(input),
-    loadMappedTargetState: (input) => adapter.loadMappedTargetState(input),
-    replaceMapping: (input) => adapter.replaceMapping(input),
-    archiveMapping: (input) => adapter.archiveMapping(input),
-    archiveMappingByExternalId: (input) =>
-      adapter.archiveMappingByExternalId(input),
-    recordDeliveredProjection: (input) =>
-      adapter.recordDeliveredProjection(input),
-  };
+  return adapter;
 }
 
 function registerEngineIdentityState(
