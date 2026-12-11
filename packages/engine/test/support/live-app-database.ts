@@ -5,7 +5,7 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import {
   openAsyncAppPersistence,
-  openSyncPersistence,
+  openReadOnlySyncBootstrapInspection,
   type AppPersistenceOptions,
 } from '../../src/persistence/database.js';
 
@@ -83,10 +83,9 @@ export async function openTestAppPersistence(
 export async function openTestReadOnlySyncPersistence(
   testCase: TestAppDatabaseCase,
 ) {
-  return openSyncPersistence({
+  return openReadOnlySyncBootstrapInspection({
     driver: testCase.driver,
     connection: testCase.connection,
-    readonly: true,
     ...(testCase.databaseConfiguration === undefined
       ? {}
       : {

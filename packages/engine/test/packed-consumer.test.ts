@@ -61,6 +61,7 @@ const publicRuntimeExports = [
   'mappingTransformDefinitionSchema',
   'mergeEntityPersistenceContributions',
   'normalisationPolicies',
+  'openReadOnlySyncBootstrapInspection',
   'openSyncPersistence',
   'parseObservationMetadata',
   'registerActionOperationContributions',

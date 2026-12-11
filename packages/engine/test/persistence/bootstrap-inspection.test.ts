@@ -9,7 +9,7 @@ import {
 } from '../../src/contracts/sync-persistence.js';
 import {
   initializeDatabase,
-  openSyncPersistence,
+  openReadOnlySyncBootstrapInspection,
 } from '../../src/persistence/database.js';
 import {
   SyncBootstrapOperatorService,
@@ -24,6 +24,7 @@ import type {
 import {
   allAppDatabaseCases,
   openTestAppPersistence,
+  openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
 
 const directories: string[] = [];
@@ -1823,6 +1824,105 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
 });
 
 describe('SQLite Sync Bootstrap inspection persistence', () => {
+  it.each(allAppDatabaseCases())(
+    'preserves operator-visible Bootstrap semantics in $driver',
+    async (configuredCase) => {
+      const directory = configuredCase.driver === 'sqlite'
+        ? mkdtempSync(path.join(tmpdir(), 'bootstrap-parity-'))
+        : undefined;
+      if (directory !== undefined) directories.push(directory);
+      const testCase = configuredCase.driver === 'sqlite' && directory
+        ? {
+            ...configuredCase,
+            connection: path.join(directory, 'app.db'),
+          }
+        : configuredCase;
+      const suffix = crypto.randomUUID();
+      const processName = `orders-to-fulfillment-${suffix}`;
+      const bootstrapRunId = `bootstrap-${suffix}`;
+      const caseId = `case-${suffix}`;
+      const writable = await openTestAppPersistence(testCase);
+      try {
+        await writable.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, status, started_at
+          ) VALUES (?, ?, 'orders', 'fulfillment', 'order', ?,
+            'AWAITING_REVIEW', '2026-01-10 01:00:00')
+        `, [bootstrapRunId, processName, `sync-${suffix}`]);
+        await writable.execute(`
+          INSERT INTO sync_bootstrap_review_cases (
+            id, bootstrap_run_id, system_id, external_id, reason,
+            candidate_ids, state, required_for_activation, snapshot_status,
+            proposal
+          ) VALUES (?, ?, 'orders', 'order-1', 'AMBIGUOUS',
+            '["candidate-1"]', 'OPEN', 1, 'CURRENT',
+            '{"kind":"REVIEW_MAPPING","payload":{"secret":"redact-me"}}')
+        `, [caseId, bootstrapRunId]);
+        await writable.execute(`
+          INSERT INTO sync_schedules (
+            process_name, source_system, event_type, recurrence,
+            time_zone, enabled, next_due_at
+          ) VALUES (?, 'orders', 'sync-schedule',
+            '{"type":"daily","localTime":"01:00"}', 'UTC', 1,
+            '2026-01-11 01:00:00')
+        `, [processName]);
+      } finally {
+        await writable.close();
+      }
+
+      const inspection =
+        await openTestReadOnlySyncPersistence(testCase);
+      try {
+        const service = new SyncBootstrapOperatorService(inspection);
+        const status = await service.execute({
+          kind: 'STATUS',
+          processName,
+        });
+        const cases = await service.execute({
+          kind: 'CASES',
+          processName,
+        });
+
+        expect(status).toMatchObject({
+          ok: true,
+          result: {
+            bootstrapRunId,
+            phase: 'AWAITING_REVIEW',
+            reviewCounts: {
+              current: 1,
+              open: 1,
+              resolved: 0,
+            },
+          },
+        });
+        expect(cases).toMatchObject({
+          ok: true,
+          result: {
+            bootstrapRunId,
+            cases: [{
+              caseId,
+              bootstrapRunId,
+              systemId: 'orders',
+              externalId: 'order-1',
+              proposalKind: 'REVIEW_MAPPING',
+            }],
+          },
+        });
+        if (!cases.ok) throw new Error(cases.message);
+        expect(JSON.stringify(cases.result)).not.toContain('redact-me');
+        await expect(Promise.resolve().then(() =>
+          inspection.enableSyncSchedule({
+            processName,
+            expectedRevision: 'fixture',
+          }),
+        )).rejects.toThrow(/readonly database|Read-only APP Database/u);
+      } finally {
+        await inspection.close();
+      }
+    },
+  );
+
   it('opens an existing APP Database read-only and serves operator-safe data', async () => {
     const directory = mkdtempSync(path.join(
       tmpdir(),
@@ -1867,10 +1967,9 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     `).run();
     database.close();
 
-    const persistence = await openSyncPersistence({
+    const persistence = await openReadOnlySyncBootstrapInspection({
       driver: 'sqlite',
       connection: databasePath,
-      readonly: true,
     });
     const service = new SyncBootstrapOperatorService(persistence);
 
@@ -1933,10 +2032,9 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     directories.push(directory);
     const databasePath = path.join(directory, 'missing.db');
 
-    await expect(openSyncPersistence({
+    await expect(openReadOnlySyncBootstrapInspection({
       driver: 'sqlite',
       connection: databasePath,
-      readonly: true,
     })).rejects.toThrow(/Unable to open the APP Database.*missing\.db/);
   });
 
@@ -1964,10 +2062,9 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
         '[]', 'OPEN', 1, 'CURRENT', 'not-json')
     `).run();
     database.close();
-    const persistence = await openSyncPersistence({
+    const persistence = await openReadOnlySyncBootstrapInspection({
       driver: 'sqlite',
       connection: databasePath,
-      readonly: true,
     });
     const service = new SyncBootstrapOperatorService(persistence);
 
@@ -1993,10 +2090,9 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
     database.close();
     const originalContents = readFileSync(databasePath);
 
-    const persistence = await openSyncPersistence({
+    const persistence = await openReadOnlySyncBootstrapInspection({
       driver: 'sqlite',
       connection: databasePath,
-      readonly: true,
     });
     await persistence.close();
 

@@ -2,7 +2,6 @@
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
   initializeDatabase,
-  openReadOnlySqliteSyncBootstrapInspection,
 } from './sqlite-app-persistence.js';
 import {
   initializeComposedAppPersistence,
@@ -11,6 +10,8 @@ import {
 import type {
   AppPersistence,
   AppPersistenceOptions,
+  OpenSyncPersistenceOptions,
+  SyncPersistenceContributionsProvider,
 } from './app-persistence-contract.js';
 
 export function initializeAppPersistence(
@@ -25,10 +26,13 @@ export function initializeAppPersistence(
 }
 
 export function openReadOnlySyncBootstrapInspection(
-  options: Pick<AppPersistenceOptions, 'driver' | 'connection'>,
+  options: Omit<OpenSyncPersistenceOptions, 'readonly'>,
+  contractRegistry?: ContractRegistry,
+  syncContributions: SyncPersistenceContributionsProvider = {},
 ) {
   return openComposedReadOnlySyncBootstrapInspection(
     options,
-    openReadOnlySqliteSyncBootstrapInspection,
+    contractRegistry,
+    syncContributions,
   );
 }
