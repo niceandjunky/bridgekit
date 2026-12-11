@@ -90,13 +90,14 @@ export function getAsyncEngineRetention(
 export function createSyncEngineRetention(
   adapter: SyncEngineRetentionAdapter,
 ): SyncEngineRetention {
+  const cleanup = createEngineRetentionCleanup(adapter);
   return {
     cleanup: (policy) => {
-      const syncRecordsDeleted =
-        adapter.deleteExpiredSyncRecords(policy.syncRetentionDays);
-      const tarRecordsDeleted =
-        adapter.deleteExpiredRecords(policy.tarRetentionDays);
-      return { tarRecordsDeleted, syncRecordsDeleted };
+      const result = cleanup(policy);
+      if (result instanceof Promise) {
+        throw new Error('Synchronous Engine retention returned a Promise');
+      }
+      return result;
     },
   };
 }
@@ -104,15 +105,46 @@ export function createSyncEngineRetention(
 export function createAsyncEngineRetention(
   adapter: AsyncEngineRetentionAdapter,
 ): AsyncEngineRetention {
+  const cleanup = createEngineRetentionCleanup(adapter);
   return {
-    cleanup: async (policy) => {
-      const syncRecordsDeleted =
-        await adapter.deleteExpiredSyncRecords(policy.syncRetentionDays);
-      const tarRecordsDeleted =
-        await adapter.deleteExpiredRecords(policy.tarRetentionDays);
-      return { tarRecordsDeleted, syncRecordsDeleted };
-    },
+    cleanup: async (policy) => cleanup(policy),
   };
+}
+
+type EngineRetentionDeletedCount = number | Promise<number>;
+
+function createEngineRetentionCleanup(
+  adapter: {
+    deleteExpiredRecords(
+      retentionDays: number,
+    ): EngineRetentionDeletedCount;
+    deleteExpiredSyncRecords(
+      retentionDays: number,
+    ): EngineRetentionDeletedCount;
+  },
+): (
+  policy: EngineRetentionPolicy,
+) => EngineRetentionResult | Promise<EngineRetentionResult> {
+  return (policy) =>
+    mapMaybePromise(
+      adapter.deleteExpiredSyncRecords(policy.syncRetentionDays),
+      (syncRecordsDeleted) => mapMaybePromise(
+        adapter.deleteExpiredRecords(policy.tarRetentionDays),
+        (tarRecordsDeleted) => ({
+          tarRecordsDeleted,
+          syncRecordsDeleted,
+        }),
+      ),
+    );
+}
+
+function mapMaybePromise<Value, Result>(
+  value: Value | Promise<Value>,
+  operation: (value: Value) => Result | Promise<Result>,
+): Result | Promise<Result> {
+  return value instanceof Promise
+    ? value.then(operation)
+    : operation(value);
 }
 
 function registerEngineRetention(

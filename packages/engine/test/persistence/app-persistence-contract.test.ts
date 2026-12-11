@@ -135,6 +135,9 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
         const identity = getSyncEngineIdentityState(database);
         const lifecycle = getSyncEngineSyncLifecycle(database);
         const retention = getSyncEngineRetention(database);
+        expect(lifecycle).not.toHaveProperty('listLatestSyncLogs');
+        expect(lifecycle).not.toHaveProperty('prepare');
+        expect(lifecycle).not.toHaveProperty('transaction');
 
         identity.replaceMapping({
           entityId: 'contract-entity',

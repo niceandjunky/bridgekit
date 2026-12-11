@@ -40,6 +40,35 @@ type SyncEvidencePolicyMethod =
   | 'getSyncProcessContributionEvidence'
   | 'getReconciliationContributionEvidence';
 
+const ENGINE_SYNC_LIFECYCLE_METHODS = [
+  'inspectSyncSchedule',
+  'enableSyncSchedule',
+  'disableSyncSchedule',
+  'updateSyncScheduleRecurrence',
+  'requestManualSyncRun',
+  'inspectBootstrap',
+  'beginBootstrap',
+  'startBootstrap',
+  'completeBootstrap',
+  'failBootstrap',
+  'activateBootstrap',
+  'refreshBootstrap',
+  'reviewBootstrapPairing',
+  'classifyBootstrapTargetOnly',
+  'acceptBootstrapProposals',
+  'acquirePolling',
+  'applyReconciliationContribution',
+  'applyProcessContribution',
+  'applyFinalizationContribution',
+  'observeDesire',
+  'completeTriggerProcessing',
+  'getSyncProcessContributionEvidence',
+  'getReconciliationContributionEvidence',
+] as const satisfies readonly (keyof SyncPersistenceModule)[];
+
+type EngineSyncLifecycleMethod =
+  typeof ENGINE_SYNC_LIFECYCLE_METHODS[number];
+
 export type EngineSyncSchedulePolicy =
   Pick<SyncPersistenceModule, SyncSchedulePolicyMethod>;
 
@@ -124,13 +153,33 @@ export function getAsyncEngineSyncLifecycle(
 export function createSyncEngineSyncLifecycle(
   adapter: SyncEngineSyncLifecycleAdapter,
 ): SyncEngineSyncLifecycle {
-  return adapter.module();
+  return selectEngineSyncLifecycleMethods(adapter.module());
 }
 
 export function createAsyncEngineSyncLifecycle(
   adapter: AsyncEngineSyncLifecycleAdapter,
 ): AsyncEngineSyncLifecycle {
-  return adapter.module();
+  return selectEngineSyncLifecycleMethods(adapter.module());
+}
+
+function selectEngineSyncLifecycleMethods<
+  Module extends Pick<SyncPersistenceModule, EngineSyncLifecycleMethod>
+    | Pick<
+      AsyncPersistenceModule<SyncPersistenceModule>,
+      EngineSyncLifecycleMethod
+    >,
+>(module: Module): Pick<Module, EngineSyncLifecycleMethod> {
+  return Object.fromEntries(
+    ENGINE_SYNC_LIFECYCLE_METHODS.map((method) => {
+      const operation = module[method];
+      if (typeof operation !== 'function') {
+        throw new Error(
+          `Engine Sync lifecycle operation ${method} is not registered`,
+        );
+      }
+      return [method, operation.bind(module)];
+    }),
+  ) as Pick<Module, EngineSyncLifecycleMethod>;
 }
 
 function registerEngineSyncLifecycle(
