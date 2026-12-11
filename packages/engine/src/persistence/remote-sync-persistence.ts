@@ -98,6 +98,7 @@ import {
   normalizeEngineSyncBootstrapReview,
   planEngineSyncBootstrapProposalAcceptance,
   planEngineSyncScheduleIntent,
+  resolveEngineSyncBootstrapOperatorCommand,
   resolveEngineSyncBootstrapScheduleRestoration,
 } from './engine-sync-lifecycle.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
@@ -1056,57 +1057,13 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async executeBootstrapOperatorCommand(
     command: ResolvedSyncBootstrapOperatorCommand,
   ): Promise<SyncBootstrapOperatorPersistenceResult> {
-    switch (command.kind) {
-      case 'START':
-        return {
-          kind: command.kind,
-          inspection: await this.executeBootstrap({
-            ...command,
-            kind: 'START_BOOTSTRAP',
-          }),
-        };
-      case 'REFRESH':
-        return {
-          kind: command.kind,
-          inspection: await this.refreshBootstrapIn({
-            ...command,
-            kind: 'REFRESH_BOOTSTRAP',
-          }),
-        };
-      case 'REVIEW':
-        return {
-          kind: command.kind,
-          inspection: await this.executeBootstrap(
-            command.decision === 'CLASSIFY'
-              ? {
-                  ...command,
-                  kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
-                }
-              : {
-                  ...command,
-                  kind: command.decision === 'APPROVE'
-                    ? 'APPROVE_BOOTSTRAP_PAIRING'
-                    : 'REJECT_BOOTSTRAP_PAIRING',
-                },
-          ),
-        };
-      case 'APPROVE_ALL':
-        return {
-          kind: command.kind,
-          inspection: await this.executeBootstrap({
-            ...command,
-            kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
-          }),
-        };
-      case 'ACTIVATE':
-        return {
-          kind: command.kind,
-          inspection: await this.executeBootstrap({
-            ...command,
-            kind: 'ACTIVATE_BOOTSTRAP',
-          }),
-        };
-    }
+    const persistenceCommand =
+      resolveEngineSyncBootstrapOperatorCommand(command);
+    const inspection = persistenceCommand.kind === 'REFRESH_BOOTSTRAP'
+      ? await this.refreshBootstrapIn(persistenceCommand)
+      : await this.executeBootstrap(persistenceCommand);
+    return { kind: command.kind, inspection } as
+      SyncBootstrapOperatorPersistenceResult;
   }
 
   public async completeBootstrap(

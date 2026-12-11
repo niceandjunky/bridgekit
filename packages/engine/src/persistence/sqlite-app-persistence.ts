@@ -196,6 +196,7 @@ import {
   evaluateEngineSyncBootstrapActivationFreshness,
   normalizeEngineSyncBootstrapReview,
   planEngineSyncBootstrapProposalAcceptance,
+  resolveEngineSyncBootstrapOperatorCommand,
   resolveEngineSyncBootstrapScheduleRestoration,
   registerAsyncEngineSyncLifecycle,
   registerSyncEngineSyncLifecycle,
@@ -1777,59 +1778,26 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ):
     | SyncBootstrapOperatorPersistenceResult
     | Promise<SyncBootstrapOperatorPersistenceResult> {
-    switch (command.kind) {
-      case 'START':
-        return {
-          kind: command.kind,
-          inspection: this.#execute({
-            ...command,
-            kind: 'START_BOOTSTRAP',
-          }),
-        };
-      case 'REFRESH':
-        return this.#execute({
-          ...command,
-          kind: 'REFRESH_BOOTSTRAP',
-        }).then((inspection) => ({
-          kind: command.kind,
-          inspection,
-        }));
-      case 'REVIEW':
-        return {
-          kind: command.kind,
-          inspection: this.#execute(
-            command.decision === 'CLASSIFY'
-              ? {
-                  ...command,
-                  kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
-                }
-              : {
-                  ...command,
-                  kind: command.decision === 'APPROVE'
-                    ? 'APPROVE_BOOTSTRAP_PAIRING'
-                    : 'REJECT_BOOTSTRAP_PAIRING',
-                },
-          ),
-        };
-      case 'APPROVE_ALL':
-        return {
-          kind: command.kind,
-          inspection: this.#execute({
-            ...command,
-            kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
-          }),
-        };
-      case 'ACTIVATE':
-        return this.entitySession.transaction(async () =>
-          await this.#execute({
-            ...command,
-            kind: 'ACTIVATE_BOOTSTRAP',
-          }),
-        ).then((inspection) => ({
-          kind: command.kind,
-          inspection,
-        }));
+    const persistenceCommand =
+      resolveEngineSyncBootstrapOperatorCommand(command);
+    if (persistenceCommand.kind === 'REFRESH_BOOTSTRAP') {
+      return this.#execute(persistenceCommand).then((inspection) =>
+        ({ kind: command.kind, inspection }) as
+          SyncBootstrapOperatorPersistenceResult
+      );
     }
+    if (persistenceCommand.kind === 'ACTIVATE_BOOTSTRAP') {
+      return this.entitySession.transaction(async () =>
+        await this.#execute(persistenceCommand),
+      ).then((inspection) =>
+        ({ kind: command.kind, inspection }) as
+          SyncBootstrapOperatorPersistenceResult
+      );
+    }
+    return {
+      kind: command.kind,
+      inspection: this.#execute(persistenceCommand),
+    } as SyncBootstrapOperatorPersistenceResult;
   }
 
   public completeBootstrap(
