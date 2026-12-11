@@ -1637,6 +1637,9 @@ describe.each(liveAppDatabaseCases())(
         } finally {
           if (persistence.open) {
             await persistence.execute(`DROP TABLE IF EXISTS ${tableName}`);
+            await persistence.execute(
+              'DROP TABLE IF EXISTS desired_projections',
+            );
             await persistence.execute(`
               DELETE FROM _entity_schema_version
               WHERE name IN (?, ?)

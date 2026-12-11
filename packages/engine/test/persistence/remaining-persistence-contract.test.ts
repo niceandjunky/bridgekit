@@ -32,7 +32,7 @@ describe('Engine identity state persistence contract', () => {
           migrations: [{
             name: migrationName,
             apply: (database) => database.execute(`
-              CREATE TABLE IF NOT EXISTS desired_projections (
+              CREATE TABLE desired_projections (
                 entity_id VARCHAR(64) NOT NULL,
                 internal_id VARCHAR(64) NOT NULL,
                 source_system_id VARCHAR(64) NOT NULL,
@@ -219,6 +219,13 @@ describe('Engine identity state persistence contract', () => {
           targetSystemId,
         })).resolves.toBeUndefined();
       } finally {
+        await persistence.execute(
+          'DROP TABLE IF EXISTS desired_projections',
+        );
+        await persistence.execute(
+          'DELETE FROM _entity_schema_version WHERE name = ?',
+          [migrationName],
+        );
         await persistence.close();
       }
     },
@@ -446,12 +453,13 @@ describe('Engine retention persistence contract', () => {
       const suffix = randomUUID();
       const entityId = `retention-entity-${suffix}`;
       const systemId = `retention-system-${suffix}`;
+      const migrationName = `retention-projections-${suffix}`;
       const persistence = await openTestAppPersistence(testCase, {
         entityPersistence: createAsyncEntityPersistenceContribution({
           migrations: [{
-            name: `retention-projections-${suffix}`,
+            name: migrationName,
             apply: (database) => database.execute(`
-              CREATE TABLE IF NOT EXISTS desired_projections (
+              CREATE TABLE desired_projections (
                 entity_id VARCHAR(64) NOT NULL,
                 internal_id VARCHAR(64) NOT NULL,
                 target_system_id VARCHAR(64) NOT NULL,
@@ -653,6 +661,13 @@ describe('Engine retention persistence contract', () => {
           ],
         });
       } finally {
+        await persistence.execute(
+          'DROP TABLE IF EXISTS desired_projections',
+        );
+        await persistence.execute(
+          'DELETE FROM _entity_schema_version WHERE name = ?',
+          [migrationName],
+        );
         await persistence.close();
       }
     },
