@@ -8,6 +8,11 @@ import type {
   SyncPersistenceContributionContext,
 } from '../../src/contracts/sync-persistence.js';
 import type { DatabaseConnection } from '../../src/persistence/database.js';
+import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
+  requireSyncBootstrapOperatorResult,
+  SyncBootstrapOperatorService,
+} from '../../src/sync/bootstrap-operator.js';
 
 interface FixtureSnapshotRecord {
   id: string | number;
@@ -152,36 +157,22 @@ export async function activateFixtureBootstrap(
   database: DatabaseConnection,
   input: ActivateBootstrapReviewInput,
 ): Promise<SyncBootstrapActivationResult> {
-  const inspection = database.sync.inspectBootstrap({
-    processName: 'fixture-source-target',
-    bootstrapRunId: input.bootstrapRunId,
-  });
-  const result = await database.sync.activateBootstrap({
-    processName: 'fixture-source-target',
-    bootstrapRunId: input.bootstrapRunId,
-    expectedRevision: inspection.revision,
-    expectedSourcePollingRunId: input.expectedSourcePollingRunId,
-    expectedTargetPollingRunId: input.expectedTargetPollingRunId,
-    reviewer: input.reviewer,
-    reason: input.reason,
-    maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
-    ...(input.now === undefined ? {} : { now: input.now }),
-  });
-  if (
-    result.phase !== 'SUCCESS' ||
-    result.triggerId === undefined ||
-    result.actionCount === undefined ||
-    result.deliveryStatus === undefined ||
-    result.sourceSnapshotId === undefined ||
-    result.targetSnapshotId === undefined
-  ) {
-    throw new Error('Fixture Bootstrap activation did not complete');
-  }
+  const { bootstrapRunId, ...intent } = input;
+  const result = requireSyncBootstrapOperatorResult(
+    await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
+      kind: 'ACTIVATE',
+      processName: 'fixture-source-target',
+      bootstrapRunId,
+      input: intent,
+    }),
+  );
   return {
     bootstrapRunId: result.bootstrapRunId,
     status: 'SUCCESS',
-    sourcePollingRunId: result.sourceSnapshotId,
-    targetPollingRunId: result.targetSnapshotId,
+    sourcePollingRunId: result.sourcePollingRunId,
+    targetPollingRunId: result.targetPollingRunId,
     triggerId: result.triggerId,
     actionCount: result.actionCount,
     deliveryStatus: result.deliveryStatus,

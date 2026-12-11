@@ -1058,7 +1058,10 @@ describe('employee Sync Bootstrap', () => {
       hrEmployeeSource: { listEmployees: () => [] },
       learningEmployeeSource: { listEmployees: () => [] },
     });
-    const activate = vi.spyOn(database.sync, 'activateBootstrap');
+    const execute = vi.spyOn(
+      database.sync,
+      'executeBootstrapOperatorCommand',
+    );
 
     await activateEmployeeBootstrap(database, {
       bootstrapRunId: report.bootstrapRunId,
@@ -1069,7 +1072,8 @@ describe('employee Sync Bootstrap', () => {
       reason: 'Activate through the deep Sync command.',
     });
 
-    expect(activate).toHaveBeenCalledWith(expect.objectContaining({
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'ACTIVATE',
       bootstrapRunId: report.bootstrapRunId,
     }));
   });

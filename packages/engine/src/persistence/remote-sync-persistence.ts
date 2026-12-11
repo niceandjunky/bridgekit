@@ -17,11 +17,8 @@ import {
 import {
   isSyncPersistenceContributionRegistration,
   SyncPersistenceCommandError,
-  type AcceptSyncBootstrapProposalsInput,
   type AcquirePollingInput,
-  type ActivateSyncBootstrapCommand,
   type BeginSyncBootstrapCommand,
-  type ClassifySyncBootstrapTargetOnlyCommand,
   type CompleteSyncBootstrapCommand,
   type CompleteSyncTriggerProcessingInput,
   type DisableSyncScheduleInput,
@@ -42,13 +39,13 @@ import {
   type ReconciliationMappingUpdate,
   type ReconciliationState,
   type RefreshSyncBootstrapCommand,
+  type ResolvedSyncBootstrapOperatorCommand,
   type RequestManualSyncRunInput,
-  type ReviewSyncBootstrapPairingCommand,
-  type StartSyncBootstrapCommand,
   type SyncBootstrapActivationContribution,
   type SyncBootstrapInspectionReviewCase,
   type SyncBootstrapReport,
   type SyncBootstrapProposalAcceptanceResult,
+  type SyncBootstrapOperatorPersistenceResult,
   type SyncPersistenceAbsentProjectionsResult,
   type SyncPersistenceBootstrapInspection,
   type SyncPersistenceBootstrapRefreshInspection,
@@ -1056,10 +1053,60 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return this.executeBootstrap({ kind: 'BEGIN_BOOTSTRAP', ...input });
   }
 
-  public async startBootstrap(
-    input: Omit<StartSyncBootstrapCommand, 'kind'>,
-  ): Promise<SyncPersistenceBootstrapInspection> {
-    return this.executeBootstrap({ kind: 'START_BOOTSTRAP', ...input });
+  public async executeBootstrapOperatorCommand(
+    command: ResolvedSyncBootstrapOperatorCommand,
+  ): Promise<SyncBootstrapOperatorPersistenceResult> {
+    switch (command.kind) {
+      case 'START':
+        return {
+          kind: command.kind,
+          inspection: await this.executeBootstrap({
+            ...command,
+            kind: 'START_BOOTSTRAP',
+          }),
+        };
+      case 'REFRESH':
+        return {
+          kind: command.kind,
+          inspection: await this.refreshBootstrapIn({
+            ...command,
+            kind: 'REFRESH_BOOTSTRAP',
+          }),
+        };
+      case 'REVIEW':
+        return {
+          kind: command.kind,
+          inspection: await this.executeBootstrap(
+            command.decision === 'CLASSIFY'
+              ? {
+                  ...command,
+                  kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
+                }
+              : {
+                  ...command,
+                  kind: command.decision === 'APPROVE'
+                    ? 'APPROVE_BOOTSTRAP_PAIRING'
+                    : 'REJECT_BOOTSTRAP_PAIRING',
+                },
+          ),
+        };
+      case 'APPROVE_ALL':
+        return {
+          kind: command.kind,
+          inspection: await this.executeBootstrap({
+            ...command,
+            kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
+          }),
+        };
+      case 'ACTIVATE':
+        return {
+          kind: command.kind,
+          inspection: await this.executeBootstrap({
+            ...command,
+            kind: 'ACTIVATE_BOOTSTRAP',
+          }),
+        };
+    }
   }
 
   public async completeBootstrap(
@@ -1072,42 +1119,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     input: Omit<FailSyncBootstrapCommand, 'kind'>,
   ): Promise<SyncPersistenceBootstrapInspection> {
     return this.executeBootstrap({ kind: 'FAIL_BOOTSTRAP', ...input });
-  }
-
-  public activateBootstrap(
-    input: Omit<ActivateSyncBootstrapCommand, 'kind'>,
-  ): Promise<SyncPersistenceBootstrapInspection> {
-    return this.executeBootstrap({ kind: 'ACTIVATE_BOOTSTRAP', ...input });
-  }
-
-  public refreshBootstrap(
-    input: Omit<RefreshSyncBootstrapCommand, 'kind'>,
-  ): Promise<SyncPersistenceBootstrapRefreshInspection> {
-    return this.refreshBootstrapIn({ kind: 'REFRESH_BOOTSTRAP', ...input });
-  }
-
-  public reviewBootstrapPairing(
-    input: ReviewSyncBootstrapPairingCommand,
-  ): Promise<SyncPersistenceBootstrapInspection> {
-    return this.executeBootstrap(input);
-  }
-
-  public classifyBootstrapTargetOnly(
-    input: Omit<ClassifySyncBootstrapTargetOnlyCommand, 'kind'>,
-  ): Promise<SyncPersistenceBootstrapInspection> {
-    return this.executeBootstrap({
-      kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
-      ...input,
-    });
-  }
-
-  public acceptBootstrapProposals(
-    input: AcceptSyncBootstrapProposalsInput,
-  ): Promise<SyncBootstrapProposalAcceptanceResult> {
-    return this.executeBootstrap({
-      kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
-      ...input,
-    });
   }
 
   private async inspectBootstrapIn(
@@ -1348,6 +1359,18 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         inspection,
         command.expectedRevision,
       );
+      if (
+        command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
+        command.kind === 'REJECT_BOOTSTRAP_PAIRING' ||
+        command.kind === 'CLASSIFY_BOOTSTRAP_TARGET_ONLY'
+      ) {
+        const latest = await selectOne<BootstrapRunRow>(
+          database,
+          remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
+          [command.processName],
+        );
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
+      }
       if (command.kind === 'START_BOOTSTRAP') {
         const latest = await selectOne<{ id: string }>(
           database,

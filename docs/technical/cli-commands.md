@@ -188,12 +188,14 @@ Bootstrap command output contains identifiers, counts, and state. It does not
 print raw Employee or external System payloads.
 
 The CLI is a presentation adapter over `SyncBootstrapOperatorService.execute`.
-It submits one typed status, start, cases, refresh, pairing review, target-only
-classification, bulk proposal acceptance, or activation command and preserves
-the Engine's tagged semantic outcome. Human-readable and JSON output include
-the same result; argument parsing and presentation do not reinterpret
-Bootstrap state. The Client Project's Bootstrap polling or activation
-contribution is not called by the presentation command.
+It submits one typed `STATUS`, `CASES`, `START`, `REFRESH`, `REVIEW`,
+`APPROVE_ALL`, or `ACTIVATE` command and preserves the Engine's tagged semantic
+outcome. Individual approval, rejection, and Destination-only classification
+are decisions within `REVIEW`; `APPROVE_ALL` remains the distinct bulk proposal
+acceptance intent. Human-readable and JSON output include the same result;
+argument parsing and presentation do not reinterpret Bootstrap state. The
+Client Project's Bootstrap polling or activation contribution is not called by
+the presentation command.
 
 Unless `--bootstrap-run-id <id>` is supplied, `status` and `cases` select the
 latest run for the named process. Refresh, review, and apply operate on a
@@ -489,12 +491,12 @@ remains the explicit activation step.
 
 Human and JSON output report the accepted proposal-group count, accepted counts
 by proposal kind, user-decided and ambiguous skip counts, and the resulting
-status and cases. Ambiguous and previously decided proposal groups remain
-unchanged. If unresolved cases remain, operators must review them individually
-before activation:
+operator evidence under `after.status` and `after.cases`. Ambiguous and
+previously decided proposal groups remain unchanged. If unresolved cases
+remain, operators must review them individually before activation:
 
 ```json
-{"ok":true,"command":"bootstrap approve-all","processName":"hr-employees-learning","result":{"acceptedProposalGroupCount":3,"acceptedCounts":{"autoMatches":1,"plannedCreates":1,"oneCandidateMappings":1,"unmanaged":0},"userDecidedSkipCount":2,"ambiguousSkipCount":1,"status":{"phase":"AWAITING_REVIEW"},"cases":{}}}
+{"ok":true,"command":"bootstrap approve-all","processName":"hr-employees-learning","result":{"acceptedProposalGroupCount":3,"acceptedCounts":{"autoMatches":1,"plannedCreates":1,"oneCandidateMappings":1,"unmanaged":0},"userDecidedSkipCount":2,"ambiguousSkipCount":1,"after":{"status":{"phase":"AWAITING_REVIEW"},"cases":{}}}}
 ```
 
 ### `bootstrap apply`

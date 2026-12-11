@@ -54,11 +54,14 @@ describe.each(liveCases)(
             processName,
           });
 
-          const started = await persistence.sync.startBootstrap({
+          const transaction =
+            await persistence.sync.executeBootstrapOperatorCommand({
+            kind: 'START',
             processName,
             bootstrapRunId: waiting.bootstrapRunId,
             expectedRevision: waiting.revision,
           });
+          const started = transaction.inspection;
           expect(started.phase).toBe('BOOTSTRAPPING');
 
           const inspection = await openTestReadOnlySyncPersistence(testCase);

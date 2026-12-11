@@ -58,17 +58,40 @@ export interface SyncBootstrapRefreshCommand
   snapshot: 'source' | 'target';
 }
 
-export interface SyncBootstrapPairingCommand
+export interface SyncBootstrapReviewCommand
+  extends SyncBootstrapOperatorCommandBase {
+  kind: 'REVIEW';
+  input:
+    | (Omit<
+        ApproveBootstrapMappingInput,
+        'bootstrapRunId'
+      > & {
+        decision: 'APPROVE' | 'REJECT';
+      })
+    | (Omit<
+        ClassifyBootstrapTargetOnlyInput,
+        'bootstrapRunId'
+      > & {
+        decision: 'CLASSIFY';
+      });
+}
+
+export interface SyncBootstrapLegacyPairingCommand
   extends SyncBootstrapOperatorCommandBase {
   kind: 'APPROVE_PAIRING' | 'REJECT_PAIRING';
   input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>;
 }
 
-export interface SyncBootstrapClassificationCommand
+export interface SyncBootstrapLegacyClassificationCommand
   extends SyncBootstrapOperatorCommandBase {
   kind: 'CLASSIFY_TARGET_ONLY';
   input: Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>;
 }
+
+export type SyncBootstrapPairingCommand =
+  SyncBootstrapLegacyPairingCommand;
+export type SyncBootstrapClassificationCommand =
+  SyncBootstrapLegacyClassificationCommand;
 
 export interface SyncBootstrapActivationCommand
   extends SyncBootstrapOperatorCommandBase {
@@ -90,10 +113,17 @@ export type SyncBootstrapOperatorCommand =
   | SyncBootstrapCasesCommand
   | SyncBootstrapStartCommand
   | SyncBootstrapRefreshCommand
-  | SyncBootstrapPairingCommand
-  | SyncBootstrapClassificationCommand
+  | SyncBootstrapReviewCommand
   | SyncBootstrapActivationCommand
   | SyncBootstrapApproveAllCommand;
+
+export type SyncBootstrapLegacyOperatorCommand =
+  | SyncBootstrapLegacyPairingCommand
+  | SyncBootstrapLegacyClassificationCommand;
+
+export type SyncBootstrapOperatorCommandInput =
+  | SyncBootstrapOperatorCommand
+  | SyncBootstrapLegacyOperatorCommand;
 
 const nonBlankString = z.string().trim().min(1).refine(
   (value) => value.trim().length > 0,
@@ -141,6 +171,22 @@ const syncBootstrapOperatorCommandSchema =
     }),
     z.object({
       ...commandSelection,
+      kind: z.literal('REVIEW'),
+      input: z.discriminatedUnion('decision', [
+        reviewInputSchema.extend({
+          decision: z.enum(['APPROVE', 'REJECT']),
+          sourceSystemRecordId: nonBlankString,
+          targetSystemRecordId: nonBlankString,
+        }),
+        reviewInputSchema.extend({
+          decision: z.literal('CLASSIFY'),
+          targetSystemRecordId: nonBlankString,
+          classification: z.literal('UNMANAGED'),
+        }),
+      ]),
+    }),
+    z.object({
+      ...commandSelection,
       kind: z.enum(['APPROVE_PAIRING', 'REJECT_PAIRING']),
       input: reviewInputSchema.extend({
         sourceSystemRecordId: nonBlankString,
@@ -170,7 +216,7 @@ const syncBootstrapOperatorCommandSchema =
         now: z.date().optional(),
       }),
     }),
-  ]) satisfies z.ZodType<SyncBootstrapOperatorCommand>;
+  ]) satisfies z.ZodType<SyncBootstrapOperatorCommandInput>;
 
 export interface SyncBootstrapStatusSuccess {
   ok: true;
@@ -187,7 +233,9 @@ export interface SyncBootstrapCasesSuccess {
 export interface SyncBootstrapStartSuccess {
   ok: true;
   kind: 'START';
-  result: SyncBootstrapStatus;
+  result: {
+    after: SyncBootstrapOperatorEvidence;
+  };
 }
 
 export interface SyncBootstrapRefreshSuccess {
@@ -200,6 +248,18 @@ export interface SyncBootstrapPairingResult {
   review: BootstrapMappingDecisionResult;
   status: SyncBootstrapStatus;
   cases: SyncBootstrapCases;
+}
+
+export interface SyncBootstrapReviewResult {
+  decision: SyncBootstrapReviewCommand['input']['decision'];
+  review?: BootstrapMappingDecisionResult;
+  after: SyncBootstrapOperatorEvidence;
+}
+
+export interface SyncBootstrapReviewSuccess {
+  ok: true;
+  kind: 'REVIEW';
+  result: SyncBootstrapReviewResult;
 }
 
 export interface SyncBootstrapPairingSuccess {
@@ -222,7 +282,9 @@ export interface SyncBootstrapClassificationSuccess {
 export interface SyncBootstrapActivationSuccess {
   ok: true;
   kind: 'ACTIVATE';
-  result: SyncBootstrapOperatorActivation;
+  result: SyncBootstrapOperatorActivation & {
+    after: SyncBootstrapOperatorEvidence;
+  };
 }
 
 export interface SyncBootstrapProposalAcceptance {
@@ -233,8 +295,7 @@ export interface SyncBootstrapProposalAcceptance {
   acceptedCounts: SyncBootstrapProposalAcceptanceCounts;
   userDecidedSkipCount: number;
   ambiguousSkipCount: number;
-  status: SyncBootstrapStatus;
-  cases: SyncBootstrapCases;
+  after: SyncBootstrapOperatorEvidence;
 }
 
 export interface SyncBootstrapProposalAcceptanceSuccess {
@@ -253,8 +314,12 @@ export interface SyncBootstrapCommandFailure {
     | 'OVER_AGE_EVIDENCE'
     | 'UNRESOLVED_REVIEW'
     | 'INVALID_PHASE'
+    | 'LEASE_LOST'
+    | 'MISSING_CONTRIBUTION'
+    | 'CONTRIBUTION_FAILED'
+    | 'CORRUPT_STATE'
     | 'UNKNOWN_FAILURE';
-  command: SyncBootstrapOperatorCommand['kind'] | 'UNKNOWN';
+  command: SyncBootstrapOperatorCommandInput['kind'] | 'UNKNOWN';
   message: string;
   error: unknown;
   cleanupError?: unknown;
@@ -265,6 +330,7 @@ export type SyncBootstrapOperatorOutcome =
   | SyncBootstrapCasesSuccess
   | SyncBootstrapStartSuccess
   | SyncBootstrapRefreshSuccess
+  | SyncBootstrapReviewSuccess
   | SyncBootstrapPairingSuccess
   | SyncBootstrapClassificationSuccess
   | SyncBootstrapActivationSuccess
@@ -321,7 +387,7 @@ export interface SyncBootstrapRefresh {
     SyncBootstrapStatus,
     'phase' | 'sourceSnapshotId' | 'targetSnapshotId'
   >;
-  after: SyncBootstrapStatus;
+  after: SyncBootstrapOperatorEvidence;
   outcomes: {
     total: number;
     autoMatches: number;
@@ -329,12 +395,16 @@ export interface SyncBootstrapRefresh {
     unmanaged: number;
     pendingManualReview: number;
   };
-  cases: SyncBootstrapCases;
 }
 
 export interface SyncBootstrapOperatorActivation
   extends SyncBootstrapActivationResult {
   schedule: SyncBootstrapStatus['schedule'];
+}
+
+export interface SyncBootstrapOperatorEvidence {
+  status: SyncBootstrapStatus;
+  cases: SyncBootstrapCases;
 }
 
 export type SyncBootstrapOperatorPersistenceRequirement =
@@ -379,6 +449,9 @@ export class SyncBootstrapOperatorService {
     command: SyncBootstrapRefreshCommand,
   ): Promise<SyncBootstrapRefreshSuccess | SyncBootstrapCommandFailure>;
   public execute(
+    command: SyncBootstrapReviewCommand,
+  ): Promise<SyncBootstrapReviewSuccess | SyncBootstrapCommandFailure>;
+  public execute(
     command: SyncBootstrapStatusCommand,
   ): Promise<SyncBootstrapStatusSuccess | SyncBootstrapCommandFailure>;
   public execute(
@@ -388,10 +461,10 @@ export class SyncBootstrapOperatorService {
     command: SyncBootstrapStartCommand,
   ): Promise<SyncBootstrapStartSuccess | SyncBootstrapCommandFailure>;
   public execute(
-    command: SyncBootstrapPairingCommand,
+    command: SyncBootstrapLegacyPairingCommand,
   ): Promise<SyncBootstrapPairingSuccess | SyncBootstrapCommandFailure>;
   public execute(
-    command: SyncBootstrapClassificationCommand,
+    command: SyncBootstrapLegacyClassificationCommand,
   ): Promise<SyncBootstrapClassificationSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapActivationCommand,
@@ -402,10 +475,10 @@ export class SyncBootstrapOperatorService {
     SyncBootstrapProposalAcceptanceSuccess | SyncBootstrapCommandFailure
   >;
   public execute(
-    command: SyncBootstrapOperatorCommand,
+    command: SyncBootstrapOperatorCommandInput,
   ): Promise<SyncBootstrapOperatorOutcome>;
   public async execute(
-    command: SyncBootstrapOperatorCommand,
+    command: SyncBootstrapOperatorCommandInput,
   ): Promise<SyncBootstrapOperatorOutcome> {
     const rawKindCandidate = typeof command === 'object' &&
         command !== null &&
@@ -417,6 +490,7 @@ export class SyncBootstrapOperatorService {
         rawKindCandidate === 'CASES' ||
         rawKindCandidate === 'START' ||
         rawKindCandidate === 'REFRESH' ||
+        rawKindCandidate === 'REVIEW' ||
         rawKindCandidate === 'APPROVE_PAIRING' ||
         rawKindCandidate === 'REJECT_PAIRING' ||
         rawKindCandidate === 'CLASSIFY_TARGET_ONLY' ||
@@ -432,14 +506,17 @@ export class SyncBootstrapOperatorService {
         'INVALID_COMMAND',
       );
     }
-    const validatedCommand = parsed.data;
+    const requestedCommand = parsed.data;
+    const validatedCommand = normalizeSyncBootstrapOperatorCommand(
+      requestedCommand,
+    );
     let session: SyncBootstrapOperatorPersistenceSession;
     try {
       session = await this.persistenceGateway.open(
         this.persistenceRequirement(validatedCommand),
       );
     } catch (error) {
-      return this.failure(validatedCommand.kind, error);
+      return this.failure(requestedCommand.kind, error);
     }
 
     let outcome: SyncBootstrapOperatorOutcome;
@@ -447,16 +524,17 @@ export class SyncBootstrapOperatorService {
       outcome = await this.executeCommand(
         session.persistence,
         validatedCommand,
+        requestedCommand.kind,
       );
     } catch (error) {
-      outcome = this.failure(validatedCommand.kind, error);
+      outcome = this.failure(requestedCommand.kind, error);
     }
 
     try {
       await session.close();
     } catch (cleanupError) {
       return outcome.ok
-        ? this.failure(validatedCommand.kind, cleanupError)
+        ? this.failure(requestedCommand.kind, cleanupError)
         : {
             ...outcome,
             cleanupError,
@@ -493,6 +571,7 @@ export class SyncBootstrapOperatorService {
   private async executeCommand(
     persistence: SyncBootstrapOperatorPersistence,
     command: SyncBootstrapOperatorCommand,
+    requestedKind: SyncBootstrapOperatorCommandInput['kind'],
   ): Promise<SyncBootstrapOperatorOutcome> {
     try {
       const before = await this.inspect(
@@ -514,74 +593,100 @@ export class SyncBootstrapOperatorService {
             result: this.toCases(before),
           };
         case 'START': {
-          const after = await this.executeOperatorCommand(before, () =>
-            persistence.startBootstrap({
+          const transaction = await this.executeOperatorCommand(before, () =>
+            persistence.executeBootstrapOperatorCommand({
+              kind: 'START',
               processName: command.processName,
               bootstrapRunId: before.bootstrapRunId,
               expectedRevision:
                 command.expectedRevision ?? before.revision,
             }));
+          if (transaction.kind !== 'START') {
+            throw new Error('Bootstrap START returned mismatched evidence');
+          }
           return {
             ok: true,
             kind: 'START',
-            result: this.toStatus(after),
+            result: {
+              after: this.toEvidence(transaction.inspection),
+            },
           };
         }
-        case 'APPROVE_PAIRING':
-        case 'REJECT_PAIRING': {
-          const after = await this.executeOperatorCommand(before, () =>
-            persistence.reviewBootstrapPairing({
-              kind: command.kind === 'APPROVE_PAIRING'
-                ? 'APPROVE_BOOTSTRAP_PAIRING'
-                : 'REJECT_BOOTSTRAP_PAIRING',
+        case 'REVIEW': {
+          const transaction = await this.executeOperatorCommand(before, () =>
+            persistence.executeBootstrapOperatorCommand({
               processName: command.processName,
               bootstrapRunId: before.bootstrapRunId,
               expectedRevision:
                 command.expectedRevision ?? before.revision,
+              kind: 'REVIEW',
               ...command.input,
             }));
-          return {
-            ok: true,
-            kind: command.kind,
-            result: {
-              review: pairingDecision(
-                command.kind,
-                command.input,
-                before,
-                after,
-              ),
-              status: this.toStatus(after),
-              cases: this.toCases(after),
-            },
+          if (transaction.kind !== 'REVIEW') {
+            throw new Error('Bootstrap REVIEW returned mismatched evidence');
+          }
+          const after = transaction.inspection;
+          const result: SyncBootstrapReviewResult = {
+            decision: command.input.decision,
+            ...(command.input.decision === 'CLASSIFY'
+              ? {}
+              : {
+                  review: pairingDecision(
+                    command.input.decision === 'APPROVE'
+                      ? 'APPROVE_PAIRING'
+                      : 'REJECT_PAIRING',
+                    command.input,
+                    before,
+                    after,
+                  ),
+                }),
+            after: this.toEvidence(after),
           };
-        }
-        case 'CLASSIFY_TARGET_ONLY': {
-          const after = await this.executeOperatorCommand(before, () =>
-            persistence.classifyBootstrapTargetOnly({
-              processName: command.processName,
-              bootstrapRunId: before.bootstrapRunId,
-              expectedRevision:
-                command.expectedRevision ?? before.revision,
-              ...command.input,
-            }));
+          if (requestedKind === 'APPROVE_PAIRING' ||
+              requestedKind === 'REJECT_PAIRING') {
+            if (result.review === undefined) {
+              throw new Error('Bootstrap mapping review returned no decision');
+            }
+            return {
+              ok: true,
+              kind: requestedKind,
+              result: {
+                review: result.review,
+                status: result.after.status,
+                cases: result.after.cases,
+              },
+            };
+          }
+          if (requestedKind === 'CLASSIFY_TARGET_ONLY') {
+            return {
+              ok: true,
+              kind: requestedKind,
+              result: {
+                status: result.after.status,
+                cases: result.after.cases,
+              },
+            };
+          }
           return {
             ok: true,
-            kind: 'CLASSIFY_TARGET_ONLY',
-            result: {
-              status: this.toStatus(after),
-              cases: this.toCases(after),
-            },
+            kind: 'REVIEW',
+            result,
           };
         }
         case 'ACTIVATE': {
-          const after = await this.executeOperatorCommand(before, () =>
-            persistence.activateBootstrap({
+          const transaction = await this.executeOperatorCommand(before, () =>
+            persistence.executeBootstrapOperatorCommand({
+              kind: 'ACTIVATE',
               processName: command.processName,
               bootstrapRunId: before.bootstrapRunId,
               expectedRevision:
                 command.expectedRevision ?? before.revision,
               ...command.input,
             }));
+          if (transaction.kind !== 'ACTIVATE') {
+            throw new Error('Bootstrap ACTIVATE returned mismatched evidence');
+          }
+          const after = transaction.inspection;
           if (
             after.phase !== 'SUCCESS' ||
             after.triggerId === undefined ||
@@ -607,33 +712,43 @@ export class SyncBootstrapOperatorService {
               actionCount: after.actionCount,
               deliveryStatus: after.deliveryStatus,
               schedule: after.schedule,
+              after: this.toEvidence(after),
             },
           };
         }
         case 'APPROVE_ALL': {
-          const after = await this.executeOperatorCommand(before, () =>
-            persistence.acceptBootstrapProposals(
-              this.proposalAcceptanceInput(
+          const transaction = await this.executeOperatorCommand(before, () =>
+            persistence.executeBootstrapOperatorCommand({
+              kind: 'APPROVE_ALL',
+              ...this.proposalAcceptanceInput(
                 command.processName,
                 before,
                 command.input,
                 command,
               ),
-            ));
+            }));
+          if (transaction.kind !== 'APPROVE_ALL') {
+            throw new Error('Bootstrap APPROVE_ALL returned mismatched evidence');
+          }
           return {
             ok: true,
             kind: 'APPROVE_ALL',
-            result: this.toProposalAcceptance(after),
+            result: this.toProposalAcceptance(transaction.inspection),
           };
         }
         case 'REFRESH': {
-          const after = await persistence.refreshBootstrap({
+          const transaction = await persistence.executeBootstrapOperatorCommand({
+            kind: 'REFRESH',
             processName: command.processName,
             bootstrapRunId: before.bootstrapRunId,
             expectedRevision:
               command.expectedRevision ?? before.revision,
             snapshot: command.snapshot,
           });
+          if (transaction.kind !== 'REFRESH') {
+            throw new Error('Bootstrap REFRESH returned mismatched evidence');
+          }
+          const after = transaction.inspection;
           return {
             ok: true,
             kind: 'REFRESH',
@@ -645,15 +760,14 @@ export class SyncBootstrapOperatorService {
                 sourceSnapshotId: before.sourceSnapshotId,
                 targetSnapshotId: before.targetSnapshotId,
               },
-              after: this.toStatus(after),
+              after: this.toEvidence(after),
               outcomes: after.refresh.counts,
-              cases: this.toCases(after),
             },
           };
         }
       }
     } catch (error) {
-      return this.failure(command.kind, error);
+      return this.failure(requestedKind, error);
     }
   }
 
@@ -738,6 +852,19 @@ export class SyncBootstrapOperatorService {
             cause: error,
           });
         }
+        if (
+          !error.message.includes(
+            'does not match the submitted Poll Run evidence',
+          )
+        ) {
+          throw new SyncBootstrapInspectionError(
+            error.message.replace(
+              'is not the latest run',
+              'is not the current run',
+            ),
+            { cause: error },
+          );
+        }
         throw new SyncBootstrapInspectionError(
           `Bootstrap run ${inspection.bootstrapRunId} snapshot versions ` +
             'do not match current evidence',
@@ -795,6 +922,12 @@ export class SyncBootstrapOperatorService {
       if (persistenceError.code === 'OVER_AGE_EVIDENCE') {
         return 'OVER_AGE_EVIDENCE';
       }
+      if (persistenceError.code === 'LEASE_LOST' ||
+          persistenceError.code === 'MISSING_CONTRIBUTION' ||
+          persistenceError.code === 'CONTRIBUTION_FAILED' ||
+          persistenceError.code === 'CORRUPT_STATE') {
+        return persistenceError.code;
+      }
     }
     return 'UNKNOWN_FAILURE';
   }
@@ -843,8 +976,16 @@ export class SyncBootstrapOperatorService {
       acceptedCounts: result.acceptedCounts,
       userDecidedSkipCount: result.userDecidedSkipCount,
       ambiguousSkipCount: result.ambiguousSkipCount,
-      status: this.toStatus(result),
-      cases: this.toCases(result),
+      after: this.toEvidence(result),
+    };
+  }
+
+  private toEvidence(
+    inspection: SyncPersistenceBootstrapInspection,
+  ): SyncBootstrapOperatorEvidence {
+    return {
+      status: this.toStatus(inspection),
+      cases: this.toCases(inspection),
     };
   }
 
@@ -957,6 +1098,35 @@ export class SyncBootstrapOperatorService {
       targetSystemRecordId,
     ])}`;
   }
+}
+
+function normalizeSyncBootstrapOperatorCommand(
+  command: SyncBootstrapOperatorCommandInput,
+): SyncBootstrapOperatorCommand {
+  if (command.kind === 'APPROVE_PAIRING' ||
+      command.kind === 'REJECT_PAIRING') {
+    return {
+      ...command,
+      kind: 'REVIEW',
+      input: {
+        ...command.input,
+        decision: command.kind === 'APPROVE_PAIRING'
+          ? 'APPROVE'
+          : 'REJECT',
+      },
+    };
+  }
+  if (command.kind === 'CLASSIFY_TARGET_ONLY') {
+    return {
+      ...command,
+      kind: 'REVIEW',
+      input: {
+        ...command.input,
+        decision: 'CLASSIFY',
+      },
+    };
+  }
+  return command;
 }
 
 function pairingDecision(

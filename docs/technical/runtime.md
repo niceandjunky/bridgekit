@@ -425,8 +425,14 @@ selected `AWAITING_START` run to `BOOTSTRAPPING`, leaving polling, retries, and
 recovery to an isolated worker. Refresh remains limited to the current run and
 invalidates affected review decisions when its evidence changes. Programmatic
 and CLI callers enter through `SyncBootstrapOperatorService.execute`; the
-public command boundary validates payloads and returns semantic outcomes
-without recomputing lifecycle state in a Client Project.
+public command boundary validates payloads, resolves the selected run and
+revision, applies semantic resource policy, and returns tagged outcomes with
+consistent post-command status and case evidence. It dispatches one resolved
+operator command to the Sync Persistence Module; callers do not reassemble
+inspection, mutation, contribution, and cleanup. The persistence module still
+rechecks current-run, phase, revision, and evidence invariants inside the
+transaction. Individual approve, reject, and classify decisions share the
+`REVIEW` intent, while bulk proposal acceptance remains `APPROVE_ALL`.
 
 Bootstrap Activation is one Engine-owned transaction. It fails closed for
 unresolved review, stale or over-age evidence, stale revision, wrong phase, or

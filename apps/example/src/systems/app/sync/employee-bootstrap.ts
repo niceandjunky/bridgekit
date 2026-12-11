@@ -5,6 +5,11 @@ import type {
   SyncBootstrapRecordOutcome,
   SyncBootstrapReport,
 } from '@niceandjunky/bridgekit-engine';
+import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
+  requireSyncBootstrapOperatorResult,
+  SyncBootstrapOperatorService,
+} from '@niceandjunky/bridgekit-engine';
 import type {
   PersistedSyncLog,
   ReconciliationState,
@@ -154,39 +159,22 @@ export async function activateEmployeeBootstrap(
   database: EmployeeBootstrapActivationPersistence,
   input: ActivateBootstrapReviewInput,
 ): Promise<SyncBootstrapActivationResult> {
-  const inspection = await database.sync.inspectBootstrap({
-    processName: PROCESS_NAME,
-    bootstrapRunId: input.bootstrapRunId,
-  });
-  const result = await database.sync.activateBootstrap({
-    processName: PROCESS_NAME,
-    bootstrapRunId: input.bootstrapRunId,
-    expectedRevision: inspection.revision,
-    expectedSourcePollingRunId: input.expectedSourcePollingRunId,
-    expectedTargetPollingRunId: input.expectedTargetPollingRunId,
-    reviewer: input.reviewer,
-    reason: input.reason,
-    maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
-    ...(input.now === undefined ? {} : { now: input.now }),
-  });
-  if (
-    result.phase !== 'SUCCESS' ||
-    result.triggerId === undefined ||
-    result.actionCount === undefined ||
-    result.deliveryStatus === undefined ||
-    result.sourceSnapshotId === undefined ||
-    result.targetSnapshotId === undefined
-  ) {
-    throw new Error(
-      `Employee Sync Bootstrap activation ${input.bootstrapRunId} ` +
-        'did not complete',
-    );
-  }
+  const { bootstrapRunId, ...intent } = input;
+  const result = requireSyncBootstrapOperatorResult(
+    await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
+      kind: 'ACTIVATE',
+      processName: PROCESS_NAME,
+      bootstrapRunId,
+      input: intent,
+    }),
+  );
   return {
     bootstrapRunId: result.bootstrapRunId,
     status: 'SUCCESS',
-    sourcePollingRunId: result.sourceSnapshotId,
-    targetPollingRunId: result.targetSnapshotId,
+    sourcePollingRunId: result.sourcePollingRunId,
+    targetPollingRunId: result.targetPollingRunId,
     triggerId: result.triggerId,
     actionCount: result.actionCount,
     deliveryStatus: result.deliveryStatus,

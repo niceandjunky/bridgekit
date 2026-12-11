@@ -61,16 +61,13 @@ import {
   type BootstrapProposalReviewCaseRow,
 } from './bootstrap-proposal-acceptance-storage.js';
 import type {
-  AcceptSyncBootstrapProposalsInput,
   ActivateBootstrapReviewInput,
-  ActivateSyncBootstrapCommand,
   ActivatedBootstrapReview,
   BeginSyncBootstrapCommand,
   ApproveBootstrapMappingInput,
   BeginSyncBootstrapInput,
   BootstrapMappingDecisionResult,
   ClassifyBootstrapTargetOnlyInput,
-  ClassifySyncBootstrapTargetOnlyCommand,
   FailSyncBootstrapCommand,
   SyncBootstrapReport,
   PollingEntityRegistration,
@@ -81,7 +78,6 @@ import type {
   ReconciliationMappingUpdate,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
-  StartSyncBootstrapCommand,
   CompleteSyncProcessInput,
   CompleteSyncBootstrapCommand,
   RecordSyncProcessInput,
@@ -93,7 +89,8 @@ import type {
   InspectSyncBootstrapInput,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceBootstrapRefreshInspection,
-  SyncBootstrapProposalAcceptanceResult,
+  SyncBootstrapOperatorPersistenceResult,
+  ResolvedSyncBootstrapOperatorCommand,
   SyncPersistenceCommand,
   SyncPersistenceContributionRegistration,
   SyncPersistenceContributionContext,
@@ -102,7 +99,6 @@ import type {
   SyncPersistenceContributions,
   SyncPersistenceModule,
   RefreshSyncBootstrapCommand,
-  ReviewSyncBootstrapPairingCommand,
   SyncPersistenceLifecycleCommand,
   SyncPersistenceOccurrenceResult,
   SyncPersistenceDesireObservationResult,
@@ -1776,10 +1772,64 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return this.#execute({ kind: 'BEGIN_BOOTSTRAP', ...input });
   }
 
-  public startBootstrap(
-    input: Omit<StartSyncBootstrapCommand, 'kind'>,
-  ): SyncPersistenceBootstrapInspection {
-    return this.#execute({ kind: 'START_BOOTSTRAP', ...input });
+  public executeBootstrapOperatorCommand(
+    command: ResolvedSyncBootstrapOperatorCommand,
+  ):
+    | SyncBootstrapOperatorPersistenceResult
+    | Promise<SyncBootstrapOperatorPersistenceResult> {
+    switch (command.kind) {
+      case 'START':
+        return {
+          kind: command.kind,
+          inspection: this.#execute({
+            ...command,
+            kind: 'START_BOOTSTRAP',
+          }),
+        };
+      case 'REFRESH':
+        return this.#execute({
+          ...command,
+          kind: 'REFRESH_BOOTSTRAP',
+        }).then((inspection) => ({
+          kind: command.kind,
+          inspection,
+        }));
+      case 'REVIEW':
+        return {
+          kind: command.kind,
+          inspection: this.#execute(
+            command.decision === 'CLASSIFY'
+              ? {
+                  ...command,
+                  kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
+                }
+              : {
+                  ...command,
+                  kind: command.decision === 'APPROVE'
+                    ? 'APPROVE_BOOTSTRAP_PAIRING'
+                    : 'REJECT_BOOTSTRAP_PAIRING',
+                },
+          ),
+        };
+      case 'APPROVE_ALL':
+        return {
+          kind: command.kind,
+          inspection: this.#execute({
+            ...command,
+            kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
+          }),
+        };
+      case 'ACTIVATE':
+        return this.entitySession.transaction(async () =>
+          await this.#execute({
+            ...command,
+            kind: 'ACTIVATE_BOOTSTRAP',
+          }),
+        ).then((inspection) => ({
+          kind: command.kind,
+          inspection,
+        }));
+    }
   }
 
   public completeBootstrap(
@@ -1792,43 +1842,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     input: Omit<FailSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection {
     return this.#execute({ kind: 'FAIL_BOOTSTRAP', ...input });
-  }
-
-  public async activateBootstrap(
-    input: Omit<ActivateSyncBootstrapCommand, 'kind'>,
-  ): Promise<SyncPersistenceBootstrapInspection> {
-    return this.entitySession.transaction(async () =>
-      await this.#execute({ kind: 'ACTIVATE_BOOTSTRAP', ...input }));
-  }
-
-  public refreshBootstrap(
-    input: Omit<RefreshSyncBootstrapCommand, 'kind'>,
-  ): Promise<SyncPersistenceBootstrapRefreshInspection> {
-    return this.#execute({ kind: 'REFRESH_BOOTSTRAP', ...input });
-  }
-
-  public reviewBootstrapPairing(
-    input: ReviewSyncBootstrapPairingCommand,
-  ): SyncPersistenceBootstrapInspection {
-    return this.#execute(input);
-  }
-
-  public classifyBootstrapTargetOnly(
-    input: Omit<ClassifySyncBootstrapTargetOnlyCommand, 'kind'>,
-  ): SyncPersistenceBootstrapInspection {
-    return this.#execute({
-      kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
-      ...input,
-    });
-  }
-
-  public acceptBootstrapProposals(
-    input: AcceptSyncBootstrapProposalsInput,
-  ): SyncBootstrapProposalAcceptanceResult {
-    return this.#execute({
-      kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
-      ...input,
-    });
   }
 
   public lockSyncSchedule(processName: string): void {
@@ -2098,6 +2111,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           inspection,
           command.expectedRevision,
         );
+        const latest = this.#persistence.getLatestSyncBootstrapRun(
+          command.processName,
+        );
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
         assertEngineSyncBootstrapReviewable(
           inspection,
           {
@@ -2137,6 +2154,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           inspection,
           command.expectedRevision,
         );
+        const latest = this.#persistence.getLatestSyncBootstrapRun(
+          command.processName,
+        );
+        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
         assertEngineSyncBootstrapReviewable(
           inspection,
           {
