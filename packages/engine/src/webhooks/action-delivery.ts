@@ -21,12 +21,14 @@ import {
 } from './app-client.js';
 import {
   TARLogger,
-  type DeliveryAttemptRecord,
-  type PendingAction,
 } from './tar-logger.js';
 import {
   type ActionOperationRegistry,
 } from '../contracts/action-operation.js';
+import type {
+  ClaimedAction,
+  RecordActionOutcomeInput,
+} from '../persistence/engine-tar.js';
 
 export type { DeliveryRequest } from '../contracts/action-delivery-driver.js';
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryOutcome>;
@@ -107,93 +109,69 @@ export class ActionDelivery {
     const staleBefore = formatSqlTimestamp(
       new Date(this.now().getTime() - this.claimTimeoutMs),
     );
-    const candidates = await this.tarLogger.listPendingActions(
-      this.db,
-      staleBefore,
-      this.batchSize,
-    );
-
+    const attemptedActionIds = new Set<string>();
     let completed = 0;
-    for (const candidate of candidates) {
-      if (!await this.db.sync.isActionEligibleForDelivery(candidate.id)) {
-        continue;
-      }
-      if (candidate.status === 'PROCESSING') {
-        await this.recordStaleAttempt(candidate);
-        completed += 1;
-        continue;
-      }
-      if (candidate.delivery_attempts >= this.maxAttempts) {
-        await this.failExhausted(candidate);
-        completed += 1;
-        continue;
-      }
-      if (!await this.tarLogger.claimAction(
-        this.db,
-        candidate.id,
+    let continueAfterSuccess = true;
+    while (completed < this.batchSize && continueAfterSuccess) {
+      const actions = await this.tarLogger.claimActions(this.db, {
         staleBefore,
-      )) {
-        continue;
+        limit: this.batchSize - completed,
+        maxAttempts: this.maxAttempts,
+        excludeActionIds: [...attemptedActionIds],
+      });
+      completed += actions.settledCount;
+      if (actions.length === 0) break;
+      continueAfterSuccess = false;
+      for (const action of actions) {
+        attemptedActionIds.add(action.actionId);
+        if (await this.attemptAction(action)) {
+          continueAfterSuccess = true;
+        }
+        completed += 1;
       }
-      const action = await this.tarLogger.loadAction(
-        this.db,
-        candidate.id,
-      );
-      if (!action) {
-        continue;
-      }
-      await this.attemptAction(action);
-      completed += 1;
     }
     return completed;
   }
 
-  private async attemptAction(action: PendingAction): Promise<void> {
-    if (action.delivery_phase === 'MAPPING_PERSISTENCE') {
-      await this.persistMapping(action);
-      return;
+  private async attemptAction(action: ClaimedAction): Promise<boolean> {
+    if (action.deliveryPhase === 'MAPPING_PERSISTENCE') {
+      return this.persistMapping(action);
     }
-    await this.deliverAction(action);
+    return this.deliverAction(action);
   }
 
-  private async deliverAction(action: PendingAction): Promise<void> {
+  private async deliverAction(action: ClaimedAction): Promise<boolean> {
     if (!action.operation) {
-      await this.recordTerminal(
+      return this.recordTerminal(
         action,
         'CONTRACT: durable Action is missing its target operation',
       );
-      return;
     }
-    if (!action.idempotency_key) {
-      await this.recordTerminal(
+    if (!action.idempotencyKey) {
+      return this.recordTerminal(
         action,
         'AMBIGUOUS_DELIVERY: stable idempotency key is required before redelivery',
       );
-      return;
     }
-    let payload: unknown;
-    try {
-      payload = JSON.parse(action.transformed_payload) as unknown;
-    } catch (error) {
-      await this.recordTerminal(
+    if (action.transformedPayloadError !== undefined) {
+      return this.recordTerminal(
         action,
-        `CONTRACT: Action payload is invalid: ${errorMessage(error)}`,
+        `CONTRACT: Action payload is invalid: ${action.transformedPayloadError}`,
       );
-      return;
     }
-
+    let payload = action.transformedPayload;
     const idempotencyKey =
-      `${action.transaction_id}#${action.action_index}`;
+      `${action.transactionId}#${action.actionIndex}`;
     let mappingIntent: MappingIntent | undefined;
     try {
-      mappingIntent = parseMappingIntent(action.mapping_intent);
+      mappingIntent = parseMappingIntent(action.mappingIntent);
       if (mappingIntent !== undefined) {
         const resolved = await this.resolveRelationshipIntents(mappingIntent);
         mappingIntent = resolved.intent;
         payload = resolved.apply(payload);
       }
     } catch (error) {
-      await this.recordOutcome(
+      return this.recordOutcome(
         action,
         isAppClientError(error) &&
           error.reason === 'DATABASE_UNAVAILABLE',
@@ -202,23 +180,21 @@ export class ActionDelivery {
         null,
         'DELIVERY',
       );
-      return;
     }
     const request: DeliveryRequest = {
-      targetSystem: action.target_system,
+      targetSystem: action.targetSystem,
       operation: action.operation,
-      ...(action.target_id ? { targetId: action.target_id } : {}),
+      ...(action.targetId ? { targetId: action.targetId } : {}),
       payload,
       idempotencyKey,
     };
     try {
       this.operationRegistry.validateDriverInput(request);
     } catch (error) {
-      await this.recordTerminal(
+      return this.recordTerminal(
         action,
         `CONTRACT: ${errorMessage(error)}`,
       );
-      return;
     }
     let outcome: DeliveryOutcome;
     try {
@@ -227,7 +203,7 @@ export class ActionDelivery {
       const ambiguous = !(error instanceof DeliveryError) || error.ambiguous;
       const retryable = ambiguous || !(error instanceof DeliveryError);
       const message = `${ambiguous ? 'AMBIGUOUS: ' : ''}${errorMessage(error)}`;
-      await this.recordOutcome(
+      return this.recordOutcome(
         action,
         retryable,
         'DELIVERY: ' + message,
@@ -237,12 +213,11 @@ export class ActionDelivery {
         ambiguous,
         idempotencyKey,
       );
-      return;
     }
 
     const transport = parseTransportMetadata(outcome.transportMetadata);
     if (outcome.status !== 'success') {
-      await this.recordOutcome(
+      return this.recordOutcome(
         action,
         outcome.status === 'retryable_failure',
         `DELIVERY: ${outcome.message}`,
@@ -252,7 +227,6 @@ export class ActionDelivery {
         outcome.ambiguous ?? false,
         idempotencyKey,
       );
-      return;
     }
 
     const completed = {
@@ -262,28 +236,24 @@ export class ActionDelivery {
       ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
     };
     if (!mappingIntent) {
-      await this.recordDeliveryAttempt({
-        ...attemptIdentity(action),
-        status: 'SUCCESS',
+      return this.recordActionOutcome(action, {
+        outcome: 'SUCCESS',
         httpStatus: transport.httpStatus,
         responsePayload: transport.responsePayload,
-        nextActionStatus: 'SUCCESS',
         idempotencyKey,
         deliveryCompleted: completed,
       });
-      return;
     }
 
     const externalId = mappingIntent.externalId ?? outcome.externalId;
     if (!externalId) {
-      await this.recordTerminal(
+      return this.recordTerminal(
         action,
         'DELIVERY: target response did not provide an external identifier',
         transport.httpStatus,
         transport.responsePayload,
         completed,
       );
-      return;
     }
 
     try {
@@ -291,7 +261,7 @@ export class ActionDelivery {
     } catch (error) {
       const retryable = isAppClientError(error)
         && error.reason === 'DATABASE_UNAVAILABLE';
-      await this.recordOutcome(
+      return this.recordOutcome(
         action,
         retryable,
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
@@ -308,15 +278,12 @@ export class ActionDelivery {
             }
           : undefined,
       );
-      return;
     }
 
-    await this.recordDeliveryAttempt({
-      ...attemptIdentity(action),
-      status: 'SUCCESS',
+    return this.recordActionOutcome(action, {
+      outcome: 'SUCCESS',
       httpStatus: transport.httpStatus,
       responsePayload: transport.responsePayload,
-      nextActionStatus: 'SUCCESS',
       idempotencyKey,
       deliveryCompleted: {
         ...completed,
@@ -325,55 +292,51 @@ export class ActionDelivery {
     });
   }
 
-  private async persistMapping(action: PendingAction): Promise<void> {
+  private async persistMapping(action: ClaimedAction): Promise<boolean> {
     let intent: MappingIntent | undefined;
     try {
-      intent = parseMappingIntent(action.mapping_intent);
+      intent = parseMappingIntent(action.mappingIntent);
       if (intent !== undefined) {
         intent = (await this.resolveRelationshipIntents(intent)).intent;
       }
     } catch (error) {
-      await this.recordTerminal(
+      return this.recordTerminal(
         action,
         `CONTRACT: durable mapping intent is invalid: ${errorMessage(error)}`,
-        action.delivery_http_status,
-        parseJson(action.delivery_response_payload),
+        action.deliveryHttpStatus,
+        action.deliveryResponsePayload,
       );
-      return;
     }
-    if (!intent || !action.delivery_external_id) {
-      await this.recordTerminal(
+    if (!intent || !action.deliveryExternalId) {
+      return this.recordTerminal(
         action,
         'MAPPING_PERSISTENCE: durable mapping state is incomplete',
-        action.delivery_http_status,
-        parseJson(action.delivery_response_payload),
+        action.deliveryHttpStatus,
+        action.deliveryResponsePayload,
       );
-      return;
     }
 
     try {
       await this.persistIntent(
         action.operation ?? '',
         intent,
-        action.delivery_external_id,
+        action.deliveryExternalId,
       );
-      await this.recordDeliveryAttempt({
-        ...attemptIdentity(action),
-        phase: 'MAPPING_PERSISTENCE',
-        status: 'SUCCESS',
-        httpStatus: action.delivery_http_status,
-        responsePayload: parseJson(action.delivery_response_payload),
-        nextActionStatus: 'SUCCESS',
+      return this.recordActionOutcome(action, {
+        outcome: 'SUCCESS',
+        httpStatus: action.deliveryHttpStatus,
+        responsePayload: action.deliveryResponsePayload,
+        nextPhase: 'MAPPING_PERSISTENCE',
       });
     } catch (error) {
       const retryable = isAppClientError(error)
         && error.reason === 'DATABASE_UNAVAILABLE';
-      await this.recordOutcome(
+      return this.recordOutcome(
         action,
         retryable,
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
-        action.delivery_http_status,
-        parseJson(action.delivery_response_payload),
+        action.deliveryHttpStatus,
+        action.deliveryResponsePayload,
         'MAPPING_PERSISTENCE',
       );
     }
@@ -473,7 +436,7 @@ export class ActionDelivery {
   }
 
   private async recordOutcome(
-    action: PendingAction,
+    action: ClaimedAction,
     retryable: boolean,
     message: string,
     httpStatus: number | null,
@@ -490,21 +453,15 @@ export class ActionDelivery {
       phase: 'MAPPING_PERSISTENCE';
       completedExternalId: string;
     },
-  ): Promise<void> {
-    const exhausted = retryable
-      && action.delivery_attempts >= this.maxAttempts;
-    await this.recordDeliveryAttempt({
-      ...attemptIdentity(action),
+  ): Promise<boolean> {
+    return this.recordActionOutcome(action, {
       phase,
-      status: retryable && !exhausted ? 'RETRY_PENDING' : 'FAILED',
+      outcome: retryable ? 'RETRY_PENDING' : 'FAILED',
       ambiguous,
       httpStatus,
       responsePayload,
-      message: exhausted
-        ? `ACTION_DELIVERY_ATTEMPTS_EXHAUSTED: ${message}`
-        : message,
+      message,
       ...(idempotencyKey ? { idempotencyKey } : {}),
-      nextActionStatus: retryable && !exhausted ? 'PENDING' : 'FAILED',
       ...(nextState ? { nextPhase: nextState.phase } : {}),
       ...(completed
         ? {
@@ -520,7 +477,7 @@ export class ActionDelivery {
   }
 
   private async recordTerminal(
-    action: PendingAction,
+    action: ClaimedAction,
     message: string,
     httpStatus: number | null = null,
     responsePayload: unknown = null,
@@ -529,75 +486,45 @@ export class ActionDelivery {
       httpStatus: number | null;
       responsePayload: unknown;
     },
-  ): Promise<void> {
-    await this.recordOutcome(
+  ): Promise<boolean> {
+    return this.recordOutcome(
       action,
       false,
       message,
       httpStatus,
       responsePayload,
-      action.delivery_phase,
+      action.deliveryPhase,
       false,
       undefined,
       completed,
     );
   }
 
-  private async failExhausted(action: PendingAction): Promise<void> {
-    await this.tarLogger.markActionDeliveryExhausted(this.db, action);
-    await this.db.sync.updateDeliveryStatus(action.transaction_id);
-  }
-
-  private async recordStaleAttempt(action: PendingAction): Promise<void> {
-    const exhausted = action.delivery_attempts >= this.maxAttempts;
-    const ambiguous = action.delivery_phase === 'DELIVERY';
-    const message = ambiguous
-      ? 'AMBIGUOUS: Action Delivery was interrupted after claiming the Action'
-      : 'MAPPING_PERSISTENCE: retry was interrupted before completion';
-    await this.recordDeliveryAttempt({
-      ...attemptIdentity(action),
-      status: exhausted ? 'FAILED' : 'RETRY_PENDING',
-      ambiguous,
-      httpStatus: action.delivery_http_status,
-      responsePayload: parseJson(action.delivery_response_payload),
-      message: exhausted
-        ? `ACTION_DELIVERY_ATTEMPTS_EXHAUSTED: ${message}`
-        : message,
-      nextActionStatus: exhausted ? 'FAILED' : 'PENDING',
+  private async recordActionOutcome(
+    action: ClaimedAction,
+    outcome: Omit<RecordActionOutcomeInput, 'action' | 'maxAttempts'>,
+  ): Promise<boolean> {
+    const recorded = await this.tarLogger.recordActionOutcome(this.db, {
+      ...outcome,
+      action,
+      maxAttempts: this.maxAttempts,
     });
-  }
-
-  private async recordDeliveryAttempt(
-    record: DeliveryAttemptRecord,
-  ): Promise<void> {
-    await this.tarLogger.recordDeliveryAttempt(this.db, record);
-    await this.db.sync.updateDeliveryStatus(record.transactionId);
+    return recorded.status === 'SUCCESS';
   }
 }
 
-function attemptIdentity(action: PendingAction) {
-  return {
-    actionId: action.id,
-    transactionId: action.transaction_id,
-    actionIndex: action.action_index,
-    attemptNumber: action.delivery_attempts,
-    phase: action.delivery_phase,
-  } as const;
-}
-
-function parseMappingIntent(payload: string | null): MappingIntent | undefined {
+function parseMappingIntent(payload: unknown): MappingIntent | undefined {
   if (!payload) {
     return undefined;
   }
-  const parsed = mappingIntentSchema.safeParse(JSON.parse(payload) as unknown);
+  const value = typeof payload === 'string'
+    ? JSON.parse(payload) as unknown
+    : payload;
+  const parsed = mappingIntentSchema.safeParse(value);
   if (!parsed.success) {
     throw new Error(z.prettifyError(parsed.error));
   }
   return parsed.data;
-}
-
-function parseJson(payload: string | null): unknown {
-  return payload === null ? null : (JSON.parse(payload) as unknown);
 }
 
 function formatSqlTimestamp(date: Date): string {

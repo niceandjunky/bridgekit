@@ -21,7 +21,7 @@ import {
   type AsyncEngineTar,
   type ClaimActionsInput,
   type ClaimTriggersInput,
-  type ClaimedAction,
+  type ClaimedActionBatch,
   type ClaimedTrigger,
   type CompleteTriggerInput,
   type RecordActionOutcomeInput,
@@ -82,10 +82,10 @@ export class TARLogger {
   >(
     db: Database,
     input: ClaimActionsInput,
-  ): PersistenceResult<Database, ClaimedAction[]> {
+  ): PersistenceResult<Database, ClaimedActionBatch> {
     return this.engineTar(db).claimActions(
       input,
-    ) as PersistenceResult<Database, ClaimedAction[]>;
+    ) as PersistenceResult<Database, ClaimedActionBatch>;
   }
 
   public recordActionOutcome<

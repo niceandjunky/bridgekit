@@ -3475,6 +3475,10 @@ implements AsyncAppPersistenceTransaction {
   protected engineTarStorage(): EngineTarStorage {
     return {
       tar: this.tar,
+      isActionEligibleForDelivery: (actionId) =>
+        this.sync.isActionEligibleForDelivery(actionId),
+      updateDeliveryStatus: (transactionId) =>
+        this.sync.updateDeliveryStatus(transactionId),
       claimWebhookDeduplication: (
         sourceSystem,
         sourceId,
@@ -3998,6 +4002,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       transaction: (operation) => this.database.transaction(() =>
         operation({
           tar: this.tar,
+          isActionEligibleForDelivery: (actionId) =>
+            this.sync.isActionEligibleForDelivery(actionId),
+          updateDeliveryStatus: (transactionId) =>
+            this.sync.updateDeliveryStatus(transactionId),
           claimWebhookDeduplication: (
             sourceSystem,
             sourceId,

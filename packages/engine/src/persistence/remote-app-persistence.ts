@@ -47,6 +47,10 @@ abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
   private readonly engineTar: AsyncEngineTar;
   public abstract readonly tar: AsyncPersistenceModule<TarPersistence>;
+  public abstract readonly sync: {
+    isActionEligibleForDelivery(actionId: string): Promise<boolean>;
+    updateDeliveryStatus(transactionId: string): Promise<void>;
+  };
   protected abstract readonly execution: RemoteAppPersistenceExecution;
   protected abstract readonly executionHost:
     RemoteAppPersistenceExecutionHost;
@@ -78,6 +82,10 @@ abstract class RemotePersistenceOperations {
   private engineTarStorage(): EngineTarStorage {
     return {
       tar: this.tar,
+      isActionEligibleForDelivery: (actionId) =>
+        this.sync.isActionEligibleForDelivery(actionId),
+      updateDeliveryStatus: (transactionId) =>
+        this.sync.updateDeliveryStatus(transactionId),
       claimWebhookDeduplication: (sourceSystem, sourceId, expiresBefore) =>
         this.execution.claimWebhookDeduplication(
           this.executionHost,
