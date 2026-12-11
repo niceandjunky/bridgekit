@@ -110,12 +110,12 @@ describe('APP Persistence composition', () => {
   it('prefers a supplied session over session acquisition fallbacks', async () => {
     const session = createFakePostgresSession();
     const sessionFactory = vi.fn<
-      NonNullable<Parameters<typeof openComposedAppPersistence>[0][
+      NonNullable<Parameters<typeof openAsyncAppPersistence>[0][
         'sessionFactory'
       ]>
     >();
 
-    const persistence = await openComposedAppPersistence({
+    const persistence = await openAsyncAppPersistence({
       driver: 'postgres',
       connection: 'postgres://bridgekit:secret@db/bridgekit',
       session,
@@ -131,7 +131,7 @@ describe('APP Persistence composition', () => {
     const session = createFakePostgresSession();
     const sessionFactory = vi.fn(async () => session);
 
-    const persistence = await openComposedAppPersistence({
+    const persistence = await openAsyncAppPersistence({
       driver: 'postgres',
       connection: 'postgres://bridgekit:secret@db/bridgekit',
       sessionFactory,
@@ -150,7 +150,7 @@ describe('APP Persistence composition', () => {
       };
       moduleState.bridgekitCompositionSession = session;
       try {
-        const persistence = await openComposedAppPersistence({
+        const persistence = await openAsyncAppPersistence({
           driver: 'postgres',
           connection: 'postgres://bridgekit:secret@db/bridgekit',
           sessionModule:
@@ -168,7 +168,7 @@ describe('APP Persistence composition', () => {
   it('closes a mismatched supplied session before rejecting it', async () => {
     const session = createFakePostgresSession();
 
-    await expect(openComposedAppPersistence({
+    await expect(openAsyncAppPersistence({
       driver: 'mysql',
       connection: 'mysql://bridgekit:secret@db/bridgekit',
       session,
@@ -183,7 +183,7 @@ describe('APP Persistence composition', () => {
     async () => {
       const session = createFakePostgresSession();
 
-      await expect(openComposedSyncPersistence({
+      await expect(openSyncPersistence({
         driver: 'postgres',
         connection: 'postgres://bridgekit:secret@db/bridgekit',
         readonly: true,
@@ -192,6 +192,100 @@ describe('APP Persistence composition', () => {
         throw new Error('fixture Sync contribution failure');
       })).rejects.toThrow('fixture Sync contribution failure');
       expect(session.close).toHaveBeenCalledOnce();
+    });
+
+  it('closes the session if persistence adapter construction fails', async () => {
+    const setupError = new Error('fixture Sync contribution failure');
+    const session = createFakePostgresSession();
+
+    await expect(openAsyncAppPersistence({
+      driver: 'postgres',
+      connection: 'postgres://bridgekit:secret@db/bridgekit',
+      session,
+      syncContributions: () => {
+        throw setupError;
+      },
+    })).rejects.toBe(setupError);
+    expect(session.close).toHaveBeenCalledOnce();
+  });
+
+  it('closes the session after dependent migration setup fails', async () => {
+    const setupError = new Error('fixture entity migration failure');
+    const session = createFakePostgresSession();
+    const entityPersistence = createAsyncEntityPersistenceContribution({
+      migrations: [{
+        name: 'fixture-failing-migration',
+        apply: () => {
+          throw setupError;
+        },
+      }],
+    });
+
+    await expect(openAsyncAppPersistence({
+      driver: 'postgres',
+      connection: 'postgres://bridgekit:secret@db/bridgekit',
+      entityPersistence,
+      session,
+    })).rejects.toThrow('fixture entity migration failure');
+    expect(session.close).toHaveBeenCalledOnce();
+  });
+
+  it('requires an acquisition dependency for the selected Current type',
+    async () => {
+      await expect(openAsyncAppPersistence({
+        driver: 'mysql',
+        connection: 'mysql://bridgekit:secret@db/bridgekit',
+      })).rejects.toThrow(
+        'APP Database Connection Type mysql is Current but requires a ' +
+          'Baseline Database Session factory or module',
+      );
+    });
+
+  it('rejects mismatched configuration before invoking its session factory',
+    async () => {
+      const sessionFactory = vi.fn(async () => createFakePostgresSession());
+
+      await expect(openAsyncAppPersistence({
+        driver: 'postgres',
+        connection: 'postgres://bridgekit:secret@db/bridgekit',
+        databaseConfiguration: {
+          type: 'mysql',
+          connectionString: 'mysql://bridgekit:secret@db/bridgekit',
+          tls: { enabled: false, rejectUnauthorized: true },
+          pool: {
+            maxConnections: 5,
+            acquisitionTimeoutMs: 5000,
+            idleTimeoutMs: 30000,
+          },
+        },
+        sessionFactory,
+      })).rejects.toThrow(
+        'APP Database Connection Type mysql does not match selected ' +
+          'Connection Type postgres',
+      );
+      expect(sessionFactory).not.toHaveBeenCalled();
+    });
+
+  it('preserves setup failure when closing the acquired session also fails',
+    async () => {
+      const setupError = new Error('fixture Sync contribution failure');
+      const cleanupError = new Error('fixture session close failure');
+      const session = createFakePostgresSession();
+      session.close = vi.fn().mockRejectedValue(cleanupError);
+
+      await expect(openSyncPersistence({
+        driver: 'postgres',
+        connection: 'postgres://bridgekit:secret@db/bridgekit',
+        readonly: true,
+        session,
+      }, undefined, () => {
+        throw setupError;
+      })).rejects.toMatchObject({
+        cause: cleanupError,
+        errors: [setupError, cleanupError],
+        message: setupError.message,
+        name: 'AggregateError',
+      });
     });
 
   it('keeps compatibility opener exports delegated to composition', () => {
@@ -220,14 +314,15 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
         ? openPostgresAppPersistence(session)
         : openMysqlAppPersistence(session),
       ).rejects.toThrow('does not match');
-      expect(session.close).toHaveBeenCalledOnce();
+      expect(session.close).not.toHaveBeenCalled();
       expect(() => driver === 'postgres'
         ? openReadOnlyPostgresAppPersistence(session)
         : openReadOnlyMysqlAppPersistence(session),
       ).toThrow('does not match');
     });
 
-    it('closes the session when adapter construction fails', async () => {
+    it('leaves failed-session cleanup to APP Persistence composition',
+      async () => {
       const session: AsyncAppPersistenceSession = {
         dialect: driver,
         execute: vi.fn(async () => ({ rows: [], affectedRows: 0 })),
@@ -254,7 +349,7 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
             },
           ),
       ).rejects.toThrow('fixture adapter construction failure');
-      expect(session.close).toHaveBeenCalledOnce();
+      expect(session.close).not.toHaveBeenCalled();
     });
 
     it('rejects side-effecting SELECT statements during read-only inspection',

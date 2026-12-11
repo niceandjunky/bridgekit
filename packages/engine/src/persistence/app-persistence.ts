@@ -34,8 +34,9 @@ export function initializeComposedAppPersistence(
 ): AppPersistence {
   if (options.driver !== 'sqlite') {
     throw new Error(
-      `APP Database driver ${options.driver} is Planned; ` +
-        'the only Current driver is sqlite',
+      `APP Database Connection Type ${options.driver} is Current, but ` +
+        'synchronous initialization supports only sqlite; use ' +
+        'openAsyncAppPersistence for remote APP Databases',
     );
   }
   return openSqlite(
@@ -61,20 +62,24 @@ export async function openAsyncAppPersistence(
   assertWritableDriver(options.driver);
 
   const session = await acquireRemoteSession(options);
-  const persistence = options.driver === 'postgres'
-    ? await openPostgresAppPersistence(
-        session,
-        options.entityPersistence,
-        contractRegistry,
-        options.syncContributions,
-      )
-    : await openMysqlAppPersistence(
-        session,
-        options.entityPersistence,
-        contractRegistry,
-        options.syncContributions,
-      );
-  return Object.assign(persistence, { connection: persistence });
+  try {
+    const persistence = options.driver === 'postgres'
+      ? await openPostgresAppPersistence(
+          session,
+          options.entityPersistence,
+          contractRegistry,
+          options.syncContributions,
+        )
+      : await openMysqlAppPersistence(
+          session,
+          options.entityPersistence,
+          contractRegistry,
+          options.syncContributions,
+        );
+    return Object.assign(persistence, { connection: persistence });
+  } catch (error) {
+    await closeSessionAfterSetupFailure(session, error);
+  }
 }
 
 export async function openSyncPersistence(
@@ -128,8 +133,7 @@ export async function openSyncPersistence(
           syncContributions,
         );
   } catch (error) {
-    await session.close();
-    throw error;
+    await closeSessionAfterSetupFailure(session, error);
   }
   return Object.assign(persistence.sync, {
     asynchronous: true as const,
@@ -145,8 +149,8 @@ export function openComposedReadOnlySyncBootstrapInspection<Result>(
 ): Result {
   if (options.driver !== 'sqlite') {
     throw new SyncBootstrapInspectionError(
-      `APP Database driver ${options.driver} is Planned; ` +
-        'the only Current inspection driver is sqlite',
+      `APP Database Connection Type ${options.driver} is Current, but ` +
+        'read-only Sync Bootstrap inspection requires sqlite',
     );
   }
   return openSqlite(options);
@@ -158,8 +162,7 @@ async function acquireRemoteSession(
   if (options.session !== undefined) {
     return options.session;
   }
-  return createConfiguredDatabaseSession(
-    options.databaseConfiguration ?? {
+  const connection = options.databaseConfiguration ?? {
       type: options.driver,
       connectionString: options.connection,
       tls: {
@@ -171,13 +174,23 @@ async function acquireRemoteSession(
         acquisitionTimeoutMs: 5000,
         idleTimeoutMs: 30000,
       },
-    },
+    };
+  if (connection.type !== options.driver) {
+    throw new Error(
+      `APP Database Connection Type ${connection.type} does not match ` +
+        `selected Connection Type ${options.driver}`,
+    );
+  }
+  return createConfiguredDatabaseSession(
+    options.driver,
+    connection,
     options.sessionFactory,
     options.sessionModule,
   );
 }
 
 async function createConfiguredDatabaseSession(
+  driver: AppPersistenceOptions['driver'],
   connection: DatabaseSystemConnection,
   sessionFactory?: AsyncAppPersistenceSessionFactory,
   sessionModule?: string,
@@ -187,8 +200,8 @@ async function createConfiguredDatabaseSession(
   }
   if (sessionModule === undefined) {
     throw new Error(
-      'PostgreSQL APP persistence requires a Baseline Database Session ' +
-        'factory or module',
+      `APP Database Connection Type ${driver} is Current but requires a ` +
+        'Baseline Database Session factory or module',
     );
   }
   const module = await import(sessionModule) as {
@@ -213,8 +226,8 @@ function assertCurrentDriver(
     driver !== 'mariadb'
   ) {
     throw new SyncBootstrapInspectionError(
-      `APP Database driver ${driver} is Planned; ` +
-        'the only Current driver is sqlite',
+      `APP Database Connection Type ${driver} is not Current; Current APP ` +
+        'Database Connection Types are sqlite, postgres, mysql, and mariadb',
     );
   }
 }
@@ -228,10 +241,28 @@ function assertWritableDriver(
     driver !== 'mariadb'
   ) {
     throw new Error(
-      `APP Database driver ${driver} is Planned; ` +
-        'the only Current driver is sqlite',
+      `APP Database Connection Type ${driver} is not Current; Current APP ` +
+        'Database Connection Types are sqlite, postgres, mysql, and mariadb',
     );
   }
+}
+
+async function closeSessionAfterSetupFailure(
+  session: AsyncAppPersistenceSession,
+  setupError: unknown,
+): Promise<never> {
+  try {
+    await session.close();
+  } catch (cleanupError) {
+    throw new AggregateError(
+      [setupError, cleanupError],
+      setupError instanceof Error
+        ? setupError.message
+        : 'APP Persistence setup failed',
+      { cause: cleanupError },
+    );
+  }
+  throw setupError;
 }
 
 function isAsyncAppPersistence(

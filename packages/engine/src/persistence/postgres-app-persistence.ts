@@ -24,25 +24,19 @@ export async function openPostgresAppPersistence(
   registry?: unknown,
   syncContributions: SyncPersistenceContributionsProvider = {},
 ): Promise<RemoteAppPersistence> {
-  let persistence: RemoteAppPersistence | undefined;
-  try {
-    if (session.dialect !== 'postgres') {
-      throw new Error(
-        `APP Database session dialect ${session.dialect} does not match ` +
-          'persistence driver postgres',
-      );
-    }
-    persistence = new RemoteAppPersistence(
-      session,
-      entityPersistence,
-      syncContributions,
+  if (session.dialect !== 'postgres') {
+    throw new Error(
+      `APP Database session dialect ${session.dialect} does not match ` +
+        'persistence driver postgres',
     );
-    await persistence.initialize(entityPersistence, registry);
-    return persistence;
-  } catch (error) {
-    await (persistence?.close() ?? session.close());
-    throw error;
   }
+  const persistence = new RemoteAppPersistence(
+    session,
+    entityPersistence,
+    syncContributions,
+  );
+  await persistence.initialize(entityPersistence, registry);
+  return persistence;
 }
 
 export function openReadOnlyPostgresAppPersistence(

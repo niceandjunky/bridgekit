@@ -81,7 +81,7 @@ describe('Database Migrations', () => {
   });
 
   describe('APP persistence driver selection', () => {
-    it('rejects a Planned driver without creating or migrating its database', () => {
+    it('requires async persistence to open a remote Current Connection Type', () => {
       const nonSqlitePath = path.join(
         path.dirname(testDbPath),
         'planned-postgres.db',
@@ -91,7 +91,8 @@ describe('Database Migrations', () => {
         driver: 'postgres',
         connection: nonSqlitePath,
       })).toThrow(
-        'APP Database driver postgres is Planned; the only Current driver is sqlite',
+        'APP Database Connection Type postgres is Current, but ' +
+          'synchronous initialization supports only sqlite',
       );
       expect(fs.existsSync(nonSqlitePath)).toBe(false);
     });
