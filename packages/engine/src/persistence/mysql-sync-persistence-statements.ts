@@ -86,7 +86,8 @@ const mysqlSyncSql: Partial<
         id, entity_id, system_id, internal_id, external_id, state
       ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
       ON DUPLICATE KEY UPDATE state = 'MAPPED',
-        updated_at = CURRENT_TIMESTAMP
+        updated_at = CURRENT_TIMESTAMP,
+        archived_at = NULL
     `,
   insertPollingRunsOnConflict: `
       INSERT INTO polling_runs (

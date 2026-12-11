@@ -2554,6 +2554,17 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       ]);
     }
     if (replacement.mapping === undefined) return;
+    const inactive = await selectOne<{ id: string }>(
+      database,
+      remoteSyncStatements.selectInactiveMappingForReplacement,
+      [entityId, systemId, internalId, externalId],
+    );
+    if (inactive !== undefined) {
+      await execute(database, remoteSyncStatements.reactivateMappingById, [
+        inactive.id,
+      ]);
+      return;
+    }
     await execute(database, remoteSyncStatements.upsertMappedIdentity, [randomUUID(), entityId, systemId, internalId, externalId]);
   }
 

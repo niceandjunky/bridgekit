@@ -43,6 +43,7 @@ export const remoteSyncStatements = {
   selectOtherMappedExternalRecord: 'selectOtherMappedExternalRecord',
   selectMappedTargetState: 'selectMappedTargetState',
   selectActiveMappingsForReplacement: 'selectActiveMappingsForReplacement',
+  selectInactiveMappingForReplacement: 'selectInactiveMappingForReplacement',
   selectPollingRunsByIdForUpdate: 'selectPollingRunsByIdForUpdate',
   selectLatestCompletePollingRun: 'selectLatestCompletePollingRun',
   selectCompletedPollingRunSummary: 'selectCompletedPollingRunSummary',
@@ -102,6 +103,7 @@ export const remoteSyncStatements = {
   supersedeDesireObservationInternalId: 'supersedeDesireObservationInternalId',
   updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId: 'updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId',
   updateMappingsSetStateById: 'updateMappingsSetStateById',
+  reactivateMappingById: 'reactivateMappingById',
   updateMappingsSetStateByEntityIdAndInternalId: 'updateMappingsSetStateByEntityIdAndInternalId',
   archiveUnpresentedMappings: 'archiveUnpresentedMappings',
   archiveSupersededMappings: 'archiveSupersededMappings',
@@ -250,7 +252,8 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
       ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
       ON CONFLICT(entity_id, system_id, internal_id, external_id)
       DO UPDATE SET state = 'MAPPED',
-        updated_at = CURRENT_TIMESTAMP
+        updated_at = CURRENT_TIMESTAMP,
+        archived_at = NULL
     `,
   insertPollingRunsOnConflict: `
       INSERT INTO polling_runs (
@@ -476,6 +479,12 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        WHERE entity_id = ? AND system_id = ?
          AND (internal_id = ? OR external_id = ?)
          AND state = 'MAPPED'
+       FOR UPDATE`,
+  selectInactiveMappingForReplacement: `SELECT id
+       FROM mappings
+       WHERE entity_id = ? AND system_id = ? AND internal_id = ?
+         AND external_id = ? AND state <> 'MAPPED'
+       LIMIT 1
        FOR UPDATE`,
   selectPollingRunsByIdForUpdate: `SELECT id, completed_at FROM polling_runs
        WHERE id IN (?, ?) AND status = 'SUCCESS' FOR UPDATE`,
@@ -725,6 +734,13 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
               updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
           `,
+  reactivateMappingById: `
+      UPDATE mappings
+      SET state = 'MAPPED',
+          updated_at = CURRENT_TIMESTAMP,
+          archived_at = NULL
+      WHERE id = ?
+    `,
   updateMappingsSetStateByEntityIdAndInternalId: `
         UPDATE mappings
         SET state = 'ARCHIVED', updated_at = CURRENT_TIMESTAMP

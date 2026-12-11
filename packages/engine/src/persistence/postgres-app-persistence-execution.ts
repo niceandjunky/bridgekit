@@ -476,6 +476,27 @@ export function createPostgresAppPersistenceExecution(
           `, [mapping.id]);
         }
         if (replacement.mapping === undefined) return;
+        const inactive = (await database.execute<{ id: string }>(`
+          SELECT id
+          FROM mappings
+          WHERE entity_id = $1
+            AND system_id = $2
+            AND internal_id = $3
+            AND external_id = $4
+            AND state <> 'MAPPED'
+          LIMIT 1
+          FOR UPDATE
+        `, [entityId, targetSystem, internalId, externalId])).rows[0];
+        if (inactive !== undefined) {
+          await database.execute(`
+            UPDATE mappings
+            SET state = 'MAPPED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = NULL
+            WHERE id = $1
+          `, [inactive.id]);
+          return;
+        }
         await database.execute(`
           INSERT INTO mappings (
             id, entity_id, system_id, internal_id, external_id, state

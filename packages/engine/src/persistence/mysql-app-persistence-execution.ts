@@ -569,6 +569,27 @@ export function createMysqlAppPersistenceExecution(
           `, [mapping.id]);
         }
         if (replacement.mapping === undefined) return;
+        const inactive = (await mysqlExecute<{ id: string }>(database, `
+          SELECT id
+          FROM mappings
+          WHERE entity_id = ?
+            AND system_id = ?
+            AND internal_id = ?
+            AND external_id = ?
+            AND state <> 'MAPPED'
+          LIMIT 1
+          FOR UPDATE
+        `, [entityId, targetSystem, internalId, externalId])).rows[0];
+        if (inactive !== undefined) {
+          await mysqlExecute(database, `
+            UPDATE mappings
+            SET state = 'MAPPED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = NULL
+            WHERE id = ?
+          `, [inactive.id]);
+          return;
+        }
         await mysqlExecute(database, `
           INSERT INTO mappings (
             id, entity_id, system_id, internal_id, external_id, state

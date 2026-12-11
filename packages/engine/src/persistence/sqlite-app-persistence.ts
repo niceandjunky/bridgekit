@@ -4395,6 +4395,28 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         }
       }
       if (replacement.mapping === undefined) return;
+      const inactive = this.database.prepare(`
+        SELECT id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND internal_id = ?
+          AND external_id = ?
+          AND state <> 'MAPPED'
+        LIMIT 1
+      `).get(entityId, targetSystem, internalId, externalId) as {
+        id: string;
+      } | undefined;
+      if (inactive !== undefined) {
+        this.database.prepare(`
+          UPDATE mappings
+          SET state = 'MAPPED',
+              updated_at = CURRENT_TIMESTAMP,
+              archived_at = NULL
+          WHERE id = ?
+        `).run(inactive.id);
+        return;
+      }
       this.database.prepare(`
         INSERT INTO mappings (
           id, entity_id, system_id, internal_id, external_id, state

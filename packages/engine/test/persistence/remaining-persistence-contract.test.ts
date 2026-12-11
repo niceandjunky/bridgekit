@@ -172,6 +172,27 @@ describe('Engine identity state persistence contract', () => {
 
         await identity.replaceMapping({
           entityId,
+          internalId: 'canonical-a',
+          systemId: targetSystemId,
+          externalId: 'target-1',
+        });
+        await expect(identity.loadMappedTargetState({
+          entityId,
+          internalId: 'canonical-a',
+          targetSystemId,
+        })).resolves.toEqual({
+          externalId: 'target-1',
+          deliveredProjection: { version: 1 },
+        });
+        await identity.replaceMapping({
+          entityId,
+          internalId: 'canonical-a',
+          systemId: targetSystemId,
+          externalId: 'target-2',
+        });
+
+        await identity.replaceMapping({
+          entityId,
           internalId: 'canonical-b',
           systemId: targetSystemId,
           externalId: 'target-2',
