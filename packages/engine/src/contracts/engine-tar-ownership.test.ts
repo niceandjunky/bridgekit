@@ -118,7 +118,7 @@ describe('Engine remaining persistence ownership', () => {
     }
   });
 
-  it('keeps shared mapping archival policy in Engine identity state', () => {
+  it('requires adapter methods to delegate shared semantic policy', () => {
     const identityState = readFileSync(path.join(
       packageRoot,
       'src/persistence/engine-identity-state.ts',
@@ -127,16 +127,53 @@ describe('Engine remaining persistence ownership', () => {
       'export function selectEngineSupersededMappingIds',
     );
 
-    for (const adapter of [
+    assertFunctionCalls(
       'src/persistence/sqlite-app-persistence.ts',
+      [
+        ['replaceMapping', ['planEngineMappingReplacement']],
+        ['archiveSupersededReconciliationMappings', [
+          'selectEngineSupersededMappingIds',
+        ]],
+        ['deleteExpiredRecordsAtSelection', [
+          'selectEngineTarRetentionIds',
+        ]],
+        ['deleteExpiredSyncRecordsAtSelection', [
+          'selectEngineSyncSnapshotRetentionIds',
+          'selectEngineSyncRunRetentionIds',
+        ]],
+      ],
+    );
+    assertFunctionCalls(
       'src/persistence/remote-sync-persistence.ts',
+      [
+        ['requestManualSyncRun', ['engineManualSyncRunRejection']],
+        ['replaceMapping', ['planEngineMappingReplacement']],
+        ['archiveSupersededMappings', [
+          'selectEngineSupersededMappingIds',
+        ]],
+        ['setScheduleEnabled', ['planEngineSyncScheduleIntent']],
+        ['bootstrapRequired', ['engineSyncBootstrapRequired']],
+      ],
+    );
+    assertFunctionCalls(
+      'src/persistence/remote-sync-cleanup.ts',
+      [
+        ['deleteExpiredRemoteSyncRecords', [
+          'selectEngineSyncSnapshotRetentionIds',
+          'selectEngineSyncRunRetentionIds',
+        ]],
+      ],
+    );
+    for (const adapter of [
+      'src/persistence/mysql-app-persistence-execution.ts',
+      'src/persistence/postgres-app-persistence-execution.ts',
     ]) {
-      const source = readFileSync(path.join(packageRoot, adapter), 'utf8');
-      expect(source, adapter).toContain(
-        'selectEngineSupersededMappingIds(',
-      );
-      expect(source, adapter).not.toContain(
-        'function selectEngineSupersededMappingIds',
+      assertFunctionCalls(
+        adapter,
+        [
+          ['replaceMapping', ['planEngineMappingReplacement']],
+          ['deleteExpiredRecords', ['selectEngineTarRetentionIds']],
+        ],
       );
     }
   });
@@ -257,6 +294,73 @@ function assertNoComposedTarLifecycle(file: string): void {
     ts.forEachChild(node, visit);
   };
   visit(source);
+}
+
+function assertFunctionCalls(
+  relativePath: string,
+  expectations: readonly [
+    functionName: string,
+    requiredCalls: readonly string[],
+  ][],
+): void {
+  const file = path.join(packageRoot, relativePath);
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  for (const [functionName, requiredCalls] of expectations) {
+    const matches: ts.Node[] = [];
+    const visit = (node: ts.Node): void => {
+      if (functionLikeName(node) === functionName) {
+        matches.push(node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(
+      matches.length,
+      `${relativePath} must declare ${functionName}`,
+    ).toBeGreaterThan(0);
+    const calls = new Set(
+      matches.flatMap((match) => functionCallNames(match)),
+    );
+    for (const requiredCall of requiredCalls) {
+      expect(
+        calls,
+        `${relativePath} ${functionName} must call ${requiredCall}`,
+      ).toContain(requiredCall);
+    }
+  }
+}
+
+function functionCallNames(node: ts.Node): string[] {
+  const calls: string[] = [];
+  const visit = (child: ts.Node): void => {
+    if (ts.isCallExpression(child)) {
+      const expression = child.expression;
+      const name = ts.isIdentifier(expression)
+        ? expression.text
+        : ts.isPropertyAccessExpression(expression)
+          ? expression.name.text
+          : undefined;
+      if (name !== undefined) calls.push(name);
+    }
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return calls;
+}
+
+function functionLikeName(node: ts.Node): string | undefined {
+  if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) {
+    return node.name !== undefined && ts.isIdentifier(node.name)
+      ? node.name.text
+      : undefined;
+  }
+  return undefined;
 }
 
 function isFunctionLike(node: ts.Node): boolean {
