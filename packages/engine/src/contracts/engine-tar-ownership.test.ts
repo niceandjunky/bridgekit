@@ -324,15 +324,14 @@ function assertFunctionCalls(
       matches.length,
       `${relativePath} must declare ${functionName}`,
     ).toBeGreaterThan(0);
-    const calls = new Set(
-      matches.flatMap((match) => functionCallNames(match)),
-    );
-    for (const requiredCall of requiredCalls) {
-      expect(
-        calls,
-        `${relativePath} ${functionName} must call ${requiredCall}`,
-      ).toContain(requiredCall);
-    }
+    expect(
+      matches.some((match) => {
+        const calls = new Set(functionCallNames(match));
+        return requiredCalls.every((requiredCall) => calls.has(requiredCall));
+      }),
+      `${relativePath} ${functionName} must call ` +
+        `${requiredCalls.join(' and ')}`,
+    ).toBe(true);
   }
 }
 
