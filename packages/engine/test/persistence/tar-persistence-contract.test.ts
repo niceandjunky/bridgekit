@@ -21,7 +21,7 @@ import {
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
   allAppDatabaseCases,
-  openTestAppPersistence,
+  openTestAppPersistence as openSharedTestAppPersistence,
 } from '../support/live-app-database.js';
 
 describe('Engine TAR persistence contract', () => {
@@ -913,6 +913,26 @@ function getAsyncEngineTar(persistence: AsyncAppPersistence) {
     recordActionOutcome: (input: RecordActionOutcomeInput) =>
       logger.recordActionOutcome(persistence, input),
   };
+}
+
+async function openTestAppPersistence(
+  testCase: Parameters<typeof openSharedTestAppPersistence>[0],
+) {
+  const persistence = await openSharedTestAppPersistence(testCase);
+  try {
+    await persistence.transaction(async (transaction) => {
+      await transaction.execute(
+        "DELETE FROM triggers WHERE source_system = 'contract-source'",
+      );
+      await transaction.execute(
+        "DELETE FROM dedup_cache WHERE source_system = 'contract-source'",
+      );
+    });
+    return persistence;
+  } catch (error) {
+    await persistence.close();
+    throw error;
+  }
 }
 
 function engineTarFor(persistence: AsyncAppPersistence) {

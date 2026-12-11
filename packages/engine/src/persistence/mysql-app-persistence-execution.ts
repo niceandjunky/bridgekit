@@ -200,10 +200,10 @@ export function createMysqlAppPersistenceExecution(
           `
             SELECT id
             FROM triggers
-            WHERE source_system = ? AND source_id = ?
+            WHERE id = ?
             LIMIT 1
           `,
-          [sourceSystem, sourceId],
+          [transactionId],
         );
         if (duplicate.rows.length === 0) {
           throw error;
@@ -218,16 +218,25 @@ export function createMysqlAppPersistenceExecution(
       sourceId,
       expiresBefore,
     ) {
-      const result = await mysqlExecute(host.database, `
+      await mysqlExecute(host.database, `
+        SET @bridgekit_dedup_claimed = 1
+      `);
+      await mysqlExecute(host.database, `
         INSERT INTO dedup_cache (source_system, source_id, seen_at)
         VALUES (?, ?, CURRENT_TIMESTAMP)
         ON DUPLICATE KEY UPDATE seen_at = IF(
-          seen_at <= ?,
+          (@bridgekit_dedup_claimed := seen_at <= ?),
           CURRENT_TIMESTAMP,
           seen_at
         )
       `, [sourceSystem, sourceId, expiresBefore]);
-      return result.affectedRows > 0;
+      const claim = await mysqlExecute<{ claimed: number }>(
+        host.database,
+        `
+          SELECT @bridgekit_dedup_claimed AS claimed
+        `,
+      );
+      return Number(claim.rows[0]?.claimed) === 1;
     },
 
     async logAction(host, action) {
