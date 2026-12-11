@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   initializeDatabase,
   type AsyncAppPersistence,
@@ -173,28 +173,39 @@ describe('Engine TAR persistence contract', () => {
     },
   );
 
-  it('does not insert a Trigger when deduplication persistence fails',
-    async () => {
-      const logTrigger = vi.fn();
-      const storage: EngineTarStorage = {
-        tar: { logTrigger } as EngineTarStorage['tar'],
-        claimWebhookDeduplication: async () => {
-          throw new Error('dedup cache unavailable');
-        },
-      };
+  it.each(allAppDatabaseCases())(
+    'persists no Trigger when deduplication fails on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
       const tar = createAsyncEngineTar({
-        transaction: (operation) => operation(storage),
+        transaction: (operation) => persistence.transaction((transaction) =>
+          operation({
+            tar: transaction.tar,
+            claimWebhookDeduplication: async () => {
+              throw new Error('dedup cache unavailable');
+            },
+          } satisfies EngineTarStorage)),
       });
 
-      await expect(tar.acceptWebhook({
-        transactionId: randomUUID(),
-        sourceSystem: 'contract-source',
-        eventType: 'contract.created',
-        sourceId: randomUUID(),
-        rawPayload: {},
-      })).rejects.toBeInstanceOf(WebhookDeduplicationCacheError);
-      expect(logTrigger).not.toHaveBeenCalled();
-    });
+      try {
+        await expect(tar.acceptWebhook({
+          transactionId: randomUUID(),
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        })).rejects.toBeInstanceOf(WebhookDeduplicationCacheError);
+
+        await expect(engineTarFor(persistence).claimTriggers({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
 
   it.each(allAppDatabaseCases())(
     'claims each pending Trigger once on $driver',
