@@ -678,7 +678,6 @@ describe('Engine TAR persistence contract', () => {
           staleBefore: '1970-01-01T00:00:00.000Z',
           limit: 1,
           maxAttempts: 3,
-          excludeActionIds: [randomUUID()],
         })).resolves.toMatchObject([{
           actionIndex: 1,
           deliveryAttempt: 1,

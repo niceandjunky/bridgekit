@@ -430,68 +430,83 @@ function claimActions(
   storage: EngineTarStorage,
   input: ClaimActionsInput,
 ): MaybePromise<ClaimedActionBatch> {
-  const excluded = new Set(input.excludeActionIds ?? []);
+  const scannedActionIds = new Set(input.excludeActionIds ?? []);
   let settledCount = 0;
-  return chain(
+  const claimedActions: ClaimedAction[] = [];
+  const scan = (): MaybePromise<ClaimedActionBatch> => chain(
     storage.tar.listPendingActions(
       input.staleBefore,
-      input.limit + excluded.size,
+      input.limit + scannedActionIds.size,
     ),
-    (candidates) => chain(
-      series(
-        candidates
-          .filter((candidate) => !excluded.has(candidate.id)),
-        (candidate) => chain(
-            storage.isActionEligibleForDelivery(candidate.id),
-            (eligible) => {
-              if (!eligible) return undefined;
-              if (candidate.status === 'PROCESSING') {
-                return chain(
-                  settleStaleAction(
-                    storage,
-                    candidate,
-                    input.maxAttempts,
-                  ),
-                  () => {
-                    settledCount += 1;
-                    return undefined;
-                  },
-                );
-              }
-              if (candidate.delivery_attempts >= input.maxAttempts) {
-                return chain(
-                  storage.tar.markActionDeliveryExhausted(candidate),
-                  () => chain(
-                    storage.updateDeliveryStatus(candidate.transaction_id),
+    (candidates) => {
+      const unscanned = candidates.filter(
+        (candidate) => !scannedActionIds.has(candidate.id),
+      );
+      if (unscanned.length === 0) {
+        return claimedActionBatch(claimedActions, settledCount);
+      }
+      return chain(
+        series(
+          unscanned,
+          (candidate) => {
+            scannedActionIds.add(candidate.id);
+            return chain(
+              storage.isActionEligibleForDelivery(candidate.id),
+              (eligible) => {
+                if (!eligible) return undefined;
+                if (candidate.status === 'PROCESSING') {
+                  return chain(
+                    settleStaleAction(
+                      storage,
+                      candidate,
+                      input.maxAttempts,
+                    ),
                     () => {
                       settledCount += 1;
                       return undefined;
                     },
-                  ),
+                  );
+                }
+                if (candidate.delivery_attempts >= input.maxAttempts) {
+                  return chain(
+                    storage.tar.markActionDeliveryExhausted(candidate),
+                    () => chain(
+                      storage.updateDeliveryStatus(candidate.transaction_id),
+                      () => {
+                        settledCount += 1;
+                        return undefined;
+                      },
+                    ),
+                  );
+                }
+                return chain(
+                  storage.tar.claimAction(candidate.id, input.staleBefore),
+                  (claimed) => claimed
+                    ? chain(
+                        storage.tar.loadAction(candidate.id),
+                        (action) => action === undefined
+                          ? undefined
+                          : toClaimedAction(action),
+                      )
+                    : undefined,
                 );
-              }
-              return chain(
-                storage.tar.claimAction(candidate.id, input.staleBefore),
-                (claimed) => claimed
-                  ? chain(
-                      storage.tar.loadAction(candidate.id),
-                      (action) => action === undefined
-                        ? undefined
-                        : toClaimedAction(action),
-                    )
-                  : undefined,
-              );
-            },
-          ),
-        (claimedActions) =>
-          claimedActions.length + settledCount >= input.limit,
-      ),
-      (claimedActions) => claimedActionBatch(
-        claimedActions,
-        settledCount,
-      ),
-    ),
+              },
+            );
+          },
+          (pageClaims) =>
+            claimedActions.length + pageClaims.length + settledCount
+              >= input.limit,
+        ),
+        (pageClaims) => {
+          claimedActions.push(...pageClaims);
+          return claimedActions.length + settledCount >= input.limit
+            ? claimedActionBatch(claimedActions, settledCount)
+            : scan();
+        },
+      );
+    },
   );
+  return scan();
 }
 
 function recordActionOutcome(
