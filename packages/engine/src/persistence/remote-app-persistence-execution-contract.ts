@@ -113,7 +113,7 @@ export interface RemoteAppPersistenceExecution {
     eventType: string,
     sourceId: string,
     rawPayload: unknown,
-  ): Promise<void>;
+  ): Promise<boolean>;
   logAction(
     host: RemoteAppPersistenceLogActionContext,
     action: RemoteAppPersistenceLogAction,

@@ -110,15 +110,16 @@ export class SqliteTarRepository {
     eventType: string,
     sourceId: string,
     rawPayload: unknown
-  ): void {
+  ): boolean {
     try {
       const stmt = db.prepare(`
         INSERT INTO triggers (
           id, source_system, event_type, source_id, raw_payload, status, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_system, source_id) DO NOTHING
       `);
       const idempotencyKey = `${transactionId}#trigger`;
-      stmt.run(
+      const result = stmt.run(
         transactionId,
         sourceSystem,
         eventType,
@@ -127,6 +128,7 @@ export class SqliteTarRepository {
         'pending',
         idempotencyKey
       );
+      return result.changes === 1;
     } catch (error) {
       throw new TriggerLogError(
         `Failed to log trigger: ${error instanceof Error ? error.message : String(error)}`

@@ -134,11 +134,12 @@ export function createPostgresAppPersistenceExecution(
       sourceId,
       rawPayload,
     ) {
-      await host.database.execute(`
+      const result = await host.database.execute(`
         INSERT INTO triggers (
           id, source_system, event_type, source_id, raw_payload,
           status, idempotency_key
         ) VALUES ($1, $2, $3, $4, $5, 'pending', $6)
+        ON CONFLICT(source_system, source_id) DO NOTHING
       `, [
         transactionId,
         sourceSystem,
@@ -147,6 +148,7 @@ export function createPostgresAppPersistenceExecution(
         JSON.stringify(rawPayload),
         `${transactionId}#trigger`,
       ]);
+      return result.affectedRows === 1;
     },
 
     async logAction(host, action) {

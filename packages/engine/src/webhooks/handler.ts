@@ -98,10 +98,11 @@ export class WebhookHandler {
       return { transactionId: 'duplicate', statusCode: 202 };
     }
 
-    // 4. Generate transaction ID and log trigger
+    // 4. Atomically persist the Trigger and its deduplication entry
     const transactionId = randomUUID();
-    await this.tarLogger.logTrigger(
+    const accepted = await this.deduplicationEngine.acceptEvent(
       this.db,
+      this.tarLogger,
       transactionId,
       system,
       event,
@@ -109,8 +110,9 @@ export class WebhookHandler {
       validatedPayload
     );
 
-    // 5. Add to dedup cache
-    await this.deduplicationEngine.addToCache(this.db, system, sourceId);
+    if (!accepted) {
+      return { transactionId: 'duplicate', statusCode: 202 };
+    }
 
     return { transactionId, statusCode: 202 };
   }

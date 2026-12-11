@@ -10,6 +10,7 @@ import {
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
   TriggerLogError,
+  WebhookDeduplicationCacheError,
   type AsyncAppPersistence,
   type AsyncAppPersistenceSession,
   type AsyncAppPersistenceTransaction,
@@ -40,6 +41,7 @@ export type { RemoteAppPersistenceDialect } from
 
 abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
+  public abstract readonly tar: AsyncPersistenceModule<TarPersistence>;
   protected abstract readonly execution: RemoteAppPersistenceExecution;
   protected abstract readonly executionHost:
     RemoteAppPersistenceExecutionHost;
@@ -177,6 +179,36 @@ abstract class RemotePersistenceOperations {
       sourceSystem,
       sourceId,
     );
+  }
+
+  public acceptWebhookTrigger(
+    transactionId: string,
+    sourceSystem: string,
+    eventType: string,
+    sourceId: string,
+    rawPayload: unknown,
+  ): Promise<boolean> {
+    return this.atomic(async (transaction) => {
+      const accepted = await transaction.tar.logTrigger(
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        rawPayload,
+      );
+      if (!accepted) {
+        return false;
+      }
+      try {
+        await transaction.cacheEvent(sourceSystem, sourceId);
+      } catch (error) {
+        throw new WebhookDeduplicationCacheError(
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        );
+      }
+      return true;
+    });
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {

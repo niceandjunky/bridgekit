@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import type { AsyncEntityPersistenceDatabase } from '../../src/contracts/entity-persistence.js';
+import type {
+  RemoteAppPersistenceExecutionHost,
+} from '../../src/persistence/remote-app-persistence-execution-contract.js';
 import {
   selectRemoteAppPersistenceExecution,
 } from '../../src/persistence/remote-app-persistence-execution.js';
@@ -24,6 +27,28 @@ describe('MySQL APP persistence statement adaptation', () => {
         /\bON CONFLICT\b|\bexcluded\.|RETURNING\s+id\b|::(?:text|integer|bigint|timestamptz|timestamp|double precision)\b|jsonb_array_elements_text|\bINSERT OR IGNORE INTO\b|'system-'\s*\|\|\s*\?/u,
       );
     }
+  });
+
+  it('does not classify a suppressed MySQL Trigger insert as a duplicate', async () => {
+    const database: AsyncEntityPersistenceDatabase = {
+      dialect: 'mysql',
+      execute: vi.fn(async () => ({ rows: [], affectedRows: 0 })),
+      transaction: vi.fn(),
+    };
+    const host: RemoteAppPersistenceExecutionHost = {
+      database,
+      transaction: (operation) => operation(database),
+    };
+    const execution = selectRemoteAppPersistenceExecution('mysql');
+
+    await expect(execution.logTrigger(
+      host,
+      'trigger-1',
+      'source',
+      'created',
+      'source-1',
+      {},
+    )).rejects.toThrow('Trigger insert did not persist exactly one row');
   });
 });
 

@@ -679,7 +679,10 @@ describe('pluggable architecture integration', () => {
     });
 
     const learningClient = new InMemoryLearningClient('learning-employee-42');
-    const logTrigger = vi.spyOn(TARLogger.prototype, 'logTrigger');
+    const acceptWebhookTrigger = vi.spyOn(
+      TARLogger.prototype,
+      'acceptWebhookTrigger',
+    );
     const completeTriggerProcessing = vi.spyOn(
       TARLogger.prototype,
       'completeTriggerProcessing',
@@ -846,7 +849,7 @@ describe('pluggable architecture integration', () => {
       actions: 1,
       results: 1,
     });
-    expect(logTrigger.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(acceptWebhookTrigger.mock.invocationCallOrder[0]).toBeLessThan(
       completeTriggerProcessing.mock.invocationCallOrder[0],
     );
     expect(completeTriggerProcessing.mock.invocationCallOrder[0]).toBeLessThan(
