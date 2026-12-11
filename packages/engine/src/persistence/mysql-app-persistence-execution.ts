@@ -31,6 +31,9 @@ import {
 import {
   migrateMysqlAppSchemaInTransaction,
 } from './migrations/mysql-schema.js';
+import {
+  planEngineMappingReplacement,
+} from './engine-identity-state.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
@@ -535,10 +538,10 @@ export function createMysqlAppPersistenceExecution(
       await host.transaction(async (database) => {
         const active = (await mysqlExecute<{
           id: string;
-          internal_id: string;
-          external_id: string;
+          internalId: string;
+          externalId: string;
         }>(database, `
-          SELECT id, internal_id, external_id
+          SELECT id, internal_id AS internalId, external_id AS externalId
           FROM mappings
           WHERE entity_id = ?
             AND system_id = ?
@@ -546,13 +549,16 @@ export function createMysqlAppPersistenceExecution(
             AND state = 'MAPPED'
           FOR UPDATE
         `, [entityId, targetSystem, internalId, externalId])).rows;
-        if (active.some((mapping) =>
-          mapping.internal_id === internalId &&
-          mapping.external_id === externalId,
-        )) {
+        const replacement = planEngineMappingReplacement({
+          entityId,
+          internalId,
+          systemId: targetSystem,
+          externalId,
+        }, active);
+        if (replacement === undefined) {
           return;
         }
-        for (const mapping of active) {
+        for (const mapping of replacement.archive) {
           await mysqlExecute(database, `
             UPDATE mappings
             SET
@@ -561,6 +567,28 @@ export function createMysqlAppPersistenceExecution(
               archived_at = CURRENT_TIMESTAMP
             WHERE id = ?
           `, [mapping.id]);
+        }
+        if (replacement.mapping === undefined) return;
+        const inactive = (await mysqlExecute<{ id: string }>(database, `
+          SELECT id
+          FROM mappings
+          WHERE entity_id = ?
+            AND system_id = ?
+            AND internal_id = ?
+            AND external_id = ?
+            AND state <> 'MAPPED'
+          LIMIT 1
+          FOR UPDATE
+        `, [entityId, targetSystem, internalId, externalId])).rows[0];
+        if (inactive !== undefined) {
+          await mysqlExecute(database, `
+            UPDATE mappings
+            SET state = 'MAPPED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = NULL
+            WHERE id = ?
+          `, [inactive.id]);
+          return;
         }
         await mysqlExecute(database, `
           INSERT INTO mappings (
@@ -587,6 +615,69 @@ export function createMysqlAppPersistenceExecution(
           AND internal_id = ?
           AND target_system_id = ?
       `, [JSON.stringify(projection), entityId, internalId, targetSystem]);
+    },
+
+    async loadDesiredProjectionState(host, entityId, internalId, targetSystem) {
+      const row = (await mysqlExecute<{
+        delivered_projection: string | Record<string, unknown> | null;
+        delivered_at: string | Date | null;
+      }>(host.database, `
+        SELECT delivered_projection, delivered_at
+        FROM desired_projections
+        WHERE entity_id = ?
+          AND internal_id = ?
+          AND target_system_id = ?
+        LIMIT 1
+      `, [entityId, internalId, targetSystem])).rows[0];
+      if (row === undefined) return undefined;
+      return {
+        deliveredProjection: row.delivered_projection === null
+          ? undefined
+          : parseRemoteJsonObject(row.delivered_projection),
+        deliveredAt: row.delivered_at === null
+          ? undefined
+          : row.delivered_at instanceof Date
+            ? row.delivered_at.toISOString()
+            : row.delivered_at,
+      };
+    },
+
+    async persistDesiredProjection(host, input) {
+      await mysqlExecute(host.database, `
+        INSERT INTO desired_projections (
+          entity_id, internal_id, source_system_id, source_external_id,
+          target_system_id, projection, source_present, polling_run_id,
+          delivered_projection, delivered_at, source_version_kind,
+          source_version, desire_generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+          source_external_id = VALUES(source_external_id),
+          projection = VALUES(projection),
+          source_present = VALUES(source_present),
+          polling_run_id = VALUES(polling_run_id),
+          delivered_projection = VALUES(delivered_projection),
+          delivered_at = VALUES(delivered_at),
+          source_version_kind = VALUES(source_version_kind),
+          source_version = VALUES(source_version),
+          desire_generation = VALUES(desire_generation),
+          updated_at = CURRENT_TIMESTAMP
+      `, [
+        input.entityId,
+        input.internalId,
+        input.sourceSystemId,
+        input.sourceExternalId,
+        input.targetSystemId,
+        JSON.stringify(input.projection),
+        input.sourcePresent ? 1 : 0,
+        input.pollingRunId,
+        input.deliveredProjection === undefined
+          ? null
+          : JSON.stringify(input.deliveredProjection),
+        input.deliveredAt ?? null,
+        input.sourceVersionKind ?? null,
+        input.sourceVersion ?? null,
+        input.desireGeneration,
+      ]);
     },
 
     async archiveMapping(

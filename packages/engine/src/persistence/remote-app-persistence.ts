@@ -27,6 +27,10 @@ import type { EngineTarStorage } from './engine-tar.js';
 import {
   registerAsyncEngineIdentityState,
 } from './engine-identity-state.js';
+import type {
+  EngineDesiredProjectionState,
+  PersistDesiredProjectionInput,
+} from './engine-identity-state.js';
 import {
   registerAsyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
@@ -120,6 +124,14 @@ abstract class RemotePersistenceOperations {
           input.targetSystemId,
           input.projection,
         ),
+      loadDesiredProjectionState: (input) =>
+        this.loadDesiredProjectionState(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      persistDesiredProjection: (input) =>
+        this.persistDesiredProjection(input),
     });
     registerAsyncEngineSyncLifecycle(this, {
       module: () => this.sync,
@@ -228,6 +240,28 @@ abstract class RemotePersistenceOperations {
       internalId,
       targetSystem,
       projection,
+    );
+  }
+
+  public loadDesiredProjectionState(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): Promise<EngineDesiredProjectionState | undefined> {
+    return this.execution.loadDesiredProjectionState(
+      this.executionHost,
+      entityId,
+      internalId,
+      targetSystem,
+    );
+  }
+
+  public persistDesiredProjection(
+    input: PersistDesiredProjectionInput,
+  ): Promise<void> {
+    return this.execution.persistDesiredProjection(
+      this.executionHost,
+      input,
     );
   }
 
@@ -346,8 +380,10 @@ implements AsyncAppPersistence {
         this.execution,
         this.executionHost,
       ),
-      entityPersistence,
-      syncContributions,
+      {
+        entityPersistence,
+        contributions: syncContributions,
+      },
     );
   }
 
@@ -486,8 +522,10 @@ implements AsyncAppPersistenceTransaction {
         remoteExecution,
         this.executionHost,
       ),
-      entityPersistence,
-      syncContributions,
+      {
+        entityPersistence,
+        contributions: syncContributions,
+      },
     );
   }
 

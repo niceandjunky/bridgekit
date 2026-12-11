@@ -45,9 +45,66 @@ export interface RecordDeliveredProjectionInput {
   readonly projection: Readonly<Record<string, unknown>>;
 }
 
+export interface UpdateDesiredProjectionInput {
+  readonly entityId: string;
+  readonly internalId: string;
+  readonly sourceSystemId: string;
+  readonly sourceExternalId: string;
+  readonly targetSystemId: string;
+  readonly projection: Readonly<Record<string, unknown>>;
+  readonly sourcePresent: boolean;
+  readonly pollingRunId: string;
+  readonly sourceVersionKind?: 'timestamp' | 'integer';
+  readonly sourceVersion?: string;
+  readonly desireGeneration: number;
+  readonly deliveredProjection?: Readonly<Record<string, unknown>>;
+}
+
 export interface EngineMappedTargetState {
   readonly externalId: string;
   readonly deliveredProjection: Record<string, unknown> | undefined;
+}
+
+export interface EngineDesiredProjectionState {
+  readonly deliveredProjection: Record<string, unknown> | undefined;
+  readonly deliveredAt: string | undefined;
+}
+
+export interface PersistDesiredProjectionInput
+  extends UpdateDesiredProjectionInput {
+  readonly deliveredAt?: string;
+}
+
+export interface EngineActiveMapping {
+  readonly internalId: string;
+  readonly externalId: string;
+}
+
+export interface EngineMappingReplacement<
+  Mapping extends EngineActiveMapping = EngineActiveMapping,
+> {
+  readonly archive: readonly Mapping[];
+  readonly mapping: ReplaceMappingInput | undefined;
+}
+
+export function planEngineMappingReplacement<
+  Mapping extends EngineActiveMapping,
+>(
+  input: ReplaceMappingInput,
+  activeMappings: readonly Mapping[],
+): EngineMappingReplacement<Mapping> | undefined {
+  const matching = activeMappings.find((mapping) =>
+    mapping.internalId === input.internalId &&
+    mapping.externalId === input.externalId,
+  );
+  const archive = matching === undefined
+    ? activeMappings
+    : activeMappings.filter((mapping) => mapping !== matching);
+  if (matching !== undefined && archive.length === 0) return undefined;
+  return {
+    archive,
+    mapping: matching === undefined ? input : undefined,
+  }
 }
 
 export interface SyncEngineIdentityState {
@@ -62,6 +119,7 @@ export interface SyncEngineIdentityState {
   archiveMapping(input: ArchiveMappingInput): void;
   archiveMappingByExternalId(input: ArchiveMappingByExternalIdInput): void;
   recordDeliveredProjection(input: RecordDeliveredProjectionInput): void;
+  updateDesiredProjection(input: UpdateDesiredProjectionInput): void;
 }
 
 export interface AsyncEngineIdentityState {
@@ -82,11 +140,31 @@ export interface AsyncEngineIdentityState {
   recordDeliveredProjection(
     input: RecordDeliveredProjectionInput,
   ): Promise<void>;
+  updateDesiredProjection(input: UpdateDesiredProjectionInput): Promise<void>;
 }
 
-export type SyncEngineIdentityStateAdapter = SyncEngineIdentityState;
+export interface SyncEngineIdentityStateAdapter
+  extends Omit<SyncEngineIdentityState, 'updateDesiredProjection'> {
+  loadDesiredProjectionState(
+    input: LoadMappedTargetStateInput,
+  ): EngineDesiredProjectionState | undefined;
+  persistDesiredProjection(input: PersistDesiredProjectionInput): void;
+}
 
-export type AsyncEngineIdentityStateAdapter = AsyncEngineIdentityState;
+export interface AsyncEngineIdentityStateAdapter
+  extends Omit<AsyncEngineIdentityState, 'updateDesiredProjection'> {
+  loadDesiredProjectionState(
+    input: LoadMappedTargetStateInput,
+  ): Promise<EngineDesiredProjectionState | undefined>;
+  persistDesiredProjection(
+    input: PersistDesiredProjectionInput,
+  ): Promise<void>;
+}
+
+export type AsyncEngineDesiredProjectionAdapter = Pick<
+  AsyncEngineIdentityStateAdapter,
+  'loadDesiredProjectionState' | 'persistDesiredProjection'
+>;
 
 const ENGINE_IDENTITY_STATE_REGISTRATION = Symbol.for(
   '@niceandjunky/bridgekit/engine-identity-state-registration',
@@ -142,16 +220,79 @@ export function getAsyncEngineIdentityState(
   return createAsyncEngineIdentityState(registration.adapter);
 }
 
+export function hasSyncEngineIdentityState(host: object): boolean {
+  return getEngineIdentityStateRegistration(host)?.kind === 'sync';
+}
+
+export function hasAsyncEngineIdentityState(host: object): boolean {
+  return getEngineIdentityStateRegistration(host)?.kind === 'async';
+}
+
 export function createSyncEngineIdentityState(
   adapter: SyncEngineIdentityStateAdapter,
 ): SyncEngineIdentityState {
-  return adapter;
+  return {
+    ...adapter,
+    updateDesiredProjection: (input) => {
+      updateDesiredProjection(adapter, input);
+    },
+  };
 }
 
 export function createAsyncEngineIdentityState(
   adapter: AsyncEngineIdentityStateAdapter,
 ): AsyncEngineIdentityState {
-  return adapter;
+  return {
+    ...adapter,
+    updateDesiredProjection: async (input) => {
+      await updateDesiredProjectionAsync(adapter, input);
+    },
+  };
+}
+
+function updateDesiredProjection(
+  adapter: SyncEngineIdentityStateAdapter,
+  input: UpdateDesiredProjectionInput,
+): void {
+  const previous = adapter.loadDesiredProjectionState(input);
+  adapter.persistDesiredProjection(
+    desiredProjectionPersistenceInput(input, previous),
+  );
+}
+
+export async function updateAsyncEngineDesiredProjection(
+  adapter: AsyncEngineDesiredProjectionAdapter,
+  input: UpdateDesiredProjectionInput,
+): Promise<void> {
+  const previous = await adapter.loadDesiredProjectionState(input);
+  await adapter.persistDesiredProjection(
+    desiredProjectionPersistenceInput(input, previous),
+  );
+}
+
+async function updateDesiredProjectionAsync(
+  adapter: AsyncEngineIdentityStateAdapter,
+  input: UpdateDesiredProjectionInput,
+): Promise<void> {
+  await updateAsyncEngineDesiredProjection(adapter, input);
+}
+
+function desiredProjectionPersistenceInput(
+  input: UpdateDesiredProjectionInput,
+  previous: EngineDesiredProjectionState | undefined,
+): PersistDesiredProjectionInput {
+  const deliveredProjection = input.deliveredProjection
+    ?? previous?.deliveredProjection;
+  const deliveredAt = input.deliveredProjection === undefined
+    ? previous?.deliveredAt
+    : new Date().toISOString();
+  return {
+    ...input,
+    ...(deliveredProjection === undefined
+      ? {}
+      : { deliveredProjection }),
+    ...(deliveredAt === undefined ? {} : { deliveredAt }),
+  };
 }
 
 function registerEngineIdentityState(

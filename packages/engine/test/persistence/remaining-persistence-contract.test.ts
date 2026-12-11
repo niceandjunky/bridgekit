@@ -32,16 +32,24 @@ describe('Engine identity state persistence contract', () => {
           migrations: [{
             name: migrationName,
             apply: (database) => database.execute(`
-              CREATE TABLE IF NOT EXISTS desired_projections (
+              CREATE TABLE desired_projections (
                 entity_id VARCHAR(64) NOT NULL,
                 internal_id VARCHAR(64) NOT NULL,
+                source_system_id VARCHAR(64) NOT NULL,
+                source_external_id VARCHAR(64) NOT NULL,
                 target_system_id VARCHAR(64) NOT NULL,
+                projection JSON NOT NULL,
+                source_present BOOLEAN NOT NULL,
                 delivered_projection JSON,
                 delivered_at TIMESTAMP,
                 updated_at TIMESTAMP,
                 polling_run_id VARCHAR(128),
+                source_version_kind VARCHAR(32),
+                source_version VARCHAR(128),
+                desire_generation INTEGER,
                 PRIMARY KEY (
                   entity_id,
+                  source_system_id,
                   internal_id,
                   target_system_id
                 )
@@ -101,15 +109,52 @@ describe('Engine identity state persistence contract', () => {
         });
         await persistence.execute(`
           INSERT INTO desired_projections (
-            entity_id, internal_id, target_system_id
-          ) VALUES (?, ?, ?)
-        `, [entityId, 'canonical-a', targetSystemId]);
+            entity_id, internal_id, source_system_id, source_external_id,
+            target_system_id, projection, source_present
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `, [
+          entityId,
+          'canonical-a',
+          sourceSystemId,
+          'source-current',
+          targetSystemId,
+          '{"version":1}',
+          1,
+        ]);
         await identity.recordDeliveredProjection({
           entityId,
           internalId: 'canonical-a',
           targetSystemId,
           projection: { version: 1 },
         });
+        const delivered = await persistence.execute<{
+          delivered_at: string | Date;
+        }>(`
+          SELECT delivered_at
+          FROM desired_projections
+          WHERE entity_id = ? AND internal_id = ?
+            AND target_system_id = ?
+        `, [entityId, 'canonical-a', targetSystemId]);
+        await identity.updateDesiredProjection({
+          entityId,
+          internalId: 'canonical-a',
+          sourceSystemId,
+          sourceExternalId: 'source-current',
+          targetSystemId,
+          projection: { version: 2 },
+          sourcePresent: true,
+          pollingRunId: `poll-${suffix}`,
+          desireGeneration: 2,
+        });
+        const preserved = await persistence.execute<{
+          delivered_at: string | Date;
+        }>(`
+          SELECT delivered_at
+          FROM desired_projections
+          WHERE entity_id = ? AND internal_id = ?
+            AND target_system_id = ?
+        `, [entityId, 'canonical-a', targetSystemId]);
+        expect(preserved.rows).toEqual(delivered.rows);
         await identity.replaceMapping({
           entityId,
           internalId: 'canonical-a',
@@ -123,6 +168,27 @@ describe('Engine identity state persistence contract', () => {
         })).resolves.toEqual({
           externalId: 'target-2',
           deliveredProjection: { version: 1 },
+        });
+
+        await identity.replaceMapping({
+          entityId,
+          internalId: 'canonical-a',
+          systemId: targetSystemId,
+          externalId: 'target-1',
+        });
+        await expect(identity.loadMappedTargetState({
+          entityId,
+          internalId: 'canonical-a',
+          targetSystemId,
+        })).resolves.toEqual({
+          externalId: 'target-1',
+          deliveredProjection: { version: 1 },
+        });
+        await identity.replaceMapping({
+          entityId,
+          internalId: 'canonical-a',
+          systemId: targetSystemId,
+          externalId: 'target-2',
         });
 
         await identity.replaceMapping({
@@ -153,6 +219,13 @@ describe('Engine identity state persistence contract', () => {
           targetSystemId,
         })).resolves.toBeUndefined();
       } finally {
+        await persistence.execute(
+          'DROP TABLE IF EXISTS desired_projections',
+        );
+        await persistence.execute(
+          'DELETE FROM _entity_schema_version WHERE name = ?',
+          [migrationName],
+        );
         await persistence.close();
       }
     },
@@ -380,12 +453,13 @@ describe('Engine retention persistence contract', () => {
       const suffix = randomUUID();
       const entityId = `retention-entity-${suffix}`;
       const systemId = `retention-system-${suffix}`;
+      const migrationName = `retention-projections-${suffix}`;
       const persistence = await openTestAppPersistence(testCase, {
         entityPersistence: createAsyncEntityPersistenceContribution({
           migrations: [{
-            name: `retention-projections-${suffix}`,
+            name: migrationName,
             apply: (database) => database.execute(`
-              CREATE TABLE IF NOT EXISTS desired_projections (
+              CREATE TABLE desired_projections (
                 entity_id VARCHAR(64) NOT NULL,
                 internal_id VARCHAR(64) NOT NULL,
                 target_system_id VARCHAR(64) NOT NULL,
@@ -587,6 +661,13 @@ describe('Engine retention persistence contract', () => {
           ],
         });
       } finally {
+        await persistence.execute(
+          'DROP TABLE IF EXISTS desired_projections',
+        );
+        await persistence.execute(
+          'DELETE FROM _entity_schema_version WHERE name = ?',
+          [migrationName],
+        );
         await persistence.close();
       }
     },

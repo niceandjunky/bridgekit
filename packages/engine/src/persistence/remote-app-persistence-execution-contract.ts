@@ -12,6 +12,10 @@ import type {
   StoredResult,
 } from './app-persistence-contract.js';
 import type {
+  EngineDesiredProjectionState,
+  PersistDesiredProjectionInput,
+} from './engine-identity-state.js';
+import type {
   RemoteSyncPersistenceStatement,
 } from './remote-sync-persistence-statements.js';
 
@@ -204,6 +208,16 @@ export interface RemoteAppPersistenceExecution {
     internalId: string,
     targetSystem: string,
     projection: Readonly<Record<string, unknown>>,
+  ): Promise<void>;
+  loadDesiredProjectionState(
+    host: RemoteAppPersistenceExecutionHost,
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ): Promise<EngineDesiredProjectionState | undefined>;
+  persistDesiredProjection(
+    host: RemoteAppPersistenceExecutionHost,
+    input: PersistDesiredProjectionInput,
   ): Promise<void>;
   archiveMapping(
     host: RemoteAppPersistenceExecutionHost,

@@ -178,8 +178,14 @@ import type {
   EngineTarStorage,
 } from './engine-tar.js';
 import {
+  getSyncEngineIdentityState,
+  planEngineMappingReplacement,
   registerAsyncEngineIdentityState,
   registerSyncEngineIdentityState,
+} from './engine-identity-state.js';
+import type {
+  EngineDesiredProjectionState,
+  PersistDesiredProjectionInput,
 } from './engine-identity-state.js';
 import {
   registerAsyncEngineSyncLifecycle,
@@ -3512,6 +3518,14 @@ implements AsyncAppPersistenceTransaction {
           input.targetSystemId,
           input.projection,
         ),
+      loadDesiredProjectionState: (input) =>
+        this.loadDesiredProjectionState(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      persistDesiredProjection: (input) =>
+        this.persistDesiredProjection(input),
     });
     registerAsyncEngineSyncLifecycle(this, {
       module: () => this.sync,
@@ -3674,6 +3688,26 @@ implements AsyncAppPersistenceTransaction {
         targetSystem,
         externalId,
       ));
+  }
+
+  public loadDesiredProjectionState(
+    entityId: string,
+    internalId: string,
+    targetSystem: string,
+  ) {
+    return asyncPersistenceOperation(() =>
+      this.persistence.loadDesiredProjectionState(
+        entityId,
+        internalId,
+        targetSystem,
+      ));
+  }
+
+  public persistDesiredProjection(
+    input: Parameters<SqliteAppPersistence['persistDesiredProjection']>[0],
+  ): Promise<void> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.persistDesiredProjection(input));
   }
 
   public isDuplicate(
@@ -4119,6 +4153,14 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           input.targetSystemId,
           input.projection,
         ),
+      loadDesiredProjectionState: (input) =>
+        this.loadDesiredProjectionState(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      persistDesiredProjection: (input) =>
+        this.persistDesiredProjection(input),
     });
     this.sync = new SqliteSyncPersistenceModule(
       database,
@@ -4227,6 +4269,71 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     };
   }
 
+  public loadDesiredProjectionState(
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): EngineDesiredProjectionState | undefined {
+    const state = this.database.prepare(`
+        SELECT delivered_projection, delivered_at
+        FROM desired_projections
+        WHERE entity_id = ?
+          AND internal_id = ?
+          AND target_system_id = ?
+        LIMIT 1
+    `).get(entityId, internalId, targetSystemId) as {
+        delivered_projection: string | null;
+        delivered_at: string | null;
+    } | undefined;
+    if (state === undefined) return undefined;
+    return {
+        deliveredProjection: state.delivered_projection === null
+          ? undefined
+          : JSON.parse(state.delivered_projection) as Record<string, unknown>,
+        deliveredAt: state.delivered_at ?? undefined,
+    };
+  }
+
+  public persistDesiredProjection(input: PersistDesiredProjectionInput): void {
+    this.database.prepare(`
+        INSERT INTO desired_projections (
+          entity_id, internal_id, source_system_id, source_external_id,
+          target_system_id, projection, source_present, polling_run_id,
+          delivered_projection, delivered_at, source_version_kind,
+          source_version, desire_generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(
+          entity_id, source_system_id, target_system_id, internal_id
+        ) DO UPDATE SET
+          source_external_id = excluded.source_external_id,
+          projection = excluded.projection,
+          source_present = excluded.source_present,
+          polling_run_id = excluded.polling_run_id,
+          delivered_projection = excluded.delivered_projection,
+          delivered_at = excluded.delivered_at,
+          source_version_kind = excluded.source_version_kind,
+          source_version = excluded.source_version,
+          desire_generation = excluded.desire_generation,
+          updated_at = CURRENT_TIMESTAMP
+    `).run(
+        input.entityId,
+        input.internalId,
+        input.sourceSystemId,
+        input.sourceExternalId,
+        input.targetSystemId,
+        JSON.stringify(input.projection),
+        input.sourcePresent ? 1 : 0,
+        input.pollingRunId,
+        input.deliveredProjection === undefined
+          ? null
+          : JSON.stringify(input.deliveredProjection),
+        input.deliveredAt ?? null,
+        input.sourceVersionKind ?? null,
+        input.sourceVersion ?? null,
+        input.desireGeneration,
+    );
+  }
+
   public resolveCanonicalIdentity(
     entityId: string,
     systemId: string,
@@ -4254,7 +4361,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   ): void {
     return this.database.transaction(() => {
       const activeMappings = this.database.prepare(`
-        SELECT id, internal_id, external_id
+        SELECT id, internal_id AS internalId, external_id AS externalId
         FROM mappings
         WHERE entity_id = ?
           AND system_id = ?
@@ -4262,15 +4369,19 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           AND state = 'MAPPED'
       `).all(entityId, targetSystem, internalId, externalId) as Array<{
         id: string;
-        internal_id: string;
-        external_id: string;
+        internalId: string;
+        externalId: string;
       }>;
-      if (activeMappings.some((active) =>
-        active.internal_id === internalId && active.external_id === externalId,
-      )) {
+      const replacement = planEngineMappingReplacement({
+        entityId,
+        internalId,
+        systemId: targetSystem,
+        externalId,
+      }, activeMappings);
+      if (replacement === undefined) {
         return;
       }
-      if (activeMappings.length > 0) {
+      if (replacement.archive.length > 0) {
         const archive = this.database.prepare(`
           UPDATE mappings
           SET
@@ -4279,9 +4390,32 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             archived_at = CURRENT_TIMESTAMP
           WHERE id = ?
         `);
-        for (const active of activeMappings) {
+        for (const active of replacement.archive) {
           archive.run(active.id);
         }
+      }
+      if (replacement.mapping === undefined) return;
+      const inactive = this.database.prepare(`
+        SELECT id
+        FROM mappings
+        WHERE entity_id = ?
+          AND system_id = ?
+          AND internal_id = ?
+          AND external_id = ?
+          AND state <> 'MAPPED'
+        LIMIT 1
+      `).get(entityId, targetSystem, internalId, externalId) as {
+        id: string;
+      } | undefined;
+      if (inactive !== undefined) {
+        this.database.prepare(`
+          UPDATE mappings
+          SET state = 'MAPPED',
+              updated_at = CURRENT_TIMESTAMP,
+              archived_at = NULL
+          WHERE id = ?
+        `).run(inactive.id);
+        return;
       }
       this.database.prepare(`
         INSERT INTO mappings (
@@ -6347,49 +6481,26 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         return false;
       }
     }
-    this.database.prepare(`
-      INSERT INTO desired_projections (
-        entity_id, internal_id, source_system_id, source_external_id,
-        target_system_id, projection, source_present, polling_run_id,
-        delivered_projection, delivered_at, source_version_kind,
-        source_version, desire_generation
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(
-        entity_id, source_system_id, target_system_id, internal_id
-      ) DO UPDATE SET
-        source_external_id = excluded.source_external_id,
-        projection = excluded.projection,
-        delivered_projection = COALESCE(
-          excluded.delivered_projection,
-          desired_projections.delivered_projection
-        ),
-        delivered_at = COALESCE(
-          excluded.delivered_at,
-          desired_projections.delivered_at
-        ),
-        source_present = excluded.source_present,
-        polling_run_id = excluded.polling_run_id,
-        source_version_kind = excluded.source_version_kind,
-        source_version = excluded.source_version,
-        desire_generation = excluded.desire_generation,
-        updated_at = CURRENT_TIMESTAMP
-    `).run(
+    getSyncEngineIdentityState(this).updateDesiredProjection({
       entityId,
-      desired.internalId,
-      log.system_id,
-      log.external_id,
-      desired.targetSystemId,
-      JSON.stringify(desired.projection),
-      desired.sourcePresent ? 1 : 0,
-      log.polling_run_id,
-      desired.deliveredProjection === undefined
-        ? null
-        : JSON.stringify(desired.deliveredProjection),
-      desired.deliveredProjection === undefined ? null : new Date().toISOString(),
-      sourceVersion?.kind ?? null,
-      sourceVersion?.value ?? null,
-      observed?.generation ?? 1,
-    );
+      internalId: desired.internalId,
+      sourceSystemId: log.system_id,
+      sourceExternalId: log.external_id,
+      targetSystemId: desired.targetSystemId,
+      projection: desired.projection,
+      sourcePresent: desired.sourcePresent,
+      pollingRunId: log.polling_run_id,
+      ...(sourceVersion === undefined
+        ? {}
+        : {
+            sourceVersionKind: sourceVersion.kind,
+            sourceVersion: sourceVersion.value,
+          }),
+      desireGeneration: observed?.generation ?? 1,
+      ...(desired.deliveredProjection === undefined
+        ? {}
+        : { deliveredProjection: desired.deliveredProjection }),
+    });
     return true;
   }
 
