@@ -208,6 +208,10 @@ describe('TAR Logging', () => {
   describe('TAR sequence', () => {
     it('waits for durable Trigger persistence before accepting', async () => {
       let releasePersistence: (() => void) | undefined;
+      let markPersistenceEntered: (() => void) | undefined;
+      const persistenceEntered = new Promise<void>((resolve) => {
+        markPersistenceEntered = resolve;
+      });
       const persistenceBlocked = new Promise<void>((resolve) => {
         releasePersistence = resolve;
       });
@@ -219,6 +223,7 @@ describe('TAR Logging', () => {
         this: TARLogger,
         ...parameters
       ) {
+        markPersistenceEntered?.();
         await persistenceBlocked;
         return acceptWebhookTrigger.apply(this, parameters);
       });
@@ -229,7 +234,7 @@ describe('TAR Logging', () => {
         return result;
       });
 
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await persistenceEntered;
       expect(settled).toBe(false);
       releasePersistence?.();
       await expect(ingestion).resolves.toMatchObject({ statusCode: 202 });

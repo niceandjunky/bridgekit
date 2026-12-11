@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
+import os from 'node:os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
-import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  initializeDatabase as initializeDatabaseWithContribution,
+  type DatabaseConnection,
+} from '../../src/persistence/database.js';
 import { runProcessingWorker } from '../../src/workers/processing-worker.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import { createContractRegistry } from '../../src/contracts/contract-registry.js';
@@ -18,24 +22,56 @@ import {
 } from '../support/fixture-persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const testDbPath = path.join(
-  __dirname,
-  '../../../../.test-data/processing-worker.db',
-);
+let testDirectory: string;
+let testDbPath: string;
+const ownedDatabases = new Set<DatabaseConnection>();
 const systemContributionModule = path.join(
   __dirname,
   '../support/fixture-contribution.ts',
 );
 
+function initializeDatabase(
+  ...parameters: Parameters<typeof initializeDatabaseWithContribution>
+): DatabaseConnection {
+  const database = initializeDatabaseWithContribution(...parameters);
+  ownedDatabases.add(database);
+  return database;
+}
+
+beforeEach(() => {
+  testDirectory = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'bridgekit-processing-worker-'),
+  );
+  testDbPath = path.join(testDirectory, 'processing-worker.db');
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
-  fs.rmSync(testDbPath, { force: true });
+  for (const database of ownedDatabases) {
+    database.close();
+  }
+  ownedDatabases.clear();
+  fs.rmSync(testDirectory, { recursive: true, force: true });
 });
 
 describe('runProcessingWorker', () => {
   it('awaits asynchronous entity materialization contributions', async () => {
     const contributionModule = `data:text/javascript,${
       encodeURIComponent(`
+        let markMaterializationEntered;
+        let releaseMaterialization;
+        const materializationEntered = new Promise((resolve) => {
+          markMaterializationEntered = resolve;
+        });
+        const materializationReleased = new Promise((resolve) => {
+          releaseMaterialization = resolve;
+        });
+        export function waitUntilMaterializationEntered() {
+          return materializationEntered;
+        }
+        export function completeMaterialization() {
+          releaseMaterialization();
+        }
         export default {
           processes: [{
             name: 'materialize-profile',
@@ -75,7 +111,8 @@ describe('runProcessingWorker', () => {
             entity: 'Profile',
             entityId: 'entity-profile',
             async materialize() {
-              await new Promise((resolve) => setTimeout(resolve, 10));
+              markMaterializationEntered();
+              await materializationReleased;
               return { internalId: 'profile-canonical-1' };
             }
           }]
@@ -110,7 +147,11 @@ describe('runProcessingWorker', () => {
     `);
     db.close();
 
-    await expect(runProcessingWorker({
+    const contribution = await import(contributionModule) as {
+      waitUntilMaterializationEntered(): Promise<void>;
+      completeMaterialization(): void;
+    };
+    const processing = runProcessingWorker({
       dbPath: testDbPath,
       driver: 'sqlite',
       processingIntervalSeconds: 10,
@@ -124,7 +165,10 @@ describe('runProcessingWorker', () => {
       stuckThresholdSeconds: 300,
       registryConfiguration: fixtureRegistryConfiguration,
       mappingSystemIds: {},
-    })).resolves.toBe(1);
+    });
+    await contribution.waitUntilMaterializationEntered();
+    contribution.completeMaterialization();
+    await expect(processing).resolves.toBe(1);
 
     const resultDb = initializeDatabase(testDbPath);
     expect(resultDb.prepare(`

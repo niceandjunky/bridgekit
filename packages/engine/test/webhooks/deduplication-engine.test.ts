@@ -73,15 +73,21 @@ describe('DeduplicationEngine', () => {
       expect(result.isDuplicate).toBe(true);
     });
 
-    it('replaces existing cache entry', () => {
-      engine.addToCache(db, 'source', 'event-123');
-      const firstCheck = engine.checkDup(db, 'source', 'event-123');
-      expect(firstCheck.isDuplicate).toBe(true);
+    it('replaces an existing cache timestamp without duplicating the entry', () => {
+      db.prepare(`
+        INSERT INTO dedup_cache (source_system, source_id, seen_at)
+        VALUES (?, ?, ?)
+      `).run('source', 'event-123', '2000-01-01 00:00:00');
 
-      // Add again (should replace)
       engine.addToCache(db, 'source', 'event-123');
-      const secondCheck = engine.checkDup(db, 'source', 'event-123');
-      expect(secondCheck.isDuplicate).toBe(true);
+
+      const entries = db.prepare(`
+        SELECT seen_at
+        FROM dedup_cache
+        WHERE source_system = ? AND source_id = ?
+      `).all('source', 'event-123');
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).not.toEqual({ seen_at: '2000-01-01 00:00:00' });
     });
   });
 

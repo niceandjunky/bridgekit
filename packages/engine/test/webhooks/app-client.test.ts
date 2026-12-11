@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   initializeDatabase as initializeDatabaseWithContribution,
   type AsyncAppPersistence,
@@ -24,6 +24,8 @@ import {
   FixtureMockAppClient as MockAppClient,
 } from '../support/fixture-app-client.js';
 
+const ownedDatabases = new Set<DatabaseConnection>();
+
 function initializeDatabase(dbPath: string): DatabaseConnection {
   const database = initializeDatabaseWithContribution(
     dbPath,
@@ -35,8 +37,16 @@ function initializeDatabase(dbPath: string): DatabaseConnection {
     fixtureEntityPersistence,
     getFixtureRegistry(),
   );
+  ownedDatabases.add(database);
   return database;
 }
+
+afterEach(() => {
+  for (const database of ownedDatabases) {
+    database.close();
+  }
+  ownedDatabases.clear();
+});
 
 function seedAppRegistry(database: DatabaseConnection): void {
   database.prepare(`
@@ -123,6 +133,10 @@ describe('MockAppClient', () => {
 describe('AppDatabaseClient errors', () => {
   it('waits for host delivery-state persistence', async () => {
     let releasePersistence: (() => void) | undefined;
+    let markPersistenceEntered: (() => void) | undefined;
+    const persistenceEntered = new Promise<void>((resolve) => {
+      markPersistenceEntered = resolve;
+    });
     const persistenceBlocked = new Promise<void>((resolve) => {
       releasePersistence = resolve;
     });
@@ -133,6 +147,7 @@ describe('AppDatabaseClient errors', () => {
         entity: 'Record',
         repository: {
           persistDeliveryState() {
+            markPersistenceEntered?.();
             return persistenceBlocked.then(() => true);
           },
         },
@@ -164,7 +179,7 @@ describe('AppDatabaseClient errors', () => {
       settled = true;
     });
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await persistenceEntered;
     expect(settled).toBe(false);
     releasePersistence?.();
     await persistence;

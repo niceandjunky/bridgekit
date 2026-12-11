@@ -619,36 +619,40 @@ describe('ActionDelivery', () => {
       path.join(os.tmpdir(), 'bridgekit-action-delivery-'),
     );
     const connectionString = path.join(directory, 'destination.db');
-    const destinationDb = new Database(connectionString);
-    destinationDb.exec(`
-      CREATE TABLE profiles (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        recordKey TEXT NOT NULL UNIQUE,
-        firstName TEXT NOT NULL,
-        lastName TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE,
-        department TEXT,
-        startDate TEXT,
-        managerId TEXT,
-        active INTEGER NOT NULL DEFAULT 1
-      )
-    `);
-    destinationDb.close();
-    const logger = new TARLogger();
-    const transactionId = addAction(logger, {
-      payload: {
-        recordKey: 'profile-1',
-        firstName: 'Avery',
-        lastName: 'Stone',
-        email: 'avery@example.test',
-      },
-    });
-    const databaseSession = await createDatabaseAdapter({
-      type: 'sqlite',
-      connectionString,
-    });
+    let destinationDb: Database.Database | undefined;
+    let databaseSession:
+      Awaited<ReturnType<typeof createDatabaseAdapter>> | undefined;
+    let resultDb: Database.Database | undefined;
 
     try {
+      destinationDb = new Database(connectionString);
+      destinationDb.exec(`
+        CREATE TABLE profiles (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          recordKey TEXT NOT NULL UNIQUE,
+          firstName TEXT NOT NULL,
+          lastName TEXT NOT NULL,
+          email TEXT NOT NULL UNIQUE,
+          department TEXT,
+          startDate TEXT,
+          managerId TEXT,
+          active INTEGER NOT NULL DEFAULT 1
+        )
+      `);
+      destinationDb.close();
+      const logger = new TARLogger();
+      const transactionId = addAction(logger, {
+        payload: {
+          recordKey: 'profile-1',
+          firstName: 'Avery',
+          lastName: 'Stone',
+          email: 'avery@example.test',
+        },
+      });
+      databaseSession = await createDatabaseAdapter({
+        type: 'sqlite',
+        connectionString,
+      });
       await new ActionDelivery(db, {
         appClient: new MockAppClient(),
         operationRegistry,
@@ -666,11 +670,10 @@ describe('ActionDelivery', () => {
         ),
       }).processPending();
 
-      const resultDb = new Database(connectionString);
+      resultDb = new Database(connectionString);
       const destinationResult = resultDb
         .prepare('SELECT id, recordKey FROM profiles')
         .get();
-      resultDb.close();
       expect(destinationResult).toEqual({ id: 1, recordKey: 'profile-1' });
       expect(db.prepare(`
         SELECT status, message
@@ -683,7 +686,9 @@ describe('ActionDelivery', () => {
         message: null,
       });
     } finally {
-      await databaseSession.close();
+      resultDb?.close();
+      destinationDb?.close();
+      await databaseSession?.close();
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });

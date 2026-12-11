@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
 import {
   createAsyncEntityPersistenceContribution,
@@ -56,6 +56,20 @@ function createDatabase(): EntityPersistenceDatabase {
   };
 }
 
+const ownedSessions = new Set<{ close(): Promise<void> }>();
+
+function ownSession<T extends { close(): Promise<void> }>(session: T): T {
+  ownedSessions.add(session);
+  return session;
+}
+
+afterEach(async () => {
+  for (const session of ownedSessions) {
+    await session.close();
+  }
+  ownedSessions.clear();
+});
+
 describe('entity persistence contribution', () => {
   it('runs reviewed migrations in declaration order before schema validation', () => {
     const calls: string[] = [];
@@ -83,10 +97,10 @@ describe('entity persistence contribution', () => {
   });
 
   it('runs asynchronous migrations in order with normalized values', async () => {
-    const session = await createDatabaseAdapter({
+    const session = ownSession(await createDatabaseAdapter({
       type: 'sqlite',
       connectionString: ':memory:',
-    });
+    }));
     const calls: string[] = [];
     const contribution = createAsyncEntityPersistenceContribution({
       migrations: [
@@ -144,10 +158,10 @@ describe('entity persistence contribution', () => {
   });
 
   it('rolls back a failed asynchronous SQLite migration', async () => {
-    const session = await createDatabaseAdapter({
+    const session = ownSession(await createDatabaseAdapter({
       type: 'sqlite',
       connectionString: ':memory:',
-    });
+    }));
     const contribution = createAsyncEntityPersistenceContribution({
       migrations: [
         {

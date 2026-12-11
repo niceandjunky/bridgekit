@@ -16,19 +16,14 @@ const packageRoot = path.resolve(
   '..',
 );
 const repositoryRoot = path.resolve(packageRoot, '../..');
-const temporaryRoot = mkdtempSync(
-  path.join(tmpdir(), 'bridgekit-engine-consumer-'),
-);
+let temporaryRoot = '';
 const packageVersion = (
   JSON.parse(readFileSync(
     path.join(packageRoot, 'package.json'),
     'utf8',
   )) as { version: string }
 ).version;
-const packageArchive = path.join(
-  temporaryRoot,
-  `niceandjunky-bridgekit-engine-${packageVersion}.tgz`,
-);
+let packageArchive = '';
 const publicRuntimeExports = [
   'ActionDeliveryDriverRegistry',
   'ActionOperationContractError',
@@ -85,6 +80,13 @@ const publicRuntimeExports = [
 ];
 
 beforeAll(() => {
+  temporaryRoot = mkdtempSync(
+    path.join(tmpdir(), 'bridgekit-engine-consumer-'),
+  );
+  packageArchive = path.join(
+    temporaryRoot,
+    `niceandjunky-bridgekit-engine-${packageVersion}.tgz`,
+  );
   execFileSync('npm', [
     'pack',
     '--workspace',
@@ -411,7 +413,9 @@ beforeAll(() => {
 }, 180_000);
 
 afterAll(() => {
-  rmSync(temporaryRoot, { force: true, recursive: true });
+  if (temporaryRoot !== '') {
+    rmSync(temporaryRoot, { force: true, recursive: true });
+  }
 });
 
 describe('packed Engine package', () => {
