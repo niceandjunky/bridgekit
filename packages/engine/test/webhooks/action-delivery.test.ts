@@ -833,6 +833,33 @@ describe('ActionDelivery', () => {
       });
   });
 
+  it('records an invalid durable Action payload without external delivery', async () => {
+    const logger = new TARLogger();
+    const transactionId = addAction(logger);
+    db.prepare('UPDATE actions SET transformed_payload = ? WHERE transaction_id = ?')
+      .run('{invalid', transactionId);
+    let deliveries = 0;
+
+    await new ActionDelivery(db, {
+      appClient: new MockAppClient(),
+      operationRegistry,
+      deliver: async () => {
+        deliveries += 1;
+        return { status: 'success' };
+      },
+    }).processPending();
+
+    expect(deliveries).toBe(0);
+    expect(db.prepare(`
+      SELECT status, message
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      status: 'FAILED',
+      message: expect.stringContaining('CONTRACT: Action payload is invalid'),
+    });
+  });
+
   it('records an abandoned stale claim as ambiguous before later redelivery', async () => {
     const logger = new TARLogger();
     const transactionId = addAction(logger);

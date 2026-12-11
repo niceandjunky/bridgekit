@@ -55,6 +55,7 @@ export interface ClaimActionsInput {
   readonly staleBefore: string;
   readonly limit: number;
   readonly maxAttempts: number;
+  readonly excludeActionIds?: readonly string[];
 }
 
 export interface ClaimedAction {
@@ -63,6 +64,7 @@ export interface ClaimedAction {
   readonly actionIndex: number;
   readonly targetSystem: string;
   readonly transformedPayload: unknown;
+  readonly transformedPayloadError?: string;
   readonly idempotencyKey: string;
   readonly operation: ActionOperation | null;
   readonly targetId: string | null;
@@ -70,12 +72,18 @@ export interface ClaimedAction {
   readonly dependencyActionIndexes: readonly number[];
   readonly deliveryAttempt: number;
   readonly deliveryPhase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
+  readonly deliveryHttpStatus: number | null;
+  readonly deliveryExternalId: string | null;
+  readonly deliveryResponsePayload: unknown;
 }
 
 export interface RecordActionOutcomeInput {
   readonly action: ClaimedAction;
+  readonly maxAttempts?: number;
   readonly outcome: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
   readonly ambiguous?: boolean;
+  readonly phase?: 'DELIVERY' | 'MAPPING_PERSISTENCE';
+  readonly idempotencyKey?: string;
   readonly httpStatus: number | null;
   readonly responsePayload: unknown;
   readonly message?: string;
@@ -144,6 +152,8 @@ type EngineTarPersistence = {
 
 export interface EngineTarStorage {
   readonly tar: EngineTarPersistence;
+  isActionEligibleForDelivery(actionId: string): MaybePromise<boolean>;
+  updateDeliveryStatus(transactionId: string): MaybePromise<void>;
   claimWebhookDeduplication(
     sourceSystem: string,
     sourceId: string,
@@ -416,27 +426,51 @@ function claimActions(
   storage: EngineTarStorage,
   input: ClaimActionsInput,
 ): MaybePromise<ClaimedAction[]> {
+  const excluded = new Set(input.excludeActionIds ?? []);
   return chain(
-    storage.tar.listPendingActions(input.staleBefore, input.limit),
-    (candidates) => series(candidates, (candidate) => {
-      if (candidate.delivery_attempts >= input.maxAttempts) {
-        return chain(
-          storage.tar.markActionDeliveryExhausted(candidate),
-          () => undefined,
-        );
-      }
-      return chain(
-        storage.tar.claimAction(candidate.id, input.staleBefore),
-        (claimed) => claimed
-          ? chain(
-              storage.tar.loadAction(candidate.id),
-              (action) => action === undefined
-                ? undefined
-                : toClaimedAction(action),
-            )
-          : undefined,
-      );
-    }),
+    storage.tar.listPendingActions(
+      input.staleBefore,
+      input.limit + excluded.size,
+    ),
+    (candidates) => series(
+      candidates,
+      (candidate) => excluded.has(candidate.id)
+        ? undefined
+        : chain(
+            storage.isActionEligibleForDelivery(candidate.id),
+            (eligible) => {
+              if (!eligible) return undefined;
+              if (candidate.status === 'PROCESSING') {
+                return settleStaleAction(
+                  storage,
+                  candidate,
+                  input.maxAttempts,
+                );
+              }
+              if (candidate.delivery_attempts >= input.maxAttempts) {
+                return chain(
+                  storage.tar.markActionDeliveryExhausted(candidate),
+                  () => chain(
+                    storage.updateDeliveryStatus(candidate.transaction_id),
+                    () => undefined,
+                  ),
+                );
+              }
+              return chain(
+                storage.tar.claimAction(candidate.id, input.staleBefore),
+                (claimed) => claimed
+                  ? chain(
+                      storage.tar.loadAction(candidate.id),
+                      (action) => action === undefined
+                        ? undefined
+                        : toClaimedAction(action),
+                    )
+                  : undefined,
+              );
+            },
+          ),
+      input.limit,
+    ),
   );
 }
 
@@ -444,6 +478,13 @@ function recordActionOutcome(
   storage: EngineTarStorage,
   input: RecordActionOutcomeInput,
 ): MaybePromise<RecordedActionOutcome> {
+  const exhausted = input.outcome === 'RETRY_PENDING'
+    && input.maxAttempts !== undefined
+    && input.action.deliveryAttempt >= input.maxAttempts;
+  const outcome = exhausted ? 'FAILED' as const : input.outcome;
+  const message = exhausted
+    ? `ACTION_DELIVERY_ATTEMPTS_EXHAUSTED: ${input.message ?? 'retryable Action outcome'}`
+    : input.message;
   return chain(
     storage.tar.loadAction(input.action.actionId),
     (current) => {
@@ -458,16 +499,47 @@ function recordActionOutcome(
         );
       }
       return chain(
-        storage.tar.recordDeliveryAttempt(actionOutcomeRecord(input)),
+        storage.tar.recordDeliveryAttempt(actionOutcomeRecord({
+          ...input,
+          outcome,
+          message,
+        })),
         () => chain(
-          storage.tar.loadResult(
-            input.action.transactionId,
-            input.action.actionIndex,
+          storage.updateDeliveryStatus(input.action.transactionId),
+          () => chain(
+            storage.tar.loadResult(
+              input.action.transactionId,
+              input.action.actionIndex,
+            ),
+            (result) => recordedActionOutcome(input, result),
           ),
-          (result) => recordedActionOutcome(input, result),
         ),
       );
     },
+  );
+}
+
+function settleStaleAction(
+  storage: EngineTarStorage,
+  action: PendingAction,
+  maxAttempts: number,
+): MaybePromise<undefined> {
+  const claimed = toClaimedAction(action);
+  const ambiguous = claimed.deliveryPhase === 'DELIVERY';
+  const message = ambiguous
+    ? 'AMBIGUOUS: Action Delivery was interrupted after claiming the Action'
+    : 'MAPPING_PERSISTENCE: retry was interrupted before completion';
+  return chain(
+    recordActionOutcome(storage, {
+      action: claimed,
+      maxAttempts,
+      outcome: 'RETRY_PENDING',
+      ambiguous,
+      httpStatus: claimed.deliveryHttpStatus,
+      responsePayload: claimed.deliveryResponsePayload,
+      message,
+    }),
+    () => undefined,
   );
 }
 
@@ -479,13 +551,13 @@ function actionOutcomeRecord(
     transactionId: input.action.transactionId,
     actionIndex: input.action.actionIndex,
     attemptNumber: input.action.deliveryAttempt,
-    phase: input.action.deliveryPhase,
+    phase: input.phase ?? input.action.deliveryPhase,
     status: input.outcome,
     ambiguous: input.ambiguous,
     httpStatus: input.httpStatus,
     responsePayload: input.responsePayload,
     message: input.message,
-    idempotencyKey: input.action.idempotencyKey,
+    idempotencyKey: input.idempotencyKey ?? input.action.idempotencyKey,
     nextActionStatus: input.outcome === 'SUCCESS'
       ? 'SUCCESS' as const
       : input.outcome === 'FAILED'
@@ -515,32 +587,44 @@ function recordedActionOutcome(
 }
 
 function toClaimedAction(action: PendingAction): ClaimedAction {
+  const transformedPayload = parseClaimedJson(action.transformed_payload);
   return {
     actionId: action.id,
     transactionId: action.transaction_id,
     actionIndex: action.action_index,
     targetSystem: action.target_system,
-    transformedPayload: parseStoredJson(action.transformed_payload),
+    transformedPayload: transformedPayload.value,
+    ...(transformedPayload.error
+      ? { transformedPayloadError: transformedPayload.error }
+      : {}),
     idempotencyKey: action.idempotency_key,
     operation: action.operation ?? null,
     targetId: action.target_id,
-    mappingIntent: parseStoredJson(action.mapping_intent),
+    mappingIntent: parseClaimedJson(action.mapping_intent).value,
     dependencyActionIndexes: parseDependencyIndexes(
       action.dependency_action_indexes,
     ),
     deliveryAttempt: action.delivery_attempts,
     deliveryPhase: action.delivery_phase,
+    deliveryHttpStatus: action.delivery_http_status,
+    deliveryExternalId: action.delivery_external_id,
+    deliveryResponsePayload: parseClaimedJson(
+      action.delivery_response_payload,
+    ).value,
   };
 }
 
 function series<Item, Result>(
   items: readonly Item[],
   operation: (item: Item) => MaybePromise<Result | undefined>,
+  maximumResults = items.length,
 ): MaybePromise<Result[]> {
   const results: Result[] = [];
   let index = 0;
   const next = (): MaybePromise<Result[]> => {
-    if (index === items.length) return results;
+    if (index === items.length || results.length >= maximumResults) {
+      return results;
+    }
     const item = items[index];
     index += 1;
     return chain(operation(item), (result) => {
@@ -575,6 +659,21 @@ function isPromiseLike<Result>(
 
 function parseStoredJson(value: string | null): unknown {
   return value === null ? null : JSON.parse(value) as unknown;
+}
+
+function parseClaimedJson(value: string | null): {
+  value: unknown;
+  error?: string;
+} {
+  if (value === null) return { value: null };
+  try {
+    return { value: JSON.parse(value) as unknown };
+  } catch (error) {
+    return {
+      value,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 function parseDependencyIndexes(value: string | null): readonly number[] {

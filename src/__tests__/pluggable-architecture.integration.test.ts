@@ -687,9 +687,9 @@ describe('pluggable architecture integration', () => {
       TARLogger.prototype,
       'completeTriggerProcessing',
     );
-    const recordDeliveryAttempt = vi.spyOn(
+    const recordActionOutcome = vi.spyOn(
       TARLogger.prototype,
-      'recordDeliveryAttempt',
+      'recordActionOutcome',
     );
     const webhookHandler = createWebhookHandler(database);
     const event = cloudEvent('event-employee-42', {
@@ -853,7 +853,7 @@ describe('pluggable architecture integration', () => {
       completeTriggerProcessing.mock.invocationCallOrder[0],
     );
     expect(completeTriggerProcessing.mock.invocationCallOrder[0]).toBeLessThan(
-      recordDeliveryAttempt.mock.invocationCallOrder[0],
+      recordActionOutcome.mock.invocationCallOrder[0],
     );
 
     const updateResult = await webhookHandler.handleWebhook(

@@ -771,7 +771,7 @@ describe('runActionDeliveryWorker', () => {
 
   it('records a FAILED TAR state before rethrowing worker errors', async () => {
     initializeDatabase(testDbPath).close();
-    vi.spyOn(TARLogger.prototype, 'listPendingActions')
+    vi.spyOn(TARLogger.prototype, 'claimActions')
       .mockImplementation(() => {
         throw new Error('delivery worker dependency unavailable');
       });

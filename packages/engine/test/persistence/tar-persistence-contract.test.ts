@@ -181,6 +181,10 @@ describe('Engine TAR persistence contract', () => {
         transaction: (operation) => persistence.transaction((transaction) =>
           operation({
             tar: transaction.tar,
+            isActionEligibleForDelivery: (actionId) =>
+              transaction.sync.isActionEligibleForDelivery(actionId),
+            updateDeliveryStatus: (transactionId) =>
+              transaction.sync.updateDeliveryStatus(transactionId),
             claimWebhookDeduplication: async () => {
               throw new Error('dedup cache unavailable');
             },
@@ -338,6 +342,9 @@ describe('Engine TAR persistence contract', () => {
           dependencyActionIndexes: [],
           deliveryAttempt: 1,
           deliveryPhase: 'DELIVERY',
+          deliveryHttpStatus: null,
+          deliveryExternalId: null,
+          deliveryResponsePayload: null,
         }, {
           actionId: expect.any(String),
           transactionId,
@@ -351,6 +358,9 @@ describe('Engine TAR persistence contract', () => {
           dependencyActionIndexes: [],
           deliveryAttempt: 1,
           deliveryPhase: 'DELIVERY',
+          deliveryHttpStatus: null,
+          deliveryExternalId: null,
+          deliveryResponsePayload: null,
         }]);
       } finally {
         await persistence.close();
@@ -480,6 +490,72 @@ describe('Engine TAR persistence contract', () => {
   );
 
   it.each(allAppDatabaseCases())(
+    'keeps a newer generation blocked while its predecessor remains pending on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'generation-target',
+            transformedPayload: { generation: 1 },
+            operation: 'contract.update',
+          }, {
+            actionIndex: 1,
+            targetSystem: 'generation-target',
+            transformedPayload: { generation: 2 },
+            operation: 'contract.update',
+          }],
+        });
+        await persistence.execute(`
+          UPDATE actions
+          SET
+            desire_entity_id = ?,
+            desire_source_system_id = ?,
+            desire_source_external_id = ?,
+            desire_target_system_id = ?,
+            desire_generation = action_index + 1
+          WHERE transaction_id = ?
+        `, [
+          'entity-record',
+          'system-source',
+          'source-record',
+          'system-target',
+          transactionId,
+        ]);
+
+        await expect(tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toMatchObject([{
+          actionIndex: 0,
+          deliveryAttempt: 1,
+        }]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
     'records retry outcomes without changing Action identity on $driver',
     async (testCase) => {
       const persistence = await openTestAppPersistence(testCase);
@@ -547,6 +623,77 @@ describe('Engine TAR persistence contract', () => {
   );
 
   it.each(allAppDatabaseCases())(
+    'exhausts a retryable final outcome through the TAR seam on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'exhaustion-target',
+            transformedPayload: {},
+            operation: 'contract.create',
+          }],
+        });
+        const [firstClaim] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        });
+        await tar.recordActionOutcome({
+          action: firstClaim,
+          maxAttempts: 2,
+          outcome: 'RETRY_PENDING',
+          httpStatus: 503,
+          responsePayload: { attempt: 1 },
+          message: 'temporary failure',
+        });
+        const [finalClaim] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        });
+
+        await expect(tar.recordActionOutcome({
+          action: finalClaim,
+          maxAttempts: 2,
+          outcome: 'RETRY_PENDING',
+          httpStatus: 503,
+          responsePayload: { attempt: 2 },
+          message: 'temporary failure',
+        })).resolves.toMatchObject({
+          attemptNumber: 2,
+          status: 'FAILED',
+        });
+        await expect(tar.claimActions({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
     'reclaims stale Actions and exhausts delivery attempts on $driver',
     async (testCase) => {
       const persistence = await openTestAppPersistence(testCase);
@@ -582,8 +729,13 @@ describe('Engine TAR persistence contract', () => {
           limit: 10,
           maxAttempts: 2,
         });
-        const [secondClaim] = await tar.claimActions({
+        await expect(tar.claimActions({
           staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        })).resolves.toEqual([]);
+        const [secondClaim] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
           limit: 10,
           maxAttempts: 2,
         });
@@ -749,6 +901,9 @@ describe('Engine TAR persistence contract', () => {
           ...deliveryClaim,
           deliveryAttempt: 2,
           deliveryPhase: 'MAPPING_PERSISTENCE',
+          deliveryHttpStatus: 201,
+          deliveryExternalId: 'record-1',
+          deliveryResponsePayload: { externalId: 'record-1' },
         });
 
         await expect(tar.recordActionOutcome({
