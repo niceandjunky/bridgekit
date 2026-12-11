@@ -36,38 +36,66 @@ describe('Engine TAR ownership', () => {
     );
   });
 
-  it('keeps shared TAR lifecycle semantics out of runtime and Dialect code', () => {
-    const ownershipRoots = [
+  it('prevents callers from composing the TAR lifecycle from storage primitives', () => {
+    const callerRoots = [
       'src/webhooks',
       'src/workers',
-      'src/persistence/mysql-app-persistence-execution.ts',
-      'src/persistence/postgres-app-persistence-execution.ts',
-      'src/persistence/sqlite-tar-repository.ts',
+      'src/engine-runtime.ts',
       path.join(repositoryRoot, 'src'),
       path.join(repositoryRoot, 'apps'),
     ];
-    const semanticCalls = [
-      /\.tar\.logActionSet\(/u,
-      /\.tar\.markActionDeliveryExhausted\(/u,
+    const lowLevelTarMutations = [
+      /\.(?:tar\.)?(?:logTrigger|logAction|logResult)\(/u,
+      /\.(?:tar\.)?(?:recordDeliveryAttempt|updateActionStatus)\(/u,
+      /\.(?:tar\.)?(?:claimTrigger|claimAction|updateTriggerStatus)\(/u,
+      /acceptWebhookTrigger\(/u,
       /new TARLogger\(/u,
-      /\.acceptWebhookTrigger\(/u,
     ];
 
-    for (const root of ownershipRoots) {
-      const rootPath = path.isAbsolute(root)
-        ? root
-        : path.join(packageRoot, root);
-      const files = existsSync(rootPath)
-        && !rootPath.endsWith('.ts')
-        ? sourceFiles(rootPath)
-        : [rootPath];
-      for (const file of files) {
-        const source = readFileSync(file, 'utf8');
-        for (const semanticCall of semanticCalls) {
-          expect(source, path.relative(packageRoot, file))
-            .not.toMatch(semanticCall);
-        }
-      }
-    }
+    assertSourceFilesReject(
+      callerRoots,
+      lowLevelTarMutations,
+    );
+  });
+
+  it('keeps Dialect adapters free of shared lifecycle policy', () => {
+    const dialectRoots = [
+      'src/persistence/mysql-app-persistence-execution.ts',
+      'src/persistence/postgres-app-persistence-execution.ts',
+      'src/persistence/remote-app-persistence-execution-contract.ts',
+      'src/persistence/remote-app-persistence.ts',
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-tar-repository.ts',
+    ];
+    const sharedLifecyclePolicy = [
+      /logActionSet\(/u,
+      /markActionDeliveryExhausted\(/u,
+      /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED/u,
+      /acceptWebhookTrigger\(/u,
+    ];
+
+    assertSourceFilesReject(dialectRoots, sharedLifecyclePolicy);
   });
 });
+
+function assertSourceFilesReject(
+  roots: readonly string[],
+  rejectedPatterns: readonly RegExp[],
+): void {
+  for (const root of roots) {
+    const rootPath = path.isAbsolute(root)
+      ? root
+      : path.join(packageRoot, root);
+    const files = existsSync(rootPath)
+      && !rootPath.endsWith('.ts')
+      ? sourceFiles(rootPath)
+      : [rootPath];
+    for (const file of files) {
+      const source = readFileSync(file, 'utf8');
+      for (const rejectedPattern of rejectedPatterns) {
+        expect(source, path.relative(repositoryRoot, file))
+          .not.toMatch(rejectedPattern);
+      }
+    }
+  }
+}
