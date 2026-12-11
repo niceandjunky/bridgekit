@@ -10,7 +10,6 @@ import {
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
   TriggerLogError,
-  WebhookDeduplicationCacheError,
   type AsyncAppPersistence,
   type AsyncAppPersistenceSession,
   type AsyncAppPersistenceTransaction,
@@ -19,6 +18,8 @@ import {
   type SyncObservability,
   type TarPersistence,
 } from './app-persistence-contract.js';
+import { createAsyncEngineTar } from './engine-tar.js';
+import type { AsyncEngineTar } from './engine-tar.js';
 import {
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,
@@ -41,6 +42,7 @@ export type { RemoteAppPersistenceDialect } from
 
 abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
+  public readonly engineTar: AsyncEngineTar;
   public abstract readonly tar: AsyncPersistenceModule<TarPersistence>;
   protected abstract readonly execution: RemoteAppPersistenceExecution;
   protected abstract readonly executionHost:
@@ -58,6 +60,12 @@ abstract class RemotePersistenceOperations {
       transaction: AsyncAppPersistenceTransaction,
     ) => Promise<Result>,
   ): Promise<Result>;
+
+  protected constructor() {
+    this.engineTar = createAsyncEngineTar({
+      transaction: (operation) => this.atomic(operation),
+    });
+  }
 
   public async resolveCanonicalIdentity(
     entityId: string,
@@ -188,27 +196,13 @@ abstract class RemotePersistenceOperations {
     sourceId: string,
     rawPayload: unknown,
   ): Promise<boolean> {
-    return this.atomic(async (transaction) => {
-      const accepted = await transaction.tar.logTrigger(
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
-      );
-      if (!accepted) {
-        return false;
-      }
-      try {
-        await transaction.cacheEvent(sourceSystem, sourceId);
-      } catch (error) {
-        throw new WebhookDeduplicationCacheError(
-          error instanceof Error ? error.message : String(error),
-          { cause: error },
-        );
-      }
-      return true;
-    });
+    return this.engineTar.acceptWebhook({
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    }).then(({ outcome }) => outcome === 'ACCEPTED');
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {

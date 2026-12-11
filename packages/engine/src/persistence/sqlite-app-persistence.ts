@@ -168,8 +168,13 @@ import type {
   TarPersistence,
 } from './app-persistence-contract.js';
 import {
-  WebhookDeduplicationCacheError,
-} from './app-persistence-contract.js';
+  createAsyncEngineTar,
+  createSyncEngineTar,
+} from './engine-tar.js';
+import type {
+  AsyncEngineTar,
+  SyncEngineTar,
+} from './engine-tar.js';
 
 export type {
   ActionDefinition,
@@ -3452,6 +3457,18 @@ implements AsyncAppPersistenceTransaction {
     this.sync = asAsyncPersistenceModule(persistence.sync);
   }
 
+  public get engineTar(): AsyncEngineTar {
+    return createAsyncEngineTar({
+      transaction: (operation) => this.runEngineTarTransaction(operation),
+    });
+  }
+
+  protected runEngineTarTransaction<Result>(
+    operation: (storage: SessionAppPersistenceOperations) => Promise<Result>,
+  ): Promise<Result> {
+    return asyncPersistenceOperation(() => operation(this));
+  }
+
   public execute<
     Row extends Record<string, unknown> = Record<string, unknown>,
   >(
@@ -3579,14 +3596,13 @@ implements AsyncAppPersistenceTransaction {
     sourceId: string,
     rawPayload: unknown,
   ): Promise<boolean> {
-    return asyncPersistenceOperation(() =>
-      this.persistence.acceptWebhookTrigger(
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
-      ));
+    return this.engineTar.acceptWebhook({
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    }).then(({ outcome }) => outcome === 'ACCEPTED');
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
@@ -3628,6 +3644,18 @@ class SessionAppPersistence
 
   public get open(): boolean {
     return !this.#closed && this.sessionPersistence.open;
+  }
+
+  protected runEngineTarTransaction<Result>(
+    operation: (storage: SessionAppPersistenceOperations) => Promise<Result>,
+  ): Promise<Result> {
+    return this.transactionSession.transaction((transaction) => {
+      const operations = new SessionAppPersistenceOperations(
+        this.sessionPersistence,
+        transaction,
+      );
+      return operation(operations);
+    });
   }
 
   public transaction<Result>(
@@ -3818,6 +3846,7 @@ function asyncPersistenceOperation<Result>(
 
 class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly driver = 'sqlite';
+  public readonly engineTar: SyncEngineTar;
   public readonly tar: TarPersistence;
   public readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
   public readonly syncContext: SyncPersistenceContributionContext;
@@ -3914,6 +3943,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           error,
         ),
     };
+    this.engineTar = createSyncEngineTar({
+      transaction: (operation) =>
+        this.database.transaction(() => operation(this))(),
+    });
     this.sync = new SqliteSyncPersistenceModule(
       database,
       this,
@@ -4143,27 +4176,14 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     sourceId: string,
     rawPayload: unknown,
   ): boolean {
-    return this.database.transaction(() => {
-      const accepted = this.tar.logTrigger(
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
-      );
-      if (!accepted) {
-        return false;
-      }
-      try {
-        this.cacheEvent(sourceSystem, sourceId);
-      } catch (error) {
-        throw new WebhookDeduplicationCacheError(
-          error instanceof Error ? error.message : String(error),
-          { cause: error },
-        );
-      }
-      return true;
-    })();
+    const result = this.engineTar.acceptWebhook({
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    });
+    return result.outcome === 'ACCEPTED';
   }
 
   public deleteExpiredRecords(retentionDays: number): number {

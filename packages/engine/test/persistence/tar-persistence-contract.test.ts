@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { initializeDatabase } from '../../src/persistence/database.js';
+import {
+  allAppDatabaseCases,
+  openTestAppPersistence,
+} from '../support/live-app-database.js';
+
+describe('Engine TAR persistence contract', () => {
+  it.each(allAppDatabaseCases())(
+    'atomically accepts and deduplicates webhooks on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const sourceId = randomUUID();
+
+      try {
+        await expect(tar.acceptWebhook({
+          transactionId: randomUUID(),
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId,
+          rawPayload: { phase: 'accepted' },
+        })).resolves.toEqual({ outcome: 'ACCEPTED' });
+
+        await expect(tar.acceptWebhook({
+          transactionId: randomUUID(),
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId,
+          rawPayload: { phase: 'duplicate' },
+        })).resolves.toEqual({ outcome: 'DUPLICATE' });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'accepts only one concurrent duplicate on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const sourceId = randomUUID();
+
+      try {
+        const outcomes = await Promise.all([
+          tar.acceptWebhook({
+            transactionId: randomUUID(),
+            sourceSystem: 'contract-source',
+            eventType: 'contract.created',
+            sourceId,
+            rawPayload: { competitor: 1 },
+          }),
+          tar.acceptWebhook({
+            transactionId: randomUUID(),
+            sourceSystem: 'contract-source',
+            eventType: 'contract.created',
+            sourceId,
+            rawPayload: { competitor: 2 },
+          }),
+        ]);
+
+        expect(outcomes.filter(({ outcome }) => outcome === 'ACCEPTED'))
+          .toHaveLength(1);
+        expect(outcomes.filter(({ outcome }) => outcome === 'DUPLICATE'))
+          .toHaveLength(1);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'claims each pending Trigger once on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: { phase: 'claimed' },
+        });
+
+        await expect(tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([{
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          rawPayload: { phase: 'claimed' },
+          processingAttempt: 1,
+        }]);
+
+        await expect(tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'completes a zero-Action Trigger on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: { phase: 'zero-actions' },
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [],
+        });
+
+        await expect(tar.claimTriggers({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'commits a complete Action set with stable claims on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const transactionId = `action-set-${randomUUID()}`;
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'first-target',
+            transformedPayload: { record: 'first' },
+            operation: 'contract.create',
+          }, {
+            actionIndex: 1,
+            targetSystem: 'second-target',
+            transformedPayload: { record: 'second' },
+            operation: 'contract.update',
+          }],
+        });
+
+        await expect(tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([{
+          actionId: expect.any(String),
+          transactionId,
+          actionIndex: 0,
+          targetSystem: 'first-target',
+          transformedPayload: { record: 'first' },
+          idempotencyKey: `${transactionId}#0#action`,
+          operation: 'contract.create',
+          targetId: null,
+          mappingIntent: null,
+          dependencyActionIndexes: [],
+          deliveryAttempt: 1,
+          deliveryPhase: 'DELIVERY',
+        }, {
+          actionId: expect.any(String),
+          transactionId,
+          actionIndex: 1,
+          targetSystem: 'second-target',
+          transformedPayload: { record: 'second' },
+          idempotencyKey: `${transactionId}#1#action`,
+          operation: 'contract.update',
+          targetId: null,
+          mappingIntent: null,
+          dependencyActionIndexes: [],
+          deliveryAttempt: 1,
+          deliveryPhase: 'DELIVERY',
+        }]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'rolls back the complete Action set on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+
+        await expect(tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'first-target',
+            transformedPayload: { inserted: true },
+            operation: 'contract.create',
+          }, {
+            actionIndex: 1,
+            targetSystem: 'second-target',
+            transformedPayload: 1n,
+            operation: 'contract.create',
+          }],
+        })).rejects.toThrow();
+
+        await expect(tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'blocks dependent Actions until prerequisites succeed on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'prerequisite',
+            transformedPayload: { step: 1 },
+            operation: 'contract.create',
+          }, {
+            actionIndex: 1,
+            targetSystem: 'dependent',
+            transformedPayload: { step: 2 },
+            operation: 'contract.create',
+            dependencyActionIndexes: [0],
+          }],
+        });
+
+        const [prerequisite] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        expect(prerequisite.actionIndex).toBe(0);
+
+        await tar.recordActionOutcome({
+          action: prerequisite,
+          outcome: 'SUCCESS',
+          httpStatus: 201,
+          responsePayload: { created: true },
+          deliveryCompleted: {
+            at: '2026-12-11T00:00:00.000Z',
+            httpStatus: 201,
+            responsePayload: { created: true },
+            externalId: 'record-1',
+          },
+        });
+
+        const [dependent] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        expect(dependent.actionIndex).toBe(1);
+        expect(dependent.dependencyActionIndexes).toEqual([0]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'records retry outcomes without changing Action identity on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const transactionId = `retry-${randomUUID()}`;
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'retry-target',
+            transformedPayload: { record: 'retry' },
+            operation: 'contract.create',
+          }],
+        });
+        const [firstClaim] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+
+        await expect(tar.recordActionOutcome({
+          action: firstClaim,
+          outcome: 'RETRY_PENDING',
+          httpStatus: 503,
+          responsePayload: { retry: true },
+          message: 'temporary failure',
+          ambiguous: true,
+        })).resolves.toEqual({
+          actionId: firstClaim.actionId,
+          transactionId,
+          actionIndex: 0,
+          attemptNumber: 1,
+          status: 'RETRY_PENDING',
+          httpStatus: 503,
+          responsePayload: { retry: true },
+        });
+
+        await expect(tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([{
+          ...firstClaim,
+          deliveryAttempt: 2,
+        }]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'reclaims stale Actions and exhausts delivery attempts on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'retry-target',
+            transformedPayload: {},
+            operation: 'contract.create',
+          }],
+        });
+
+        const [firstClaim] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        });
+        const [secondClaim] = await tar.claimActions({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        });
+        expect(secondClaim.deliveryAttempt).toBe(2);
+
+        await expect(tar.claimActions({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        })).resolves.toEqual([]);
+        expect(secondClaim.actionId).toBe(firstClaim.actionId);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'reclaims stale Triggers and enforces processing exhaustion on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = persistence.engineTar;
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        const [firstClaim] = await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        });
+        const [secondClaim] = await tar.claimTriggers({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        });
+        expect(firstClaim.processingAttempt).toBe(1);
+        expect(secondClaim.processingAttempt).toBe(2);
+
+        await expect(tar.claimTriggers({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 2,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it('preserves the synchronous SQLite compatibility adapter', () => {
+    const persistence = initializeDatabase(':memory:');
+
+    try {
+      const result = persistence.acceptWebhookTrigger(
+        randomUUID(),
+        'contract-source',
+        'contract.created',
+        randomUUID(),
+        {},
+      );
+
+      expect(result).toBe(true);
+      expect(result).not.toBeInstanceOf(Promise);
+    } finally {
+      persistence.close();
+    }
+  });
+});
