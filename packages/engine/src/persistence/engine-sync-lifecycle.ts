@@ -26,6 +26,16 @@ type SyncBootstrapPhase = SyncPersistenceBootstrapInspection['phase'];
 type ManualRunRejectionReason =
   Extract<ManualSyncRunRequest, { accepted: false }>['reason'];
 
+export interface EngineSyncBootstrapReviewAttribution {
+  readonly reviewer: string;
+  readonly reason: string;
+}
+
+export interface EngineSyncBootstrapSnapshotEvidence {
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+}
+
 export interface EngineSyncScheduleIntent {
   readonly bootstrapWasEnabled: boolean | null;
   readonly enabled: boolean;
@@ -116,12 +126,11 @@ export function assertEngineSyncBootstrapPhase(
 
 export function assertEngineSyncBootstrapEvidence(
   inspection: SyncPersistenceBootstrapInspection,
-  sourceSnapshotId: string,
-  targetSnapshotId: string,
+  evidence: EngineSyncBootstrapSnapshotEvidence,
 ): void {
   if (
-    inspection.sourceSnapshotId !== sourceSnapshotId ||
-    inspection.targetSnapshotId !== targetSnapshotId
+    inspection.sourceSnapshotId !== evidence.sourcePollingRunId ||
+    inspection.targetSnapshotId !== evidence.targetPollingRunId
   ) {
     throw new SyncPersistenceCommandError(
       'STALE_EVIDENCE',
@@ -145,19 +154,14 @@ export function assertEngineSyncBootstrapCurrent(
 
 export function assertEngineSyncBootstrapReviewable(
   inspection: SyncPersistenceBootstrapInspection,
-  sourceSnapshotId: string,
-  targetSnapshotId: string,
+  evidence: EngineSyncBootstrapSnapshotEvidence,
 ): void {
   assertEngineSyncBootstrapPhase(
     inspection,
     ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
     'reviewed',
   );
-  assertEngineSyncBootstrapEvidence(
-    inspection,
-    sourceSnapshotId,
-    targetSnapshotId,
-  );
+  assertEngineSyncBootstrapEvidence(inspection, evidence);
 }
 
 export function assertEngineSyncBootstrapReport(
@@ -211,14 +215,10 @@ export function assertEngineSyncBootstrapRefreshEvidence(
 }
 
 export function normalizeEngineSyncBootstrapReview(
-  reviewer: string,
-  reason: string,
-): {
-  reviewer: string;
-  reason: string;
-} {
-  const normalizedReviewer = reviewer.trim();
-  const normalizedReason = reason.trim();
+  attribution: EngineSyncBootstrapReviewAttribution,
+): EngineSyncBootstrapReviewAttribution {
+  const normalizedReviewer = attribution.reviewer.trim();
+  const normalizedReason = attribution.reason.trim();
   if (normalizedReviewer.length === 0 || normalizedReason.length === 0) {
     throw new Error('Bootstrap review requires a reviewer and reason');
   }
@@ -228,17 +228,17 @@ export function normalizeEngineSyncBootstrapReview(
   };
 }
 
-export function evaluateEngineSyncBootstrapActivation(input: {
-  readonly inspection: SyncPersistenceBootstrapInspection;
-  readonly sourcePollingRunId: string;
-  readonly targetPollingRunId: string;
-  readonly reviewer: string;
-  readonly reason: string;
-  readonly maximumSnapshotAgeMs: number;
-  readonly now?: Date;
-  readonly latestBootstrapRunId: string | undefined;
-  readonly pollingCompletedAt: readonly (string | Date | null)[];
-}): {
+export function evaluateEngineSyncBootstrapActivation(input:
+  & EngineSyncBootstrapReviewAttribution
+  & EngineSyncBootstrapSnapshotEvidence
+  & {
+    readonly inspection: SyncPersistenceBootstrapInspection;
+    readonly maximumSnapshotAgeMs: number;
+    readonly now?: Date;
+    readonly latestBootstrapRunId: string | undefined;
+    readonly pollingCompletedAt: readonly (string | Date | null)[];
+  },
+): {
   readonly reviewer: string;
   readonly reason: string;
   readonly now: Date;
@@ -248,11 +248,7 @@ export function evaluateEngineSyncBootstrapActivation(input: {
     ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
     'activated',
   );
-  assertEngineSyncBootstrapEvidence(
-    input.inspection,
-    input.sourcePollingRunId,
-    input.targetPollingRunId,
-  );
+  assertEngineSyncBootstrapEvidence(input.inspection, input);
   if (input.inspection.reviewCounts.open !== 0) {
     throw new SyncPersistenceCommandError(
       'UNRESOLVED_REVIEW',
@@ -271,23 +267,21 @@ export function evaluateEngineSyncBootstrapActivation(input: {
   });
 }
 
-export function evaluateEngineSyncBootstrapActivationFreshness(input: {
-  readonly bootstrapRunId: string;
-  readonly reviewer: string;
-  readonly reason: string;
-  readonly maximumSnapshotAgeMs: number;
-  readonly now?: Date;
-  readonly latestBootstrapRunId: string | undefined;
-  readonly pollingCompletedAt: readonly (string | Date | null)[];
-}): {
+export function evaluateEngineSyncBootstrapActivationFreshness(input:
+  & EngineSyncBootstrapReviewAttribution
+  & {
+    readonly bootstrapRunId: string;
+    readonly maximumSnapshotAgeMs: number;
+    readonly now?: Date;
+    readonly latestBootstrapRunId: string | undefined;
+    readonly pollingCompletedAt: readonly (string | Date | null)[];
+  },
+): {
   readonly reviewer: string;
   readonly reason: string;
   readonly now: Date;
 } {
-  const review = normalizeEngineSyncBootstrapReview(
-    input.reviewer,
-    input.reason,
-  );
+  const review = normalizeEngineSyncBootstrapReview(input);
   const now = input.now ?? new Date();
   if (
     !Number.isFinite(input.maximumSnapshotAgeMs) ||
@@ -321,10 +315,33 @@ export function evaluateEngineSyncBootstrapActivationFreshness(input: {
   return { ...review, now };
 }
 
-export function planEngineSyncBootstrapProposalAcceptance(
-  input: BootstrapProposalAcceptanceContext,
-): BootstrapProposalAcceptancePlan {
-  return planBootstrapProposalAcceptance(input);
+export function planEngineSyncBootstrapProposalAcceptance(input:
+  & Omit<
+    BootstrapProposalAcceptanceContext,
+    'reviewer' | 'reason' | 'acceptedAt'
+  >
+  & EngineSyncBootstrapReviewAttribution
+  & { readonly now?: Date }
+): {
+  readonly plan: BootstrapProposalAcceptancePlan;
+  readonly reviewer: string;
+  readonly reason: string;
+  readonly acceptedAt: string;
+  readonly acceptedDate: Date;
+} {
+  const attribution = normalizeEngineSyncBootstrapReview(input);
+  const acceptedDate = input.now ?? new Date();
+  const acceptedAt = acceptedDate.toISOString();
+  return {
+    plan: planBootstrapProposalAcceptance({
+      ...input,
+      ...attribution,
+      acceptedAt,
+    }),
+    ...attribution,
+    acceptedAt,
+    acceptedDate,
+  };
 }
 
 export function assertEngineSyncOccurrenceTransition(input: {

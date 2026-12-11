@@ -2094,8 +2094,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         );
         assertEngineSyncBootstrapReviewable(
           inspection,
-          command.expectedSourcePollingRunId,
-          command.expectedTargetPollingRunId,
+          {
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          },
         );
         this.#persistence.resolveSyncBootstrapPairing(
           {
@@ -2131,8 +2133,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         );
         assertEngineSyncBootstrapReviewable(
           inspection,
-          command.expectedSourcePollingRunId,
-          command.expectedTargetPollingRunId,
+          {
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          },
         );
         this.#persistence.classifySyncBootstrapTargetOnly({
           bootstrapRunId: command.bootstrapRunId,
@@ -2163,8 +2167,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         );
         assertEngineSyncBootstrapReviewable(
           inspection,
-          command.expectedSourcePollingRunId,
-          command.expectedTargetPollingRunId,
+          {
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          },
         );
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
@@ -2177,11 +2183,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               'has no target system',
           );
         }
-        const { reviewer, reason } = normalizeEngineSyncBootstrapReview(
-          command.reviewer,
-          command.reason,
-        );
-        const acceptedAt = (command.now ?? new Date()).toISOString();
         const outcomes = this.#database.prepare(`
           SELECT system_id, external_id, outcome, reason,
                  candidate_ids, evidence, proposal
@@ -2202,15 +2203,20 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           outcomes,
           reviewCases,
         });
-        const plan = planEngineSyncBootstrapProposalAcceptance({
+        const {
+          plan,
+          reviewer,
+          reason,
+          acceptedAt,
+        } = planEngineSyncBootstrapProposalAcceptance({
           ...evidence,
           sourceSystemId: inspection.sourceSystemId,
           targetSystemId: inspection.targetSystemId,
           sourcePollingRunId: command.expectedSourcePollingRunId,
           targetPollingRunId: command.expectedTargetPollingRunId,
-          reviewer,
-          reason,
-          acceptedAt,
+          reviewer: command.reviewer,
+          reason: command.reason,
+          now: command.now,
         });
         const casesByRecord = new Map(
           reviewCases.map((reviewCase) => [
@@ -2346,8 +2352,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         );
         assertEngineSyncBootstrapEvidence(
           inspection,
-          command.expectedSourcePollingRunId,
-          command.expectedTargetPollingRunId,
+          {
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+          },
         );
         if (inspection.reviewCounts.open !== 0) {
           throw new SyncPersistenceCommandError(
@@ -5266,10 +5274,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     input: ApproveBootstrapMappingInput,
     decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
   ): BootstrapMappingDecisionResult {
-    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(
-      input.reviewer,
-      input.reason,
-    );
+    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(input);
 
     return this.database.transaction(() => {
       const run = this.getReviewableBootstrapRun(input);
@@ -5434,10 +5439,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public classifySyncBootstrapTargetOnly(
     input: ClassifyBootstrapTargetOnlyInput,
   ): void {
-    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(
-      input.reviewer,
-      input.reason,
-    );
+    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(input);
     if (input.classification !== 'UNMANAGED') {
       throw new Error(
         'Bootstrap target-only classification requires UNMANAGED',

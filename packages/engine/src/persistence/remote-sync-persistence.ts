@@ -1411,8 +1411,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncBootstrapProposalAcceptanceResult> {
     assertEngineSyncBootstrapReviewable(
       inspection,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
+      {
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+      },
     );
     if (inspection.targetSystemId === undefined) {
       throw new SyncPersistenceCommandError(
@@ -1420,12 +1422,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         `Sync Bootstrap run ${inspection.bootstrapRunId} has no target system`,
       );
     }
-    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(
-      command.reviewer,
-      command.reason,
-    );
-    const acceptedDate = command.now ?? new Date();
-    const acceptedAt = acceptedDate.toISOString();
     const outcomes = await selectAll<BootstrapProposalOutcomeRow>(
       database,
       remoteSyncStatements.selectBootstrapProposalOutcomesForUpdate,
@@ -1440,15 +1436,21 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       outcomes,
       reviewCases,
     });
-    const plan = planEngineSyncBootstrapProposalAcceptance({
+    const {
+      plan,
+      reviewer,
+      reason,
+      acceptedAt,
+      acceptedDate,
+    } = planEngineSyncBootstrapProposalAcceptance({
       ...evidence,
       sourceSystemId: inspection.sourceSystemId,
       targetSystemId: inspection.targetSystemId,
       sourcePollingRunId: command.expectedSourcePollingRunId,
       targetPollingRunId: command.expectedTargetPollingRunId,
-      reviewer,
-      reason,
-      acceptedAt,
+      reviewer: command.reviewer,
+      reason: command.reason,
+      now: command.now,
     });
     const casesByRecord = new Map(
       reviewCases.map((reviewCase) => [
@@ -1553,13 +1555,13 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<void> {
     assertEngineSyncBootstrapReviewable(
       inspection,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
+      {
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+      },
     );
-    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(
-      command.reviewer,
-      command.reason,
-    );
+    const { reviewer, reason } =
+      normalizeEngineSyncBootstrapReview(command);
     const rows = await selectAll<{
       id: string;
       system_id: string;
@@ -1713,13 +1715,13 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<void> {
     assertEngineSyncBootstrapReviewable(
       inspection,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
+      {
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+      },
     );
-    const { reviewer, reason } = normalizeEngineSyncBootstrapReview(
-      command.reviewer,
-      command.reason,
-    );
+    const { reviewer, reason } =
+      normalizeEngineSyncBootstrapReview(command);
     const review = await selectOne<{
       id: string;
       proposal: string | Record<string, unknown>;
@@ -1789,8 +1791,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     );
     assertEngineSyncBootstrapEvidence(
       inspection,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
+      {
+        sourcePollingRunId: command.expectedSourcePollingRunId,
+        targetPollingRunId: command.expectedTargetPollingRunId,
+      },
     );
     if (inspection.reviewCounts.open !== 0) {
       throw new SyncPersistenceCommandError(
