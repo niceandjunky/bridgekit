@@ -3794,7 +3794,7 @@ class SqliteAsyncAppPersistenceSession
       return operation(active);
     }
     return this.enqueueTransaction(async () => {
-      this.persistence.exec('BEGIN');
+      this.persistence.exec('BEGIN IMMEDIATE');
       const transaction: AsyncEntityPersistenceSession = {
         dialect: this.dialect,
         execute: async (sql, parameters = []) =>
