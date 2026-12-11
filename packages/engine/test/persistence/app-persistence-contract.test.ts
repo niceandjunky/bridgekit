@@ -1656,8 +1656,8 @@ describe.each(liveAppDatabaseCases())(
               [entityId],
             );
             await persistence.execute(
-              'DELETE FROM systems WHERE id IN (?, ?)',
-              [sourceSystemId, targetSystemId],
+              'DELETE FROM systems WHERE id = ?',
+              [sourceSystemId],
             );
             await persistence.execute(
               'DELETE FROM entities WHERE id = ?',
