@@ -30,9 +30,9 @@ const liveConnections = {
 export function liveAppDatabaseUnavailableMessage(): string {
   return [
     'UNCONFIGURED: live Sync contract requires a server database.',
-    'Configure TEST_POSTGRES_CONNECTION, TEST_MYSQL_CONNECTION, or ' +
-      'TEST_MARIADB_CONNECTION.',
-    'Run: node scripts/test-database-matrix.ts ' +
+    'Configure a TEST_*_CONNECTION variable for a direct Vitest run, or',
+    'Run: DATABASE_MATRIX_CONNECTION=<connection> ' +
+      'node scripts/test-database-matrix.ts ' +
       '<postgres|mysql|mariadb>',
     'Required CI evidence: .github/workflows/database-contract.yml',
   ].join('\n');

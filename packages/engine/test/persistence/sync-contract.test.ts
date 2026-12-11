@@ -14,7 +14,7 @@ import {
 const liveCases = liveAppDatabaseCases();
 
 if (liveCases.length === 0) {
-  console.warn(liveAppDatabaseUnavailableMessage());
+  process.stderr.write(`${liveAppDatabaseUnavailableMessage()}\n`);
   describe('live Sync contract', () => {
     it.skip('UNCONFIGURED: requires a configured server database', () => {});
   });

@@ -16,8 +16,8 @@ describe('database matrix runner', () => {
     ['blank', '   '],
   ] as const)(
     'reports %s local Sync contract evidence as unavailable',
-    (_state, connection) => {
-    const environment = { ...process.env, NO_COLOR: '1' };
+    (_connectionState, connection) => {
+      const environment = { ...process.env, NO_COLOR: '1' };
       for (const variable of [
         'TEST_POSTGRES_CONNECTION',
         'TEST_MYSQL_CONNECTION',
@@ -33,7 +33,6 @@ describe('database matrix runner', () => {
       const result = spawnSync('npx', [
         'vitest',
         'run',
-        '--reporter=verbose',
         'packages/engine/test/persistence/sync-contract.test.ts',
       ], {
         cwd: repositoryRoot,
@@ -47,6 +46,7 @@ describe('database matrix runner', () => {
         'UNCONFIGURED: live Sync contract requires a server database',
       );
       expect(output).toContain(
+        'DATABASE_MATRIX_CONNECTION=<connection> ' +
         'node scripts/test-database-matrix.ts ' +
         '<postgres|mysql|mariadb>',
       );
