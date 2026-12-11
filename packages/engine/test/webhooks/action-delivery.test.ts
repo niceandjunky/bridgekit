@@ -53,6 +53,9 @@ import {
   createFixtureBootstrapActivationContribution,
   runFixtureBootstrap,
 } from '../support/fixture-bootstrap.js';
+import {
+  createOwnedResourceTracker,
+} from '../support/owned-resource-tracker.js';
 
 describe('ActionDelivery', () => {
   let db: DatabaseConnection;
@@ -619,13 +622,14 @@ describe('ActionDelivery', () => {
       path.join(os.tmpdir(), 'bridgekit-action-delivery-'),
     );
     const connectionString = path.join(directory, 'destination.db');
+    const ownedResources = createOwnedResourceTracker();
     let destinationDb: Database.Database | undefined;
     let databaseSession:
       Awaited<ReturnType<typeof createDatabaseAdapter>> | undefined;
     let resultDb: Database.Database | undefined;
 
     try {
-      destinationDb = new Database(connectionString);
+      destinationDb = ownedResources.own(new Database(connectionString));
       destinationDb.exec(`
         CREATE TABLE profiles (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -649,10 +653,10 @@ describe('ActionDelivery', () => {
           email: 'avery@example.test',
         },
       });
-      databaseSession = await createDatabaseAdapter({
+      databaseSession = ownedResources.own(await createDatabaseAdapter({
         type: 'sqlite',
         connectionString,
-      });
+      }));
       await new ActionDelivery(db, {
         appClient: new MockAppClient(),
         operationRegistry,
@@ -670,7 +674,7 @@ describe('ActionDelivery', () => {
         ),
       }).processPending();
 
-      resultDb = new Database(connectionString);
+      resultDb = ownedResources.own(new Database(connectionString));
       const destinationResult = resultDb
         .prepare('SELECT id, recordKey FROM profiles')
         .get();
@@ -686,10 +690,11 @@ describe('ActionDelivery', () => {
         message: null,
       });
     } finally {
-      resultDb?.close();
-      destinationDb?.close();
-      await databaseSession?.close();
-      fs.rmSync(directory, { recursive: true, force: true });
+      try {
+        await ownedResources.closeAll();
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
     }
   });
 

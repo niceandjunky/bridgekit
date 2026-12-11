@@ -20,11 +20,14 @@ import {
 import {
   fixtureEntityPersistence,
 } from '../support/fixture-persistence.js';
+import {
+  createOwnedResourceTracker,
+} from '../support/owned-resource-tracker.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let testDirectory: string;
 let testDbPath: string;
-const ownedDatabases = new Set<DatabaseConnection>();
+const ownedDatabases = createOwnedResourceTracker();
 const systemContributionModule = path.join(
   __dirname,
   '../support/fixture-contribution.ts',
@@ -34,7 +37,7 @@ function initializeDatabase(
   ...parameters: Parameters<typeof initializeDatabaseWithContribution>
 ): DatabaseConnection {
   const database = initializeDatabaseWithContribution(...parameters);
-  ownedDatabases.add(database);
+  ownedDatabases.own(database);
   return database;
 }
 
@@ -45,13 +48,13 @@ beforeEach(() => {
   testDbPath = path.join(testDirectory, 'processing-worker.db');
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const database of ownedDatabases) {
-    database.close();
+  try {
+    await ownedDatabases.closeAll();
+  } finally {
+    fs.rmSync(testDirectory, { recursive: true, force: true });
   }
-  ownedDatabases.clear();
-  fs.rmSync(testDirectory, { recursive: true, force: true });
 });
 
 describe('runProcessingWorker', () => {

@@ -23,8 +23,11 @@ import {
   FixtureAppDatabaseClient as AppDatabaseClient,
   FixtureMockAppClient as MockAppClient,
 } from '../support/fixture-app-client.js';
+import {
+  createOwnedResourceTracker,
+} from '../support/owned-resource-tracker.js';
 
-const ownedDatabases = new Set<DatabaseConnection>();
+const ownedDatabases = createOwnedResourceTracker();
 
 function initializeDatabase(dbPath: string): DatabaseConnection {
   const database = initializeDatabaseWithContribution(
@@ -37,15 +40,12 @@ function initializeDatabase(dbPath: string): DatabaseConnection {
     fixtureEntityPersistence,
     getFixtureRegistry(),
   );
-  ownedDatabases.add(database);
+  ownedDatabases.own(database);
   return database;
 }
 
-afterEach(() => {
-  for (const database of ownedDatabases) {
-    database.close();
-  }
-  ownedDatabases.clear();
+afterEach(async () => {
+  await ownedDatabases.closeAll();
 });
 
 function seedAppRegistry(database: DatabaseConnection): void {

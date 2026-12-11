@@ -17,10 +17,13 @@ import {
   createFixtureActionOperationRegistry,
 } from '../support/fixture-contracts.js';
 import hostContribution from '../support/host-process-contribution.js';
+import {
+  createOwnedResourceTracker,
+} from '../support/owned-resource-tracker.js';
 
 let testDirectory: string;
 let testDbPath: string;
-const ownedDatabases = new Set<DatabaseConnection>();
+const ownedDatabases = createOwnedResourceTracker();
 const fixtureActionDeliveryDriverModule = new URL(
   '../support/fixture-drivers.ts',
   import.meta.url,
@@ -28,7 +31,7 @@ const fixtureActionDeliveryDriverModule = new URL(
 
 function initializeDatabase(dbPath: string): DatabaseConnection {
   const database = initializeDatabaseWithContribution(dbPath);
-  ownedDatabases.add(database);
+  ownedDatabases.own(database);
   return database;
 }
 
@@ -93,13 +96,13 @@ beforeEach(() => {
   testDbPath = path.join(testDirectory, 'action-delivery-worker.db');
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const database of ownedDatabases) {
-    database.close();
+  try {
+    await ownedDatabases.closeAll();
+  } finally {
+    fs.rmSync(testDirectory, { recursive: true, force: true });
   }
-  ownedDatabases.clear();
-  fs.rmSync(testDirectory, { recursive: true, force: true });
 });
 
 describe('runActionDeliveryWorker', () => {

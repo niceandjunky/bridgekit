@@ -13,6 +13,9 @@ import {
   type AsyncEntityPersistenceSession,
   type EntityPersistenceDatabase,
 } from './entity-persistence.js';
+import {
+  createOwnedResourceTracker,
+} from '../../test/support/owned-resource-tracker.js';
 
 function createDatabase(): EntityPersistenceDatabase {
   const rows = new Map<string, number | undefined>();
@@ -56,18 +59,10 @@ function createDatabase(): EntityPersistenceDatabase {
   };
 }
 
-const ownedSessions = new Set<{ close(): Promise<void> }>();
-
-function ownSession<T extends { close(): Promise<void> }>(session: T): T {
-  ownedSessions.add(session);
-  return session;
-}
+const ownedSessions = createOwnedResourceTracker();
 
 afterEach(async () => {
-  for (const session of ownedSessions) {
-    await session.close();
-  }
-  ownedSessions.clear();
+  await ownedSessions.closeAll();
 });
 
 describe('entity persistence contribution', () => {
@@ -97,7 +92,7 @@ describe('entity persistence contribution', () => {
   });
 
   it('runs asynchronous migrations in order with normalized values', async () => {
-    const session = ownSession(await createDatabaseAdapter({
+    const session = ownedSessions.own(await createDatabaseAdapter({
       type: 'sqlite',
       connectionString: ':memory:',
     }));
@@ -158,7 +153,7 @@ describe('entity persistence contribution', () => {
   });
 
   it('rolls back a failed asynchronous SQLite migration', async () => {
-    const session = ownSession(await createDatabaseAdapter({
+    const session = ownedSessions.own(await createDatabaseAdapter({
       type: 'sqlite',
       connectionString: ':memory:',
     }));
