@@ -20,6 +20,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    fileParallelism: false,
     include: [
       'apps/example/src/**/*.test.ts',
       'packages/create-bridgekit-project/src/**/*.test.ts',

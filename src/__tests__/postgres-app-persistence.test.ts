@@ -66,10 +66,12 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
       },
     }],
   });
+  let started = false;
 
   try {
     await server.initialise();
     await server.start();
+    started = true;
     const [first, second] = await Promise.all([
       openAsyncAppPersistence({
         driver: 'postgres',
@@ -246,8 +248,11 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
       await second.close();
     }
   } finally {
-    await server.stop().catch(() => undefined);
-    fs.rmSync(databaseDir, { recursive: true, force: true });
+    if (started) {
+      await server.stop();
+    } else {
+      fs.rmSync(databaseDir, { recursive: true, force: true });
+    }
   }
 }, 60_000);
 
