@@ -40,7 +40,6 @@ import {
 import {
   createOwnedResourceTracker,
 } from '../support/owned-resource-tracker.js';
-import { TARLogger } from '../../src/webhooks/tar-logger.js';
 
 let testDirectory: string;
 let testDbPath: string;
@@ -1072,17 +1071,14 @@ describe('Database Migrations', () => {
     it('requeues completed mapping writes failed before the canonical registry exists', () => {
       const db = initializeDatabase(testDbPath);
       const transactionId = 'transaction-mapping-recovery';
-      const logger = new TARLogger();
-      logger.logTrigger(
-        db,
+      db.tar.logTrigger(
         transactionId,
         'origin',
         'record-created',
         'profile-42',
         {},
       );
-      logger.logAction(
-        db,
+      db.tar.logAction(
         transactionId,
         0,
         'destination',
@@ -1095,11 +1091,11 @@ describe('Database Migrations', () => {
           targetSystem: 'destination',
         },
       );
-      logger.updateTriggerStatus(db, transactionId, 'processed');
+      db.tar.updateTriggerStatus(transactionId, 'processed');
       const action = db.prepare(`
         SELECT id FROM actions WHERE transaction_id = ?
       `).get(transactionId) as { id: string };
-      logger.recordDeliveryAttempt(db, {
+      db.tar.recordDeliveryAttempt({
         actionId: action.id,
         transactionId,
         actionIndex: 0,

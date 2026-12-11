@@ -290,28 +290,6 @@ export function createPostgresAppPersistenceExecution(
       });
     },
 
-    async markActionDeliveryExhausted(host, action) {
-      const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
-      await host.transaction(async (database) => {
-        await insertResult(
-          database,
-          action.transaction_id,
-          action.action_index,
-          action.delivery_http_status,
-          action.delivery_response_payload === null
-            ? null
-            : JSON.parse(action.delivery_response_payload),
-          'FAILED',
-          message,
-        );
-        await database.execute(`
-          UPDATE actions
-          SET status = 'FAILED', delivery_error = $1
-          WHERE id = $2
-        `, [message, action.id]);
-      });
-    },
-
     async logResult(
       host,
       transactionId,
@@ -337,12 +315,16 @@ export function createPostgresAppPersistenceExecution(
       transactionId,
       actionIndex,
       status,
+      error,
     ) {
       await host.database.execute(`
         UPDATE actions
-        SET status = $1, updated_at = CURRENT_TIMESTAMP
-        WHERE transaction_id = $2 AND action_index = $3
-      `, [status, transactionId, actionIndex]);
+        SET
+          status = $1,
+          delivery_error = COALESCE($2, delivery_error),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE transaction_id = $3 AND action_index = $4
+      `, [status, error ?? null, transactionId, actionIndex]);
     },
 
     async claimTrigger(host, transactionId, staleBefore) {

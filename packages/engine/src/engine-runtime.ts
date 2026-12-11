@@ -12,7 +12,6 @@ import type {
 } from './persistence/app-persistence-contract.js';
 import { PayloadValidator } from './webhooks/payload-validator.js';
 import { DeduplicationEngine } from './webhooks/deduplication-engine.js';
-import { TARLogger } from './webhooks/tar-logger.js';
 import { WebhookHandler } from './webhooks/handler.js';
 import { RequestOrchestrator } from './webhooks/request-orchestrator.js';
 import { HealthCheck } from './webhooks/health-check.js';
@@ -143,11 +142,10 @@ async function startHttpRuntime(
 
     const validator = new PayloadValidator();
     const deduplicationEngine = new DeduplicationEngine();
-    const tarLogger = new TARLogger();
     const webhookHandler = new WebhookHandler(db, {
       webhookSecrets: options.webhookSecrets ?? {},
       hmacVerify: options.hmacVerify ?? false,
-    }, validator, deduplicationEngine, tarLogger);
+    }, validator, deduplicationEngine);
     const orchestrator = new RequestOrchestrator(webhookHandler);
     const healthCheck = new HealthCheck(db);
 

@@ -589,7 +589,7 @@ describe('HR Employee bootstrap activation', () => {
       allowEmptySnapshot: true,
       contractRegistry: getPersonEmployeeRegistry(),
     });
-    database.tar.logActionSet = () => {
+    database.tar.logAction = () => {
       throw new Error('Action persistence unavailable');
     };
 

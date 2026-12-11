@@ -16,7 +16,6 @@ import { MockAppClient } from '../../packages/engine/src/webhooks/app-client.js'
 import { DeduplicationEngine } from '../../packages/engine/src/webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-validator.js';
-import { TARLogger } from '../../packages/engine/src/webhooks/tar-logger.js';
 import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
 import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
 import {
@@ -90,7 +89,6 @@ describe('local TAR integration', () => {
       { webhookSecrets: { [SOURCE_SYSTEM]: TEST_SECRET }, hmacVerify: true },
       new PayloadValidator(),
       new DeduplicationEngine(),
-      new TARLogger(),
     );
     processor = new TriggerProcessor(database, {
       appClient: new MockAppClient(),

@@ -20,7 +20,10 @@ import type {
 import { validateHMACSignature } from './hmac.js';
 import { PayloadValidator, ValidationError } from './payload-validator.js';
 import { DeduplicationEngine } from './deduplication-engine.js';
-import { TARLogger } from './tar-logger.js';
+import {
+  getEngineTar,
+  type WebhookEngineTar,
+} from '../persistence/engine-tar.js';
 
 export interface WebhookHandlerConfig {
   webhookSecrets: Record<string, string>;
@@ -38,7 +41,7 @@ export class WebhookHandler {
     private config: WebhookHandlerConfig,
     private validator: PayloadValidator,
     private deduplicationEngine: DeduplicationEngine,
-    private tarLogger: TARLogger
+    private tar: WebhookEngineTar = getEngineTar(db),
   ) {}
 
   /**
@@ -88,8 +91,7 @@ export class WebhookHandler {
     const sourceId = validatedPayload.id;
     const transactionId = randomUUID();
     const accepted = await this.deduplicationEngine.acceptEvent(
-      this.db,
-      this.tarLogger,
+      this.tar,
       transactionId,
       system,
       event,

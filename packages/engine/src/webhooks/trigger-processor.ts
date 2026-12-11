@@ -10,7 +10,10 @@ import type {
   SyncTriggerDesireEffect,
 } from '../contracts/sync-persistence.js';
 import { isAppClientError, type AppClient } from './app-client.js';
-import { TARLogger } from './tar-logger.js';
+import {
+  getEngineTar,
+  type EngineTar,
+} from '../persistence/engine-tar.js';
 import type {
   ProcessReaction,
   ProcessReactionContext,
@@ -36,7 +39,7 @@ export {
 
 export interface TriggerProcessorOptions {
   appClient: AppClient;
-  tarLogger?: TARLogger;
+  tar?: EngineTar;
   claimTimeoutMs?: number;
   batchSize?: number;
   maxAttempts?: number;
@@ -75,7 +78,7 @@ function isPromiseLike<Result>(
  * Action set. Delivery and mapping persistence are owned by a later stage.
  */
 export class TriggerProcessor {
-  private readonly tarLogger: TARLogger;
+  private readonly tar: EngineTar;
   private readonly claimTimeoutMs: number;
   private readonly batchSize: number;
   private readonly now: () => Date;
@@ -87,7 +90,7 @@ export class TriggerProcessor {
     private readonly db: AppPersistence | AsyncAppPersistence,
     private readonly options: TriggerProcessorOptions,
   ) {
-    this.tarLogger = options.tarLogger ?? new TARLogger();
+    this.tar = options.tar ?? getEngineTar(db);
     this.claimTimeoutMs = options.claimTimeoutMs ?? DEFAULT_CLAIM_TIMEOUT_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.maxAttempts = options.maxAttempts
@@ -107,7 +110,7 @@ export class TriggerProcessor {
     const staleBefore = formatSqlTimestamp(
       new Date(this.now().getTime() - this.claimTimeoutMs),
     );
-    const candidates = await this.tarLogger.claimTriggers(this.db, {
+    const candidates = await this.tar.claimTriggers({
       staleBefore,
       limit: this.batchSize,
       maxAttempts: this.maxAttempts,
@@ -131,7 +134,7 @@ export class TriggerProcessor {
               error instanceof Error ? error.message : String(error)
             }`,
         );
-        await this.tarLogger.completeTrigger(this.db, {
+        await this.tar.completeTrigger({
           transactionId: candidate.transactionId,
           outcome: terminal ? 'FAILED' : 'RETRY',
           error: terminal
@@ -332,8 +335,9 @@ export class TriggerProcessor {
           });
         }
       }
-      await this.tarLogger.completeTriggerProcessing(persistence, {
+      await (getEngineTar(persistence)).completeTrigger({
         transactionId: trigger.transactionId,
+        outcome: 'SUCCESS',
         mappings,
         actions: actionSet,
         desires,

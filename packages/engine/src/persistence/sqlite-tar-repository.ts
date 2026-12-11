@@ -87,28 +87,6 @@ export class SqliteTarRepository {
     }
   }
 
-  public logActionSet(
-    db: SqliteDatabase,
-    transactionId: string,
-    actions: readonly ActionDefinition[],
-  ): void {
-    db.transaction(() => {
-      for (const action of actions) {
-        this.logAction(
-          db,
-          transactionId,
-          action.actionIndex,
-          action.targetSystem,
-          action.transformedPayload,
-          action.operation,
-          action.targetId,
-          action.mappingIntent,
-          action.dependencyActionIndexes,
-        );
-      }
-    })();
-  }
-
   /**
    * Log a Trigger to SQLite.
    * 
@@ -368,31 +346,6 @@ export class SqliteTarRepository {
       })();
   }
 
-  public markActionDeliveryExhausted(
-    db: SqliteDatabase,
-    action: PendingAction,
-  ): void {
-    const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
-    db.transaction(() => {
-      this.logResult(
-        db,
-        action.transaction_id,
-        action.action_index,
-        action.delivery_http_status,
-        action.delivery_response_payload === null
-          ? null
-          : JSON.parse(action.delivery_response_payload) as unknown,
-        'FAILED',
-        message,
-      );
-      db.prepare(`
-        UPDATE actions
-        SET status = 'FAILED', delivery_error = ?
-        WHERE id = ?
-      `).run(message, action.id);
-    })();
-  }
-
   /**
    * Record the current-state Result for (transactionId, actionIndex). Repeated calls overwrite the previous state.
    * 
@@ -454,12 +407,15 @@ export class SqliteTarRepository {
     db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
-    status: 'PENDING' | 'FAILED' | 'PROCESSING' | 'SUCCESS'
+    status: 'PENDING' | 'FAILED' | 'PROCESSING' | 'SUCCESS',
+    error?: string,
   ): void {
     try {
       db.prepare(
-        'UPDATE actions SET status = ? WHERE transaction_id = ? AND action_index = ?'
-      ).run(status, transactionId, actionIndex);
+        `UPDATE actions
+         SET status = ?, delivery_error = COALESCE(?, delivery_error)
+         WHERE transaction_id = ? AND action_index = ?`
+      ).run(status, error ?? null, transactionId, actionIndex);
     } catch (error) {
       throw new TriggerLogError(
         `Failed to update action status: ${error instanceof Error ? error.message : String(error)}`

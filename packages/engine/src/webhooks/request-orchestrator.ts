@@ -10,7 +10,8 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { WebhookHandler } from './handler.js';
 import { ValidationError } from './payload-validator.js';
-import { TriggerLogError } from './tar-logger.js';
+import { TriggerLogError } from
+  '../persistence/app-persistence-contract.js';
 
 export class RequestOrchestrator {
   constructor(private handler: WebhookHandler) {}

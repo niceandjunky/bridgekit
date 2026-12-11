@@ -146,10 +146,6 @@ export interface RemoteAppPersistenceExecution {
     host: RemoteAppPersistenceExecutionHost,
     record: DeliveryAttemptRecord,
   ): Promise<void>;
-  markActionDeliveryExhausted(
-    host: RemoteAppPersistenceExecutionHost,
-    action: PendingAction,
-  ): Promise<void>;
   logResult(
     host: RemoteAppPersistenceExecutionHost,
     transactionId: string,
@@ -164,6 +160,7 @@ export interface RemoteAppPersistenceExecution {
     transactionId: string,
     actionIndex: number,
     status: 'PENDING' | 'SUCCESS' | 'FAILED' | 'PROCESSING',
+    error?: string,
   ): Promise<void>;
   claimTrigger(
     host: RemoteAppPersistenceExecutionHost,

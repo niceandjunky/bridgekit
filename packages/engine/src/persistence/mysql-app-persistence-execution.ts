@@ -383,28 +383,6 @@ export function createMysqlAppPersistenceExecution(
       });
     },
 
-    async markActionDeliveryExhausted(host, action) {
-      const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
-      await host.transaction(async (database) => {
-        await insertResult(
-          database,
-          action.transaction_id,
-          action.action_index,
-          action.delivery_http_status,
-          action.delivery_response_payload === null
-            ? null
-            : JSON.parse(action.delivery_response_payload),
-          'FAILED',
-          message,
-        );
-        await mysqlExecute(database, `
-          UPDATE actions
-          SET status = 'FAILED', delivery_error = ?
-          WHERE id = ?
-        `, [message, action.id]);
-      });
-    },
-
     async logResult(
       host,
       transactionId,
@@ -430,12 +408,16 @@ export function createMysqlAppPersistenceExecution(
       transactionId,
       actionIndex,
       status,
+      error,
     ) {
       await mysqlExecute(host.database, `
         UPDATE actions
-        SET status = ?, updated_at = CURRENT_TIMESTAMP
+        SET
+          status = ?,
+          delivery_error = COALESCE(?, delivery_error),
+          updated_at = CURRENT_TIMESTAMP
         WHERE transaction_id = ? AND action_index = ?
-      `, [status, transactionId, actionIndex]);
+      `, [status, error ?? null, transactionId, actionIndex]);
     },
 
     async claimTrigger(host, transactionId, staleBefore) {

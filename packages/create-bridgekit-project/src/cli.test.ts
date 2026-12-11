@@ -36,7 +36,7 @@ afterEach(() => {
   temporaryDirectories.length = 0;
 });
 
-describe('create Bridgekit project CLI', () => {
+describe('create Bridgekit project CLI', { concurrent: false }, () => {
   it('prompts for all project choices in an interactive session', async () => {
     const targetDirectory = path.join(
       temporaryDirectory(),
@@ -266,6 +266,7 @@ describe('create Bridgekit project CLI', () => {
     writeFileSync(path.join(targetDirectory, 'keep.txt'), 'keep me');
 
     const originalLstat = fs.lstat;
+    const originalCp = fs.cp;
     let signalCollision: () => void = () => undefined;
     let releaseCollision: () => void = () => undefined;
     const collisionReached = new Promise<void>((resolve) => {
@@ -274,6 +275,22 @@ describe('create Bridgekit project CLI', () => {
     const collisionReleased = new Promise<void>((resolve) => {
       releaseCollision = resolve;
     });
+    let replacedLicense = false;
+    const cpSpy = vi.spyOn(fs, 'cp').mockImplementation(
+      async (...arguments_) => {
+        if (
+          !replacedLicense
+          && String(arguments_[1]) === path.join(targetDirectory, 'LICENSE')
+        ) {
+          replacedLicense = true;
+          renameSync(
+            String(arguments_[1]),
+            path.join(rootDirectory, 'inode-holder'),
+          );
+        }
+        return originalCp(...arguments_);
+      },
+    );
     let collisionPaused = false;
     const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(
       async (...arguments_) => {
@@ -341,6 +358,7 @@ describe('create Bridgekit project CLI', () => {
       ).byteLength).toBe(16 * 1024 * 1024);
     } finally {
       releaseCollision();
+      cpSpy.mockRestore();
       lstatSpy.mockRestore();
       syncBuiltinESMExports();
     }
@@ -622,11 +640,28 @@ function spawnInitializerWithPreload(
 
 const rollbackFailurePreload = `import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
 
 const rename = fs.rename;
 let failed = false;
 fs.rename = async (from, to) => {
-  if (!failed && String(to).includes('.bridgekit-rollback-')) {
+  const rollbackPath = String(to);
+  const originalPath = rollbackPath.replace(
+    ${'`${path.sep}rollback${path.sep}`'},
+    ${'`${path.sep}original${path.sep}`'},
+  );
+  let overwritesOriginal = false;
+  if (originalPath !== rollbackPath) {
+    try {
+      await fs.access(originalPath);
+      overwritesOriginal = true;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
+  if (!failed && overwritesOriginal) {
     failed = true;
     const error = new Error('simulated rollback rename failure');
     error.code = 'EACCES';

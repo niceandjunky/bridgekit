@@ -147,9 +147,6 @@ import {
   type AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
-import {
-  validateActionDependencies,
-} from '../contracts/action-dependency.js';
 import { SyncScheduleService } from '../sync/schedule.js';
 import type {
   SyncScheduleRegistration,
@@ -171,13 +168,14 @@ import type {
   TarPersistence,
 } from './app-persistence-contract.js';
 import {
+  recordProcessedActionSetTar,
+  recordProcessedTriggerTar,
   registerAsyncEngineTar,
   registerSyncEngineTar,
 } from './engine-tar.js';
 import type {
   AsyncEngineTar,
   EngineTarStorage,
-  SyncEngineTar,
 } from './engine-tar.js';
 
 export type {
@@ -1228,10 +1226,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           });
         }
       }
-      this.#persistence.tar.updateTriggerStatus(
-        input.transactionId,
-        'processed',
-      );
       this.#execute({
         kind: 'COMPLETE_SYNC_PROCESS',
         transactionId: input.transactionId,
@@ -3142,7 +3136,8 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'RECORD_SYNC_ACTION_SET') {
-      this.#persistence.tar.logActionSet(
+      recordProcessedActionSetTar(
+        this.#persistence.tar,
         command.transactionId,
         command.actions,
       );
@@ -3628,22 +3623,6 @@ implements AsyncAppPersistenceTransaction {
       this.persistence.cacheEvent(sourceSystem, sourceId));
   }
 
-  public acceptWebhookTrigger(
-    transactionId: string,
-    sourceSystem: string,
-    eventType: string,
-    sourceId: string,
-    rawPayload: unknown,
-  ): Promise<boolean> {
-    return this.engineTar.acceptWebhook({
-      transactionId,
-      sourceSystem,
-      eventType,
-      sourceId,
-      rawPayload,
-    }).then(({ outcome }) => outcome === 'ACCEPTED');
-  }
-
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
     return asyncPersistenceOperation(() =>
       this.persistence.deleteExpiredRecords(retentionDays));
@@ -3815,7 +3794,7 @@ class SqliteAsyncAppPersistenceSession
       return operation(active);
     }
     return this.enqueueTransaction(async () => {
-      this.persistence.exec('BEGIN');
+      this.persistence.exec('BEGIN IMMEDIATE');
       const transaction: AsyncEntityPersistenceSession = {
         dialect: this.dialect,
         execute: async (sql, parameters = []) =>
@@ -3914,7 +3893,6 @@ function asyncPersistenceOperation<Result>(
 
 class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly driver = 'sqlite';
-  private readonly engineTar: SyncEngineTar;
   public readonly tar: TarPersistence;
   public readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
   public readonly syncContext: SyncPersistenceContributionContext;
@@ -3933,10 +3911,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         repository.listPendingTriggers(database, staleBefore, limit),
       loadResult: (transactionId, actionIndex) =>
         repository.loadResult(database, transactionId, actionIndex),
-      logActionSet: (transactionId, actions) => {
-        validateActionDependencies(actions);
-        repository.logActionSet(database, transactionId, actions);
-      },
       logTrigger: (
         transactionId,
         sourceSystem,
@@ -3978,8 +3952,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       loadAction: (actionId) => repository.loadAction(database, actionId),
       recordDeliveryAttempt: (record) =>
         repository.recordDeliveryAttempt(database, record),
-      markActionDeliveryExhausted: (action) =>
-        repository.markActionDeliveryExhausted(database, action),
       logResult: (
         transactionId,
         actionIndex,
@@ -3996,12 +3968,13 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         status,
         message,
       ),
-      updateActionStatus: (transactionId, actionIndex, status) =>
+      updateActionStatus: (transactionId, actionIndex, status, error) =>
         repository.updateActionStatus(
           database,
           transactionId,
           actionIndex,
           status,
+          error,
         ),
       claimTrigger: (transactionId, staleBefore) =>
         repository.claimTrigger(database, transactionId, staleBefore),
@@ -4013,7 +3986,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           error,
         ),
     };
-    this.engineTar = registerSyncEngineTar(this, {
+    registerSyncEngineTar(this, {
       transaction: (operation) => this.database.transaction(() =>
         operation({
           tar: this.tar,
@@ -4268,23 +4241,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     if (this.isDuplicate(sourceSystem, sourceId, ttlMs)) return false;
     this.cacheEvent(sourceSystem, sourceId);
     return true;
-  }
-
-  public acceptWebhookTrigger(
-    transactionId: string,
-    sourceSystem: string,
-    eventType: string,
-    sourceId: string,
-    rawPayload: unknown,
-  ): boolean {
-    const result = this.engineTar.acceptWebhook({
-      transactionId,
-      sourceSystem,
-      eventType,
-      sourceId,
-      rawPayload,
-    });
-    return result.outcome === 'ACCEPTED';
   }
 
   public deleteExpiredRecords(retentionDays: number): number {
@@ -5703,18 +5659,18 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
   ): SyncBootstrapActivationRecordResult {
-    this.tar.logTrigger(
-      input.transactionId,
-      input.sourceSystem,
-      input.eventType,
-      input.sourceId,
-      input.payload,
-    );
-    this.tar.logActionSet(
-      input.transactionId,
-      input.actions.map((action) => ({
-        ...action,
-      })),
+    recordProcessedTriggerTar(
+      this.tar,
+      {
+        transactionId: input.transactionId,
+        sourceSystem: input.sourceSystem,
+        eventType: input.eventType,
+        sourceId: input.sourceId,
+        rawPayload: input.payload,
+        actions: input.actions.map((action) => ({
+          ...action,
+        })),
+      },
     );
     const deliveryStatus = input.actions.length === 0 ? 'SUCCESS' : 'PENDING';
     this.database.prepare(`
@@ -5723,7 +5679,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           delivery_error = NULL
       WHERE id = ?
     `).run(deliveryStatus, input.transactionId);
-    this.tar.updateTriggerStatus(input.transactionId, 'processed');
     return {
       triggerId: input.transactionId,
       actionCount: input.actions.length,

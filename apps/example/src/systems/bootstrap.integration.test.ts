@@ -18,7 +18,6 @@ import {
 import { DeduplicationEngine } from '../../../../packages/engine/src/webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../../../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../../../packages/engine/src/webhooks/payload-validator.js';
-import { TARLogger } from '../../../../packages/engine/src/webhooks/tar-logger.js';
 import { TriggerProcessor } from '../../../../packages/engine/src/webhooks/trigger-processor.js';
 import { bootstrap, type BootstrapContext } from '../../test/support/example-bootstrap.js';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
@@ -410,7 +409,6 @@ describe('bootstrap integration', () => {
       { webhookSecrets: {}, hmacVerify: false },
       new PayloadValidator(),
       new DeduplicationEngine(),
-      new TARLogger(),
     );
     const result = await webhookHandler.handleWebhook(
       'hr',

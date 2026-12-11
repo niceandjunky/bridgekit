@@ -24,7 +24,6 @@ import {
   AppClientError,
   MockAppClient,
 } from '../../src/webhooks/app-client.js';
-import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import { TriggerProcessor } from '../../src/webhooks/trigger-processor.js';
 import {
   createEntityPersistenceContribution,
@@ -700,10 +699,10 @@ describe('TriggerProcessor', () => {
       },
     });
 
-    const brokenLogger = new TARLogger();
-    brokenLogger.completeTriggerProcessing = () => {
+    const actionPersistence = vi.spyOn(db.tar, 'logAction');
+    actionPersistence.mockImplementation(() => {
       throw new Error('Action persistence unavailable');
-    };
+    });
 
     await new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
@@ -711,7 +710,6 @@ describe('TriggerProcessor', () => {
       processReactionRegistry: createFixtureProcessReactionRegistry(
         createProcessReactionRegistry(),
       ),
-      tarLogger: brokenLogger,
       entityPersistence: fixtureEntityPersistence,
     }).processPending();
 
@@ -727,6 +725,7 @@ describe('TriggerProcessor', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM actions').get())
       .toEqual({ count: 0 });
 
+    actionPersistence.mockRestore();
     await new TriggerProcessor(db, {
       appClient: new AppDatabaseClient(db),
       operationRegistry,
