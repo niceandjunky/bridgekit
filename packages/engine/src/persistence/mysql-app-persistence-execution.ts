@@ -721,27 +721,6 @@ export function createMysqlAppPersistenceExecution(
       `, [entityId, targetSystem, externalId]);
     },
 
-    async isDuplicate(host, sourceSystem, sourceId, ttlMs) {
-      await mysqlExecute(
-        host.database,
-        'DELETE FROM dedup_cache WHERE seen_at < ?',
-        [new Date(Date.now() - ttlMs).toISOString()],
-      );
-      return (await mysqlExecute(host.database, `
-        SELECT 1
-        FROM dedup_cache
-        WHERE source_system = ? AND source_id = ?
-      `, [sourceSystem, sourceId])).rows.length > 0;
-    },
-
-    async cacheEvent(host, sourceSystem, sourceId) {
-      await mysqlExecute(host.database, `
-        INSERT INTO dedup_cache (source_system, source_id, seen_at)
-        VALUES (?, ?, CURRENT_TIMESTAMP)
-        ON DUPLICATE KEY UPDATE seen_at = VALUES(seen_at)
-      `, [sourceSystem, sourceId]);
-    },
-
     async deleteExpiredRecords(host, selection) {
       return host.transaction(async (database) => {
         const candidates = (await mysqlExecute<

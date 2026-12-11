@@ -1533,18 +1533,6 @@ describe.each(liveAppDatabaseCases())(
               response_payload: '{"phase":"result"}',
             });
 
-          await persistence.cacheEvent('Matrix-System', 'External-Case');
-          await expect(persistence.isDuplicate(
-            'Matrix-System',
-            'External-Case',
-            60_000,
-          )).resolves.toBe(true);
-          await expect(persistence.isDuplicate(
-            'Matrix-System',
-            'external-case',
-            60_000,
-          )).resolves.toBe(false);
-
           await persistence.execute(`
             INSERT INTO polling_runs (
               id, system_id, entity_id, started_at, completed_at, status

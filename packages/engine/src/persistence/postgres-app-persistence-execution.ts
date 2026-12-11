@@ -631,27 +631,6 @@ export function createPostgresAppPersistenceExecution(
       `, [entityId, targetSystem, externalId]);
     },
 
-    async isDuplicate(host, sourceSystem, sourceId, ttlMs) {
-      await host.database.execute(
-        'DELETE FROM dedup_cache WHERE seen_at < $1',
-        [new Date(Date.now() - ttlMs).toISOString()],
-      );
-      return (await host.database.execute(`
-        SELECT 1
-        FROM dedup_cache
-        WHERE source_system = $1 AND source_id = $2
-      `, [sourceSystem, sourceId])).rows.length > 0;
-    },
-
-    async cacheEvent(host, sourceSystem, sourceId) {
-      await host.database.execute(`
-        INSERT INTO dedup_cache (source_system, source_id, seen_at)
-        VALUES ($1, $2, CURRENT_TIMESTAMP)
-        ON CONFLICT(source_system, source_id)
-        DO UPDATE SET seen_at = EXCLUDED.seen_at
-      `, [sourceSystem, sourceId]);
-    },
-
     async deleteExpiredRecords(host, selection) {
       return host.transaction(async (database) => {
         const candidates = (await database.execute<

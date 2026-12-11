@@ -25,6 +25,10 @@ describe('Engine TAR ownership', () => {
       packageRoot,
       'src/webhooks/tar-logger.ts',
     ))).toBe(false);
+    expect(existsSync(path.join(
+      packageRoot,
+      'src/webhooks/deduplication-engine.ts',
+    ))).toBe(false);
 
     const persistenceContract = readFileSync(path.join(
       packageRoot,
@@ -35,6 +39,8 @@ describe('Engine TAR ownership', () => {
     expect(persistenceContract).not.toContain(
       'markActionDeliveryExhausted(',
     );
+    expect(persistenceContract).not.toContain('isDuplicate(');
+    expect(persistenceContract).not.toContain('cacheEvent(');
   });
 
   it('prevents callers from composing the TAR lifecycle from storage primitives', () => {
@@ -51,6 +57,7 @@ describe('Engine TAR ownership', () => {
       /\.(?:tar\.)?(?:claimTrigger|claimAction|updateTriggerStatus)\(/u,
       /acceptWebhookTrigger\(/u,
       /new TARLogger\(/u,
+      /\.(?:isDuplicate|cacheEvent)\(/u,
     ];
 
     assertSourceFilesReject(

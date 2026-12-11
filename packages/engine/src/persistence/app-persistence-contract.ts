@@ -303,8 +303,6 @@ export interface AppPersistence {
     targetSystem: string,
     externalId: string,
   ): void;
-  isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
-  cacheEvent(sourceSystem: string, sourceId: string): void;
   deleteExpiredRecords(retentionDays: number): number;
   deleteExpiredSyncRecords(retentionDays: number): number;
   getSyncObservability(): SyncObservability;
@@ -386,12 +384,6 @@ export interface AsyncAppPersistenceTransaction {
     targetSystem: string,
     externalId: string,
   ): Promise<void>;
-  isDuplicate(
-    sourceSystem: string,
-    sourceId: string,
-    ttlMs: number,
-  ): Promise<boolean>;
-  cacheEvent(sourceSystem: string, sourceId: string): Promise<void>;
   deleteExpiredRecords(retentionDays: number): Promise<number>;
   deleteExpiredSyncRecords(retentionDays: number): Promise<number>;
   getSyncObservability(): Promise<SyncObservability>;

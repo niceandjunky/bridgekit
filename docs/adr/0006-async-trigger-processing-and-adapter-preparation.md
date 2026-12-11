@@ -11,20 +11,20 @@
 
 ## Decision
 
-Webhook ingestion remains synchronous only through durable Trigger persistence. It validates and deduplicates the event, logs the Trigger as `pending`, and returns `202 Accepted` without invoking Adapters. A Bree `TriggerProcessor` later claims pending Triggers and atomically persists the complete set of prepared Actions. A separate `ActionDelivery` stage owns destination calls, Results, retries, and post-delivery mapping persistence.
+Webhook ingestion remains synchronous only through durable Trigger persistence. It validates and atomically accepts the event, creating the Trigger as `pending` or recognizing it as a duplicate, and returns `202 Accepted` without invoking Adapters. A Bree `TriggerProcessor` later claims pending Triggers and atomically persists the complete set of prepared Actions. A separate `ActionDelivery` stage owns destination calls, Results, retries, and post-delivery mapping persistence.
 
 Adapters use a breaking, identity-aware contract with two distinct phases:
 
 - `prepare(trigger, context)` may read the mapping ledger through an injected `AppClient` and resolve target dependencies.
 - `transform(trigger, prepared, context)` is synchronous and deterministic, producing an Action payload, target operation, and optional mapping intent.
 
-The processor injects canonical `AppClient` identifiers and keeps authoritative TAR reads and writes behind `TARLogger`. Action Delivery resolves a driver by `targetSystem` and the configured Connection Type rather than embedding target-specific I/O. Webhook handlers and Adapters do not write TAR tables or external target databases directly.
+The processor injects canonical `AppClient` identifiers and keeps authoritative TAR reads and writes behind Engine TAR. Action Delivery resolves a driver by `targetSystem` and the configured Connection Type rather than embedding target-specific I/O. Webhook handlers and Adapters do not write TAR tables or external target databases directly.
 
 ## Multi-Adapter TAR Model
 
 Each matching Adapter receives a stable zero-based `actionIndex`, sorted by `targetSystem` and Adapter `name`. A matched Trigger either durably commits every Action or commits none. Each durable Action later acquires one current-state Result keyed by `(transaction_id, action_index)` plus append-only delivery-attempt history.
 
-The local schema supports one-to-many Actions and Results. Preparation and transformation failures leave no partial Action set. `TARLogger` is the authoritative persistence boundary for Trigger, Action, Result, and delivery-attempt records.
+The local schema supports one-to-many Actions and Results. Preparation and transformation failures leave no partial Action set. Engine TAR is the authoritative persistence boundary for Trigger, Action, Result, and delivery-attempt records.
 
 ## Processing and Retry Semantics
 

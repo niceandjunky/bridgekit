@@ -55,6 +55,13 @@ Trigger may originate from an external source event or a registered schedule and
 retains the source, occurrence identity, and validated input needed to reconstruct
 its lineage.
 
+### Webhook Acceptance
+
+The durable decision to admit a validated webhook occurrence as a new Trigger or
+recognize that occurrence as a duplicate. Acceptance decides occurrence
+ownership once; duplicate detection and Trigger creation are effects of that
+decision, not separate steps that callers coordinate.
+
 ### Action
 
 A durable, destination-specific work unit produced by an Adapter from one Trigger. Each Action owns its delivery state, delivery attempts, and retry policy independently of the Trigger and other Actions.

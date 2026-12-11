@@ -25,8 +25,13 @@ import {
   ActionDeliveryDriverRegistry,
 } from '@niceandjunky/bridgekit-engine';
 import { AppClientError, AppDatabaseClient } from '../../packages/engine/src/webhooks/app-client.js';
-import { DeduplicationEngine } from '../../packages/engine/src/webhooks/deduplication-engine.js';
-import { WebhookHandler } from '../../packages/engine/src/webhooks/handler.js';
+import {
+  EngineWebhookAcceptor,
+} from '../../packages/engine/src/webhooks/webhook-acceptor.js';
+import {
+  WebhookHandler,
+  type WebhookResult,
+} from '../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-validator.js';
 import {
   getSyncEngineTar,
@@ -75,12 +80,17 @@ function createWebhookHandler(
   tar: WebhookEngineTar = getSyncEngineTar(database),
 ): WebhookHandler {
   return new WebhookHandler(
-    database,
     { webhookSecrets: {}, hmacVerify: false },
     new PayloadValidator(),
-    new DeduplicationEngine(),
-    tar,
+    new EngineWebhookAcceptor(tar),
   );
+}
+
+function acceptedTriggerId(result: WebhookResult): string {
+  if (result.outcome !== 'ACCEPTED') {
+    throw new Error('Expected accepted webhook');
+  }
+  return result.triggerId;
 }
 
 function seedHrDatabase(employees: Array<Record<string, unknown>>): Database.Database {
@@ -240,6 +250,7 @@ describe('pluggable architecture integration', () => {
         memberId: 'member-42',
       }, 'hr.member-created'),
     );
+    const transactionId = acceptedTriggerId(result);
 
     expect(processingJob).toBeDefined();
     await new Promise<void>((resolve, reject) => {
@@ -257,7 +268,7 @@ describe('pluggable architecture integration', () => {
       SELECT target_system, operation, transformed_payload, status
       FROM actions
       WHERE transaction_id = ?
-    `).get(result.transactionId)).toEqual({
+    `).get(transactionId)).toEqual({
       target_system: 'learning',
       operation: 'host.provisionMember',
       transformed_payload: '{"memberId":"member-42"}',
@@ -699,18 +710,19 @@ describe('pluggable architecture integration', () => {
       'new-employee-joins',
       event,
     );
+    const transactionId = acceptedTriggerId(result);
 
-    expect(result.statusCode).toBe(202);
+    expect(result.outcome).toBe('ACCEPTED');
     expect(database.prepare(`
       SELECT status FROM triggers WHERE id = ?
-    `).get(result.transactionId)).toEqual({ status: 'pending' });
+    `).get(transactionId)).toEqual({ status: 'pending' });
     expect(learningClient.requests).toEqual([]);
     expect(database.prepare(`
       SELECT COUNT(*) AS count FROM actions WHERE transaction_id = ?
-    `).get(result.transactionId)).toEqual({ count: 0 });
+    `).get(transactionId)).toEqual({ count: 0 });
     expect(database.prepare(`
       SELECT COUNT(*) AS count FROM results WHERE transaction_id = ?
-    `).get(result.transactionId)).toEqual({ count: 0 });
+    `).get(transactionId)).toEqual({ count: 0 });
 
     const asyncPersistence = createSqliteAsyncAppPersistence(database);
     const appClient = new AppDatabaseClient(
@@ -736,7 +748,7 @@ describe('pluggable architecture integration', () => {
       SELECT mapping_intent
       FROM actions
       WHERE transaction_id = ? AND action_index = 0
-    `).get(result.transactionId) as { mapping_intent: string };
+    `).get(transactionId) as { mapping_intent: string };
     const canonicalEmployeeId = (
       JSON.parse(action.mapping_intent) as { internalId: string }
     ).internalId;
@@ -752,13 +764,13 @@ describe('pluggable architecture integration', () => {
       SELECT status, http_status, response_payload
       FROM results
       WHERE transaction_id = ? AND action_index = 0
-    `).get(result.transactionId)).toMatchObject({
+    `).get(transactionId)).toMatchObject({
       status: 'RETRY_PENDING',
       http_status: 201,
     });
     expect(database.prepare(`
       SELECT status FROM triggers WHERE id = ?
-    `).get(result.transactionId)).toEqual({ status: 'processed' });
+    `).get(transactionId)).toEqual({ status: 'processed' });
     expect(database.prepare(`
       SELECT COUNT(*) AS count
       FROM mappings
@@ -788,11 +800,11 @@ describe('pluggable architecture integration', () => {
         lastName: 'Stone',
         managerId: 'learning-manager-9',
       },
-      idempotencyKey: `${result.transactionId}#0`,
+      idempotencyKey: `${transactionId}#0`,
     }]);
     expect(database.prepare(`
       SELECT status FROM triggers WHERE id = ?
-    `).get(result.transactionId)).toEqual({ status: 'processed' });
+    `).get(transactionId)).toEqual({ status: 'processed' });
     expect(await appClient.resolveMapping(
       EMPLOYEE_ENTITY_ID,
       canonicalEmployeeId,
@@ -826,12 +838,12 @@ describe('pluggable architecture integration', () => {
         ON result_log.transaction_id = trigger_log.id
         AND result_log.action_index = action_log.action_index
       WHERE trigger_log.id = ?
-    `).get(result.transactionId);
+    `).get(transactionId);
     expect(tar).toEqual({
-      trigger_key: `${result.transactionId}#trigger`,
+      trigger_key: `${transactionId}#trigger`,
       action_index: 0,
-      action_key: `${result.transactionId}#0#action`,
-      result_key: `${result.transactionId}#0#result`,
+      action_key: `${transactionId}#0#action`,
+      result_key: `${transactionId}#0#result`,
       http_status: 201,
       status: 'SUCCESS',
     });
@@ -839,7 +851,7 @@ describe('pluggable architecture integration', () => {
       SELECT
         (SELECT COUNT(*) FROM actions WHERE transaction_id = ?) AS actions,
         (SELECT COUNT(*) FROM results WHERE transaction_id = ?) AS results
-    `).get(result.transactionId, result.transactionId)).toEqual({
+    `).get(transactionId, transactionId)).toEqual({
       actions: 1,
       results: 1,
     });
@@ -853,7 +865,8 @@ describe('pluggable architecture integration', () => {
         managerId: manager.id,
       }, 'hr.employee-updated'),
     );
-    expect(updateResult.statusCode).toBe(202);
+    const updateTransactionId = acceptedTriggerId(updateResult);
+    expect(updateResult.outcome).toBe('ACCEPTED');
     expect(await processor.processPending()).toBe(1);
     expect(await delivery.processPending()).toBe(1);
     expect(learningClient.updateRequests).toEqual([{
@@ -863,7 +876,7 @@ describe('pluggable architecture integration', () => {
         department: 'Platform',
         managerId: 'learning-manager-9',
       },
-      idempotencyKey: `${updateResult.transactionId}#0`,
+      idempotencyKey: `${updateTransactionId}#0`,
     }]);
     expect(database.prepare(`
       SELECT COUNT(*) AS count
@@ -899,6 +912,7 @@ describe('pluggable architecture integration', () => {
       'new-employee-joins',
       event,
     );
+    const transactionId = acceptedTriggerId(result);
     const learningClient = new InMemoryLearningClient();
 
     expect(await new TriggerProcessor(database, {
@@ -914,16 +928,16 @@ describe('pluggable architecture integration', () => {
     expect(learningClient.requests).toEqual([]);
     expect(database.prepare(`
       SELECT status FROM triggers WHERE id = ?
-    `).get(result.transactionId)).toEqual({ status: 'failed' });
+    `).get(transactionId)).toEqual({ status: 'failed' });
     expect(database.prepare(`
       SELECT COUNT(*) AS count
       FROM actions
       WHERE transaction_id = ?
-    `).get(result.transactionId)).toEqual({ count: 0 });
+    `).get(transactionId)).toEqual({ count: 0 });
     expect(database.prepare(`
       SELECT COUNT(*) AS count
       FROM results
       WHERE transaction_id = ?
-    `).get(result.transactionId)).toEqual({ count: 0 });
+    `).get(transactionId)).toEqual({ count: 0 });
   });
 });

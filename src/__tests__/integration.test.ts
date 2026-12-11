@@ -13,8 +13,16 @@ import {
   type DatabaseConnection,
 } from '../../packages/engine/src/persistence/database.js';
 import { MockAppClient } from '../../packages/engine/src/webhooks/app-client.js';
-import { DeduplicationEngine } from '../../packages/engine/src/webhooks/deduplication-engine.js';
-import { WebhookHandler } from '../../packages/engine/src/webhooks/handler.js';
+import {
+  EngineWebhookAcceptor,
+} from '../../packages/engine/src/webhooks/webhook-acceptor.js';
+import {
+  getSyncEngineTar,
+} from '../../packages/engine/src/persistence/engine-tar.js';
+import {
+  WebhookHandler,
+  type WebhookResult,
+} from '../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-validator.js';
 import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
 import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
@@ -67,6 +75,13 @@ function signature(payload: unknown): string {
     .digest('hex');
 }
 
+function acceptedTriggerId(result: WebhookResult): string {
+  if (result.outcome !== 'ACCEPTED') {
+    throw new Error('Expected accepted webhook');
+  }
+  return result.triggerId;
+}
+
 describe('local TAR integration', () => {
   let database: DatabaseConnection;
   let handler: WebhookHandler;
@@ -85,10 +100,9 @@ describe('local TAR integration', () => {
   beforeEach(() => {
     database = initializeDatabase(':memory:');
     handler = new WebhookHandler(
-      database,
       { webhookSecrets: { [SOURCE_SYSTEM]: TEST_SECRET }, hmacVerify: true },
       new PayloadValidator(),
-      new DeduplicationEngine(),
+      new EngineWebhookAcceptor(getSyncEngineTar(database)),
     );
     processor = new TriggerProcessor(database, {
       appClient: new MockAppClient(),
@@ -122,35 +136,36 @@ describe('local TAR integration', () => {
       signature(payload),
     );
 
-    expect(accepted).toMatchObject({ statusCode: 202 });
+    expect(accepted).toMatchObject({ outcome: 'ACCEPTED' });
+    const transactionId = acceptedTriggerId(accepted);
     await processor.processPending();
     await delivery.processPending();
 
     const trigger = database.prepare(
       'SELECT id, status FROM triggers WHERE id = ?',
-    ).get(accepted.transactionId);
+    ).get(transactionId);
     const action = database.prepare(`
       SELECT transaction_id, action_index, target_system
       FROM actions
       WHERE transaction_id = ?
-    `).get(accepted.transactionId);
+    `).get(transactionId);
     const result = database.prepare(`
       SELECT transaction_id, action_index, status, http_status
       FROM results
       WHERE transaction_id = ?
-    `).get(accepted.transactionId);
+    `).get(transactionId);
 
     expect(trigger).toEqual({
-      id: accepted.transactionId,
+      id: transactionId,
       status: 'processed',
     });
     expect(action).toEqual({
-      transaction_id: accepted.transactionId,
+      transaction_id: transactionId,
       action_index: 0,
       target_system: 'learning',
     });
     expect(result).toEqual({
-      transaction_id: accepted.transactionId,
+      transaction_id: transactionId,
       action_index: 0,
       status: 'SUCCESS',
       http_status: 200,
@@ -179,10 +194,9 @@ describe('local TAR integration', () => {
     await processor.processPending();
     await delivery.processPending();
 
-    expect(first.statusCode).toBe(202);
+    expect(first.outcome).toBe('ACCEPTED');
     expect(duplicate).toEqual({
-      transactionId: 'duplicate',
-      statusCode: 202,
+      outcome: 'DUPLICATE',
     });
     expect(database.prepare(
       'SELECT COUNT(*) AS count FROM triggers',
@@ -209,7 +223,7 @@ describe('local TAR integration', () => {
         JSON.stringify(payload),
         signature(payload),
       );
-      transactionIds.push(accepted.transactionId);
+      transactionIds.push(acceptedTriggerId(accepted));
     }
 
     expect(await processor.processPending()).toBe(3);

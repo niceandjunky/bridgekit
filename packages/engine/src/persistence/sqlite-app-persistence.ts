@@ -3544,20 +3544,6 @@ implements AsyncAppPersistenceTransaction {
       this.persistence.persistDesiredProjection(input));
   }
 
-  public isDuplicate(
-    sourceSystem: string,
-    sourceId: string,
-    ttlMs: number,
-  ): Promise<boolean> {
-    return asyncPersistenceOperation(() =>
-      this.persistence.isDuplicate(sourceSystem, sourceId, ttlMs));
-  }
-
-  public cacheEvent(sourceSystem: string, sourceId: string): Promise<void> {
-    return asyncPersistenceOperation(() =>
-      this.persistence.cacheEvent(sourceSystem, sourceId));
-  }
-
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
     return this.deleteExpiredRecordsAtSelection(
       createEngineRetentionSelection(retentionDays),
@@ -3813,13 +3799,7 @@ function claimSqliteWebhookDeduplication(
       expiresBefore,
     );
   }
-  const ttlMs = Math.max(
-    0,
-    Date.now() - new Date(expiresBefore).getTime(),
-  );
-  if (persistence.isDuplicate(sourceSystem, sourceId, ttlMs)) return false;
-  persistence.cacheEvent(sourceSystem, sourceId);
-  return true;
+  throw new Error('SQLite persistence does not support atomic webhook acceptance');
 }
 
 function asAsyncPersistenceModule<Module extends object>(
@@ -4311,42 +4291,19 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     `).run(entityId, targetSystem, externalId);
   }
 
-  public isDuplicate(
-    sourceSystem: string,
-    sourceId: string,
-    ttlMs: number,
-  ): boolean {
-    this.database.prepare(`
-      DELETE FROM dedup_cache
-      WHERE julianday(seen_at) < julianday(?)
-    `).run(new Date(Date.now() - ttlMs).toISOString());
-    const cached = this.database.prepare(`
-      SELECT seen_at
-      FROM dedup_cache
-      WHERE source_system = ? AND source_id = ?
-    `).get(sourceSystem, sourceId);
-    return cached !== undefined;
-  }
-
-  public cacheEvent(sourceSystem: string, sourceId: string): void {
-    this.database.prepare(`
-      INSERT OR REPLACE INTO dedup_cache (source_system, source_id, seen_at)
-      VALUES (?, ?, CURRENT_TIMESTAMP)
-    `).run(sourceSystem, sourceId);
-  }
-
   public claimWebhookDeduplication(
     sourceSystem: string,
     sourceId: string,
     expiresBefore: string,
   ): boolean {
-    const ttlMs = Math.max(
-      0,
-      Date.now() - new Date(expiresBefore).getTime(),
-    );
-    if (this.isDuplicate(sourceSystem, sourceId, ttlMs)) return false;
-    this.cacheEvent(sourceSystem, sourceId);
-    return true;
+    const result = this.database.prepare(`
+      INSERT INTO dedup_cache (source_system, source_id, seen_at)
+      VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(source_system, source_id) DO UPDATE
+      SET seen_at = CURRENT_TIMESTAMP
+      WHERE julianday(dedup_cache.seen_at) <= julianday(?)
+    `).run(sourceSystem, sourceId, expiresBefore);
+    return result.changes === 1;
   }
 
   public deleteExpiredRecords(retentionDays: number): number {
