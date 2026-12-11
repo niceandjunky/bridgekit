@@ -552,14 +552,9 @@ const SYNC_SCHEDULE_POLICY_METHODS = [
 const SYNC_BOOTSTRAP_LIFECYCLE_METHODS = [
   'inspectBootstrap',
   'beginBootstrap',
-  'startBootstrap',
+  'executeBootstrapOperatorCommand',
   'completeBootstrap',
   'failBootstrap',
-  'activateBootstrap',
-  'refreshBootstrap',
-  'reviewBootstrapPairing',
-  'classifyBootstrapTargetOnly',
-  'acceptBootstrapProposals',
 ] as const;
 
 const SYNC_OCCURRENCE_LIFECYCLE_METHODS = [
