@@ -32,6 +32,9 @@ import {
 import {
   migratePostgresAppSchemaInTransaction,
 } from './migrations/postgres-schema.js';
+import {
+  planEngineMappingReplacement,
+} from './engine-identity-state.js';
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
@@ -442,10 +445,10 @@ export function createPostgresAppPersistenceExecution(
       await host.transaction(async (database) => {
         const active = (await database.execute<{
           id: string;
-          internal_id: string;
-          external_id: string;
+          internalId: string;
+          externalId: string;
         }>(`
-          SELECT id, internal_id, external_id
+          SELECT id, internal_id AS "internalId", external_id AS "externalId"
           FROM mappings
           WHERE entity_id = $1
             AND system_id = $2
@@ -453,13 +456,16 @@ export function createPostgresAppPersistenceExecution(
             AND state = 'MAPPED'
           FOR UPDATE
         `, [entityId, targetSystem, internalId, externalId])).rows;
-        if (active.some((mapping) =>
-          mapping.internal_id === internalId &&
-          mapping.external_id === externalId,
-        )) {
+        const replacement = planEngineMappingReplacement({
+          entityId,
+          internalId,
+          systemId: targetSystem,
+          externalId,
+        }, active);
+        if (replacement === undefined) {
           return;
         }
-        for (const mapping of active) {
+        for (const mapping of replacement.archive) {
           await database.execute(`
             UPDATE mappings
             SET
@@ -469,6 +475,7 @@ export function createPostgresAppPersistenceExecution(
             WHERE id = $1
           `, [mapping.id]);
         }
+        if (replacement.mapping === undefined) return;
         await database.execute(`
           INSERT INTO mappings (
             id, entity_id, system_id, internal_id, external_id, state
@@ -494,6 +501,71 @@ export function createPostgresAppPersistenceExecution(
           AND internal_id = $3
           AND target_system_id = $4
       `, [JSON.stringify(projection), entityId, internalId, targetSystem]);
+    },
+
+    async loadDesiredProjectionState(host, entityId, internalId, targetSystem) {
+      const row = (await host.database.execute<{
+        delivered_projection: string | Record<string, unknown> | null;
+        delivered_at: string | Date | null;
+      }>(`
+        SELECT delivered_projection, delivered_at
+        FROM desired_projections
+        WHERE entity_id = $1
+          AND internal_id = $2
+          AND target_system_id = $3
+        LIMIT 1
+      `, [entityId, internalId, targetSystem])).rows[0];
+      if (row === undefined) return undefined;
+      return {
+        deliveredProjection: row.delivered_projection === null
+          ? undefined
+          : parseRemoteJsonObject(row.delivered_projection),
+        deliveredAt: row.delivered_at === null
+          ? undefined
+          : row.delivered_at instanceof Date
+            ? row.delivered_at.toISOString()
+            : row.delivered_at,
+      };
+    },
+
+    async persistDesiredProjection(host, input) {
+      await host.database.execute(`
+        INSERT INTO desired_projections (
+          entity_id, internal_id, source_system_id, source_external_id,
+          target_system_id, projection, source_present, polling_run_id,
+          delivered_projection, delivered_at, source_version_kind,
+          source_version, desire_generation
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        ON CONFLICT (
+          entity_id, source_system_id, target_system_id, internal_id
+        ) DO UPDATE SET
+          source_external_id = EXCLUDED.source_external_id,
+          projection = EXCLUDED.projection,
+          source_present = EXCLUDED.source_present,
+          polling_run_id = EXCLUDED.polling_run_id,
+          delivered_projection = EXCLUDED.delivered_projection,
+          delivered_at = EXCLUDED.delivered_at,
+          source_version_kind = EXCLUDED.source_version_kind,
+          source_version = EXCLUDED.source_version,
+          desire_generation = EXCLUDED.desire_generation,
+          updated_at = CURRENT_TIMESTAMP
+      `, [
+        input.entityId,
+        input.internalId,
+        input.sourceSystemId,
+        input.sourceExternalId,
+        input.targetSystemId,
+        JSON.stringify(input.projection),
+        input.sourcePresent,
+        input.pollingRunId,
+        input.deliveredProjection === undefined
+          ? null
+          : JSON.stringify(input.deliveredProjection),
+        input.deliveredAt ?? null,
+        input.sourceVersionKind ?? null,
+        input.sourceVersion ?? null,
+        input.desireGeneration,
+      ]);
     },
 
     async archiveMapping(

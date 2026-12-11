@@ -34,6 +34,7 @@ export const remoteSyncStatements = {
   selectDesireObservationsByEntityIdAndInternalId: 'selectDesireObservationsByEntityIdAndInternalId',
   selectDesiredProjectionsByEntityIdAndSourceSystemId: 'selectDesiredProjectionsByEntityIdAndSourceSystemId',
   selectDesiredProjectionsByEntityIdAndInternalIdForUpdate: 'selectDesiredProjectionsByEntityIdAndInternalIdForUpdate',
+  selectDesiredProjectionDeliveryState: 'selectDesiredProjectionDeliveryState',
   selectMappingsByEntityId: 'selectMappingsByEntityId',
   selectCanonicalIdentity: 'selectCanonicalIdentity',
   selectActiveIdentityMapping: 'selectActiveIdentityMapping',
@@ -41,6 +42,7 @@ export const remoteSyncStatements = {
   lockMappedIdentity: 'lockMappedIdentity',
   selectOtherMappedExternalRecord: 'selectOtherMappedExternalRecord',
   selectMappedTargetState: 'selectMappedTargetState',
+  selectActiveMappingsForReplacement: 'selectActiveMappingsForReplacement',
   selectPollingRunsByIdForUpdate: 'selectPollingRunsByIdForUpdate',
   selectLatestCompletePollingRun: 'selectLatestCompletePollingRun',
   selectCompletedPollingRunSummary: 'selectCompletedPollingRunSummary',
@@ -216,13 +218,8 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
       ON CONFLICT(entity_id, source_system_id, target_system_id, internal_id)
       DO UPDATE SET source_external_id = excluded.source_external_id,
         projection = excluded.projection,
-        delivered_projection = COALESCE(
-          excluded.delivered_projection,
-          desired_projections.delivered_projection
-        ),
-        delivered_at = COALESCE(
-          excluded.delivered_at, desired_projections.delivered_at
-        ),
+        delivered_projection = excluded.delivered_projection,
+        delivered_at = excluded.delivered_at,
         source_present = excluded.source_present,
         polling_run_id = excluded.polling_run_id,
         source_version_kind = excluded.source_version_kind,
@@ -437,6 +434,11 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        WHERE entity_id = ? AND internal_id = ? AND source_system_id = ?
          AND source_external_id = ? AND target_system_id = ?
          AND source_present = 0 FOR UPDATE`,
+  selectDesiredProjectionDeliveryState: `SELECT
+         delivered_projection, delivered_at
+       FROM desired_projections
+       WHERE entity_id = ? AND internal_id = ? AND target_system_id = ?
+       LIMIT 1 FOR UPDATE`,
   selectMappingsByEntityId: `SELECT COUNT(*) AS count FROM (
          SELECT internal_id FROM mappings
          WHERE entity_id = ? AND state = 'MAPPED'
@@ -468,6 +470,13 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        WHERE mappings.entity_id = ? AND mappings.internal_id = ?
          AND mappings.system_id = ? AND mappings.state = 'MAPPED'
        LIMIT 1`,
+  selectActiveMappingsForReplacement: `SELECT
+         id, internal_id, external_id
+       FROM mappings
+       WHERE entity_id = ? AND system_id = ?
+         AND (internal_id = ? OR external_id = ?)
+         AND state = 'MAPPED'
+       FOR UPDATE`,
   selectPollingRunsByIdForUpdate: `SELECT id, completed_at FROM polling_runs
        WHERE id IN (?, ?) AND status = 'SUCCESS' FOR UPDATE`,
   selectLatestCompletePollingRun: `SELECT id FROM polling_runs

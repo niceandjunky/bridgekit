@@ -56,13 +56,8 @@ const mysqlSyncSql: Partial<
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE source_external_id = VALUES(source_external_id),
         projection = VALUES(projection),
-        delivered_projection = COALESCE(
-          VALUES(delivered_projection),
-          desired_projections.delivered_projection
-        ),
-        delivered_at = COALESCE(
-          VALUES(delivered_at), desired_projections.delivered_at
-        ),
+        delivered_projection = VALUES(delivered_projection),
+        delivered_at = VALUES(delivered_at),
         source_present = VALUES(source_present),
         polling_run_id = VALUES(polling_run_id),
         source_version_kind = VALUES(source_version_kind),

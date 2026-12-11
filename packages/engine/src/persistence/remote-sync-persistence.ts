@@ -68,6 +68,10 @@ import {
   type UpdateSyncScheduleRecurrenceInput,
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
+import {
+  planEngineMappingReplacement,
+  updateAsyncEngineDesiredProjection,
+} from './engine-identity-state.js';
 import { nextOccurrence } from '../sync/schedule.js';
 import {
   bootstrapProposalRecordKey,
@@ -2524,7 +2528,32 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     systemId: string,
     externalId: string,
   ): Promise<void> {
-    await execute(database, remoteSyncStatements.archiveSupersededMappings, [entityId, systemId, internalId, externalId]);
+    const activeMappings = await selectAll<{
+      id: string;
+      internal_id: string;
+      external_id: string;
+    }>(
+      database,
+      remoteSyncStatements.selectActiveMappingsForReplacement,
+      [entityId, systemId, internalId, externalId],
+    );
+    const replacement = planEngineMappingReplacement({
+      entityId,
+      internalId,
+      systemId,
+      externalId,
+    }, activeMappings.map((mapping) => ({
+      id: mapping.id,
+      internalId: mapping.internal_id,
+      externalId: mapping.external_id,
+    })));
+    if (replacement === undefined) return;
+    for (const mapping of replacement.archive) {
+      await execute(database, remoteSyncStatements.updateMappingsSetStateById, [
+        mapping.id,
+      ]);
+    }
+    if (replacement.mapping === undefined) return;
     await execute(database, remoteSyncStatements.upsertMappedIdentity, [randomUUID(), entityId, systemId, internalId, externalId]);
   }
 
@@ -2570,23 +2599,74 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       ]);
       if (bound.affectedRows !== 1) return false;
     }
-    await execute(database, remoteSyncStatements.insertDesiredProjectionsOnConflict, [
+    await updateAsyncEngineDesiredProjection({
+      loadDesiredProjectionState: async (input) => {
+        const row = await selectOne<{
+          delivered_projection: string | Record<string, unknown> | null;
+          delivered_at: string | Date | null;
+        }>(
+          database,
+          remoteSyncStatements.selectDesiredProjectionDeliveryState,
+          [input.entityId, input.internalId, input.targetSystemId],
+        );
+        if (row === undefined) return undefined;
+        return {
+          deliveredProjection: row.delivered_projection === null
+            ? undefined
+            : parseJsonObject(
+                row.delivered_projection,
+                'delivered projection',
+              ),
+          deliveredAt: row.delivered_at === null
+            ? undefined
+            : row.delivered_at instanceof Date
+              ? row.delivered_at.toISOString()
+              : row.delivered_at,
+        };
+      },
+      persistDesiredProjection: async (input) => {
+        await execute(
+          database,
+          remoteSyncStatements.insertDesiredProjectionsOnConflict,
+          [
+            input.entityId,
+            input.internalId,
+            input.sourceSystemId,
+            input.sourceExternalId,
+            input.targetSystemId,
+            JSON.stringify(input.projection),
+            Number(input.sourcePresent),
+            input.pollingRunId,
+            input.deliveredProjection === undefined
+              ? null
+              : JSON.stringify(input.deliveredProjection),
+            input.deliveredAt ?? null,
+            input.sourceVersionKind ?? null,
+            input.sourceVersion ?? null,
+            input.desireGeneration,
+          ],
+        );
+      },
+    }, {
       entityId,
-      desired.internalId,
-      desired.log.system_id,
-      desired.log.external_id,
-      desired.targetSystemId,
-      JSON.stringify(desired.projection),
-      Number(desired.sourcePresent),
-      desired.log.polling_run_id,
-      desired.deliveredProjection === undefined
-        ? null
-        : JSON.stringify(desired.deliveredProjection),
-      desired.deliveredProjection === undefined ? null : new Date().toISOString(),
-      sourceVersion?.kind ?? null,
-      sourceVersion?.value ?? null,
-      observed?.generation ?? 1,
-    ]);
+      internalId: desired.internalId,
+      sourceSystemId: desired.log.system_id,
+      sourceExternalId: desired.log.external_id,
+      targetSystemId: desired.targetSystemId,
+      projection: desired.projection,
+      sourcePresent: desired.sourcePresent,
+      pollingRunId: desired.log.polling_run_id,
+      ...(sourceVersion === undefined
+        ? {}
+        : {
+            sourceVersionKind: sourceVersion.kind,
+            sourceVersion: sourceVersion.value,
+          }),
+      desireGeneration: observed?.generation ?? 1,
+      ...(desired.deliveredProjection === undefined
+        ? {}
+        : { deliveredProjection: desired.deliveredProjection }),
+    });
     return true;
   }
 

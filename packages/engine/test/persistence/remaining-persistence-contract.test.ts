@@ -35,13 +35,21 @@ describe('Engine identity state persistence contract', () => {
               CREATE TABLE IF NOT EXISTS desired_projections (
                 entity_id VARCHAR(64) NOT NULL,
                 internal_id VARCHAR(64) NOT NULL,
+                source_system_id VARCHAR(64) NOT NULL,
+                source_external_id VARCHAR(64) NOT NULL,
                 target_system_id VARCHAR(64) NOT NULL,
+                projection JSON NOT NULL,
+                source_present BOOLEAN NOT NULL,
                 delivered_projection JSON,
                 delivered_at TIMESTAMP,
                 updated_at TIMESTAMP,
                 polling_run_id VARCHAR(128),
+                source_version_kind VARCHAR(32),
+                source_version VARCHAR(128),
+                desire_generation INTEGER,
                 PRIMARY KEY (
                   entity_id,
+                  source_system_id,
                   internal_id,
                   target_system_id
                 )
@@ -101,15 +109,52 @@ describe('Engine identity state persistence contract', () => {
         });
         await persistence.execute(`
           INSERT INTO desired_projections (
-            entity_id, internal_id, target_system_id
-          ) VALUES (?, ?, ?)
-        `, [entityId, 'canonical-a', targetSystemId]);
+            entity_id, internal_id, source_system_id, source_external_id,
+            target_system_id, projection, source_present
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `, [
+          entityId,
+          'canonical-a',
+          sourceSystemId,
+          'source-current',
+          targetSystemId,
+          '{"version":1}',
+          1,
+        ]);
         await identity.recordDeliveredProjection({
           entityId,
           internalId: 'canonical-a',
           targetSystemId,
           projection: { version: 1 },
         });
+        const delivered = await persistence.execute<{
+          delivered_at: string | Date;
+        }>(`
+          SELECT delivered_at
+          FROM desired_projections
+          WHERE entity_id = ? AND internal_id = ?
+            AND target_system_id = ?
+        `, [entityId, 'canonical-a', targetSystemId]);
+        await identity.updateDesiredProjection({
+          entityId,
+          internalId: 'canonical-a',
+          sourceSystemId,
+          sourceExternalId: 'source-current',
+          targetSystemId,
+          projection: { version: 2 },
+          sourcePresent: true,
+          pollingRunId: `poll-${suffix}`,
+          desireGeneration: 2,
+        });
+        const preserved = await persistence.execute<{
+          delivered_at: string | Date;
+        }>(`
+          SELECT delivered_at
+          FROM desired_projections
+          WHERE entity_id = ? AND internal_id = ?
+            AND target_system_id = ?
+        `, [entityId, 'canonical-a', targetSystemId]);
+        expect(preserved.rows).toEqual(delivered.rows);
         await identity.replaceMapping({
           entityId,
           internalId: 'canonical-a',
