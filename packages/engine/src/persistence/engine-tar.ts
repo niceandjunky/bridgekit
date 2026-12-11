@@ -193,6 +193,31 @@ export interface TarActionPersistence {
   ): MaybePromise<string>;
 }
 
+export interface ProcessedTriggerTarInput {
+  readonly transactionId: string;
+  readonly sourceSystem: string;
+  readonly eventType: string;
+  readonly sourceId: string;
+  readonly rawPayload: unknown;
+  readonly actions: readonly ActionDefinition[];
+}
+
+interface ProcessedTriggerTarPersistence
+  extends TarActionPersistence {
+  logTrigger(
+    transactionId: string,
+    sourceSystem: string,
+    eventType: string,
+    sourceId: string,
+    rawPayload: unknown,
+  ): MaybePromise<boolean>;
+  updateTriggerStatus(
+    transactionId: string,
+    status: 'pending' | 'processing' | 'processed' | 'failed',
+    error?: string,
+  ): MaybePromise<void>;
+}
+
 export interface EngineTarStorage {
   readonly tar: EngineTarPersistence;
   isActionEligibleForDelivery(actionId: string): MaybePromise<boolean>;
@@ -617,6 +642,33 @@ export function persistActionSet(
       action.dependencyActionIndexes,
     )),
     () => undefined,
+  );
+}
+
+export function recordProcessedTriggerTar(
+  tar: ProcessedTriggerTarPersistence,
+  input: ProcessedTriggerTarInput,
+): MaybePromise<void> {
+  return chain(
+    tar.logTrigger(
+      input.transactionId,
+      input.sourceSystem,
+      input.eventType,
+      input.sourceId,
+      input.rawPayload,
+    ),
+    (inserted) => {
+      if (!inserted) {
+        throw new TriggerLogError(
+          `Failed to log trigger: transaction ID ` +
+            `${input.transactionId} is already persisted`,
+        );
+      }
+      return chain(
+        persistActionSet(tar, input.transactionId, input.actions),
+        () => tar.updateTriggerStatus(input.transactionId, 'processed'),
+      );
+    },
   );
 }
 

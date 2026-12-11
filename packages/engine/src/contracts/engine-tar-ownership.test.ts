@@ -72,6 +72,7 @@ describe('Engine TAR ownership', () => {
       /markActionDeliveryExhausted\(/u,
       /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED/u,
       /acceptWebhookTrigger\(/u,
+      /\.tar\.logTrigger\([\s\S]{0,4000}(?:\.tar\.logAction|persistActionSet)\([\s\S]{0,2000}\.tar\.updateTriggerStatus\(/u,
     ];
 
     assertSourceFilesReject(dialectRoots, sharedLifecyclePolicy);

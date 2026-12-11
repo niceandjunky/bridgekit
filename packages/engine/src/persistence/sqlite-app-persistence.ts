@@ -169,6 +169,7 @@ import type {
 } from './app-persistence-contract.js';
 import {
   persistActionSet,
+  recordProcessedTriggerTar,
   registerAsyncEngineTar,
   registerSyncEngineTar,
 } from './engine-tar.js';
@@ -5662,19 +5663,18 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public recordSyncBootstrapActivation(
     input: RecordSyncBootstrapActivationInput,
   ): SyncBootstrapActivationRecordResult {
-    this.tar.logTrigger(
-      input.transactionId,
-      input.sourceSystem,
-      input.eventType,
-      input.sourceId,
-      input.payload,
-    );
-    persistActionSet(
+    recordProcessedTriggerTar(
       this.tar,
-      input.transactionId,
-      input.actions.map((action) => ({
-        ...action,
-      })),
+      {
+        transactionId: input.transactionId,
+        sourceSystem: input.sourceSystem,
+        eventType: input.eventType,
+        sourceId: input.sourceId,
+        rawPayload: input.payload,
+        actions: input.actions.map((action) => ({
+          ...action,
+        })),
+      },
     );
     const deliveryStatus = input.actions.length === 0 ? 'SUCCESS' : 'PENDING';
     this.database.prepare(`
@@ -5683,7 +5683,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           delivery_error = NULL
       WHERE id = ?
     `).run(deliveryStatus, input.transactionId);
-    this.tar.updateTriggerStatus(input.transactionId, 'processed');
     return {
       triggerId: input.transactionId,
       actionCount: input.actions.length,
