@@ -433,79 +433,93 @@ function claimActions(
   const scannedActionIds = new Set(input.excludeActionIds ?? []);
   let settledCount = 0;
   const claimedActions: ClaimedAction[] = [];
-  const scan = (): MaybePromise<ClaimedActionBatch> => chain(
-    storage.tar.listPendingActions(
-      input.staleBefore,
-      input.limit + scannedActionIds.size,
-    ),
-    (candidates) => {
-      const unscanned = candidates.filter(
-        (candidate) => !scannedActionIds.has(candidate.id),
-      );
-      if (unscanned.length === 0) {
-        return claimedActionBatch(claimedActions, settledCount);
-      }
-      return chain(
-        series(
-          unscanned,
-          (candidate) => {
-            scannedActionIds.add(candidate.id);
-            return chain(
-              storage.isActionEligibleForDelivery(candidate.id),
-              (eligible) => {
-                if (!eligible) return undefined;
-                if (candidate.status === 'PROCESSING') {
-                  return chain(
-                    settleStaleAction(
-                      storage,
-                      candidate,
-                      input.maxAttempts,
-                    ),
+  const scanCandidates = (
+    candidates: PendingAction[],
+  ): MaybePromise<ClaimedActionBatch | undefined> => {
+    const unscanned = candidates.filter(
+      (candidate) => !scannedActionIds.has(candidate.id),
+    );
+    if (unscanned.length === 0) {
+      return claimedActionBatch(claimedActions, settledCount);
+    }
+    return chain(
+      series(
+        unscanned,
+        (candidate) => {
+          scannedActionIds.add(candidate.id);
+          return chain(
+            storage.isActionEligibleForDelivery(candidate.id),
+            (eligible) => {
+              if (!eligible) return undefined;
+              if (candidate.status === 'PROCESSING') {
+                return chain(
+                  settleStaleAction(
+                    storage,
+                    candidate,
+                    input.maxAttempts,
+                  ),
+                  () => {
+                    settledCount += 1;
+                    return undefined;
+                  },
+                );
+              }
+              if (candidate.delivery_attempts >= input.maxAttempts) {
+                return chain(
+                  storage.tar.markActionDeliveryExhausted(candidate),
+                  () => chain(
+                    storage.updateDeliveryStatus(candidate.transaction_id),
                     () => {
                       settledCount += 1;
                       return undefined;
                     },
-                  );
-                }
-                if (candidate.delivery_attempts >= input.maxAttempts) {
-                  return chain(
-                    storage.tar.markActionDeliveryExhausted(candidate),
-                    () => chain(
-                      storage.updateDeliveryStatus(candidate.transaction_id),
-                      () => {
-                        settledCount += 1;
-                        return undefined;
-                      },
-                    ),
-                  );
-                }
-                return chain(
-                  storage.tar.claimAction(candidate.id, input.staleBefore),
-                  (claimed) => claimed
-                    ? chain(
-                        storage.tar.loadAction(candidate.id),
-                        (action) => action === undefined
-                          ? undefined
-                          : toClaimedAction(action),
-                      )
-                    : undefined,
+                  ),
                 );
-              },
-            );
-          },
-          (pageClaims) =>
-            claimedActions.length + pageClaims.length + settledCount
-              >= input.limit,
-        ),
-        (pageClaims) => {
-          claimedActions.push(...pageClaims);
-          return claimedActions.length + settledCount >= input.limit
-            ? claimedActionBatch(claimedActions, settledCount)
-            : scan();
+              }
+              return chain(
+                storage.tar.claimAction(candidate.id, input.staleBefore),
+                (claimed) => claimed
+                  ? chain(
+                      storage.tar.loadAction(candidate.id),
+                      (action) => action === undefined
+                        ? undefined
+                        : toClaimedAction(action),
+                    )
+                  : undefined,
+              );
+            },
+          );
         },
+        (pageClaims) =>
+          claimedActions.length + pageClaims.length + settledCount
+            >= input.limit,
+      ),
+      (pageClaims) => {
+        claimedActions.push(...pageClaims);
+        return claimedActions.length + settledCount >= input.limit
+          ? claimedActionBatch(claimedActions, settledCount)
+          : undefined;
+      },
+    );
+  };
+  const scan = (): MaybePromise<ClaimedActionBatch> => {
+    while (true) {
+      const candidates = storage.tar.listPendingActions(
+        input.staleBefore,
+        input.limit + scannedActionIds.size,
       );
-    },
-  );
+      if (isPromiseLike(candidates)) {
+        return candidates
+          .then(scanCandidates)
+          .then((batch) => batch ?? scan());
+      }
+      const batch = scanCandidates(candidates);
+      if (isPromiseLike(batch)) {
+        return batch.then((resolved) => resolved ?? scan());
+      }
+      if (batch !== undefined) return batch;
+    }
+  };
   return scan();
 }
 
