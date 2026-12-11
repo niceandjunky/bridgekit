@@ -3,7 +3,7 @@
  * WebhookHandler Tests (Refactored - Business Logic Only)
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { randomUUID, createHmac } from 'crypto';
 import {
   initializeDatabase,
@@ -131,6 +131,99 @@ describe('WebhookHandler (Business Logic)', () => {
         'SELECT COUNT(*) AS count FROM triggers WHERE source_system = ? AND source_id = ?'
       ).get('source', payload.id) as { count: number };
       expect(triggerCount.count).toBe(1);
+    });
+
+    it('durably accepts only one of two concurrent duplicate webhooks', async () => {
+      const payload = createValidCloudEvent();
+      const rawBody = JSON.stringify(payload);
+      const signature = signPayload(payload, 'test-secret');
+      const checkDuplicate = deduplicationEngine.checkDup.bind(
+        deduplicationEngine,
+      );
+      let checked = 0;
+      let releaseChecks: (() => void) | undefined;
+      const bothChecked = new Promise<void>((resolve) => {
+        releaseChecks = resolve;
+      });
+      vi.spyOn(deduplicationEngine, 'checkDup').mockImplementation(
+        async (...parameters) => {
+          const result = await checkDuplicate(...parameters);
+          checked += 1;
+          if (checked === 2) {
+            releaseChecks?.();
+          }
+          await bothChecked;
+          return result;
+        },
+      );
+
+      const results = await Promise.all([
+        handler.handleWebhook(
+          'source',
+          'new-record',
+          payload,
+          rawBody,
+          signature,
+        ),
+        handler.handleWebhook(
+          'source',
+          'new-record',
+          payload,
+          rawBody,
+          signature,
+        ),
+      ]);
+
+      expect(results.map(({ statusCode }) => statusCode)).toEqual([202, 202]);
+      expect(
+        results.filter(({ transactionId }) => transactionId === 'duplicate'),
+      ).toHaveLength(1);
+      expect(
+        results.filter(({ transactionId }) => transactionId !== 'duplicate'),
+      ).toHaveLength(1);
+      const triggerCount = db.prepare(
+        'SELECT COUNT(*) AS count FROM triggers WHERE source_system = ? AND source_id = ?',
+      ).get('source', payload.id) as { count: number };
+      expect(triggerCount.count).toBe(1);
+    });
+
+    it('rolls back acceptance when the dedup cache write fails', async () => {
+      const payload = createValidCloudEvent();
+      const rawBody = JSON.stringify(payload);
+      const signature = signPayload(payload, 'test-secret');
+      vi.spyOn(db, 'cacheEvent').mockImplementationOnce(() => {
+        throw new Error('cache unavailable');
+      });
+
+      const failure = handler.handleWebhook(
+        'source',
+        'new-record',
+        payload,
+        rawBody,
+        signature,
+      );
+      await expect(failure).rejects.toEqual(expect.objectContaining({
+        name: 'DeduplicationError',
+        message: 'Failed to add to dedup cache: cache unavailable',
+      }));
+      const triggerCountAfterFailure = db.prepare(
+        'SELECT COUNT(*) AS count FROM triggers WHERE source_system = ? AND source_id = ?',
+      ).get('source', payload.id) as { count: number };
+      expect(triggerCountAfterFailure.count).toBe(0);
+
+      await expect(
+        handler.handleWebhook(
+          'source',
+          'new-record',
+          payload,
+          rawBody,
+          signature,
+        ),
+      ).resolves.toMatchObject({ statusCode: 202 });
+      const triggerCountAfterRetry = db.prepare(
+        'SELECT COUNT(*) AS count FROM triggers WHERE source_system = ? AND source_id = ?',
+      ).get('source', payload.id) as { count: number };
+      expect(triggerCountAfterRetry.count).toBe(1);
     });
 
     it('throws ValidationError for invalid payload', async () => {

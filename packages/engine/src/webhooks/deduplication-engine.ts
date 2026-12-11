@@ -10,6 +10,10 @@ import type {
   AppPersistence,
   AsyncAppPersistence,
 } from '../persistence/app-persistence-contract.js';
+import {
+  WebhookDeduplicationCacheError,
+} from '../persistence/app-persistence-contract.js';
+import type { TARLogger } from './tar-logger.js';
 
 export class DeduplicationError extends Error {
   constructor(message: string) {
@@ -93,6 +97,35 @@ export class DeduplicationEngine {
     }
   }
 
+  acceptEvent<Database extends AppPersistence | AsyncAppPersistence>(
+    db: Database,
+    logger: TARLogger,
+    transactionId: string,
+    sourceSystem: string,
+    eventType: string,
+    sourceId: string,
+    rawPayload: unknown,
+  ): PersistenceResult<Database, boolean> {
+    try {
+      const accepted = logger.acceptWebhookTrigger(
+        db,
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        rawPayload,
+      );
+      if (isPromiseLike(accepted)) {
+        return accepted.catch((error: unknown) => {
+          throw this.acceptError(error);
+        }) as PersistenceResult<Database, boolean>;
+      }
+      return accepted as PersistenceResult<Database, boolean>;
+    } catch (error) {
+      throw this.acceptError(error);
+    }
+  }
+
   private checkError(error: unknown): DeduplicationError {
     return new DeduplicationError(
       `Failed to check deduplication: ${error instanceof Error ? error.message : String(error)}`
@@ -103,6 +136,13 @@ export class DeduplicationEngine {
     return new DeduplicationError(
       `Failed to add to dedup cache: ${error instanceof Error ? error.message : String(error)}`
     );
+  }
+
+  private acceptError(error: unknown): Error {
+    if (error instanceof WebhookDeduplicationCacheError) {
+      return this.cacheError(error);
+    }
+    return error instanceof Error ? error : new Error(String(error));
   }
 }
 

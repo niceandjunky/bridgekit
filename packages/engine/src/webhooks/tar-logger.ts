@@ -30,6 +30,25 @@ type PersistenceResult<
 > = Database extends AsyncAppPersistence ? Promise<Result> : Result;
 
 export class TARLogger {
+  public acceptWebhookTrigger<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
+    transactionId: string,
+    sourceSystem: string,
+    eventType: string,
+    sourceId: string,
+    rawPayload: unknown,
+  ): PersistenceResult<Database, boolean> {
+    return db.acceptWebhookTrigger(
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    ) as PersistenceResult<Database, boolean>;
+  }
+
   public listPendingTriggers<
     Database extends AppPersistence | AsyncAppPersistence,
   >(
@@ -83,14 +102,14 @@ export class TARLogger {
     eventType: string,
     sourceId: string,
     rawPayload: unknown,
-  ): PersistenceResult<Database, void> {
+  ): PersistenceResult<Database, boolean> {
     return db.tar.logTrigger(
       transactionId,
       sourceSystem,
       eventType,
       sourceId,
       rawPayload,
-    ) as PersistenceResult<Database, void>;
+    ) as PersistenceResult<Database, boolean>;
   }
 
   public logAction<Database extends AppPersistence | AsyncAppPersistence>(

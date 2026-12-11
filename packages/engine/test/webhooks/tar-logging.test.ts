@@ -211,9 +211,17 @@ describe('TAR Logging', () => {
       const persistenceBlocked = new Promise<void>((resolve) => {
         releasePersistence = resolve;
       });
-      vi.spyOn(TARLogger.prototype, 'logTrigger').mockImplementationOnce(
-        async () => persistenceBlocked,
-      );
+      const acceptWebhookTrigger = TARLogger.prototype.acceptWebhookTrigger;
+      vi.spyOn(
+        TARLogger.prototype,
+        'acceptWebhookTrigger',
+      ).mockImplementationOnce(async function (
+        this: TARLogger,
+        ...parameters
+      ) {
+        await persistenceBlocked;
+        return acceptWebhookTrigger.apply(this, parameters);
+      });
 
       let settled = false;
       const ingestion = ingest(createValidCloudEvent()).then((result) => {

@@ -154,8 +154,8 @@ export function createMysqlAppPersistenceExecution(
       sourceId,
       rawPayload,
     ) {
-      await mysqlExecute(host.database, `
-        INSERT INTO triggers (
+      const result = await mysqlExecute(host.database, `
+        INSERT IGNORE INTO triggers (
           id, source_system, event_type, source_id, raw_payload,
           status, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
@@ -167,6 +167,7 @@ export function createMysqlAppPersistenceExecution(
         JSON.stringify(rawPayload),
         `${transactionId}#trigger`,
       ]);
+      return result.affectedRows === 1;
     },
 
     async logAction(host, action) {

@@ -106,7 +106,21 @@ Deduplication uses:
 
 `DeduplicationEngine` is the canonical runtime implementation.
 
-The cache key is `(system, id)`, not `(event, id)`. A duplicate within the window returns `202` and is not persisted as another Trigger. After the entry expires, the same source event can be accepted again.
+The cache key is `(system, id)`, not `(event, id)`. A duplicate within the
+window returns `202` and is not persisted as another Trigger.
+
+The APP Database enforces `(source_system, source_id)` uniqueness on durable
+Triggers. If two identical deliveries race, both requests may pass the cache
+read, but only one inserts a Trigger. The concurrent loser is classified as a
+duplicate and receives the same idempotent `202` result. Because the durable
+Trigger remains authoritative, the same `(system, id)` remains a duplicate
+even after its cache entry expires.
+
+Trigger insertion and cache recording are one APP Database transaction. If the
+cache write fails, ingestion returns `500`, the Trigger insertion rolls back,
+and the caller can safely retry. A retry then either durably accepts the one
+Trigger or observes it as a duplicate; a cache failure never leaves an
+untracked Trigger for workers to process.
 
 ## Response contract
 
@@ -115,7 +129,7 @@ The cache key is `(system, id)`, not `(event, id)`. A duplicate within the windo
 | Valid, new CloudEvent persisted | `202` with `{ "accepted": true, "transactionId": "<uuid>" }` |
 | Duplicate within one hour | `202` with `{ "accepted": true, "isDuplicate": true }` |
 | Invalid CloudEvent, event, secret, or signature | `400` with `{ "error": "..." }` |
-| Trigger persistence or unexpected server failure | `500` with an error object |
+| Trigger persistence, cache write failure, or unexpected server failure | `500` with an error object |
 | Fastify rejects an oversized body | Fastify's `413` response |
 
 ## Ingestion lifecycle
@@ -123,7 +137,7 @@ The cache key is `(system, id)`, not `(event, id)`. A duplicate within the windo
 1. `RequestOrchestrator` extracts `system`, `event`, body, and `x-zip-signature`.
 2. `PayloadValidator` validates the CloudEvent and event string.
 3. `WebhookHandler` verifies HMAC and one-hour deduplication.
-4. `TARLogger` writes a pending Trigger to the APP Database.
+4. `TARLogger` atomically writes a pending Trigger and its deduplication entry to the APP Database.
 5. The handler returns `202`.
 6. The [runtime worker lifecycle](./runtime.md#worker-lifecycle) atomically creates the matching Actions, or none, and independently delivers durable Actions.
 

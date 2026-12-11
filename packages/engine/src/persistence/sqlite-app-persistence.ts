@@ -167,6 +167,9 @@ import type {
   SyncPersistenceContributionsProvider,
   TarPersistence,
 } from './app-persistence-contract.js';
+import {
+  WebhookDeduplicationCacheError,
+} from './app-persistence-contract.js';
 
 export type {
   ActionDefinition,
@@ -3569,6 +3572,23 @@ implements AsyncAppPersistenceTransaction {
       this.persistence.cacheEvent(sourceSystem, sourceId));
   }
 
+  public acceptWebhookTrigger(
+    transactionId: string,
+    sourceSystem: string,
+    eventType: string,
+    sourceId: string,
+    rawPayload: unknown,
+  ): Promise<boolean> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.acceptWebhookTrigger(
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        rawPayload,
+      ));
+  }
+
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
     return asyncPersistenceOperation(() =>
       this.persistence.deleteExpiredRecords(retentionDays));
@@ -4114,6 +4134,36 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       INSERT OR REPLACE INTO dedup_cache (source_system, source_id, seen_at)
       VALUES (?, ?, CURRENT_TIMESTAMP)
     `).run(sourceSystem, sourceId);
+  }
+
+  public acceptWebhookTrigger(
+    transactionId: string,
+    sourceSystem: string,
+    eventType: string,
+    sourceId: string,
+    rawPayload: unknown,
+  ): boolean {
+    return this.database.transaction(() => {
+      const accepted = this.tar.logTrigger(
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        rawPayload,
+      );
+      if (!accepted) {
+        return false;
+      }
+      try {
+        this.cacheEvent(sourceSystem, sourceId);
+      } catch (error) {
+        throw new WebhookDeduplicationCacheError(
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        );
+      }
+      return true;
+    })();
   }
 
   public deleteExpiredRecords(retentionDays: number): number {

@@ -24,6 +24,16 @@ export class TriggerLogError extends Error {
   }
 }
 
+export class WebhookDeduplicationCacheError extends Error {
+  public constructor(
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'WebhookDeduplicationCacheError';
+  }
+}
+
 export function checkAppPersistenceHealth(
   persistence: Pick<AppPersistence, 'checkHealth'>,
 ): void {
@@ -117,7 +127,7 @@ export interface TarPersistence {
     eventType: string,
     sourceId: string,
     rawPayload: unknown,
-  ): void;
+  ): boolean;
   logAction(
     transactionId: string,
     actionIndex: number,
@@ -296,6 +306,13 @@ export interface AppPersistence {
   ): void;
   isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
   cacheEvent(sourceSystem: string, sourceId: string): void;
+  acceptWebhookTrigger(
+    transactionId: string,
+    sourceSystem: string,
+    eventType: string,
+    sourceId: string,
+    rawPayload: unknown,
+  ): boolean;
   deleteExpiredRecords(retentionDays: number): number;
   deleteExpiredSyncRecords(retentionDays: number): number;
   getSyncObservability(): SyncObservability;
@@ -378,6 +395,13 @@ export interface AsyncAppPersistenceTransaction {
     ttlMs: number,
   ): Promise<boolean>;
   cacheEvent(sourceSystem: string, sourceId: string): Promise<void>;
+  acceptWebhookTrigger(
+    transactionId: string,
+    sourceSystem: string,
+    eventType: string,
+    sourceId: string,
+    rawPayload: unknown,
+  ): Promise<boolean>;
   deleteExpiredRecords(retentionDays: number): Promise<number>;
   deleteExpiredSyncRecords(retentionDays: number): Promise<number>;
   getSyncObservability(): Promise<SyncObservability>;
