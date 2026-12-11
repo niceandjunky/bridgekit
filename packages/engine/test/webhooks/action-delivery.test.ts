@@ -884,7 +884,7 @@ describe('ActionDelivery', () => {
       },
     });
 
-    await delivery.processPending();
+    await expect(delivery.processPending()).resolves.toBe(1);
 
     expect(deliveries).toBe(0);
     expect(db.prepare('SELECT status FROM actions WHERE transaction_id = ?')
@@ -899,7 +899,7 @@ describe('ActionDelivery', () => {
       message: 'AMBIGUOUS: Action Delivery was interrupted after claiming the Action',
     });
 
-    await delivery.processPending();
+    await expect(delivery.processPending()).resolves.toBe(1);
     expect(deliveries).toBe(1);
   });
 

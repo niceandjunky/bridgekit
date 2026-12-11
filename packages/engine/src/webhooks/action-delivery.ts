@@ -119,6 +119,7 @@ export class ActionDelivery {
         maxAttempts: this.maxAttempts,
         excludeActionIds: [...attemptedActionIds],
       });
+      completed += actions.settledCount;
       if (actions.length === 0) break;
       continueAfterSuccess = false;
       for (const action of actions) {

@@ -77,6 +77,10 @@ export interface ClaimedAction {
   readonly deliveryResponsePayload: unknown;
 }
 
+export interface ClaimedActionBatch extends Array<ClaimedAction> {
+  readonly settledCount: number;
+}
+
 export interface RecordActionOutcomeInput {
   readonly action: ClaimedAction;
   readonly maxAttempts?: number;
@@ -110,7 +114,7 @@ export interface SyncEngineTar {
   acceptWebhook(input: AcceptWebhookInput): AcceptWebhookResult;
   claimTriggers(input: ClaimTriggersInput): ClaimedTrigger[];
   completeTrigger(input: CompleteTriggerInput): void;
-  claimActions(input: ClaimActionsInput): ClaimedAction[];
+  claimActions(input: ClaimActionsInput): ClaimedActionBatch;
   recordActionOutcome(
     input: RecordActionOutcomeInput,
   ): RecordedActionOutcome;
@@ -120,7 +124,7 @@ export interface AsyncEngineTar {
   acceptWebhook(input: AcceptWebhookInput): Promise<AcceptWebhookResult>;
   claimTriggers(input: ClaimTriggersInput): Promise<ClaimedTrigger[]>;
   completeTrigger(input: CompleteTriggerInput): Promise<void>;
-  claimActions(input: ClaimActionsInput): Promise<ClaimedAction[]>;
+  claimActions(input: ClaimActionsInput): Promise<ClaimedActionBatch>;
   recordActionOutcome(
     input: RecordActionOutcomeInput,
   ): Promise<RecordedActionOutcome>;
@@ -425,26 +429,34 @@ function completeTrigger(
 function claimActions(
   storage: EngineTarStorage,
   input: ClaimActionsInput,
-): MaybePromise<ClaimedAction[]> {
+): MaybePromise<ClaimedActionBatch> {
   const excluded = new Set(input.excludeActionIds ?? []);
+  let settledCount = 0;
   return chain(
     storage.tar.listPendingActions(
       input.staleBefore,
       input.limit + excluded.size,
     ),
-    (candidates) => series(
-      candidates,
-      (candidate) => excluded.has(candidate.id)
-        ? undefined
-        : chain(
+    (candidates) => chain(
+      series(
+        candidates
+          .filter((candidate) => !excluded.has(candidate.id))
+          .slice(0, input.limit),
+        (candidate) => chain(
             storage.isActionEligibleForDelivery(candidate.id),
             (eligible) => {
               if (!eligible) return undefined;
               if (candidate.status === 'PROCESSING') {
-                return settleStaleAction(
-                  storage,
-                  candidate,
-                  input.maxAttempts,
+                return chain(
+                  settleStaleAction(
+                    storage,
+                    candidate,
+                    input.maxAttempts,
+                  ),
+                  () => {
+                    settledCount += 1;
+                    return undefined;
+                  },
                 );
               }
               if (candidate.delivery_attempts >= input.maxAttempts) {
@@ -452,7 +464,10 @@ function claimActions(
                   storage.tar.markActionDeliveryExhausted(candidate),
                   () => chain(
                     storage.updateDeliveryStatus(candidate.transaction_id),
-                    () => undefined,
+                    () => {
+                      settledCount += 1;
+                      return undefined;
+                    },
                   ),
                 );
               }
@@ -469,7 +484,11 @@ function claimActions(
               );
             },
           ),
-      input.limit,
+      ),
+      (claimedActions) => claimedActionBatch(
+        claimedActions,
+        settledCount,
+      ),
     ),
   );
 }
@@ -617,12 +636,11 @@ function toClaimedAction(action: PendingAction): ClaimedAction {
 function series<Item, Result>(
   items: readonly Item[],
   operation: (item: Item) => MaybePromise<Result | undefined>,
-  maximumResults = items.length,
 ): MaybePromise<Result[]> {
   const results: Result[] = [];
   let index = 0;
   const next = (): MaybePromise<Result[]> => {
-    if (index === items.length || results.length >= maximumResults) {
+    if (index === items.length) {
       return results;
     }
     const item = items[index];
@@ -633,6 +651,17 @@ function series<Item, Result>(
     });
   };
   return next();
+}
+
+function claimedActionBatch(
+  actions: ClaimedAction[],
+  settledCount: number,
+): ClaimedActionBatch {
+  Object.defineProperty(actions, 'settledCount', {
+    value: settledCount,
+    enumerable: false,
+  });
+  return actions as ClaimedActionBatch;
 }
 
 function chain<Input, Output>(
