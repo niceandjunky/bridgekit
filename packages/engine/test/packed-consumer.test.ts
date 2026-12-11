@@ -134,10 +134,12 @@ beforeAll(() => {
     import {
       defineEngineConfiguration,
       defineHostContribution,
+      openReadOnlySyncBootstrapInspection,
       requireSyncBootstrapOperatorResult,
       SyncBootstrapOperatorService,
       createAsyncEntityPersistenceContribution,
       createEngine,
+      type AsyncAppPersistenceSession,
       type AsyncEntityPersistenceDatabase,
       type EngineConfigurationInput,
       type SyncBootstrapApproveAllCommand,
@@ -318,6 +320,25 @@ beforeAll(() => {
       });
     if (asyncEntityPersistence.migrations.length !== 1) {
       throw new Error('Async entity persistence contribution is incomplete');
+    }
+    let inspectionClosed = false;
+    const inspectionSession: AsyncAppPersistenceSession = {
+      dialect: 'postgres',
+      execute: async () => ({ rows: [], affectedRows: 0 }),
+      transaction: async (operation) => operation(inspectionSession),
+      health: async () => ({ dialect: 'postgres', healthy: true }),
+      close: async () => {
+        inspectionClosed = true;
+      },
+    };
+    const inspection = await openReadOnlySyncBootstrapInspection({
+      driver: 'postgres',
+      connection: 'postgres://bridgekit:secret@db/bridgekit',
+      session: inspectionSession,
+    });
+    await inspection.close();
+    if (!inspectionClosed) {
+      throw new Error('Bootstrap inspection did not preserve close ownership');
     }
 
     const input: EngineConfigurationInput = {

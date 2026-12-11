@@ -5,14 +5,15 @@ import {
 } from './sqlite-app-persistence.js';
 import {
   initializeComposedAppPersistence,
-  openComposedReadOnlySyncBootstrapInspection,
 } from './app-persistence.js';
 import type {
   AppPersistence,
   AppPersistenceOptions,
-  OpenSyncPersistenceOptions,
-  SyncPersistenceContributionsProvider,
 } from './app-persistence-contract.js';
+
+export {
+  openReadOnlySyncBootstrapInspection,
+} from './app-persistence.js';
 
 export function initializeAppPersistence(
   options: AppPersistenceOptions,
@@ -22,17 +23,5 @@ export function initializeAppPersistence(
     options,
     contractRegistry,
     initializeDatabase,
-  );
-}
-
-export function openReadOnlySyncBootstrapInspection(
-  options: Omit<OpenSyncPersistenceOptions, 'readonly'>,
-  contractRegistry?: ContractRegistry,
-  syncContributions: SyncPersistenceContributionsProvider = {},
-) {
-  return openComposedReadOnlySyncBootstrapInspection(
-    options,
-    contractRegistry,
-    syncContributions,
   );
 }

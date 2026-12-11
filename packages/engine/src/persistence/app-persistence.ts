@@ -141,7 +141,7 @@ export async function openSyncPersistence(
   });
 }
 
-export function openComposedReadOnlySyncBootstrapInspection(
+export function openReadOnlySyncBootstrapInspection(
   options: Omit<OpenSyncPersistenceOptions, 'readonly'>,
   contractRegistry?: ContractRegistry,
   syncContributions: SyncPersistenceContributionsProvider = {},

@@ -9,6 +9,8 @@ import {
 } from '../../src/persistence/database.js';
 import {
   openAsyncAppPersistence as openComposedAppPersistence,
+  openReadOnlySyncBootstrapInspection as
+    openComposedReadOnlySyncBootstrapInspection,
   openSyncPersistence as openComposedSyncPersistence,
 } from '../../src/persistence/app-persistence.js';
 import {
@@ -308,6 +310,8 @@ describe('APP Persistence composition', () => {
 
   it('keeps compatibility opener exports delegated to composition', () => {
     expect(openAsyncAppPersistence).toBe(openComposedAppPersistence);
+    expect(openReadOnlySyncBootstrapInspection)
+      .toBe(openComposedReadOnlySyncBootstrapInspection);
     expect(openSyncPersistence).toBe(openComposedSyncPersistence);
   });
 });
