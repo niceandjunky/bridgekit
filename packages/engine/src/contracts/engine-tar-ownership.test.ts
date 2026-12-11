@@ -127,7 +127,10 @@ function assertNoComposedTarLifecycle(file: string): void {
     if (isFunctionLike(node)) {
       const stages = new Set<string>();
       const visitFunctionBody = (child: ts.Node): void => {
-        if (child !== node && isFunctionLike(child)) return;
+        if (child !== node && isFunctionLike(child)) {
+          visit(child);
+          return;
+        }
         if (ts.isCallExpression(child)) {
           const expression = child.expression;
           const name = ts.isIdentifier(expression)
