@@ -496,6 +496,13 @@ async function publishEntries(
       }
     } else {
       await cp(source, target, { force: true });
+      const overwritten = journal.overwrittenFiles.at(-1);
+      if (overwritten !== undefined) {
+        overwritten.generatedIdentity = await createdEntry(
+          target,
+          relativePath,
+        );
+      }
     }
   }
 }
@@ -596,6 +603,14 @@ async function rollbackCreatedEntry(
         throw restoreError;
       }
     }
+    if (restoreOriginal) {
+      await restoreOriginalInPlace(
+        livePath,
+        originalBackupPath(journal, originalRelativePath),
+        expected,
+        error,
+      );
+    }
     throw error;
   }
 
@@ -643,6 +658,41 @@ async function rollbackCreatedEntry(
       return true;
     }
     throw error;
+  }
+}
+
+async function restoreOriginalInPlace(
+  livePath: string,
+  backupPath: string,
+  expected: CreatedEntry,
+  rollbackError: unknown,
+): Promise<void> {
+  try {
+    const liveStats = await lstat(livePath);
+    if (
+      !liveStats.isFile()
+      || liveStats.isSymbolicLink()
+      || liveStats.dev !== expected.device
+      || liveStats.ino !== expected.inode
+    ) {
+      return;
+    }
+    await cp(backupPath, livePath, { force: true });
+  } catch (restoreError) {
+    if (isFileSystemError(restoreError, 'ENOENT')) {
+      return;
+    }
+    const rollbackMessage = rollbackError instanceof Error
+      ? rollbackError.message
+      : String(rollbackError);
+    const restoreMessage = restoreError instanceof Error
+      ? restoreError.message
+      : String(restoreError);
+    throw new AggregateError(
+      [rollbackError, restoreError],
+      `Rollback failed (${rollbackMessage}); restoring the original failed (${restoreMessage})`,
+      { cause: restoreError },
+    );
   }
 }
 
