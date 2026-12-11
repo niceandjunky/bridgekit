@@ -6,6 +6,7 @@ import {
 } from '../../src/sync/async-schedule.js';
 import {
   liveAppDatabaseCases,
+  liveAppDatabaseUnavailableMessage,
   openTestAppPersistence,
   openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
@@ -13,8 +14,9 @@ import {
 const liveCases = liveAppDatabaseCases();
 
 if (liveCases.length === 0) {
+  process.stderr.write(`${liveAppDatabaseUnavailableMessage()}\n`);
   describe('live Sync contract', () => {
-    it.skip('requires a configured server database connection', () => {});
+    it.skip('UNCONFIGURED: requires a configured server database', () => {});
   });
 }
 

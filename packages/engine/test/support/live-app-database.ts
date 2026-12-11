@@ -27,11 +27,22 @@ const liveConnections = {
   mariadb: process.env.TEST_MARIADB_CONNECTION,
 } as const;
 
+export function liveAppDatabaseUnavailableMessage(): string {
+  return [
+    'UNCONFIGURED: live Sync contract requires a server database.',
+    'Configure a TEST_*_CONNECTION variable for a direct Vitest run, or',
+    'Run: DATABASE_MATRIX_CONNECTION=<connection> ' +
+      'node scripts/test-database-matrix.ts ' +
+      '<postgres|mysql|mariadb>',
+    'Required CI evidence: .github/workflows/database-contract.yml',
+  ].join('\n');
+}
+
 export function liveAppDatabaseCases(): readonly TestAppDatabaseCase[] {
   return [
     ...(['postgres', 'mysql', 'mariadb'] as const).flatMap((driver) => {
       const connection = liveConnections[driver];
-      if (connection === undefined) return [];
+      if (connection === undefined || connection.trim() === '') return [];
       return [{
         driver,
         connection,
