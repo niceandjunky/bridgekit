@@ -10,7 +10,6 @@ import {
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
   TriggerLogError,
-  WebhookDeduplicationCacheError,
   type AsyncAppPersistence,
   type AsyncAppPersistenceSession,
   type AsyncAppPersistenceTransaction,
@@ -19,6 +18,11 @@ import {
   type SyncObservability,
   type TarPersistence,
 } from './app-persistence-contract.js';
+import {
+  registerAsyncEngineTar,
+} from './engine-tar.js';
+import type { AsyncEngineTar } from './engine-tar.js';
+import type { EngineTarStorage } from './engine-tar.js';
 import {
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,
@@ -41,6 +45,7 @@ export type { RemoteAppPersistenceDialect } from
 
 abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
+  private readonly engineTar: AsyncEngineTar;
   public abstract readonly tar: AsyncPersistenceModule<TarPersistence>;
   protected abstract readonly execution: RemoteAppPersistenceExecution;
   protected abstract readonly executionHost:
@@ -58,6 +63,30 @@ abstract class RemotePersistenceOperations {
       transaction: AsyncAppPersistenceTransaction,
     ) => Promise<Result>,
   ): Promise<Result>;
+
+  protected constructor() {
+    this.engineTar = registerAsyncEngineTar(this, {
+      transaction: (operation) => this.atomic(async (transaction) => {
+        if (!(transaction instanceof RemotePersistenceOperations)) {
+          throw new Error('Remote Engine TAR transaction adapter is invalid');
+        }
+        return operation(transaction.engineTarStorage());
+      }),
+    });
+  }
+
+  private engineTarStorage(): EngineTarStorage {
+    return {
+      tar: this.tar,
+      claimWebhookDeduplication: (sourceSystem, sourceId, expiresBefore) =>
+        this.execution.claimWebhookDeduplication(
+          this.executionHost,
+          sourceSystem,
+          sourceId,
+          expiresBefore,
+        ),
+    };
+  }
 
   public async resolveCanonicalIdentity(
     entityId: string,
@@ -188,27 +217,13 @@ abstract class RemotePersistenceOperations {
     sourceId: string,
     rawPayload: unknown,
   ): Promise<boolean> {
-    return this.atomic(async (transaction) => {
-      const accepted = await transaction.tar.logTrigger(
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
-      );
-      if (!accepted) {
-        return false;
-      }
-      try {
-        await transaction.cacheEvent(sourceSystem, sourceId);
-      } catch (error) {
-        throw new WebhookDeduplicationCacheError(
-          error instanceof Error ? error.message : String(error),
-          { cause: error },
-        );
-      }
-      return true;
-    });
+    return this.engineTar.acceptWebhook({
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    }).then(({ outcome }) => outcome === 'ACCEPTED');
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
@@ -547,6 +562,11 @@ function remoteTarPersistence(
   executionHost: RemoteAppPersistenceExecutionHost,
 ): AsyncPersistenceModule<TarPersistence> {
   return {
+    loadTriggerStatus: (transactionId) =>
+      tarOperation(
+        'load trigger status',
+        () => execution.loadTriggerStatus(executionHost, transactionId),
+      ),
     listPendingTriggers: (staleBefore, limit) =>
       tarOperation(
         'list pending triggers',

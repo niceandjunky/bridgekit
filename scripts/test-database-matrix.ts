@@ -47,6 +47,8 @@ export function createDatabaseMatrixPlan(
       'packages/engine/test/persistence/' +
         'app-persistence-contract.test.ts',
       'packages/engine/test/persistence/' +
+        'tar-persistence-contract.test.ts',
+      'packages/engine/test/persistence/' +
         'bootstrap-proposal-acceptance-persistence.test.ts',
       'packages/engine/test/persistence/sync-contract.test.ts',
       'packages/baseline/test/database-adapter.test.ts',

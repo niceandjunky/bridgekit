@@ -27,8 +27,7 @@ const POSTGRES_APP_SCHEMA = `
     status TEXT NOT NULL DEFAULT 'pending',
     processing_started_at TIMESTAMPTZ,
     processing_attempts INTEGER NOT NULL DEFAULT 0,
-    processing_error TEXT,
-    UNIQUE(source_system, source_id)
+    processing_error TEXT
   );
 
   CREATE TABLE IF NOT EXISTS actions (
@@ -410,6 +409,10 @@ export async function migratePostgresAppSchemaInTransaction(
   transaction: AsyncEntityPersistenceDatabase,
 ): Promise<void> {
   await transaction.execute(POSTGRES_APP_SCHEMA);
+  await transaction.execute(
+    `ALTER TABLE triggers
+       DROP CONSTRAINT IF EXISTS triggers_source_system_source_id_key`,
+  );
   for (const version of APP_SCHEMA_VERSIONS) {
     await transaction.execute(`
       INSERT INTO _schema_version (version)

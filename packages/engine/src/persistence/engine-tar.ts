@@ -1,0 +1,676 @@
+// SPDX-License-Identifier: Apache-2.0
+import {
+  TriggerLogError,
+  WebhookDeduplicationCacheError,
+  type AppPersistence,
+  type AsyncAppPersistence,
+  type ActionDefinition,
+  type PendingAction,
+  type TarPersistence,
+} from './app-persistence-contract.js';
+import type { ActionOperation } from '../contracts/action-operation.js';
+
+const DEFAULT_WEBHOOK_DEDUPLICATION_TTL_MS = 60 * 60 * 1000;
+
+export interface AcceptWebhookInput {
+  readonly transactionId: string;
+  readonly sourceSystem: string;
+  readonly eventType: string;
+  readonly sourceId: string;
+  readonly rawPayload: unknown;
+  readonly deduplicationTtlMs?: number;
+}
+
+export interface AcceptWebhookResult {
+  readonly outcome: 'ACCEPTED' | 'DUPLICATE';
+}
+
+export interface ClaimTriggersInput {
+  readonly staleBefore: string;
+  readonly limit: number;
+  readonly maxAttempts: number;
+}
+
+export interface ClaimedTrigger {
+  readonly transactionId: string;
+  readonly sourceSystem: string;
+  readonly eventType: string;
+  readonly rawPayload: unknown;
+  readonly processingAttempt: number;
+}
+
+export type CompleteTriggerInput =
+  | {
+      readonly transactionId: string;
+      readonly outcome: 'SUCCESS';
+      readonly actions: readonly ActionDefinition[];
+    }
+  | {
+      readonly transactionId: string;
+      readonly outcome: 'RETRY' | 'FAILED';
+      readonly error: string;
+    };
+
+export interface ClaimActionsInput {
+  readonly staleBefore: string;
+  readonly limit: number;
+  readonly maxAttempts: number;
+}
+
+export interface ClaimedAction {
+  readonly actionId: string;
+  readonly transactionId: string;
+  readonly actionIndex: number;
+  readonly targetSystem: string;
+  readonly transformedPayload: unknown;
+  readonly idempotencyKey: string;
+  readonly operation: ActionOperation | null;
+  readonly targetId: string | null;
+  readonly mappingIntent: unknown;
+  readonly dependencyActionIndexes: readonly number[];
+  readonly deliveryAttempt: number;
+  readonly deliveryPhase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
+}
+
+export interface RecordActionOutcomeInput {
+  readonly action: ClaimedAction;
+  readonly outcome: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
+  readonly ambiguous?: boolean;
+  readonly httpStatus: number | null;
+  readonly responsePayload: unknown;
+  readonly message?: string;
+  readonly nextPhase?: 'DELIVERY' | 'MAPPING_PERSISTENCE';
+  readonly deliveryCompleted?: {
+    readonly at: string;
+    readonly httpStatus: number | null;
+    readonly responsePayload: unknown;
+    readonly externalId?: string;
+  };
+}
+
+export interface RecordedActionOutcome {
+  readonly actionId: string;
+  readonly transactionId: string;
+  readonly actionIndex: number;
+  readonly attemptNumber: number;
+  readonly status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
+  readonly httpStatus: number | null;
+  readonly responsePayload: unknown;
+}
+
+export interface SyncEngineTar {
+  acceptWebhook(input: AcceptWebhookInput): AcceptWebhookResult;
+  claimTriggers(input: ClaimTriggersInput): ClaimedTrigger[];
+  completeTrigger(input: CompleteTriggerInput): void;
+  claimActions(input: ClaimActionsInput): ClaimedAction[];
+  recordActionOutcome(
+    input: RecordActionOutcomeInput,
+  ): RecordedActionOutcome;
+}
+
+export interface AsyncEngineTar {
+  acceptWebhook(input: AcceptWebhookInput): Promise<AcceptWebhookResult>;
+  claimTriggers(input: ClaimTriggersInput): Promise<ClaimedTrigger[]>;
+  completeTrigger(input: CompleteTriggerInput): Promise<void>;
+  claimActions(input: ClaimActionsInput): Promise<ClaimedAction[]>;
+  recordActionOutcome(
+    input: RecordActionOutcomeInput,
+  ): Promise<RecordedActionOutcome>;
+}
+
+type MaybePromise<Result> = Result | Promise<Result>;
+type EngineTarMethodNames =
+  | 'claimAction'
+  | 'claimTrigger'
+  | 'loadTriggerStatus'
+  | 'listPendingTriggers'
+  | 'listPendingActions'
+  | 'loadAction'
+  | 'loadResult'
+  | 'markActionDeliveryExhausted'
+  | 'logActionSet'
+  | 'logTrigger'
+  | 'recordDeliveryAttempt'
+  | 'updateTriggerStatus';
+
+type MaybeAsyncMethod<Method> = Method extends
+  (...parameters: infer Parameters) => infer Result
+  ? (...parameters: Parameters) => MaybePromise<Awaited<Result>>
+  : never;
+
+type EngineTarPersistence = {
+  [Method in EngineTarMethodNames]: MaybeAsyncMethod<TarPersistence[Method]>;
+};
+
+export interface EngineTarStorage {
+  readonly tar: EngineTarPersistence;
+  claimWebhookDeduplication(
+    sourceSystem: string,
+    sourceId: string,
+    expiresBefore: string,
+  ): MaybePromise<boolean>;
+}
+
+export interface SyncEngineTarAdapter {
+  transaction<Result>(
+    operation: (storage: EngineTarStorage) => Result,
+  ): Result;
+}
+
+export interface AsyncEngineTarAdapter {
+  transaction<Result>(
+    operation: (storage: EngineTarStorage) => Promise<Result>,
+  ): Promise<Result>;
+}
+
+export type EngineTarFailureCategory =
+  | 'UNAVAILABLE'
+  | 'CONFLICT'
+  | 'INVALID_TRANSITION'
+  | 'INTEGRITY'
+  | 'UNKNOWN';
+
+export class EngineTarPersistenceError extends Error {
+  public constructor(
+    public readonly category: EngineTarFailureCategory,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'EngineTarPersistenceError';
+  }
+}
+
+const ENGINE_TAR_REGISTRATION = Symbol.for(
+  '@niceandjunky/bridgekit/engine-tar-registration',
+);
+
+type EngineTarRegistration =
+  | {
+      readonly kind: 'sync';
+      readonly adapter: SyncEngineTarAdapter;
+    }
+  | {
+      readonly kind: 'async';
+      readonly adapter: AsyncEngineTarAdapter;
+    };
+
+type EngineTarRegisteredHost = {
+  [key: symbol]: EngineTarRegistration | undefined;
+};
+
+export function registerSyncEngineTar(
+  host: object,
+  adapter: SyncEngineTarAdapter,
+): SyncEngineTar {
+  registerEngineTar(host, { kind: 'sync', adapter });
+  return createSyncEngineTar(adapter);
+}
+
+export function registerAsyncEngineTar(
+  host: object,
+  adapter: AsyncEngineTarAdapter,
+): AsyncEngineTar {
+  registerEngineTar(host, { kind: 'async', adapter });
+  return createAsyncEngineTar(adapter);
+}
+
+export function getSyncEngineTar(host: object): SyncEngineTar {
+  const registration = getEngineTarRegistration(host);
+  if (registration?.kind !== 'sync') {
+    throw new Error('Synchronous Engine TAR adapter is not registered');
+  }
+  return createSyncEngineTar(registration.adapter);
+}
+
+export function getAsyncEngineTar(host: object): AsyncEngineTar {
+  const registration = getEngineTarRegistration(host);
+  if (registration?.kind !== 'async') {
+    throw new Error('Asynchronous Engine TAR adapter is not registered');
+  }
+  return createAsyncEngineTar(registration.adapter);
+}
+
+export function getEngineTar(host: AppPersistence): SyncEngineTar;
+export function getEngineTar(host: AsyncAppPersistence): AsyncEngineTar;
+export function getEngineTar(
+  host: AppPersistence | AsyncAppPersistence,
+): SyncEngineTar | AsyncEngineTar;
+export function getEngineTar(
+  host: object,
+): SyncEngineTar | AsyncEngineTar {
+  const registration = getEngineTarRegistration(host);
+  if (registration?.kind === 'sync') {
+    return createSyncEngineTar(registration.adapter);
+  }
+  if (registration?.kind === 'async') {
+    return createAsyncEngineTar(registration.adapter);
+  }
+  throw new Error('Engine TAR adapter is not registered');
+}
+
+function registerEngineTar(
+  host: object,
+  registration: EngineTarRegistration,
+): void {
+  Object.defineProperty(host, ENGINE_TAR_REGISTRATION, {
+    configurable: true,
+    value: registration,
+  });
+}
+
+function getEngineTarRegistration(
+  host: object,
+): EngineTarRegistration | undefined {
+  return (host as EngineTarRegisteredHost)[ENGINE_TAR_REGISTRATION];
+}
+
+export function createSyncEngineTar(
+  adapter: SyncEngineTarAdapter,
+): SyncEngineTar {
+  return {
+    acceptWebhook: (input) =>
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(acceptWebhook(storage, input)))),
+    claimTriggers: (input) =>
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(claimTriggers(storage, input)))),
+    completeTrigger: (input) =>
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(completeTrigger(storage, input)))),
+    claimActions: (input) =>
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(claimActions(storage, input)))),
+    recordActionOutcome: (input) =>
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(recordActionOutcome(storage, input)))),
+  };
+}
+
+export function createAsyncEngineTar(
+  adapter: AsyncEngineTarAdapter,
+): AsyncEngineTar {
+  return {
+    acceptWebhook: (input) =>
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(acceptWebhook(storage, input)))),
+    claimTriggers: (input) =>
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(claimTriggers(storage, input)))),
+    completeTrigger: (input) =>
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(completeTrigger(storage, input)))),
+    claimActions: (input) =>
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(claimActions(storage, input)))),
+    recordActionOutcome: (input) =>
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(recordActionOutcome(storage, input)))),
+  };
+}
+
+function acceptWebhook(
+  storage: EngineTarStorage,
+  input: AcceptWebhookInput,
+): MaybePromise<AcceptWebhookResult> {
+  const expiresBefore = new Date(
+    Date.now() - (
+      input.deduplicationTtlMs ?? DEFAULT_WEBHOOK_DEDUPLICATION_TTL_MS
+    ),
+  ).toISOString();
+  return chain(
+    wrapDeduplication(() =>
+      storage.claimWebhookDeduplication(
+        input.sourceSystem,
+        input.sourceId,
+        expiresBefore,
+      )),
+    (claimed) => claimed
+      ? chain(
+          storage.tar.logTrigger(
+            input.transactionId,
+            input.sourceSystem,
+            input.eventType,
+            input.sourceId,
+            input.rawPayload,
+          ),
+          (inserted) => {
+            if (!inserted) {
+              throw new TriggerLogError(
+                `Failed to log trigger: transaction ID ` +
+                  `${input.transactionId} is already persisted`,
+              );
+            }
+            return { outcome: 'ACCEPTED' as const };
+          },
+        )
+      : { outcome: 'DUPLICATE' as const },
+  );
+}
+
+function claimTriggers(
+  storage: EngineTarStorage,
+  input: ClaimTriggersInput,
+): MaybePromise<ClaimedTrigger[]> {
+  return chain(
+    storage.tar.listPendingTriggers(input.staleBefore, input.limit),
+    (triggers) => series(triggers, (trigger) => {
+      if (trigger.processing_attempts >= input.maxAttempts) {
+        return chain(
+          storage.tar.updateTriggerStatus(
+            trigger.id,
+            'failed',
+            'TRIGGER_PROCESSING_ATTEMPTS_EXHAUSTED',
+          ),
+          () => undefined,
+        );
+      }
+      return chain(
+        storage.tar.claimTrigger(trigger.id, input.staleBefore),
+        (claimed) => claimed
+          ? {
+              transactionId: trigger.id,
+              sourceSystem: trigger.source_system,
+              eventType: trigger.event_type,
+              rawPayload: JSON.parse(trigger.raw_payload) as unknown,
+              processingAttempt: trigger.processing_attempts + 1,
+            }
+          : undefined,
+      );
+    }),
+  );
+}
+
+function completeTrigger(
+  storage: EngineTarStorage,
+  input: CompleteTriggerInput,
+): MaybePromise<void> {
+  return chain(
+    storage.tar.loadTriggerStatus(input.transactionId),
+    (status) => {
+      if (status !== 'processing') {
+        throw invalidTransition(
+          `Trigger ${input.transactionId} is ${status ?? 'missing'}, ` +
+            'expected processing',
+        );
+      }
+      if (input.outcome === 'SUCCESS') {
+        return chain(
+          storage.tar.logActionSet(input.transactionId, input.actions),
+          () => storage.tar.updateTriggerStatus(
+            input.transactionId,
+            'processed',
+          ),
+        );
+      }
+      return storage.tar.updateTriggerStatus(
+        input.transactionId,
+        input.outcome === 'RETRY' ? 'pending' : 'failed',
+        input.error,
+      );
+    },
+  );
+}
+
+function claimActions(
+  storage: EngineTarStorage,
+  input: ClaimActionsInput,
+): MaybePromise<ClaimedAction[]> {
+  return chain(
+    storage.tar.listPendingActions(input.staleBefore, input.limit),
+    (candidates) => series(candidates, (candidate) => {
+      if (candidate.delivery_attempts >= input.maxAttempts) {
+        return chain(
+          storage.tar.markActionDeliveryExhausted(candidate),
+          () => undefined,
+        );
+      }
+      return chain(
+        storage.tar.claimAction(candidate.id, input.staleBefore),
+        (claimed) => claimed
+          ? chain(
+              storage.tar.loadAction(candidate.id),
+              (action) => action === undefined
+                ? undefined
+                : toClaimedAction(action),
+            )
+          : undefined,
+      );
+    }),
+  );
+}
+
+function recordActionOutcome(
+  storage: EngineTarStorage,
+  input: RecordActionOutcomeInput,
+): MaybePromise<RecordedActionOutcome> {
+  return chain(
+    storage.tar.loadAction(input.action.actionId),
+    (current) => {
+      if (
+        current === undefined
+        || current.status !== 'PROCESSING'
+        || current.delivery_attempts !== input.action.deliveryAttempt
+      ) {
+        throw invalidTransition(
+          `Action ${input.action.actionId} is not the claimed ` +
+            `attempt ${input.action.deliveryAttempt}`,
+        );
+      }
+      return chain(
+        storage.tar.recordDeliveryAttempt(actionOutcomeRecord(input)),
+        () => chain(
+          storage.tar.loadResult(
+            input.action.transactionId,
+            input.action.actionIndex,
+          ),
+          (result) => recordedActionOutcome(input, result),
+        ),
+      );
+    },
+  );
+}
+
+function actionOutcomeRecord(
+  input: RecordActionOutcomeInput,
+) {
+  return {
+    actionId: input.action.actionId,
+    transactionId: input.action.transactionId,
+    actionIndex: input.action.actionIndex,
+    attemptNumber: input.action.deliveryAttempt,
+    phase: input.action.deliveryPhase,
+    status: input.outcome,
+    ambiguous: input.ambiguous,
+    httpStatus: input.httpStatus,
+    responsePayload: input.responsePayload,
+    message: input.message,
+    idempotencyKey: input.action.idempotencyKey,
+    nextActionStatus: input.outcome === 'SUCCESS'
+      ? 'SUCCESS' as const
+      : input.outcome === 'FAILED'
+        ? 'FAILED' as const
+        : 'PENDING' as const,
+    nextPhase: input.nextPhase,
+    deliveryCompleted: input.deliveryCompleted,
+  };
+}
+
+function recordedActionOutcome(
+  input: RecordActionOutcomeInput,
+  result: Awaited<ReturnType<TarPersistence['loadResult']>>,
+): RecordedActionOutcome {
+  if (result === undefined) {
+    throw new Error('Action outcome did not persist a Result');
+  }
+  return {
+    actionId: input.action.actionId,
+    transactionId: input.action.transactionId,
+    actionIndex: input.action.actionIndex,
+    attemptNumber: input.action.deliveryAttempt,
+    status: result.status as RecordedActionOutcome['status'],
+    httpStatus: result.http_status,
+    responsePayload: parseStoredJson(result.response_payload),
+  };
+}
+
+function toClaimedAction(action: PendingAction): ClaimedAction {
+  return {
+    actionId: action.id,
+    transactionId: action.transaction_id,
+    actionIndex: action.action_index,
+    targetSystem: action.target_system,
+    transformedPayload: parseStoredJson(action.transformed_payload),
+    idempotencyKey: action.idempotency_key,
+    operation: action.operation ?? null,
+    targetId: action.target_id,
+    mappingIntent: parseStoredJson(action.mapping_intent),
+    dependencyActionIndexes: parseDependencyIndexes(
+      action.dependency_action_indexes,
+    ),
+    deliveryAttempt: action.delivery_attempts,
+    deliveryPhase: action.delivery_phase,
+  };
+}
+
+function series<Item, Result>(
+  items: readonly Item[],
+  operation: (item: Item) => MaybePromise<Result | undefined>,
+): MaybePromise<Result[]> {
+  const results: Result[] = [];
+  let index = 0;
+  const next = (): MaybePromise<Result[]> => {
+    if (index === items.length) return results;
+    const item = items[index];
+    index += 1;
+    return chain(operation(item), (result) => {
+      if (result !== undefined) results.push(result);
+      return next();
+    });
+  };
+  return next();
+}
+
+function chain<Input, Output>(
+  input: MaybePromise<Input>,
+  operation: (value: Input) => MaybePromise<Output>,
+): MaybePromise<Output> {
+  return isPromiseLike(input) ? input.then(operation) : operation(input);
+}
+
+function syncResult<Result>(result: MaybePromise<Result>): Result {
+  if (isPromiseLike(result)) {
+    throw new Error('Synchronous Engine TAR adapter returned a Promise');
+  }
+  return result;
+}
+
+function isPromiseLike<Result>(
+  value: MaybePromise<Result>,
+): value is Promise<Result> {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as Promise<Result>).then === 'function';
+}
+
+function parseStoredJson(value: string | null): unknown {
+  return value === null ? null : JSON.parse(value) as unknown;
+}
+
+function parseDependencyIndexes(value: string | null): readonly number[] {
+  if (value === null) return [];
+  return JSON.parse(value) as number[];
+}
+
+function wrapDeduplication<Result>(
+  operation: () => MaybePromise<Result>,
+): MaybePromise<Result> {
+  try {
+    const result = operation();
+    return isPromiseLike(result)
+      ? result.catch((error: unknown) => {
+          throw wrapDeduplicationError(error);
+        })
+      : result;
+  } catch (error) {
+    throw wrapDeduplicationError(error);
+  }
+}
+
+function wrapDeduplicationError(error: unknown): WebhookDeduplicationCacheError {
+  return new WebhookDeduplicationCacheError(
+    error instanceof Error ? error.message : String(error),
+    { cause: error },
+  );
+}
+
+function invalidTransition(message: string): EngineTarPersistenceError {
+  return new EngineTarPersistenceError(
+    'INVALID_TRANSITION',
+    message,
+  );
+}
+
+function lifecycleSync<Result>(operation: () => Result): Result {
+  try {
+    return operation();
+  } catch (error) {
+    throw classifyLifecycleError(error);
+  }
+}
+
+async function lifecycleAsync<Result>(
+  operation: () => Promise<Result>,
+): Promise<Result> {
+  try {
+    return await operation();
+  } catch (error) {
+    throw classifyLifecycleError(error);
+  }
+}
+
+function classifyLifecycleError(error: unknown): Error {
+  if (error instanceof EngineTarPersistenceError) return error;
+  if (error instanceof WebhookDeduplicationCacheError) return error;
+  const classified = error instanceof Error ? error : new Error(String(error));
+  const message = classified.message.toLowerCase();
+  const kind = errorKind(error);
+  let category: EngineTarFailureCategory = 'UNKNOWN';
+  if (
+    kind === 'open'
+    || kind === 'authentication'
+    || kind === 'tls'
+    || kind === 'timeout'
+    || kind === 'connection_lost'
+    || kind === 'schema'
+    || /not open|closed|unavailable|connection/u.test(message)
+  ) {
+    category = 'UNAVAILABLE';
+  } else if (/already persisted|duplicate/u.test(message)) {
+    category = 'CONFLICT';
+  } else if (
+    kind === 'constraint'
+    || /constraint|unique|foreign key|integrity|bigint/iu
+      .test(message)
+    || /action (?:index|dependency)/iu.test(message)
+  ) {
+    category = 'INTEGRITY';
+  }
+  return new EngineTarPersistenceError(
+    category,
+    classified.message,
+    { cause: classified },
+  );
+}
+
+function errorKind(error: unknown): string | undefined {
+  if (
+    error !== null
+    && typeof error === 'object'
+    && 'kind' in error
+    && typeof error.kind === 'string'
+  ) {
+    return error.kind;
+  }
+  return undefined;
+}

@@ -14,6 +14,20 @@ import {
   type PendingTrigger,
   type StoredResult,
 } from '../persistence/app-persistence-contract.js';
+import {
+  getEngineTar,
+  type AcceptWebhookInput,
+  type AcceptWebhookResult,
+  type AsyncEngineTar,
+  type ClaimActionsInput,
+  type ClaimTriggersInput,
+  type ClaimedAction,
+  type ClaimedTrigger,
+  type CompleteTriggerInput,
+  type RecordActionOutcomeInput,
+  type RecordedActionOutcome,
+  type SyncEngineTar,
+} from '../persistence/engine-tar.js';
 
 export {
   TriggerLogError,
@@ -30,6 +44,61 @@ type PersistenceResult<
 > = Database extends AsyncAppPersistence ? Promise<Result> : Result;
 
 export class TARLogger {
+  public acceptWebhook<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
+    input: AcceptWebhookInput,
+  ): PersistenceResult<Database, AcceptWebhookResult> {
+    return this.engineTar(db).acceptWebhook(
+      input,
+    ) as PersistenceResult<Database, AcceptWebhookResult>;
+  }
+
+  public claimTriggers<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
+    input: ClaimTriggersInput,
+  ): PersistenceResult<Database, ClaimedTrigger[]> {
+    return this.engineTar(db).claimTriggers(
+      input,
+    ) as PersistenceResult<Database, ClaimedTrigger[]>;
+  }
+
+  public completeTrigger<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
+    input: CompleteTriggerInput,
+  ): PersistenceResult<Database, void> {
+    return this.engineTar(db).completeTrigger(
+      input,
+    ) as PersistenceResult<Database, void>;
+  }
+
+  public claimActions<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
+    input: ClaimActionsInput,
+  ): PersistenceResult<Database, ClaimedAction[]> {
+    return this.engineTar(db).claimActions(
+      input,
+    ) as PersistenceResult<Database, ClaimedAction[]>;
+  }
+
+  public recordActionOutcome<
+    Database extends AppPersistence | AsyncAppPersistence,
+  >(
+    db: Database,
+    input: RecordActionOutcomeInput,
+  ): PersistenceResult<Database, RecordedActionOutcome> {
+    return this.engineTar(db).recordActionOutcome(
+      input,
+    ) as PersistenceResult<Database, RecordedActionOutcome>;
+  }
+
   public acceptWebhookTrigger<
     Database extends AppPersistence | AsyncAppPersistence,
   >(
@@ -40,12 +109,19 @@ export class TARLogger {
     sourceId: string,
     rawPayload: unknown,
   ): PersistenceResult<Database, boolean> {
-    return db.acceptWebhookTrigger(
+    const outcome = this.acceptWebhook(db, {
       transactionId,
       sourceSystem,
       eventType,
       sourceId,
       rawPayload,
+    });
+    if (isPromiseLike(outcome)) {
+      return outcome.then(({ outcome: status }) =>
+        status === 'ACCEPTED') as PersistenceResult<Database, boolean>;
+    }
+    return (
+      outcome.outcome === 'ACCEPTED'
     ) as PersistenceResult<Database, boolean>;
   }
 
@@ -249,4 +325,18 @@ export class TARLogger {
       error,
     ) as PersistenceResult<Database, void>;
   }
+
+  private engineTar(
+    db: AppPersistence | AsyncAppPersistence,
+  ): SyncEngineTar | AsyncEngineTar {
+    return getEngineTar(db);
+  }
+}
+
+function isPromiseLike<Result>(
+  value: Result | Promise<Result>,
+): value is Promise<Result> {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as Promise<Result>).then === 'function';
 }

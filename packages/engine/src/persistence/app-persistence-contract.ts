@@ -109,6 +109,9 @@ export interface DeliveryAttemptRecord {
 }
 
 export interface TarPersistence {
+  loadTriggerStatus(
+    transactionId: string,
+  ): 'pending' | 'processing' | 'processed' | 'failed' | undefined;
   listPendingTriggers(
     staleBefore: string,
     limit: number,

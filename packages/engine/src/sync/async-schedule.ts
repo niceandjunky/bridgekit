@@ -21,6 +21,9 @@ import {
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
 import { errorCategory } from '../error-category.js';
+import {
+  ensureAsyncOccurrenceTrigger,
+} from './occurrence-trigger.js';
 import { nextOccurrence, latestOccurrenceAtOrBefore } from './schedule.js';
 import { normalizeRemoteTimestamp } from '../persistence/remote-values.js';
 
@@ -579,41 +582,46 @@ export class AsyncSyncScheduleService {
     const sourceId =
       `${occurrence.sourceKind}:${schedule.processName}:` +
       occurrence.occurrenceAt;
-    const triggerId = randomUUID();
-    await this.execute(database, `
-      INSERT INTO triggers (
-        id,
-        source_system,
-        event_type,
-        source_id,
-        raw_payload,
-        status,
-        idempotency_key
-      ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-      ON CONFLICT(source_system, source_id) DO NOTHING
-    `, [
-      triggerId,
-      schedule.sourceSystem,
-      schedule.eventType,
+    const trigger = await ensureAsyncOccurrenceTrigger({
+      find: (sourceSystem, sourceIdentifier) => this.one<{ id: string }>(
+        database,
+        `
+          SELECT id
+          FROM triggers
+          WHERE source_system = ? AND source_id = ?
+        `,
+        [sourceSystem, sourceIdentifier],
+      ),
+      insert: async (candidate) => {
+        await this.execute(database, `
+          INSERT INTO triggers (
+            id,
+            source_system,
+            event_type,
+            source_id,
+            raw_payload,
+            status,
+            idempotency_key
+          ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+        `, [
+          candidate.id,
+          candidate.sourceSystem,
+          candidate.eventType,
+          candidate.sourceId,
+          JSON.stringify(candidate.rawPayload),
+          candidate.idempotencyKey,
+        ]);
+      },
+    }, {
+      sourceSystem: schedule.sourceSystem,
+      eventType: schedule.eventType,
       sourceId,
-      JSON.stringify({
+      rawPayload: {
         processName: schedule.processName,
         scheduledOccurrenceAt: occurrence.occurrenceAt,
         ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
-      }),
-      `${triggerId}#trigger`,
-    ]);
-    const trigger = await this.one<{ id: string }>(database, `
-      SELECT id
-      FROM triggers
-      WHERE source_system = ? AND source_id = ?
-    `, [schedule.sourceSystem, sourceId]);
-    if (trigger === undefined) {
-      throw new Error(
-        `Failed to persist ${occurrence.sourceKind} Trigger ` +
-          `for ${schedule.processName}`,
-      );
-    }
+      },
+    });
     const existingRun = await this.one<{ id: string }>(database, `
       SELECT id
       FROM sync_runs

@@ -96,6 +96,10 @@ export interface RemoteAppPersistenceExecution {
     host: RemoteAppPersistenceExecutionHost,
     retentionDays: number,
   ): Promise<number>;
+  loadTriggerStatus(
+    host: RemoteAppPersistenceExecutionHost,
+    transactionId: string,
+  ): Promise<'pending' | 'processing' | 'processed' | 'failed' | undefined>;
   listPendingTriggers(
     host: RemoteAppPersistenceExecutionHost,
     staleBefore: string,
@@ -113,6 +117,12 @@ export interface RemoteAppPersistenceExecution {
     eventType: string,
     sourceId: string,
     rawPayload: unknown,
+  ): Promise<boolean>;
+  claimWebhookDeduplication(
+    host: RemoteAppPersistenceExecutionHost,
+    sourceSystem: string,
+    sourceId: string,
+    expiresBefore: string,
   ): Promise<boolean>;
   logAction(
     host: RemoteAppPersistenceLogActionContext,

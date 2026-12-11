@@ -42,6 +42,9 @@ import {
   migrateSyncBootstrapAwaitingStart,
 } from './migrations/024_sync_bootstrap_awaiting_start.js';
 import {
+  migrateTriggerTtlDeduplication,
+} from './migrations/025_ttl_trigger_deduplication.js';
+import {
   compareSourceVersions,
   parseObservationMetadata,
   sourceVersionFromObservation,
@@ -168,8 +171,14 @@ import type {
   TarPersistence,
 } from './app-persistence-contract.js';
 import {
-  WebhookDeduplicationCacheError,
-} from './app-persistence-contract.js';
+  registerAsyncEngineTar,
+  registerSyncEngineTar,
+} from './engine-tar.js';
+import type {
+  AsyncEngineTar,
+  EngineTarStorage,
+  SyncEngineTar,
+} from './engine-tar.js';
 
 export type {
   ActionDefinition,
@@ -3439,6 +3448,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
 
 class SessionAppPersistenceOperations
 implements AsyncAppPersistenceTransaction {
+  private readonly engineTar: AsyncEngineTar;
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
   public   readonly sync: AsyncPersistenceModule<
     SyncPersistenceModule & InternalSyncSchedulePersistence
@@ -3450,6 +3460,33 @@ implements AsyncAppPersistenceTransaction {
   ) {
     this.tar = asAsyncPersistenceModule(persistence.tar);
     this.sync = asAsyncPersistenceModule(persistence.sync);
+    this.engineTar = registerAsyncEngineTar(this, {
+      transaction: (operation) => this.runEngineTarTransaction((storage) =>
+        operation(storage)),
+    });
+  }
+
+  protected runEngineTarTransaction<Result>(
+    operation: (storage: EngineTarStorage) => Promise<Result>,
+  ): Promise<Result> {
+    return asyncPersistenceOperation(() => operation(this.engineTarStorage()));
+  }
+
+  protected engineTarStorage(): EngineTarStorage {
+    return {
+      tar: this.tar,
+      claimWebhookDeduplication: (
+        sourceSystem,
+        sourceId,
+        expiresBefore,
+      ) => asyncPersistenceOperation(() =>
+        claimSqliteWebhookDeduplication(
+          this.persistence,
+          sourceSystem,
+          sourceId,
+          expiresBefore,
+        )),
+    };
   }
 
   public execute<
@@ -3579,14 +3616,13 @@ implements AsyncAppPersistenceTransaction {
     sourceId: string,
     rawPayload: unknown,
   ): Promise<boolean> {
-    return asyncPersistenceOperation(() =>
-      this.persistence.acceptWebhookTrigger(
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
-      ));
+    return this.engineTar.acceptWebhook({
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    }).then(({ outcome }) => outcome === 'ACCEPTED');
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
@@ -3628,6 +3664,18 @@ class SessionAppPersistence
 
   public get open(): boolean {
     return !this.#closed && this.sessionPersistence.open;
+  }
+
+  protected runEngineTarTransaction<Result>(
+    operation: (storage: EngineTarStorage) => Promise<Result>,
+  ): Promise<Result> {
+    return this.transactionSession.transaction((transaction) => {
+      const operations = new SessionAppPersistenceOperations(
+        this.sessionPersistence,
+        transaction,
+      );
+      return operation(operations.engineTarStorage());
+    });
   }
 
   public transaction<Result>(
@@ -3796,6 +3844,35 @@ const activeSqliteTransactions = new WeakMap<
   AsyncEntityPersistenceSession
 >();
 
+function claimSqliteWebhookDeduplication(
+  persistence: AppPersistence,
+  sourceSystem: string,
+  sourceId: string,
+  expiresBefore: string,
+): boolean {
+  const internal = persistence as AppPersistence & {
+    claimWebhookDeduplication?(
+      sourceSystem: string,
+      sourceId: string,
+      expiresBefore: string,
+    ): boolean;
+  };
+  if (internal.claimWebhookDeduplication !== undefined) {
+    return internal.claimWebhookDeduplication(
+      sourceSystem,
+      sourceId,
+      expiresBefore,
+    );
+  }
+  const ttlMs = Math.max(
+    0,
+    Date.now() - new Date(expiresBefore).getTime(),
+  );
+  if (persistence.isDuplicate(sourceSystem, sourceId, ttlMs)) return false;
+  persistence.cacheEvent(sourceSystem, sourceId);
+  return true;
+}
+
 function asAsyncPersistenceModule<Module extends object>(
   module: Module,
 ): AsyncPersistenceModule<Module> {
@@ -3818,6 +3895,7 @@ function asyncPersistenceOperation<Result>(
 
 class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly driver = 'sqlite';
+  private readonly engineTar: SyncEngineTar;
   public readonly tar: TarPersistence;
   public readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
   public readonly syncContext: SyncPersistenceContributionContext;
@@ -3830,6 +3908,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   ) {
     const repository = new SqliteTarRepository();
     this.tar = {
+      loadTriggerStatus: (transactionId) =>
+        repository.loadTriggerStatus(database, transactionId),
       listPendingTriggers: (staleBefore, limit) =>
         repository.listPendingTriggers(database, staleBefore, limit),
       loadResult: (transactionId, actionIndex) =>
@@ -3914,6 +3994,21 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           error,
         ),
     };
+    this.engineTar = registerSyncEngineTar(this, {
+      transaction: (operation) => this.database.transaction(() =>
+        operation({
+          tar: this.tar,
+          claimWebhookDeduplication: (
+            sourceSystem,
+            sourceId,
+            expiresBefore,
+          ) => this.claimWebhookDeduplication(
+            sourceSystem,
+            sourceId,
+            expiresBefore,
+          ),
+        }))(),
+    });
     this.sync = new SqliteSyncPersistenceModule(
       database,
       this,
@@ -4136,6 +4231,20 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     `).run(sourceSystem, sourceId);
   }
 
+  public claimWebhookDeduplication(
+    sourceSystem: string,
+    sourceId: string,
+    expiresBefore: string,
+  ): boolean {
+    const ttlMs = Math.max(
+      0,
+      Date.now() - new Date(expiresBefore).getTime(),
+    );
+    if (this.isDuplicate(sourceSystem, sourceId, ttlMs)) return false;
+    this.cacheEvent(sourceSystem, sourceId);
+    return true;
+  }
+
   public acceptWebhookTrigger(
     transactionId: string,
     sourceSystem: string,
@@ -4143,27 +4252,14 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     sourceId: string,
     rawPayload: unknown,
   ): boolean {
-    return this.database.transaction(() => {
-      const accepted = this.tar.logTrigger(
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
-      );
-      if (!accepted) {
-        return false;
-      }
-      try {
-        this.cacheEvent(sourceSystem, sourceId);
-      } catch (error) {
-        throw new WebhookDeduplicationCacheError(
-          error instanceof Error ? error.message : String(error),
-          { cause: error },
-        );
-      }
-      return true;
-    })();
+    const result = this.engineTar.acceptWebhook({
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    });
+    return result.outcome === 'ACCEPTED';
   }
 
   public deleteExpiredRecords(retentionDays: number): number {
@@ -6889,6 +6985,11 @@ function runMigrations(
       version: 24,
       name: 'Persist awaiting Sync Bootstrap starts',
       fn: migrateSyncBootstrapAwaitingStart,
+    },
+    {
+      version: 25,
+      name: 'Use TTL cache for Trigger deduplication',
+      fn: migrateTriggerTtlDeduplication,
     },
   ];
 
