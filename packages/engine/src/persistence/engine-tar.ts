@@ -181,14 +181,29 @@ export class EngineTarPersistenceError extends Error {
   }
 }
 
-const syncTarHosts = new WeakMap<object, SyncEngineTarAdapter>();
-const asyncTarHosts = new WeakMap<object, AsyncEngineTarAdapter>();
+const ENGINE_TAR_REGISTRATION = Symbol.for(
+  '@niceandjunky/bridgekit/engine-tar-registration',
+);
+
+type EngineTarRegistration =
+  | {
+      readonly kind: 'sync';
+      readonly adapter: SyncEngineTarAdapter;
+    }
+  | {
+      readonly kind: 'async';
+      readonly adapter: AsyncEngineTarAdapter;
+    };
+
+type EngineTarRegisteredHost = {
+  [key: symbol]: EngineTarRegistration | undefined;
+};
 
 export function registerSyncEngineTar(
   host: object,
   adapter: SyncEngineTarAdapter,
 ): SyncEngineTar {
-  syncTarHosts.set(host, adapter);
+  registerEngineTar(host, { kind: 'sync', adapter });
   return createSyncEngineTar(adapter);
 }
 
@@ -196,24 +211,24 @@ export function registerAsyncEngineTar(
   host: object,
   adapter: AsyncEngineTarAdapter,
 ): AsyncEngineTar {
-  asyncTarHosts.set(host, adapter);
+  registerEngineTar(host, { kind: 'async', adapter });
   return createAsyncEngineTar(adapter);
 }
 
 export function getSyncEngineTar(host: object): SyncEngineTar {
-  const adapter = syncTarHosts.get(host);
-  if (adapter === undefined) {
+  const registration = getEngineTarRegistration(host);
+  if (registration?.kind !== 'sync') {
     throw new Error('Synchronous Engine TAR adapter is not registered');
   }
-  return createSyncEngineTar(adapter);
+  return createSyncEngineTar(registration.adapter);
 }
 
 export function getAsyncEngineTar(host: object): AsyncEngineTar {
-  const adapter = asyncTarHosts.get(host);
-  if (adapter === undefined) {
+  const registration = getEngineTarRegistration(host);
+  if (registration?.kind !== 'async') {
     throw new Error('Asynchronous Engine TAR adapter is not registered');
   }
-  return createAsyncEngineTar(adapter);
+  return createAsyncEngineTar(registration.adapter);
 }
 
 export function getEngineTar(host: AppPersistence): SyncEngineTar;
@@ -224,11 +239,30 @@ export function getEngineTar(
 export function getEngineTar(
   host: object,
 ): SyncEngineTar | AsyncEngineTar {
-  const synchronous = syncTarHosts.get(host);
-  if (synchronous !== undefined) return createSyncEngineTar(synchronous);
-  const asynchronous = asyncTarHosts.get(host);
-  if (asynchronous !== undefined) return createAsyncEngineTar(asynchronous);
+  const registration = getEngineTarRegistration(host);
+  if (registration?.kind === 'sync') {
+    return createSyncEngineTar(registration.adapter);
+  }
+  if (registration?.kind === 'async') {
+    return createAsyncEngineTar(registration.adapter);
+  }
   throw new Error('Engine TAR adapter is not registered');
+}
+
+function registerEngineTar(
+  host: object,
+  registration: EngineTarRegistration,
+): void {
+  Object.defineProperty(host, ENGINE_TAR_REGISTRATION, {
+    configurable: true,
+    value: registration,
+  });
+}
+
+function getEngineTarRegistration(
+  host: object,
+): EngineTarRegistration | undefined {
+  return (host as EngineTarRegisteredHost)[ENGINE_TAR_REGISTRATION];
 }
 
 export function createSyncEngineTar(
