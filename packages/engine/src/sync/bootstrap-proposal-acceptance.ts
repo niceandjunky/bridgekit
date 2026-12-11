@@ -55,7 +55,7 @@ export interface BootstrapProposalAcceptanceEffect {
   reviewCaseProposal: Record<string, unknown>;
   outcomeProposal: Record<string, unknown>;
   decision: SyncBootstrapReviewDecision;
-  requiredForActivation: number;
+  requiredForActivation: boolean;
 }
 
 export interface AcceptedBootstrapProposalGroup {
@@ -327,9 +327,7 @@ function acceptanceEffect(
     outcomeProposal: acceptedOutcomeProposal(group, record),
     decision: reviewDecisionForGroup(group.kind),
     requiredForActivation:
-      group.kind === 'AUTO_MATCH' || group.kind === 'PLANNED_CREATE'
-        ? 0
-        : 1,
+      group.kind !== 'AUTO_MATCH' && group.kind !== 'PLANNED_CREATE',
   };
 }
 

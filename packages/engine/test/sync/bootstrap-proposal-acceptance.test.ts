@@ -129,6 +129,13 @@ describe('Bootstrap proposal acceptance planner', () => {
         ({ reviewCaseAction }) => reviewCaseAction,
       ),
     ).toEqual(['CREATE', 'CREATE']);
+    expect(
+      forward.acceptedGroups.map((group) =>
+        group.effects.map(({ requiredForActivation }) =>
+          requiredForActivation
+        )
+      ),
+    ).toEqual([[false, false], [false]]);
   });
 
   it('skips a whole linked group for ambiguity or a current decision', () => {

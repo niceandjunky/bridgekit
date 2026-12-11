@@ -1429,7 +1429,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
               JSON.stringify(effect.record.evidence),
               JSON.stringify(effect.reviewCaseProposal),
               effect.record.outcome,
-              effect.requiredForActivation,
+              effect.requiredForActivation ? 1 : 0,
               effect.decision,
               reason,
               reviewer,
