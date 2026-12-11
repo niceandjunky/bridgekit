@@ -139,7 +139,7 @@ export function createPostgresAppPersistenceExecution(
           id, source_system, event_type, source_id, raw_payload,
           status, idempotency_key
         ) VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-        ON CONFLICT(source_system, source_id) DO NOTHING
+        ON CONFLICT(id) DO NOTHING
       `, [
         transactionId,
         sourceSystem,
@@ -148,6 +148,22 @@ export function createPostgresAppPersistenceExecution(
         JSON.stringify(rawPayload),
         `${transactionId}#trigger`,
       ]);
+      return result.affectedRows === 1;
+    },
+
+    async claimWebhookDeduplication(
+      host,
+      sourceSystem,
+      sourceId,
+      expiresBefore,
+    ) {
+      const result = await host.database.execute(`
+        INSERT INTO dedup_cache (source_system, source_id, seen_at)
+        VALUES ($1, $2, CURRENT_TIMESTAMP)
+        ON CONFLICT(source_system, source_id)
+        DO UPDATE SET seen_at = CURRENT_TIMESTAMP
+        WHERE dedup_cache.seen_at <= $3
+      `, [sourceSystem, sourceId, expiresBefore]);
       return result.affectedRows === 1;
     },
 

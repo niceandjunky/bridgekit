@@ -893,34 +893,36 @@ export class SyncScheduleService {
       `${occurrence.sourceKind}:${schedule.processName}:`
       + occurrence.occurrenceAt;
     const triggerId = randomUUID();
-    this.database.prepare(`
-      INSERT INTO triggers (
-        id,
-        source_system,
-        event_type,
-        source_id,
-        raw_payload,
-        status,
-        idempotency_key
-      ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-      ON CONFLICT(source_system, source_id) DO NOTHING
-    `).run(
-      triggerId,
-      schedule.sourceSystem,
-      schedule.eventType,
-      sourceId,
-      JSON.stringify({
-        processName: schedule.processName,
-        scheduledOccurrenceAt: occurrence.occurrenceAt,
-        ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
-      }),
-      `${triggerId}#trigger`,
-    );
-    const trigger = this.database.prepare(`
+    let trigger = this.database.prepare(`
       SELECT id
       FROM triggers
       WHERE source_system = ? AND source_id = ?
     `).get<{ id: string }>(schedule.sourceSystem, sourceId);
+    if (trigger === undefined) {
+      this.database.prepare(`
+        INSERT INTO triggers (
+          id,
+          source_system,
+          event_type,
+          source_id,
+          raw_payload,
+          status,
+          idempotency_key
+        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+      `).run(
+        triggerId,
+        schedule.sourceSystem,
+        schedule.eventType,
+        sourceId,
+        JSON.stringify({
+          processName: schedule.processName,
+          scheduledOccurrenceAt: occurrence.occurrenceAt,
+          ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
+        }),
+        `${triggerId}#trigger`,
+      );
+      trigger = { id: triggerId };
+    }
     if (trigger === undefined) {
       throw new Error(
         `Failed to persist ${occurrence.sourceKind} Trigger `

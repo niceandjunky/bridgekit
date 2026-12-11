@@ -116,7 +116,7 @@ export class SqliteTarRepository {
         INSERT INTO triggers (
           id, source_system, event_type, source_id, raw_payload, status, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(source_system, source_id) DO NOTHING
+        ON CONFLICT(id) DO NOTHING
       `);
       const idempotencyKey = `${transactionId}#trigger`;
       const result = stmt.run(

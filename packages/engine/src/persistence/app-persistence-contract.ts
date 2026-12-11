@@ -164,111 +164,6 @@ export interface TarPersistence {
   ): void;
 }
 
-export interface AcceptWebhookInput {
-  readonly transactionId: string;
-  readonly sourceSystem: string;
-  readonly eventType: string;
-  readonly sourceId: string;
-  readonly rawPayload: unknown;
-}
-
-export interface AcceptWebhookResult {
-  readonly outcome: 'ACCEPTED' | 'DUPLICATE';
-}
-
-export interface ClaimTriggersInput {
-  readonly staleBefore: string;
-  readonly limit: number;
-  readonly maxAttempts: number;
-}
-
-export interface ClaimedTrigger {
-  readonly transactionId: string;
-  readonly sourceSystem: string;
-  readonly eventType: string;
-  readonly rawPayload: unknown;
-  readonly processingAttempt: number;
-}
-
-export type CompleteTriggerInput =
-  | {
-      readonly transactionId: string;
-      readonly outcome: 'SUCCESS';
-      readonly actions: readonly ActionDefinition[];
-    }
-  | {
-      readonly transactionId: string;
-      readonly outcome: 'RETRY' | 'FAILED';
-      readonly error: string;
-    };
-
-export interface ClaimActionsInput {
-  readonly staleBefore: string;
-  readonly limit: number;
-  readonly maxAttempts: number;
-}
-
-export interface ClaimedAction {
-  readonly actionId: string;
-  readonly transactionId: string;
-  readonly actionIndex: number;
-  readonly targetSystem: string;
-  readonly transformedPayload: unknown;
-  readonly idempotencyKey: string;
-  readonly operation: ActionOperation | null;
-  readonly targetId: string | null;
-  readonly mappingIntent: unknown;
-  readonly dependencyActionIndexes: readonly number[];
-  readonly deliveryAttempt: number;
-  readonly deliveryPhase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
-}
-
-export interface RecordActionOutcomeInput {
-  readonly action: ClaimedAction;
-  readonly outcome: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
-  readonly ambiguous?: boolean;
-  readonly httpStatus: number | null;
-  readonly responsePayload: unknown;
-  readonly message?: string;
-  readonly nextPhase?: 'DELIVERY' | 'MAPPING_PERSISTENCE';
-  readonly deliveryCompleted?: {
-    readonly at: string;
-    readonly httpStatus: number | null;
-    readonly responsePayload: unknown;
-    readonly externalId?: string;
-  };
-}
-
-export interface RecordedActionOutcome {
-  readonly actionId: string;
-  readonly transactionId: string;
-  readonly actionIndex: number;
-  readonly attemptNumber: number;
-  readonly status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
-  readonly httpStatus: number | null;
-  readonly responsePayload: unknown;
-}
-
-export interface SyncEngineTar {
-  acceptWebhook(input: AcceptWebhookInput): AcceptWebhookResult;
-  claimTriggers(input: ClaimTriggersInput): ClaimedTrigger[];
-  completeTrigger(input: CompleteTriggerInput): void;
-  claimActions(input: ClaimActionsInput): ClaimedAction[];
-  recordActionOutcome(
-    input: RecordActionOutcomeInput,
-  ): RecordedActionOutcome;
-}
-
-export interface AsyncEngineTar {
-  acceptWebhook(input: AcceptWebhookInput): Promise<AcceptWebhookResult>;
-  claimTriggers(input: ClaimTriggersInput): Promise<ClaimedTrigger[]>;
-  completeTrigger(input: CompleteTriggerInput): Promise<void>;
-  claimActions(input: ClaimActionsInput): Promise<ClaimedAction[]>;
-  recordActionOutcome(
-    input: RecordActionOutcomeInput,
-  ): Promise<RecordedActionOutcome>;
-}
-
 export interface PersistenceRunResult {
   changes: number;
   lastInsertRowid: number | bigint;
@@ -366,7 +261,6 @@ export type AsyncPersistenceModule<Module extends object> = {
 export interface AppPersistence {
   readonly driver: 'sqlite';
   readonly open: boolean;
-  readonly engineTar: SyncEngineTar;
   readonly tar: TarPersistence;
   readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
   transaction<T>(operation: () => T): () => T;
@@ -447,7 +341,6 @@ export interface AsyncAppPersistenceSession
 }
 
 export interface AsyncAppPersistenceTransaction {
-  readonly engineTar: AsyncEngineTar;
   readonly tar: AsyncPersistenceModule<TarPersistence>;
   readonly sync: AsyncPersistenceModule<
     SyncPersistenceModule & InternalSyncSchedulePersistence

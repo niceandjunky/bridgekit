@@ -202,6 +202,24 @@ export function createMysqlAppPersistenceExecution(
       }
     },
 
+    async claimWebhookDeduplication(
+      host,
+      sourceSystem,
+      sourceId,
+      expiresBefore,
+    ) {
+      const result = await mysqlExecute(host.database, `
+        INSERT INTO dedup_cache (source_system, source_id, seen_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON DUPLICATE KEY UPDATE seen_at = IF(
+          seen_at <= ?,
+          CURRENT_TIMESTAMP,
+          seen_at
+        )
+      `, [sourceSystem, sourceId, expiresBefore]);
+      return result.affectedRows > 0;
+    },
+
     async logAction(host, action) {
       const database = remoteLogActionDatabase(host);
       const idempotencyKey =

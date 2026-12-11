@@ -18,8 +18,11 @@ import {
   type SyncObservability,
   type TarPersistence,
 } from './app-persistence-contract.js';
-import { createAsyncEngineTar } from './engine-tar.js';
+import {
+  registerAsyncEngineTar,
+} from './engine-tar.js';
 import type { AsyncEngineTar } from './engine-tar.js';
+import type { EngineTarStorage } from './engine-tar.js';
 import {
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,
@@ -42,7 +45,7 @@ export type { RemoteAppPersistenceDialect } from
 
 abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
-  public readonly engineTar: AsyncEngineTar;
+  private readonly engineTar: AsyncEngineTar;
   public abstract readonly tar: AsyncPersistenceModule<TarPersistence>;
   protected abstract readonly execution: RemoteAppPersistenceExecution;
   protected abstract readonly executionHost:
@@ -62,9 +65,27 @@ abstract class RemotePersistenceOperations {
   ): Promise<Result>;
 
   protected constructor() {
-    this.engineTar = createAsyncEngineTar({
-      transaction: (operation) => this.atomic(operation),
+    this.engineTar = registerAsyncEngineTar(this, {
+      transaction: (operation) => this.atomic(async (transaction) => {
+        if (!(transaction instanceof RemotePersistenceOperations)) {
+          throw new Error('Remote Engine TAR transaction adapter is invalid');
+        }
+        return operation(transaction.engineTarStorage());
+      }),
     });
+  }
+
+  private engineTarStorage(): EngineTarStorage {
+    return {
+      tar: this.tar,
+      claimWebhookDeduplication: (sourceSystem, sourceId, expiresBefore) =>
+        this.execution.claimWebhookDeduplication(
+          this.executionHost,
+          sourceSystem,
+          sourceId,
+          expiresBefore,
+        ),
+    };
   }
 
   public async resolveCanonicalIdentity(

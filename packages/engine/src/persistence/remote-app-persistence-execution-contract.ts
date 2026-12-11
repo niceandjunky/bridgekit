@@ -114,6 +114,12 @@ export interface RemoteAppPersistenceExecution {
     sourceId: string,
     rawPayload: unknown,
   ): Promise<boolean>;
+  claimWebhookDeduplication(
+    host: RemoteAppPersistenceExecutionHost,
+    sourceSystem: string,
+    sourceId: string,
+    expiresBefore: string,
+  ): Promise<boolean>;
   logAction(
     host: RemoteAppPersistenceLogActionContext,
     action: RemoteAppPersistenceLogAction,

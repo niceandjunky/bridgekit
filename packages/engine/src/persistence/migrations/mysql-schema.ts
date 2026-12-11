@@ -29,7 +29,6 @@ const MYSQL_APP_SCHEMA = [
       processing_started_at DATETIME(6),
       processing_attempts INTEGER NOT NULL DEFAULT 0,
       processing_error LONGTEXT,
-      UNIQUE KEY uq_triggers_source (source_system, source_id),
       INDEX idx_triggers_source_created (source_system, created_at),
       INDEX idx_triggers_status (status)
     )
@@ -456,6 +455,18 @@ export async function migrateMysqlAppSchemaInTransaction(
 ): Promise<void> {
   for (const statement of MYSQL_APP_SCHEMA) {
     await database.execute(statement);
+  }
+  const triggerSourceIndex = await database.execute<{ index_name: string }>(`
+    SELECT index_name AS index_name
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'triggers'
+      AND index_name = 'uq_triggers_source'
+  `);
+  if (triggerSourceIndex.rows.length > 0) {
+    await database.execute(
+      'ALTER TABLE triggers DROP INDEX uq_triggers_source',
+    );
   }
   for (const version of APP_SCHEMA_VERSIONS) {
     await database.execute(`

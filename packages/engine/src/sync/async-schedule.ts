@@ -580,34 +580,36 @@ export class AsyncSyncScheduleService {
       `${occurrence.sourceKind}:${schedule.processName}:` +
       occurrence.occurrenceAt;
     const triggerId = randomUUID();
-    await this.execute(database, `
-      INSERT INTO triggers (
-        id,
-        source_system,
-        event_type,
-        source_id,
-        raw_payload,
-        status,
-        idempotency_key
-      ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-      ON CONFLICT(source_system, source_id) DO NOTHING
-    `, [
-      triggerId,
-      schedule.sourceSystem,
-      schedule.eventType,
-      sourceId,
-      JSON.stringify({
-        processName: schedule.processName,
-        scheduledOccurrenceAt: occurrence.occurrenceAt,
-        ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
-      }),
-      `${triggerId}#trigger`,
-    ]);
-    const trigger = await this.one<{ id: string }>(database, `
+    let trigger = await this.one<{ id: string }>(database, `
       SELECT id
       FROM triggers
       WHERE source_system = ? AND source_id = ?
     `, [schedule.sourceSystem, sourceId]);
+    if (trigger === undefined) {
+      await this.execute(database, `
+        INSERT INTO triggers (
+          id,
+          source_system,
+          event_type,
+          source_id,
+          raw_payload,
+          status,
+          idempotency_key
+        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+      `, [
+        triggerId,
+        schedule.sourceSystem,
+        schedule.eventType,
+        sourceId,
+        JSON.stringify({
+          processName: schedule.processName,
+          scheduledOccurrenceAt: occurrence.occurrenceAt,
+          ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
+        }),
+        `${triggerId}#trigger`,
+      ]);
+      trigger = { id: triggerId };
+    }
     if (trigger === undefined) {
       throw new Error(
         `Failed to persist ${occurrence.sourceKind} Trigger ` +
