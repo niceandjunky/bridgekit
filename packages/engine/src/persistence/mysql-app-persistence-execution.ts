@@ -114,10 +114,8 @@ export function createMysqlAppPersistenceExecution(
       return deleteExpiredRemoteSyncRecords(
         host,
         selection,
-        `candidate.completed_at <=
-          STR_TO_DATE(?, '%Y-%m-%dT%H:%i:%s.%fZ')`,
-        `candidate.completed_at <
-          STR_TO_DATE(?, '%Y-%m-%dT%H:%i:%s.%fZ')`,
+        'candidate.completed_at <= CAST(? AS DATETIME(6))',
+        'candidate.completed_at < CAST(? AS DATETIME(6))',
         `SELECT EXISTS (
           SELECT 1
           FROM information_schema.tables
@@ -752,7 +750,7 @@ export function createMysqlAppPersistenceExecution(
           SELECT
             candidate.id,
             candidate.created_at <
-              STR_TO_DATE(?, '%Y-%m-%dT%H:%i:%s.%fZ') AS expired,
+              CAST(? AS DATETIME(6)) AS expired,
             EXISTS (
               SELECT 1
               FROM actions
@@ -791,7 +789,7 @@ export function createMysqlAppPersistenceExecution(
             ) AS hasProtectedSyncHistory
           FROM triggers AS candidate
           WHERE candidate.created_at <=
-            STR_TO_DATE(?, '%Y-%m-%dT%H:%i:%s.%fZ')
+            CAST(? AS DATETIME(6))
         `, [selection.cutoffAt, selection.cutoffAt])).rows;
         const triggerIds = selectEngineTarRetentionIds(candidates);
         let deleted = 0;

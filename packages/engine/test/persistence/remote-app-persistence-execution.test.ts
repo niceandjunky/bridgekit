@@ -50,6 +50,47 @@ describe('MySQL APP persistence statement adaptation', () => {
       {},
     )).rejects.toThrow('Trigger insert did not persist exactly one row');
   });
+
+  it.each(['mysql', 'mariadb'] as const)(
+    'uses normalized %s cleanup cutoff parameters',
+    async (dialect) => {
+    const execute = vi.fn<
+      AsyncEntityPersistenceDatabase['execute']
+    >(async (sql) => ({
+      rows: String(sql).includes('information_schema.tables')
+        ? [{ table_exists: 0 }]
+        : [],
+      affectedRows: 0,
+    }));
+    const database: AsyncEntityPersistenceDatabase = {
+      dialect,
+      execute,
+      transaction: (operation) => operation(database),
+    };
+    const host: RemoteAppPersistenceExecutionHost = {
+      database,
+      transaction: (operation) => operation(database),
+    };
+    const execution = selectRemoteAppPersistenceExecution(dialect);
+
+    await execution.deleteExpiredSyncRecords(host, {
+      retentionDays: 30,
+      cutoffAt: '2026-01-01T02:03:04.005Z',
+    });
+
+    const cleanupQueries = execute.mock.calls.filter(([sql]) =>
+      String(sql).includes('AS expired')
+    );
+    expect(cleanupQueries).toHaveLength(2);
+    for (const [sql, parameters] of cleanupQueries) {
+      expect(String(sql)).toContain('CAST(? AS DATETIME(6))');
+      expect(parameters).toEqual([
+        '2026-01-01 02:03:04.005000',
+        '2026-01-01 02:03:04.005000',
+      ]);
+    }
+    },
+  );
 });
 
 describe.each([
