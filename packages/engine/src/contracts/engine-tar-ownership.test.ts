@@ -83,6 +83,100 @@ describe('Engine TAR ownership', () => {
   });
 });
 
+describe('Engine remaining persistence ownership', () => {
+  it('routes production callers through the shared semantic seams', () => {
+    const callerRoots = [
+      'src/webhooks',
+      'src/workers',
+      'src/engine-runtime.ts',
+      path.join(repositoryRoot, 'src'),
+      path.join(repositoryRoot, 'apps'),
+    ];
+    const obsoletePersistencePaths = [
+      /\b(?:persistence|database)\.resolveCanonicalIdentity\(/u,
+      /\b(?:persistence|database)\.resolveMapping\(/u,
+      /\b(?:persistence|database)\.getMappedTargetState\(/u,
+      /\b(?:persistence|database)\.replaceMapping\(/u,
+      /\b(?:persistence|database)\.deleteExpiredRecords\(/u,
+      /\b(?:persistence|database)\.deleteExpiredSyncRecords\(/u,
+    ];
+    const compatibilityFiles = new Set([
+      path.join(packageRoot, 'src/webhooks/app-client.ts'),
+    ]);
+
+    for (const root of callerRoots) {
+      const rootPath = path.isAbsolute(root)
+        ? root
+        : path.join(packageRoot, root);
+      const files = existsSync(rootPath) && !rootPath.endsWith('.ts')
+        ? sourceFiles(rootPath)
+        : [rootPath];
+      for (const file of files) {
+        if (compatibilityFiles.has(file) || file.endsWith('.test.ts')) continue;
+        assertSourceRejects(file, obsoletePersistencePaths);
+      }
+    }
+  });
+
+  it('keeps shared mapping archival policy in Engine identity state', () => {
+    const identityState = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-identity-state.ts',
+    ), 'utf8');
+    expect(identityState).toContain(
+      'export function selectEngineSupersededMappingIds',
+    );
+
+    for (const adapter of [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/remote-sync-persistence.ts',
+    ]) {
+      const source = readFileSync(path.join(packageRoot, adapter), 'utf8');
+      expect(source, adapter).toContain(
+        'selectEngineSupersededMappingIds(',
+      );
+      expect(source, adapter).not.toContain(
+        'function selectEngineSupersededMappingIds',
+      );
+    }
+  });
+
+  it('keeps lifecycle policy in deep modules and storage in adapters', () => {
+    const deepModules = [
+      'src/persistence/engine-identity-state.ts',
+      'src/persistence/engine-sync-lifecycle.ts',
+      'src/persistence/engine-retention.ts',
+    ].map((relativePath) => path.join(packageRoot, relativePath));
+    for (const deepModule of deepModules) {
+      expect(
+        readFileSync(deepModule, 'utf8'),
+        path.relative(repositoryRoot, deepModule),
+      ).not.toMatch(/\b(?:SELECT|INSERT|UPDATE|DELETE FROM)\b/u);
+    }
+
+    const dialectAdapters = [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/remote-sync-persistence.ts',
+      'src/persistence/remote-sync-cleanup.ts',
+      'src/persistence/mysql-app-persistence-execution.ts',
+      'src/persistence/postgres-app-persistence-execution.ts',
+    ].map((relativePath) => path.join(packageRoot, relativePath));
+    const ownedPolicyDefinitions = [
+      /function planEngineMappingReplacement/u,
+      /function selectEngineSupersededMappingIds/u,
+      /function (?:assert|plan|evaluate|engine)[A-Z]\w*Sync/u,
+      /function selectEngine(?:Tar|Sync)\w*RetentionIds/u,
+    ];
+    for (const adapter of dialectAdapters) {
+      const source = readFileSync(adapter, 'utf8');
+      for (const ownedPolicy of ownedPolicyDefinitions) {
+        expect(source, path.relative(repositoryRoot, adapter))
+          .not.toMatch(ownedPolicy);
+      }
+    }
+  });
+});
+
 function assertSourceFilesReject(
   roots: readonly string[],
   rejectedPatterns: readonly RegExp[],
@@ -96,12 +190,19 @@ function assertSourceFilesReject(
       ? sourceFiles(rootPath)
       : [rootPath];
     for (const file of files) {
-      const source = readFileSync(file, 'utf8');
-      for (const rejectedPattern of rejectedPatterns) {
-        expect(source, path.relative(repositoryRoot, file))
-          .not.toMatch(rejectedPattern);
-      }
+      assertSourceRejects(file, rejectedPatterns);
     }
+  }
+}
+
+function assertSourceRejects(
+  file: string,
+  rejectedPatterns: readonly RegExp[],
+): void {
+  const source = readFileSync(file, 'utf8');
+  for (const rejectedPattern of rejectedPatterns) {
+    expect(source, path.relative(repositoryRoot, file))
+      .not.toMatch(rejectedPattern);
   }
 }
 

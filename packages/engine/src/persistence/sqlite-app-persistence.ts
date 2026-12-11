@@ -178,6 +178,7 @@ import {
   planEngineMappingReplacement,
   registerAsyncEngineIdentityState,
   registerSyncEngineIdentityState,
+  selectEngineSupersededMappingIds,
 } from './engine-identity-state.js';
 import type {
   EngineDesiredProjectionState,
@@ -6937,13 +6938,15 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         (desiredMappings.get(log.id) ?? [])
           .map((mapping) => mapping.internalId),
       );
-      for (const mapping of superseded) {
-        if (
-          outcomes.get(log.id) === undefined ||
-          !desiredActive.has(mapping.internal_id)
-        ) {
-          archive.run(mapping.id);
-        }
+      for (const mappingId of selectEngineSupersededMappingIds(
+        superseded.map((mapping) => ({
+          id: mapping.id,
+          internalId: mapping.internal_id,
+        })),
+        desiredActive,
+        outcomes.has(log.id),
+      )) {
+        archive.run(mappingId);
       }
     }
   }

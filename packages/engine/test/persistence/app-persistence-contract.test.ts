@@ -36,10 +36,12 @@ import {
   openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
 import {
+  getAsyncEngineIdentityState,
   getSyncEngineIdentityState,
 } from '../../src/persistence/engine-identity-state.js';
 import {
   createAsyncEngineRetention,
+  getAsyncEngineRetention,
   getSyncEngineRetention,
 } from '../../src/persistence/engine-retention.js';
 import {
@@ -148,11 +150,11 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
           externalId: 'contract-external',
         });
 
-        expect(database.resolveMapping(
-          'contract-entity',
-          'contract-internal',
-          'contract-system',
-        )).toBe('contract-external');
+        expect(identity.resolveTargetMapping({
+          entityId: 'contract-entity',
+          internalId: 'contract-internal',
+          targetSystemId: 'contract-system',
+        })).toBe('contract-external');
         expect(lifecycle.requestManualSyncRun({
           processName: 'missing-contract-schedule',
         })).toEqual({
@@ -546,11 +548,13 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
           { record: 1 },
           'fixture.operation',
         )).resolves.toBe('persisted-action-id');
-        await expect(persistence.resolveCanonicalIdentity(
-          'entity-profile',
-          'system-source',
-          'external-1',
-        )).resolves.toBe('canonical-entity-id');
+        await expect(
+          getAsyncEngineIdentityState(persistence).resolveCanonicalIdentity({
+            entityId: 'entity-profile',
+            systemId: 'system-source',
+            externalId: 'external-1',
+          }),
+        ).resolves.toBe('canonical-entity-id');
         await persistence.close();
       });
   },
@@ -891,11 +895,11 @@ describe.each(['mysql', 'mariadb'] as const)(
           responsePayload: { retry: true },
         },
       });
-      await persistence.resolveCanonicalIdentity(
-        'entity-profile',
-        'system-source',
-        'External-ABC',
-      );
+      await getAsyncEngineIdentityState(persistence).resolveCanonicalIdentity({
+        entityId: 'entity-profile',
+        systemId: 'system-source',
+        externalId: 'External-ABC',
+      });
 
       const attempt = execute.mock.calls.find(([sql]) =>
         String(sql).includes('INSERT INTO action_delivery_attempts'),
@@ -1008,8 +1012,14 @@ describe.each(['mysql', 'mariadb'] as const)(
         session,
       });
 
-      await expect(persistence.deleteExpiredRecords(30)).resolves.toBe(2);
-      await expect(persistence.deleteExpiredSyncRecords(30)).resolves.toBe(6);
+      const retention = getAsyncEngineRetention(persistence);
+      await expect(retention.cleanup({
+        tarRetentionDays: 30,
+        syncRetentionDays: 30,
+      })).resolves.toEqual({
+        tarRecordsDeleted: 2,
+        syncRecordsDeleted: 6,
+      });
       await persistence.close();
     });
   },
@@ -1340,8 +1350,6 @@ describe.each(liveAppDatabaseCases())(
         const sourceId = `matrix-source-${suffix}`;
         const entityId = `matrix-entity-${suffix}`;
         const sourceSystemId = `system-matrix-source-${suffix}`;
-        const targetSystemId = `system-matrix-target-${suffix}`;
-        const internalId = `matrix-internal-${suffix}`;
         const expiredPollingRunId = `matrix-poll-expired-${suffix}`;
         const latestPollingRunId = `matrix-poll-latest-${suffix}`;
         const readOnlyProcessName = `matrix-readonly-${suffix}`;
@@ -1423,13 +1431,10 @@ describe.each(liveAppDatabaseCases())(
           `, [entityId, entityId, '{}']);
           await persistence.execute(`
             INSERT INTO systems (id, name, type)
-            VALUES (?, ?, ?), (?, ?, ?)
+            VALUES (?, ?, ?)
           `, [
             sourceSystemId,
             sourceSystemId,
-            'database',
-            targetSystemId,
-            targetSystemId,
             'database',
           ]);
           await persistence.tar.logTrigger(
@@ -1528,66 +1533,6 @@ describe.each(liveAppDatabaseCases())(
               response_payload: '{"phase":"result"}',
             });
 
-          await persistence.replaceMapping(
-            entityId,
-            internalId,
-            sourceSystemId,
-            'External-Case',
-          );
-          await expect(persistence.resolveCanonicalIdentity(
-            entityId,
-            sourceSystemId.replace('system-', ''),
-            'External-Case',
-          )).resolves.toBe(internalId);
-          await expect(persistence.resolveCanonicalIdentity(
-            entityId,
-            sourceSystemId.replace('system-', ''),
-            'external-case',
-          )).resolves.toBeUndefined();
-          await persistence.replaceMapping(
-            entityId,
-            internalId,
-            targetSystemId,
-            'Destination-Case',
-          );
-          await persistence.replaceMapping(
-            entityId,
-            internalId,
-            targetSystemId,
-            'Destination-Case-Updated',
-          );
-          await expect(persistence.getMappedTargetState(
-            entityId,
-            internalId,
-            targetSystemId,
-          )).resolves.toEqual({
-            externalId: 'Destination-Case-Updated',
-            deliveredProjection: undefined,
-          });
-          await expect(persistence.resolveMapping(
-            entityId,
-            internalId,
-            targetSystemId,
-          )).resolves.toBe('Destination-Case-Updated');
-          const replacementInternalId =
-            `${internalId}-replacement`;
-          await persistence.replaceMapping(
-            entityId,
-            replacementInternalId,
-            targetSystemId,
-            'Destination-Case-Updated',
-          );
-          await expect(persistence.resolveMapping(
-            entityId,
-            internalId,
-            targetSystemId,
-          )).resolves.toBeUndefined();
-          await expect(persistence.resolveMapping(
-            entityId,
-            replacementInternalId,
-            targetSystemId,
-          )).resolves.toBe('Destination-Case-Updated');
-
           await persistence.cacheEvent('Matrix-System', 'External-Case');
           await expect(persistence.isDuplicate(
             'Matrix-System',
@@ -1622,8 +1567,10 @@ describe.each(liveAppDatabaseCases())(
             new Date(),
             new Date(),
           ]);
-          await expect(persistence.deleteExpiredSyncRecords(30))
-            .resolves.toBe(1);
+          await expect(getAsyncEngineRetention(persistence).cleanup({
+            tarRetentionDays: 30,
+            syncRetentionDays: 30,
+          })).resolves.toMatchObject({ syncRecordsDeleted: 1 });
           await expect(persistence.execute<{ id: string }>(
             'SELECT id FROM polling_runs WHERE id = ?',
             [expiredPollingRunId],
@@ -1654,8 +1601,10 @@ describe.each(liveAppDatabaseCases())(
             recorded_at: '2026-02-03T04:05:06.000Z',
             label: null,
           }]);
-          await expect(persistence.deleteExpiredRecords(30))
-            .resolves.toBe(1);
+          await expect(getAsyncEngineRetention(persistence).cleanup({
+            tarRetentionDays: 30,
+            syncRetentionDays: 30,
+          })).resolves.toMatchObject({ tarRecordsDeleted: 1 });
           await persistence.execute(`
             INSERT INTO sync_schedules (
               process_name, source_system, event_type, recurrence,

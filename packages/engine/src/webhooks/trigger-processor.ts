@@ -220,18 +220,18 @@ export class TriggerProcessor {
             materializationIntent: intent,
             ...operationWithoutMaterialization
           } = persistableOperation;
-          const sourceSystem =
-            this.entityPersistence.mappingSystemId(intent.sourceSystem);
-          internalId = await persistence.resolveCanonicalIdentity(
+          const resolved = await this.options.appClient.resolveCanonicalIdentity(
             intent.entityId,
-            sourceSystem,
+            intent.sourceSystem,
             intent.sourceExternalId,
           );
-          if (internalId === undefined) {
+          if (resolved === null) {
             internalId = (await this.entityPersistence.materialize(
               persistence,
               intent,
             )).internalId;
+          } else {
+            internalId = String(resolved);
           }
           materializedOperation = {
             ...operationWithoutMaterialization,
