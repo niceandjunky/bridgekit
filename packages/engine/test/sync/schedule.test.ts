@@ -13,8 +13,8 @@ import type {
 import { SyncScheduleService } from '../../src/sync/schedule.js';
 import { AsyncSyncScheduleService } from '../../src/sync/async-schedule.js';
 import {
-  createPostgresSyncPersistence,
-} from '../../src/persistence/postgres-sync-persistence.js';
+  createRemoteSyncPersistence,
+} from '../../src/persistence/remote-sync-persistence.js';
 import type {
   AsyncEntityPersistenceDatabase,
 } from '../../src/contracts/entity-persistence.js';
@@ -164,7 +164,7 @@ describe('SyncScheduleService', () => {
           return { rows: [], affectedRows: 1 };
         },
       };
-      const persistence = createPostgresSyncPersistence(
+      const persistence = createRemoteSyncPersistence(
         withTestTransaction(database),
       );
       const before = await persistence.inspectSyncSchedule({
@@ -229,7 +229,7 @@ describe('SyncScheduleService', () => {
           return { rows: [], affectedRows: 1 };
         },
       };
-      const persistence = createPostgresSyncPersistence(
+      const persistence = createRemoteSyncPersistence(
         withTestTransaction(database),
       );
       const before = await persistence.inspectSyncSchedule({

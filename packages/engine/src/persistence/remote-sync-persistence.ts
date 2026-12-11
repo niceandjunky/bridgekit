@@ -147,26 +147,26 @@ interface BootstrapReviewDecisionRow extends Row {
   approval_valid: number | boolean;
 }
 
-export interface PostgresSyncPersistenceOptions {
+export interface RemoteSyncPersistenceOptions {
   readonly entityPersistence?: AsyncEntityPersistenceContribution;
   readonly contributions?: SyncPersistenceContributionsProvider;
 }
 
-export function createPostgresSyncPersistence(
+export function createRemoteSyncPersistence(
   database: SyncDatabase,
   entityPersistenceOrOptions:
     | AsyncEntityPersistenceContribution
-    | PostgresSyncPersistenceOptions = {},
+    | RemoteSyncPersistenceOptions = {},
   contributions?: SyncPersistenceContributionsProvider,
-): PostgresSyncPersistenceModule {
-  return new PostgresSyncPersistenceModule(
+): RemoteSyncPersistenceModule {
+  return new RemoteSyncPersistenceModule(
     database,
     entityPersistenceOrOptions,
     contributions,
   );
 }
 
-export class PostgresSyncPersistenceModule
+export class RemoteSyncPersistenceModule
 implements AsyncPersistenceModule<SyncPersistenceModule> {
   public readonly asynchronous = true as const;
   readonly #database: SyncDatabase;
@@ -180,14 +180,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     entityPersistenceOrOptions:
       | AsyncEntityPersistenceContribution
-      | PostgresSyncPersistenceOptions = {},
+      | RemoteSyncPersistenceOptions = {},
     contributions?: SyncPersistenceContributionsProvider,
   ) {
     this.#database = database;
     const isEntityPersistence =
       'asynchronous' in entityPersistenceOrOptions &&
       entityPersistenceOrOptions.asynchronous === true;
-    const options = entityPersistenceOrOptions as PostgresSyncPersistenceOptions;
+    const options = entityPersistenceOrOptions as RemoteSyncPersistenceOptions;
     const entityPersistence = isEntityPersistence
       ? entityPersistenceOrOptions
       : options.entityPersistence

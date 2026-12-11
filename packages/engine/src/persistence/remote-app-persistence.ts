@@ -28,9 +28,9 @@ import type {
   RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution-contract.js';
 import {
-  createPostgresSyncPersistence,
-  type PostgresSyncPersistenceModule,
-} from './postgres-sync-persistence.js';
+  createRemoteSyncPersistence,
+  type RemoteSyncPersistenceModule,
+} from './remote-sync-persistence.js';
 import {
   remoteSyncStatements,
 } from './remote-sync-persistence-statements.js';
@@ -209,7 +209,7 @@ implements AsyncAppPersistence {
   public readonly dialect: RemoteAppPersistenceDialect;
   public readonly driver: RemoteAppPersistenceDialect;
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
-  public readonly sync: PostgresSyncPersistenceModule;
+  public readonly sync: RemoteSyncPersistenceModule;
   #closed = false;
 
   protected get execution(): RemoteAppPersistenceExecution {
@@ -241,7 +241,7 @@ implements AsyncAppPersistence {
       this.remoteExecution,
       this.executionHost,
     );
-    this.sync = createPostgresSyncPersistence(
+    this.sync = createRemoteSyncPersistence(
       createRemoteSyncPersistenceDatabase(
         this.execution,
         this.executionHost,
@@ -356,7 +356,7 @@ extends RemotePersistenceOperations
 implements AsyncAppPersistenceTransaction {
   public readonly dialect: RemoteAppPersistenceDialect;
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
-  public readonly sync: PostgresSyncPersistenceModule;
+  public readonly sync: RemoteSyncPersistenceModule;
 
   protected get execution(): RemoteAppPersistenceExecution {
     return this.remoteExecution;
@@ -383,7 +383,7 @@ implements AsyncAppPersistenceTransaction {
       remoteExecution,
       this.executionHost,
     );
-    this.sync = createPostgresSyncPersistence(
+    this.sync = createRemoteSyncPersistence(
       createRemoteSyncPersistenceDatabase(
         remoteExecution,
         this.executionHost,

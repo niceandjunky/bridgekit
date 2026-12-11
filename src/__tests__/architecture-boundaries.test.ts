@@ -811,7 +811,7 @@ describe('architecture boundaries', () => {
       'remote-app-persistence-execution-contract.ts',
       'postgres-app-persistence-execution.ts',
       'mysql-app-persistence-execution.ts',
-      'postgres-sync-persistence.ts',
+      'remote-sync-persistence.ts',
       'remote-values.ts',
     ];
 

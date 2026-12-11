@@ -7,8 +7,8 @@ import {
   initializeDatabase,
 } from '../../src/persistence/database.js';
 import {
-  createPostgresSyncPersistence,
-} from '../../src/persistence/postgres-sync-persistence.js';
+  createRemoteSyncPersistence,
+} from '../../src/persistence/remote-sync-persistence.js';
 import {
   withTestTransaction,
 } from '../support/transactional-persistence.js';
@@ -32,7 +32,7 @@ describe('Sync persistence commands', () => {
         rows: [],
         affectedRows: 1,
       }));
-      const persistence = createPostgresSyncPersistence(
+      const persistence = createRemoteSyncPersistence(
         withTestTransaction({ execute }),
       );
 
@@ -56,7 +56,7 @@ describe('Sync persistence commands', () => {
       rows: [],
       affectedRows: 1,
     }));
-    const persistence = createPostgresSyncPersistence({ execute });
+    const persistence = createRemoteSyncPersistence({ execute });
 
     await expect(persistence.completeTriggerProcessing({
       transactionId: 'sync-trigger',
