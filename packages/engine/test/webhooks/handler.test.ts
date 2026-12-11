@@ -141,23 +141,22 @@ describe('WebhookHandler (Business Logic)', () => {
       const payload = createValidCloudEvent();
       const rawBody = JSON.stringify(payload);
       const signature = signPayload(payload, 'test-secret');
-      const checkDuplicate = deduplicationEngine.checkDup.bind(
+      const acceptEvent = deduplicationEngine.acceptEvent.bind(
         deduplicationEngine,
       );
-      let checked = 0;
-      let releaseChecks: (() => void) | undefined;
-      const bothChecked = new Promise<void>((resolve) => {
-        releaseChecks = resolve;
+      let acceptanceAttempts = 0;
+      let releaseAcceptances: (() => void) | undefined;
+      const bothAccepting = new Promise<void>((resolve) => {
+        releaseAcceptances = resolve;
       });
-      vi.spyOn(deduplicationEngine, 'checkDup').mockImplementation(
+      vi.spyOn(deduplicationEngine, 'acceptEvent').mockImplementation(
         async (...parameters) => {
-          const result = await checkDuplicate(...parameters);
-          checked += 1;
-          if (checked === 2) {
-            releaseChecks?.();
+          acceptanceAttempts += 1;
+          if (acceptanceAttempts === 2) {
+            releaseAcceptances?.();
           }
-          await bothChecked;
-          return result;
+          await bothAccepting;
+          return acceptEvent(...parameters);
         },
       );
 
