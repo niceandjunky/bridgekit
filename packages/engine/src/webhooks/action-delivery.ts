@@ -20,15 +20,14 @@ import {
   type AppClient,
 } from './app-client.js';
 import {
-  TARLogger,
-} from './tar-logger.js';
-import {
   type ActionOperationRegistry,
 } from '../contracts/action-operation.js';
 import type {
   ClaimedAction,
+  EngineTar,
   RecordActionOutcomeInput,
 } from '../persistence/engine-tar.js';
+import { getEngineTar } from '../persistence/engine-tar.js';
 
 export type { DeliveryRequest } from '../contracts/action-delivery-driver.js';
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryOutcome>;
@@ -46,7 +45,7 @@ export interface ActionDeliveryOptions {
   connectionTypes?: Readonly<Record<string, ActionDeliveryConnectionType>>;
   connectionAvailability?: SystemConnectionAvailability;
   driverRegistry?: ActionDeliveryDriverRegistry;
-  tarLogger?: TARLogger;
+  tar?: EngineTar;
   claimTimeoutMs?: number;
   batchSize?: number;
   maxAttempts?: number;
@@ -79,7 +78,7 @@ const mappingIntentSchema = z.object({
 );
 
 export class ActionDelivery {
-  private readonly tarLogger: TARLogger;
+  private readonly tar: EngineTar;
   private readonly deliver: DeliveryFn;
   private readonly claimTimeoutMs: number;
   private readonly batchSize: number;
@@ -91,7 +90,7 @@ export class ActionDelivery {
     private readonly db: AppPersistence | AsyncAppPersistence,
     private readonly options: ActionDeliveryOptions,
   ) {
-    this.tarLogger = options.tarLogger ?? new TARLogger();
+    this.tar = options.tar ?? getEngineTar(db);
     this.deliver = options.deliver ?? createDefaultDeliver(
       options.connectionTypes,
       options.driverRegistry,
@@ -113,7 +112,7 @@ export class ActionDelivery {
     let completed = 0;
     let continueAfterSuccess = true;
     while (completed < this.batchSize && continueAfterSuccess) {
-      const actions = await this.tarLogger.claimActions(this.db, {
+      const actions = await this.tar.claimActions({
         staleBefore,
         limit: this.batchSize - completed,
         maxAttempts: this.maxAttempts,
@@ -504,7 +503,7 @@ export class ActionDelivery {
     action: ClaimedAction,
     outcome: Omit<RecordActionOutcomeInput, 'action' | 'maxAttempts'>,
   ): Promise<boolean> {
-    const recorded = await this.tarLogger.recordActionOutcome(this.db, {
+    const recorded = await this.tar.recordActionOutcome({
       ...outcome,
       action,
       maxAttempts: this.maxAttempts,

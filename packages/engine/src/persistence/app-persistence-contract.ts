@@ -120,10 +120,6 @@ export interface TarPersistence {
     transactionId: string,
     actionIndex: number,
   ): StoredResult | undefined;
-  logActionSet(
-    transactionId: string,
-    actions: readonly ActionDefinition[],
-  ): void;
   logTrigger(
     transactionId: string,
     sourceSystem: string,
@@ -145,7 +141,6 @@ export interface TarPersistence {
   claimAction(actionId: string, staleBefore?: string): boolean;
   loadAction(actionId: string): PendingAction | undefined;
   recordDeliveryAttempt(record: DeliveryAttemptRecord): void;
-  markActionDeliveryExhausted(action: PendingAction): void;
   logResult(
     transactionId: string,
     actionIndex: number,
@@ -158,6 +153,7 @@ export interface TarPersistence {
     transactionId: string,
     actionIndex: number,
     status: 'PENDING' | 'FAILED' | 'PROCESSING' | 'SUCCESS',
+    error?: string,
   ): void;
   claimTrigger(transactionId: string, staleBefore?: string): boolean;
   updateTriggerStatus(
@@ -309,13 +305,6 @@ export interface AppPersistence {
   ): void;
   isDuplicate(sourceSystem: string, sourceId: string, ttlMs: number): boolean;
   cacheEvent(sourceSystem: string, sourceId: string): void;
-  acceptWebhookTrigger(
-    transactionId: string,
-    sourceSystem: string,
-    eventType: string,
-    sourceId: string,
-    rawPayload: unknown,
-  ): boolean;
   deleteExpiredRecords(retentionDays: number): number;
   deleteExpiredSyncRecords(retentionDays: number): number;
   getSyncObservability(): SyncObservability;
@@ -403,13 +392,6 @@ export interface AsyncAppPersistenceTransaction {
     ttlMs: number,
   ): Promise<boolean>;
   cacheEvent(sourceSystem: string, sourceId: string): Promise<void>;
-  acceptWebhookTrigger(
-    transactionId: string,
-    sourceSystem: string,
-    eventType: string,
-    sourceId: string,
-    rawPayload: unknown,
-  ): Promise<boolean>;
   deleteExpiredRecords(retentionDays: number): Promise<number>;
   deleteExpiredSyncRecords(retentionDays: number): Promise<number>;
   getSyncObservability(): Promise<SyncObservability>;

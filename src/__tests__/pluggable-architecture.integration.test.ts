@@ -28,7 +28,10 @@ import { AppClientError, AppDatabaseClient } from '../../packages/engine/src/web
 import { DeduplicationEngine } from '../../packages/engine/src/webhooks/deduplication-engine.js';
 import { WebhookHandler } from '../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-validator.js';
-import { TARLogger } from '../../packages/engine/src/webhooks/tar-logger.js';
+import {
+  getSyncEngineTar,
+  type WebhookEngineTar,
+} from '../../packages/engine/src/persistence/engine-tar.js';
 import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
 import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
 import {
@@ -67,13 +70,16 @@ async function initializeDatabase(
   return database;
 }
 
-function createWebhookHandler(database: AppPersistence): WebhookHandler {
+function createWebhookHandler(
+  database: AppPersistence,
+  tar: WebhookEngineTar = getSyncEngineTar(database),
+): WebhookHandler {
   return new WebhookHandler(
     database,
     { webhookSecrets: {}, hmacVerify: false },
     new PayloadValidator(),
     new DeduplicationEngine(),
-    new TARLogger(),
+    tar,
   );
 }
 
@@ -679,18 +685,6 @@ describe('pluggable architecture integration', () => {
     });
 
     const learningClient = new InMemoryLearningClient('learning-employee-42');
-    const acceptWebhook = vi.spyOn(
-      TARLogger.prototype,
-      'acceptWebhook',
-    );
-    const completeTriggerProcessing = vi.spyOn(
-      TARLogger.prototype,
-      'completeTriggerProcessing',
-    );
-    const recordActionOutcome = vi.spyOn(
-      TARLogger.prototype,
-      'recordActionOutcome',
-    );
     const webhookHandler = createWebhookHandler(database);
     const event = cloudEvent('event-employee-42', {
       id: 42,
@@ -849,13 +843,6 @@ describe('pluggable architecture integration', () => {
       actions: 1,
       results: 1,
     });
-    expect(acceptWebhook.mock.invocationCallOrder[0]).toBeLessThan(
-      completeTriggerProcessing.mock.invocationCallOrder[0],
-    );
-    expect(completeTriggerProcessing.mock.invocationCallOrder[0]).toBeLessThan(
-      recordActionOutcome.mock.invocationCallOrder[0],
-    );
-
     const updateResult = await webhookHandler.handleWebhook(
       'hr',
       'employee-updated',

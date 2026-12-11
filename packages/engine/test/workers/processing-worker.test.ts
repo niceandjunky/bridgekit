@@ -10,7 +10,9 @@ import {
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
 import { runProcessingWorker } from '../../src/workers/processing-worker.js';
-import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import {
+  SqliteTarRepository,
+} from '../../src/persistence/sqlite-tar-repository.js';
 import { createContractRegistry } from '../../src/contracts/contract-registry.js';
 import {
   createFixtureActionOperationRegistry,
@@ -368,7 +370,7 @@ describe('runProcessingWorker', () => {
       getFixtureRegistry(),
       fixtureEntityPersistence,
     ).close();
-    vi.spyOn(TARLogger.prototype, 'claimTriggers')
+    vi.spyOn(SqliteTarRepository.prototype, 'listPendingTriggers')
       .mockImplementation(() => {
         throw new Error('worker dependency unavailable');
       });

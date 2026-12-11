@@ -8,7 +8,9 @@ import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
-import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import {
+  SqliteTarRepository,
+} from '../../src/persistence/sqlite-tar-repository.js';
 import {
   runActionDeliveryWorker,
   type ActionDeliveryWorkerData,
@@ -57,10 +59,8 @@ function workerData(
 
 function seedPendingDestinationAction(): void {
   const db = initializeDatabase(testDbPath);
-  const logger = new TARLogger();
-  logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
-  logger.logAction(
-    db,
+  db.tar.logTrigger('transaction-1', 'origin', 'created', 'source-1', {});
+  db.tar.logAction(
     'transaction-1',
     0,
     'destination',
@@ -72,7 +72,7 @@ function seedPendingDestinationAction(): void {
     },
     'destination.createProfile',
   );
-  logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+  db.tar.updateTriggerStatus('transaction-1', 'processed');
   db.close();
 }
 
@@ -459,17 +459,14 @@ describe('runActionDeliveryWorker', () => {
       `)
     }`;
     const db = initializeDatabase(testDbPath);
-    const logger = new TARLogger();
-    logger.logTrigger(db, 'order-1', 'orders', 'placed', 'order-event-1', {});
-    logger.logAction(
-      db,
-      'order-1',
+    db.tar.logTrigger('order-1', 'orders', 'placed', 'order-event-1', {});
+    db.tar.logAction('order-1',
       0,
       'fulfillment',
       { orderId: 'order-123' },
       operation,
     );
-    logger.updateTriggerStatus(db, 'order-1', 'processed');
+    db.tar.updateTriggerStatus('order-1', 'processed');
     db.close();
 
     await expect(runActionDeliveryWorker(workerData({
@@ -545,17 +542,14 @@ describe('runActionDeliveryWorker', () => {
 
   it('reconstructs contributed Drivers and delivers a durable custom Action', async () => {
     const db = initializeDatabase(testDbPath);
-    const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
-    logger.logAction(
-      db,
-      'transaction-1',
+    db.tar.logTrigger('transaction-1', 'origin', 'created', 'source-1', {});
+    db.tar.logAction('transaction-1',
       0,
       'destination',
       { memberId: 'member-42' },
       'host.provisionMember',
     );
-    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.tar.updateTriggerStatus('transaction-1', 'processed');
     db.close();
 
     const operationRegistry = createFixtureActionOperationRegistry();
@@ -605,11 +599,8 @@ describe('runActionDeliveryWorker', () => {
 
   it('delivers durable Actions independently of Trigger Processing', async () => {
     const db = initializeDatabase(testDbPath);
-    const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
-    logger.logAction(
-      db,
-      'transaction-1',
+    db.tar.logTrigger('transaction-1', 'origin', 'created', 'source-1', {});
+    db.tar.logAction('transaction-1',
       0,
       'destination',
       {
@@ -620,7 +611,7 @@ describe('runActionDeliveryWorker', () => {
       },
       'destination.createProfile',
     );
-    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.tar.updateTriggerStatus('transaction-1', 'processed');
     db.close();
 
     expect(await runActionDeliveryWorker(workerData({
@@ -655,11 +646,8 @@ describe('runActionDeliveryWorker', () => {
 
   it('records one durable attempt without hiding a retryable write retry', async () => {
     const db = initializeDatabase(testDbPath);
-    const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
-    logger.logAction(
-      db,
-      'transaction-1',
+    db.tar.logTrigger('transaction-1', 'origin', 'created', 'source-1', {});
+    db.tar.logAction('transaction-1',
       0,
       'destination',
       {
@@ -670,7 +658,7 @@ describe('runActionDeliveryWorker', () => {
       },
       'destination.createProfile',
     );
-    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.tar.updateTriggerStatus('transaction-1', 'processed');
     db.close();
     const fetchRequest = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('temporarily unavailable', {
@@ -718,11 +706,8 @@ describe('runActionDeliveryWorker', () => {
 
   it('constructs OAuth drivers without credentials in worker data', async () => {
     const db = initializeDatabase(testDbPath);
-    const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
-    logger.logAction(
-      db,
-      'transaction-1',
+    db.tar.logTrigger('transaction-1', 'origin', 'created', 'source-1', {});
+    db.tar.logAction('transaction-1',
       0,
       'destination',
       {
@@ -733,7 +718,7 @@ describe('runActionDeliveryWorker', () => {
       },
       'destination.createProfile',
     );
-    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.tar.updateTriggerStatus('transaction-1', 'processed');
     db.close();
     const fetchRequest = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({ id: 'destination-1' }), { status: 201 }),
@@ -771,7 +756,7 @@ describe('runActionDeliveryWorker', () => {
 
   it('records a FAILED TAR state before rethrowing worker errors', async () => {
     initializeDatabase(testDbPath).close();
-    vi.spyOn(TARLogger.prototype, 'claimActions')
+    vi.spyOn(SqliteTarRepository.prototype, 'listPendingActions')
       .mockImplementation(() => {
         throw new Error('delivery worker dependency unavailable');
       });
@@ -860,11 +845,8 @@ describe('runActionDeliveryWorker', () => {
 
   it('records an explicit failure for an unsupported configured capability', async () => {
     const db = initializeDatabase(testDbPath);
-    const logger = new TARLogger();
-    logger.logTrigger(db, 'transaction-1', 'origin', 'created', 'source-1', {});
-    logger.logAction(
-      db,
-      'transaction-1',
+    db.tar.logTrigger('transaction-1', 'origin', 'created', 'source-1', {});
+    db.tar.logAction('transaction-1',
       0,
       'booking',
       {
@@ -875,7 +857,7 @@ describe('runActionDeliveryWorker', () => {
       },
       'destination.createProfile',
     );
-    logger.updateTriggerStatus(db, 'transaction-1', 'processed');
+    db.tar.updateTriggerStatus('transaction-1', 'processed');
     db.close();
 
     expect(await runActionDeliveryWorker(workerData({

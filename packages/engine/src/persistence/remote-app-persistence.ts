@@ -7,7 +7,6 @@ import type {
 import {
   emptyAsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
-import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
   TriggerLogError,
   type AsyncAppPersistence,
@@ -21,7 +20,6 @@ import {
 import {
   registerAsyncEngineTar,
 } from './engine-tar.js';
-import type { AsyncEngineTar } from './engine-tar.js';
 import type { EngineTarStorage } from './engine-tar.js';
 import {
   createRemoteSyncPersistenceDatabase,
@@ -45,7 +43,6 @@ export type { RemoteAppPersistenceDialect } from
 
 abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
-  private readonly engineTar: AsyncEngineTar;
   public abstract readonly tar: AsyncPersistenceModule<TarPersistence>;
   public abstract readonly sync: {
     isActionEligibleForDelivery(actionId: string): Promise<boolean>;
@@ -69,7 +66,7 @@ abstract class RemotePersistenceOperations {
   ): Promise<Result>;
 
   protected constructor() {
-    this.engineTar = registerAsyncEngineTar(this, {
+    registerAsyncEngineTar(this, {
       transaction: (operation) => this.atomic(async (transaction) => {
         if (!(transaction instanceof RemotePersistenceOperations)) {
           throw new Error('Remote Engine TAR transaction adapter is invalid');
@@ -220,22 +217,6 @@ abstract class RemotePersistenceOperations {
     );
   }
 
-  public acceptWebhookTrigger(
-    transactionId: string,
-    sourceSystem: string,
-    eventType: string,
-    sourceId: string,
-    rawPayload: unknown,
-  ): Promise<boolean> {
-    return this.engineTar.acceptWebhook({
-      transactionId,
-      sourceSystem,
-      eventType,
-      sourceId,
-      rawPayload,
-    }).then(({ outcome }) => outcome === 'ACCEPTED');
-  }
-
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
     return this.execution.deleteExpiredRecords(
       this.executionHost,
@@ -293,8 +274,6 @@ implements AsyncAppPersistence {
     this.dialect = remoteExecution.dialect;
     this.driver = remoteExecution.dialect;
     this.tar = remoteTarPersistence(
-      this,
-      (operation) => this.transaction(operation),
       this.remoteExecution,
       this.executionHost,
     );
@@ -435,8 +414,6 @@ implements AsyncAppPersistenceTransaction {
     super();
     this.dialect = remoteExecution.dialect;
     this.tar = remoteTarPersistence(
-      this,
-      async (operation) => operation(this),
       remoteExecution,
       this.executionHost,
     );
@@ -565,17 +542,9 @@ implements AsyncEntityPersistenceDatabase {
   }
 }
 
-type AtomicRemoteOperation = <Result>(
-  operation: (
-    transaction: AsyncAppPersistenceTransaction,
-  ) => Promise<Result>,
-) => Promise<Result>;
-
 const NO_STALE_CLAIM_BEFORE = '1970-01-01T00:00:00.000Z';
 
 function remoteTarPersistence(
-  database: AsyncAppPersistenceTransaction,
-  atomic: AtomicRemoteOperation,
   execution: RemoteAppPersistenceExecution,
   executionHost: RemoteAppPersistenceExecutionHost,
 ): AsyncPersistenceModule<TarPersistence> {
@@ -603,23 +572,6 @@ function remoteTarPersistence(
           actionIndex,
         ),
       ),
-    logActionSet: async (transactionId, actions) => {
-      validateActionDependencies(actions);
-      await atomic(async (transaction) => {
-        for (const action of actions) {
-          await transaction.tar.logAction(
-            transactionId,
-            action.actionIndex,
-            action.targetSystem,
-            action.transformedPayload,
-            action.operation,
-            action.targetId,
-            action.mappingIntent,
-            action.dependencyActionIndexes,
-          );
-        }
-      });
-    },
     logTrigger: (
       transactionId,
       sourceSystem,
@@ -687,8 +639,6 @@ function remoteTarPersistence(
       ),
     recordDeliveryAttempt: (record) =>
       execution.recordDeliveryAttempt(executionHost, record),
-    markActionDeliveryExhausted: (action) =>
-      execution.markActionDeliveryExhausted(executionHost, action),
     logResult: (
       transactionId,
       actionIndex,
@@ -708,7 +658,7 @@ function remoteTarPersistence(
         message,
       ),
     ),
-    updateActionStatus: (transactionId, actionIndex, status) =>
+    updateActionStatus: (transactionId, actionIndex, status, error) =>
       tarOperation(
         'update action status',
         () => execution.updateActionStatus(
@@ -716,6 +666,7 @@ function remoteTarPersistence(
           transactionId,
           actionIndex,
           status,
+          error,
         ),
       ),
     claimTrigger: (transactionId, staleBefore = '') =>

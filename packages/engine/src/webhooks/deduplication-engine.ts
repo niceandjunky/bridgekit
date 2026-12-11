@@ -12,8 +12,10 @@ import type {
 import {
   WebhookDeduplicationCacheError,
 } from '../persistence/app-persistence-contract.js';
-import type { AcceptWebhookResult } from '../persistence/engine-tar.js';
-import type { TARLogger } from './tar-logger.js';
+import type {
+  AcceptWebhookResult,
+  WebhookEngineTar,
+} from '../persistence/engine-tar.js';
 
 export class DeduplicationError extends Error {
   constructor(message: string) {
@@ -97,32 +99,28 @@ export class DeduplicationEngine {
     }
   }
 
-  acceptEvent<Database extends AppPersistence | AsyncAppPersistence>(
-    db: Database,
-    logger: TARLogger,
+  acceptEvent(
+    tar: WebhookEngineTar,
     transactionId: string,
     sourceSystem: string,
     eventType: string,
     sourceId: string,
     rawPayload: unknown,
-  ): PersistenceResult<Database, AcceptWebhookResult> {
+  ): AcceptWebhookResult | Promise<AcceptWebhookResult> {
     try {
-      const accepted = logger.acceptWebhook(
-        db,
-        {
-          transactionId,
-          sourceSystem,
-          eventType,
-          sourceId,
-          rawPayload,
-        },
-      );
+      const accepted = tar.acceptWebhook({
+        transactionId,
+        sourceSystem,
+        eventType,
+        sourceId,
+        rawPayload,
+      });
       if (isPromiseLike(accepted)) {
         return accepted.catch((error: unknown) => {
           throw this.acceptError(error);
-        }) as PersistenceResult<Database, AcceptWebhookResult>;
+        });
       }
-      return accepted as PersistenceResult<Database, AcceptWebhookResult>;
+      return accepted;
     } catch (error) {
       throw this.acceptError(error);
     }

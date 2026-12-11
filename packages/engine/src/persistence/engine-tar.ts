@@ -9,6 +9,7 @@ import {
   type PendingAction,
   type TarPersistence,
 } from './app-persistence-contract.js';
+import { validateActionDependencies } from '../contracts/action-dependency.js';
 import type { ActionOperation } from '../contracts/action-operation.js';
 import type {
   CompleteSyncTriggerProcessingInput,
@@ -118,6 +119,12 @@ export interface RecordedActionOutcome {
   readonly responsePayload: unknown;
 }
 
+export interface RecordWorkerFailureInput {
+  readonly transactionId: string;
+  readonly workerName: string;
+  readonly message: string;
+}
+
 export interface SyncEngineTar {
   acceptWebhook(input: AcceptWebhookInput): AcceptWebhookResult;
   claimTriggers(input: ClaimTriggersInput): ClaimedTrigger[];
@@ -126,6 +133,7 @@ export interface SyncEngineTar {
   recordActionOutcome(
     input: RecordActionOutcomeInput,
   ): RecordedActionOutcome;
+  recordWorkerFailure(input: RecordWorkerFailureInput): void;
 }
 
 export interface AsyncEngineTar {
@@ -136,6 +144,15 @@ export interface AsyncEngineTar {
   recordActionOutcome(
     input: RecordActionOutcomeInput,
   ): Promise<RecordedActionOutcome>;
+  recordWorkerFailure(input: RecordWorkerFailureInput): Promise<void>;
+}
+
+export type EngineTar = SyncEngineTar | AsyncEngineTar;
+
+export interface WebhookEngineTar {
+  acceptWebhook(
+    input: AcceptWebhookInput,
+  ): AcceptWebhookResult | Promise<AcceptWebhookResult>;
 }
 
 type MaybePromise<Result> = Result | Promise<Result>;
@@ -147,10 +164,11 @@ type EngineTarMethodNames =
   | 'listPendingActions'
   | 'loadAction'
   | 'loadResult'
-  | 'markActionDeliveryExhausted'
-  | 'logActionSet'
+  | 'logAction'
   | 'logTrigger'
+  | 'logResult'
   | 'recordDeliveryAttempt'
+  | 'updateActionStatus'
   | 'updateTriggerStatus';
 
 type MaybeAsyncMethod<Method> = Method extends
@@ -161,6 +179,19 @@ type MaybeAsyncMethod<Method> = Method extends
 type EngineTarPersistence = {
   [Method in EngineTarMethodNames]: MaybeAsyncMethod<TarPersistence[Method]>;
 };
+
+export interface TarActionPersistence {
+  logAction(
+    transactionId: string,
+    actionIndex: number,
+    targetSystem: string,
+    transformedPayload: unknown,
+    operation?: ActionOperation,
+    targetId?: string,
+    mappingIntent?: ActionDefinition['mappingIntent'],
+    dependencyActionIndexes?: ActionDefinition['dependencyActionIndexes'],
+  ): MaybePromise<string>;
+}
 
 export interface EngineTarStorage {
   readonly tar: EngineTarPersistence;
@@ -315,6 +346,9 @@ export function createSyncEngineTar(
     recordActionOutcome: (input) =>
       lifecycleSync(() => adapter.transaction((storage) =>
         syncResult(recordActionOutcome(storage, input)))),
+    recordWorkerFailure: (input) =>
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(recordWorkerFailure(storage, input)))),
   };
 }
 
@@ -337,6 +371,9 @@ export function createAsyncEngineTar(
     recordActionOutcome: (input) =>
       lifecycleAsync(() => adapter.transaction((storage) =>
         Promise.resolve(recordActionOutcome(storage, input)))),
+    recordWorkerFailure: (input) =>
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(recordWorkerFailure(storage, input)))),
   };
 }
 
@@ -449,7 +486,7 @@ function completeTrigger(
           });
         }
         return chain(
-          storage.tar.logActionSet(input.transactionId, input.actions),
+          persistActionSet(storage.tar, input.transactionId, input.actions),
           () => storage.tar.updateTriggerStatus(
             input.transactionId,
             'processed',
@@ -505,7 +542,7 @@ function claimActions(
               }
               if (candidate.delivery_attempts >= input.maxAttempts) {
                 return chain(
-                  storage.tar.markActionDeliveryExhausted(candidate),
+                  exhaustActionDelivery(storage, candidate),
                   () => chain(
                     storage.updateDeliveryStatus(candidate.transaction_id),
                     () => {
@@ -560,6 +597,102 @@ function claimActions(
     }
   };
   return scan();
+}
+
+export function persistActionSet(
+  tar: TarActionPersistence,
+  transactionId: string,
+  actions: readonly ActionDefinition[],
+): MaybePromise<void> {
+  validateActionDependencies(actions);
+  return chain(
+    series(actions, (action) => tar.logAction(
+      transactionId,
+      action.actionIndex,
+      action.targetSystem,
+      action.transformedPayload,
+      action.operation,
+      action.targetId,
+      action.mappingIntent,
+      action.dependencyActionIndexes,
+    )),
+    () => undefined,
+  );
+}
+
+function exhaustActionDelivery(
+  storage: EngineTarStorage,
+  action: PendingAction,
+): MaybePromise<void> {
+  const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
+  return chain(
+    storage.tar.logResult(
+      action.transaction_id,
+      action.action_index,
+      action.delivery_http_status,
+      parseStoredJson(action.delivery_response_payload),
+      'FAILED',
+      message,
+    ),
+    () => storage.tar.updateActionStatus(
+      action.transaction_id,
+      action.action_index,
+      'FAILED',
+      message,
+    ),
+  );
+}
+
+function recordWorkerFailure(
+  storage: EngineTarStorage,
+  input: RecordWorkerFailureInput,
+): MaybePromise<void> {
+  return chain(
+    storage.tar.logTrigger(
+      input.transactionId,
+      'bridgekit',
+      `${input.workerName}-worker-failed`,
+      input.transactionId,
+      { message: input.message },
+    ),
+    (inserted) => {
+      if (!inserted) {
+        throw new TriggerLogError(
+          `Failed to log trigger: transaction ID ` +
+            `${input.transactionId} is already persisted`,
+        );
+      }
+      return chain(
+        storage.tar.logAction(
+          input.transactionId,
+          0,
+          'core-worker-status',
+          null,
+        ),
+        () => chain(
+          storage.tar.logResult(
+            input.transactionId,
+            0,
+            null,
+            { error: input.message },
+            'FAILED',
+            `${input.workerName.toUpperCase()}_WORKER: FAILED`,
+          ),
+          () => chain(
+            storage.tar.updateActionStatus(
+              input.transactionId,
+              0,
+              'FAILED',
+            ),
+            () => storage.tar.updateTriggerStatus(
+              input.transactionId,
+              'processed',
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 function recordActionOutcome(

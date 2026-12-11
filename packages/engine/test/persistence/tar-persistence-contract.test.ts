@@ -9,6 +9,7 @@ import {
   createAsyncEngineTar,
   EngineTarPersistenceError,
   getAsyncEngineTar as getRegisteredAsyncEngineTar,
+  getSyncEngineTar,
   type EngineTarStorage,
 } from '../../src/persistence/engine-tar.js';
 import {
@@ -1274,15 +1275,15 @@ describe('Engine TAR persistence contract', () => {
     const persistence = initializeDatabase(':memory:');
 
     try {
-      const result = persistence.acceptWebhookTrigger(
-        randomUUID(),
-        'contract-source',
-        'contract.created',
-        randomUUID(),
-        {},
-      );
+      const result = getSyncEngineTar(persistence).acceptWebhook({
+        transactionId: randomUUID(),
+        sourceSystem: 'contract-source',
+        eventType: 'contract.created',
+        sourceId: randomUUID(),
+        rawPayload: {},
+      });
 
-      expect(result).toBe(true);
+      expect(result).toEqual({ outcome: 'ACCEPTED' });
       expect(result).not.toBeInstanceOf(Promise);
     } finally {
       persistence.close();

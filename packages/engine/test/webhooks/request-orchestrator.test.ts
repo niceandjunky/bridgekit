@@ -18,7 +18,9 @@ import Fastify from 'fastify';
 import { RequestOrchestrator } from '../../src/webhooks/request-orchestrator.js';
 import { WebhookHandler } from '../../src/webhooks/handler.js';
 import { ValidationError } from '../../src/webhooks/payload-validator.js';
-import { TriggerLogError } from '../../src/webhooks/tar-logger.js';
+import {
+  TriggerLogError,
+} from '../../src/persistence/app-persistence-contract.js';
 
 function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
   return {

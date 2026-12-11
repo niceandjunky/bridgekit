@@ -13,7 +13,7 @@ import { createHmac, randomUUID } from 'crypto';
 import { WebhookHandler, WebhookHandlerConfig } from '../../src/webhooks/handler.js';
 import { PayloadValidator } from '../../src/webhooks/payload-validator.js';
 import { DeduplicationEngine } from '../../src/webhooks/deduplication-engine.js';
-import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import { getSyncEngineTar } from '../../src/persistence/engine-tar.js';
 import { TriggerProcessor } from '../../src/webhooks/trigger-processor.js';
 import { MockAppClient } from '../../src/webhooks/app-client.js';
 import {
@@ -165,7 +165,6 @@ describe('TAR Logging', () => {
       config,
       new PayloadValidator(),
       new DeduplicationEngine(),
-      new TARLogger(),
     );
   });
 
@@ -215,18 +214,24 @@ describe('TAR Logging', () => {
       const persistenceBlocked = new Promise<void>((resolve) => {
         releasePersistence = resolve;
       });
-      const acceptWebhook = TARLogger.prototype.acceptWebhook;
-      vi.spyOn(
-        TARLogger.prototype,
-        'acceptWebhook',
-      ).mockImplementationOnce(async function (
-        this: TARLogger,
-        ...parameters
-      ) {
-        markPersistenceEntered?.();
-        await persistenceBlocked;
-        return acceptWebhook.apply(this, parameters);
-      });
+      const tar = getSyncEngineTar(db);
+      handler = new WebhookHandler(
+        db,
+        {
+          webhookSecrets: {
+            origin: TEST_SECRET,
+          },
+        },
+        new PayloadValidator(),
+        new DeduplicationEngine(),
+        {
+          async acceptWebhook(input) {
+            markPersistenceEntered?.();
+            await persistenceBlocked;
+            return tar.acceptWebhook(input);
+          },
+        },
+      );
 
       let settled = false;
       const ingestion = ingest(createValidCloudEvent()).then((result) => {

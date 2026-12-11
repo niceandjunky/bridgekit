@@ -14,7 +14,6 @@ import { PayloadValidator } from '../../src/webhooks/payload-validator.js';
 import {
   DeduplicationEngine,
 } from '../../src/webhooks/deduplication-engine.js';
-import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import { ValidationError } from '../../src/webhooks/payload-validator.js';
 import {
   EngineTarPersistenceError,
@@ -48,7 +47,6 @@ describe('WebhookHandler (Business Logic)', () => {
   let db: DatabaseConnection;
   let validator: PayloadValidator;
   let deduplicationEngine: DeduplicationEngine;
-  let tarLogger: TARLogger;
   let config: WebhookHandlerConfig;
 
   beforeEach(() => {
@@ -56,13 +54,12 @@ describe('WebhookHandler (Business Logic)', () => {
 
     validator = new PayloadValidator();
     deduplicationEngine = new DeduplicationEngine();
-    tarLogger = new TARLogger();
     config = {
       webhookSecrets: { source: 'test-secret' },
       hmacVerify: true,
     };
 
-    handler = new WebhookHandler(db, config, validator, deduplicationEngine, tarLogger);
+    handler = new WebhookHandler(db, config, validator, deduplicationEngine);
   });
 
   afterEach(() => {
@@ -263,8 +260,7 @@ describe('WebhookHandler (Business Logic)', () => {
         db,
         { webhookSecrets: { source: 'test-secret' }, hmacVerify: false },
         validator,
-        deduplicationEngine,
-        tarLogger
+        deduplicationEngine
       );
 
       const payload = createValidCloudEvent();
@@ -279,7 +275,12 @@ describe('WebhookHandler (Business Logic)', () => {
       const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
-      const badHandler = new WebhookHandler(closedDb, config, validator, deduplicationEngine, tarLogger);
+      const badHandler = new WebhookHandler(
+        closedDb,
+        config,
+        validator,
+        deduplicationEngine,
+      );
       const payload = createValidCloudEvent();
       const rawBody = JSON.stringify(payload);
       const signature = signPayload(payload, 'test-secret');

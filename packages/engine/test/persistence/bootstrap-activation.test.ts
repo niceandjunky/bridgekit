@@ -12,6 +12,8 @@ import {
   createLocalSyncBootstrapOperatorPersistenceGateway,
   SyncBootstrapOperatorService,
 } from '../../src/sync/bootstrap-operator.js';
+import { persistActionSet } from
+  '../../src/persistence/engine-tar.js';
 
 const databases: DatabaseConnection[] = [];
 
@@ -859,7 +861,7 @@ describe('Sync Bootstrap activation persistence', () => {
         transformedPayload: { orderId: 'order-1' },
         operation: 'fulfillment.createOrder',
       }];
-    database.tar.logActionSet('bootstrap-run-1', actions);
+    persistActionSet(database.tar, 'bootstrap-run-1', actions);
     expect(database.prepare(`
       SELECT source_system, event_type, source_id, status
       FROM triggers

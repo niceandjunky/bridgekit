@@ -37,7 +37,9 @@ import {
   DeliveryError,
   type DeliveryRequest,
 } from '../../src/webhooks/action-delivery.js';
-import { TARLogger } from '../../src/webhooks/tar-logger.js';
+import {
+  persistActionSet,
+} from '../../src/persistence/engine-tar.js';
 import type {
   DesireActionIdentity,
   DesireObservation,
@@ -111,7 +113,6 @@ describe('ActionDelivery', () => {
   }
 
   function addAction(
-    logger: TARLogger,
     options: {
       targetSystem?: string;
       operation?: string;
@@ -129,9 +130,14 @@ describe('ActionDelivery', () => {
     } = {},
   ): string {
     const transactionId = options.transactionId ?? randomUUID();
-    logger.logTrigger(db, transactionId, 'origin', 'created', transactionId, {});
-    logger.logAction(
-      db,
+    db.tar.logTrigger(
+      transactionId,
+      'origin',
+      'created',
+      transactionId,
+      {},
+    );
+    db.tar.logAction(
       transactionId,
       0,
       options.targetSystem ?? 'destination',
@@ -145,13 +151,12 @@ describe('ActionDelivery', () => {
       options.targetId,
       options.mappingIntent,
     );
-    logger.updateTriggerStatus(db, transactionId, 'processed');
+    db.tar.updateTriggerStatus(transactionId, 'processed');
     return transactionId;
   }
 
   it('delivers one durable Action once and records its current and historical Result', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     const calls: DeliveryRequest[] = [];
 
     const delivered = await new ActionDelivery(db, {
@@ -202,8 +207,7 @@ describe('ActionDelivery', () => {
   });
 
   it('settles an ambiguous older generation before delivering its correction', async () => {
-    const logger = new TARLogger();
-    const oldTransactionId = addAction(logger, {
+    const oldTransactionId = addAction({
       operation: 'destination.updateProfile',
       targetId: 'destination-501',
       payload: { email: 'old@example.com' },
@@ -268,7 +272,7 @@ describe('ActionDelivery', () => {
       completeSnapshot: false,
       desiredSignature: 'corrected',
     });
-    const correctedTransactionId = addAction(logger, {
+    const correctedTransactionId = addAction({
       operation: 'destination.updateProfile',
       targetId: 'destination-501',
       payload: { email: 'corrected@example.com' },
@@ -322,8 +326,7 @@ describe('ActionDelivery', () => {
   });
 
   it('settles interrupted mapping persistence before its correction', async () => {
-    const logger = new TARLogger();
-    const oldTransactionId = addAction(logger, {
+    const oldTransactionId = addAction({
       mappingIntent: {
         entityId: 'entity-profile',
         internalId: 'profile-504',
@@ -374,7 +377,7 @@ describe('ActionDelivery', () => {
       },
       desiredSignature: 'corrected',
     });
-    const correctedTransactionId = addAction(logger);
+    const correctedTransactionId = addAction();
     linkActionToDesire({
       transactionId: correctedTransactionId,
       actionIndex: 0,
@@ -411,8 +414,7 @@ describe('ActionDelivery', () => {
   });
 
   it('never delivers an Action already superseded by a newer generation', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     const oldObservation = {
       entityId: 'entity-profile',
       internalId: 'profile-502',
@@ -477,7 +479,6 @@ describe('ActionDelivery', () => {
   });
 
   it('terminally rejects an invalid registered Driver input', async () => {
-    const logger = new TARLogger();
     const operationRegistry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
       processOutputSchema: z.toJSONSchema(z.object({
@@ -490,7 +491,7 @@ describe('ActionDelivery', () => {
         idempotencyKey: z.string().min(1),
       })),
     });
-    const transactionId = addAction(logger, {
+    const transactionId = addAction({
       operation: 'host.provisionMember',
       payload: { memberId: 42 },
     });
@@ -521,8 +522,7 @@ describe('ActionDelivery', () => {
   });
 
   it('terminally rejects an unregistered durable operation', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger, {
+    const transactionId = addAction({
       operation: 'host.unregistered',
       payload: {},
     });
@@ -548,7 +548,6 @@ describe('ActionDelivery', () => {
   });
 
   it('delivers a valid registered non-Profile operation', async () => {
-    const logger = new TARLogger();
     const operationRegistry = new ActionOperationRegistry().register({
       operation: 'host.provisionMember',
       processOutputSchema: z.toJSONSchema(z.object({
@@ -561,7 +560,7 @@ describe('ActionDelivery', () => {
         idempotencyKey: z.string().min(1),
       })),
     });
-    const transactionId = addAction(logger, {
+    const transactionId = addAction({
       operation: 'host.provisionMember',
       payload: { memberId: 'member-42' },
     });
@@ -585,8 +584,7 @@ describe('ActionDelivery', () => {
   });
 
   it('selects a driver by destination System and Connection Type', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     const apiRequests: DeliveryRequest[] = [];
     const sqliteRequests: DeliveryRequest[] = [];
     const drivers = new ActionDeliveryDriverRegistry()
@@ -644,8 +642,7 @@ describe('ActionDelivery', () => {
         )
       `);
       destinationDb.close();
-      const logger = new TARLogger();
-      const transactionId = addAction(logger, {
+      const transactionId = addAction({
         payload: {
           recordKey: 'profile-1',
           firstName: 'Avery',
@@ -699,9 +696,8 @@ describe('ActionDelivery', () => {
   });
 
   it('treats destination 4xx as terminal and 5xx as retryable until the Action cap', async () => {
-    const logger = new TARLogger();
-    const terminalId = addAction(logger);
-    const retryId = addAction(logger);
+    const terminalId = addAction();
+    const retryId = addAction();
     let retryCalls = 0;
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
@@ -753,8 +749,7 @@ describe('ActionDelivery', () => {
   });
 
   it('retries ambiguous outcomes with a stable key and records ambiguity explicitly', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     const keys: string[] = [];
     let attempt = 0;
 
@@ -792,8 +787,7 @@ describe('ActionDelivery', () => {
   });
 
   it('does not retry a known pre-send DeliveryError', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
@@ -808,8 +802,7 @@ describe('ActionDelivery', () => {
   });
 
   it('will not redeliver an ambiguous outcome without a stable idempotency key', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     db.prepare('UPDATE actions SET idempotency_key = NULL WHERE transaction_id = ?')
       .run(transactionId);
     let deliveries = 0;
@@ -834,8 +827,7 @@ describe('ActionDelivery', () => {
   });
 
   it('records an invalid durable Action payload without external delivery', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     db.prepare('UPDATE actions SET transformed_payload = ? WHERE transaction_id = ?')
       .run('{invalid', transactionId);
     let deliveries = 0;
@@ -861,8 +853,7 @@ describe('ActionDelivery', () => {
   });
 
   it('records an abandoned stale claim as ambiguous before later redelivery', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     db.prepare(`
       UPDATE actions
       SET status = 'PROCESSING',
@@ -904,8 +895,7 @@ describe('ActionDelivery', () => {
   });
 
   it('uses an explicit worker-local outbound mock setting', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     const driverRegistry = new ActionDeliveryDriverRegistry().register(
       'destination',
       'api',
@@ -940,8 +930,7 @@ describe('ActionDelivery', () => {
   });
 
   it('persists simulated deactivation success after the Action is durable', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger, {
+    const transactionId = addAction({
       operation: 'destination.deactivateProfile',
       targetId: 'destination-42',
       payload: {},
@@ -1038,8 +1027,7 @@ describe('ActionDelivery', () => {
       UPDATE desired_projections
       SET source_present = 0
     `).run();
-    const logger = new TARLogger();
-    const transactionId = addAction(logger, {
+    const transactionId = addAction({
       operation: 'destination.deactivateProfile',
       targetId: 'destination-42',
       payload: {},
@@ -1118,8 +1106,7 @@ describe('ActionDelivery', () => {
   });
 
   it('persists a successful mapping after delivery without redelivering', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger, {
+    const transactionId = addAction({
       mappingIntent: {
         entityId: 'entity-profile',
         internalId: 'profile-1',
@@ -1358,12 +1345,11 @@ describe('ActionDelivery', () => {
   });
 
   it('keeps Actions independent when one terminally fails', async () => {
-    const logger = new TARLogger();
     const first = randomUUID();
     const second = randomUUID();
-    logger.logTrigger(db, first, 'origin', 'created', first, {});
-    logger.logTrigger(db, second, 'origin', 'created', second, {});
-    logger.logActionSet(db, first, [{
+    db.tar.logTrigger(first, 'origin', 'created', first, {});
+    db.tar.logTrigger(second, 'origin', 'created', second, {});
+    persistActionSet(db.tar, first, [{
       actionIndex: 0,
       targetSystem: 'bad',
       transformedPayload: {
@@ -1374,7 +1360,7 @@ describe('ActionDelivery', () => {
       },
       operation: 'destination.createProfile',
     }]);
-    logger.logActionSet(db, second, [{
+    persistActionSet(db.tar, second, [{
       actionIndex: 0,
       targetSystem: 'good',
       transformedPayload: {
@@ -1385,8 +1371,8 @@ describe('ActionDelivery', () => {
       },
       operation: 'destination.createProfile',
     }]);
-    logger.updateTriggerStatus(db, first, 'processed');
-    logger.updateTriggerStatus(db, second, 'processed');
+    db.tar.updateTriggerStatus(first, 'processed');
+    db.tar.updateTriggerStatus(second, 'processed');
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
@@ -1413,11 +1399,10 @@ describe('ActionDelivery', () => {
   });
 
   it('rejects cyclic Action dependencies without persisting a partial set', () => {
-    const logger = new TARLogger();
     const transactionId = randomUUID();
-    logger.logTrigger(db, transactionId, 'origin', 'sync-schedule', transactionId, {});
+    db.tar.logTrigger(transactionId, 'origin', 'sync-schedule', transactionId, {});
 
-    expect(() => logger.logActionSet(db, transactionId, [
+    expect(() => persistActionSet(db.tar, transactionId, [
       {
         actionIndex: 0,
         targetSystem: 'destination',
@@ -1441,17 +1426,15 @@ describe('ActionDelivery', () => {
   it.each(['retryable', 'ambiguous'] as const)(
     'keeps a dependent blocked while its prerequisite has a %s outcome',
     async (outcome) => {
-      const logger = new TARLogger();
       const transactionId = randomUUID();
-      logger.logTrigger(
-        db,
+      db.tar.logTrigger(
         transactionId,
         'origin',
         'sync-schedule',
         transactionId,
         {},
       );
-      logger.logActionSet(db, transactionId, [
+      persistActionSet(db.tar, transactionId, [
         {
           actionIndex: 0,
           targetSystem: 'destination',
@@ -1528,17 +1511,15 @@ describe('ActionDelivery', () => {
   );
 
   it('leaves a dependent pending after a terminal prerequisite failure', async () => {
-    const logger = new TARLogger();
     const transactionId = randomUUID();
-    logger.logTrigger(
-      db,
+    db.tar.logTrigger(
       transactionId,
       'origin',
       'sync-schedule',
       transactionId,
       {},
     );
-    logger.logActionSet(db, transactionId, [
+    persistActionSet(db.tar, transactionId, [
       {
         actionIndex: 0,
         targetSystem: 'destination',
@@ -1592,8 +1573,7 @@ describe('ActionDelivery', () => {
   });
 
   it('does not deliver an Action whose persisted prerequisite is missing', async () => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
     db.prepare(`
       UPDATE actions
       SET dependency_action_indexes = '[99]'
@@ -1655,8 +1635,7 @@ describe('ActionDelivery', () => {
       message: 'No Action Delivery Driver registered for destination/sqlite',
     },
   ])('fails explicitly for an $name', async ({ options, message }) => {
-    const logger = new TARLogger();
-    const transactionId = addAction(logger);
+    const transactionId = addAction();
 
     await new ActionDelivery(db, {
       appClient: new MockAppClient(),
