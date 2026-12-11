@@ -124,6 +124,16 @@ export function createMysqlAppPersistenceExecution(
       );
     },
 
+    async loadTriggerStatus(host, transactionId) {
+      return (await mysqlExecute<{
+        status: 'pending' | 'processing' | 'processed' | 'failed';
+      }>(host.database, `
+        SELECT status
+        FROM triggers
+        WHERE id = ?
+      `, [transactionId])).rows[0]?.status;
+    },
+
     async listPendingTriggers(host, staleBefore, limit) {
       return (await mysqlExecute<{
         id: string;

@@ -3908,6 +3908,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   ) {
     const repository = new SqliteTarRepository();
     this.tar = {
+      loadTriggerStatus: (transactionId) =>
+        repository.loadTriggerStatus(database, transactionId),
       listPendingTriggers: (staleBefore, limit) =>
         repository.listPendingTriggers(database, staleBefore, limit),
       loadResult: (transactionId, actionIndex) =>

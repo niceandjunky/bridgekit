@@ -122,6 +122,7 @@ type MaybePromise<Result> = Result | Promise<Result>;
 type EngineTarMethodNames =
   | 'claimAction'
   | 'claimTrigger'
+  | 'loadTriggerStatus'
   | 'listPendingTriggers'
   | 'listPendingActions'
   | 'loadAction'
@@ -160,6 +161,24 @@ export interface AsyncEngineTarAdapter {
   transaction<Result>(
     operation: (storage: EngineTarStorage) => Promise<Result>,
   ): Promise<Result>;
+}
+
+export type EngineTarFailureCategory =
+  | 'UNAVAILABLE'
+  | 'CONFLICT'
+  | 'INVALID_TRANSITION'
+  | 'INTEGRITY'
+  | 'UNKNOWN';
+
+export class EngineTarPersistenceError extends Error {
+  public constructor(
+    public readonly category: EngineTarFailureCategory,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'EngineTarPersistenceError';
+  }
 }
 
 const syncTarHosts = new WeakMap<object, SyncEngineTarAdapter>();
@@ -217,20 +236,20 @@ export function createSyncEngineTar(
 ): SyncEngineTar {
   return {
     acceptWebhook: (input) =>
-      adapter.transaction((storage) =>
-        syncResult(acceptWebhook(storage, input))),
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(acceptWebhook(storage, input)))),
     claimTriggers: (input) =>
-      adapter.transaction((storage) =>
-        syncResult(claimTriggers(storage, input))),
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(claimTriggers(storage, input)))),
     completeTrigger: (input) =>
-      adapter.transaction((storage) =>
-        syncResult(completeTrigger(storage, input))),
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(completeTrigger(storage, input)))),
     claimActions: (input) =>
-      adapter.transaction((storage) =>
-        syncResult(claimActions(storage, input))),
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(claimActions(storage, input)))),
     recordActionOutcome: (input) =>
-      adapter.transaction((storage) =>
-        syncResult(recordActionOutcome(storage, input))),
+      lifecycleSync(() => adapter.transaction((storage) =>
+        syncResult(recordActionOutcome(storage, input)))),
   };
 }
 
@@ -239,20 +258,20 @@ export function createAsyncEngineTar(
 ): AsyncEngineTar {
   return {
     acceptWebhook: (input) =>
-      adapter.transaction((storage) =>
-        Promise.resolve(acceptWebhook(storage, input))),
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(acceptWebhook(storage, input)))),
     claimTriggers: (input) =>
-      adapter.transaction((storage) =>
-        Promise.resolve(claimTriggers(storage, input))),
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(claimTriggers(storage, input)))),
     completeTrigger: (input) =>
-      adapter.transaction((storage) =>
-        Promise.resolve(completeTrigger(storage, input))),
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(completeTrigger(storage, input)))),
     claimActions: (input) =>
-      adapter.transaction((storage) =>
-        Promise.resolve(claimActions(storage, input))),
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(claimActions(storage, input)))),
     recordActionOutcome: (input) =>
-      adapter.transaction((storage) =>
-        Promise.resolve(recordActionOutcome(storage, input))),
+      lifecycleAsync(() => adapter.transaction((storage) =>
+        Promise.resolve(recordActionOutcome(storage, input)))),
   };
 }
 
@@ -332,19 +351,30 @@ function completeTrigger(
   storage: EngineTarStorage,
   input: CompleteTriggerInput,
 ): MaybePromise<void> {
-  if (input.outcome === 'SUCCESS') {
-    return chain(
-      storage.tar.logActionSet(input.transactionId, input.actions),
-      () => storage.tar.updateTriggerStatus(
+  return chain(
+    storage.tar.loadTriggerStatus(input.transactionId),
+    (status) => {
+      if (status !== 'processing') {
+        throw invalidTransition(
+          `Trigger ${input.transactionId} is ${status ?? 'missing'}, ` +
+            'expected processing',
+        );
+      }
+      if (input.outcome === 'SUCCESS') {
+        return chain(
+          storage.tar.logActionSet(input.transactionId, input.actions),
+          () => storage.tar.updateTriggerStatus(
+            input.transactionId,
+            'processed',
+          ),
+        );
+      }
+      return storage.tar.updateTriggerStatus(
         input.transactionId,
-        'processed',
-      ),
-    );
-  }
-  return storage.tar.updateTriggerStatus(
-    input.transactionId,
-    input.outcome === 'RETRY' ? 'pending' : 'failed',
-    input.error,
+        input.outcome === 'RETRY' ? 'pending' : 'failed',
+        input.error,
+      );
+    },
   );
 }
 
@@ -381,14 +411,29 @@ function recordActionOutcome(
   input: RecordActionOutcomeInput,
 ): MaybePromise<RecordedActionOutcome> {
   return chain(
-    storage.tar.recordDeliveryAttempt(actionOutcomeRecord(input)),
-    () => chain(
-      storage.tar.loadResult(
-        input.action.transactionId,
-        input.action.actionIndex,
-      ),
-      (result) => recordedActionOutcome(input, result),
-    ),
+    storage.tar.loadAction(input.action.actionId),
+    (current) => {
+      if (
+        current === undefined
+        || current.status !== 'PROCESSING'
+        || current.delivery_attempts !== input.action.deliveryAttempt
+      ) {
+        throw invalidTransition(
+          `Action ${input.action.actionId} is not the claimed ` +
+            `attempt ${input.action.deliveryAttempt}`,
+        );
+      }
+      return chain(
+        storage.tar.recordDeliveryAttempt(actionOutcomeRecord(input)),
+        () => chain(
+          storage.tar.loadResult(
+            input.action.transactionId,
+            input.action.actionIndex,
+          ),
+          (result) => recordedActionOutcome(input, result),
+        ),
+      );
+    },
   );
 }
 
@@ -523,4 +568,75 @@ function wrapDeduplicationError(error: unknown): WebhookDeduplicationCacheError 
     error instanceof Error ? error.message : String(error),
     { cause: error },
   );
+}
+
+function invalidTransition(message: string): EngineTarPersistenceError {
+  return new EngineTarPersistenceError(
+    'INVALID_TRANSITION',
+    message,
+  );
+}
+
+function lifecycleSync<Result>(operation: () => Result): Result {
+  try {
+    return operation();
+  } catch (error) {
+    throw classifyLifecycleError(error);
+  }
+}
+
+async function lifecycleAsync<Result>(
+  operation: () => Promise<Result>,
+): Promise<Result> {
+  try {
+    return await operation();
+  } catch (error) {
+    throw classifyLifecycleError(error);
+  }
+}
+
+function classifyLifecycleError(error: unknown): Error {
+  if (error instanceof EngineTarPersistenceError) return error;
+  if (error instanceof WebhookDeduplicationCacheError) return error;
+  const classified = error instanceof Error ? error : new Error(String(error));
+  const message = classified.message.toLowerCase();
+  const kind = errorKind(error);
+  let category: EngineTarFailureCategory = 'UNKNOWN';
+  if (
+    kind === 'open'
+    || kind === 'authentication'
+    || kind === 'tls'
+    || kind === 'timeout'
+    || kind === 'connection_lost'
+    || kind === 'schema'
+    || /not open|closed|unavailable|connection/u.test(message)
+  ) {
+    category = 'UNAVAILABLE';
+  } else if (/already persisted|duplicate/u.test(message)) {
+    category = 'CONFLICT';
+  } else if (
+    kind === 'constraint'
+    || /constraint|unique|foreign key|integrity|bigint/iu
+      .test(message)
+    || /action (?:index|dependency)/iu.test(message)
+  ) {
+    category = 'INTEGRITY';
+  }
+  return new EngineTarPersistenceError(
+    category,
+    classified.message,
+    { cause: classified },
+  );
+}
+
+function errorKind(error: unknown): string | undefined {
+  if (
+    error !== null
+    && typeof error === 'object'
+    && 'kind' in error
+    && typeof error.kind === 'string'
+  ) {
+    return error.kind;
+  }
+  return undefined;
 }

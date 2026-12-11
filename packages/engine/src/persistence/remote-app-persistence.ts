@@ -562,6 +562,11 @@ function remoteTarPersistence(
   executionHost: RemoteAppPersistenceExecutionHost,
 ): AsyncPersistenceModule<TarPersistence> {
   return {
+    loadTriggerStatus: (transactionId) =>
+      tarOperation(
+        'load trigger status',
+        () => execution.loadTriggerStatus(executionHost, transactionId),
+      ),
     listPendingTriggers: (staleBefore, limit) =>
       tarOperation(
         'list pending triggers',

@@ -31,6 +31,23 @@ export {
 };
 
 export class SqliteTarRepository {
+  public loadTriggerStatus(
+    db: SqliteDatabase,
+    transactionId: string,
+  ): 'pending' | 'processing' | 'processed' | 'failed' | undefined {
+    const row = db.prepare(`
+      SELECT status
+      FROM triggers
+      WHERE id = ?
+    `).get(transactionId) as { status: string } | undefined;
+    return row?.status as
+      | 'pending'
+      | 'processing'
+      | 'processed'
+      | 'failed'
+      | undefined;
+  }
+
   public listPendingTriggers(
     db: SqliteDatabase,
     staleBefore: string,

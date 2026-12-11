@@ -96,6 +96,10 @@ export interface RemoteAppPersistenceExecution {
     host: RemoteAppPersistenceExecutionHost,
     retentionDays: number,
   ): Promise<number>;
+  loadTriggerStatus(
+    host: RemoteAppPersistenceExecutionHost,
+    transactionId: string,
+  ): Promise<'pending' | 'processing' | 'processed' | 'failed' | undefined>;
   listPendingTriggers(
     host: RemoteAppPersistenceExecutionHost,
     staleBefore: string,

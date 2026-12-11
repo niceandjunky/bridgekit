@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   initializeDatabase,
   type AsyncAppPersistence,
 } from '../../src/persistence/database.js';
-import type {
-  AcceptWebhookInput,
-  ClaimActionsInput,
-  ClaimTriggersInput,
-  CompleteTriggerInput,
-  RecordActionOutcomeInput,
+import {
+  createAsyncEngineTar,
+  EngineTarPersistenceError,
+  type AcceptWebhookInput,
+  type ClaimActionsInput,
+  type ClaimTriggersInput,
+  type CompleteTriggerInput,
+  type EngineTarStorage,
+  type RecordActionOutcomeInput,
 } from '../../src/persistence/engine-tar.js';
+import {
+  WebhookDeduplicationCacheError,
+} from '../../src/persistence/app-persistence-contract.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import {
   allAppDatabaseCases,
@@ -148,7 +154,11 @@ describe('Engine TAR persistence contract', () => {
           eventType: 'contract.created',
           sourceId: conflictingSourceId,
           rawPayload: {},
-        })).rejects.toThrow('already persisted');
+        })).rejects.toMatchObject({
+          name: 'EngineTarPersistenceError',
+          category: 'CONFLICT',
+          message: expect.stringContaining('already persisted'),
+        });
 
         await expect(tar.acceptWebhook({
           transactionId: randomUUID(),
@@ -162,6 +172,29 @@ describe('Engine TAR persistence contract', () => {
       }
     },
   );
+
+  it('does not insert a Trigger when deduplication persistence fails',
+    async () => {
+      const logTrigger = vi.fn();
+      const storage: EngineTarStorage = {
+        tar: { logTrigger } as EngineTarStorage['tar'],
+        claimWebhookDeduplication: async () => {
+          throw new Error('dedup cache unavailable');
+        },
+      };
+      const tar = createAsyncEngineTar({
+        transaction: (operation) => operation(storage),
+      });
+
+      await expect(tar.acceptWebhook({
+        transactionId: randomUUID(),
+        sourceSystem: 'contract-source',
+        eventType: 'contract.created',
+        sourceId: randomUUID(),
+        rawPayload: {},
+      })).rejects.toBeInstanceOf(WebhookDeduplicationCacheError);
+      expect(logTrigger).not.toHaveBeenCalled();
+    });
 
   it.each(allAppDatabaseCases())(
     'claims each pending Trigger once on $driver',
@@ -349,7 +382,10 @@ describe('Engine TAR persistence contract', () => {
             transformedPayload: 1n,
             operation: 'contract.create',
           }],
-        })).rejects.toThrow();
+        })).rejects.toMatchObject({
+          name: 'EngineTarPersistenceError',
+          category: 'INTEGRITY',
+        });
 
         await expect(tar.claimActions({
           staleBefore: '1970-01-01T00:00:00.000Z',
@@ -725,6 +761,113 @@ describe('Engine TAR persistence contract', () => {
     },
   );
 
+  it.each(allAppDatabaseCases())(
+    'classifies invalid Trigger transitions on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = engineTarFor(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+
+        await expect(tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [],
+        })).rejects.toMatchObject({
+          name: 'EngineTarPersistenceError',
+          category: 'INVALID_TRANSITION',
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'classifies unavailable persistence consistently on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = engineTarFor(persistence);
+      await persistence.close();
+
+      await expect(tar.acceptWebhook({
+        transactionId: randomUUID(),
+        sourceSystem: 'contract-source',
+        eventType: 'contract.created',
+        sourceId: randomUUID(),
+        rawPayload: {},
+      })).rejects.toBeInstanceOf(EngineTarPersistenceError);
+      await expect(tar.acceptWebhook({
+        transactionId: randomUUID(),
+        sourceSystem: 'contract-source',
+        eventType: 'contract.created',
+        sourceId: randomUUID(),
+        rawPayload: {},
+      })).rejects.toMatchObject({ category: 'UNAVAILABLE' });
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'classifies unknown outcome persistence failures on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = engineTarFor(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'unknown-error-target',
+            transformedPayload: {},
+            operation: 'contract.create',
+          }],
+        });
+        const [action] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        const circular: Record<string, unknown> = {};
+        circular.self = circular;
+
+        await expect(tar.recordActionOutcome({
+          action,
+          outcome: 'FAILED',
+          httpStatus: null,
+          responsePayload: circular,
+        })).rejects.toMatchObject({
+          name: 'EngineTarPersistenceError',
+          category: 'UNKNOWN',
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
   it('preserves the synchronous SQLite compatibility adapter', () => {
     const persistence = initializeDatabase(':memory:');
 
@@ -759,4 +902,8 @@ function getAsyncEngineTar(persistence: AsyncAppPersistence) {
     recordActionOutcome: (input: RecordActionOutcomeInput) =>
       logger.recordActionOutcome(persistence, input),
   };
+}
+
+function engineTarFor(persistence: AsyncAppPersistence) {
+  return getAsyncEngineTar(persistence);
 }

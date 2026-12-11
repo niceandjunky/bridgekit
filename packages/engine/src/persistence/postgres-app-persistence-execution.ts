@@ -97,6 +97,16 @@ export function createPostgresAppPersistenceExecution(
       );
     },
 
+    async loadTriggerStatus(host, transactionId) {
+      return (await host.database.execute<{
+        status: 'pending' | 'processing' | 'processed' | 'failed';
+      }>(`
+        SELECT status
+        FROM triggers
+        WHERE id = $1
+      `, [transactionId])).rows[0]?.status;
+    },
+
     async listPendingTriggers(host, staleBefore, limit) {
       return (await host.database.execute<{
         id: string;

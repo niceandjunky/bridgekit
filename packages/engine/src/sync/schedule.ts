@@ -24,6 +24,9 @@ import {
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
 import { errorCategory } from '../error-category.js';
+import {
+  ensureSyncOccurrenceTrigger,
+} from './occurrence-trigger.js';
 
 interface ScheduleRow {
   process_name: string;
@@ -892,43 +895,42 @@ export class SyncScheduleService {
     const sourceId =
       `${occurrence.sourceKind}:${schedule.processName}:`
       + occurrence.occurrenceAt;
-    const triggerId = randomUUID();
-    let trigger = this.database.prepare(`
-      SELECT id
-      FROM triggers
-      WHERE source_system = ? AND source_id = ?
-    `).get<{ id: string }>(schedule.sourceSystem, sourceId);
-    if (trigger === undefined) {
-      this.database.prepare(`
-        INSERT INTO triggers (
-          id,
-          source_system,
-          event_type,
-          source_id,
-          raw_payload,
-          status,
-          idempotency_key
-        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-      `).run(
-        triggerId,
-        schedule.sourceSystem,
-        schedule.eventType,
-        sourceId,
-        JSON.stringify({
-          processName: schedule.processName,
-          scheduledOccurrenceAt: occurrence.occurrenceAt,
-          ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
-        }),
-        `${triggerId}#trigger`,
-      );
-      trigger = { id: triggerId };
-    }
-    if (trigger === undefined) {
-      throw new Error(
-        `Failed to persist ${occurrence.sourceKind} Trigger `
-          + `for ${schedule.processName}`,
-      );
-    }
+    const trigger = ensureSyncOccurrenceTrigger({
+      find: (sourceSystem, sourceIdentifier) => this.database.prepare(`
+        SELECT id
+        FROM triggers
+        WHERE source_system = ? AND source_id = ?
+      `).get<{ id: string }>(sourceSystem, sourceIdentifier),
+      insert: (candidate) => {
+        this.database.prepare(`
+          INSERT INTO triggers (
+            id,
+            source_system,
+            event_type,
+            source_id,
+            raw_payload,
+            status,
+            idempotency_key
+          ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+        `).run(
+          candidate.id,
+          candidate.sourceSystem,
+          candidate.eventType,
+          candidate.sourceId,
+          JSON.stringify(candidate.rawPayload),
+          candidate.idempotencyKey,
+        );
+      },
+    }, {
+      sourceSystem: schedule.sourceSystem,
+      eventType: schedule.eventType,
+      sourceId,
+      rawPayload: {
+        processName: schedule.processName,
+        scheduledOccurrenceAt: occurrence.occurrenceAt,
+        ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
+      },
+    });
     const existingRun = this.database.prepare(`
       SELECT id
       FROM sync_runs
