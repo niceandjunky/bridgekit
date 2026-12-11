@@ -3479,6 +3479,8 @@ implements AsyncAppPersistenceTransaction {
         this.sync.isActionEligibleForDelivery(actionId),
       updateDeliveryStatus: (transactionId) =>
         this.sync.updateDeliveryStatus(transactionId),
+      completeTriggerProcessing: (input) =>
+        this.sync.completeTriggerProcessing(input),
       claimWebhookDeduplication: (
         sourceSystem,
         sourceId,
@@ -3491,6 +3493,19 @@ implements AsyncAppPersistenceTransaction {
           expiresBefore,
         )),
     };
+  }
+
+  public transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    if (this.transactionDatabase === undefined) {
+      throw new Error(
+        'Async transaction adapter is not configured',
+      );
+    }
+    return operation(this);
   }
 
   public execute<
@@ -4006,6 +4021,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             this.sync.isActionEligibleForDelivery(actionId),
           updateDeliveryStatus: (transactionId) =>
             this.sync.updateDeliveryStatus(transactionId),
+          completeTriggerProcessing: (input) =>
+            this.sync.completeTriggerProcessing(input),
           claimWebhookDeduplication: (
             sourceSystem,
             sourceId,

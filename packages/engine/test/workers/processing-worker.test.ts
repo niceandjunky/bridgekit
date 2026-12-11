@@ -368,7 +368,7 @@ describe('runProcessingWorker', () => {
       getFixtureRegistry(),
       fixtureEntityPersistence,
     ).close();
-    vi.spyOn(TARLogger.prototype, 'listPendingTriggers')
+    vi.spyOn(TARLogger.prototype, 'claimTriggers')
       .mockImplementation(() => {
         throw new Error('worker dependency unavailable');
       });

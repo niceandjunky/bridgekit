@@ -344,6 +344,11 @@ export interface AsyncAppPersistenceSession
 }
 
 export interface AsyncAppPersistenceTransaction {
+  transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result>;
   readonly tar: AsyncPersistenceModule<TarPersistence>;
   readonly sync: AsyncPersistenceModule<
     SyncPersistenceModule & InternalSyncSchedulePersistence

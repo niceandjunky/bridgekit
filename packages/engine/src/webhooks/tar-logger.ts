@@ -2,6 +2,7 @@
 import type {
   AppPersistence,
   AsyncAppPersistence,
+  AsyncAppPersistenceTransaction,
 } from '../persistence/app-persistence-contract.js';
 import type {
   CompleteSyncTriggerProcessingInput,
@@ -39,9 +40,12 @@ export {
 };
 
 type PersistenceResult<
-  Database extends AppPersistence | AsyncAppPersistence,
+  Database extends
+    | AppPersistence
+    | AsyncAppPersistence
+    | AsyncAppPersistenceTransaction,
   Result,
-> = Database extends AsyncAppPersistence ? Promise<Result> : Result;
+> = Database extends AppPersistence ? Result : Promise<Result>;
 
 export class TARLogger {
   public acceptWebhook<
@@ -67,7 +71,10 @@ export class TARLogger {
   }
 
   public completeTrigger<
-    Database extends AppPersistence | AsyncAppPersistence,
+    Database extends
+      | AppPersistence
+      | AsyncAppPersistence
+      | AsyncAppPersistenceTransaction,
   >(
     db: Database,
     input: CompleteTriggerInput,
@@ -161,14 +168,21 @@ export class TARLogger {
   }
 
   public completeTriggerProcessing<
-    Database extends AppPersistence | AsyncAppPersistence,
+    Database extends
+      | AppPersistence
+      | AsyncAppPersistence
+      | AsyncAppPersistenceTransaction,
   >(
     db: Database,
     input: CompleteSyncTriggerProcessingInput,
   ): PersistenceResult<Database, void> {
-    return db.sync.completeTriggerProcessing(
-      input,
-    ) as PersistenceResult<Database, void>;
+    return this.completeTrigger(db, {
+      transactionId: input.transactionId,
+      outcome: 'SUCCESS',
+      actions: input.actions,
+      mappings: input.mappings,
+      desires: input.desires,
+    });
   }
 
   public logTrigger<Database extends AppPersistence | AsyncAppPersistence>(
@@ -327,7 +341,10 @@ export class TARLogger {
   }
 
   private engineTar(
-    db: AppPersistence | AsyncAppPersistence,
+    db:
+      | AppPersistence
+      | AsyncAppPersistence
+      | AsyncAppPersistenceTransaction,
   ): SyncEngineTar | AsyncEngineTar {
     return getEngineTar(db);
   }
