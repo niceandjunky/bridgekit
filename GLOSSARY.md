@@ -371,6 +371,18 @@ source and Destination System evidence. Bootstrap Start admits compute and
 external polling; it does not approve review cases or activate the resulting
 baseline.
 
+### Bootstrap Proposal Record
+
+The semantic proposal and evidence for one System Record in a Sync Bootstrap
+Run. It identifies the record, classifies the proposed outcome, and carries any
+candidate record identities required to evaluate that proposal.
+
+### Bootstrap Proposal Group
+
+The connected set of Bootstrap Proposal Records that describe one relationship.
+Mirrored Source and Destination records belong to the same group, so Bootstrap
+Proposal Acceptance counts, accepts, or skips the relationship as one unit.
+
 ### Bootstrap Review Case
 
 One proposed association or exclusion that requires an operator judgement

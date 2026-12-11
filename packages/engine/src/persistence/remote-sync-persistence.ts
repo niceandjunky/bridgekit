@@ -70,12 +70,14 @@ import {
 } from '../contracts/sync-persistence.js';
 import { nextOccurrence } from '../sync/schedule.js';
 import {
-  acceptedBootstrapOutcomeProposal,
-  acceptedBootstrapProposalValues,
+  bootstrapProposalRecordKey,
   planBootstrapProposalAcceptance,
+} from '../sync/bootstrap-proposal-acceptance.js';
+import {
+  decodeBootstrapProposalAcceptanceEvidence,
   type BootstrapProposalOutcomeRow,
   type BootstrapProposalReviewCaseRow,
-} from './bootstrap-proposal-acceptance.js';
+} from './bootstrap-proposal-acceptance-storage.js';
 import {
   bootstrapReviewEvidenceMatches,
 } from '../sync/bootstrap-review-evidence.js';
@@ -145,26 +147,26 @@ interface BootstrapReviewDecisionRow extends Row {
   approval_valid: number | boolean;
 }
 
-export interface PostgresSyncPersistenceOptions {
+export interface RemoteSyncPersistenceOptions {
   readonly entityPersistence?: AsyncEntityPersistenceContribution;
   readonly contributions?: SyncPersistenceContributionsProvider;
 }
 
-export function createPostgresSyncPersistence(
+export function createRemoteSyncPersistence(
   database: SyncDatabase,
   entityPersistenceOrOptions:
     | AsyncEntityPersistenceContribution
-    | PostgresSyncPersistenceOptions = {},
+    | RemoteSyncPersistenceOptions = {},
   contributions?: SyncPersistenceContributionsProvider,
-): PostgresSyncPersistenceModule {
-  return new PostgresSyncPersistenceModule(
+): RemoteSyncPersistenceModule {
+  return new RemoteSyncPersistenceModule(
     database,
     entityPersistenceOrOptions,
     contributions,
   );
 }
 
-export class PostgresSyncPersistenceModule
+export class RemoteSyncPersistenceModule
 implements AsyncPersistenceModule<SyncPersistenceModule> {
   public readonly asynchronous = true as const;
   readonly #database: SyncDatabase;
@@ -178,14 +180,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     entityPersistenceOrOptions:
       | AsyncEntityPersistenceContribution
-      | PostgresSyncPersistenceOptions = {},
+      | RemoteSyncPersistenceOptions = {},
     contributions?: SyncPersistenceContributionsProvider,
   ) {
     this.#database = database;
     const isEntityPersistence =
       'asynchronous' in entityPersistenceOrOptions &&
       entityPersistenceOrOptions.asynchronous === true;
-    const options = entityPersistenceOrOptions as PostgresSyncPersistenceOptions;
+    const options = entityPersistenceOrOptions as RemoteSyncPersistenceOptions;
     const entityPersistence = isEntityPersistence
       ? entityPersistenceOrOptions
       : options.entityPersistence
@@ -1379,54 +1381,56 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       remoteSyncStatements.selectBootstrapProposalReviewCasesForUpdate,
       [command.bootstrapRunId],
     );
-    const plan = planBootstrapProposalAcceptance({
+    const evidence = decodeBootstrapProposalAcceptanceEvidence({
       outcomes,
       reviewCases,
+    });
+    const plan = planBootstrapProposalAcceptance({
+      ...evidence,
       sourceSystemId: inspection.sourceSystemId,
       targetSystemId: inspection.targetSystemId,
       sourcePollingRunId: command.expectedSourcePollingRunId,
       targetPollingRunId: command.expectedTargetPollingRunId,
+      reviewer,
+      reason,
+      acceptedAt,
     });
     const casesByRecord = new Map(
       reviewCases.map((reviewCase) => [
-        `${reviewCase.system_id}:${reviewCase.external_id}`,
+        bootstrapProposalRecordKey({
+          systemId: reviewCase.system_id,
+          externalId: reviewCase.external_id,
+        }),
         reviewCase,
       ]),
     );
     for (const group of plan.acceptedGroups) {
-      for (const outcome of group.outcomeRows) {
+      for (const effect of group.effects) {
         const existingCase = casesByRecord.get(
-          `${outcome.system_id}:${outcome.external_id}`,
+          bootstrapProposalRecordKey(effect.record.identity),
         );
-        const accepted = acceptedBootstrapProposalValues({
-          group,
-          row: existingCase ?? outcome,
-          reviewer,
-          reason,
-          acceptedAt,
-          sourcePollingRunId: command.expectedSourcePollingRunId,
-          targetPollingRunId: command.expectedTargetPollingRunId,
-        });
-        if (existingCase === undefined) {
+        if (effect.reviewCaseAction === 'CREATE') {
+          if (existingCase !== undefined) {
+            throw new SyncPersistenceCommandError(
+              'CORRUPT_STATE',
+              'Bootstrap proposal plan requested a duplicate review case',
+            );
+          }
           await execute(
             database,
             remoteSyncStatements.insertAcceptedBootstrapReviewCase,
             [
               randomUUID(),
               command.bootstrapRunId,
-              outcome.system_id,
-              outcome.external_id,
-              outcome.reason,
-              typeof outcome.candidate_ids === 'string'
-                ? outcome.candidate_ids
-                : JSON.stringify(outcome.candidate_ids),
-              typeof outcome.evidence === 'string'
-                ? outcome.evidence
-                : JSON.stringify(outcome.evidence),
-              JSON.stringify(accepted.proposal),
-              outcome.outcome,
-              accepted.requiredForActivation,
-              accepted.decision,
+              effect.record.identity.systemId,
+              effect.record.identity.externalId,
+              effect.record.reason,
+              JSON.stringify(effect.record.candidateRecordIds),
+              JSON.stringify(effect.record.evidence),
+              JSON.stringify(effect.reviewCaseProposal),
+              effect.record.outcome,
+              effect.requiredForActivation ? 1 : 0,
+              effect.decision,
               reason,
               reviewer,
               acceptedDate,
@@ -1436,17 +1440,23 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             ],
           );
         } else {
+          if (existingCase === undefined) {
+            throw new SyncPersistenceCommandError(
+              'CORRUPT_STATE',
+              'Bootstrap proposal plan is missing its review case',
+            );
+          }
           await execute(
             database,
             remoteSyncStatements.updateAcceptedBootstrapReviewCase,
             [
-              accepted.decision,
+              effect.decision,
               reason,
               reviewer,
               acceptedDate,
               command.expectedSourcePollingRunId,
               command.expectedTargetPollingRunId,
-              JSON.stringify(accepted.proposal),
+              JSON.stringify(effect.reviewCaseProposal),
               acceptedDate,
               existingCase.id,
             ],
@@ -1457,10 +1467,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           remoteSyncStatements
             .updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId,
           [
-            JSON.stringify(acceptedBootstrapOutcomeProposal(group, outcome)),
+            JSON.stringify(effect.outcomeProposal),
             command.bootstrapRunId,
-            outcome.system_id,
-            outcome.external_id,
+            effect.record.identity.systemId,
+            effect.record.identity.externalId,
           ],
         );
       }
