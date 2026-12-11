@@ -1295,6 +1295,25 @@ export interface SyncPersistenceModule {
   ): SyncBootstrapProposalAcceptanceResult;
 }
 
+type SyncBootstrapOperatorMethods =
+  | 'inspectBootstrap'
+  | 'startBootstrap'
+  | 'reviewBootstrapPairing'
+  | 'classifyBootstrapTargetOnly'
+  | 'acceptBootstrapProposals'
+  | 'activateBootstrap'
+  | 'refreshBootstrap';
+
+export type SyncBootstrapOperatorPersistence =
+  | Pick<SyncPersistenceModule, SyncBootstrapOperatorMethods>
+  | ({
+      readonly asynchronous: true;
+    } & {
+      [Method in SyncBootstrapOperatorMethods]:
+        (...parameters: Parameters<SyncPersistenceModule[Method]>) =>
+          Promise<Awaited<ReturnType<SyncPersistenceModule[Method]>>>;
+    });
+
 export interface SyncPersistenceConnection {
   readonly open: boolean;
   readonly sync: SyncPersistenceModule;

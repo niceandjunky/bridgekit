@@ -9,6 +9,7 @@ import {
   openTestAppPersistence,
 } from '../support/live-app-database.js';
 import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
   SyncBootstrapOperatorService,
 } from '../../src/sync/bootstrap-operator.js';
 
@@ -571,7 +572,9 @@ describe('Sync Bootstrap activation persistence', () => {
       phase: 'SUCCESS',
       deliveryStatus: 'PENDING',
     });
-    const status = new SyncBootstrapOperatorService(database.sync).execute({
+    const status = await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'STATUS',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'bootstrap-run-3',

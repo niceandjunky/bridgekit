@@ -4,13 +4,16 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
-  openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
   SyncBootstrapOperatorService,
   type SyncBootstrapCases,
   type BootstrapMappingDecisionResult,
   type SyncBootstrapCommandFailure,
   type SyncBootstrapOperatorActivation,
+  type SyncBootstrapOperatorCommand,
+  type SyncBootstrapOperatorPersistenceGateway,
+  type SyncBootstrapOperatorPersistenceRequirement,
+  type SyncPersistenceContributionsProvider,
   type SyncBootstrapProposalAcceptance,
   type SyncBootstrapRefresh,
   type SyncBootstrapStatus,
@@ -45,46 +48,35 @@ import {
 } from './bootstrap-start-guidance.js';
 
 const selectedRunOptionsSchema = z.object({
-  bootstrapRunId: z.string().trim().min(1).optional(),
-  revision: z.string().trim().min(1).optional(),
+  bootstrapRunId: z.string().optional(),
+  revision: z.string().optional(),
 });
 const reviewCliFields = {
-  expectedSourcePollingRunId: z.string().trim().min(1),
-  expectedTargetPollingRunId: z.string().trim().min(1),
-  reviewer: z.string().trim(),
-  reason: z.string().trim(),
-};
-const validateReviewIdentity = (
-  input: { reviewer: string; reason: string },
-  context: z.RefinementCtx,
-) => {
-  if (input.reviewer.length === 0 || input.reason.length === 0) {
-    context.addIssue({
-      code: 'custom',
-      message: 'Bootstrap review requires a reviewer and reason',
-    });
-  }
+  expectedSourcePollingRunId: z.string(),
+  expectedTargetPollingRunId: z.string(),
+  reviewer: z.string(),
+  reason: z.string(),
 };
 const pairingReviewCliSchema = z.object({
   ...reviewCliFields,
-  sourceSystemRecordId: z.string().trim().min(1),
-  targetSystemRecordId: z.string().trim().min(1),
-}).superRefine(validateReviewIdentity);
+  sourceSystemRecordId: z.string(),
+  targetSystemRecordId: z.string(),
+});
 const classificationReviewCliSchema = z.object({
   ...reviewCliFields,
-  targetSystemRecordId: z.string().trim().min(1),
+  targetSystemRecordId: z.string(),
   classification: z.literal('UNMANAGED'),
-}).superRefine(validateReviewIdentity);
+});
 const proposalAcceptanceCliSchema = z.object({
   ...reviewCliFields,
-}).superRefine(validateReviewIdentity);
+});
 const activationCliSchema = z.object({
   ...reviewCliFields,
   maximumSnapshotAgeMs: z.string().trim()
     .regex(/^\d+$/, 'Maximum snapshot age must be a non-negative integer')
     .transform(Number)
     .refine(Number.isSafeInteger, 'Maximum snapshot age is too large'),
-}).superRefine(validateReviewIdentity);
+});
 const processArgumentSchema = z.preprocess(
   (value) => value ?? '',
   z.string().trim().min(1, 'Every sync command requires --process <name>'),
@@ -161,15 +153,6 @@ class SyncBootstrapCliCommandError extends Error {
   public constructor(public readonly outcome: SyncBootstrapCommandFailure) {
     super(outcome.message);
   }
-}
-
-function requireCliOperatorResult<T>(
-  outcome:
-    | { ok: true; result: T }
-    | SyncBootstrapCommandFailure,
-): T {
-  if (outcome.ok) return outcome.result;
-  throw new SyncBootstrapCliCommandError(outcome);
 }
 
 function resolveAppDatabaseOptions(
@@ -514,6 +497,61 @@ function refreshSystemRegistry(snapshot: 'source' | 'target') {
   };
 }
 
+function createBootstrapOperatorPersistenceGateway(
+  environment: Readonly<Record<string, string | undefined>>,
+  appDatabaseOptions: ReturnType<typeof resolveAppDatabaseOptions>,
+): SyncBootstrapOperatorPersistenceGateway {
+  return {
+    async open(
+      requirement: SyncBootstrapOperatorPersistenceRequirement,
+    ) {
+      const refreshSnapshot =
+        requirement.access === 'write' &&
+          requirement.contribution?.kind === 'refresh'
+          ? requirement.contribution.snapshot
+          : undefined;
+      const contributions:
+        SyncPersistenceContributionsProvider =
+        requirement.access === 'write' &&
+            requirement.contribution?.kind === 'activation'
+          ? (context) => ({
+              bootstrapActivation:
+                createEmployeeBootstrapActivationContribution(context),
+            })
+          : refreshSnapshot !== undefined
+            ? (operator) => {
+                const connections = validateSystemConfigs(
+                  environment,
+                  refreshSystemRegistry(refreshSnapshot),
+                );
+                return {
+                  bootstrapRefresh: createSyncBootstrapRefreshProcess(
+                    operator,
+                    connections,
+                    {
+                      mockOutbound: environment.MOCK_OUTBOUND === 'true',
+                    },
+                  ),
+                };
+              }
+            : {};
+      const persistence = await openSyncPersistence(
+        {
+          ...appDatabaseOptions,
+          entityPersistence: personEmployeeEntityPersistence,
+          ...(requirement.access === 'read' ? { readonly: true } : {}),
+        },
+        getPersonEmployeeRegistry(),
+        contributions,
+      );
+      return {
+        persistence,
+        close: () => persistence.close(),
+      };
+    },
+  };
+}
+
 export async function runSyncCli(
   argv: readonly string[],
   environment: Readonly<Record<string, string | undefined>>,
@@ -672,18 +710,118 @@ export async function runSyncCli(
         ? {}
         : { expectedRevision: selectedRun.revision }),
     };
-    if (command === 'start') {
-      const persistence = await openSyncPersistence(appDatabaseOptions);
-      try {
-        const service = new SyncBootstrapOperatorService(persistence);
-        const started = requireCliOperatorResult(await service.execute({
-          kind: 'START',
-          processName: selectedProcess,
-          ...selectedCommandOptions,
-        }));
+    let reviewPresentation:
+      | {
+          kind: 'classification';
+          input: ReturnType<typeof classificationReviewCliSchema.parse>;
+        }
+      | {
+          kind: 'pairing';
+          input: ReturnType<typeof pairingReviewCliSchema.parse>;
+        }
+      | undefined;
+    const operatorCommand: SyncBootstrapOperatorCommand =
+      command === 'status'
+        ? {
+            kind: 'STATUS',
+            processName: selectedProcess,
+            ...selectedRunOptions,
+          }
+        : command === 'cases'
+          ? {
+              kind: 'CASES',
+              processName: selectedProcess,
+              ...selectedRunOptions,
+            }
+          : command === 'start'
+            ? {
+                kind: 'START',
+                processName: selectedProcess,
+                ...selectedCommandOptions,
+              }
+            : command === 'refresh'
+              ? {
+                  kind: 'REFRESH',
+                  processName: selectedProcess,
+                  snapshot: refreshSource ? 'source' : 'target',
+                  ...selectedCommandOptions,
+                }
+              : command === 'apply'
+                ? {
+                    kind: 'ACTIVATE',
+                    processName: selectedProcess,
+                    input: activationCliSchema.parse({
+                      expectedSourcePollingRunId: sourceSnapshotId,
+                      expectedTargetPollingRunId: targetSnapshotId,
+                      maximumSnapshotAgeMs,
+                      reviewer,
+                      reason,
+                    }),
+                    ...selectedCommandOptions,
+                  }
+                : command === 'approve-all'
+                  ? {
+                      kind: 'APPROVE_ALL',
+                      processName: selectedProcess,
+                      input: proposalAcceptanceCliSchema.parse({
+                        expectedSourcePollingRunId: sourceSnapshotId,
+                        expectedTargetPollingRunId: targetSnapshotId,
+                        reviewer,
+                        reason,
+                      }),
+                      ...selectedCommandOptions,
+                    }
+                  : command === 'classify'
+                    ? (() => {
+                        const input = classificationReviewCliSchema.parse({
+                          expectedSourcePollingRunId: sourceSnapshotId,
+                          expectedTargetPollingRunId: targetSnapshotId,
+                          targetSystemRecordId,
+                          classification,
+                          reviewer,
+                          reason,
+                        });
+                        reviewPresentation = { kind: 'classification', input };
+                        return {
+                          kind: 'CLASSIFY_TARGET_ONLY' as const,
+                          processName: selectedProcess,
+                          input,
+                          ...selectedCommandOptions,
+                        };
+                      })()
+                    : (() => {
+                        const input = pairingReviewCliSchema.parse({
+                          expectedSourcePollingRunId: sourceSnapshotId,
+                          expectedTargetPollingRunId: targetSnapshotId,
+                          sourceSystemRecordId,
+                          targetSystemRecordId,
+                          reviewer,
+                          reason,
+                        });
+                        reviewPresentation = { kind: 'pairing', input };
+                        return {
+                          kind: command === 'approve'
+                            ? 'APPROVE_PAIRING' as const
+                            : 'REJECT_PAIRING' as const,
+                          processName: selectedProcess,
+                          input,
+                          ...selectedCommandOptions,
+                        };
+                      })();
+    const service = new SyncBootstrapOperatorService(
+      createBootstrapOperatorPersistenceGateway(
+        environment,
+        appDatabaseOptions,
+      ),
+    );
+    const outcome = await service.execute(operatorCommand);
+    if (!outcome.ok) throw new SyncBootstrapCliCommandError(outcome);
+
+    switch (outcome.kind) {
+      case 'START': {
         const result = {
           previousPhase: 'AWAITING_START' as const,
-          ...presentBootstrapStatus(started),
+          ...presentBootstrapStatus(outcome.result),
         };
         emitSuccess(
           io,
@@ -693,171 +831,63 @@ export async function runSyncCli(
           result,
           formatBootstrapStart(result),
         );
-        return 0;
-      } finally {
-        await persistence.close();
+        break;
       }
-    }
-    if (command === 'apply') {
-      const input = activationCliSchema.parse({
-        expectedSourcePollingRunId: sourceSnapshotId,
-        expectedTargetPollingRunId: targetSnapshotId,
-        maximumSnapshotAgeMs,
-        reviewer,
-        reason,
-      });
-      const persistence = await openSyncPersistence(
-        {
-          ...appDatabaseOptions,
-          entityPersistence: personEmployeeEntityPersistence,
-        },
-        getPersonEmployeeRegistry(),
-        (context) => ({
-          bootstrapActivation:
-            createEmployeeBootstrapActivationContribution(context),
-        }),
-      );
-      try {
-        const service = new SyncBootstrapOperatorService(persistence);
-        const result = requireCliOperatorResult(await service.execute({
-          kind: 'ACTIVATE',
-          processName: selectedProcess,
-          input,
-          ...selectedCommandOptions,
-        }));
+      case 'ACTIVATE':
         emitSuccess(
           io,
           jsonOutput,
           commandName,
           selectedProcess,
-          result,
-          formatBootstrapActivation(result),
+          outcome.result,
+          formatBootstrapActivation(outcome.result),
         );
-        return 0;
-      } finally {
-        await persistence.close();
-      }
-    }
-    if (command === 'approve-all') {
-      const input = proposalAcceptanceCliSchema.parse({
-        expectedSourcePollingRunId: sourceSnapshotId,
-        expectedTargetPollingRunId: targetSnapshotId,
-        reviewer,
-        reason,
-      });
-      const persistence = await openSyncPersistence(
-        {
-          ...appDatabaseOptions,
-          entityPersistence: personEmployeeEntityPersistence,
-        },
-        getPersonEmployeeRegistry(),
-      );
-      try {
-        const service = new SyncBootstrapOperatorService(persistence);
-        const result = requireCliOperatorResult(await service.execute({
-          kind: 'APPROVE_ALL',
-          processName: selectedProcess,
-          input,
-          ...selectedCommandOptions,
-        }));
+        break;
+      case 'APPROVE_ALL':
         emitSuccess(
           io,
           jsonOutput,
           commandName,
           selectedProcess,
-          result,
-          formatBootstrapProposalAcceptance(result),
+          outcome.result,
+          formatBootstrapProposalAcceptance(outcome.result),
         );
-        return 0;
-      } finally {
-        await persistence.close();
-      }
-    }
-    if (command === 'approve' ||
-        command === 'reject' ||
-        command === 'classify') {
-      const parsedReview = command === 'classify'
-        ? {
-            kind: 'classification' as const,
-            input: classificationReviewCliSchema.parse({
-              expectedSourcePollingRunId: sourceSnapshotId,
-              expectedTargetPollingRunId: targetSnapshotId,
-              targetSystemRecordId,
-              classification,
-              reviewer,
-              reason,
-            }),
-          }
-        : {
-            kind: 'pairing' as const,
-            input: pairingReviewCliSchema.parse({
-              expectedSourcePollingRunId: sourceSnapshotId,
-              expectedTargetPollingRunId: targetSnapshotId,
-              sourceSystemRecordId,
-              targetSystemRecordId,
-              reviewer,
-              reason,
-            }),
-          };
-      const persistence = await openSyncPersistence(
-        {
-          ...appDatabaseOptions,
-          entityPersistence: personEmployeeEntityPersistence,
-        },
-        getPersonEmployeeRegistry(),
-      );
-      try {
-        const service = new SyncBootstrapOperatorService(persistence);
-        let status: SyncBootstrapStatus;
-        let cases: SyncBootstrapCases;
-        let reviewResult: BootstrapMappingDecisionResult | undefined;
-        if (parsedReview.kind === 'classification') {
-          const input = parsedReview.input;
-          const result = requireCliOperatorResult(await service.execute({
-            kind: 'CLASSIFY_TARGET_ONLY',
-            processName: selectedProcess,
-            input,
-            ...selectedCommandOptions,
-          }));
-          status = result.status;
-          cases = result.cases;
-        } else {
-          const input = parsedReview.input;
-          const result = requireCliOperatorResult(await service.execute({
-            kind: command === 'approve'
-              ? 'APPROVE_PAIRING'
-              : 'REJECT_PAIRING',
-            processName: selectedProcess,
-            input,
-            ...selectedCommandOptions,
-          }));
-          reviewResult = result.review;
-          status = result.status;
-          cases = result.cases;
+        break;
+      case 'APPROVE_PAIRING':
+      case 'REJECT_PAIRING':
+      case 'CLASSIFY_TARGET_ONLY': {
+        if (reviewPresentation === undefined) {
+          throw new Error('Bootstrap review presentation is missing');
         }
-        const humanLines = parsedReview.kind === 'classification'
+        const status = outcome.result.status;
+        const cases = outcome.result.cases;
+        const reviewResult: BootstrapMappingDecisionResult | undefined =
+          outcome.kind === 'CLASSIFY_TARGET_ONLY'
+            ? undefined
+            : outcome.result.review;
+        const humanLines = reviewPresentation.kind === 'classification'
           ? [
               `Classified target-only record ` +
-                `${parsedReview.input.targetSystemRecordId} as UNMANAGED`,
+                `${reviewPresentation.input.targetSystemRecordId} as UNMANAGED`,
               formatBootstrapStatus(status),
               formatBootstrapCases(cases),
             ]
           : [
               `${command === 'approve' ? 'Approved' : 'Rejected'} pairing ` +
-                `${parsedReview.input.sourceSystemRecordId} -> ` +
-                parsedReview.input.targetSystemRecordId,
+                `${reviewPresentation.input.sourceSystemRecordId} -> ` +
+                reviewPresentation.input.targetSystemRecordId,
               ...(reviewResult === undefined
                 ? []
                 : [
                     `Resolved linked cases: ` +
                       reviewResult.resolvedCaseCount,
                   ]),
-                ...(reviewResult === undefined
-                  ? []
-                  : reviewResult.remainingPairings.map((pairing) =>
-                      `Pairing decision required: ` +
-                        `${pairing.sourceSystemRecordId} -> ` +
-                        pairing.targetSystemRecordId)),
+              ...(reviewResult === undefined
+                ? []
+                : reviewResult.remainingPairings.map((pairing) =>
+                    `Pairing decision required: ` +
+                      `${pairing.sourceSystemRecordId} -> ` +
+                      pairing.targetSystemRecordId)),
               formatBootstrapStatus(status),
               formatBootstrapCases(cases),
             ];
@@ -867,79 +897,27 @@ export async function runSyncCli(
           commandName,
           selectedProcess,
           {
-            review: parsedReview.input,
+            review: reviewPresentation.input,
             ...(reviewResult === undefined ? {} : { reviewResult }),
             status,
             cases,
           },
           humanLines.join('\n'),
         );
-        return 0;
-      } finally {
-        await persistence.close();
+        break;
       }
-    }
-    if (command === 'refresh') {
-      const snapshot = refreshSource ? 'source' : 'target';
-      const connections = validateSystemConfigs(
-        environment,
-        refreshSystemRegistry(snapshot),
-      );
-      const persistence = await openSyncPersistence(
-        {
-          ...appDatabaseOptions,
-          entityPersistence: personEmployeeEntityPersistence,
-        },
-        getPersonEmployeeRegistry(),
-        (operator) => ({
-          bootstrapRefresh: createSyncBootstrapRefreshProcess(
-            operator,
-            connections,
-            {
-              mockOutbound: environment.MOCK_OUTBOUND === 'true',
-            },
-          ),
-        }),
-      );
-      try {
-        const service = new SyncBootstrapOperatorService(persistence);
-        const result = requireCliOperatorResult(
-          await service.execute({
-            kind: 'REFRESH',
-            processName: selectedProcess,
-            snapshot,
-            ...selectedCommandOptions,
-          }),
-        );
+      case 'REFRESH':
         emitSuccess(
           io,
           jsonOutput,
           commandName,
           selectedProcess,
-          result,
-          formatBootstrapRefresh(result),
+          outcome.result,
+          formatBootstrapRefresh(outcome.result),
         );
-        return 0;
-      } finally {
-        await persistence.close();
-      }
-    }
-    const persistence = await openReadOnlySyncBootstrapInspection(
-      {
-        ...appDatabaseOptions,
-        entityPersistence: personEmployeeEntityPersistence,
-      },
-      getPersonEmployeeRegistry(),
-    );
-    try {
-      const service = new SyncBootstrapOperatorService(persistence);
-      if (command === 'status') {
-        const result = requireCliOperatorResult(await service.execute({
-          kind: 'STATUS',
-          processName: selectedProcess,
-          ...selectedRunOptions,
-        }));
-        const presented = presentBootstrapStatus(result);
+        break;
+      case 'STATUS': {
+        const presented = presentBootstrapStatus(outcome.result);
         emitSuccess(
           io,
           jsonOutput,
@@ -948,25 +926,20 @@ export async function runSyncCli(
           presented,
           formatBootstrapStatus(presented),
         );
-      } else {
-        const result = requireCliOperatorResult(await service.execute({
-          kind: 'CASES',
-          processName: selectedProcess,
-          ...selectedRunOptions,
-        }));
+        break;
+      }
+      case 'CASES':
         emitSuccess(
           io,
           jsonOutput,
           commandName,
           selectedProcess,
-          result,
-          formatBootstrapCases(result),
+          outcome.result,
+          formatBootstrapCases(outcome.result),
         );
-      }
-      return 0;
-    } finally {
-      await persistence.close();
+        break;
     }
+    return 0;
   } catch (error) {
     emitFailure(
       io,

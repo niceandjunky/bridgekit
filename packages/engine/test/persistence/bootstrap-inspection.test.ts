@@ -12,14 +12,15 @@ import {
   openReadOnlySyncBootstrapInspection,
 } from '../../src/persistence/database.js';
 import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
   SyncBootstrapOperatorService,
 } from '../../src/sync/bootstrap-operator.js';
 import type {
   SyncBootstrapOperatorCommand,
-  SyncBootstrapOperatorPersistence,
 } from '../../src/sync/bootstrap-operator.js';
 import type {
   SyncPersistenceModule,
+  SyncBootstrapOperatorPersistence,
 } from '../../src/contracts/sync-persistence.js';
 import {
   allAppDatabaseCases,
@@ -29,11 +30,19 @@ import {
 
 const directories: string[] = [];
 
+function localOperator(
+  persistence: SyncBootstrapOperatorPersistence,
+): SyncBootstrapOperatorService {
+  return new SyncBootstrapOperatorService(
+    createLocalSyncBootstrapOperatorPersistenceGateway(persistence),
+  );
+}
+
 function commandFailureAdapter(
   persistence: SyncPersistenceModule,
   failure: Error,
-): SyncBootstrapOperatorPersistence {
-  return {
+): SyncBootstrapOperatorService {
+  return localOperator({
     inspectBootstrap: (input) => persistence.inspectBootstrap(input),
     startBootstrap: (input) => persistence.startBootstrap(input),
     reviewBootstrapPairing: () => {
@@ -46,7 +55,7 @@ function commandFailureAdapter(
     },
     activateBootstrap: (input) => persistence.activateBootstrap(input),
     refreshBootstrap: (input) => persistence.refreshBootstrap(input),
-  };
+  });
 }
 
 afterEach(() => {
@@ -56,7 +65,8 @@ afterEach(() => {
 });
 
 describe('SyncBootstrapOperatorService', () => {
-  it('returns a tagged status outcome through the command interface', () => {
+  it('returns a tagged status outcome through the command interface',
+    async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -68,9 +78,9 @@ describe('SyncBootstrapOperatorService', () => {
         '2026-01-10 01:00:00'
       );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    const outcome = service.execute({
+    const outcome = await service.execute({
       kind: 'STATUS',
       processName: 'orders-to-fulfillment',
     });
@@ -86,8 +96,104 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
+  it('routes capability requirements and closes each operator session',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      database.exec(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, sync_run_id, status
+        ) VALUES (
+          'run-gateway', 'gateway-bootstrap', 'source', 'sync-gateway',
+          'AWAITING_START'
+        );
+      `);
+      const requirements: unknown[] = [];
+      let closeCount = 0;
+      const service = new SyncBootstrapOperatorService({
+        open: async (requirement) => {
+          requirements.push(requirement);
+          return {
+            persistence: database.sync,
+            close: () => {
+              closeCount += 1;
+            },
+          };
+        },
+      });
+
+      await expect(service.execute({
+        kind: 'STATUS',
+        processName: 'gateway-bootstrap',
+      })).resolves.toMatchObject({ ok: true, kind: 'STATUS' });
+      await expect(service.execute({
+        kind: 'START',
+        processName: 'gateway-bootstrap',
+      })).resolves.toMatchObject({ ok: true, kind: 'START' });
+      await expect(service.execute({
+        kind: 'ACTIVATE',
+        processName: 'gateway-bootstrap',
+        input: {
+          expectedSourcePollingRunId: 'source-1',
+          expectedTargetPollingRunId: 'target-1',
+          reviewer: 'operator@example.test',
+          reason: 'activate reviewed evidence',
+          maximumSnapshotAgeMs: 60_000,
+        },
+      })).resolves.toMatchObject({ ok: false });
+      await expect(service.execute({
+        kind: 'REFRESH',
+        processName: 'gateway-bootstrap',
+        snapshot: 'source',
+      })).resolves.toMatchObject({ ok: false });
+
+      expect(requirements).toEqual([
+        { access: 'read' },
+        { access: 'write' },
+        {
+          access: 'write',
+          contribution: { kind: 'activation' },
+        },
+        {
+          access: 'write',
+          contribution: {
+            kind: 'refresh',
+            snapshot: 'source',
+          },
+        },
+      ]);
+      expect(closeCount).toBe(4);
+      database.close();
+    });
+
+  it('keeps an operator failure primary when session cleanup also fails',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      const cleanupError = new Error('session cleanup failed');
+      const service = new SyncBootstrapOperatorService({
+        open: async () => ({
+          persistence: database.sync,
+          close: () => {
+            throw cleanupError;
+          },
+        }),
+      });
+
+      const outcome = await service.execute({
+        kind: 'STATUS',
+        processName: 'missing-cleanup-run',
+      });
+
+      expect(outcome).toMatchObject({
+        ok: false,
+        kind: 'MISSING_RUN',
+        command: 'STATUS',
+        cleanupError,
+      });
+      database.close();
+    });
+
   it('approves all eligible Bootstrap proposals through the command interface',
-    () => {
+    async () => {
       const database = initializeDatabase(':memory:');
       database.exec(`
         INSERT INTO sync_bootstrap_runs (
@@ -130,9 +236,9 @@ describe('SyncBootstrapOperatorService', () => {
           'PENDING_MANUAL_REVIEW', 1, 'CURRENT'
         );
       `);
-      const service = new SyncBootstrapOperatorService(database.sync);
+      const service = localOperator(database.sync);
 
-      const outcome = service.execute({
+      const outcome = await service.execute({
         kind: 'APPROVE_ALL',
         processName: 'orders-to-fulfillment',
         input: {
@@ -175,7 +281,7 @@ describe('SyncBootstrapOperatorService', () => {
           state: 'OPEN',
         }),
       ]));
-      const repeated = service.execute({
+      const repeated = await service.execute({
         kind: 'APPROVE_ALL',
         processName: 'orders-to-fulfillment',
         expectedRevision: outcome.result.status.revision,
@@ -205,7 +311,7 @@ describe('SyncBootstrapOperatorService', () => {
       database.close();
     });
 
-  it('tags stale Bootstrap proposal acceptance evidence', () => {
+  it('tags stale Bootstrap proposal acceptance evidence', async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -217,9 +323,9 @@ describe('SyncBootstrapOperatorService', () => {
         'poll-target', 'AWAITING_REVIEW'
       );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'APPROVE_ALL',
       processName: 'stale-approve-all',
       input: {
@@ -228,7 +334,7 @@ describe('SyncBootstrapOperatorService', () => {
         reviewer: 'operator@example.test',
         reason: 'accept current baseline',
       },
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       kind: 'STALE_EVIDENCE',
       command: 'APPROVE_ALL',
@@ -236,11 +342,11 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('tags a missing run for Bootstrap proposal acceptance', () => {
+  it('tags a missing run for Bootstrap proposal acceptance', async () => {
     const database = initializeDatabase(':memory:');
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'APPROVE_ALL',
       processName: 'missing-approve-all',
       input: {
@@ -249,7 +355,7 @@ describe('SyncBootstrapOperatorService', () => {
         reviewer: 'operator@example.test',
         reason: 'accept current baseline',
       },
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       kind: 'MISSING_RUN',
       command: 'APPROVE_ALL',
@@ -262,7 +368,7 @@ describe('SyncBootstrapOperatorService', () => {
     ['INVALID_PHASE', 'invalid phase', 'INVALID_PHASE'],
   ] as const)(
     'tags %s persistence failures for bulk acceptance',
-    (code, message, expectedKind) => {
+    async (code, message, expectedKind) => {
       const database = initializeDatabase(':memory:');
       database.exec(`
         INSERT INTO sync_bootstrap_runs (
@@ -274,14 +380,12 @@ describe('SyncBootstrapOperatorService', () => {
           'AWAITING_REVIEW'
         );
       `);
-      const service = new SyncBootstrapOperatorService(
-        commandFailureAdapter(
-          database.sync,
-          new SyncPersistenceCommandError(code, message),
-        ),
+      const service = commandFailureAdapter(
+        database.sync,
+        new SyncPersistenceCommandError(code, message),
       );
 
-      expect(service.execute({
+      await expect(service.execute({
         kind: 'APPROVE_ALL',
         processName: 'failed-approve-all',
         input: {
@@ -290,7 +394,7 @@ describe('SyncBootstrapOperatorService', () => {
           reviewer: 'operator@example.test',
           reason: 'accept current baseline',
         },
-      })).toMatchObject({
+      })).resolves.toMatchObject({
         ok: false,
         kind: expectedKind,
         command: 'APPROVE_ALL',
@@ -299,7 +403,7 @@ describe('SyncBootstrapOperatorService', () => {
     },
   );
 
-  it('keeps unknown bulk acceptance failures visible', () => {
+  it('keeps unknown bulk acceptance failures visible', async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -312,11 +416,9 @@ describe('SyncBootstrapOperatorService', () => {
       );
     `);
     const failure = new Error('unexpected bulk acceptance failure');
-    const service = new SyncBootstrapOperatorService(
-      commandFailureAdapter(database.sync, failure),
-    );
+    const service = commandFailureAdapter(database.sync, failure);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'APPROVE_ALL',
       processName: 'unknown-approve-all',
       input: {
@@ -325,7 +427,7 @@ describe('SyncBootstrapOperatorService', () => {
         reviewer: 'operator@example.test',
         reason: 'accept current baseline',
       },
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       kind: 'UNKNOWN_FAILURE',
       command: 'APPROVE_ALL',
@@ -335,11 +437,12 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('validates bulk acceptance attribution at the operator boundary', () => {
+  it('validates bulk acceptance attribution at the operator boundary',
+    async () => {
     const database = initializeDatabase(':memory:');
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'APPROVE_ALL',
       processName: 'invalid-approve-all',
       input: {
@@ -348,7 +451,7 @@ describe('SyncBootstrapOperatorService', () => {
         reviewer: 'operator@example.test',
         reason: '   ',
       },
-    } as unknown as SyncBootstrapOperatorCommand)).toMatchObject({
+    } as unknown as SyncBootstrapOperatorCommand)).resolves.toMatchObject({
       ok: false,
       kind: 'INVALID_COMMAND',
       command: 'APPROVE_ALL',
@@ -369,7 +472,7 @@ describe('SyncBootstrapOperatorService', () => {
       );
     `);
     const persistence = database.sync;
-    const service = new SyncBootstrapOperatorService({
+    const service = localOperator({
       asynchronous: true,
       inspectBootstrap: async (input) => persistence.inspectBootstrap(input),
       startBootstrap: async (input) => persistence.startBootstrap(input),
@@ -407,7 +510,7 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('starts the latest waiting Bootstrap run without polling', () => {
+  it('starts the latest waiting Bootstrap run without polling', async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_schedules (
@@ -428,9 +531,9 @@ describe('SyncBootstrapOperatorService', () => {
     const before = database.sync.inspectBootstrap({
       processName: 'orders-to-fulfillment',
     });
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    const outcome = service.execute({
+    const outcome = await service.execute({
       kind: 'START',
       processName: 'orders-to-fulfillment',
       expectedRevision: before.revision,
@@ -454,7 +557,7 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('allows only one of two starts sharing a revision', () => {
+  it('allows only one of two starts sharing a revision', async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -464,7 +567,7 @@ describe('SyncBootstrapOperatorService', () => {
         'AWAITING_START'
       );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
     const before = database.sync.inspectBootstrap({
       processName: 'concurrent-bootstrap',
     });
@@ -474,7 +577,10 @@ describe('SyncBootstrapOperatorService', () => {
       expectedRevision: before.revision,
     };
 
-    const outcomes = [service.execute(command), service.execute(command)];
+    const outcomes = await Promise.all([
+      service.execute(command),
+      service.execute(command),
+    ]);
 
     expect(outcomes.filter(({ ok }) => ok)).toHaveLength(1);
     expect(outcomes.filter(({ ok }) => !ok)).toMatchObject([
@@ -490,7 +596,7 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('rejects starting a historical Bootstrap run', () => {
+  it('rejects starting a historical Bootstrap run', async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -505,18 +611,18 @@ describe('SyncBootstrapOperatorService', () => {
           'AWAITING_START', '2026-01-10 01:00:00'
         );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
     const historical = database.sync.inspectBootstrap({
       processName: 'historical-bootstrap',
       bootstrapRunId: 'run-historical',
     });
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'START',
       processName: 'historical-bootstrap',
       bootstrapRunId: historical.bootstrapRunId,
       expectedRevision: historical.revision,
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       kind: 'STALE_EVIDENCE',
       command: 'START',
@@ -534,7 +640,8 @@ describe('SyncBootstrapOperatorService', () => {
     'AWAITING_ACTIVATION',
     'SUCCESS',
     'FAILED',
-  ] as const)('rejects START from the %s phase without mutation', (status) => {
+  ] as const)('rejects START from the %s phase without mutation',
+    async (status) => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -545,16 +652,16 @@ describe('SyncBootstrapOperatorService', () => {
         'sync-phase', '${status}'
       );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
     const before = database.sync.inspectBootstrap({
       processName: 'phase-bootstrap',
     });
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'START',
       processName: 'phase-bootstrap',
       expectedRevision: before.revision,
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       kind: 'INVALID_PHASE',
       command: 'START',
@@ -565,22 +672,22 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('tags missing and invalid START commands', () => {
+  it('tags missing and invalid START commands', async () => {
     const database = initializeDatabase(':memory:');
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'START',
       processName: 'missing-start',
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       kind: 'MISSING_RUN',
       command: 'START',
     });
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'START',
       processName: '   ',
-    } as unknown as SyncBootstrapOperatorCommand)).toMatchObject({
+    } as unknown as SyncBootstrapOperatorCommand)).resolves.toMatchObject({
       ok: false,
       kind: 'INVALID_COMMAND',
       command: 'START',
@@ -588,14 +695,15 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('distinguishes a missing Bootstrap run in command outcomes', () => {
+  it('distinguishes a missing Bootstrap run in command outcomes',
+    async () => {
     const database = initializeDatabase(':memory:');
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'STATUS',
       processName: 'orders-to-fulfillment',
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       kind: 'MISSING_RUN',
       command: 'STATUS',
@@ -604,15 +712,15 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('validates command payloads at the operator boundary', () => {
+  it('validates command payloads at the operator boundary', async () => {
     const database = initializeDatabase(':memory:');
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
     const invalidCommand = {
       kind: 'STATUS',
       processName: '   ',
     } as unknown as SyncBootstrapOperatorCommand;
 
-    expect(service.execute(invalidCommand)).toMatchObject({
+    await expect(service.execute(invalidCommand)).resolves.toMatchObject({
       ok: false,
       kind: 'INVALID_COMMAND',
       command: 'STATUS',
@@ -620,7 +728,7 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('returns current cases through the command interface', () => {
+  it('returns current cases through the command interface', async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -640,12 +748,12 @@ describe('SyncBootstrapOperatorService', () => {
         '{"kind":"REVIEW_MAPPING"}'
       );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'CASES',
       processName: 'orders-to-fulfillment',
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: true,
       kind: 'CASES',
       result: {
@@ -663,7 +771,7 @@ describe('SyncBootstrapOperatorService', () => {
   });
 
   it('groups mirrored cases by the stable logical pairing they represent',
-    () => {
+    async () => {
       const database = initializeDatabase(':memory:');
       database.exec(`
         INSERT INTO sync_bootstrap_runs (
@@ -689,13 +797,13 @@ describe('SyncBootstrapOperatorService', () => {
             '{"kind":"REVIEW_MAPPING"}'
           );
       `);
-      const service = new SyncBootstrapOperatorService(database.sync);
+      const service = localOperator(database.sync);
 
-      const first = service.execute({
+      const first = await service.execute({
         kind: 'CASES',
         processName: 'orders-to-fulfillment',
       });
-      const second = service.execute({
+      const second = await service.execute({
         kind: 'CASES',
         processName: 'orders-to-fulfillment',
       });
@@ -716,7 +824,8 @@ describe('SyncBootstrapOperatorService', () => {
       database.close();
     });
 
-  it('exposes role-aware pairings for every review case orientation', () => {
+  it('exposes role-aware pairings for every review case orientation',
+    async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -747,9 +856,9 @@ describe('SyncBootstrapOperatorService', () => {
           'CURRENT', '{"kind":"CLASSIFY_TARGET"}'
         );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    const outcome = service.execute({
+    const outcome = await service.execute({
       kind: 'CASES',
       processName: 'orders-to-fulfillment',
     });
@@ -809,7 +918,7 @@ describe('SyncBootstrapOperatorService', () => {
     ],
   ] as const)(
     'tags %s persistence failures (%s) as %s outcomes',
-    (code, message, expectedKind) => {
+    async (code, message, expectedKind) => {
       const database = initializeDatabase(':memory:');
       database.exec(`
         INSERT INTO sync_bootstrap_runs (
@@ -820,14 +929,12 @@ describe('SyncBootstrapOperatorService', () => {
           'order', 'sync-failure', 'AWAITING_REVIEW'
         );
       `);
-      const service = new SyncBootstrapOperatorService(
-        commandFailureAdapter(
-          database.sync,
-          new SyncPersistenceCommandError(code, message),
-        ),
+      const service = commandFailureAdapter(
+        database.sync,
+        new SyncPersistenceCommandError(code, message),
       );
 
-      expect(service.execute({
+      await expect(service.execute({
         kind: 'APPROVE_PAIRING',
         processName: 'orders-to-fulfillment',
         input: {
@@ -838,7 +945,7 @@ describe('SyncBootstrapOperatorService', () => {
           reviewer: 'operator',
           reason: 'Verified pairing.',
         },
-      })).toMatchObject({
+      })).resolves.toMatchObject({
         ok: false,
         kind: expectedKind,
         command: 'APPROVE_PAIRING',
@@ -848,7 +955,7 @@ describe('SyncBootstrapOperatorService', () => {
     },
   );
 
-  it('keeps unknown command failures visible', () => {
+  it('keeps unknown command failures visible', async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -860,11 +967,9 @@ describe('SyncBootstrapOperatorService', () => {
       );
     `);
     const failure = new Error('unexpected contribution failure');
-    const service = new SyncBootstrapOperatorService(
-      commandFailureAdapter(database.sync, failure),
-    );
+    const service = commandFailureAdapter(database.sync, failure);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'REJECT_PAIRING',
       processName: 'orders-to-fulfillment',
       input: {
@@ -875,7 +980,7 @@ describe('SyncBootstrapOperatorService', () => {
         reviewer: 'operator',
         reason: 'Rejected pairing.',
       },
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       kind: 'UNKNOWN_FAILURE',
       command: 'REJECT_PAIRING',
@@ -1066,7 +1171,8 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('composes status for an explicitly selected Bootstrap run', () => {
+  it('composes status for an explicitly selected Bootstrap run',
+    async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -1087,8 +1193,8 @@ describe('SyncBootstrapOperatorService', () => {
         '2026-01-10 01:00:00'
       );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
-    const outcome = service.execute({
+    const service = localOperator(database.sync);
+    const outcome = await service.execute({
       kind: 'STATUS',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-old',
@@ -1125,7 +1231,7 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
-  it('rejects an explicit run owned by a different process', () => {
+  it('rejects an explicit run owned by a different process', async () => {
     const database = initializeDatabase(':memory:');
     database.exec(`
       INSERT INTO sync_bootstrap_runs (
@@ -1136,13 +1242,13 @@ describe('SyncBootstrapOperatorService', () => {
         'item', 'sync-other', 'AWAITING_REVIEW'
       );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'STATUS',
       processName: 'orders-to-fulfillment',
       bootstrapRunId: 'run-other',
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       message:
         'Bootstrap run run-other belongs to inventory-to-warehouse, ' +
@@ -1198,7 +1304,7 @@ describe('SyncBootstrapOperatorService', () => {
         'AWAITING_REVIEW'
       );
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
     const outcome = await service.execute({
       kind: 'REFRESH',
@@ -1269,7 +1375,7 @@ describe('SyncBootstrapOperatorService', () => {
          'order', 'sync-latest', 'source-new', 'target-new',
          'AWAITING_REVIEW', '2026-01-10 01:00:00');
     `);
-    const service = new SyncBootstrapOperatorService(database.sync);
+    const service = localOperator(database.sync);
 
     await expect(service.execute({
       kind: 'REFRESH',
@@ -1874,7 +1980,7 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       const inspection =
         await openTestReadOnlySyncPersistence(testCase);
       try {
-        const service = new SyncBootstrapOperatorService(inspection);
+        const service = localOperator(inspection);
         const status = await service.execute({
           kind: 'STATUS',
           processName,
@@ -1971,13 +2077,13 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       driver: 'sqlite',
       connection: databasePath,
     });
-    const service = new SyncBootstrapOperatorService(persistence);
+    const service = localOperator(persistence);
 
-    const statusOutcome = service.execute({
+    const statusOutcome = await service.execute({
       kind: 'STATUS',
       processName: 'orders-to-fulfillment',
     });
-    const casesOutcome = service.execute({
+    const casesOutcome = await service.execute({
       kind: 'CASES',
       processName: 'orders-to-fulfillment',
     });
@@ -2066,12 +2172,12 @@ describe('SQLite Sync Bootstrap inspection persistence', () => {
       driver: 'sqlite',
       connection: databasePath,
     });
-    const service = new SyncBootstrapOperatorService(persistence);
+    const service = localOperator(persistence);
 
-    expect(service.execute({
+    await expect(service.execute({
       kind: 'CASES',
       processName: 'orders-to-fulfillment',
-    })).toMatchObject({
+    })).resolves.toMatchObject({
       ok: false,
       message: expect.stringMatching(/Review case case-bad.*malformed/),
     });

@@ -6,6 +6,7 @@ import {
   initializeDatabase,
 } from '../../../../../../packages/engine/src/persistence/database.js';
 import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
   SyncBootstrapOperatorService,
 } from '../../../../../../packages/engine/src/sync/bootstrap-operator.js';
 import { personEmployeeEntityPersistence } from '../entity-persistence.js';
@@ -52,11 +53,11 @@ describe('bootstrap review', () => {
     return database;
   }
 
-  function authorizeReplacementBootstrap(
+  async function authorizeReplacementBootstrap(
     database: DatabaseConnection,
     bootstrapRunId: string,
     syncRunId: string,
-  ): void {
+  ): Promise<void> {
     const waiting = database.sync.beginBootstrap({
       bootstrapRunId,
       syncRunId,
@@ -65,7 +66,9 @@ describe('bootstrap review', () => {
       targetSystemId: 'system-learning',
       entityId: 'entity-employee',
     });
-    const outcome = new SyncBootstrapOperatorService(database.sync).execute({
+    const outcome = await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'START',
       processName: waiting.processName,
       bootstrapRunId: waiting.bootstrapRunId,
@@ -99,7 +102,7 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    const result = approveBootstrapMapping(database, {
+    const result = await approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -179,7 +182,7 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    rejectBootstrapPairing(database, {
+    await rejectBootstrapPairing(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -237,7 +240,7 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    classifyBootstrapTargetOnly(database, {
+    await classifyBootstrapTargetOnly(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -357,7 +360,7 @@ describe('bootstrap review', () => {
       },
       contractRegistry: getPersonEmployeeRegistry(),
     });
-    approveBootstrapMapping(database, {
+    await approveBootstrapMapping(database, {
       bootstrapRunId: initial.bootstrapRunId,
       expectedSourcePollingRunId: initial.sourcePollingRunId,
       expectedTargetPollingRunId: initial.targetPollingRunId,
@@ -366,7 +369,7 @@ describe('bootstrap review', () => {
       reviewer: 'operator',
       reason: 'Identity verified.',
     });
-    classifyBootstrapTargetOnly(database, {
+    await classifyBootstrapTargetOnly(database, {
       bootstrapRunId: initial.bootstrapRunId,
       expectedSourcePollingRunId: initial.sourcePollingRunId,
       expectedTargetPollingRunId: initial.targetPollingRunId,
@@ -695,7 +698,7 @@ describe('bootstrap review', () => {
       },
       contractRegistry: getPersonEmployeeRegistry(),
     });
-    approveBootstrapMapping(database, {
+    await approveBootstrapMapping(database, {
       bootstrapRunId: initial.bootstrapRunId,
       expectedSourcePollingRunId: initial.sourcePollingRunId,
       expectedTargetPollingRunId: initial.targetPollingRunId,
@@ -773,7 +776,7 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     };
     const initial = await runEmployeeBootstrap(options);
-    approveBootstrapMapping(database, {
+    await approveBootstrapMapping(database, {
       bootstrapRunId: initial.bootstrapRunId,
       expectedSourcePollingRunId: initial.sourcePollingRunId,
       expectedTargetPollingRunId: initial.targetPollingRunId,
@@ -847,7 +850,7 @@ describe('bootstrap review', () => {
       SET status = 'FAILED', completed_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(historical.bootstrapRunId);
-    authorizeReplacementBootstrap(
+    await authorizeReplacementBootstrap(
       database,
       'current-reviewable-run',
       'current-reviewable-sync',
@@ -883,7 +886,7 @@ describe('bootstrap review', () => {
       WHERE id = ?
     `).run(historical.bootstrapRunId);
 
-    expect(() => approveBootstrapMapping(database, {
+    await expect(approveBootstrapMapping(database, {
       bootstrapRunId: historical.bootstrapRunId,
       expectedSourcePollingRunId: historical.sourcePollingRunId,
       expectedTargetPollingRunId: historical.targetPollingRunId,
@@ -891,7 +894,7 @@ describe('bootstrap review', () => {
       targetSystemRecordId: 'historical-learning-121',
       reviewer: 'identity-operator',
       reason: 'This older run is no longer selected.',
-    })).toThrow('is not the current run');
+    })).rejects.toThrow('is not the current run');
   });
 
   it('retains all pairing decisions for one multi-candidate HR record', async () => {
@@ -928,7 +931,7 @@ describe('bootstrap review', () => {
       contractRegistry: getPersonEmployeeRegistry(),
     });
 
-    rejectBootstrapPairing(database, {
+    await rejectBootstrapPairing(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -984,7 +987,7 @@ describe('bootstrap review', () => {
     `).get(report.bootstrapRunId) as { proposal: string };
     expect(JSON.parse(refreshedCase.proposal))
       .not.toHaveProperty('pairingDecisions');
-    const refreshedRejection = rejectBootstrapPairing(database, {
+    const refreshedRejection = await rejectBootstrapPairing(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: refreshed.sourcePollingRunId,
       expectedTargetPollingRunId: refreshed.targetPollingRunId,
@@ -997,7 +1000,7 @@ describe('bootstrap review', () => {
       sourceSystemRecordId: '13',
       targetSystemRecordId: 'learning-generated-13-a',
     }]);
-    approveBootstrapMapping(database, {
+    await approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: refreshed.sourcePollingRunId,
       expectedTargetPollingRunId: refreshed.targetPollingRunId,
@@ -1006,7 +1009,7 @@ describe('bootstrap review', () => {
       reviewer: 'mapping-operator',
       reason: 'A is the generated target record.',
     });
-    expect(() => approveBootstrapMapping(database, {
+    await expect(approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: refreshed.sourcePollingRunId,
       expectedTargetPollingRunId: refreshed.targetPollingRunId,
@@ -1014,7 +1017,9 @@ describe('bootstrap review', () => {
       targetSystemRecordId: 'learning-generated-13-b',
       reviewer: 'mapping-operator',
       reason: 'B is also a possible generated target record.',
-    })).toThrow('already has a different approved generated-ID mapping');
+    })).rejects.toThrow(
+      'already has a different approved generated-ID mapping',
+    );
 
     const sourceCase = database.prepare(`
       SELECT state, decision, approval_valid, proposal
@@ -1106,7 +1111,7 @@ describe('bootstrap review', () => {
 
     await expect(activateBootstrapReview(database, activation))
       .rejects.toThrow('unresolved bootstrap review cases');
-    approveBootstrapMapping(database, {
+    await approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1115,7 +1120,7 @@ describe('bootstrap review', () => {
       reviewer: 'identity-operator',
       reason: 'Pairing verified.',
     });
-    classifyBootstrapTargetOnly(database, {
+    await classifyBootstrapTargetOnly(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,

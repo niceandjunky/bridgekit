@@ -214,6 +214,7 @@ export type {
 } from './persistence/app-persistence-contract.js';
 
 export {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
   requireSyncBootstrapOperatorResult,
   SyncBootstrapOperatorService,
 } from './sync/bootstrap-operator.js';

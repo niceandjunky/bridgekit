@@ -14,7 +14,10 @@ import {
 import type { DatabaseConnection } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
 import { AsyncSyncScheduleService } from '../../src/sync/async-schedule.js';
-import { SyncBootstrapOperatorService } from '../../src/sync/bootstrap-operator.js';
+import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
+  SyncBootstrapOperatorService,
+} from '../../src/sync/bootstrap-operator.js';
 import {
   runSyncScheduleWorker,
   SyncScheduleWorker,
@@ -360,8 +363,8 @@ describe('SyncScheduleWorker', () => {
     const waiting = firstDatabase.sync.inspectBootstrap({
       processName: requiredDefinition.processName,
     });
-    const started = new SyncBootstrapOperatorService(
-      firstDatabase.sync,
+    const started = await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(firstDatabase.sync),
     ).execute({
       kind: 'START',
       processName: requiredDefinition.processName,
@@ -422,7 +425,9 @@ describe('SyncScheduleWorker', () => {
     const waiting = database.sync.inspectBootstrap({
       processName: admittedDefinition.processName,
     });
-    const started = new SyncBootstrapOperatorService(database.sync).execute({
+    const started = await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'START',
       processName: admittedDefinition.processName,
       bootstrapRunId: waiting.bootstrapRunId,
@@ -462,7 +467,9 @@ describe('SyncScheduleWorker', () => {
     const waiting = database.sync.inspectBootstrap({
       processName: requiredDefinition.processName,
     });
-    const started = new SyncBootstrapOperatorService(database.sync).execute({
+    const started = await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'START',
       processName: requiredDefinition.processName,
       bootstrapRunId: waiting.bootstrapRunId,

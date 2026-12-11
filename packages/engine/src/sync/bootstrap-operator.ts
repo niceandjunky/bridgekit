@@ -8,11 +8,11 @@ import type {
   ClassifyBootstrapTargetOnlyInput,
   SyncBootstrapActivationResult,
   SyncBootstrapInspectionReviewCase,
+  SyncBootstrapOperatorPersistence,
   SyncBootstrapPairing,
   SyncBootstrapProposalAcceptanceCounts,
   SyncBootstrapProposalAcceptanceResult,
   SyncPersistenceBootstrapInspection,
-  SyncPersistenceModule,
 } from '../contracts/sync-persistence.js';
 import {
   SyncBootstrapInspectionError,
@@ -95,7 +95,7 @@ export type SyncBootstrapOperatorCommand =
   | SyncBootstrapActivationCommand
   | SyncBootstrapApproveAllCommand;
 
-const nonBlankString = z.string().min(1).refine(
+const nonBlankString = z.string().trim().min(1).refine(
   (value) => value.trim().length > 0,
   'Expected a non-blank string',
 );
@@ -107,9 +107,19 @@ const commandSelection = {
 const reviewInput = {
   expectedSourcePollingRunId: nonBlankString,
   expectedTargetPollingRunId: nonBlankString,
-  reviewer: nonBlankString,
-  reason: nonBlankString,
+  reviewer: z.string().trim(),
+  reason: z.string().trim(),
 };
+const reviewInputSchema = z.object(reviewInput).superRefine(
+  (input, context) => {
+    if (input.reviewer.length === 0 || input.reason.length === 0) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Bootstrap review requires a reviewer and reason',
+      });
+    }
+  },
+);
 const syncBootstrapOperatorCommandSchema =
   z.discriminatedUnion('kind', [
     z.object({
@@ -132,8 +142,7 @@ const syncBootstrapOperatorCommandSchema =
     z.object({
       ...commandSelection,
       kind: z.enum(['APPROVE_PAIRING', 'REJECT_PAIRING']),
-      input: z.object({
-        ...reviewInput,
+      input: reviewInputSchema.extend({
         sourceSystemRecordId: nonBlankString,
         targetSystemRecordId: nonBlankString,
       }),
@@ -141,8 +150,7 @@ const syncBootstrapOperatorCommandSchema =
     z.object({
       ...commandSelection,
       kind: z.literal('CLASSIFY_TARGET_ONLY'),
-      input: z.object({
-        ...reviewInput,
+      input: reviewInputSchema.extend({
         targetSystemRecordId: nonBlankString,
         classification: z.literal('UNMANAGED'),
       }),
@@ -150,8 +158,7 @@ const syncBootstrapOperatorCommandSchema =
     z.object({
       ...commandSelection,
       kind: z.literal('ACTIVATE'),
-      input: z.object({
-        ...reviewInput,
+      input: reviewInputSchema.extend({
         maximumSnapshotAgeMs: z.number().int().nonnegative().safe(),
         now: z.date().optional(),
       }),
@@ -159,8 +166,7 @@ const syncBootstrapOperatorCommandSchema =
     z.object({
       ...commandSelection,
       kind: z.literal('APPROVE_ALL'),
-      input: z.object({
-        ...reviewInput,
+      input: reviewInputSchema.extend({
         now: z.date().optional(),
       }),
     }),
@@ -251,6 +257,7 @@ export interface SyncBootstrapCommandFailure {
   command: SyncBootstrapOperatorCommand['kind'] | 'UNKNOWN';
   message: string;
   error: unknown;
+  cleanupError?: unknown;
 }
 
 export type SyncBootstrapOperatorOutcome =
@@ -263,9 +270,6 @@ export type SyncBootstrapOperatorOutcome =
   | SyncBootstrapActivationSuccess
   | SyncBootstrapProposalAcceptanceSuccess
   | SyncBootstrapCommandFailure;
-
-export type SyncBootstrapImmediateOperatorOutcome =
-  | Exclude<SyncBootstrapOperatorOutcome, SyncBootstrapRefreshSuccess>;
 
 export function requireSyncBootstrapOperatorResult<T>(
   outcome:
@@ -333,28 +337,42 @@ export interface SyncBootstrapOperatorActivation
   schedule: SyncBootstrapStatus['schedule'];
 }
 
-type SyncBootstrapOperatorMethods =
-  | 'inspectBootstrap'
-  | 'startBootstrap'
-  | 'reviewBootstrapPairing'
-  | 'classifyBootstrapTargetOnly'
-  | 'acceptBootstrapProposals'
-  | 'activateBootstrap'
-  | 'refreshBootstrap';
+export type SyncBootstrapOperatorPersistenceRequirement =
+  | { access: 'read' }
+  | {
+      access: 'write';
+      contribution?:
+        | { kind: 'activation' }
+        | { kind: 'refresh'; snapshot: 'source' | 'target' };
+    };
 
-export type SyncBootstrapOperatorPersistence =
-  | Pick<SyncPersistenceModule, SyncBootstrapOperatorMethods>
-  | ({
-      readonly asynchronous: true;
-    } & {
-      [Method in SyncBootstrapOperatorMethods]:
-        (...parameters: Parameters<SyncPersistenceModule[Method]>) =>
-          Promise<Awaited<ReturnType<SyncPersistenceModule[Method]>>>;
-    });
+export interface SyncBootstrapOperatorPersistenceSession {
+  readonly persistence: SyncBootstrapOperatorPersistence;
+  close(): void | Promise<void>;
+}
+
+export interface SyncBootstrapOperatorPersistenceGateway {
+  open(
+    requirement: SyncBootstrapOperatorPersistenceRequirement,
+  ): Promise<SyncBootstrapOperatorPersistenceSession>;
+}
+
+export function createLocalSyncBootstrapOperatorPersistenceGateway(
+  persistence: SyncBootstrapOperatorPersistence,
+  close: () => void | Promise<void> = () => {},
+): SyncBootstrapOperatorPersistenceGateway {
+  return {
+    open: async () => ({
+      persistence,
+      close,
+    }),
+  };
+}
 
 export class SyncBootstrapOperatorService {
   public constructor(
-    private readonly persistence: SyncBootstrapOperatorPersistence,
+    private readonly persistenceGateway:
+      SyncBootstrapOperatorPersistenceGateway,
   ) {}
 
   public execute(
@@ -362,33 +380,33 @@ export class SyncBootstrapOperatorService {
   ): Promise<SyncBootstrapRefreshSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapStatusCommand,
-  ): SyncBootstrapStatusSuccess | SyncBootstrapCommandFailure;
+  ): Promise<SyncBootstrapStatusSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapCasesCommand,
-  ): SyncBootstrapCasesSuccess | SyncBootstrapCommandFailure;
+  ): Promise<SyncBootstrapCasesSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapStartCommand,
-  ): SyncBootstrapStartSuccess | SyncBootstrapCommandFailure;
+  ): Promise<SyncBootstrapStartSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapPairingCommand,
-  ): SyncBootstrapPairingSuccess | SyncBootstrapCommandFailure;
+  ): Promise<SyncBootstrapPairingSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapClassificationCommand,
-  ): SyncBootstrapClassificationSuccess | SyncBootstrapCommandFailure;
+  ): Promise<SyncBootstrapClassificationSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapActivationCommand,
   ): Promise<SyncBootstrapActivationSuccess | SyncBootstrapCommandFailure>;
   public execute(
     command: SyncBootstrapApproveAllCommand,
-  ):
-    | SyncBootstrapProposalAcceptanceSuccess
-    | SyncBootstrapCommandFailure
-    | Promise<
-        SyncBootstrapProposalAcceptanceSuccess | SyncBootstrapCommandFailure
-      >;
+  ): Promise<
+    SyncBootstrapProposalAcceptanceSuccess | SyncBootstrapCommandFailure
+  >;
   public execute(
     command: SyncBootstrapOperatorCommand,
-  ): SyncBootstrapOperatorOutcome | Promise<SyncBootstrapOperatorOutcome> {
+  ): Promise<SyncBootstrapOperatorOutcome>;
+  public async execute(
+    command: SyncBootstrapOperatorCommand,
+  ): Promise<SyncBootstrapOperatorOutcome> {
     const rawKindCandidate = typeof command === 'object' &&
         command !== null &&
         'kind' in command &&
@@ -408,75 +426,144 @@ export class SyncBootstrapOperatorService {
       : 'UNKNOWN';
     const parsed = syncBootstrapOperatorCommandSchema.safeParse(command);
     if (!parsed.success) {
-      const failure = this.failure(
+      return this.failure(
         rawKind,
         parsed.error,
         'INVALID_COMMAND',
       );
-      return rawKind === 'REFRESH' || rawKind === 'ACTIVATE'
-        ? Promise.resolve(failure)
-        : failure;
     }
     const validatedCommand = parsed.data;
-    if (isAsyncBootstrapPersistence(this.persistence)) {
-      return this.executeAsync(validatedCommand);
-    }
-    if (validatedCommand.kind === 'REFRESH') {
-      return this.executeRefresh(validatedCommand);
-    }
+    let session: SyncBootstrapOperatorPersistenceSession;
     try {
-      switch (validatedCommand.kind) {
+      session = await this.persistenceGateway.open(
+        this.persistenceRequirement(validatedCommand),
+      );
+    } catch (error) {
+      return this.failure(validatedCommand.kind, error);
+    }
+
+    let outcome: SyncBootstrapOperatorOutcome;
+    try {
+      outcome = await this.executeCommand(
+        session.persistence,
+        validatedCommand,
+      );
+    } catch (error) {
+      outcome = this.failure(validatedCommand.kind, error);
+    }
+
+    try {
+      await session.close();
+    } catch (cleanupError) {
+      return outcome.ok
+        ? this.failure(validatedCommand.kind, cleanupError)
+        : {
+            ...outcome,
+            cleanupError,
+          };
+    }
+    return outcome;
+  }
+
+  private persistenceRequirement(
+    command: SyncBootstrapOperatorCommand,
+  ): SyncBootstrapOperatorPersistenceRequirement {
+    switch (command.kind) {
+      case 'STATUS':
+      case 'CASES':
+        return { access: 'read' };
+      case 'ACTIVATE':
+        return {
+          access: 'write',
+          contribution: { kind: 'activation' },
+        };
+      case 'REFRESH':
+        return {
+          access: 'write',
+          contribution: {
+            kind: 'refresh',
+            snapshot: command.snapshot,
+          },
+        };
+      default:
+        return { access: 'write' };
+    }
+  }
+
+  private async executeCommand(
+    persistence: SyncBootstrapOperatorPersistence,
+    command: SyncBootstrapOperatorCommand,
+  ): Promise<SyncBootstrapOperatorOutcome> {
+    try {
+      const before = await this.inspect(
+        persistence,
+        command.processName,
+        command,
+      );
+      switch (command.kind) {
         case 'STATUS':
           return {
             ok: true,
             kind: 'STATUS',
-            result: this.getStatusResult(
-              validatedCommand.processName,
-              validatedCommand,
-            ),
+            result: this.toStatus(before),
           };
         case 'CASES':
           return {
             ok: true,
             kind: 'CASES',
-            result: this.listCasesResult(
-              validatedCommand.processName,
-              validatedCommand,
-            ),
+            result: this.toCases(before),
           };
-        case 'START':
+        case 'START': {
+          const after = await this.executeOperatorCommand(before, () =>
+            persistence.startBootstrap({
+              processName: command.processName,
+              bootstrapRunId: before.bootstrapRunId,
+              expectedRevision:
+                command.expectedRevision ?? before.revision,
+            }));
           return {
             ok: true,
             kind: 'START',
-            result: this.startResult(
-              validatedCommand.processName,
-              validatedCommand,
-            ),
+            result: this.toStatus(after),
           };
+        }
         case 'APPROVE_PAIRING':
         case 'REJECT_PAIRING': {
-          const mutation = this.resolvePairing(
-            validatedCommand.processName,
-            validatedCommand.input,
-            validatedCommand.kind,
-            validatedCommand,
-          );
+          const after = await this.executeOperatorCommand(before, () =>
+            persistence.reviewBootstrapPairing({
+              kind: command.kind === 'APPROVE_PAIRING'
+                ? 'APPROVE_BOOTSTRAP_PAIRING'
+                : 'REJECT_BOOTSTRAP_PAIRING',
+              processName: command.processName,
+              bootstrapRunId: before.bootstrapRunId,
+              expectedRevision:
+                command.expectedRevision ?? before.revision,
+              ...command.input,
+            }));
           return {
             ok: true,
-            kind: validatedCommand.kind,
+            kind: command.kind,
             result: {
-              review: mutation.review,
-              status: this.toStatus(mutation.after),
-              cases: this.toCases(mutation.after),
+              review: pairingDecision(
+                command.kind,
+                command.input,
+                before,
+                after,
+              ),
+              status: this.toStatus(after),
+              cases: this.toCases(after),
             },
           };
         }
         case 'CLASSIFY_TARGET_ONLY': {
-          const after = this.classifyTargetOnlyResult(
-            validatedCommand.processName,
-            validatedCommand.input,
-            validatedCommand,
-          );
+          const after = await this.executeOperatorCommand(before, () =>
+            persistence.classifyBootstrapTargetOnly({
+              processName: command.processName,
+              bootstrapRunId: before.bootstrapRunId,
+              expectedRevision:
+                command.expectedRevision ?? before.revision,
+              ...command.input,
+            }));
           return {
             ok: true,
             kind: 'CLASSIFY_TARGET_ONLY',
@@ -486,479 +573,97 @@ export class SyncBootstrapOperatorService {
             },
           };
         }
-        case 'ACTIVATE':
-          return this.executeActivation(validatedCommand);
+        case 'ACTIVATE': {
+          const after = await this.executeOperatorCommand(before, () =>
+            persistence.activateBootstrap({
+              processName: command.processName,
+              bootstrapRunId: before.bootstrapRunId,
+              expectedRevision:
+                command.expectedRevision ?? before.revision,
+              ...command.input,
+            }));
+          if (
+            after.phase !== 'SUCCESS' ||
+            after.triggerId === undefined ||
+            after.actionCount === undefined ||
+            after.deliveryStatus === undefined ||
+            after.sourceSnapshotId === undefined ||
+            after.targetSnapshotId === undefined
+          ) {
+            throw new Error(
+              `Bootstrap activation returned incomplete state for ` +
+                before.bootstrapRunId,
+            );
+          }
+          return {
+            ok: true,
+            kind: 'ACTIVATE',
+            result: {
+              bootstrapRunId: after.bootstrapRunId,
+              status: 'SUCCESS',
+              sourcePollingRunId: after.sourceSnapshotId,
+              targetPollingRunId: after.targetSnapshotId,
+              triggerId: after.triggerId,
+              actionCount: after.actionCount,
+              deliveryStatus: after.deliveryStatus,
+              schedule: after.schedule,
+            },
+          };
+        }
         case 'APPROVE_ALL': {
-          const result = this.approveAllResult(
-            validatedCommand.processName,
-            validatedCommand.input,
-            validatedCommand,
-          );
+          const after = await this.executeOperatorCommand(before, () =>
+            persistence.acceptBootstrapProposals(
+              this.proposalAcceptanceInput(
+                command.processName,
+                before,
+                command.input,
+                command,
+              ),
+            ));
           return {
             ok: true,
             kind: 'APPROVE_ALL',
-            result,
+            result: this.toProposalAcceptance(after),
+          };
+        }
+        case 'REFRESH': {
+          const after = await persistence.refreshBootstrap({
+            processName: command.processName,
+            bootstrapRunId: before.bootstrapRunId,
+            expectedRevision:
+              command.expectedRevision ?? before.revision,
+            snapshot: command.snapshot,
+          });
+          return {
+            ok: true,
+            kind: 'REFRESH',
+            result: {
+              bootstrapRunId: after.bootstrapRunId,
+              snapshot: command.snapshot,
+              before: {
+                phase: before.phase,
+                sourceSnapshotId: before.sourceSnapshotId,
+                targetSnapshotId: before.targetSnapshotId,
+              },
+              after: this.toStatus(after),
+              outcomes: after.refresh.counts,
+              cases: this.toCases(after),
+            },
           };
         }
       }
     } catch (error) {
-      return this.failure(validatedCommand.kind, error);
-    }
-  }
-
-  private async executeRefresh(
-    command: SyncBootstrapRefreshCommand,
-  ): Promise<SyncBootstrapRefreshSuccess | SyncBootstrapCommandFailure> {
-    try {
-      return {
-        ok: true,
-        kind: 'REFRESH',
-        result: await this.refreshResult(
-          command.processName,
-          command.snapshot,
-          command,
-        ),
-      };
-    } catch (error) {
       return this.failure(command.kind, error);
     }
   }
 
-  private async executeAsync(
-    command: SyncBootstrapOperatorCommand,
-  ): Promise<SyncBootstrapOperatorOutcome> {
-      try {
-        const before = await this.inspectAsync(
-          command.processName,
-          command,
-        );
-        switch (command.kind) {
-          case 'STATUS':
-            return {
-              ok: true,
-              kind: 'STATUS',
-              result: this.toStatus(before),
-            };
-          case 'CASES':
-            return {
-              ok: true,
-              kind: 'CASES',
-              result: this.toCases(before),
-            };
-          case 'START': {
-            const after = await this.executeAsyncOperatorCommand(before, () =>
-              asAsyncBootstrapPersistence(this.persistence).startBootstrap({
-                processName: command.processName,
-                bootstrapRunId: before.bootstrapRunId,
-                expectedRevision:
-                  command.expectedRevision ?? before.revision,
-              }));
-            return {
-              ok: true,
-              kind: 'START',
-              result: this.toStatus(after),
-            };
-          }
-          case 'APPROVE_PAIRING':
-          case 'REJECT_PAIRING': {
-            const after = await this.executeAsyncOperatorCommand(before, () =>
-              asAsyncBootstrapPersistence(this.persistence)
-                .reviewBootstrapPairing({
-                  kind: command.kind === 'APPROVE_PAIRING'
-                    ? 'APPROVE_BOOTSTRAP_PAIRING'
-                    : 'REJECT_BOOTSTRAP_PAIRING',
-                  processName: command.processName,
-                  bootstrapRunId: before.bootstrapRunId,
-                  expectedRevision:
-                    command.expectedRevision ?? before.revision,
-                  ...command.input,
-                }));
-            return {
-              ok: true,
-              kind: command.kind,
-              result: {
-                review: pairingDecision(
-                  command.kind,
-                  command.input,
-                  before,
-                  after,
-                ),
-                status: this.toStatus(after),
-                cases: this.toCases(after),
-              },
-            };
-          }
-          case 'CLASSIFY_TARGET_ONLY': {
-            const after = await this.executeAsyncOperatorCommand(before, () =>
-              asAsyncBootstrapPersistence(this.persistence)
-                .classifyBootstrapTargetOnly({
-                  processName: command.processName,
-                  bootstrapRunId: before.bootstrapRunId,
-                  expectedRevision:
-                    command.expectedRevision ?? before.revision,
-                  ...command.input,
-                }));
-            return {
-              ok: true,
-              kind: 'CLASSIFY_TARGET_ONLY',
-              result: {
-                status: this.toStatus(after),
-                cases: this.toCases(after),
-              },
-            };
-          }
-          case 'ACTIVATE': {
-            const after = await this.executeAsyncOperatorCommand(before, () =>
-              asAsyncBootstrapPersistence(this.persistence).activateBootstrap({
-                processName: command.processName,
-                bootstrapRunId: before.bootstrapRunId,
-                expectedRevision:
-                  command.expectedRevision ?? before.revision,
-                ...command.input,
-              }));
-            if (
-              after.phase !== 'SUCCESS' ||
-              after.triggerId === undefined ||
-              after.actionCount === undefined ||
-              after.deliveryStatus === undefined ||
-              after.sourceSnapshotId === undefined ||
-              after.targetSnapshotId === undefined
-            ) {
-              throw new Error(
-                `Bootstrap activation returned incomplete state for ` +
-                  before.bootstrapRunId,
-              );
-            }
-            return {
-              ok: true,
-              kind: 'ACTIVATE',
-              result: {
-                bootstrapRunId: after.bootstrapRunId,
-                status: 'SUCCESS',
-                sourcePollingRunId: after.sourceSnapshotId,
-                targetPollingRunId: after.targetSnapshotId,
-                triggerId: after.triggerId,
-                actionCount: after.actionCount,
-                deliveryStatus: after.deliveryStatus,
-                schedule: after.schedule,
-              },
-            };
-          }
-          case 'APPROVE_ALL': {
-            const after = await this.executeAsyncOperatorCommand(before, () =>
-              asAsyncBootstrapPersistence(this.persistence)
-                .acceptBootstrapProposals(this.proposalAcceptanceInput(
-                  command.processName,
-                  before,
-                  command.input,
-                  command,
-                )));
-            return {
-              ok: true,
-              kind: 'APPROVE_ALL',
-              result: this.toProposalAcceptance(after),
-            };
-          }
-          case 'REFRESH': {
-            const after = await asAsyncBootstrapPersistence(this.persistence)
-              .refreshBootstrap({
-                processName: command.processName,
-                bootstrapRunId: before.bootstrapRunId,
-                expectedRevision:
-                  command.expectedRevision ?? before.revision,
-                snapshot: command.snapshot,
-              });
-            return {
-              ok: true,
-              kind: 'REFRESH',
-              result: {
-                bootstrapRunId: after.bootstrapRunId,
-                snapshot: command.snapshot,
-                before: {
-                  phase: before.phase,
-                  sourceSnapshotId: before.sourceSnapshotId,
-                  targetSnapshotId: before.targetSnapshotId,
-                },
-                after: this.toStatus(after),
-                outcomes: after.refresh.counts,
-                cases: this.toCases(after),
-              },
-            };
-          }
-        }
-      } catch (error) {
-        return this.failure(command.kind, error);
-      }
-    }
-
-    private async inspectAsync(
-      processName: string,
-      options: SyncBootstrapInspectionOptions,
-    ): Promise<SyncPersistenceBootstrapInspection> {
-      try {
-        return await asAsyncBootstrapPersistence(this.persistence)
-          .inspectBootstrap({
-            processName,
-            ...(options.bootstrapRunId === undefined
-              ? {}
-              : { bootstrapRunId: options.bootstrapRunId }),
-          });
-      } catch (error) {
-        if (error instanceof Error) {
-          if (
-            error.message ===
-              `No ${processName} Sync Bootstrap run exists`
-          ) {
-            throw new SyncBootstrapInspectionError(
-              `No ${processName} Bootstrap run exists yet; ` +
-                'start the engine so the Sync Bootstrap can record one',
-            );
-          }
-          throw new SyncBootstrapInspectionError(
-            error.message
-              .replace('Sync Bootstrap review case', 'Review case')
-              .replace('Sync Bootstrap run', 'Bootstrap run'),
-            { cause: error },
-          );
-        }
-        throw error;
-      }
-    }
-
-  private getStatusResult(
+  private async inspect(
+    persistence: SyncBootstrapOperatorPersistence,
     processName: string,
     options: SyncBootstrapInspectionOptions,
-  ): SyncBootstrapStatus {
-    return this.toStatus(this.inspect(processName, options));
-  }
-
-  private listCasesResult(
-    processName: string,
-    options: SyncBootstrapInspectionOptions,
-  ): SyncBootstrapCases {
-    return this.toCases(this.inspect(processName, options));
-  }
-
-  private startResult(
-    processName: string,
-    options: SyncBootstrapCommandOptions,
-  ): SyncBootstrapStatus {
-    const inspection = this.inspect(processName, options);
-    return this.toStatus(this.executeOperatorCommand(inspection, () =>
-      asSyncBootstrapPersistence(this.persistence).startBootstrap({
-        processName,
-        bootstrapRunId: inspection.bootstrapRunId,
-        expectedRevision:
-          options.expectedRevision ?? inspection.revision,
-      })));
-  }
-
-  private classifyTargetOnlyResult(
-    processName: string,
-    input: Omit<ClassifyBootstrapTargetOnlyInput, 'bootstrapRunId'>,
-    options: SyncBootstrapCommandOptions,
-  ): SyncPersistenceBootstrapInspection {
-    const inspection = this.inspect(processName, options);
-    return this.executeOperatorCommand(inspection, () =>
-      asSyncBootstrapPersistence(this.persistence).classifyBootstrapTargetOnly({
-        processName,
-        bootstrapRunId: inspection.bootstrapRunId,
-        expectedRevision:
-          options.expectedRevision ?? inspection.revision,
-        ...input,
-      }));
-  }
-
-  private approveAllResult(
-    processName: string,
-    input: Omit<
-      AcceptSyncBootstrapProposalsInput,
-      'bootstrapRunId' | 'processName' | 'expectedRevision'
-    >,
-    options: SyncBootstrapCommandOptions,
-  ): SyncBootstrapProposalAcceptance {
-    const inspection = this.inspect(processName, options);
-    return this.toProposalAcceptance(
-      this.executeOperatorCommand(inspection, () =>
-        asSyncBootstrapPersistence(this.persistence).acceptBootstrapProposals(
-          this.proposalAcceptanceInput(
-            processName,
-            inspection,
-            input,
-            options,
-          ),
-        )),
-    );
-  }
-
-  private proposalAcceptanceInput(
-    processName: string,
-    inspection: SyncPersistenceBootstrapInspection,
-    input: Omit<
-      AcceptSyncBootstrapProposalsInput,
-      'bootstrapRunId' | 'processName' | 'expectedRevision'
-    >,
-    options: SyncBootstrapCommandOptions,
-  ): AcceptSyncBootstrapProposalsInput {
-    return {
-      processName,
-      bootstrapRunId: inspection.bootstrapRunId,
-      expectedRevision: options.expectedRevision ?? inspection.revision,
-      ...input,
-    };
-  }
-
-  private async activateResult(
-    processName: string,
-    input: Omit<ActivateBootstrapReviewInput, 'bootstrapRunId'>,
-    options: SyncBootstrapCommandOptions,
-  ): Promise<SyncBootstrapOperatorActivation> {
-    const inspection = this.inspect(processName, options);
-    const result = await this.executeAsyncOperatorCommand(inspection, () =>
-      asSyncBootstrapPersistence(this.persistence).activateBootstrap({
-        processName,
-        bootstrapRunId: inspection.bootstrapRunId,
-        expectedRevision:
-          options.expectedRevision ?? inspection.revision,
-        ...input,
-      }));
-    if (
-      result.phase !== 'SUCCESS' ||
-      result.triggerId === undefined ||
-      result.actionCount === undefined ||
-      result.deliveryStatus === undefined ||
-      result.sourceSnapshotId === undefined ||
-      result.targetSnapshotId === undefined
-    ) {
-      throw new Error(
-        `Bootstrap activation returned incomplete state for ` +
-          inspection.bootstrapRunId,
-      );
-    }
-
-    return {
-      bootstrapRunId: result.bootstrapRunId,
-      status: 'SUCCESS',
-      sourcePollingRunId: result.sourceSnapshotId,
-      targetPollingRunId: result.targetSnapshotId,
-      triggerId: result.triggerId,
-      actionCount: result.actionCount,
-      deliveryStatus: result.deliveryStatus,
-      schedule: result.schedule,
-    };
-  }
-
-  private async executeActivation(
-    command: SyncBootstrapActivationCommand,
-  ): Promise<SyncBootstrapActivationSuccess | SyncBootstrapCommandFailure> {
+  ): Promise<SyncPersistenceBootstrapInspection> {
     try {
-      return {
-        ok: true,
-        kind: 'ACTIVATE',
-        result: await this.activateResult(
-          command.processName,
-          command.input,
-          command,
-        ),
-      };
-    } catch (error) {
-      return this.failure(command.kind, error);
-    }
-  }
-
-  private async refreshResult(
-    processName: string,
-    snapshot: 'source' | 'target',
-    options: SyncBootstrapCommandOptions,
-  ): Promise<SyncBootstrapRefresh> {
-    const before = this.inspect(processName, options);
-    const after = await asSyncBootstrapPersistence(this.persistence)
-      .refreshBootstrap({
-      processName,
-      bootstrapRunId: before.bootstrapRunId,
-      expectedRevision: options.expectedRevision ?? before.revision,
-      snapshot,
-    });
-    return {
-      bootstrapRunId: after.bootstrapRunId,
-      snapshot,
-      before: {
-        phase: before.phase,
-        sourceSnapshotId: before.sourceSnapshotId,
-        targetSnapshotId: before.targetSnapshotId,
-      },
-      after: this.toStatus(after),
-      outcomes: after.refresh.counts,
-      cases: this.toCases(after),
-    };
-  }
-
-  private resolvePairing(
-    processName: string,
-    input: Omit<ApproveBootstrapMappingInput, 'bootstrapRunId'>,
-    kind: 'APPROVE_PAIRING' | 'REJECT_PAIRING',
-    options: SyncBootstrapCommandOptions,
-  ): {
-    review: BootstrapMappingDecisionResult;
-    after: SyncPersistenceBootstrapInspection;
-  } {
-    const before = this.inspect(processName, options);
-    const persistenceKind = kind === 'APPROVE_PAIRING'
-      ? 'APPROVE_BOOTSTRAP_PAIRING'
-      : 'REJECT_BOOTSTRAP_PAIRING';
-    const after = this.executeOperatorCommand(before, () =>
-      asSyncBootstrapPersistence(this.persistence).reviewBootstrapPairing({
-        kind: persistenceKind,
-        processName,
-        bootstrapRunId: before.bootstrapRunId,
-        expectedRevision:
-          options.expectedRevision ?? before.revision,
-        ...input,
-      }));
-    const casesById = new Map(after.cases.map((reviewCase) => [
-      reviewCase.caseId,
-      reviewCase,
-    ]));
-    const resolvedCaseCount = before.cases.filter(
-      (reviewCase) =>
-        reviewCase.state === 'OPEN' &&
-        casesById.get(reviewCase.caseId)?.state === 'RESOLVED',
-    ).length;
-    return {
-      after,
-      review: {
-        sourceSystemRecordId: input.sourceSystemRecordId,
-        targetSystemRecordId: input.targetSystemRecordId,
-        resolvedCaseCount,
-        remainingPairings: after.cases
-          .filter(
-            (reviewCase) =>
-              reviewCase.state === 'OPEN' &&
-              reviewCase.systemId === after.sourceSystemId,
-          )
-          .flatMap((reviewCase) =>
-            reviewCase.candidateRecordIds
-              .filter(
-                (targetSystemRecordId) =>
-                  kind !== 'REJECT_PAIRING' ||
-                  reviewCase.externalId !== input.sourceSystemRecordId ||
-                  targetSystemRecordId !== input.targetSystemRecordId,
-              )
-              .map((targetSystemRecordId) => ({
-                sourceSystemRecordId: reviewCase.externalId,
-                targetSystemRecordId,
-              })),
-          ),
-      },
-    };
-  }
-
-  private inspect(
-    processName: string,
-    options: SyncBootstrapInspectionOptions,
-  ): SyncPersistenceBootstrapInspection {
-    try {
-      return asSyncBootstrapPersistence(this.persistence).inspectBootstrap({
+      return await persistence.inspectBootstrap({
         processName,
         ...(options.bootstrapRunId === undefined
           ? {}
@@ -986,14 +691,31 @@ export class SyncBootstrapOperatorService {
     }
   }
 
-  private executeOperatorCommand<
+  private proposalAcceptanceInput(
+    processName: string,
+    inspection: SyncPersistenceBootstrapInspection,
+    input: Omit<
+      AcceptSyncBootstrapProposalsInput,
+      'bootstrapRunId' | 'processName' | 'expectedRevision'
+    >,
+    options: SyncBootstrapCommandOptions,
+  ): AcceptSyncBootstrapProposalsInput {
+    return {
+      processName,
+      bootstrapRunId: inspection.bootstrapRunId,
+      expectedRevision: options.expectedRevision ?? inspection.revision,
+      ...input,
+    };
+  }
+
+  private async executeOperatorCommand<
     Result extends SyncPersistenceBootstrapInspection,
   >(
     inspection: SyncPersistenceBootstrapInspection,
-    operation: () => Result,
-  ): Result {
+    operation: () => Result | Promise<Result>,
+  ): Promise<Result> {
     try {
-      return operation();
+      return await operation();
     } catch (error) {
       if (
         error instanceof SyncPersistenceCommandError &&
@@ -1023,24 +745,6 @@ export class SyncBootstrapOperatorService {
         );
       }
       throw error;
-    }
-  }
-
-  private async executeAsyncOperatorCommand<
-    Result extends SyncPersistenceBootstrapInspection,
-  >(
-    inspection: SyncPersistenceBootstrapInspection,
-    operation: () => Promise<Result>,
-  ): Promise<Result> {
-    try {
-      return await operation();
-    } catch (error) {
-      return this.executeOperatorCommand(
-        inspection,
-        () => {
-          throw error;
-        },
-      );
     }
   }
 
@@ -1253,40 +957,6 @@ export class SyncBootstrapOperatorService {
       targetSystemRecordId,
     ])}`;
   }
-}
-
-type AsyncBootstrapPersistence = Extract<
-  SyncBootstrapOperatorPersistence,
-  { readonly asynchronous: true }
->;
-
-function isAsyncBootstrapPersistence(
-  persistence: SyncBootstrapOperatorPersistence,
-): persistence is AsyncBootstrapPersistence {
-  return 'asynchronous' in persistence && persistence.asynchronous === true;
-}
-
-function asAsyncBootstrapPersistence(
-  persistence: SyncBootstrapOperatorPersistence,
-): AsyncBootstrapPersistence {
-  if (!isAsyncBootstrapPersistence(persistence)) {
-    throw new Error('Async Bootstrap persistence was required');
-  }
-  return persistence;
-}
-
-type SyncBootstrapPersistence = Extract<
-  SyncBootstrapOperatorPersistence,
-  Pick<SyncPersistenceModule, SyncBootstrapOperatorMethods>
->;
-
-function asSyncBootstrapPersistence(
-  persistence: SyncBootstrapOperatorPersistence,
-): SyncBootstrapPersistence {
-  if (isAsyncBootstrapPersistence(persistence)) {
-    throw new Error('Synchronous Bootstrap persistence was required');
-  }
-  return persistence;
 }
 
 function pairingDecision(

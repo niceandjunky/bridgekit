@@ -11,6 +11,7 @@ import {
   initializeDatabase,
 } from '../../../../packages/engine/src/persistence/database.js';
 import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
   SyncBootstrapOperatorService,
 } from '../../../../packages/engine/src/sync/bootstrap-operator.js';
 import {
@@ -46,11 +47,11 @@ interface BootstrapRunFixture {
 
 const directories: string[] = [];
 
-function authorizeReplacementBootstrap(
+async function authorizeReplacementBootstrap(
   database: DatabaseConnection,
   bootstrapRunId: string,
   syncRunId: string,
-): void {
+): Promise<void> {
   const waiting = database.sync.beginBootstrap({
     bootstrapRunId,
     syncRunId,
@@ -59,7 +60,9 @@ function authorizeReplacementBootstrap(
     targetSystemId: 'system-learning',
     entityId: 'entity-employee',
   });
-  const outcome = new SyncBootstrapOperatorService(database.sync).execute({
+  const outcome = await new SyncBootstrapOperatorService(
+    createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+  ).execute({
     kind: 'START',
     processName: waiting.processName,
     bootstrapRunId: waiting.bootstrapRunId,
@@ -1791,7 +1794,11 @@ describe('Bootstrap CLI', () => {
         email: 'target-only@example.com',
       },
     ]);
-    authorizeReplacementBootstrap(database, 'cli-refresh', 'cli-refresh-initial');
+    await authorizeReplacementBootstrap(
+      database,
+      'cli-refresh',
+      'cli-refresh-initial',
+    );
     const initial = await runEmployeeBootstrap({
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
@@ -1825,7 +1832,7 @@ describe('Bootstrap CLI', () => {
         ],
       },
     });
-    approveBootstrapMapping(database, {
+    await approveBootstrapMapping(database, {
       bootstrapRunId: initial.bootstrapRunId,
       expectedSourcePollingRunId: initial.sourcePollingRunId,
       expectedTargetPollingRunId: initial.targetPollingRunId,
@@ -1834,7 +1841,7 @@ describe('Bootstrap CLI', () => {
       reviewer: 'operator',
       reason: 'Identity verified.',
     });
-    classifyBootstrapTargetOnly(database, {
+    await classifyBootstrapTargetOnly(database, {
       bootstrapRunId: initial.bootstrapRunId,
       expectedSourcePollingRunId: initial.sourcePollingRunId,
       expectedTargetPollingRunId: initial.targetPollingRunId,

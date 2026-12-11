@@ -28,6 +28,7 @@ import {
   SyncScheduleWorker,
 } from '../../../../../../packages/engine/src/workers/sync-schedule-worker.js';
 import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
   SyncBootstrapOperatorService,
 } from '../../../../../../packages/engine/src/sync/bootstrap-operator.js';
 import {
@@ -646,7 +647,7 @@ describe('HR Employee bootstrap activation', () => {
       },
       contractRegistry: getPersonEmployeeRegistry(),
     });
-    approveBootstrapMapping(database, {
+    await approveBootstrapMapping(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1183,7 +1184,7 @@ describe('HR Employee bootstrap activation', () => {
       },
       allowEmptySnapshot: true,
     });
-    classifyBootstrapTargetOnly(database, {
+    await classifyBootstrapTargetOnly(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1257,7 +1258,7 @@ describe('HR Employee bootstrap activation', () => {
       },
       allowEmptySnapshot: true,
     });
-    classifyBootstrapTargetOnly(database, {
+    await classifyBootstrapTargetOnly(database, {
       bootstrapRunId: report.bootstrapRunId,
       expectedSourcePollingRunId: report.sourcePollingRunId,
       expectedTargetPollingRunId: report.targetPollingRunId,
@@ -1351,7 +1352,9 @@ describe('HR Employee bootstrap activation', () => {
     const waiting = database.sync.inspectBootstrap({
       processName: schedule.processName,
     });
-    const start = new SyncBootstrapOperatorService(database.sync).execute({
+    const start = await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'START',
       processName: schedule.processName,
       bootstrapRunId: waiting.bootstrapRunId,

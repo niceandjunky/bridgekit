@@ -21,7 +21,10 @@ import type {
 import {
   withTestTransaction,
 } from '../support/transactional-persistence.js';
-import { SyncBootstrapOperatorService } from '../../src/sync/bootstrap-operator.js';
+import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
+  SyncBootstrapOperatorService,
+} from '../../src/sync/bootstrap-operator.js';
 import type {
   SyncClaimProcessResult,
   SyncRunClaim,
@@ -436,7 +439,8 @@ describe('SyncScheduleService', () => {
     }).activeRunId).toBe(active.runId);
   });
 
-  it('starts Bootstrap for a disabled schedule without enabling it', () => {
+  it('starts Bootstrap for a disabled schedule without enabling it',
+    async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
     const service = new SyncScheduleService(database);
@@ -456,8 +460,8 @@ describe('SyncScheduleService', () => {
       processName: definition.processName,
     });
 
-    const outcome = new SyncBootstrapOperatorService(
-      database.sync,
+    const outcome = await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
     ).execute({
       kind: 'START',
       processName: definition.processName,
