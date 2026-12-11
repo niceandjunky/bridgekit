@@ -11,7 +11,10 @@ import {
 } from '../../src/persistence/database.js';
 import { WebhookHandler, WebhookHandlerConfig } from '../../src/webhooks/handler.js';
 import { PayloadValidator } from '../../src/webhooks/payload-validator.js';
-import { DeduplicationEngine } from '../../src/webhooks/deduplication-engine.js';
+import {
+  DeduplicationEngine,
+  DeduplicationError,
+} from '../../src/webhooks/deduplication-engine.js';
 import { TARLogger } from '../../src/webhooks/tar-logger.js';
 import { ValidationError } from '../../src/webhooks/payload-validator.js';
 
@@ -123,6 +126,11 @@ describe('WebhookHandler (Business Logic)', () => {
       const secondResult = await handler.handleWebhook('source', 'new-record', payload, rawBody, signature);
       expect(secondResult.statusCode).toBe(202);
       expect(secondResult.transactionId).toBe('duplicate');
+
+      const triggerCount = db.prepare(
+        'SELECT COUNT(*) AS count FROM triggers WHERE source_system = ? AND source_id = ?'
+      ).get('source', payload.id) as { count: number };
+      expect(triggerCount.count).toBe(1);
     });
 
     it('throws ValidationError for invalid payload', async () => {
@@ -171,7 +179,7 @@ describe('WebhookHandler (Business Logic)', () => {
       expect(result.statusCode).toBe(202);
     });
 
-    it('throws an error when database is closed during checks', async () => {
+    it('throws DeduplicationError when the deduplication database is closed', async () => {
       const closedDb = initializeDatabase(':memory:');
       closedDb.close();
 
@@ -180,10 +188,9 @@ describe('WebhookHandler (Business Logic)', () => {
       const rawBody = JSON.stringify(payload);
       const signature = signPayload(payload, 'test-secret');
 
-      // Can throw either DeduplicationError or TriggerLogError depending on which operation fails first
       await expect(
         badHandler.handleWebhook('source', 'new-record', payload, rawBody, signature)
-      ).rejects.toThrow(Error);
+      ).rejects.toThrow(DeduplicationError);
     });
 
     it('throws ValidationError when raw body is missing for HMAC verification', async () => {
