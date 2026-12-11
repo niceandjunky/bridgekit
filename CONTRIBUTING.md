@@ -45,6 +45,102 @@ npm run lint
 
 For broader changes, run `MOCK_OUTBOUND=true npm run test:run` as well. Before submitting documentation changes, check links in tracked Markdown files with the repository's Markdown link checker.
 
+## Testing strategy
+
+Bridgekit uses a balanced evidence portfolio rather than a coverage percentage as
+the goal. Start at a public interface or observable contract, then add focused
+tests at internal seams when they protect a distinct rule. Use integration or
+end-to-end tests when the behavior depends on composition, persistence, workers,
+or package boundaries.
+
+The suite should remain useful to someone changing the code:
+
+- Each test should prove one externally meaningful rule, contract, boundary, or
+  failure mode.
+- Hardcoded expectations should describe the observable result, persisted state,
+  emitted operation, or reported error. Do not recompute the implementation
+  algorithm inside an expectation.
+- A test does not need both a return assertion and a database assertion unless
+  both are part of the contract. Assert the effects the scenario claims.
+- Boundary inputs can remain separate when they document different behavior,
+  even if they traverse the same source lines.
+- Repeated lines are not enough to make tests redundant. Merge or remove tests
+  only when they prove the same behavioral rule and provide no separate
+  diagnostic value.
+- Source branches, error states, options, and timeouts are discovery cues for
+  missing tests. Add a test only when the path represents a real observable risk
+  or an explicit contract requirement.
+
+### Vitest conventions
+
+- Import every Vitest helper used by a test file explicitly from `vitest`.
+- Use ES module imports and `.js` extensions for relative TypeScript imports.
+- Keep test files under roots configured by the applicable `vitest.config.*` or
+  package scripts.
+- Place tests at the narrowest legitimate interface that exercises the complete
+  behavior. A unit test should not call through a mock of the system under test.
+- Focus assertions on runtime behavior and failure modes. Type correctness stays
+  with the type checker; tests should not exist only to prove a TypeScript type.
+
+### Persistence and owned resources
+
+Persistence behavior must run against a real isolated database, normally
+`:memory:` for in-process scenarios or a unique temporary database file when
+filesystem behavior matters. Do not replace the persistence implementation with
+a mock when the test claims to verify persistence.
+
+For each test that owns a filesystem resource:
+
+1. Create the path with `fs.mkdtempSync(path.join(os.tmpdir(), 'test-'))` or an
+   equivalently specific prefix.
+2. Register cleanup immediately, before assertions can fail.
+3. Close every owned database or connection in `afterEach` or `finally`.
+4. Remove the entire owned temporary directory with
+   `fs.rmSync(directory, { recursive: true, force: true })`.
+
+An `:memory:` database should also have an explicit close path. A shared
+hardcoded disk database is not acceptable because one failing or interrupted run
+can contaminate another.
+
+Put nontrivial repeated fixture setup in a typed helper near the top of the test
+file or in shared `tests/support/` code. Extract helpers because they clarify the
+scenario or are genuinely shared, not merely to remove two similar lines.
+
+### Mocking and deterministic seams
+
+Mocks and fakes are valid at external or injected seams, including clocks,
+outbound clients, and nondeterministic services, when the test is not claiming
+that adapter's correctness. Keep the production module under test real and assert
+its contract.
+
+Prefer the real implementation for internal domain modules and SQLite
+persistence. If a test substitutes an internal collaborator, document the seam
+that varies and verify the collaborator's own behavior separately.
+
+All outbound behavior remains subject to `MOCK_OUTBOUND=true`. After Action
+logging, outbound clients must short-circuit the network and record the simulated
+result as described in `AGENTS.md`.
+
+### Periodic suite review
+
+Use the user-invoked `/test-review` skill for intentional audits of selected
+suites, package migrations, risky releases, or periodic maintenance. It audits
+rather than automatically edits by default and separates:
+
+- critical observable risk gaps;
+- redundant or weak behavioral evidence;
+- flakiness and resource-management problems.
+
+Treat `/test-review` as complementary to existing workflows:
+
+- `/implement` owns the focused red-green tests for a new slice.
+- `/code-review` evaluates Standards and Spec for the changed diff.
+- `/test-review` examines an existing suite for accumulated gaps, overlap, and
+  maintenance hazards.
+
+Do not request broad deletions or refactors based on review intuition alone.
+Trace each confirmed finding to the behavior, contract, or failure mode it weakens.
+
 ## Package release
 
 The root, `@niceandjunky/bridgekit-engine`,
