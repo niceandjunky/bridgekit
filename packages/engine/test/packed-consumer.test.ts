@@ -137,6 +137,7 @@ beforeAll(() => {
       openReadOnlySyncBootstrapInspection,
       requireSyncBootstrapOperatorResult,
       SyncBootstrapOperatorService,
+      createContractRegistry,
       createAsyncEntityPersistenceContribution,
       createEngine,
       type AsyncAppPersistenceSession,
@@ -331,11 +332,30 @@ beforeAll(() => {
         inspectionClosed = true;
       },
     };
+    const inspectionRegistry = createContractRegistry({
+      canonicalEntities: [],
+      systems: contribution.systems,
+      contracts: [],
+      transforms: [],
+    });
+    let inspectionContributionsResolved = false;
     const inspection = await openReadOnlySyncBootstrapInspection({
       driver: 'postgres',
       connection: 'postgres://bridgekit:secret@db/bridgekit',
       session: inspectionSession,
+    }, inspectionRegistry, () => {
+      inspectionContributionsResolved = true;
+      return {};
     });
+    const latestBootstrap = await inspection.getLatestBootstrapRun(
+      'orders-to-fulfillment',
+    );
+    if (
+      !inspectionContributionsResolved ||
+      latestBootstrap !== undefined
+    ) {
+      throw new Error('Bootstrap inspection contract result is incomplete');
+    }
     await inspection.close();
     if (!inspectionClosed) {
       throw new Error('Bootstrap inspection did not preserve close ownership');
