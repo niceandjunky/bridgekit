@@ -177,6 +177,18 @@ import type {
   AsyncEngineTar,
   EngineTarStorage,
 } from './engine-tar.js';
+import {
+  registerAsyncEngineIdentityState,
+  registerSyncEngineIdentityState,
+} from './engine-identity-state.js';
+import {
+  registerAsyncEngineSyncLifecycle,
+  registerSyncEngineSyncLifecycle,
+} from './engine-sync-lifecycle.js';
+import {
+  registerAsyncEngineRetention,
+  registerSyncEngineRetention,
+} from './engine-retention.js';
 
 export type {
   ActionDefinition,
@@ -3455,6 +3467,61 @@ implements AsyncAppPersistenceTransaction {
   ) {
     this.tar = asAsyncPersistenceModule(persistence.tar);
     this.sync = asAsyncPersistenceModule(persistence.sync);
+    registerAsyncEngineIdentityState(this, {
+      resolveCanonicalIdentity: (input) =>
+        this.resolveCanonicalIdentity(
+          input.entityId,
+          input.systemId,
+          input.externalId,
+        ),
+      resolveTargetMapping: (input) =>
+        this.resolveMapping(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      loadMappedTargetState: (input) =>
+        this.getMappedTargetState(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      replaceMapping: (input) =>
+        this.replaceMapping(
+          input.entityId,
+          input.internalId,
+          input.systemId,
+          input.externalId,
+        ),
+      archiveMapping: (input) =>
+        this.archiveMapping(
+          input.entityId,
+          input.internalId,
+          input.systemId,
+        ),
+      archiveMappingByExternalId: (input) =>
+        this.archiveMappingByExternalId(
+          input.entityId,
+          input.systemId,
+          input.externalId,
+        ),
+      recordDeliveredProjection: (input) =>
+        this.updateDeliveredProjection(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+          input.projection,
+        ),
+    });
+    registerAsyncEngineSyncLifecycle(this, {
+      module: () => this.sync,
+    });
+    registerAsyncEngineRetention(this, {
+      deleteExpiredRecords: (retentionDays) =>
+        this.deleteExpiredRecords(retentionDays),
+      deleteExpiredSyncRecords: (retentionDays) =>
+        this.deleteExpiredSyncRecords(retentionDays),
+    });
     this.engineTar = registerAsyncEngineTar(this, {
       transaction: (operation) => this.runEngineTarTransaction((storage) =>
         operation(storage)),
@@ -4007,12 +4074,67 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           ),
         }))(),
     });
+    registerSyncEngineIdentityState(this, {
+      resolveCanonicalIdentity: (input) =>
+        this.resolveCanonicalIdentity(
+          input.entityId,
+          input.systemId,
+          input.externalId,
+        ),
+      resolveTargetMapping: (input) =>
+        this.resolveMapping(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      loadMappedTargetState: (input) =>
+        this.getMappedTargetState(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      replaceMapping: (input) =>
+        this.replaceMapping(
+          input.entityId,
+          input.internalId,
+          input.systemId,
+          input.externalId,
+        ),
+      archiveMapping: (input) =>
+        this.archiveMapping(
+          input.entityId,
+          input.internalId,
+          input.systemId,
+        ),
+      archiveMappingByExternalId: (input) =>
+        this.archiveMappingByExternalId(
+          input.entityId,
+          input.systemId,
+          input.externalId,
+        ),
+      recordDeliveredProjection: (input) =>
+        this.updateDeliveredProjection(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+          input.projection,
+        ),
+    });
     this.sync = new SqliteSyncPersistenceModule(
       database,
       this,
       entityPersistence,
       syncContributions,
     );
+    registerSyncEngineSyncLifecycle(this, {
+      module: () => this.sync,
+    });
+    registerSyncEngineRetention(this, {
+      deleteExpiredRecords: (retentionDays) =>
+        this.deleteExpiredRecords(retentionDays),
+      deleteExpiredSyncRecords: (retentionDays) =>
+        this.deleteExpiredSyncRecords(retentionDays),
+    });
     this.syncContext = {
       sync: this.sync,
       entities: new EntityPersistenceRegistry(entityPersistence).bind(

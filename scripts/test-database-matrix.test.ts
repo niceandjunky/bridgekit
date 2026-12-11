@@ -82,6 +82,8 @@ describe('database matrix runner', () => {
         'packages/engine/test/persistence/' +
           'tar-persistence-contract.test.ts',
         'packages/engine/test/persistence/' +
+          'remaining-persistence-contract.test.ts',
+        'packages/engine/test/persistence/' +
           'bootstrap-proposal-acceptance-persistence.test.ts',
         'packages/engine/test/persistence/sync-contract.test.ts',
         'packages/baseline/test/database-adapter.test.ts',

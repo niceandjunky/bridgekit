@@ -22,6 +22,15 @@ import {
 } from './engine-tar.js';
 import type { EngineTarStorage } from './engine-tar.js';
 import {
+  registerAsyncEngineIdentityState,
+} from './engine-identity-state.js';
+import {
+  registerAsyncEngineSyncLifecycle,
+} from './engine-sync-lifecycle.js';
+import {
+  registerAsyncEngineRetention,
+} from './engine-retention.js';
+import {
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,
 } from './remote-app-persistence-execution.js';
@@ -66,6 +75,61 @@ abstract class RemotePersistenceOperations {
   ): Promise<Result>;
 
   protected constructor() {
+    registerAsyncEngineIdentityState(this, {
+      resolveCanonicalIdentity: (input) =>
+        this.resolveCanonicalIdentity(
+          input.entityId,
+          input.systemId,
+          input.externalId,
+        ),
+      resolveTargetMapping: (input) =>
+        this.resolveMapping(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      loadMappedTargetState: (input) =>
+        this.getMappedTargetState(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      replaceMapping: (input) =>
+        this.replaceMapping(
+          input.entityId,
+          input.internalId,
+          input.systemId,
+          input.externalId,
+        ),
+      archiveMapping: (input) =>
+        this.archiveMapping(
+          input.entityId,
+          input.internalId,
+          input.systemId,
+        ),
+      archiveMappingByExternalId: (input) =>
+        this.archiveMappingByExternalId(
+          input.entityId,
+          input.systemId,
+          input.externalId,
+        ),
+      recordDeliveredProjection: (input) =>
+        this.updateDeliveredProjection(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+          input.projection,
+        ),
+    });
+    registerAsyncEngineSyncLifecycle(this, {
+      module: () => this.sync,
+    });
+    registerAsyncEngineRetention(this, {
+      deleteExpiredRecords: (retentionDays) =>
+        this.deleteExpiredRecords(retentionDays),
+      deleteExpiredSyncRecords: (retentionDays) =>
+        this.deleteExpiredSyncRecords(retentionDays),
+    });
     registerAsyncEngineTar(this, {
       transaction: (operation) => this.atomic(async (transaction) => {
         if (!(transaction instanceof RemotePersistenceOperations)) {

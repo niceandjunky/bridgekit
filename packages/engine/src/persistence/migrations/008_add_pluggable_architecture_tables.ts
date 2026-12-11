@@ -29,6 +29,7 @@ export function migratePluggableArchitectureTables(db: Database.Database): void 
       state TEXT NOT NULL DEFAULT 'UNMAPPED',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      archived_at TIMESTAMP,
       CHECK (state IN ('UNMAPPED', 'PENDING_MANUAL_REVIEW', 'MAPPED', 'ARCHIVED')),
       UNIQUE(entity_id, system_id, internal_id, external_id),
       FOREIGN KEY (entity_id) REFERENCES entities(id),

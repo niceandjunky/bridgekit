@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  initializeDatabase,
   openAsyncAppPersistence,
   openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
@@ -33,6 +34,15 @@ import {
   openTestAppPersistence,
   openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
+import {
+  getSyncEngineIdentityState,
+} from '../../src/persistence/engine-identity-state.js';
+import {
+  getSyncEngineRetention,
+} from '../../src/persistence/engine-retention.js';
+import {
+  getSyncEngineSyncLifecycle,
+} from '../../src/persistence/engine-sync-lifecycle.js';
 
 describe('dialect-neutral APP Persistence contract boundary', () => {
   it('composes a remote APP Persistence without loading SQLite', async () => {
@@ -107,6 +117,56 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
       vi.resetModules();
     }
   });
+
+  it('preserves synchronous SQLite behavior through semantic delegation',
+    () => {
+      const database = initializeDatabase(':memory:');
+      try {
+        database.exec(`
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('contract-entity', 'contract-entity', '{}');
+          INSERT INTO systems (id, name, type)
+          VALUES (
+            'contract-system',
+            'contract-system',
+            'contract'
+          );
+        `);
+        const identity = getSyncEngineIdentityState(database);
+        const lifecycle = getSyncEngineSyncLifecycle(database);
+        const retention = getSyncEngineRetention(database);
+
+        identity.replaceMapping({
+          entityId: 'contract-entity',
+          internalId: 'contract-internal',
+          systemId: 'contract-system',
+          externalId: 'contract-external',
+        });
+
+        expect(database.resolveMapping(
+          'contract-entity',
+          'contract-internal',
+          'contract-system',
+        )).toBe('contract-external');
+        expect(lifecycle.schedule.requestManualSyncRun({
+          processName: 'missing-contract-schedule',
+        })).toEqual({
+          accepted: false,
+          status: 'REJECTED',
+          processName: 'missing-contract-schedule',
+          reason: 'SCHEDULE_NOT_REGISTERED',
+        });
+        expect(retention.cleanup({
+          tarRetentionDays: 30,
+          syncRetentionDays: 30,
+        })).toEqual({
+          tarRecordsDeleted: 0,
+          syncRecordsDeleted: 0,
+        });
+      } finally {
+        database.close();
+      }
+    });
 });
 
 describe('APP Persistence composition', () => {
@@ -1236,6 +1296,8 @@ describe.each(liveAppDatabaseCases())(
                   internal_id VARCHAR(64) NOT NULL,
                   target_system_id VARCHAR(64) NOT NULL,
                   delivered_projection JSON,
+                  delivered_at TIMESTAMP,
+                  updated_at TIMESTAMP,
                   polling_run_id VARCHAR(128),
                   PRIMARY KEY (
                     entity_id,
