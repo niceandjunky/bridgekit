@@ -218,6 +218,15 @@ interface ProcessedTriggerTarPersistence
   ): MaybePromise<void>;
 }
 
+interface ProcessedActionSetTarPersistence
+  extends TarActionPersistence {
+  updateTriggerStatus(
+    transactionId: string,
+    status: 'pending' | 'processing' | 'processed' | 'failed',
+    error?: string,
+  ): MaybePromise<void>;
+}
+
 export interface EngineTarStorage {
   readonly tar: EngineTarPersistence;
   isActionEligibleForDelivery(actionId: string): MaybePromise<boolean>;
@@ -510,12 +519,10 @@ function completeTrigger(
             desires: input.desires ?? [],
           });
         }
-        return chain(
-          persistActionSet(storage.tar, input.transactionId, input.actions),
-          () => storage.tar.updateTriggerStatus(
-            input.transactionId,
-            'processed',
-          ),
+        return recordProcessedActionSetTar(
+          storage.tar,
+          input.transactionId,
+          input.actions,
         );
       }
       return storage.tar.updateTriggerStatus(
@@ -645,6 +652,17 @@ export function persistActionSet(
   );
 }
 
+export function recordProcessedActionSetTar(
+  tar: ProcessedActionSetTarPersistence,
+  transactionId: string,
+  actions: readonly ActionDefinition[],
+): MaybePromise<void> {
+  return chain(
+    persistActionSet(tar, transactionId, actions),
+    () => tar.updateTriggerStatus(transactionId, 'processed'),
+  );
+}
+
 export function recordProcessedTriggerTar(
   tar: ProcessedTriggerTarPersistence,
   input: ProcessedTriggerTarInput,
@@ -665,8 +683,12 @@ export function recordProcessedTriggerTar(
         );
       }
       return chain(
-        persistActionSet(tar, input.transactionId, input.actions),
-        () => tar.updateTriggerStatus(input.transactionId, 'processed'),
+        recordProcessedActionSetTar(
+          tar,
+          input.transactionId,
+          input.actions,
+        ),
+        () => undefined,
       );
     },
   );

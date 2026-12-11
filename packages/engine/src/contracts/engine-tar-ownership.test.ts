@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -72,10 +73,13 @@ describe('Engine TAR ownership', () => {
       /markActionDeliveryExhausted\(/u,
       /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED/u,
       /acceptWebhookTrigger\(/u,
-      /\.tar\.logTrigger\([\s\S]{0,4000}(?:\.tar\.logAction|persistActionSet)\([\s\S]{0,2000}\.tar\.updateTriggerStatus\(/u,
     ];
 
     assertSourceFilesReject(dialectRoots, sharedLifecyclePolicy);
+    for (const root of dialectRoots) {
+      const rootPath = path.join(packageRoot, root);
+      assertNoComposedTarLifecycle(rootPath);
+    }
   });
 });
 
@@ -99,4 +103,62 @@ function assertSourceFilesReject(
       }
     }
   }
+}
+
+function assertNoComposedTarLifecycle(file: string): void {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const lifecycleStages = new Map<string, string>([
+    ['logTrigger', 'Trigger'],
+    ['logAction', 'Action'],
+    ['persistActionSet', 'Action'],
+    ['logResult', 'Result'],
+    ['recordDeliveryAttempt', 'Result'],
+    ['updateActionStatus', 'Result'],
+    ['updateTriggerStatus', 'Trigger completion'],
+  ]);
+
+  const visit = (node: ts.Node): void => {
+    if (isFunctionLike(node)) {
+      const stages = new Set<string>();
+      const visitFunctionBody = (child: ts.Node): void => {
+        if (child !== node && isFunctionLike(child)) return;
+        if (ts.isCallExpression(child)) {
+          const expression = child.expression;
+          const name = ts.isIdentifier(expression)
+            ? expression.text
+            : ts.isPropertyAccessExpression(expression)
+              ? expression.name.text
+              : undefined;
+          const stage = name === undefined
+            ? undefined
+            : lifecycleStages.get(name);
+          if (stage !== undefined) stages.add(stage);
+        }
+        ts.forEachChild(child, visitFunctionBody);
+      };
+      visitFunctionBody(node);
+      expect(
+        stages.size,
+        `${path.relative(repositoryRoot, file)} composes ` +
+          `${[...stages].join(' -> ')}`,
+      ).toBeLessThanOrEqual(1);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+function isFunctionLike(node: ts.Node): boolean {
+  return ts.isFunctionDeclaration(node)
+    || ts.isMethodDeclaration(node)
+    || ts.isFunctionExpression(node)
+    || ts.isArrowFunction(node)
+    || ts.isConstructorDeclaration(node);
 }

@@ -168,7 +168,7 @@ import type {
   TarPersistence,
 } from './app-persistence-contract.js';
 import {
-  persistActionSet,
+  recordProcessedActionSetTar,
   recordProcessedTriggerTar,
   registerAsyncEngineTar,
   registerSyncEngineTar,
@@ -1226,10 +1226,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           });
         }
       }
-      this.#persistence.tar.updateTriggerStatus(
-        input.transactionId,
-        'processed',
-      );
       this.#execute({
         kind: 'COMPLETE_SYNC_PROCESS',
         transactionId: input.transactionId,
@@ -3140,7 +3136,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'RECORD_SYNC_ACTION_SET') {
-      persistActionSet(
+      recordProcessedActionSetTar(
         this.#persistence.tar,
         command.transactionId,
         command.actions,
