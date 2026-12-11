@@ -22,7 +22,10 @@ import {
   type ContractRegistry,
 } from '@niceandjunky/bridgekit-engine';
 import { SyncScheduleService } from '../../packages/engine/src/sync/schedule.js';
-import { SyncBootstrapOperatorService } from '../../packages/engine/src/sync/bootstrap-operator.js';
+import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
+  SyncBootstrapOperatorService,
+} from '../../packages/engine/src/sync/bootstrap-operator.js';
 import { runCleanupWorker } from '../../packages/engine/src/workers/cleanup-worker.js';
 import { SyncScheduleWorker } from '../../packages/engine/src/workers/sync-schedule-worker.js';
 import {
@@ -191,7 +194,7 @@ async function configureIdentityMappings(
   const learningEmployees = await learningResponse.json() as Array<
     Record<string, unknown>
   >;
-  const authorized = authorizeWaitingBootstrap(database);
+  const authorized = await authorizeWaitingBootstrap(database);
   const report = await runEmployeeBootstrap({
     appDatabase: database,
     ...authorized,
@@ -213,14 +216,18 @@ async function configureIdentityMappings(
   });
 }
 
-function authorizeWaitingBootstrap(database: DatabaseConnection): {
+async function authorizeWaitingBootstrap(
+  database: DatabaseConnection,
+): Promise<{
   bootstrapRunId: string;
   syncRunId: string;
-} {
+}> {
   const waiting = database.sync.inspectBootstrap({
     processName: 'hr-employees-learning',
   });
-  const outcome = new SyncBootstrapOperatorService(database.sync).execute({
+  const outcome = await new SyncBootstrapOperatorService(
+    createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+  ).execute({
     kind: 'START',
     processName: waiting.processName,
     bootstrapRunId: waiting.bootstrapRunId,
@@ -635,7 +642,7 @@ describe('pluggable architecture runtime e2e', () => {
     learning: TestServer,
   ): Promise<DatabaseConnection> {
     const database = runtimeDatabase();
-    const authorized = authorizeWaitingBootstrap(database);
+    const authorized = await authorizeWaitingBootstrap(database);
     const bootstrap = await runEmployeeBootstrap({
       appDatabase: database,
       ...authorized,
@@ -1669,7 +1676,7 @@ describe('pluggable architecture runtime e2e', () => {
     const learning = await startLifecycleServer();
     const initialRuntime = await startLifecycleRuntime();
     let database = runtimeDatabase();
-    const authorized = authorizeWaitingBootstrap(database);
+    const authorized = await authorizeWaitingBootstrap(database);
     const bootstrapPollingStarted = deferred();
     const releaseBootstrapPolling = deferred();
     const interruptedBootstrap = runEmployeeBootstrap({

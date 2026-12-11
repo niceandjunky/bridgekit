@@ -48,6 +48,7 @@ const publicRuntimeExports = [
   'createAsyncEntityPersistenceContribution',
   'createContractRegistry',
   'createEngine',
+  'createLocalSyncBootstrapOperatorPersistenceGateway',
   'defineCanonicalEntity',
   'defineEngineConfiguration',
   'defineHostContribution',
@@ -134,6 +135,7 @@ beforeAll(() => {
     import {
       defineEngineConfiguration,
       defineHostContribution,
+      createLocalSyncBootstrapOperatorPersistenceGateway,
       openReadOnlySyncBootstrapInspection,
       requireSyncBootstrapOperatorResult,
       SyncBootstrapOperatorService,
@@ -145,7 +147,6 @@ beforeAll(() => {
       type EngineConfigurationInput,
       type SyncBootstrapApproveAllCommand,
       type SyncBootstrapOperatorCommand,
-      type SyncBootstrapOperatorPersistence,
       type SyncBootstrapProposalAcceptance,
       type SyncPersistenceModule,
     } from '@niceandjunky/bridgekit-engine';
@@ -257,8 +258,12 @@ beforeAll(() => {
       refreshBootstrap: async () => {
         throw new Error('not used');
       },
-    } satisfies SyncBootstrapOperatorPersistence;
-    const operator = new SyncBootstrapOperatorService(operatorPersistence);
+    } satisfies Parameters<
+      typeof createLocalSyncBootstrapOperatorPersistenceGateway
+    >[0];
+    const operator = new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(operatorPersistence),
+    );
     type Equal<Left, Right> =
       (<Value>() => Value extends Left ? 1 : 2) extends
         (<Value>() => Value extends Right ? 1 : 2)
@@ -286,7 +291,7 @@ beforeAll(() => {
       throw new Error('Sync lifecycle port is not cohesive');
     }
     const operatorValue = requireSyncBootstrapOperatorResult(
-      operator.execute(command),
+      await operator.execute(command),
     );
     if (operatorValue.bootstrapRunId !== 'run-1') {
       throw new Error('Bootstrap operator command failed');

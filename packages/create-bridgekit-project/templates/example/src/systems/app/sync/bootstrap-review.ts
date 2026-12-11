@@ -8,6 +8,7 @@ import type {
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 import {
+  createLocalSyncBootstrapOperatorPersistenceGateway,
   requireSyncBootstrapOperatorResult,
   SyncBootstrapOperatorService,
 } from '@niceandjunky/bridgekit-engine';
@@ -26,14 +27,16 @@ interface BootstrapCommandDatabase {
   readonly sync: SyncPersistenceModule;
 }
 
-export function approveBootstrapMapping(
+export async function approveBootstrapMapping(
   database: BootstrapCommandDatabase,
   input: ApproveBootstrapMappingInput,
   expectedRevision?: string,
-): BootstrapMappingDecisionResult {
+): Promise<BootstrapMappingDecisionResult> {
   const { bootstrapRunId, ...intent } = input;
   return requireSyncBootstrapOperatorResult(
-    new SyncBootstrapOperatorService(database.sync).execute({
+    await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'APPROVE_PAIRING',
       processName: PROCESS_NAME,
       input: intent,
@@ -43,14 +46,16 @@ export function approveBootstrapMapping(
   ).review;
 }
 
-export function rejectBootstrapPairing(
+export async function rejectBootstrapPairing(
   database: BootstrapCommandDatabase,
   input: ApproveBootstrapMappingInput,
   expectedRevision?: string,
-): BootstrapMappingDecisionResult {
+): Promise<BootstrapMappingDecisionResult> {
   const { bootstrapRunId, ...intent } = input;
   return requireSyncBootstrapOperatorResult(
-    new SyncBootstrapOperatorService(database.sync).execute({
+    await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'REJECT_PAIRING',
       processName: PROCESS_NAME,
       input: intent,
@@ -60,14 +65,16 @@ export function rejectBootstrapPairing(
   ).review;
 }
 
-export function classifyBootstrapTargetOnly(
+export async function classifyBootstrapTargetOnly(
   database: BootstrapCommandDatabase,
   input: ClassifyBootstrapTargetOnlyInput,
   expectedRevision?: string,
-): void {
+): Promise<void> {
   const { bootstrapRunId, ...intent } = input;
   requireSyncBootstrapOperatorResult(
-    new SyncBootstrapOperatorService(database.sync).execute({
+    await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'CLASSIFY_TARGET_ONLY',
       processName: PROCESS_NAME,
       input: intent,
@@ -84,7 +91,9 @@ export async function activateBootstrapReview(
 ): Promise<ActivatedBootstrapReview> {
   const { bootstrapRunId, ...intent } = input;
   const result = requireSyncBootstrapOperatorResult(
-    await new SyncBootstrapOperatorService(database.sync).execute({
+    await new SyncBootstrapOperatorService(
+      createLocalSyncBootstrapOperatorPersistenceGateway(database.sync),
+    ).execute({
       kind: 'ACTIVATE',
       processName: PROCESS_NAME,
       input: intent,

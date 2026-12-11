@@ -2,6 +2,7 @@
 import {
   spawnSync,
 } from 'node:child_process';
+import fs from 'node:fs/promises';
 import {
   chmodSync,
   existsSync,
@@ -14,11 +15,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.js';
 
 const temporaryDirectories: string[] = [];
@@ -254,7 +256,7 @@ describe('create Bridgekit project CLI', () => {
   it('preserves a replacement created during failed force rollback', async () => {
     const rootDirectory = temporaryDirectory();
     const targetDirectory = path.join(rootDirectory, 'replacement-collision');
-    mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
+    mkdirSync(targetDirectory, { recursive: true });
     writeFileSync(
       path.join(targetDirectory, '.gitignore'),
       Buffer.alloc(16 * 1024 * 1024, 'x'),
@@ -263,49 +265,85 @@ describe('create Bridgekit project CLI', () => {
     writeFileSync(path.join(targetDirectory, 'NOTICE'), 'old notice');
     writeFileSync(path.join(targetDirectory, 'keep.txt'), 'keep me');
 
-    const generation = runCli(
-      automationArguments(targetDirectory, '--no-install', '--force'),
-      testRuntime(),
-    ).then(
-      () => undefined,
-      (error: unknown) => error,
+    const originalLstat = fs.lstat;
+    let signalCollision: () => void = () => undefined;
+    let releaseCollision: () => void = () => undefined;
+    const collisionReached = new Promise<void>((resolve) => {
+      signalCollision = resolve;
+    });
+    const collisionReleased = new Promise<void>((resolve) => {
+      releaseCollision = resolve;
+    });
+    let collisionPaused = false;
+    const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(
+      async (...arguments_) => {
+        if (
+          !collisionPaused
+          && String(arguments_[0]) === path.join(
+            targetDirectory,
+            'README.md',
+          )
+        ) {
+          collisionPaused = true;
+          signalCollision();
+          await collisionReleased;
+        }
+        return originalLstat(...arguments_);
+      },
     );
-    await replacePublishedFiles(targetDirectory);
-    const error = await generation;
+    syncBuiltinESMExports();
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toMatch(/recovery data/u);
-    expect(readFileSync(
-      path.join(targetDirectory, '.env.example'),
-      'utf8',
-    )).toContain('replacement-owned-by-user');
-    expect(readFileSync(
-      path.join(targetDirectory, 'keep.txt'),
-      'utf8',
-    )).toBe('keep me');
-    expect(readFileSync(
-      path.join(targetDirectory, '.gitignore'),
-      'utf8',
-    )).toContain('replacement-owned-by-user');
-    expect(readFileSync(
-      path.join(targetDirectory, 'LICENSE'),
-      'utf8',
-    )).toBe('old license');
-    expect(readFileSync(
-      path.join(targetDirectory, 'NOTICE'),
-      'utf8',
-    )).toBe('old notice');
-    const recoveryDirectory = readdirSync(targetDirectory)
-      .find((entry) => entry.startsWith('.bridgekit-rollback-'));
-    expect(recoveryDirectory).toBeDefined();
-    expect(readFileSync(
-      path.join(
-        targetDirectory,
-        recoveryDirectory as string,
-        'original',
-        '.gitignore',
-      ),
-    ).byteLength).toBe(16 * 1024 * 1024);
+    try {
+      const generation = runCli(
+        automationArguments(targetDirectory, '--no-install', '--force'),
+        testRuntime(),
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await collisionReached;
+      replacePublishedFiles(targetDirectory);
+      releaseCollision();
+      const error = await generation;
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/recovery data/u);
+      expect(readFileSync(
+        path.join(targetDirectory, '.env.example'),
+        'utf8',
+      )).toContain('replacement-owned-by-user');
+      expect(readFileSync(
+        path.join(targetDirectory, 'keep.txt'),
+        'utf8',
+      )).toBe('keep me');
+      expect(readFileSync(
+        path.join(targetDirectory, '.gitignore'),
+        'utf8',
+      )).toContain('replacement-owned-by-user');
+      expect(readFileSync(
+        path.join(targetDirectory, 'LICENSE'),
+        'utf8',
+      )).toBe('old license');
+      expect(readFileSync(
+        path.join(targetDirectory, 'NOTICE'),
+        'utf8',
+      )).toBe('old notice');
+      const recoveryDirectory = readdirSync(targetDirectory)
+        .find((entry) => entry.startsWith('.bridgekit-rollback-'));
+      expect(recoveryDirectory).toBeDefined();
+      expect(readFileSync(
+        path.join(
+          targetDirectory,
+          recoveryDirectory as string,
+          'original',
+          '.gitignore',
+        ),
+      ).byteLength).toBe(16 * 1024 * 1024);
+    } finally {
+      releaseCollision();
+      lstatSpy.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   it('preserves recovery data when rollback filesystem operations fail', async () => {
@@ -530,9 +568,9 @@ function spawnInitializer(...arguments_: string[]) {
   };
 }
 
-async function replacePublishedFiles(
+function replacePublishedFiles(
   targetDirectory: string,
-): Promise<void> {
+): void {
   const environmentPath = path.join(targetDirectory, '.env.example');
   const gitignorePath = path.join(targetDirectory, '.gitignore');
   const movedGeneratedPath = path.join(
@@ -543,37 +581,17 @@ async function replacePublishedFiles(
     path.dirname(targetDirectory),
     'generated-gitignore',
   );
-  let replacedEnvironment = false;
-  let replacedGitignore = false;
-  const deadline = Date.now() + 2_000;
-  while (!replacedEnvironment || !replacedGitignore) {
-    if (!replacedEnvironment && existsSync(environmentPath)) {
-      renameSync(environmentPath, movedGeneratedPath);
-      writeFileSync(
-        environmentPath,
-        'replacement-owned-by-user\n',
-      );
-      replacedEnvironment = true;
-    }
-    if (
-      !replacedGitignore
-      && existsSync(gitignorePath)
-      && readFileSync(gitignorePath).byteLength < 16 * 1024 * 1024
-    ) {
-      renameSync(gitignorePath, movedGeneratedGitignorePath);
-      writeFileSync(
-        gitignorePath,
-        'replacement-owned-by-user\n',
-      );
-      replacedGitignore = true;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error('Timed out waiting for initializer publication');
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 1);
-    });
-  }
+  mkdirSync(path.join(targetDirectory, 'README.md'));
+  renameSync(environmentPath, movedGeneratedPath);
+  writeFileSync(
+    environmentPath,
+    'replacement-owned-by-user\n',
+  );
+  renameSync(gitignorePath, movedGeneratedGitignorePath);
+  writeFileSync(
+    gitignorePath,
+    'replacement-owned-by-user\n',
+  );
 }
 
 function spawnInitializerWithPreload(
