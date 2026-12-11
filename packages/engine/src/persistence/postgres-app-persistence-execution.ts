@@ -35,6 +35,10 @@ import {
 import {
   planEngineMappingReplacement,
 } from './engine-identity-state.js';
+import {
+  selectEngineTarRetentionIds,
+  type EngineTarRetentionCandidate,
+} from './engine-retention.js';
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
@@ -80,12 +84,12 @@ export function createPostgresAppPersistenceExecution(
       );
     },
 
-    deleteExpiredSyncRecords(host, retentionDays) {
+    deleteExpiredSyncRecords(host, selection) {
       return deleteExpiredRemoteSyncRecords(
         host,
-        retentionDays,
-        `candidate.completed_at < CURRENT_TIMESTAMP -
-          (?::double precision * interval '1 day')`,
+        selection,
+        'candidate.completed_at <= ?::timestamptz',
+        'candidate.completed_at < ?::timestamptz',
         `SELECT EXISTS (
           SELECT 1
           FROM information_schema.tables
@@ -648,42 +652,71 @@ export function createPostgresAppPersistenceExecution(
       `, [sourceSystem, sourceId]);
     },
 
-    async deleteExpiredRecords(host, retentionDays) {
-      const expired = `
-        SELECT triggers.id
-        FROM triggers
-        WHERE triggers.created_at < CURRENT_TIMESTAMP -
-          ($1::double precision * interval '1 day')
-          AND NOT EXISTS (
-            SELECT 1
-            FROM actions
-            WHERE actions.transaction_id = triggers.id
-              AND actions.status IN ('PENDING', 'PROCESSING')
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM sync_runs
-            WHERE sync_runs.trigger_id = triggers.id
-              AND (
-                sync_runs.completed_at IS NULL
-                OR EXISTS (
-                  SELECT 1
-                  FROM sync_schedules
-                  WHERE sync_schedules.active_run_id = sync_runs.id
-                )
-              )
-          )
-      `;
+    async deleteExpiredRecords(host, selection) {
       return host.transaction(async (database) => {
-        await database.execute(`
-          DELETE FROM sync_runs
-          WHERE trigger_id IN (${expired})
-            AND completed_at IS NOT NULL
-        `, [retentionDays]);
-        return (await database.execute(`
-          DELETE FROM triggers
-          WHERE id IN (${expired})
-        `, [retentionDays])).affectedRows;
+        const candidates = (await database.execute<
+          EngineTarRetentionCandidate
+        >(`
+          SELECT
+            candidate.id,
+            candidate.created_at < $1::timestamptz AS expired,
+            EXISTS (
+              SELECT 1
+              FROM actions
+              WHERE actions.transaction_id = candidate.id
+                AND actions.status IN ('PENDING', 'PROCESSING')
+            ) AS hasPendingDelivery,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              WHERE sync_runs.trigger_id = candidate.id
+                AND (
+                  sync_runs.completed_at IS NULL
+                  OR EXISTS (
+                    SELECT 1
+                    FROM sync_schedules
+                    WHERE sync_schedules.active_run_id = sync_runs.id
+                  )
+                )
+            ) AS hasActiveRun,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              WHERE sync_runs.trigger_id = candidate.id
+                AND (
+                  EXISTS (
+                    SELECT 1
+                    FROM polling_runs
+                    WHERE polling_runs.sync_run_id = sync_runs.id
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
+                  )
+                )
+            ) AS hasProtectedSyncHistory
+          FROM triggers AS candidate
+          WHERE candidate.created_at <= $1::timestamptz
+        `, [selection.cutoffAt])).rows;
+        const triggerIds = selectEngineTarRetentionIds(candidates);
+        let deleted = 0;
+        for (let offset = 0; offset < triggerIds.length; offset += 500) {
+          const batch = triggerIds.slice(offset, offset + 500);
+          const placeholders = batch.map(
+            (_id, index) => `$${index + 1}`,
+          ).join(', ');
+          await database.execute(`
+            DELETE FROM sync_runs
+            WHERE trigger_id IN (${placeholders})
+              AND completed_at IS NOT NULL
+          `, batch);
+          deleted += (await database.execute(`
+            DELETE FROM triggers
+            WHERE id IN (${placeholders})
+          `, batch)).affectedRows;
+        }
+        return deleted;
       });
     },
   };

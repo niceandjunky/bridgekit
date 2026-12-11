@@ -5,6 +5,13 @@ import type {
 import type {
   RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution-contract.js';
+import {
+  selectEngineSyncRunRetentionIds,
+  selectEngineSyncSnapshotRetentionIds,
+  type EngineRetentionSelection,
+  type EngineSyncRunRetentionCandidate,
+  type EngineSyncSnapshotRetentionCandidate,
+} from './engine-retention.js';
 
 type Execute = <Row extends Record<string, unknown>>(
   database: AsyncEntityPersistenceDatabase,
@@ -14,8 +21,9 @@ type Execute = <Row extends Record<string, unknown>>(
 
 export async function deleteExpiredRemoteSyncRecords(
   host: RemoteAppPersistenceExecutionHost,
-  retentionDays: number,
-  retentionPredicate: string,
+  selection: EngineRetentionSelection,
+  retentionWindowPredicate: string,
+  expiredExpression: string,
   tableExistsSql: string,
   execute: Execute,
 ): Promise<number> {
@@ -23,25 +31,26 @@ export async function deleteExpiredRemoteSyncRecords(
     const tableExists = (await execute<{
       table_exists: boolean | number | string;
     }>(database, tableExistsSql)).rows[0]?.table_exists;
-    const desiredProjectionGuard = (
+    const desiredProjectionReference = (
       tableExists === true || Number(tableExists) === 1
     )
-      ? `
-        AND NOT EXISTS (
+      ? `EXISTS (
           SELECT 1
           FROM desired_projections
           WHERE desired_projections.polling_run_id = candidate.id
         )
       `
-      : '';
-    const pollingRunIds = (await execute<{ id: string }>(
+      : '0';
+    const snapshotCandidates = (await execute<
+      EngineSyncSnapshotRetentionCandidate
+    >(
       database,
       `
-        SELECT DISTINCT candidate.id
-        FROM polling_runs AS candidate
-        WHERE ${retentionPredicate}
-          AND candidate.status <> 'RUNNING'
-          AND EXISTS (
+        SELECT
+          candidate.id,
+          ${expiredExpression} AS expired,
+          candidate.status = 'RUNNING' AS isRunning,
+          EXISTS (
             SELECT 1
             FROM polling_runs AS latest
             WHERE latest.system_id = candidate.system_id
@@ -60,22 +69,28 @@ export async function deleteExpiredRemoteSyncRecords(
                   AND latest.id > candidate.id
                 )
               )
-          )
-          AND NOT EXISTS (
+          ) AS hasNewerSuccessfulSnapshot,
+          EXISTS (
             SELECT 1
             FROM sync_runs
             INNER JOIN actions
               ON actions.transaction_id = sync_runs.trigger_id
             WHERE sync_runs.id = candidate.sync_run_id
               AND actions.status IN ('PENDING', 'PROCESSING')
-          )
-          AND NOT EXISTS (
+          ) AS hasPendingDelivery,
+          EXISTS (
+            SELECT 1
+            FROM sync_runs
+            WHERE sync_runs.id = candidate.sync_run_id
+              AND sync_runs.completed_at IS NULL
+          ) AS hasActiveRun,
+          EXISTS (
             SELECT 1
             FROM sync_logs
             WHERE sync_logs.polling_run_id = candidate.id
               AND sync_logs.reconciliation_state = 'PENDING_MANUAL_REVIEW'
-          )
-          AND NOT EXISTS (
+          ) AS hasOpenReview,
+          EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
             WHERE (
@@ -88,8 +103,8 @@ export async function deleteExpiredRemoteSyncRecords(
               'AWAITING_ACTIVATION',
               'SUCCESS'
             )
-          )
-          AND NOT EXISTS (
+          ) AS hasBootstrapEvidence,
+          EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
             INNER JOIN sync_bootstrap_review_cases
@@ -101,18 +116,22 @@ export async function deleteExpiredRemoteSyncRecords(
             )
             AND sync_bootstrap_review_cases.state = 'OPEN'
             AND sync_bootstrap_review_cases.snapshot_status = 'CURRENT'
-          )
-          AND NOT EXISTS (
+          ) AS hasOpenBootstrapReview,
+          EXISTS (
             SELECT 1
             FROM sync_schedules
             INNER JOIN sync_runs
               ON sync_runs.id = sync_schedules.active_run_id
             WHERE sync_runs.id = candidate.sync_run_id
-          )
-          ${desiredProjectionGuard}
+          ) AS hasActiveSchedule,
+          ${desiredProjectionReference} AS hasDesiredProjectionReference
+        FROM polling_runs AS candidate
+        WHERE ${retentionWindowPredicate}
       `,
-      [retentionDays],
-    )).rows.map(({ id }) => id);
+      [selection.cutoffAt, selection.cutoffAt],
+    )).rows;
+    const pollingRunIds =
+      selectEngineSyncSnapshotRetentionIds(snapshotCandidates);
 
     let deletedLogs = 0;
     let deletedSnapshots = 0;
@@ -133,35 +152,50 @@ export async function deleteExpiredRemoteSyncRecords(
       )).affectedRows;
     }
 
-    const deletedRuns = (await execute(
+    const runCandidates = (await execute<EngineSyncRunRetentionCandidate>(
       database,
       `
-        DELETE FROM sync_runs
-        WHERE ${retentionPredicate.replaceAll('candidate.', 'sync_runs.')}
-          AND NOT EXISTS (
+        SELECT
+          candidate.id,
+          ${expiredExpression} AS expired,
+          EXISTS (
             SELECT 1
             FROM sync_schedules
-            WHERE sync_schedules.active_run_id = sync_runs.id
-          )
-          AND NOT EXISTS (
+            WHERE sync_schedules.active_run_id = candidate.id
+          ) AS hasActiveSchedule,
+          EXISTS (
             SELECT 1
             FROM polling_runs
-            WHERE polling_runs.sync_run_id = sync_runs.id
-          )
-          AND NOT EXISTS (
+            WHERE polling_runs.sync_run_id = candidate.id
+          ) AS hasSnapshot,
+          EXISTS (
             SELECT 1
             FROM actions
-            WHERE actions.transaction_id = sync_runs.trigger_id
+            WHERE actions.transaction_id = candidate.trigger_id
               AND actions.status IN ('PENDING', 'PROCESSING')
-          )
-          AND NOT EXISTS (
+          ) AS hasPendingDelivery,
+          EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
-            WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
-          )
+            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+          ) AS hasBootstrapEvidence
+        FROM sync_runs AS candidate
+        WHERE ${retentionWindowPredicate}
       `,
-      [retentionDays],
-    )).affectedRows;
+      [selection.cutoffAt, selection.cutoffAt],
+    )).rows;
+    const runIds = selectEngineSyncRunRetentionIds(runCandidates);
+    let deletedRuns = 0;
+    for (let offset = 0; offset < runIds.length; offset += 500) {
+      const batch = runIds.slice(offset, offset + 500);
+      const placeholders = batch.map(() => '?').join(', ');
+      deletedRuns += (await execute(
+        database,
+        `DELETE FROM sync_runs
+         WHERE id IN (${placeholders})`,
+        batch,
+      )).affectedRows;
+    }
     return deletedLogs + deletedSnapshots + deletedRuns;
   });
 }

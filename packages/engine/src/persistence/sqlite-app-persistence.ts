@@ -204,8 +204,13 @@ import {
   registerSyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
 import {
+  createEngineRetentionSelection,
   registerAsyncEngineRetention,
   registerSyncEngineRetention,
+  selectEngineSyncRunRetentionIds,
+  selectEngineSyncSnapshotRetentionIds,
+  selectEngineTarRetentionIds,
+  type EngineRetentionSelection,
 } from './engine-retention.js';
 
 export type {
@@ -3370,10 +3375,10 @@ implements AsyncAppPersistenceTransaction {
       module: () => this.sync,
     });
     registerAsyncEngineRetention(this, {
-      deleteExpiredRecords: (retentionDays) =>
-        this.deleteExpiredRecords(retentionDays),
-      deleteExpiredSyncRecords: (retentionDays) =>
-        this.deleteExpiredSyncRecords(retentionDays),
+      deleteExpiredRecords: (selection) =>
+        this.deleteExpiredRecordsAtSelection(selection),
+      deleteExpiredSyncRecords: (selection) =>
+        this.deleteExpiredSyncRecordsAtSelection(selection),
     });
     this.engineTar = registerAsyncEngineTar(this, {
       transaction: (operation) => this.runEngineTarTransaction((storage) =>
@@ -3564,13 +3569,29 @@ implements AsyncAppPersistenceTransaction {
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
+    return this.deleteExpiredRecordsAtSelection(
+      createEngineRetentionSelection(retentionDays),
+    );
+  }
+
+  private deleteExpiredRecordsAtSelection(
+    selection: EngineRetentionSelection,
+  ): Promise<number> {
     return asyncPersistenceOperation(() =>
-      this.persistence.deleteExpiredRecords(retentionDays));
+      this.persistence.deleteExpiredRecordsAtSelection(selection));
   }
 
   public deleteExpiredSyncRecords(retentionDays: number): Promise<number> {
+    return this.deleteExpiredSyncRecordsAtSelection(
+      createEngineRetentionSelection(retentionDays),
+    );
+  }
+
+  private deleteExpiredSyncRecordsAtSelection(
+    selection: EngineRetentionSelection,
+  ): Promise<number> {
     return asyncPersistenceOperation(() =>
-      this.persistence.deleteExpiredSyncRecords(retentionDays));
+      this.persistence.deleteExpiredSyncRecordsAtSelection(selection));
   }
 
   public getSyncObservability(): Promise<SyncObservability> {
@@ -4011,10 +4032,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       module: () => this.sync,
     });
     registerSyncEngineRetention(this, {
-      deleteExpiredRecords: (retentionDays) =>
-        this.deleteExpiredRecords(retentionDays),
-      deleteExpiredSyncRecords: (retentionDays) =>
-        this.deleteExpiredSyncRecords(retentionDays),
+      deleteExpiredRecords: (selection) =>
+        this.deleteExpiredRecordsAtSelection(selection),
+      deleteExpiredSyncRecords: (selection) =>
+        this.deleteExpiredSyncRecordsAtSelection(selection),
     });
     this.syncContext = {
       sync: this.sync,
@@ -4339,21 +4360,29 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   }
 
   public deleteExpiredRecords(retentionDays: number): number {
+    return this.deleteExpiredRecordsAtSelection(
+      createEngineRetentionSelection(retentionDays),
+    );
+  }
+
+  public deleteExpiredRecordsAtSelection(
+    selection: EngineRetentionSelection,
+  ): number {
     return this.database.transaction(() => {
-      const expiredTriggers = `
-        SELECT id
-        FROM triggers
-        WHERE created_at < datetime('now', ? || ' days')
-          AND NOT EXISTS (
+      const candidates = this.database.prepare(`
+        SELECT
+          candidate.id,
+          julianday(candidate.created_at) < julianday(?) AS expired,
+          EXISTS (
             SELECT 1
             FROM actions
-            WHERE actions.transaction_id = triggers.id
+            WHERE actions.transaction_id = candidate.id
               AND actions.status IN ('PENDING', 'PROCESSING')
-          )
-          AND NOT EXISTS (
+          ) AS hasPendingDelivery,
+          EXISTS (
             SELECT 1
             FROM sync_runs
-            WHERE sync_runs.trigger_id = triggers.id
+            WHERE sync_runs.trigger_id = candidate.id
               AND (
                 sync_runs.completed_at IS NULL
                 OR EXISTS (
@@ -4362,57 +4391,89 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                   WHERE sync_schedules.active_run_id = sync_runs.id
                 )
               )
+          ) AS hasActiveRun,
+          EXISTS (
+            SELECT 1
+            FROM sync_runs
+            WHERE sync_runs.trigger_id = candidate.id
+              AND (
+                EXISTS (
+                  SELECT 1
+                  FROM polling_runs
+                  WHERE polling_runs.sync_run_id = sync_runs.id
+                )
+                OR EXISTS (
+                  SELECT 1
+                  FROM sync_bootstrap_runs
+                  WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
+                )
+              )
+          ) AS hasProtectedSyncHistory
+        FROM triggers AS candidate
+        WHERE julianday(candidate.created_at) <= julianday(?)
+      `).all(selection.cutoffAt, selection.cutoffAt) as Array<{
+        id: string;
+        expired: number;
+        hasPendingDelivery: number;
+        hasActiveRun: number;
+        hasProtectedSyncHistory: number;
+      }>;
+      const triggerIds = selectEngineTarRetentionIds(candidates);
+      let deleted = 0;
+      for (let offset = 0; offset < triggerIds.length; offset += 500) {
+        const batch = triggerIds.slice(offset, offset + 500);
+        const placeholders = batch.map(() => '?').join(', ');
+        this.database.prepare(`
+          DELETE FROM results
+          WHERE transaction_id IN (${placeholders})
+        `).run(...batch);
+        this.database.prepare(`
+          DELETE FROM action_delivery_attempts
+          WHERE action_id IN (
+            SELECT id
+            FROM actions
+            WHERE transaction_id IN (${placeholders})
           )
-      `;
-      const cutoff = `-${retentionDays}`;
-      this.database.prepare(
-        `DELETE FROM results WHERE transaction_id IN (${expiredTriggers})`,
-      ).run(cutoff);
-      this.database.prepare(`
-        DELETE FROM action_delivery_attempts
-        WHERE action_id IN (
-          SELECT id
-          FROM actions
-          WHERE transaction_id IN (${expiredTriggers})
-        )
-      `).run(cutoff);
-      this.database.prepare(
-        `DELETE FROM actions WHERE transaction_id IN (${expiredTriggers})`,
-      ).run(cutoff);
-      this.database.prepare(`
-        DELETE FROM sync_runs
-        WHERE trigger_id IN (${expiredTriggers})
-          AND completed_at IS NOT NULL
-      `).run(cutoff);
-      return this.database.prepare(
-        `DELETE FROM triggers WHERE id IN (${expiredTriggers})`,
-      ).run(cutoff).changes;
+        `).run(...batch);
+        this.database.prepare(`
+          DELETE FROM actions
+          WHERE transaction_id IN (${placeholders})
+        `).run(...batch);
+        this.database.prepare(`
+          DELETE FROM sync_runs
+          WHERE trigger_id IN (${placeholders})
+            AND completed_at IS NOT NULL
+        `).run(...batch);
+        deleted += this.database.prepare(`
+          DELETE FROM triggers
+          WHERE id IN (${placeholders})
+        `).run(...batch).changes;
+      }
+      return deleted;
     })();
   }
 
   public deleteExpiredSyncRecords(retentionDays: number): number {
+    return this.deleteExpiredSyncRecordsAtSelection(
+      createEngineRetentionSelection(retentionDays),
+    );
+  }
+
+  public deleteExpiredSyncRecordsAtSelection(
+    selection: EngineRetentionSelection,
+  ): number {
     return this.database.transaction(() => {
-      const cutoff = `-${retentionDays} days`;
       const hasDesiredProjections = this.database.prepare(`
         SELECT 1
         FROM sqlite_master
         WHERE type = 'table' AND name = 'desired_projections'
       `).get() !== undefined;
-      const desiredProjectionReference = hasDesiredProjections
-        ? `
-          AND NOT EXISTS (
-            SELECT 1
-            FROM desired_projections
-            WHERE desired_projections.polling_run_id = candidate.id
-          )
-        `
-        : '';
-      const expiredSnapshots = `
-        SELECT candidate.id
-        FROM polling_runs AS candidate
-        WHERE candidate.completed_at < datetime('now', ?)
-          AND candidate.status <> 'RUNNING'
-          AND EXISTS (
+      const snapshotCandidates = this.database.prepare(`
+        SELECT
+          candidate.id,
+          julianday(candidate.completed_at) < julianday(?) AS expired,
+          candidate.status = 'RUNNING' AS isRunning,
+          EXISTS (
             SELECT 1
             FROM polling_runs AS latest
             WHERE latest.system_id = candidate.system_id
@@ -4427,23 +4488,29 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                   AND latest.id > candidate.id
                 )
               )
-          )
-          AND NOT EXISTS (
+          ) AS hasNewerSuccessfulSnapshot,
+          EXISTS (
             SELECT 1
             FROM sync_runs
             INNER JOIN actions
               ON actions.transaction_id = sync_runs.trigger_id
             WHERE sync_runs.id = candidate.sync_run_id
               AND actions.status IN ('PENDING', 'PROCESSING')
-          )
-          AND NOT EXISTS (
+          ) AS hasPendingDelivery,
+          EXISTS (
+            SELECT 1
+            FROM sync_runs
+            WHERE sync_runs.id = candidate.sync_run_id
+              AND sync_runs.completed_at IS NULL
+          ) AS hasActiveRun,
+          EXISTS (
             SELECT 1
             FROM sync_logs
             WHERE sync_logs.polling_run_id = candidate.id
               AND sync_logs.reconciliation_state =
                 'PENDING_MANUAL_REVIEW'
-          )
-          AND NOT EXISTS (
+          ) AS hasOpenReview,
+          EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
             WHERE (
@@ -4456,8 +4523,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 'AWAITING_ACTIVATION',
                 'SUCCESS'
               )
-          )
-          AND NOT EXISTS (
+          ) AS hasBootstrapEvidence,
+          EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
             INNER JOIN sync_bootstrap_review_cases
@@ -4469,49 +4536,98 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
               )
               AND sync_bootstrap_review_cases.state = 'OPEN'
               AND sync_bootstrap_review_cases.snapshot_status = 'CURRENT'
-          )
-          AND NOT EXISTS (
+          ) AS hasOpenBootstrapReview,
+          EXISTS (
             SELECT 1
             FROM sync_schedules
             INNER JOIN sync_runs
               ON sync_runs.id = sync_schedules.active_run_id
             WHERE sync_runs.id = candidate.sync_run_id
-          )
-          ${desiredProjectionReference}
-      `;
-      const deletedLogs = this.database.prepare(`
-        DELETE FROM sync_logs
-        WHERE polling_run_id IN (${expiredSnapshots})
-      `).run(cutoff).changes;
-      const deletedSnapshots = this.database.prepare(`
-        DELETE FROM polling_runs
-        WHERE id IN (${expiredSnapshots})
-      `).run(cutoff).changes;
-      const deletedRuns = this.database.prepare(`
-        DELETE FROM sync_runs
-        WHERE completed_at < datetime('now', ?)
-          AND NOT EXISTS (
+          ) AS hasActiveSchedule
+          ${hasDesiredProjections ? `, EXISTS (
+            SELECT 1
+            FROM desired_projections
+            WHERE desired_projections.polling_run_id = candidate.id
+          ) AS hasDesiredProjectionReference` : `,
+          0 AS hasDesiredProjectionReference`}
+        FROM polling_runs AS candidate
+        WHERE candidate.completed_at IS NOT NULL
+          AND julianday(candidate.completed_at) <= julianday(?)
+      `).all(selection.cutoffAt, selection.cutoffAt) as Array<{
+        id: string;
+        expired: number;
+        isRunning: number;
+        hasNewerSuccessfulSnapshot: number;
+        hasPendingDelivery: number;
+        hasActiveRun: number;
+        hasOpenReview: number;
+        hasBootstrapEvidence: number;
+        hasOpenBootstrapReview: number;
+        hasActiveSchedule: number;
+        hasDesiredProjectionReference: number;
+      }>;
+      const pollingRunIds =
+        selectEngineSyncSnapshotRetentionIds(snapshotCandidates);
+      let deletedLogs = 0;
+      let deletedSnapshots = 0;
+      for (let offset = 0; offset < pollingRunIds.length; offset += 500) {
+        const batch = pollingRunIds.slice(offset, offset + 500);
+        const placeholders = batch.map(() => '?').join(', ');
+        deletedLogs += this.database.prepare(`
+          DELETE FROM sync_logs
+          WHERE polling_run_id IN (${placeholders})
+        `).run(...batch).changes;
+        deletedSnapshots += this.database.prepare(`
+          DELETE FROM polling_runs
+          WHERE id IN (${placeholders})
+        `).run(...batch).changes;
+      }
+      const runCandidates = this.database.prepare(`
+        SELECT
+          candidate.id,
+          julianday(candidate.completed_at) < julianday(?) AS expired,
+          EXISTS (
             SELECT 1
             FROM sync_schedules
-            WHERE sync_schedules.active_run_id = sync_runs.id
-          )
-          AND NOT EXISTS (
+            WHERE sync_schedules.active_run_id = candidate.id
+          ) AS hasActiveSchedule,
+          EXISTS (
             SELECT 1
             FROM polling_runs
-            WHERE polling_runs.sync_run_id = sync_runs.id
-          )
-          AND NOT EXISTS (
+            WHERE polling_runs.sync_run_id = candidate.id
+          ) AS hasSnapshot,
+          EXISTS (
             SELECT 1
             FROM actions
-            WHERE actions.transaction_id = sync_runs.trigger_id
+            WHERE actions.transaction_id = candidate.trigger_id
               AND actions.status IN ('PENDING', 'PROCESSING')
-          )
-          AND NOT EXISTS (
+          ) AS hasPendingDelivery,
+          EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
-            WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
-          )
-      `).run(cutoff).changes;
+            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+          ) AS hasBootstrapEvidence
+        FROM sync_runs AS candidate
+        WHERE candidate.completed_at IS NOT NULL
+          AND julianday(candidate.completed_at) <= julianday(?)
+      `).all(selection.cutoffAt, selection.cutoffAt) as Array<{
+        id: string;
+        expired: number;
+        hasActiveSchedule: number;
+        hasSnapshot: number;
+        hasPendingDelivery: number;
+        hasBootstrapEvidence: number;
+      }>;
+      const runIds = selectEngineSyncRunRetentionIds(runCandidates);
+      let deletedRuns = 0;
+      for (let offset = 0; offset < runIds.length; offset += 500) {
+        const batch = runIds.slice(offset, offset + 500);
+        const placeholders = batch.map(() => '?').join(', ');
+        deletedRuns += this.database.prepare(`
+          DELETE FROM sync_runs
+          WHERE id IN (${placeholders})
+        `).run(...batch).changes;
+      }
       return deletedLogs + deletedSnapshots + deletedRuns;
     })();
   }

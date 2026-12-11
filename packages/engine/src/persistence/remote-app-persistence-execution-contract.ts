@@ -16,6 +16,9 @@ import type {
   PersistDesiredProjectionInput,
 } from './engine-identity-state.js';
 import type {
+  EngineRetentionSelection,
+} from './engine-retention.js';
+import type {
   RemoteSyncPersistenceStatement,
 } from './remote-sync-persistence-statements.js';
 
@@ -98,7 +101,7 @@ export interface RemoteAppPersistenceExecution {
   ): Promise<{ rows: Row[]; affectedRows: number }>;
   deleteExpiredSyncRecords(
     host: RemoteAppPersistenceExecutionHost,
-    retentionDays: number,
+    selection: EngineRetentionSelection,
   ): Promise<number>;
   loadTriggerStatus(
     host: RemoteAppPersistenceExecutionHost,
@@ -244,6 +247,6 @@ export interface RemoteAppPersistenceExecution {
   ): Promise<void>;
   deleteExpiredRecords(
     host: RemoteAppPersistenceExecutionHost,
-    retentionDays: number,
+    selection: EngineRetentionSelection,
   ): Promise<number>;
 }
