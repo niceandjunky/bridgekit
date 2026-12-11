@@ -53,7 +53,7 @@ published and is not an extension API.
 | Connection Type | Validated selection of `sqlite`, `mysql`, `mariadb`, `postgres`, or (for external Action Delivery) `api` | Engine configuration contract |
 | Database Dialect | Canonical SQL family after normalization: `sqlite`, `mysql`, `mariadb`, or `postgres` | Engine/Baseline shared contract |
 | APP Persistence Contract | Dialect-neutral persistence facade, options, observability, and Database Session types | Engine |
-| APP Persistence Composition | Sole internal owner of APP mode and Connection Type selection, Database Session acquisition and ownership, adapter construction, composition setup, and failure cleanup | Engine |
+| APP Persistence Composition | Sole internal owner of APP mode, Connection Type, and Database Dialect selection, Database Session acquisition and ownership, adapter construction, composition setup, and failure cleanup | Engine |
 | APP Persistence Adapter | Dialect-specific validation and construction of APP persistence behavior; PostgreSQL and MySQL-family adapters do not acquire sessions | Engine |
 | SQLite internals | SQLite schema state, migrations, synchronous persistence, Sync Persistence, and asynchronous Database Session bridge | SQLite APP Persistence Adapter |
 | Baseline Database Session | Long-lived asynchronous execution with transactions, health, pooling/TLS, normalization, and close | Baseline |
@@ -66,14 +66,15 @@ Engine APP persistence owns APP SQL. Client Project repositories and migrations
 own Client-added APP schema SQL. Client Project System Drivers own external
 System SQL.
 
-APP callers select a mode and Connection Type but do not reproduce composition
-policy. Composition checks deterministic preconditions before acquisition,
-then acquires a Database Session in this order: supplied session, supplied
-session factory, or serializable session module. A successfully opened
-persistence object owns that session and closes it through its normal close
-path. If setup fails after acquisition, Composition attempts cleanup and keeps
-the setup error primary if closing also fails, retaining the cleanup failure
-as context where supported.
+APP callers supply the requested mode and Connection Type but do not select
+their implementation policy or reproduce composition. Composition alone selects
+the APP mode, Connection Type, and Database Dialect. It checks deterministic
+preconditions before acquisition, then acquires a Database Session in this
+order: supplied session, supplied session factory, or serializable session
+module. A successfully opened persistence object owns that session and closes it
+through its normal close path. If setup fails after acquisition, Composition
+attempts cleanup and keeps the setup error primary if closing also fails,
+retaining the cleanup failure as context where supported.
 
 The Engine may share the same normalized Database Adapter contract for APP and
 external databases, but their authority is different. The APP Database is the
