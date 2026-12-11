@@ -52,19 +52,14 @@ export type EngineSyncOccurrenceLifecycle =
 export type EngineSyncEvidencePolicy =
   Pick<SyncPersistenceModule, SyncEvidencePolicyMethod>;
 
-export interface SyncEngineSyncLifecycle {
-  readonly schedule: EngineSyncSchedulePolicy;
-  readonly bootstrap: EngineSyncBootstrapLifecycle;
-  readonly occurrence: EngineSyncOccurrenceLifecycle;
-  readonly evidence: EngineSyncEvidencePolicy;
-}
+export type SyncEngineSyncLifecycle =
+  EngineSyncSchedulePolicy
+  & EngineSyncBootstrapLifecycle
+  & EngineSyncOccurrenceLifecycle
+  & EngineSyncEvidencePolicy;
 
-export interface AsyncEngineSyncLifecycle {
-  readonly schedule: AsyncPersistenceModule<EngineSyncSchedulePolicy>;
-  readonly bootstrap: AsyncPersistenceModule<EngineSyncBootstrapLifecycle>;
-  readonly occurrence: AsyncPersistenceModule<EngineSyncOccurrenceLifecycle>;
-  readonly evidence: AsyncPersistenceModule<EngineSyncEvidencePolicy>;
-}
+export type AsyncEngineSyncLifecycle =
+  AsyncPersistenceModule<SyncEngineSyncLifecycle>;
 
 export interface SyncEngineSyncLifecycleAdapter {
   module(): SyncPersistenceModule;
@@ -95,17 +90,15 @@ type EngineSyncLifecycleRegisteredHost = {
 export function registerSyncEngineSyncLifecycle(
   host: object,
   adapter: SyncEngineSyncLifecycleAdapter,
-): SyncEngineSyncLifecycle {
+): void {
   registerEngineSyncLifecycle(host, { kind: 'sync', adapter });
-  return createSyncEngineSyncLifecycle(adapter);
 }
 
 export function registerAsyncEngineSyncLifecycle(
   host: object,
   adapter: AsyncEngineSyncLifecycleAdapter,
-): AsyncEngineSyncLifecycle {
+): void {
   registerEngineSyncLifecycle(host, { kind: 'async', adapter });
-  return createAsyncEngineSyncLifecycle(adapter);
 }
 
 export function getSyncEngineSyncLifecycle(
@@ -131,141 +124,13 @@ export function getAsyncEngineSyncLifecycle(
 export function createSyncEngineSyncLifecycle(
   adapter: SyncEngineSyncLifecycleAdapter,
 ): SyncEngineSyncLifecycle {
-  return {
-    schedule: {
-      inspectSyncSchedule: (input) =>
-        adapter.module().inspectSyncSchedule(input),
-      enableSyncSchedule: (input) =>
-        adapter.module().enableSyncSchedule(input),
-      disableSyncSchedule: (input) =>
-        adapter.module().disableSyncSchedule(input),
-      updateSyncScheduleRecurrence: (input) =>
-        adapter.module().updateSyncScheduleRecurrence(input),
-      requestManualSyncRun: (input) =>
-        adapter.module().requestManualSyncRun(input),
-    },
-    bootstrap: {
-      inspectBootstrap: (input) =>
-        adapter.module().inspectBootstrap(input),
-      beginBootstrap: (input) => adapter.module().beginBootstrap(input),
-      startBootstrap: (input) => adapter.module().startBootstrap(input),
-      completeBootstrap: (input) =>
-        adapter.module().completeBootstrap(input),
-      failBootstrap: (input) => adapter.module().failBootstrap(input),
-      activateBootstrap: (input) =>
-        adapter.module().activateBootstrap(input),
-      refreshBootstrap: (input) =>
-        adapter.module().refreshBootstrap(input),
-      reviewBootstrapPairing: (input) =>
-        adapter.module().reviewBootstrapPairing(input),
-      classifyBootstrapTargetOnly: (input) =>
-        adapter.module().classifyBootstrapTargetOnly(input),
-      acceptBootstrapProposals: (input) =>
-        adapter.module().acceptBootstrapProposals(input),
-    },
-    occurrence: {
-      acquirePolling: (input) => adapter.module().acquirePolling(input),
-      applyReconciliationContribution: (contribution, occurrenceId, input) =>
-        adapter.module().applyReconciliationContribution(
-          contribution,
-          occurrenceId,
-          input,
-        ),
-      applyProcessContribution: (contribution, occurrenceId, input) =>
-        adapter.module().applyProcessContribution(
-          contribution,
-          occurrenceId,
-          input,
-        ),
-      applyFinalizationContribution: (contribution, occurrenceId, input) =>
-        adapter.module().applyFinalizationContribution(
-          contribution,
-          occurrenceId,
-          input,
-        ),
-      observeDesire: (input) => adapter.module().observeDesire(input),
-      completeTriggerProcessing: (input) =>
-        adapter.module().completeTriggerProcessing(input),
-    },
-    evidence: {
-      getSyncProcessContributionEvidence: (transactionId) =>
-        adapter.module().getSyncProcessContributionEvidence(transactionId),
-      getReconciliationContributionEvidence: (reconciliationRunId) =>
-        adapter.module().getReconciliationContributionEvidence(
-          reconciliationRunId,
-        ),
-    },
-  };
+  return adapter.module();
 }
 
 export function createAsyncEngineSyncLifecycle(
   adapter: AsyncEngineSyncLifecycleAdapter,
 ): AsyncEngineSyncLifecycle {
-  return {
-    schedule: {
-      inspectSyncSchedule: (input) =>
-        adapter.module().inspectSyncSchedule(input),
-      enableSyncSchedule: (input) =>
-        adapter.module().enableSyncSchedule(input),
-      disableSyncSchedule: (input) =>
-        adapter.module().disableSyncSchedule(input),
-      updateSyncScheduleRecurrence: (input) =>
-        adapter.module().updateSyncScheduleRecurrence(input),
-      requestManualSyncRun: (input) =>
-        adapter.module().requestManualSyncRun(input),
-    },
-    bootstrap: {
-      inspectBootstrap: (input) =>
-        adapter.module().inspectBootstrap(input),
-      beginBootstrap: (input) => adapter.module().beginBootstrap(input),
-      startBootstrap: (input) => adapter.module().startBootstrap(input),
-      completeBootstrap: (input) =>
-        adapter.module().completeBootstrap(input),
-      failBootstrap: (input) => adapter.module().failBootstrap(input),
-      activateBootstrap: (input) =>
-        adapter.module().activateBootstrap(input),
-      refreshBootstrap: (input) =>
-        adapter.module().refreshBootstrap(input),
-      reviewBootstrapPairing: (input) =>
-        adapter.module().reviewBootstrapPairing(input),
-      classifyBootstrapTargetOnly: (input) =>
-        adapter.module().classifyBootstrapTargetOnly(input),
-      acceptBootstrapProposals: (input) =>
-        adapter.module().acceptBootstrapProposals(input),
-    },
-    occurrence: {
-      acquirePolling: (input) => adapter.module().acquirePolling(input),
-      applyReconciliationContribution: (contribution, occurrenceId, input) =>
-        adapter.module().applyReconciliationContribution(
-          contribution,
-          occurrenceId,
-          input,
-        ),
-      applyProcessContribution: (contribution, occurrenceId, input) =>
-        adapter.module().applyProcessContribution(
-          contribution,
-          occurrenceId,
-          input,
-        ),
-      applyFinalizationContribution: (contribution, occurrenceId, input) =>
-        adapter.module().applyFinalizationContribution(
-          contribution,
-          occurrenceId,
-          input,
-        ),
-      observeDesire: (input) => adapter.module().observeDesire(input),
-      completeTriggerProcessing: (input) =>
-        adapter.module().completeTriggerProcessing(input),
-    },
-    evidence: {
-      getSyncProcessContributionEvidence: (transactionId) =>
-        adapter.module().getSyncProcessContributionEvidence(transactionId),
-      getReconciliationContributionEvidence: (reconciliationRunId) =>
-        adapter.module().getReconciliationContributionEvidence(
-          reconciliationRunId,
-        ),
-    },
-  };
+  return adapter.module();
 }
 
 function registerEngineSyncLifecycle(

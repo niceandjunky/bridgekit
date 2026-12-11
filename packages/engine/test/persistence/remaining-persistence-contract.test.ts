@@ -204,7 +204,7 @@ describe('Engine Sync lifecycle persistence contract', () => {
           '2030-01-01T00:00:00.000Z',
         ]);
 
-        const initial = await lifecycle.schedule.inspectSyncSchedule({
+        const initial = await lifecycle.inspectSyncSchedule({
           processName,
           now: new Date('2026-01-01T00:00:00.000Z'),
         });
@@ -218,7 +218,7 @@ describe('Engine Sync lifecycle persistence contract', () => {
           },
         });
 
-        const enabled = await lifecycle.schedule.enableSyncSchedule({
+        const enabled = await lifecycle.enableSyncSchedule({
           processName,
           now: new Date('2026-01-01T00:00:00.000Z'),
         });
@@ -226,7 +226,7 @@ describe('Engine Sync lifecycle persistence contract', () => {
         expect(enabled.revision).toBe('1');
 
         const occurrence =
-          await lifecycle.schedule.requestManualSyncRun({
+          await lifecycle.requestManualSyncRun({
             processName,
             requestedAt: new Date('2026-01-01T00:30:00.000Z'),
           });
@@ -237,12 +237,12 @@ describe('Engine Sync lifecycle persistence contract', () => {
           scheduledOccurrenceAt: '2026-01-01T00:30:00.000Z',
         });
 
-        const disabled = await lifecycle.schedule.disableSyncSchedule({
+        const disabled = await lifecycle.disableSyncSchedule({
           processName,
         });
         expect(disabled.revision).toBe('2');
         await expect(
-          lifecycle.schedule.updateSyncScheduleRecurrence({
+          lifecycle.updateSyncScheduleRecurrence({
             processName,
             expectedRevision: initial.revision,
             recurrence: {
@@ -255,7 +255,7 @@ describe('Engine Sync lifecycle persistence contract', () => {
         ).rejects.toMatchObject({ code: 'STALE_REVISION' });
 
         const bootstrapRunId = `contract-bootstrap-${suffix}`;
-        const begun = await lifecycle.bootstrap.beginBootstrap({
+        const begun = await lifecycle.beginBootstrap({
           bootstrapRunId,
           processName,
           sourceSystemId,
@@ -272,7 +272,7 @@ describe('Engine Sync lifecycle persistence contract', () => {
           },
         });
 
-        const completed = await lifecycle.bootstrap.completeBootstrap({
+        const completed = await lifecycle.completeBootstrap({
           processName,
           bootstrapRunId,
           expectedRevision: begun.revision,
@@ -300,7 +300,7 @@ describe('Engine Sync lifecycle persistence contract', () => {
           phase: 'AWAITING_ACTIVATION',
         });
         expect(completed.revision).not.toBe(begun.revision);
-        await expect(lifecycle.bootstrap.failBootstrap({
+        await expect(lifecycle.failBootstrap({
           processName,
           bootstrapRunId,
           expectedRevision: begun.revision,
@@ -326,7 +326,7 @@ describe('Engine Sync lifecycle persistence contract', () => {
           }),
         ]);
         await expect(
-          lifecycle.evidence.getSyncProcessContributionEvidence(
+          lifecycle.getSyncProcessContributionEvidence(
             processTriggerId,
           ),
         ).resolves.toEqual({
@@ -355,7 +355,7 @@ describe('Engine Sync lifecycle persistence contract', () => {
           testCase.driver === 'postgres' ? true : 1,
         ]);
         await expect(
-          lifecycle.evidence.getReconciliationContributionEvidence(
+          lifecycle.getReconciliationContributionEvidence(
             reconciliationRunId,
           ),
         ).resolves.toEqual({

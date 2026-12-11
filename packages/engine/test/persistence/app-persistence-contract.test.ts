@@ -148,7 +148,7 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
           'contract-internal',
           'contract-system',
         )).toBe('contract-external');
-        expect(lifecycle.schedule.requestManualSyncRun({
+        expect(lifecycle.requestManualSyncRun({
           processName: 'missing-contract-schedule',
         })).toEqual({
           accepted: false,
