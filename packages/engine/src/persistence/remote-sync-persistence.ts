@@ -67,7 +67,7 @@ import {
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
 import {
-  planEngineMappingReplacement,
+  executeEngineMappingReplacement,
   selectEngineSupersededMappingIds,
   updateAsyncEngineDesiredProjection,
 } from './engine-identity-state.js';
@@ -2013,7 +2013,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       await this.beginReconciliation(plan.beginReconciliation);
     }
     try {
-      return await this.transaction(async () => {
+      return await this.transaction(async (database) => {
         if (plan.finalizeDesiredAbsence !== undefined) {
           await this.finalizeDesiredAbsence(plan.finalizeDesiredAbsence);
         }
@@ -2025,6 +2025,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             while (!step.done) {
               const effectResult = await this.applyContributionEffect(
                 step.value,
+                database,
               );
               step = await execution.next(effectResult);
             }
@@ -2134,6 +2135,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
 
   private async applyContributionEffect(
     effect: SyncPersistenceContributionEffect,
+    database: SyncDatabase,
   ): Promise<
     | SyncPersistenceOccurrenceResult
     | SyncPersistenceDesireObservationResult
@@ -2171,7 +2173,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       case 'replaceReconciliationMapping':
         await this.replaceMapping(
-          this.#database,
+          database,
           effect.entityId,
           effect.internalId,
           effect.log.system_id,
@@ -2208,7 +2210,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       case 'replaceMapping':
         await this.replaceMapping(
-          this.#database,
+          database,
           effect.entityId,
           effect.internalId,
           effect.systemId,
@@ -2509,44 +2511,76 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     systemId: string,
     externalId: string,
   ): Promise<void> {
-    const activeMappings = await selectAll<{
-      id: string;
-      internal_id: string;
-      external_id: string;
-    }>(
-      database,
-      remoteSyncStatements.selectActiveMappingsForReplacement,
-      [entityId, systemId, internalId, externalId],
-    );
-    const replacement = planEngineMappingReplacement({
+    await executeEngineMappingReplacement({
       entityId,
       internalId,
       systemId,
       externalId,
-    }, activeMappings.map((mapping) => ({
-      id: mapping.id,
-      internalId: mapping.internal_id,
-      externalId: mapping.external_id,
-    })));
-    if (replacement === undefined) return;
-    for (const mapping of replacement.archive) {
-      await execute(database, remoteSyncStatements.updateMappingsSetStateById, [
-        mapping.id,
-      ]);
-    }
-    if (replacement.mapping === undefined) return;
-    const inactive = await selectOne<{ id: string }>(
-      database,
-      remoteSyncStatements.selectInactiveMappingForReplacement,
-      [entityId, systemId, internalId, externalId],
-    );
-    if (inactive !== undefined) {
-      await execute(database, remoteSyncStatements.reactivateMappingById, [
-        inactive.id,
-      ]);
-      return;
-    }
-    await execute(database, remoteSyncStatements.upsertMappedIdentity, [randomUUID(), entityId, systemId, internalId, externalId]);
+    }, {
+      mode: 'async',
+      transaction: (operation) => operation({
+        loadActiveMappings: async (input) => {
+          const rows = await selectAll<{
+            id: string;
+            internal_id: string;
+            external_id: string;
+          }>(
+            database,
+            remoteSyncStatements.selectActiveMappingsForReplacement,
+            [
+              input.entityId,
+              input.systemId,
+              input.internalId,
+              input.externalId,
+            ],
+          );
+          return rows.map((row) => ({
+            id: row.id,
+            internalId: row.internal_id,
+            externalId: row.external_id,
+          }));
+        },
+        archiveMappings: async (mappingIds) => {
+          for (const mappingId of mappingIds) {
+            await execute(
+              database,
+              remoteSyncStatements.updateMappingsSetStateById,
+              [mappingId],
+            );
+          }
+        },
+        loadInactiveMapping: (input) => selectOne<{ id: string }>(
+          database,
+          remoteSyncStatements.selectInactiveMappingForReplacement,
+          [
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ],
+        ),
+        reactivateMapping: async (mappingId) => {
+          await execute(
+            database,
+            remoteSyncStatements.reactivateMappingById,
+            [mappingId],
+          );
+        },
+        insertMapping: async (mapping) => {
+          await execute(
+            database,
+            remoteSyncStatements.upsertMappedIdentity,
+            [
+              randomUUID(),
+              mapping.entityId,
+              mapping.systemId,
+              mapping.internalId,
+              mapping.externalId,
+            ],
+          );
+        },
+      }),
+    });
   }
 
   private async upsertDesiredProjection(

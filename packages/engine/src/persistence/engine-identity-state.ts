@@ -94,6 +94,106 @@ export interface EngineMappingReplacement<
   readonly mapping: ReplaceMappingInput | undefined;
 }
 
+export interface EngineStoredActiveMapping extends EngineActiveMapping {
+  readonly id: string;
+}
+
+interface EngineStoredInactiveMapping {
+  readonly id: string;
+}
+
+export type EngineMappingArchivalInput =
+  | ArchiveMappingInput
+  | ArchiveMappingByExternalIdInput;
+
+type EngineMappingPersistenceMode = 'sync' | 'async';
+
+type EngineMappingPersistenceResult<
+  Mode extends EngineMappingPersistenceMode,
+  Result,
+> = Mode extends 'async' ? Promise<Result> : Result;
+
+export interface EngineMappingPersistenceTransactionEffects<
+  Mode extends EngineMappingPersistenceMode,
+> {
+  loadActiveMappings(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceResult<
+    Mode,
+    readonly EngineStoredActiveMapping[]
+  >;
+  loadActiveMappingsForArchival?(
+    input: EngineMappingArchivalInput,
+  ): EngineMappingPersistenceResult<
+    Mode,
+    readonly EngineStoredActiveMapping[]
+  >;
+  archiveMappings(
+    mappingIds: readonly string[],
+  ): EngineMappingPersistenceResult<Mode, void>;
+  loadInactiveMapping(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceResult<
+    Mode,
+    EngineStoredInactiveMapping | undefined
+  >;
+  reactivateMapping(
+    mappingId: string,
+  ): EngineMappingPersistenceResult<Mode, void>;
+  insertMapping(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceResult<Mode, void>;
+}
+
+export interface SyncEngineMappingPersistenceEffects {
+  readonly mode: 'sync';
+  transaction(
+    operation: (
+      transaction: EngineMappingPersistenceTransactionEffects<'sync'>,
+    ) => void,
+  ): void;
+}
+
+export interface AsyncEngineMappingPersistenceEffects {
+  readonly mode: 'async';
+  transaction(
+    operation: (
+      transaction: EngineMappingPersistenceTransactionEffects<'async'>,
+    ) => Promise<void>,
+  ): Promise<void>;
+}
+
+type EngineMappingPersistenceMaybePromise<Result> =
+  | Result
+  | Promise<Result>;
+
+interface EngineMappingPersistenceSequenceEffects {
+  loadActiveMappings(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceMaybePromise<
+    readonly EngineStoredActiveMapping[]
+  >;
+  loadActiveMappingsForArchival?(
+    input: EngineMappingArchivalInput,
+  ): EngineMappingPersistenceMaybePromise<
+    readonly EngineStoredActiveMapping[]
+  >;
+  archiveMappings(
+    mappingIds: readonly string[],
+  ): EngineMappingPersistenceMaybePromise<void>;
+  loadInactiveMapping(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceMaybePromise<
+    EngineStoredInactiveMapping | undefined
+  >;
+  reactivateMapping(
+    mappingId: string,
+  ): EngineMappingPersistenceMaybePromise<void>;
+  insertMapping(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceMaybePromise<void>;
+}
+
 export function planEngineMappingReplacement<
   Mapping extends EngineActiveMapping,
 >(
@@ -111,6 +211,127 @@ export function planEngineMappingReplacement<
   return {
     archive,
     mapping: matching === undefined ? input : undefined,
+  }
+}
+
+export function executeEngineMappingReplacement(
+  input: ReplaceMappingInput,
+  effects: SyncEngineMappingPersistenceEffects,
+): void;
+export function executeEngineMappingReplacement(
+  input: ReplaceMappingInput,
+  effects: AsyncEngineMappingPersistenceEffects,
+): Promise<void>;
+export function executeEngineMappingReplacement(
+  input: ReplaceMappingInput,
+  effects:
+    | SyncEngineMappingPersistenceEffects
+    | AsyncEngineMappingPersistenceEffects,
+): void | Promise<void> {
+  if (effects.mode === 'sync') {
+    return effects.transaction((transaction) => {
+      assertSyncEngineMappingPersistenceResult(
+        executeEngineMappingReplacementSequence(input, transaction),
+      );
+    });
+  }
+  return effects.transaction(async (transaction) => {
+    await executeEngineMappingReplacementSequence(input, transaction);
+  });
+}
+
+export function executeEngineMappingArchival(
+  input: EngineMappingArchivalInput,
+  effects: SyncEngineMappingPersistenceEffects,
+): void;
+export function executeEngineMappingArchival(
+  input: EngineMappingArchivalInput,
+  effects: AsyncEngineMappingPersistenceEffects,
+): Promise<void>;
+export function executeEngineMappingArchival(
+  input: EngineMappingArchivalInput,
+  effects:
+    | SyncEngineMappingPersistenceEffects
+    | AsyncEngineMappingPersistenceEffects,
+): void | Promise<void> {
+  if (effects.mode === 'sync') {
+    return effects.transaction((transaction) => {
+      assertSyncEngineMappingPersistenceResult(
+        executeEngineMappingArchivalSequence(input, transaction),
+      );
+    });
+  }
+  return effects.transaction(async (transaction) => {
+    await executeEngineMappingArchivalSequence(input, transaction);
+  });
+}
+
+function executeEngineMappingReplacementSequence(
+  input: ReplaceMappingInput,
+  transaction: EngineMappingPersistenceSequenceEffects,
+): EngineMappingPersistenceMaybePromise<void> {
+  return continueEngineMappingPersistence(
+    transaction.loadActiveMappings(input),
+    (active) => {
+      const replacement = planEngineMappingReplacement(input, active);
+      if (replacement === undefined) return;
+      return continueEngineMappingPersistence(
+        replacement.archive.length === 0
+          ? undefined
+          : transaction.archiveMappings(
+              replacement.archive.map(({ id }) => id),
+            ),
+        () => {
+          const mapping = replacement.mapping;
+          if (mapping === undefined) return;
+          return continueEngineMappingPersistence(
+            transaction.loadInactiveMapping(mapping),
+            (inactive) => inactive === undefined
+              ? transaction.insertMapping(mapping)
+              : transaction.reactivateMapping(inactive.id),
+          );
+        },
+      );
+    },
+  );
+}
+
+function executeEngineMappingArchivalSequence(
+  input: EngineMappingArchivalInput,
+  transaction: EngineMappingPersistenceSequenceEffects,
+): EngineMappingPersistenceMaybePromise<void> {
+  const loadActiveMappings = transaction.loadActiveMappingsForArchival;
+  if (loadActiveMappings === undefined) {
+    throw new Error(
+      'Engine Mapping persistence effects do not support archival',
+    );
+  }
+  return continueEngineMappingPersistence(
+    loadActiveMappings(input),
+    (active) => {
+      if (active.length === 0) return;
+      return transaction.archiveMappings(active.map(({ id }) => id));
+    },
+  );
+}
+
+function continueEngineMappingPersistence<Result, Next>(
+  value: EngineMappingPersistenceMaybePromise<Result>,
+  next: (result: Result) => EngineMappingPersistenceMaybePromise<Next>,
+): EngineMappingPersistenceMaybePromise<Next> {
+  if (value instanceof Promise) {
+    return value.then(next);
+  }
+  return next(value);
+}
+
+function assertSyncEngineMappingPersistenceResult(
+  result: EngineMappingPersistenceMaybePromise<void>,
+): void {
+  if (result instanceof Promise) {
+    throw new Error(
+      'Synchronous Engine Mapping effects returned a Promise',
+    );
   }
 }
 

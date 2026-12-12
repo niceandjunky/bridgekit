@@ -14,6 +14,7 @@ import type {
 import type {
   RemoteAppPersistenceDialect,
   RemoteAppPersistenceExecution,
+  RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution-contract.js';
 import {
   normalizeRemotePendingAction,
@@ -31,7 +32,9 @@ import {
   migrateMysqlAppSchemaInTransaction,
 } from './migrations/mysql-schema.js';
 import {
-  planEngineMappingReplacement,
+  executeEngineMappingArchival,
+  executeEngineMappingReplacement,
+  type AsyncEngineMappingPersistenceEffects,
 } from './engine-identity-state.js';
 import {
   selectEngineTarRetentionIds,
@@ -512,73 +515,10 @@ export function createMysqlAppPersistenceExecution(
       host,
       input,
     ) {
-      const {
-        entityId,
-        internalId,
-        systemId,
-        externalId,
-      } = input;
-      await host.transaction(async (database) => {
-        const active = (await mysqlExecute<{
-          id: string;
-          internalId: string;
-          externalId: string;
-        }>(database, `
-          SELECT id, internal_id AS internalId, external_id AS externalId
-          FROM mappings
-          WHERE entity_id = ?
-            AND system_id = ?
-            AND (internal_id = ? OR external_id = ?)
-            AND state = 'MAPPED'
-          FOR UPDATE
-        `, [entityId, systemId, internalId, externalId])).rows;
-        const replacement = planEngineMappingReplacement({
-          entityId,
-          internalId,
-          systemId,
-          externalId,
-        }, active);
-        if (replacement === undefined) {
-          return;
-        }
-        for (const mapping of replacement.archive) {
-          await mysqlExecute(database, `
-            UPDATE mappings
-            SET
-              state = 'ARCHIVED',
-              updated_at = CURRENT_TIMESTAMP,
-              archived_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-          `, [mapping.id]);
-        }
-        if (replacement.mapping === undefined) return;
-        const inactive = (await mysqlExecute<{ id: string }>(database, `
-          SELECT id
-          FROM mappings
-          WHERE entity_id = ?
-            AND system_id = ?
-            AND internal_id = ?
-            AND external_id = ?
-            AND state <> 'MAPPED'
-          LIMIT 1
-          FOR UPDATE
-        `, [entityId, systemId, internalId, externalId])).rows[0];
-        if (inactive !== undefined) {
-          await mysqlExecute(database, `
-            UPDATE mappings
-            SET state = 'MAPPED',
-                updated_at = CURRENT_TIMESTAMP,
-                archived_at = NULL
-            WHERE id = ?
-          `, [inactive.id]);
-          return;
-        }
-        await mysqlExecute(database, `
-          INSERT INTO mappings (
-            id, entity_id, system_id, internal_id, external_id, state
-          ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-        `, [randomUUID(), entityId, systemId, internalId, externalId]);
-      });
+      await executeEngineMappingReplacement(
+        input,
+        mysqlMappingPersistenceEffects(host),
+      );
     },
 
     async persistDeliveredProjection(
@@ -701,36 +641,20 @@ export function createMysqlAppPersistenceExecution(
       host,
       input,
     ) {
-      const { entityId, internalId, systemId } = input;
-      await mysqlExecute(host.database, `
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP,
-          archived_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ?
-          AND system_id = ?
-          AND internal_id = ?
-          AND state = 'MAPPED'
-      `, [entityId, systemId, internalId]);
+      await executeEngineMappingArchival(
+        input,
+        mysqlMappingPersistenceEffects(host),
+      );
     },
 
     async archiveMappingByExternalId(
       host,
       input,
     ) {
-      const { entityId, systemId, externalId } = input;
-      await mysqlExecute(host.database, `
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP,
-          archived_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ?
-          AND system_id = ?
-          AND external_id = ?
-          AND state = 'MAPPED'
-      `, [entityId, systemId, externalId]);
+      await executeEngineMappingArchival(
+        input,
+        mysqlMappingPersistenceEffects(host),
+      );
     },
 
     async deleteExpiredRecords(host, selection) {
@@ -1077,6 +1001,109 @@ async function insertResult(
     message,
     `${transactionId}#${actionIndex}#result`,
   ]);
+}
+
+function mysqlMappingPersistenceEffects(
+  host: RemoteAppPersistenceExecutionHost,
+): AsyncEngineMappingPersistenceEffects {
+  return {
+    mode: 'async',
+    transaction: (operation) => host.transaction((database) =>
+      operation({
+        loadActiveMappings: async (input) => {
+          return (await mysqlExecute<{
+            id: string;
+            internalId: string;
+            externalId: string;
+          }>(database, `
+            SELECT id, internal_id AS internalId, external_id AS externalId
+            FROM mappings
+            WHERE entity_id = ?
+              AND system_id = ?
+              AND (internal_id = ? OR external_id = ?)
+              AND state = 'MAPPED'
+            FOR UPDATE
+          `, [
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ])).rows;
+        },
+        loadActiveMappingsForArchival: async (input) => {
+          const byCanonicalReference = 'internalId' in input;
+          return (await mysqlExecute<{
+            id: string;
+            internalId: string;
+            externalId: string;
+          }>(database, `
+            SELECT id, internal_id AS internalId, external_id AS externalId
+            FROM mappings
+            WHERE entity_id = ?
+              AND system_id = ?
+              AND ${byCanonicalReference ? 'internal_id' : 'external_id'} = ?
+              AND state = 'MAPPED'
+            FOR UPDATE
+          `, [
+            input.entityId,
+            input.systemId,
+            byCanonicalReference ? input.internalId : input.externalId,
+          ])).rows;
+        },
+        archiveMappings: async (mappingIds) => {
+          for (const mappingId of mappingIds) {
+            await mysqlExecute(database, `
+              UPDATE mappings
+              SET
+                state = 'ARCHIVED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = CURRENT_TIMESTAMP
+              WHERE id = ?
+            `, [mappingId]);
+          }
+        },
+        loadInactiveMapping: async (input) => {
+          return (await mysqlExecute<{ id: string }>(database, `
+            SELECT id
+            FROM mappings
+            WHERE entity_id = ?
+              AND system_id = ?
+              AND internal_id = ?
+              AND external_id = ?
+              AND state <> 'MAPPED'
+            LIMIT 1
+            FOR UPDATE
+          `, [
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ])).rows[0];
+        },
+        reactivateMapping: async (mappingId) => {
+          await mysqlExecute(database, `
+            UPDATE mappings
+            SET state = 'MAPPED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = NULL
+            WHERE id = ?
+          `, [mappingId]);
+        },
+        insertMapping: async (input) => {
+          await mysqlExecute(database, `
+            INSERT INTO mappings (
+              id, entity_id, system_id, internal_id, external_id, state
+            ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
+          `, [
+            randomUUID(),
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ]);
+        },
+      })),
+  };
 }
 
 function mysqlExecute<

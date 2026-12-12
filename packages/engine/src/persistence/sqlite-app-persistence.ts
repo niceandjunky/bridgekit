@@ -174,16 +174,19 @@ import type {
 import {
   createAsyncEngineIdentityPersistenceEffects,
   createSyncEngineIdentityPersistenceEffects,
+  executeEngineMappingArchival,
+  executeEngineMappingReplacement,
   getSyncEngineIdentityState,
-  planEngineMappingReplacement,
   registerAsyncEngineIdentityState,
   registerSyncEngineIdentityState,
   selectEngineSupersededMappingIds,
 } from './engine-identity-state.js';
 import type {
+  AsyncEngineMappingPersistenceEffects,
   EngineDesiredProjectionState,
   PersistDeliveredProjectionInput,
   PersistDesiredProjectionInput,
+  SyncEngineMappingPersistenceEffects,
 } from './engine-identity-state.js';
 import {
   assertEngineReconciliationContributionEvidence,
@@ -3428,6 +3431,16 @@ implements AsyncAppPersistenceTransaction {
     targetSystem: string,
     externalId: string,
   ): Promise<void> {
+    if (this.transactionDatabase !== undefined) {
+      return executeEngineMappingReplacement({
+        entityId,
+        internalId,
+        systemId: targetSystem,
+        externalId,
+      }, sqliteAsyncMappingPersistenceEffects(
+        this.transactionDatabase,
+      ));
+    }
     return asyncPersistenceOperation(() =>
       this.persistence.replaceMapping(
         entityId,
@@ -3463,6 +3476,15 @@ implements AsyncAppPersistenceTransaction {
     internalId: string,
     targetSystem: string,
   ): Promise<void> {
+    if (this.transactionDatabase !== undefined) {
+      return executeEngineMappingArchival({
+        entityId,
+        internalId,
+        systemId: targetSystem,
+      }, sqliteAsyncMappingPersistenceEffects(
+        this.transactionDatabase,
+      ));
+    }
     return asyncPersistenceOperation(() =>
       this.persistence.archiveMapping(
         entityId,
@@ -3476,6 +3498,15 @@ implements AsyncAppPersistenceTransaction {
     targetSystem: string,
     externalId: string,
   ): Promise<void> {
+    if (this.transactionDatabase !== undefined) {
+      return executeEngineMappingArchival({
+        entityId,
+        systemId: targetSystem,
+        externalId,
+      }, sqliteAsyncMappingPersistenceEffects(
+        this.transactionDatabase,
+      ));
+    }
     return asyncPersistenceOperation(() =>
       this.persistence.archiveMappingByExternalId(
         entityId,
@@ -3643,6 +3674,217 @@ function isDatabaseConnection(
     'exec' in persistence &&
     typeof persistence.exec === 'function'
   );
+}
+
+function sqliteSyncMappingPersistenceEffects(
+  database: DatabaseConnection,
+): SyncEngineMappingPersistenceEffects {
+  return {
+    mode: 'sync',
+    transaction: (operation) => database.transaction(() => {
+      operation({
+        loadActiveMappings: (input) => {
+          return database.prepare(`
+            SELECT id, internal_id AS internalId, external_id AS externalId
+            FROM mappings
+            WHERE entity_id = ?
+              AND system_id = ?
+              AND (internal_id = ? OR external_id = ?)
+              AND state = 'MAPPED'
+          `).all(
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ) as Array<{
+            id: string;
+            internalId: string;
+            externalId: string;
+          }>;
+        },
+        loadActiveMappingsForArchival: (input) => {
+          const byCanonicalReference = 'internalId' in input;
+          return database.prepare(`
+            SELECT id, internal_id AS internalId, external_id AS externalId
+            FROM mappings
+            WHERE entity_id = ?
+              AND system_id = ?
+              AND ${byCanonicalReference ? 'internal_id' : 'external_id'} = ?
+              AND state = 'MAPPED'
+          `).all(
+            input.entityId,
+            input.systemId,
+            byCanonicalReference ? input.internalId : input.externalId,
+          ) as Array<{
+            id: string;
+            internalId: string;
+            externalId: string;
+          }>;
+        },
+        archiveMappings: (mappingIds) => {
+          const archive = database.prepare(`
+            UPDATE mappings
+            SET
+              state = 'ARCHIVED',
+              updated_at = CURRENT_TIMESTAMP,
+              archived_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `);
+          for (const mappingId of mappingIds) {
+            archive.run(mappingId);
+          }
+        },
+        loadInactiveMapping: (input) => {
+          return database.prepare(`
+            SELECT id
+            FROM mappings
+            WHERE entity_id = ?
+              AND system_id = ?
+              AND internal_id = ?
+              AND external_id = ?
+              AND state <> 'MAPPED'
+            LIMIT 1
+          `).get(
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ) as { id: string } | undefined;
+        },
+        reactivateMapping: (mappingId) => {
+          database.prepare(`
+            UPDATE mappings
+            SET state = 'MAPPED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = NULL
+            WHERE id = ?
+          `).run(mappingId);
+        },
+        insertMapping: (input) => {
+          database.prepare(`
+            INSERT INTO mappings (
+              id, entity_id, system_id, internal_id, external_id, state
+            ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
+          `).run(
+            randomUUID(),
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          );
+        },
+      });
+    })(),
+  };
+}
+
+function sqliteAsyncMappingPersistenceEffects(
+  database: AsyncEntityPersistenceDatabase,
+): AsyncEngineMappingPersistenceEffects {
+  return {
+    mode: 'async',
+    transaction: (operation) => operation({
+      loadActiveMappings: async (input) => {
+        const rows = (await database.execute<{
+          id: string;
+          internal_id: string;
+          external_id: string;
+        }>(`
+          SELECT id, internal_id, external_id
+          FROM mappings
+          WHERE entity_id = ?
+            AND system_id = ?
+            AND (internal_id = ? OR external_id = ?)
+            AND state = 'MAPPED'
+        `, [
+          input.entityId,
+          input.systemId,
+          input.internalId,
+          input.externalId,
+        ])).rows;
+        return rows.map((row) => ({
+          id: row.id,
+          internalId: row.internal_id,
+          externalId: row.external_id,
+        }));
+      },
+      loadActiveMappingsForArchival: async (input) => {
+        const byCanonicalReference = 'internalId' in input;
+        const rows = (await database.execute<{
+          id: string;
+          internal_id: string;
+          external_id: string;
+        }>(`
+          SELECT id, internal_id, external_id
+          FROM mappings
+          WHERE entity_id = ?
+            AND system_id = ?
+            AND ${byCanonicalReference ? 'internal_id' : 'external_id'} = ?
+            AND state = 'MAPPED'
+        `, [
+          input.entityId,
+          input.systemId,
+          byCanonicalReference ? input.internalId : input.externalId,
+        ])).rows;
+        return rows.map((row) => ({
+          id: row.id,
+          internalId: row.internal_id,
+          externalId: row.external_id,
+        }));
+      },
+      archiveMappings: async (mappingIds) => {
+        for (const mappingId of mappingIds) {
+          await database.execute(`
+            UPDATE mappings
+            SET
+              state = 'ARCHIVED',
+              updated_at = CURRENT_TIMESTAMP,
+              archived_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `, [mappingId]);
+        }
+      },
+      loadInactiveMapping: async (input) => {
+        return (await database.execute<{ id: string }>(`
+          SELECT id
+          FROM mappings
+          WHERE entity_id = ?
+            AND system_id = ?
+            AND internal_id = ?
+            AND external_id = ?
+            AND state <> 'MAPPED'
+          LIMIT 1
+        `, [
+          input.entityId,
+          input.systemId,
+          input.internalId,
+          input.externalId,
+        ])).rows[0];
+      },
+      reactivateMapping: async (mappingId) => {
+        await database.execute(`
+          UPDATE mappings
+          SET state = 'MAPPED',
+              updated_at = CURRENT_TIMESTAMP,
+              archived_at = NULL
+          WHERE id = ?
+        `, [mappingId]);
+      },
+      insertMapping: async (input) => {
+        await database.execute(`
+          INSERT INTO mappings (
+            id, entity_id, system_id, internal_id, external_id, state
+          ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
+        `, [
+          randomUUID(),
+          input.entityId,
+          input.systemId,
+          input.internalId,
+          input.externalId,
+        ]);
+      },
+    }),
+  };
 }
 
 class SqliteAsyncAppPersistenceSession
@@ -4127,70 +4369,12 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     targetSystem: string,
     externalId: string,
   ): void {
-    return this.database.transaction(() => {
-      const activeMappings = this.database.prepare(`
-        SELECT id, internal_id AS internalId, external_id AS externalId
-        FROM mappings
-        WHERE entity_id = ?
-          AND system_id = ?
-          AND (internal_id = ? OR external_id = ?)
-          AND state = 'MAPPED'
-      `).all(entityId, targetSystem, internalId, externalId) as Array<{
-        id: string;
-        internalId: string;
-        externalId: string;
-      }>;
-      const replacement = planEngineMappingReplacement({
+    executeEngineMappingReplacement({
         entityId,
         internalId,
         systemId: targetSystem,
         externalId,
-      }, activeMappings);
-      if (replacement === undefined) {
-        return;
-      }
-      if (replacement.archive.length > 0) {
-        const archive = this.database.prepare(`
-          UPDATE mappings
-          SET
-            state = 'ARCHIVED',
-            updated_at = CURRENT_TIMESTAMP,
-            archived_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `);
-        for (const active of replacement.archive) {
-          archive.run(active.id);
-        }
-      }
-      if (replacement.mapping === undefined) return;
-      const inactive = this.database.prepare(`
-        SELECT id
-        FROM mappings
-        WHERE entity_id = ?
-          AND system_id = ?
-          AND internal_id = ?
-          AND external_id = ?
-          AND state <> 'MAPPED'
-        LIMIT 1
-      `).get(entityId, targetSystem, internalId, externalId) as {
-        id: string;
-      } | undefined;
-      if (inactive !== undefined) {
-        this.database.prepare(`
-          UPDATE mappings
-          SET state = 'MAPPED',
-              updated_at = CURRENT_TIMESTAMP,
-              archived_at = NULL
-          WHERE id = ?
-        `).run(inactive.id);
-        return;
-      }
-      this.database.prepare(`
-        INSERT INTO mappings (
-          id, entity_id, system_id, internal_id, external_id, state
-        ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-      `).run(randomUUID(), entityId, targetSystem, internalId, externalId);
-    })();
+      }, sqliteSyncMappingPersistenceEffects(this.database));
   }
 
   public archiveMapping(
@@ -4198,17 +4382,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     internalId: string,
     targetSystem: string,
   ): void {
-    this.database.prepare(`
-      UPDATE mappings
-      SET
-        state = 'ARCHIVED',
-        updated_at = CURRENT_TIMESTAMP,
-        archived_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ?
-        AND system_id = ?
-        AND internal_id = ?
-        AND state = 'MAPPED'
-    `).run(entityId, targetSystem, internalId);
+    executeEngineMappingArchival({
+      entityId,
+      internalId,
+      systemId: targetSystem,
+    }, sqliteSyncMappingPersistenceEffects(this.database));
   }
 
   public archiveMappingByExternalId(
@@ -4216,17 +4394,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     targetSystem: string,
     externalId: string,
   ): void {
-    this.database.prepare(`
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP,
-          archived_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ?
-          AND system_id = ?
-          AND external_id = ?
-          AND state = 'MAPPED'
-    `).run(entityId, targetSystem, externalId);
+    executeEngineMappingArchival({
+      entityId,
+      systemId: targetSystem,
+      externalId,
+    }, sqliteSyncMappingPersistenceEffects(this.database));
   }
 
   public claimWebhookDeduplication(

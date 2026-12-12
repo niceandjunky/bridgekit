@@ -32,7 +32,9 @@ import {
   migratePostgresAppSchemaInTransaction,
 } from './migrations/postgres-schema.js';
 import {
-  planEngineMappingReplacement,
+  executeEngineMappingArchival,
+  executeEngineMappingReplacement,
+  type AsyncEngineMappingPersistenceEffects,
 } from './engine-identity-state.js';
 import {
   selectEngineTarRetentionIds,
@@ -439,73 +441,10 @@ export function createPostgresAppPersistenceExecution(
       host,
       input,
     ) {
-      const {
-        entityId,
-        internalId,
-        systemId,
-        externalId,
-      } = input;
-      await host.transaction(async (database) => {
-        const active = (await database.execute<{
-          id: string;
-          internalId: string;
-          externalId: string;
-        }>(`
-          SELECT id, internal_id AS "internalId", external_id AS "externalId"
-          FROM mappings
-          WHERE entity_id = $1
-            AND system_id = $2
-            AND (internal_id = $3 OR external_id = $4)
-            AND state = 'MAPPED'
-          FOR UPDATE
-        `, [entityId, systemId, internalId, externalId])).rows;
-        const replacement = planEngineMappingReplacement({
-          entityId,
-          internalId,
-          systemId,
-          externalId,
-        }, active);
-        if (replacement === undefined) {
-          return;
-        }
-        for (const mapping of replacement.archive) {
-          await database.execute(`
-            UPDATE mappings
-            SET
-              state = 'ARCHIVED',
-              updated_at = CURRENT_TIMESTAMP,
-              archived_at = CURRENT_TIMESTAMP
-            WHERE id = $1
-          `, [mapping.id]);
-        }
-        if (replacement.mapping === undefined) return;
-        const inactive = (await database.execute<{ id: string }>(`
-          SELECT id
-          FROM mappings
-          WHERE entity_id = $1
-            AND system_id = $2
-            AND internal_id = $3
-            AND external_id = $4
-            AND state <> 'MAPPED'
-          LIMIT 1
-          FOR UPDATE
-        `, [entityId, systemId, internalId, externalId])).rows[0];
-        if (inactive !== undefined) {
-          await database.execute(`
-            UPDATE mappings
-            SET state = 'MAPPED',
-                updated_at = CURRENT_TIMESTAMP,
-                archived_at = NULL
-            WHERE id = $1
-          `, [inactive.id]);
-          return;
-        }
-        await database.execute(`
-          INSERT INTO mappings (
-            id, entity_id, system_id, internal_id, external_id, state
-          ) VALUES ($1, $2, $3, $4, $5, 'MAPPED')
-        `, [randomUUID(), entityId, systemId, internalId, externalId]);
-      });
+      await executeEngineMappingReplacement(
+        input,
+        postgresMappingPersistenceEffects(host),
+      );
     },
 
     async persistDeliveredProjection(
@@ -617,36 +556,20 @@ export function createPostgresAppPersistenceExecution(
       host,
       input,
     ) {
-      const { entityId, internalId, systemId } = input;
-      await host.database.execute(`
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP,
-          archived_at = CURRENT_TIMESTAMP
-        WHERE entity_id = $1
-          AND system_id = $2
-          AND internal_id = $3
-          AND state = 'MAPPED'
-      `, [entityId, systemId, internalId]);
+      await executeEngineMappingArchival(
+        input,
+        postgresMappingPersistenceEffects(host),
+      );
     },
 
     async archiveMappingByExternalId(
       host,
       input,
     ) {
-      const { entityId, systemId, externalId } = input;
-      await host.database.execute(`
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          updated_at = CURRENT_TIMESTAMP,
-          archived_at = CURRENT_TIMESTAMP
-        WHERE entity_id = $1
-          AND system_id = $2
-          AND external_id = $3
-          AND state = 'MAPPED'
-      `, [entityId, systemId, externalId]);
+      await executeEngineMappingArchival(
+        input,
+        postgresMappingPersistenceEffects(host),
+      );
     },
 
     async deleteExpiredRecords(host, selection) {
@@ -930,6 +853,113 @@ async function insertResult(
     message,
     `${transactionId}#${actionIndex}#result`,
   ]);
+}
+
+function postgresMappingPersistenceEffects(
+  host: RemoteAppPersistenceExecutionHost,
+): AsyncEngineMappingPersistenceEffects {
+  return {
+    mode: 'async',
+    transaction: (operation) => host.transaction((database) =>
+      operation({
+        loadActiveMappings: async (input) => {
+          return (await database.execute<{
+            id: string;
+            internalId: string;
+            externalId: string;
+          }>(`
+            SELECT id,
+                   internal_id AS "internalId",
+                   external_id AS "externalId"
+            FROM mappings
+            WHERE entity_id = $1
+              AND system_id = $2
+              AND (internal_id = $3 OR external_id = $4)
+              AND state = 'MAPPED'
+            FOR UPDATE
+          `, [
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ])).rows;
+        },
+        loadActiveMappingsForArchival: async (input) => {
+          const byCanonicalReference = 'internalId' in input;
+          return (await database.execute<{
+            id: string;
+            internalId: string;
+            externalId: string;
+          }>(`
+            SELECT id,
+                   internal_id AS "internalId",
+                   external_id AS "externalId"
+            FROM mappings
+            WHERE entity_id = $1
+              AND system_id = $2
+              AND ${byCanonicalReference ? 'internal_id' : 'external_id'} = $3
+              AND state = 'MAPPED'
+            FOR UPDATE
+          `, [
+            input.entityId,
+            input.systemId,
+            byCanonicalReference ? input.internalId : input.externalId,
+          ])).rows;
+        },
+        archiveMappings: async (mappingIds) => {
+          for (const mappingId of mappingIds) {
+            await database.execute(`
+              UPDATE mappings
+              SET
+                state = 'ARCHIVED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = CURRENT_TIMESTAMP
+              WHERE id = $1
+            `, [mappingId]);
+          }
+        },
+        loadInactiveMapping: async (input) => {
+          return (await database.execute<{ id: string }>(`
+            SELECT id
+            FROM mappings
+            WHERE entity_id = $1
+              AND system_id = $2
+              AND internal_id = $3
+              AND external_id = $4
+              AND state <> 'MAPPED'
+            LIMIT 1
+            FOR UPDATE
+          `, [
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ])).rows[0];
+        },
+        reactivateMapping: async (mappingId) => {
+          await database.execute(`
+            UPDATE mappings
+            SET state = 'MAPPED',
+                updated_at = CURRENT_TIMESTAMP,
+                archived_at = NULL
+            WHERE id = $1
+          `, [mappingId]);
+        },
+        insertMapping: async (input) => {
+          await database.execute(`
+            INSERT INTO mappings (
+              id, entity_id, system_id, internal_id, external_id, state
+            ) VALUES ($1, $2, $3, $4, $5, 'MAPPED')
+          `, [
+            randomUUID(),
+            input.entityId,
+            input.systemId,
+            input.internalId,
+            input.externalId,
+          ]);
+        },
+      })),
+  };
 }
 
 function postgresSyncExecute<
