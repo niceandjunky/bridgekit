@@ -19,7 +19,6 @@ import type {
 import {
   normalizeRemotePendingAction,
   parseRemoteJsonObject,
-  recordRemoteDeliveryAttempt,
   remoteLogActionDatabase,
   stringifyRemoteJson,
 } from './remote-values.js';
@@ -238,7 +237,20 @@ export function createPostgresAppPersistenceExecution(
       `, [staleBefore, limit])).rows.map(normalizeRemotePendingAction);
     },
 
-    async claimAction(host, actionId, staleBefore) {
+    async listActionStatuses(host, transactionId) {
+      return (await host.database.execute<{
+        action_index: number;
+        status: 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
+      }>(`
+        SELECT action_index, status
+        FROM actions
+        WHERE transaction_id = $1
+        ORDER BY action_index
+        FOR UPDATE
+      `, [transactionId])).rows;
+    },
+
+    async claimAction(host, actionId) {
       const updated = await host.database.execute(`
         UPDATE actions
         SET
@@ -247,29 +259,8 @@ export function createPostgresAppPersistenceExecution(
           delivery_attempts = delivery_attempts + 1,
           delivery_error = NULL
         WHERE id = $1
-          AND (
-            status = 'PENDING'
-            OR (
-              status = 'PROCESSING'
-              AND COALESCE(
-                delivery_started_at, updated_at, created_at
-              ) < $2
-            )
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(
-              COALESCE(
-                actions.dependency_action_indexes, '[]'
-              )::jsonb
-            ) AS dependency(value)
-            LEFT JOIN actions AS prerequisite
-              ON prerequisite.transaction_id = actions.transaction_id
-             AND prerequisite.action_index::text = dependency.value
-            WHERE prerequisite.id IS NULL
-               OR prerequisite.status <> 'SUCCESS'
-          )
-      `, [actionId, staleBefore]);
+          AND status = 'PENDING'
+      `, [actionId]);
       return updated.affectedRows === 1;
     },
 
@@ -290,11 +281,11 @@ export function createPostgresAppPersistenceExecution(
     },
 
     async recordDeliveryAttempt(host, record) {
-      await recordRemoteDeliveryAttempt(host, record, {
-        insertAttempt: insertDeliveryAttempt,
-        insertResult,
-        updateAction: updateActionFromAttempt,
-      });
+      await insertDeliveryAttempt(host.database, record);
+    },
+
+    async updateActionFromOutcome(host, record) {
+      await updateActionFromAttempt(host.database, record);
     },
 
     async logResult(

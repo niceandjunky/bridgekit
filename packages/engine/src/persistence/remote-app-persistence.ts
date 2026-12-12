@@ -719,13 +719,17 @@ function remoteTarPersistence(
           limit,
         ),
       ),
-    claimAction: (actionId, staleBefore = '') =>
+    listActionStatuses: (transactionId) =>
+      tarOperation(
+        'list action statuses',
+        () => execution.listActionStatuses(executionHost, transactionId),
+      ),
+    claimAction: (actionId) =>
       tarOperation(
         'claim action',
         () => execution.claimAction(
           executionHost,
           actionId,
-          staleBefore === '' ? NO_STALE_CLAIM_BEFORE : staleBefore,
         ),
       ),
     loadAction: (actionId) =>
@@ -754,6 +758,8 @@ function remoteTarPersistence(
         message,
       ),
     ),
+    updateActionFromOutcome: (record) =>
+      execution.updateActionFromOutcome(executionHost, record),
     updateActionStatus: (transactionId, actionIndex, status, error) =>
       tarOperation(
         'update action status',

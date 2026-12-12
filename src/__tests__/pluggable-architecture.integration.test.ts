@@ -800,7 +800,7 @@ describe('pluggable architecture integration', () => {
         lastName: 'Stone',
         managerId: 'learning-manager-9',
       },
-      idempotencyKey: `${transactionId}#0`,
+      idempotencyKey: `${transactionId}#0#action`,
     }]);
     expect(database.prepare(`
       SELECT status FROM triggers WHERE id = ?
@@ -876,7 +876,7 @@ describe('pluggable architecture integration', () => {
         department: 'Platform',
         managerId: 'learning-manager-9',
       },
-      idempotencyKey: `${updateTransactionId}#0`,
+      idempotencyKey: `${updateTransactionId}#0#action`,
     }]);
     expect(database.prepare(`
       SELECT COUNT(*) AS count

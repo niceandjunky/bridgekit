@@ -12,6 +12,7 @@ import type { ActionOperation } from '../contracts/action-operation.js';
 import type { MappingIntent } from '../contracts/process-reaction.js';
 import {
   TriggerLogError,
+  type ActionLifecycleStatus,
   type ActionDefinition,
   type DeliveryAttemptRecord,
   type PendingAction,
@@ -226,10 +227,21 @@ export class SqliteTarRepository {
       }
   }
 
+  public listActionStatuses(
+      db: SqliteDatabase,
+      transactionId: string,
+    ): ActionLifecycleStatus[] {
+    return db.prepare(`
+      SELECT action_index, status
+      FROM actions
+      WHERE transaction_id = ?
+      ORDER BY action_index
+    `).all(transactionId) as ActionLifecycleStatus[];
+  }
+
   public claimAction(
       db: SqliteDatabase,
       actionId: string,
-      staleBefore = '',
     ): boolean {
       try {
         const result = db.prepare(`
@@ -239,25 +251,8 @@ export class SqliteTarRepository {
             delivery_attempts = delivery_attempts + 1,
             delivery_error = NULL
           WHERE id = ?
-            AND (
-              status = 'PENDING'
-              OR (
-                status = 'PROCESSING'
-                AND COALESCE(delivery_started_at, updated_at, created_at) < ?
-              )
-            )
-            AND NOT EXISTS (
-              SELECT 1
-              FROM json_each(
-                COALESCE(actions.dependency_action_indexes, '[]')
-              ) AS dependency
-              LEFT JOIN actions AS prerequisite
-                ON prerequisite.transaction_id = actions.transaction_id
-               AND prerequisite.action_index = dependency.value
-              WHERE prerequisite.id IS NULL
-                 OR prerequisite.status <> 'SUCCESS'
-            )
-        `).run(actionId, staleBefore);
+            AND status = 'PENDING'
+        `).run(actionId);
         return result.changes === 1;
       } catch (error) {
         throw new TriggerLogError(
@@ -291,59 +286,53 @@ export class SqliteTarRepository {
         || record.responsePayload === undefined
         ? null
         : JSON.stringify(record.responsePayload);
-      const completed = record.deliveryCompleted;
+      db.prepare(`
+        INSERT INTO action_delivery_attempts (
+          id, action_id, attempt_number, phase, status, ambiguous,
+          http_status, response_payload, message, idempotency_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        randomUUID(),
+        record.actionId,
+        record.attemptNumber,
+        record.phase,
+        record.status,
+        record.ambiguous ? 1 : 0,
+        record.httpStatus,
+        responsePayload,
+        message,
+        record.idempotencyKey ?? null,
+      );
+  }
 
-      db.transaction(() => {
-        db.prepare(`
-          INSERT INTO action_delivery_attempts (
-            id, action_id, attempt_number, phase, status, ambiguous,
-            http_status, response_payload, message, idempotency_key
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          randomUUID(),
-          record.actionId,
-          record.attemptNumber,
-          record.phase,
-          record.status,
-          record.ambiguous ? 1 : 0,
-          record.httpStatus,
-          responsePayload,
-          message,
-          record.idempotencyKey ?? null,
-        );
-        this.logResult(
-          db,
-          record.transactionId,
-          record.actionIndex,
-          record.httpStatus,
-          record.responsePayload,
-          record.status,
-          message,
-        );
-        db.prepare(`
-          UPDATE actions
-          SET
-            status = ?,
-            delivery_phase = ?,
-            delivery_completed_at = COALESCE(?, delivery_completed_at),
-            delivery_http_status = COALESCE(?, delivery_http_status),
-            delivery_external_id = COALESCE(?, delivery_external_id),
-            delivery_response_payload = COALESCE(?, delivery_response_payload),
-            delivery_error = ?
-          WHERE id = ?
-        `).run(
-          record.nextActionStatus,
-          record.nextPhase ?? record.phase,
-          completed?.at ?? null,
-          completed?.httpStatus ?? null,
-          completed?.externalId ?? null,
-          completed
-            ? JSON.stringify(completed.responsePayload)
-            : null,
-          message,
-          record.actionId,
-        );
-      })();
+  public updateActionFromOutcome(
+      db: SqliteDatabase,
+      record: DeliveryAttemptRecord,
+    ): void {
+    const completed = record.deliveryCompleted;
+    db.prepare(`
+      UPDATE actions
+      SET
+        status = ?,
+        delivery_phase = ?,
+        delivery_completed_at = COALESCE(?, delivery_completed_at),
+        delivery_http_status = COALESCE(?, delivery_http_status),
+        delivery_external_id = COALESCE(?, delivery_external_id),
+        delivery_response_payload = COALESCE(?, delivery_response_payload),
+        delivery_error = ?
+      WHERE id = ?
+    `).run(
+      record.nextActionStatus,
+      record.nextPhase ?? record.phase,
+      completed?.at ?? null,
+      completed?.httpStatus ?? null,
+      completed?.externalId ?? null,
+      completed
+        ? JSON.stringify(completed.responsePayload)
+        : null,
+      record.message ?? null,
+      record.actionId,
+    );
   }
 
   /**

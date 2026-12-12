@@ -5,6 +5,7 @@ import type {
   AsyncEntityPersistenceSession,
 } from '../contracts/entity-persistence.js';
 import type {
+  ActionLifecycleStatus,
   ActionDefinition,
   DeliveryAttemptRecord,
   PendingAction,
@@ -100,16 +101,23 @@ export interface RemoteAppPersistenceTarPersistenceEffects {
     staleBefore: string,
     limit: number,
   ): Promise<PendingAction[]>;
+  listActionStatuses(
+    host: RemoteAppPersistenceExecutionHost,
+    transactionId: string,
+  ): Promise<ActionLifecycleStatus[]>;
   claimAction(
     host: RemoteAppPersistenceExecutionHost,
     actionId: string,
-    staleBefore: string,
   ): Promise<boolean>;
   loadAction(
     host: RemoteAppPersistenceExecutionHost,
     actionId: string,
   ): Promise<PendingAction | undefined>;
   recordDeliveryAttempt(
+    host: RemoteAppPersistenceExecutionHost,
+    record: DeliveryAttemptRecord,
+  ): Promise<void>;
+  updateActionFromOutcome(
     host: RemoteAppPersistenceExecutionHost,
     record: DeliveryAttemptRecord,
   ): Promise<void>;

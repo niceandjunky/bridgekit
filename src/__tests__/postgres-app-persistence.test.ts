@@ -111,7 +111,7 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
           { live: false },
           'fixture.update',
         );
-        await transaction.tar.recordDeliveryAttempt({
+        const deliveredOutcome = {
           actionId: deliveredAction,
           transactionId: 'postgres-trigger',
           actionIndex: 0,
@@ -127,7 +127,16 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
             responsePayload: { id: 'external-1' },
             externalId: 'external-1',
           },
-        });
+        } as const;
+        await transaction.tar.recordDeliveryAttempt(deliveredOutcome);
+        await transaction.tar.logResult(
+          deliveredOutcome.transactionId,
+          deliveredOutcome.actionIndex,
+          deliveredOutcome.httpStatus,
+          deliveredOutcome.responsePayload,
+          deliveredOutcome.status,
+        );
+        await transaction.tar.updateActionFromOutcome(deliveredOutcome);
         return deliveredAction;
       });
       const version = await first.execute<{ server_version: string }>(
@@ -215,7 +224,7 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
           { rolledBack: true },
           'fixture.update',
         );
-        await transaction.tar.recordDeliveryAttempt({
+        const rolledBackOutcome = {
           actionId: rolledBackAction,
           transactionId: 'rolled-back-trigger',
           actionIndex: 0,
@@ -225,7 +234,16 @@ it('runs the authoritative APP contract on fresh PostgreSQL 16', async () => {
           httpStatus: 200,
           responsePayload: { rolledBack: true },
           nextActionStatus: 'SUCCESS',
-        });
+        } as const;
+        await transaction.tar.recordDeliveryAttempt(rolledBackOutcome);
+        await transaction.tar.logResult(
+          rolledBackOutcome.transactionId,
+          rolledBackOutcome.actionIndex,
+          rolledBackOutcome.httpStatus,
+          rolledBackOutcome.responsePayload,
+          rolledBackOutcome.status,
+        );
+        await transaction.tar.updateActionFromOutcome(rolledBackOutcome);
         throw new Error('rollback fixture');
       })).rejects.toThrow('rollback fixture');
       expect((await first.execute(

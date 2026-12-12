@@ -311,8 +311,10 @@ export function createEngineTarPersistenceEffects(
     ),
     listPendingActions: (staleBefore, limit) =>
       tar.listPendingActions(staleBefore, limit),
-    claimAction: (actionId, staleBefore) =>
-      tar.claimAction(actionId, staleBefore),
+    listActionStatuses: (transactionId) =>
+      tar.listActionStatuses(transactionId),
+    claimAction: (actionId) =>
+      tar.claimAction(actionId),
     loadAction: (actionId) => tar.loadAction(actionId),
     recordDeliveryAttempt: (record) =>
       tar.recordDeliveryAttempt(record),
@@ -331,6 +333,8 @@ export function createEngineTarPersistenceEffects(
       status,
       message,
     ),
+    updateActionFromOutcome: (record) =>
+      tar.updateActionFromOutcome(record),
     updateActionStatus: (
       transactionId,
       actionIndex,
@@ -737,46 +741,54 @@ function claimActions(
         (candidate) => {
           scannedActionIds.add(candidate.id);
           return chain(
-            storage.isActionEligibleForDelivery(candidate.id),
-            (eligible) => {
-              if (!eligible) return undefined;
-              if (candidate.status === 'PROCESSING') {
-                return chain(
-                  settleStaleAction(
-                    storage,
-                    candidate,
-                    input.maxAttempts,
-                  ),
-                  () => {
-                    settledCount += 1;
-                    return undefined;
-                  },
-                );
-              }
-              if (candidate.delivery_attempts >= input.maxAttempts) {
-                return chain(
-                  exhaustActionDelivery(storage, candidate),
-                  () => chain(
-                    storage.updateDeliveryStatus(candidate.transaction_id),
-                    () => {
-                      settledCount += 1;
-                      return undefined;
+            actionDependenciesSatisfied(storage, candidate),
+            (dependenciesSatisfied) =>
+              dependenciesSatisfied
+                ? chain(
+                    storage.isActionEligibleForDelivery(candidate.id),
+                    (eligible) => {
+                      if (!eligible) return undefined;
+                      if (candidate.status === 'PROCESSING') {
+                        return chain(
+                          settleStaleAction(
+                            storage,
+                            candidate,
+                            input.maxAttempts,
+                          ),
+                          () => {
+                            settledCount += 1;
+                            return undefined;
+                          },
+                        );
+                      }
+                      if (candidate.delivery_attempts >= input.maxAttempts) {
+                        return chain(
+                          exhaustActionDelivery(storage, candidate),
+                          () => chain(
+                            storage.updateDeliveryStatus(
+                              candidate.transaction_id,
+                            ),
+                            () => {
+                              settledCount += 1;
+                              return undefined;
+                            },
+                          ),
+                        );
+                      }
+                      return chain(
+                        storage.claimAction(candidate.id),
+                        (claimed) => claimed
+                          ? chain(
+                              storage.loadAction(candidate.id),
+                              (action) => action === undefined
+                                ? undefined
+                                : toClaimedAction(action),
+                            )
+                          : undefined,
+                      );
                     },
-                  ),
-                );
-              }
-              return chain(
-                storage.claimAction(candidate.id, input.staleBefore),
-                (claimed) => claimed
-                  ? chain(
-                      storage.loadAction(candidate.id),
-                      (action) => action === undefined
-                        ? undefined
-                        : toClaimedAction(action),
-                    )
-                  : undefined,
-              );
-            },
+                  )
+                : undefined,
           );
         },
         (pageClaims) =>
@@ -968,26 +980,49 @@ function recordActionOutcome(
         current === undefined
         || current.status !== 'PROCESSING'
         || current.delivery_attempts !== input.action.deliveryAttempt
+        || current.transaction_id !== input.action.transactionId
+        || current.action_index !== input.action.actionIndex
+        || current.idempotency_key !== input.action.idempotencyKey
+        || current.delivery_phase !== input.action.deliveryPhase
+        || (
+          input.idempotencyKey !== undefined
+          && input.idempotencyKey !== current.idempotency_key
+        )
       ) {
         throw invalidTransition(
           `Action ${input.action.actionId} is not the claimed ` +
             `attempt ${input.action.deliveryAttempt}`,
         );
       }
+      const record = actionOutcomeRecord({
+        ...input,
+        action: toClaimedAction(current),
+        outcome,
+        message,
+      });
       return chain(
-        storage.recordDeliveryAttempt(actionOutcomeRecord({
-          ...input,
-          outcome,
-          message,
-        })),
+        storage.recordDeliveryAttempt(record),
         () => chain(
-          storage.updateDeliveryStatus(input.action.transactionId),
+          storage.logResult(
+            record.transactionId,
+            record.actionIndex,
+            record.httpStatus,
+            record.responsePayload,
+            record.status,
+            record.message,
+          ),
           () => chain(
-            storage.loadResult(
-              input.action.transactionId,
-              input.action.actionIndex,
+            storage.updateActionFromOutcome(record),
+            () => chain(
+              storage.updateDeliveryStatus(input.action.transactionId),
+              () => chain(
+                storage.loadResult(
+                  input.action.transactionId,
+                  input.action.actionIndex,
+                ),
+                (result) => recordedActionOutcome(input, result),
+              ),
             ),
-            (result) => recordedActionOutcome(input, result),
           ),
         ),
       );
@@ -1088,6 +1123,27 @@ function toClaimedAction(action: PendingAction): ClaimedAction {
       action.delivery_response_payload,
     ).value,
   };
+}
+
+function actionDependenciesSatisfied(
+  storage: EngineTarStorage,
+  action: PendingAction,
+): MaybePromise<boolean> {
+  const dependencyIndexes = parseDependencyIndexes(
+    action.dependency_action_indexes,
+  );
+  if (dependencyIndexes.length === 0) return true;
+  return chain(
+    storage.listActionStatuses(action.transaction_id),
+    (statuses) => {
+      const statusByIndex = new Map(
+        statuses.map(({ action_index, status }) => [action_index, status]),
+      );
+      return dependencyIndexes.every(
+        (index) => statusByIndex.get(index) === 'SUCCESS',
+      );
+    },
+  );
 }
 
 function series<Item, Result>(
