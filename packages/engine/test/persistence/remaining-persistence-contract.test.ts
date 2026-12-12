@@ -849,6 +849,83 @@ describe('Engine retention persistence contract', () => {
           `failed-bootstrap-poll-${suffix}`,
           'recoverable Bootstrap failure',
         ]);
+        const protectedBootstrapStatuses = [
+          'AWAITING_START',
+          'BOOTSTRAPPING',
+          'AWAITING_REVIEW',
+          'AWAITING_ACTIVATION',
+          'SUCCESS',
+        ] as const;
+        const protectedTriggerIds = [
+          `failed-bootstrap-trigger-${suffix}`,
+        ];
+        const protectedPollingIds = [
+          `failed-bootstrap-poll-${suffix}`,
+        ];
+        for (const [index, status] of protectedBootstrapStatuses.entries()) {
+          const occurrenceAt =
+            `2000-01-02T0${index + 1}:00:00.000Z`;
+          const triggerId =
+            `${status.toLowerCase()}-trigger-${suffix}`;
+          const runId = `${status.toLowerCase()}-run-${suffix}`;
+          const pollingRunId =
+            `${status.toLowerCase()}-poll-${suffix}`;
+          protectedTriggerIds.push(triggerId);
+          await persistence.execute(`
+            INSERT INTO triggers (
+              id, source_system, event_type, source_id, raw_payload, created_at
+            ) VALUES (?, ?, ?, ?, '{}', ?)
+          `, [
+            triggerId,
+            'contract-source',
+            `contract.${status.toLowerCase()}`,
+            `${status.toLowerCase()}-source-${suffix}`,
+            '2000-01-02T00:00:00.000Z',
+          ]);
+          await persistence.execute(`
+            INSERT INTO sync_runs (
+              id, process_name, scheduled_occurrence_at, trigger_id,
+              completed_at
+            ) VALUES (?, ?, ?, ?, ?)
+          `, [
+            runId,
+            `retention-process-${suffix}`,
+            occurrenceAt,
+            triggerId,
+            '2000-01-02T01:30:00.000Z',
+          ]);
+          if (status !== 'AWAITING_START') {
+            protectedPollingIds.push(pollingRunId);
+            await persistence.execute(`
+              INSERT INTO polling_runs (
+                id, system_id, entity_id, sync_run_id, started_at,
+                completed_at, status
+              ) VALUES (?, ?, ?, ?, ?, ?, 'SUCCESS')
+            `, [
+              pollingRunId,
+              systemId,
+              entityId,
+              runId,
+              occurrenceAt,
+              '2000-01-02T01:01:00.000Z',
+            ]);
+          }
+          await persistence.execute(`
+            INSERT INTO sync_bootstrap_runs (
+              id, process_name, source_system_id, target_system_id, entity_id,
+              sync_run_id, source_polling_run_id, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `, [
+            `${status.toLowerCase()}-bootstrap-${suffix}`,
+            `retention-process-${suffix}`,
+            systemId,
+            systemId,
+            entityId,
+            runId,
+            status === 'AWAITING_START' ? null : pollingRunId,
+            status,
+          ]);
+        }
         await persistence.execute(`
           INSERT INTO sync_logs (
             id, system_id, entity_id, external_id, identity_projection,
@@ -920,6 +997,26 @@ describe('Engine retention persistence contract', () => {
             { id: `review-poll-${suffix}` },
           ],
         });
+        const protectedTriggerPlaceholders =
+          protectedTriggerIds.map(() => '?').join(', ');
+        const retainedTriggers = await persistence.execute<{ id: string }>(`
+          SELECT id
+          FROM triggers
+          WHERE id IN (${protectedTriggerPlaceholders})
+        `, protectedTriggerIds);
+        expect(retainedTriggers.rows.map(({ id }) => id).sort()).toEqual(
+          [...protectedTriggerIds].sort(),
+        );
+        const protectedPollingPlaceholders =
+          protectedPollingIds.map(() => '?').join(', ');
+        const retainedSnapshots = await persistence.execute<{ id: string }>(`
+          SELECT id
+          FROM polling_runs
+          WHERE id IN (${protectedPollingPlaceholders})
+        `, protectedPollingIds);
+        expect(retainedSnapshots.rows.map(({ id }) => id).sort()).toEqual(
+          [...protectedPollingIds].sort(),
+        );
       } finally {
         await persistence.execute(
           'DROP TABLE IF EXISTS desired_projections',

@@ -93,6 +93,15 @@ export function classifyEngineSyncHistory(
   return { classification: 'HISTORICAL', protected: false };
 }
 
+function hasActivatingEngineSyncBootstrapHistory(
+  row: Readonly<Record<string, unknown>>,
+): boolean {
+  return engineSyncHistoryFact(row, 'hasBootstrapEvidence') &&
+    !engineSyncHistoryFact(row, 'hasFailedBootstrap') &&
+    !engineSyncHistoryFact(row, 'hasActiveBootstrapReview') &&
+    !engineSyncHistoryFact(row, 'hasSuccessfulBootstrap');
+}
+
 export function classifyEngineTarSyncHistory(
   row: Readonly<Record<string, unknown>>,
 ): EngineSyncHistorySemantics {
@@ -105,11 +114,7 @@ export function classifyEngineTarSyncHistory(
       engineSyncHistoryFact(row, 'hasFailedBootstrap'),
     activeReview:
       engineSyncHistoryFact(row, 'hasActiveBootstrapReview'),
-    activating:
-      engineSyncHistoryFact(row, 'hasBootstrapEvidence') &&
-      !engineSyncHistoryFact(row, 'hasFailedBootstrap') &&
-      !engineSyncHistoryFact(row, 'hasActiveBootstrapReview') &&
-      !engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    activating: hasActivatingEngineSyncBootstrapHistory(row),
     successful:
       engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
     historical:
@@ -135,11 +140,7 @@ export function classifyEngineSyncSnapshotHistory(
       engineSyncHistoryFact(row, 'hasOpenReview') ||
       engineSyncHistoryFact(row, 'hasOpenBootstrapReview') ||
       engineSyncHistoryFact(row, 'hasActiveBootstrapReview'),
-    activating:
-      engineSyncHistoryFact(row, 'hasBootstrapEvidence') &&
-      !engineSyncHistoryFact(row, 'hasFailedBootstrap') &&
-      !engineSyncHistoryFact(row, 'hasActiveBootstrapReview') &&
-      !engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    activating: hasActivatingEngineSyncBootstrapHistory(row),
     successful:
       engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
     historical:
@@ -161,11 +162,7 @@ export function classifyEngineSyncRunHistory(
       engineSyncHistoryFact(row, 'hasFailedBootstrap'),
     activeReview:
       engineSyncHistoryFact(row, 'hasActiveBootstrapReview'),
-    activating:
-      hasBootstrapEvidence &&
-      !engineSyncHistoryFact(row, 'hasFailedBootstrap') &&
-      !engineSyncHistoryFact(row, 'hasActiveBootstrapReview') &&
-      !engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    activating: hasActivatingEngineSyncBootstrapHistory(row),
     successful:
       engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
     historical:

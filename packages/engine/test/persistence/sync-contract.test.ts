@@ -13,6 +13,7 @@ import {
   liveAppDatabaseUnavailableMessage,
   openTestAppPersistence,
   openTestReadOnlySyncPersistence,
+  type TestAppDatabaseCase,
 } from '../support/live-app-database.js';
 import {
   getAsyncEngineSyncLifecycle,
@@ -343,17 +344,17 @@ describe.each(databaseCases)(
             revision: revised.revision,
           });
         } finally {
-          await persistence.execute(
-            'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',
-            [processName],
-          );
-          await persistence.execute(
-            'DELETE FROM sync_schedules WHERE process_name = ?',
-            [processName],
-          );
-          await persistence.close();
-          if (testCase.driver === 'sqlite') {
-            rmSync(testCase.connection, { force: true });
+          try {
+            await persistence.execute(
+              'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',
+              [processName],
+            );
+            await persistence.execute(
+              'DELETE FROM sync_schedules WHERE process_name = ?',
+              [processName],
+            );
+          } finally {
+            await closePersistenceForCase(persistence, testCase);
           }
         }
       });
@@ -475,11 +476,21 @@ describe.each(databaseCases)(
             rows: [{ phase: 'PENDING_POLL' }],
           });
         } finally {
-          await persistence.close();
-          if (testCase.driver === 'sqlite') {
-            rmSync(testCase.connection, { force: true });
-          }
+          await closePersistenceForCase(persistence, testCase);
         }
       });
   },
 );
+
+async function closePersistenceForCase(
+  persistence: Awaited<ReturnType<typeof openTestAppPersistence>>,
+  testCase: TestAppDatabaseCase,
+): Promise<void> {
+  try {
+    await persistence.close();
+  } finally {
+    if (testCase.driver === 'sqlite') {
+      rmSync(testCase.connection, { force: true });
+    }
+  }
+}
