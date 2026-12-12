@@ -17,6 +17,84 @@ import {
   remoteSyncStatements,
 } from '../../src/persistence/remote-sync-persistence-statements.js';
 
+type MysqlFamilyDialect = 'mysql' | 'mariadb';
+
+function createMysqlFamilyRetentionEffects(dialect: MysqlFamilyDialect) {
+  const execute = vi.fn<
+    AsyncEntityPersistenceDatabase['execute']
+  >(async (sql) => {
+    const statement = String(sql);
+    if (statement.includes('information_schema.tables')) {
+      return { rows: [{ table_exists: '1' }], affectedRows: 1 };
+    }
+    if (statement.includes('FROM triggers AS candidate')) {
+      return {
+        rows: [{
+          id: 'tar-candidate',
+          expired: '1',
+          haspendingdelivery: '0',
+          hasactiverun: '0',
+          hassnapshot: '0',
+          hasbootstrapevidence: '0',
+          hasfailedbootstrap: '0',
+          hasactivebootstrapreview: '0',
+          hassuccessfulbootstrap: '0',
+        }],
+        affectedRows: 1,
+      };
+    }
+    if (statement.includes('FROM polling_runs AS candidate')) {
+      return {
+        rows: [{
+          id: 'snapshot-candidate',
+          expired: '1',
+          isrunning: '0',
+          hasnewersuccessfulsnapshot: '1',
+          haspendingdelivery: '0',
+          hasactiverun: '0',
+          hasopenreview: '0',
+          hasbootstrapevidence: '0',
+          hasfailedbootstrap: '0',
+          hasactivebootstrapreview: '0',
+          hassuccessfulbootstrap: '0',
+          hasopenbootstrapreview: '0',
+          hasactiveschedule: '0',
+          hasdesiredprojectionreference: '0',
+        }],
+        affectedRows: 1,
+      };
+    }
+    if (statement.includes('FROM sync_runs AS candidate')) {
+      return {
+        rows: [{
+          id: 'run-candidate',
+          expired: '1',
+          hasactiveschedule: '0',
+          hassnapshot: '0',
+          haspendingdelivery: '0',
+          hasbootstrapevidence: '0',
+          hasfailedbootstrap: '0',
+          hasactivebootstrapreview: '0',
+          hassuccessfulbootstrap: '0',
+        }],
+        affectedRows: 1,
+      };
+    }
+    return { rows: [], affectedRows: 0 };
+  });
+  const database: AsyncEntityPersistenceDatabase = {
+    dialect,
+    execute,
+    transaction: vi.fn(),
+  };
+  const host: RemoteAppPersistenceExecutionHost = {
+    database,
+    transaction: (operation) => operation(database),
+  };
+  return selectRemoteAppPersistenceExecution(dialect)
+    .retentionEffects(host);
+}
+
 describe('MySQL APP persistence statement adaptation', () => {
   it('resolves every Sync operation to native MySQL SQL', () => {
     const parameters = Array.from(
@@ -95,6 +173,81 @@ describe('MySQL APP persistence statement adaptation', () => {
         '2026-01-01 02:03:04.005000',
       ]);
     }
+    },
+  );
+
+  it.each<MysqlFamilyDialect>(['mysql', 'mariadb'])(
+    'normalizes complete %s TAR retention facts before Engine policy',
+    async (dialect) => {
+      const effects = createMysqlFamilyRetentionEffects(dialect);
+      const selection = { cutoffAt: '2026-01-01T00:00:00.000Z' };
+
+      const tarCandidates = await effects.tar.transaction(
+        (transaction) => transaction.loadCandidates(selection),
+      );
+
+      expect(tarCandidates).toEqual([{
+        id: 'tar-candidate',
+        expired: true,
+        hasPendingDelivery: false,
+        hasActiveRun: false,
+        hasSnapshot: false,
+        hasBootstrapEvidence: false,
+        hasFailedBootstrap: false,
+        hasActiveBootstrapReview: false,
+        hasSuccessfulBootstrap: false,
+      }]);
+    },
+  );
+
+  it.each<MysqlFamilyDialect>(['mysql', 'mariadb'])(
+    'normalizes complete %s snapshot retention facts before Engine policy',
+    async (dialect) => {
+      const effects = createMysqlFamilyRetentionEffects(dialect);
+      const selection = { cutoffAt: '2026-01-01T00:00:00.000Z' };
+      const snapshotCandidates = await effects.sync.transaction(
+        (transaction) => transaction.loadSnapshotCandidates(selection),
+      );
+
+      expect(snapshotCandidates).toEqual([{
+        id: 'snapshot-candidate',
+        expired: true,
+        isRunning: false,
+        hasNewerSuccessfulSnapshot: true,
+        hasPendingDelivery: false,
+        hasActiveRun: false,
+        hasOpenReview: false,
+        hasBootstrapEvidence: false,
+        hasFailedBootstrap: false,
+        hasActiveBootstrapReview: false,
+        hasSuccessfulBootstrap: false,
+        hasOpenBootstrapReview: false,
+        hasActiveSchedule: false,
+        hasDesiredProjectionReference: false,
+      }]);
+    },
+  );
+
+  it.each<MysqlFamilyDialect>(['mysql', 'mariadb'])(
+    'normalizes complete %s Run retention facts before Engine policy',
+    async (dialect) => {
+      const effects = createMysqlFamilyRetentionEffects(dialect);
+      const selection = { cutoffAt: '2026-01-01T00:00:00.000Z' };
+      const runCandidates = await effects.sync.transaction(
+        (transaction) => transaction.loadRunCandidates(selection),
+      );
+
+      expect(runCandidates).toEqual([{
+        id: 'run-candidate',
+        expired: true,
+        hasActiveSchedule: false,
+        hasSnapshot: false,
+        hasPendingDelivery: false,
+        hasBootstrapEvidence: false,
+        hasFailedBootstrap: false,
+        hasActiveBootstrapReview: false,
+        hasSuccessfulBootstrap: false,
+      }]);
     },
   );
 });

@@ -51,6 +51,18 @@ const syncRunRetentionCandidateSchema = retentionCandidateSchema({
   hasSuccessfulBootstrap: z.unknown().optional(),
 });
 
+const retentionFlagSchema = z.union([
+  z.boolean(),
+  z.literal(0),
+  z.literal(1),
+  z.literal('0'),
+  z.literal('1'),
+  z.literal('true'),
+  z.literal('false'),
+]).transform((value) =>
+  value === true || value === 1 || value === '1' || value === 'true'
+);
+
 export function normalizeTarRetentionCandidate(
   candidate: RetentionCandidateRow,
 ): EngineTarRetentionCandidate {
@@ -77,11 +89,23 @@ function retentionCandidateSchema<Shape extends z.ZodRawShape>(
     if (!parsed.success) return value;
     const candidate = { ...parsed.data };
     for (const key of Object.keys(shape)) {
-      if (key === 'id' || Object.hasOwn(candidate, key)) continue;
+      if (key === 'id') continue;
       const normalizedKey = key.toLowerCase();
-      if (Object.hasOwn(candidate, normalizedKey)) {
+      if (
+        !Object.hasOwn(candidate, key) &&
+        Object.hasOwn(candidate, normalizedKey)
+      ) {
         candidate[key] = candidate[normalizedKey];
       }
+      if (
+        normalizedKey !== key &&
+        Object.hasOwn(candidate, normalizedKey)
+      ) {
+        delete candidate[normalizedKey];
+      }
+      if (!Object.hasOwn(candidate, key)) continue;
+      const normalizedFlag = retentionFlagSchema.safeParse(candidate[key]);
+      if (normalizedFlag.success) candidate[key] = normalizedFlag.data;
     }
     return candidate;
   }, z.object(shape).passthrough());
