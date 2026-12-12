@@ -11,6 +11,7 @@ import {
   compareSourceVersions,
   parseObservationMetadata,
   sourceVersionFromObservation,
+  type DesireActionIdentity,
   type DesireObservation,
   type DesireObservationResult,
 } from '../contracts/desire-generation.js';
@@ -105,9 +106,13 @@ import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import type {
   AsyncPersistenceModule,
   CompleteSyncClaimCommand,
+  InternalSyncSchedulePersistence,
   SetSyncProcessPhaseCommand,
   SyncPersistenceContributionsProvider,
 } from './app-persistence-contract.js';
+import {
+  completeProcessedTrigger,
+} from './engine-tar.js';
 import type {
   RemoteSyncPersistenceDatabase,
 } from './remote-app-persistence-execution-contract.js';
@@ -186,7 +191,9 @@ export function createRemoteSyncPersistence(
 }
 
 export class RemoteSyncPersistenceModule
-implements AsyncPersistenceModule<SyncPersistenceModule> {
+implements AsyncPersistenceModule<
+  SyncPersistenceModule & InternalSyncSchedulePersistence
+> {
   public readonly asynchronous = true as const;
   readonly #database: SyncDatabase;
   readonly #contributions: SyncPersistenceContributions;
@@ -453,68 +460,112 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     input: CompleteSyncTriggerProcessingInput,
   ): Promise<void> {
     return this.transaction(async (database) => {
-      validateActionDependencies(input.actions);
-      for (const mapping of input.mappings) {
-        await this.replaceMapping(
+      await completeProcessedTrigger({
+        logAction: async (
+          transactionId,
+          actionIndex,
+          targetSystem,
+          transformedPayload,
+          operation,
+          targetId,
+          mappingIntent,
+          dependencyActionIndexes,
+        ) => {
+          const id = `${transactionId}:${actionIndex}`;
+          await execute(database, remoteSyncStatements.upsertSyncAction, [
+            id,
+            transactionId,
+            actionIndex,
+            targetSystem,
+            stringifyJson(transformedPayload),
+            `${transactionId}#${actionIndex}#action`,
+            operation,
+            targetId ?? null,
+            mappingIntent === undefined
+              ? null
+              : stringifyJson(mappingIntent),
+            dependencyActionIndexes === undefined
+              ? null
+              : JSON.stringify(dependencyActionIndexes),
+          ]);
+          return id;
+        },
+        replaceTriggerMapping: (mapping) => this.replaceMapping(
           database,
           mapping.entityId,
           mapping.internalId,
           mapping.systemId,
           mapping.externalId,
-        );
-      }
-      for (const action of input.actions) {
-        await execute(database, remoteSyncStatements.upsertSyncAction, [
-          `${input.transactionId}:${action.actionIndex}`,
-          input.transactionId,
-          action.actionIndex,
-          action.targetSystem,
-          stringifyJson(action.transformedPayload),
-          `${input.transactionId}#${action.actionIndex}#action`,
-          action.operation,
-          action.targetId ?? null,
-          action.mappingIntent === undefined
-            ? null
-            : stringifyJson(action.mappingIntent),
-          action.dependencyActionIndexes === undefined
-            ? null
-            : JSON.stringify(action.dependencyActionIndexes),
-        ]);
-      }
-      for (const desire of input.desires) {
-        if (desire.observed) {
-          await this.linkActionToDesire(database, {
-            ...desire.identity,
-            transactionId: input.transactionId,
-            actionIndex: desire.actionIndex,
-          });
-        } else {
-          const current = await selectOne<{
-            source_system_id: string;
-            source_external_id: string;
-            generation: number;
-          }>(
+        ),
+        linkActionToDesire: (identity) =>
+          this.linkActionToDesireIn(database, identity),
+        linkActionToCurrentDesire: (
+          transactionId,
+          actionIndex,
+          entityId,
+          internalId,
+          targetSystemId,
+        ) => this.linkActionToCurrentDesireIn(
+          database,
+          transactionId,
+          actionIndex,
+          entityId,
+          internalId,
+          targetSystemId,
+        ),
+        completeTriggerLifecycle: (transactionId) =>
+          this.completeSyncProcessIn(database, transactionId),
+        updateTriggerStatus: async (transactionId) => {
+          await execute(
             database,
-            remoteSyncStatements.selectDesireObservationsByEntityIdAndInternalId,
-            [desire.entityId, desire.internalId, desire.targetSystemId],
+            remoteSyncStatements.completeBootstrapActivationTrigger,
+            [transactionId],
           );
-          if (current !== undefined) {
-            await this.linkActionToDesire(database, {
-              transactionId: input.transactionId,
-              actionIndex: desire.actionIndex,
-              entityId: desire.entityId,
-              internalId: desire.internalId,
-              sourceSystemId: current.source_system_id,
-              sourceExternalId: current.source_external_id,
-              targetSystemId: desire.targetSystemId,
-              generation: current.generation,
-            });
-          }
-        }
-      }
-      await execute(database, remoteSyncStatements.completeBootstrapActivationTrigger, [input.transactionId]);
-      await this.completeSyncProcessIn(database, input.transactionId);
+        },
+      }, input);
     });
+  }
+
+  public replaceTriggerMapping(
+    mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
+  ): Promise<void> {
+    return this.transaction((database) => this.replaceMapping(
+      database,
+      mapping.entityId,
+      mapping.internalId,
+      mapping.systemId,
+      mapping.externalId,
+    ));
+  }
+
+  public linkActionToDesire(
+    identity: DesireActionIdentity,
+  ): Promise<void> {
+    return this.transaction((database) =>
+      this.linkActionToDesireIn(database, identity));
+  }
+
+  public linkActionToCurrentDesire(
+    transactionId: string,
+    actionIndex: number,
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): Promise<void> {
+    return this.transaction((database) =>
+      this.linkActionToCurrentDesireIn(
+        database,
+        transactionId,
+        actionIndex,
+        entityId,
+        internalId,
+        targetSystemId,
+      ));
+  }
+
+  public completeTriggerLifecycle(transactionId: string): Promise<void> {
+    return this.transaction((database) =>
+      this.completeSyncProcessIn(database, transactionId));
   }
 
   public async applyReconciliationContribution<
@@ -2793,18 +2844,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     });
   }
 
-  private async linkActionToDesire(
+  private async linkActionToDesireIn(
     database: SyncDatabase,
-    identity: {
-      transactionId: string;
-      actionIndex: number;
-      entityId: string;
-      internalId: string;
-      sourceSystemId: string;
-      sourceExternalId: string;
-      targetSystemId: string;
-      generation: number;
-    },
+    identity: DesireActionIdentity,
   ): Promise<void> {
     const updated = await execute(database, remoteSyncStatements.updateActionsSetDesireEntityIdByTransactionIdAndActionIndex, [
       identity.entityId,
@@ -2820,6 +2862,37 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       throw new Error(
         `Action ${identity.transactionId}#${identity.actionIndex} was not found`,
       );
+    }
+  }
+
+  private async linkActionToCurrentDesireIn(
+    database: SyncDatabase,
+    transactionId: string,
+    actionIndex: number,
+    entityId: string,
+    internalId: string,
+    targetSystemId: string,
+  ): Promise<void> {
+    const current = await selectOne<{
+      source_system_id: string;
+      source_external_id: string;
+      generation: number;
+    }>(
+      database,
+      remoteSyncStatements.selectDesireObservationsByEntityIdAndInternalId,
+      [entityId, internalId, targetSystemId],
+    );
+    if (current !== undefined) {
+      await this.linkActionToDesireIn(database, {
+        transactionId,
+        actionIndex,
+        entityId,
+        internalId,
+        sourceSystemId: current.source_system_id,
+        sourceExternalId: current.source_external_id,
+        targetSystemId,
+        generation: current.generation,
+      });
     }
   }
 

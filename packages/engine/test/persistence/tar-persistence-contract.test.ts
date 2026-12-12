@@ -212,8 +212,25 @@ describe('Engine TAR persistence contract', () => {
               transaction.sync.isActionEligibleForDelivery(actionId),
             updateDeliveryStatus: (transactionId) =>
               transaction.sync.updateDeliveryStatus(transactionId),
-            completeTriggerProcessing: (input) =>
-              transaction.sync.completeTriggerProcessing(input),
+            replaceTriggerMapping: (mapping) =>
+              transaction.sync.replaceTriggerMapping(mapping),
+            linkActionToDesire: (identity) =>
+              transaction.sync.linkActionToDesire(identity),
+            linkActionToCurrentDesire: (
+              transactionId,
+              actionIndex,
+              entityId,
+              internalId,
+              targetSystemId,
+            ) => transaction.sync.linkActionToCurrentDesire(
+              transactionId,
+              actionIndex,
+              entityId,
+              internalId,
+              targetSystemId,
+            ),
+            completeTriggerLifecycle: (transactionId) =>
+              transaction.sync.completeTriggerLifecycle(transactionId),
             claimWebhookDeduplication: async () => {
               throw new Error('dedup cache unavailable');
             },
@@ -1221,6 +1238,64 @@ describe('Engine TAR persistence contract', () => {
           limit: 10,
           maxAttempts: 2,
         })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'continues claiming after exhausting a Trigger on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const exhaustedTransactionId = randomUUID();
+      const eligibleTransactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId: exhaustedTransactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: { state: 'exhausted' },
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId: exhaustedTransactionId,
+          outcome: 'RETRY',
+          error: 'temporary processing failure',
+        });
+        await tar.acceptWebhook({
+          transactionId: eligibleTransactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: { state: 'eligible' },
+        });
+        await persistence.transaction(async (transaction) => {
+          await transaction.execute(
+            'UPDATE triggers SET created_at = ? WHERE id = ?',
+            ['2000-01-01T00:00:00.000Z', exhaustedTransactionId],
+          );
+          await transaction.execute(
+            'UPDATE triggers SET created_at = ? WHERE id = ?',
+            ['2001-01-01T00:00:00.000Z', eligibleTransactionId],
+          );
+        });
+
+        await expect(tar.claimTriggers({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 1,
+          maxAttempts: 1,
+        })).resolves.toEqual([expect.objectContaining({
+          transactionId: eligibleTransactionId,
+          processingAttempt: 1,
+        })]);
       } finally {
         await persistence.close();
       }
