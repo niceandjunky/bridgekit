@@ -9,10 +9,9 @@ import {
   type EngineSyncRunRetentionCandidate,
   type EngineSyncSnapshotRetentionCandidate,
   type EngineRetentionSyncPersistenceEffects,
+  normalizeEngineSyncRunRetentionCandidate,
+  normalizeEngineSyncSnapshotRetentionCandidate,
 } from './engine-retention.js';
-import {
-  engineSyncHistoryFact,
-} from './engine-sync-lifecycle.js';
 
 type Execute = <Row extends Record<string, unknown>>(
   database: AsyncEntityPersistenceDatabase,
@@ -225,49 +224,7 @@ async function loadRemoteSyncSnapshotRetentionCandidates(
     `,
     [selection.cutoffAt, selection.cutoffAt],
   )).rows;
-  return candidates.map((candidate) => ({
-    id: candidate.id,
-    expired: engineSyncHistoryFact(candidate, 'expired'),
-    isRunning: engineSyncHistoryFact(candidate, 'isRunning'),
-    hasNewerSuccessfulSnapshot: engineSyncHistoryFact(
-      candidate,
-      'hasNewerSuccessfulSnapshot',
-    ),
-    hasPendingDelivery: engineSyncHistoryFact(
-      candidate,
-      'hasPendingDelivery',
-    ),
-    hasActiveRun: engineSyncHistoryFact(candidate, 'hasActiveRun'),
-    hasOpenReview: engineSyncHistoryFact(candidate, 'hasOpenReview'),
-    hasBootstrapEvidence: engineSyncHistoryFact(
-      candidate,
-      'hasBootstrapEvidence',
-    ),
-    hasFailedBootstrap: engineSyncHistoryFact(
-      candidate,
-      'hasFailedBootstrap',
-    ),
-    hasActiveBootstrapReview: engineSyncHistoryFact(
-      candidate,
-      'hasActiveBootstrapReview',
-    ),
-    hasSuccessfulBootstrap: engineSyncHistoryFact(
-      candidate,
-      'hasSuccessfulBootstrap',
-    ),
-    hasOpenBootstrapReview: engineSyncHistoryFact(
-      candidate,
-      'hasOpenBootstrapReview',
-    ),
-    hasActiveSchedule: engineSyncHistoryFact(
-      candidate,
-      'hasActiveSchedule',
-    ),
-    hasDesiredProjectionReference: engineSyncHistoryFact(
-      candidate,
-      'hasDesiredProjectionReference',
-    ),
-  }));
+  return candidates.map(normalizeEngineSyncSnapshotRetentionCandidate);
 }
 
 async function loadRemoteSyncRunRetentionCandidates(
@@ -337,35 +294,7 @@ async function loadRemoteSyncRunRetentionCandidates(
     `,
     [selection.cutoffAt, selection.cutoffAt],
   )).rows;
-  return candidates.map((candidate) => ({
-    id: candidate.id,
-    expired: engineSyncHistoryFact(candidate, 'expired'),
-    hasActiveSchedule: engineSyncHistoryFact(
-      candidate,
-      'hasActiveSchedule',
-    ),
-    hasSnapshot: engineSyncHistoryFact(candidate, 'hasSnapshot'),
-    hasPendingDelivery: engineSyncHistoryFact(
-      candidate,
-      'hasPendingDelivery',
-    ),
-    hasBootstrapEvidence: engineSyncHistoryFact(
-      candidate,
-      'hasBootstrapEvidence',
-    ),
-    hasFailedBootstrap: engineSyncHistoryFact(
-      candidate,
-      'hasFailedBootstrap',
-    ),
-    hasActiveBootstrapReview: engineSyncHistoryFact(
-      candidate,
-      'hasActiveBootstrapReview',
-    ),
-    hasSuccessfulBootstrap: engineSyncHistoryFact(
-      candidate,
-      'hasSuccessfulBootstrap',
-    ),
-  }));
+  return candidates.map(normalizeEngineSyncRunRetentionCandidate);
 }
 
 async function deleteRemoteRetentionIds(

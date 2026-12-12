@@ -10,6 +10,7 @@ import type {
 import {
   classifyEngineSyncRunHistory,
   classifyEngineSyncSnapshotHistory,
+  engineSyncHistoryFact,
 } from './engine-sync-lifecycle.js';
 
 export interface EngineRetentionPolicy {
@@ -341,6 +342,88 @@ export function selectEngineSyncRunRetentionIds(
       retentionCandidateFlag(candidate, 'expired')
       && !classifyEngineSyncRunHistory(candidate).protected)
     .map(({ id }) => id);
+}
+
+export function normalizeEngineSyncSnapshotRetentionCandidate(
+  candidate: EngineRetentionCandidateRow,
+): EngineSyncSnapshotRetentionCandidate {
+  return {
+    id: candidate.id,
+    expired: engineSyncHistoryFact(candidate, 'expired'),
+    hasNewerSuccessfulSnapshot: engineSyncHistoryFact(
+      candidate,
+      'hasNewerSuccessfulSnapshot',
+    ),
+    isRunning: engineSyncHistoryFact(candidate, 'isRunning'),
+    hasPendingDelivery: engineSyncHistoryFact(
+      candidate,
+      'hasPendingDelivery',
+    ),
+    hasActiveRun: engineSyncHistoryFact(candidate, 'hasActiveRun'),
+    hasOpenReview: engineSyncHistoryFact(candidate, 'hasOpenReview'),
+    hasBootstrapEvidence: engineSyncHistoryFact(
+      candidate,
+      'hasBootstrapEvidence',
+    ),
+    hasFailedBootstrap: engineSyncHistoryFact(
+      candidate,
+      'hasFailedBootstrap',
+    ),
+    hasActiveBootstrapReview: engineSyncHistoryFact(
+      candidate,
+      'hasActiveBootstrapReview',
+    ),
+    hasSuccessfulBootstrap: engineSyncHistoryFact(
+      candidate,
+      'hasSuccessfulBootstrap',
+    ),
+    hasOpenBootstrapReview: engineSyncHistoryFact(
+      candidate,
+      'hasOpenBootstrapReview',
+    ),
+    hasActiveSchedule: engineSyncHistoryFact(
+      candidate,
+      'hasActiveSchedule',
+    ),
+    hasDesiredProjectionReference: engineSyncHistoryFact(
+      candidate,
+      'hasDesiredProjectionReference',
+    ),
+  };
+}
+
+export function normalizeEngineSyncRunRetentionCandidate(
+  candidate: EngineRetentionCandidateRow,
+): EngineSyncRunRetentionCandidate {
+  return {
+    id: candidate.id,
+    expired: engineSyncHistoryFact(candidate, 'expired'),
+    hasActiveSchedule: engineSyncHistoryFact(
+      candidate,
+      'hasActiveSchedule',
+    ),
+    hasSnapshot: engineSyncHistoryFact(candidate, 'hasSnapshot'),
+    hasPendingDelivery: engineSyncHistoryFact(
+      candidate,
+      'hasPendingDelivery',
+    ),
+    hasBootstrapEvidence: engineSyncHistoryFact(
+      candidate,
+      'hasBootstrapEvidence',
+    ),
+    hasFailedBootstrap: engineSyncHistoryFact(
+      candidate,
+      'hasFailedBootstrap',
+    ),
+    hasActiveBootstrapReview: engineSyncHistoryFact(
+      candidate,
+      'hasActiveBootstrapReview',
+    ),
+    hasSuccessfulBootstrap: engineSyncHistoryFact(
+      candidate,
+      'hasSuccessfulBootstrap',
+    ),
+  };
 }
 
 function createEngineRetentionSelections(
