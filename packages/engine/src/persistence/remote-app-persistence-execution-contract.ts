@@ -15,7 +15,10 @@ import type {
 import type {
   ArchiveMappingByExternalIdInput,
   ArchiveMappingInput,
+  EngineCanonicalIdentityCandidate,
   EngineDesiredProjectionState,
+  EngineMappedTargetCandidate,
+  EngineTargetMappingCandidate,
   LoadMappedTargetStateInput,
   PersistDeliveredProjectionInput,
   PersistDesiredProjectionInput,
@@ -64,11 +67,6 @@ export interface RemoteSyncPersistenceDatabase
 export type RemoteAppPersistenceLogActionContext =
   | AsyncEntityPersistenceDatabase
   | RemoteAppPersistenceExecutionHost;
-
-export interface RemoteAppPersistenceMappedTargetState {
-  readonly externalId: string;
-  readonly deliveredProjection: Record<string, unknown> | undefined;
-}
 
 export interface RemoteAppPersistenceTarPersistenceEffects {
   loadTriggerStatus(
@@ -158,18 +156,18 @@ export interface RemoteAppPersistenceTarPersistenceEffects {
 }
 
 export interface RemoteAppPersistenceIdentityPersistenceEffects {
-  resolveCanonicalIdentity(
+  loadCanonicalIdentityCandidates(
     host: RemoteAppPersistenceExecutionHost,
     input: ResolveCanonicalIdentityInput,
-  ): Promise<string | undefined>;
-  resolveTargetMapping(
+  ): Promise<readonly EngineCanonicalIdentityCandidate[]>;
+  loadTargetMappingCandidates(
     host: RemoteAppPersistenceExecutionHost,
     input: ResolveTargetMappingInput,
-  ): Promise<string | undefined>;
-  loadMappedTargetState(
+  ): Promise<readonly EngineTargetMappingCandidate[]>;
+  loadMappedTargetCandidates(
     host: RemoteAppPersistenceExecutionHost,
     input: LoadMappedTargetStateInput,
-  ): Promise<RemoteAppPersistenceMappedTargetState | undefined>;
+  ): Promise<readonly EngineMappedTargetCandidate[]>;
   replaceMapping(
     host: RemoteAppPersistenceExecutionHost,
     input: ReplaceMappingInput,

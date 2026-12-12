@@ -98,6 +98,28 @@ export interface EngineStoredActiveMapping extends EngineActiveMapping {
   readonly id: string;
 }
 
+export interface EngineCanonicalIdentityCandidate {
+  readonly internalId: string;
+  readonly systemId: string;
+  readonly externalId: string;
+  readonly state: string;
+}
+
+export interface EngineTargetMappingCandidate {
+  readonly sourceInternalId: string;
+  readonly sourceExternalId: string;
+  readonly sourceState: string;
+  readonly targetSystemId: string | undefined;
+  readonly targetExternalId: string | undefined;
+  readonly targetState: string | undefined;
+}
+
+export interface EngineMappedTargetCandidate {
+  readonly externalId: string;
+  readonly mappingState: string;
+  readonly deliveredProjection: Record<string, unknown> | undefined;
+}
+
 interface EngineStoredInactiveMapping {
   readonly id: string;
 }
@@ -397,17 +419,23 @@ type EngineIdentityPersistenceResult<
 interface EngineIdentityPersistenceEffects<
   Mode extends EngineIdentityPersistenceMode,
 > {
-  resolveCanonicalIdentity(
+  loadCanonicalIdentityCandidates(
     input: ResolveCanonicalIdentityInput,
-  ): EngineIdentityPersistenceResult<Mode, string | undefined>;
-  resolveTargetMapping(
+  ): EngineIdentityPersistenceResult<
+    Mode,
+    readonly EngineCanonicalIdentityCandidate[]
+  >;
+  loadTargetMappingCandidates(
     input: ResolveTargetMappingInput,
-  ): EngineIdentityPersistenceResult<Mode, string | undefined>;
-  loadMappedTargetState(
+  ): EngineIdentityPersistenceResult<
+    Mode,
+    readonly EngineTargetMappingCandidate[]
+  >;
+  loadMappedTargetCandidates(
     input: LoadMappedTargetStateInput,
   ): EngineIdentityPersistenceResult<
     Mode,
-    EngineMappedTargetState | undefined
+    readonly EngineMappedTargetCandidate[]
   >;
   replaceMapping(
     input: ReplaceMappingInput,
@@ -458,6 +486,24 @@ type EngineIdentityPersistenceSource<
     ? SyncAppPersistenceIdentityOperations
     : AsyncAppPersistenceIdentityOperations)
   & {
+    loadCanonicalIdentityCandidates(
+      input: ResolveCanonicalIdentityInput,
+    ): EngineIdentityPersistenceResult<
+      Mode,
+      readonly EngineCanonicalIdentityCandidate[]
+    >;
+    loadTargetMappingCandidates(
+      input: ResolveTargetMappingInput,
+    ): EngineIdentityPersistenceResult<
+      Mode,
+      readonly EngineTargetMappingCandidate[]
+    >;
+    loadMappedTargetCandidates(
+      input: LoadMappedTargetStateInput,
+    ): EngineIdentityPersistenceResult<
+      Mode,
+      readonly EngineMappedTargetCandidate[]
+    >;
     persistDeliveredProjection(
       input: PersistDeliveredProjectionInput,
     ): EngineIdentityPersistenceResult<Mode, void>;
@@ -492,24 +538,12 @@ function createEngineIdentityPersistenceEffects<
   source: EngineIdentityPersistenceSource<Mode>,
 ): EngineIdentityPersistenceEffects<Mode> {
   return {
-    resolveCanonicalIdentity: (input) =>
-      source.resolveCanonicalIdentity(
-        input.entityId,
-        input.systemId,
-        input.externalId,
-      ),
-    resolveTargetMapping: (input) =>
-      source.resolveMapping(
-        input.entityId,
-        input.internalId,
-        input.targetSystemId,
-      ),
-    loadMappedTargetState: (input) =>
-      source.getMappedTargetState(
-        input.entityId,
-        input.internalId,
-        input.targetSystemId,
-      ),
+    loadCanonicalIdentityCandidates: (input) =>
+      source.loadCanonicalIdentityCandidates(input),
+    loadTargetMappingCandidates: (input) =>
+      source.loadTargetMappingCandidates(input),
+    loadMappedTargetCandidates: (input) =>
+      source.loadMappedTargetCandidates(input),
     replaceMapping: (input) =>
       source.replaceMapping(
         input.entityId,
@@ -610,9 +644,19 @@ export function createSyncEngineIdentityState(
   const effects = engineIdentityPersistenceEffects(adapter);
   return {
     resolveCanonicalIdentity: (input) =>
-      effects.resolveCanonicalIdentity(input),
-    resolveTargetMapping: (input) => effects.resolveTargetMapping(input),
-    loadMappedTargetState: (input) => effects.loadMappedTargetState(input),
+      resolveEngineCanonicalIdentity(
+        input,
+        effects.loadCanonicalIdentityCandidates(input),
+      ),
+    resolveTargetMapping: (input) =>
+      resolveEngineTargetMapping(
+        input,
+        effects.loadTargetMappingCandidates(input),
+      ),
+    loadMappedTargetState: (input) =>
+      resolveEngineMappedTargetState(
+        effects.loadMappedTargetCandidates(input),
+      ),
     replaceMapping: (input) => effects.replaceMapping(input),
     archiveMapping: (input) => effects.archiveMapping(input),
     archiveMappingByExternalId: (input) =>
@@ -630,10 +674,20 @@ export function createAsyncEngineIdentityState(
 ): AsyncEngineIdentityState {
   const effects = engineIdentityPersistenceEffects(adapter);
   return {
-    resolveCanonicalIdentity: (input) =>
-      effects.resolveCanonicalIdentity(input),
-    resolveTargetMapping: (input) => effects.resolveTargetMapping(input),
-    loadMappedTargetState: (input) => effects.loadMappedTargetState(input),
+    resolveCanonicalIdentity: async (input) =>
+      resolveEngineCanonicalIdentity(
+        input,
+        await effects.loadCanonicalIdentityCandidates(input),
+      ),
+    resolveTargetMapping: async (input) =>
+      resolveEngineTargetMapping(
+        input,
+        await effects.loadTargetMappingCandidates(input),
+      ),
+    loadMappedTargetState: async (input) =>
+      resolveEngineMappedTargetState(
+        await effects.loadMappedTargetCandidates(input),
+      ),
     replaceMapping: (input) => effects.replaceMapping(input),
     archiveMapping: (input) => effects.archiveMapping(input),
     archiveMappingByExternalId: (input) =>
@@ -643,6 +697,42 @@ export function createAsyncEngineIdentityState(
     updateDesiredProjection: async (input) => {
       await updateDesiredProjectionAsync(effects, input);
     },
+  };
+}
+
+export function resolveEngineCanonicalIdentity(
+  input: ResolveCanonicalIdentityInput,
+  candidates: readonly EngineCanonicalIdentityCandidate[],
+): string | undefined {
+  return candidates.find((candidate) =>
+    candidate.state === 'MAPPED' &&
+    candidate.externalId === input.externalId &&
+    (candidate.systemId === input.systemId ||
+      candidate.systemId === `system-${input.systemId}`))?.internalId;
+}
+
+export function resolveEngineTargetMapping(
+  input: ResolveTargetMappingInput,
+  candidates: readonly EngineTargetMappingCandidate[],
+): string | undefined {
+  return candidates.find((candidate) =>
+    candidate.sourceState === 'MAPPED' &&
+    (candidate.sourceInternalId === input.internalId ||
+      candidate.sourceExternalId === input.internalId) &&
+    candidate.targetState === 'MAPPED' &&
+    candidate.targetSystemId === input.targetSystemId)?.targetExternalId;
+}
+
+export function resolveEngineMappedTargetState(
+  candidates: readonly EngineMappedTargetCandidate[],
+): EngineMappedTargetState | undefined {
+  const active = candidates.find(
+    (candidate) => candidate.mappingState === 'MAPPED',
+  );
+  if (active === undefined) return undefined;
+  return {
+    externalId: active.externalId,
+    deliveredProjection: active.deliveredProjection,
   };
 }
 

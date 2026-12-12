@@ -68,6 +68,8 @@ import {
 } from '../contracts/sync-persistence.js';
 import {
   executeEngineMappingReplacement,
+  resolveEngineCanonicalIdentity,
+  resolveEngineMappedTargetState,
   selectEngineSupersededMappingIds,
   updateAsyncEngineDesiredProjection,
 } from './engine-identity-state.js';
@@ -426,12 +428,25 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     systemId: string,
     externalId: string,
   ): Promise<string | undefined> {
-    const row = await selectOne<{ internal_id: string }>(
+    const rows = await selectAll<{
+      internal_id: string;
+      system_id: string;
+      external_id: string;
+      state: string;
+    }>(
       this.#database,
       remoteSyncStatements.selectCanonicalIdentity,
-      [entityId, systemId, systemId, externalId],
+      [entityId, externalId],
     );
-    return row?.internal_id;
+    return resolveEngineCanonicalIdentity(
+      { entityId, systemId, externalId },
+      rows.map((row) => ({
+        internalId: row.internal_id,
+        systemId: row.system_id,
+        externalId: row.external_id,
+        state: row.state,
+      })),
+    );
   }
 
   public async observeDesire(
@@ -1023,22 +1038,22 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     externalId: string;
     deliveredProjection: Record<string, unknown> | undefined;
   } | undefined> {
-    const row = await selectOne<{
+    const rows = await selectAll<{
       external_id: string;
+      state: string;
       delivered_projection: string | Record<string, unknown> | null;
     }>(
       this.#database,
       remoteSyncStatements.selectMappedTargetState,
       [entityId, internalId, targetSystemId],
     );
-    return row === undefined
-      ? undefined
-      : {
-          externalId: row.external_id,
-          deliveredProjection: row.delivered_projection === null
-            ? undefined
-            : parseJsonObject(row.delivered_projection, 'delivered projection'),
-        };
+    return resolveEngineMappedTargetState(rows.map((row) => ({
+      externalId: row.external_id,
+      mappingState: row.state,
+      deliveredProjection: row.delivered_projection === null
+        ? undefined
+        : parseJsonObject(row.delivered_projection, 'delivered projection'),
+    })));
   }
 
   public async inspectBootstrap(

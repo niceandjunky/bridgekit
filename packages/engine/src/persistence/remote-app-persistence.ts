@@ -128,15 +128,21 @@ abstract class RemotePersistenceOperations {
   private engineIdentityPersistenceEffects(
   ): AsyncEngineIdentityPersistenceEffects {
     return {
-      resolveCanonicalIdentity: (input) =>
-        this.execution.resolveCanonicalIdentity(
+      loadCanonicalIdentityCandidates: (input) =>
+        this.execution.loadCanonicalIdentityCandidates(
           this.executionHost,
           input,
         ),
-      resolveTargetMapping: (input) =>
-        this.execution.resolveTargetMapping(this.executionHost, input),
-      loadMappedTargetState: (input) =>
-        this.execution.loadMappedTargetState(this.executionHost, input),
+      loadTargetMappingCandidates: (input) =>
+        this.execution.loadTargetMappingCandidates(
+          this.executionHost,
+          input,
+        ),
+      loadMappedTargetCandidates: (input) =>
+        this.execution.loadMappedTargetCandidates(
+          this.executionHost,
+          input,
+        ),
       replaceMapping: (input) =>
         this.execution.replaceMapping(this.executionHost, input),
       archiveMapping: (input) =>
@@ -160,10 +166,11 @@ abstract class RemotePersistenceOperations {
     systemId: string,
     externalId: string,
   ): Promise<string | undefined> {
-    return this.execution.resolveCanonicalIdentity(
-      this.executionHost,
-      { entityId, systemId, externalId },
-    );
+    return getAsyncEngineIdentityState(this).resolveCanonicalIdentity({
+      entityId,
+      systemId,
+      externalId,
+    });
   }
 
   public async resolveMapping(
@@ -171,10 +178,11 @@ abstract class RemotePersistenceOperations {
     internalId: string,
     targetSystem: string,
   ): Promise<string | undefined> {
-    return this.execution.resolveTargetMapping(
-      this.executionHost,
-      { entityId, internalId, targetSystemId: targetSystem },
-    );
+    return getAsyncEngineIdentityState(this).resolveTargetMapping({
+      entityId,
+      internalId,
+      targetSystemId: targetSystem,
+    });
   }
 
   public async getMappedTargetState(
@@ -185,10 +193,11 @@ abstract class RemotePersistenceOperations {
     externalId: string;
     deliveredProjection: Record<string, unknown> | undefined;
   } | undefined> {
-    return this.execution.loadMappedTargetState(
-      this.executionHost,
-      { entityId, internalId, targetSystemId: targetSystem },
-    );
+    return getAsyncEngineIdentityState(this).loadMappedTargetState({
+      entityId,
+      internalId,
+      targetSystemId: targetSystem,
+    });
   }
 
   public replaceMapping(
