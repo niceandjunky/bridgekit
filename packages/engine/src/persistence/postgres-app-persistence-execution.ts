@@ -39,6 +39,9 @@ import {
   selectEngineTarRetentionIds,
   type EngineTarRetentionCandidate,
 } from './engine-retention.js';
+import {
+  createAsyncEngineSyncLifecyclePersistenceEffects,
+} from './engine-sync-lifecycle.js';
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
@@ -77,8 +80,12 @@ export function createPostgresAppPersistenceExecution(
     },
 
     syncLifecycle: {
-      read: executePostgresSyncLifecycleEffect,
-      write: executePostgresSyncLifecycleEffect,
+      createEffects: createAsyncEngineSyncLifecyclePersistenceEffects,
+    },
+
+    syncStatements: {
+      read: executePostgresSyncStatementEffect,
+      write: executePostgresSyncStatementEffect,
     },
 
     deleteExpiredSyncRecords(host, selection) {
@@ -710,14 +717,14 @@ function adaptPostgresClientSql(sql: string): string {
     ));
 }
 
-function executePostgresSyncLifecycleEffect<
+function executePostgresSyncStatementEffect<
   Row extends Record<string, unknown>,
 >(
   host: RemoteAppPersistenceExecutionHost,
   operation: Parameters<
-    RemoteAppPersistenceExecution['syncLifecycle']['read']
+    RemoteAppPersistenceExecution['syncStatements']['read']
   >[1] | Parameters<
-    RemoteAppPersistenceExecution['syncLifecycle']['write']
+    RemoteAppPersistenceExecution['syncStatements']['write']
   >[1],
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {

@@ -819,67 +819,69 @@ export function getAsyncEngineSyncLifecycle(
 export function createSyncEngineSyncLifecycle(
   adapter: SyncEngineSyncLifecycleRegistrationAdapter,
 ): SyncEngineSyncLifecycle {
-  return createEngineSyncLifecycle(
-    syncEngineSyncLifecycleEffects(adapter),
+  return createEngineSyncLifecycleFacade(
+    resolveEngineSyncLifecycleEffects(
+      adapter,
+      createSyncEngineSyncLifecyclePersistenceEffects,
+    ),
   );
 }
 
 export function createAsyncEngineSyncLifecycle(
   adapter: AsyncEngineSyncLifecycleRegistrationAdapter,
 ): AsyncEngineSyncLifecycle {
-  return createAsyncLifecycle(
-    asyncEngineSyncLifecycleEffects(adapter),
+  return createEngineSyncLifecycleFacade(
+    resolveEngineSyncLifecycleEffects(
+      adapter,
+      createAsyncEngineSyncLifecyclePersistenceEffects,
+    ),
   );
 }
 
 export function createSyncEngineSyncLifecyclePersistenceEffects(
   module: SyncPersistenceModule,
 ): SyncEngineSyncLifecyclePersistenceEffects {
-  return {
-    read: (operation) => dispatchEngineSyncLifecycleOperation(
-      module,
-      operation,
-    ),
-    write: (operation) => dispatchEngineSyncLifecycleOperation(
-      module,
-      operation,
-    ),
-  };
+  return createEngineSyncLifecyclePersistenceEffects(module);
 }
 
 export function createAsyncEngineSyncLifecyclePersistenceEffects(
   module: AsyncPersistenceModule<SyncPersistenceModule>,
 ): AsyncEngineSyncLifecyclePersistenceEffects {
+  return createEngineSyncLifecyclePersistenceEffects(module);
+}
+
+function createEngineSyncLifecyclePersistenceEffects(
+  module: SyncPersistenceModule,
+): SyncEngineSyncLifecyclePersistenceEffects;
+function createEngineSyncLifecyclePersistenceEffects(
+  module: AsyncPersistenceModule<SyncPersistenceModule>,
+): AsyncEngineSyncLifecyclePersistenceEffects;
+function createEngineSyncLifecyclePersistenceEffects(
+  module:
+    | SyncPersistenceModule
+    | AsyncPersistenceModule<SyncPersistenceModule>,
+):
+  | SyncEngineSyncLifecyclePersistenceEffects
+  | AsyncEngineSyncLifecyclePersistenceEffects {
   return {
-    read: (operation) => dispatchEngineSyncLifecycleOperation(
-      module,
-      operation,
-    ),
-    write: (operation) => dispatchEngineSyncLifecycleOperation(
-      module,
-      operation,
-    ),
-  };
+    read: (operation) => dispatchEngineSyncLifecycleOperation(module, operation),
+    write: (operation) =>
+      dispatchEngineSyncLifecycleOperation(module, operation),
+  } as SyncEngineSyncLifecyclePersistenceEffects
+    & AsyncEngineSyncLifecyclePersistenceEffects;
 }
 
-function createEngineSyncLifecycle(
+function createEngineSyncLifecycleFacade(
   effects: SyncEngineSyncLifecyclePersistenceEffects,
-): SyncEngineSyncLifecycle {
-  return Object.fromEntries(
-    ENGINE_SYNC_LIFECYCLE_METHODS.map((method) => [
-      method,
-      (...parameters: never[]) => dispatchEngineSyncLifecycleEffect(
-        effects,
-        method,
-        parameters,
-      ),
-    ]),
-  ) as SyncEngineSyncLifecycle;
-}
-
-function createAsyncLifecycle(
+): SyncEngineSyncLifecycle;
+function createEngineSyncLifecycleFacade(
   effects: AsyncEngineSyncLifecyclePersistenceEffects,
-): AsyncEngineSyncLifecycle {
+): AsyncEngineSyncLifecycle;
+function createEngineSyncLifecycleFacade(
+  effects:
+    | SyncEngineSyncLifecyclePersistenceEffects
+    | AsyncEngineSyncLifecyclePersistenceEffects,
+): SyncEngineSyncLifecycle | AsyncEngineSyncLifecycle {
   return Object.fromEntries(
     ENGINE_SYNC_LIFECYCLE_METHODS.map((method) => [
       method,
@@ -938,24 +940,6 @@ function dispatchEngineSyncLifecycleOperation<
     module,
     operation.parameters,
   ) as EngineSyncLifecyclePersistenceResult<Module, Operation>;
-}
-
-function syncEngineSyncLifecycleEffects(
-  adapter: SyncEngineSyncLifecycleRegistrationAdapter,
-): SyncEngineSyncLifecyclePersistenceEffects {
-  return resolveEngineSyncLifecycleEffects(
-    adapter,
-    createSyncEngineSyncLifecyclePersistenceEffects,
-  );
-}
-
-function asyncEngineSyncLifecycleEffects(
-  adapter: AsyncEngineSyncLifecycleRegistrationAdapter,
-): AsyncEngineSyncLifecyclePersistenceEffects {
-  return resolveEngineSyncLifecycleEffects(
-    adapter,
-    createAsyncEngineSyncLifecyclePersistenceEffects,
-  );
 }
 
 function resolveEngineSyncLifecycleEffects<

@@ -118,19 +118,20 @@ describe.each([
           transaction: (operation) => operation(database),
         };
 
-        await execution.syncLifecycle.read(
+        await execution.syncStatements.read(
           host,
           remoteSyncStatements.selectSyncSchedule,
           ['effects-process'],
         );
-        await execution.syncLifecycle.write(
+        await execution.syncStatements.write(
           host,
           remoteSyncStatements.updateSyncSchedulesSetRecurrenceByProcessName,
           ['{"type":"hourly","minute":30}', 'UTC', '2030-01-01', 'process'],
         );
 
         expect(execute).toHaveBeenCalledTimes(2);
-        expect(execution.syncLifecycle).not.toHaveProperty('execute');
+        expect(execution.syncStatements).not.toHaveProperty('execute');
+        expect(execution.syncLifecycle.createEffects).toBeTypeOf('function');
       });
 
     it('returns the persisted Action identifier', async () => {

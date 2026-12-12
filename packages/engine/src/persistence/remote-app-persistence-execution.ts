@@ -44,18 +44,18 @@ export function createRemoteSyncPersistenceDatabase(
       createRemoteAppPersistenceIdentityEffects(execution, host),
     ),
     read: (operation, parameters = []) =>
-      execution.syncLifecycle.read(host, operation, parameters),
+      execution.syncStatements.read(host, operation, parameters),
     write: (operation, parameters = []) =>
-      execution.syncLifecycle.write(host, operation, parameters),
+      execution.syncStatements.write(host, operation, parameters),
     execute: <Row extends Record<string, unknown>>(
       operation: string,
       parameters: readonly unknown[] = [],
     ) => {
       if (isRemoteSyncPersistenceReadStatement(operation)) {
-        return execution.syncLifecycle.read<Row>(host, operation, parameters);
+        return execution.syncStatements.read<Row>(host, operation, parameters);
       }
       if (isRemoteSyncPersistenceWriteStatement(operation)) {
-        return execution.syncLifecycle.write<Row>(host, operation, parameters);
+        return execution.syncStatements.write<Row>(host, operation, parameters);
       }
       throw new Error(
         'Remote Sync persistence requires a semantic Dialect operation',

@@ -39,6 +39,9 @@ import {
   selectEngineTarRetentionIds,
   type EngineTarRetentionCandidate,
 } from './engine-retention.js';
+import {
+  createAsyncEngineSyncLifecyclePersistenceEffects,
+} from './engine-sync-lifecycle.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
@@ -104,8 +107,12 @@ export function createMysqlAppPersistenceExecution(
     },
 
     syncLifecycle: {
-      read: executeMysqlSyncLifecycleEffect,
-      write: executeMysqlSyncLifecycleEffect,
+      createEffects: createAsyncEngineSyncLifecyclePersistenceEffects,
+    },
+
+    syncStatements: {
+      read: executeMysqlSyncStatementEffect,
+      write: executeMysqlSyncStatementEffect,
     },
 
     deleteExpiredSyncRecords(host, selection) {
@@ -717,14 +724,14 @@ export function createMysqlAppPersistenceExecution(
   };
 }
 
-function executeMysqlSyncLifecycleEffect<
+function executeMysqlSyncStatementEffect<
   Row extends Record<string, unknown>,
 >(
   host: RemoteAppPersistenceExecutionHost,
   operation: Parameters<
-    RemoteAppPersistenceExecution['syncLifecycle']['read']
+    RemoteAppPersistenceExecution['syncStatements']['read']
   >[1] | Parameters<
-    RemoteAppPersistenceExecution['syncLifecycle']['write']
+    RemoteAppPersistenceExecution['syncStatements']['write']
   >[1],
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {
