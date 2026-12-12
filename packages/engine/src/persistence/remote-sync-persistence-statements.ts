@@ -77,6 +77,7 @@ export const remoteSyncStatements = {
   selectLatestBootstrapStatus: 'selectLatestBootstrapStatus',
   selectLatestBootstrapSummary: 'selectLatestBootstrapSummary',
   selectLatestBootstrapRun: 'selectLatestBootstrapRun',
+  selectPollingEvidenceByPollingRunId: 'selectPollingEvidenceByPollingRunId',
   selectSyncLogsByPollingRunId: 'selectSyncLogsByPollingRunId',
   selectSyncLogsForPollingRun: 'selectSyncLogsForPollingRun',
   selectBootstrapActivationLogs: 'selectBootstrapActivationLogs',
@@ -636,6 +637,9 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
   selectLatestBootstrapRun: `SELECT * FROM sync_bootstrap_runs
            WHERE process_name = ?
            ORDER BY started_at DESC, id DESC LIMIT 1`,
+  selectPollingEvidenceByPollingRunId: `SELECT
+         id, system_id, entity_id, external_id, sync_run_id, polling_run_id
+       FROM sync_logs WHERE polling_run_id = ?`,
   selectSyncLogsByPollingRunId: `SELECT id, system_id, external_id, identity_projection,
               transfer_projection, polling_run_id
        FROM sync_logs WHERE polling_run_id IN (?, ?)`,
@@ -794,7 +798,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           UPDATE polling_runs
           SET status = 'FAILED', error_message = ?,
               completed_at = CURRENT_TIMESTAMP
-          WHERE id = ?
+          WHERE id = ? AND status = 'RUNNING'
         `,
   completeReconciliationRunResult: `
       UPDATE reconciliation_runs

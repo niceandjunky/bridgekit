@@ -16,6 +16,99 @@ interface ContextRepository {
 }
 
 describe('Sync persistence contribution context', () => {
+  it('fails closed when contributed polling evidence is not fully published',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      try {
+        database.exec(`
+          INSERT INTO systems (id, name, type)
+          VALUES ('orders', 'Orders', 'api');
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('order', 'Order', '{}');
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, sync_run_id, record_count, status
+          ) VALUES (
+            'stale-poll', 'orders', 'order', 'sync-run', 1, 'FAILED'
+          );
+          INSERT INTO sync_logs (
+            id, system_id, entity_id, external_id, identifier, payload,
+            identity_projection, transfer_projection, source_representation,
+            observation_metadata, sync_run_id, polling_run_id
+          ) VALUES (
+            'stale-log', 'orders', 'order', 'order-1', NULL, '{}',
+            '{}', '{}', '{}', '{}', 'sync-run', 'stale-poll'
+          );
+        `);
+
+        await expect(database.sync.acquirePolling({
+          pollingRunId: 'current-poll',
+          system: { id: 'orders', name: 'Orders', connectionType: 'api' },
+          entity: { id: 'order', name: 'Order', schema: {} },
+          syncRunId: 'sync-run',
+          failureName: 'Polling failed',
+          emptySnapshotMessage: 'Polling was empty',
+          loadRecords: async () => [{
+            id: 'current-log',
+            externalId: 'order-1',
+            identifier: null,
+            mappingExternalIdAliases: [],
+            identityProjection: { id: 'order-1' },
+            transferProjection: { id: 'order-1' },
+            sourceRepresentation: { id: 'order-1' },
+            observationMetadata: {},
+          }],
+        })).rejects.toThrow(/complete snapshot evidence/u);
+
+        expect(database.prepare(`
+          SELECT status, record_count, error_message
+          FROM polling_runs
+          WHERE id = 'current-poll'
+        `).get()).toMatchObject({
+          status: 'FAILED',
+          record_count: 0,
+        });
+      } finally {
+        database.close();
+      }
+    });
+
+  it('persists a snapshot contribution failure as Poll Run failure', async () => {
+    const database = initializeDatabase(':memory:');
+    try {
+      await expect(database.sync.acquirePolling({
+        pollingRunId: 'failed-poll',
+        system: { id: 'orders', name: 'Orders', connectionType: 'api' },
+        entity: { id: 'order', name: 'Order', schema: {} },
+        syncRunId: 'failed-sync',
+        failureName: 'Employee snapshot failed',
+        emptySnapshotMessage: 'Employee snapshot was empty',
+        loadRecords: async () => {
+          throw new Error('Source pagination stopped on page 2');
+        },
+      })).rejects.toThrow(
+        /Employee snapshot failed: Source pagination stopped on page 2/u,
+      );
+
+      expect(database.prepare(`
+        SELECT status, record_count, error_message
+        FROM polling_runs
+        WHERE id = 'failed-poll'
+      `).get()).toEqual({
+        status: 'FAILED',
+        record_count: 0,
+        error_message:
+          'Employee snapshot failed: Source pagination stopped on page 2',
+      });
+      expect(database.prepare(`
+        SELECT COUNT(*) AS count
+        FROM sync_logs
+        WHERE polling_run_id = 'failed-poll'
+      `).get()).toEqual({ count: 0 });
+    } finally {
+      database.close();
+    }
+  });
+
   it('exposes semantic sync and database-bound entity repositories only', () => {
     const entityPersistence = createEntityPersistenceContribution({
       repositories: [{

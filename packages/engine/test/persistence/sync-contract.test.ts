@@ -138,7 +138,17 @@ describe.each(liveCases)(
             id: string;
           }) => {
             const pollingRunId = `matrix-poll-${randomUUID()}`;
-            await persistence.sync.acquirePolling({
+            const records = [{
+              id: `matrix-log-${randomUUID()}`,
+              externalId: 'matrix-record-1',
+              identifier: null,
+              mappingExternalIdAliases: [],
+              identityProjection: { id: 'matrix-record-1' },
+              transferProjection: { id: 'matrix-record-1' },
+              sourceRepresentation: { id: 'matrix-record-1' },
+              observationMetadata: {},
+            }] as const;
+            const acquired = await persistence.sync.acquirePolling({
               pollingRunId,
               system: {
                 id: sourceSystemId,
@@ -153,9 +163,37 @@ describe.each(liveCases)(
               syncRunId: claim.id,
               failureName: 'Matrix polling failed',
               emptySnapshotMessage: 'Matrix polling was empty',
-              allowEmptySnapshot: true,
-              loadRecords: async () => [],
+              loadRecords: async () => records,
             });
+            expect(acquired).toMatchObject({
+              occurrenceId: pollingRunId,
+              recordCount: 1,
+              state: 'SUCCESS',
+            });
+            const repeatedLoader = vi.fn(async () => records);
+            await expect(persistence.sync.acquirePolling({
+              pollingRunId,
+              system: {
+                id: sourceSystemId,
+                name: sourceSystemId,
+                connectionType: 'api',
+              },
+              entity: {
+                id: entityId,
+                name: entityId,
+                schema: {},
+              },
+              syncRunId: claim.id,
+              failureName: 'Matrix polling failed',
+              emptySnapshotMessage: 'Matrix polling was empty',
+              loadRecords: repeatedLoader,
+            })).resolves.toMatchObject({
+              occurrenceId: pollingRunId,
+              recordCount: 1,
+              revision: acquired.revision,
+              state: 'SUCCESS',
+            });
+            expect(repeatedLoader).not.toHaveBeenCalled();
             return {
               pollingRunId,
               reconciliation: {
@@ -196,6 +234,43 @@ describe.each(liveCases)(
           if (admitted === undefined || admitted.status !== 'ACTIONS_READY') {
             throw new Error('Expected one admitted scheduled occurrence');
           }
+          const failedPollingRunId = `matrix-failed-poll-${randomUUID()}`;
+          await expect(persistence.sync.acquirePolling({
+            pollingRunId: failedPollingRunId,
+            system: {
+              id: sourceSystemId,
+              name: sourceSystemId,
+              connectionType: 'api',
+            },
+            entity: {
+              id: entityId,
+              name: entityId,
+              schema: {},
+            },
+            syncRunId: `matrix-failed-sync-${randomUUID()}`,
+            failureName: 'Matrix contribution failed',
+            emptySnapshotMessage: 'Matrix polling was empty',
+            loadRecords: async () => {
+              throw new Error('Source pagination failed');
+            },
+          })).rejects.toThrow(
+            'Matrix contribution failed: Source pagination failed',
+          );
+          const failed = await persistence.execute<{
+            status: string;
+            record_count: number;
+            error_message: string | null;
+          }>(`
+            SELECT status, record_count, error_message
+            FROM polling_runs
+            WHERE id = ?
+          `, [failedPollingRunId]);
+          expect(failed.rows).toEqual([{
+            status: 'FAILED',
+            record_count: 0,
+            error_message:
+              'Matrix contribution failed: Source pagination failed',
+          }]);
           const beforeRevision = await lifecycle.inspectSyncSchedule({
             processName: syncProcessName,
           });

@@ -80,6 +80,8 @@ import {
 } from './bootstrap-proposal-acceptance-storage.js';
 import { normalizeRemoteTimestamp } from './remote-values.js';
 import {
+  acquireEnginePolling,
+  assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
   assertEngineSyncBootstrapStart,
@@ -565,68 +567,72 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async acquirePolling(
     input: AcquirePollingInput,
   ): Promise<SyncPersistencePollingResult> {
-    const completed = await this.getCompletedPollingRun(
-      input.system.id,
-      input.entity.id,
-      input.syncRunId,
-    );
-    if (completed !== undefined) {
-      return this.pollingResult('COMPLETE_POLLING', completed.pollingRunId);
-    }
-    await this.ensurePollingEntities(input.system, input.entity);
-    await execute(this.#database, remoteSyncStatements.insertPollingRunsOnConflict, [input.pollingRunId, input.system.id, input.entity.id]);
-    await requireOne(
-      this.#database,
-      remoteSyncStatements.selectPollingRunsByIdAndSystemId,
-      [input.pollingRunId, input.system.id, input.entity.id],
-      `Poll Run ${input.pollingRunId} cannot be resumed`,
-    );
-    try {
-      const records = await input.loadRecords();
-      if (records.length === 0 && input.allowEmptySnapshot !== true) {
-        throw new Error(input.emptySnapshotMessage);
-      }
-      await this.transaction(async (database) => {
+    return acquireEnginePolling(input, {
+      getCompletedPollingRun: (systemId, entityId, syncRunId) =>
+        this.getCompletedPollingRun(systemId, entityId, syncRunId),
+      ensurePollingEntities: (system, entity) =>
+        this.ensurePollingEntities(system, entity),
+      beginPollingRun: async (pollingRunId, systemId, entityId) => {
+        await execute(
+          this.#database,
+          remoteSyncStatements.insertPollingRunsOnConflict,
+          [pollingRunId, systemId, entityId],
+        );
         await requireOne(
-          database,
-          remoteSyncStatements.selectPollingRunsByIdAndSystemIdForUpdate,
-          [input.pollingRunId, input.system.id, input.entity.id],
-          `Poll Run ${input.pollingRunId} cannot publish its snapshot`,
+          this.#database,
+          remoteSyncStatements.selectPollingRunsByIdAndSystemId,
+          [pollingRunId, systemId, entityId],
+          `Poll Run ${pollingRunId} cannot be resumed`,
         );
-        const existing = await selectOne<{ id: string }>(
-          database,
-          remoteSyncStatements.selectPublishedPollingRunForSync,
-          [input.system.id, input.entity.id, input.syncRunId],
+      },
+      completePollingRun: async (
+        pollingRunId,
+        systemId,
+        entityId,
+        syncRunId,
+        records,
+        options,
+      ) => {
+        return this.transaction(async (database) => {
+          await requireOne(
+            database,
+            remoteSyncStatements.selectPollingRunsByIdAndSystemIdForUpdate,
+            [pollingRunId, systemId, entityId],
+            `Poll Run ${pollingRunId} cannot publish its snapshot`,
+          );
+          const existing = await selectOne<{ id: string }>(
+            database,
+            remoteSyncStatements.selectPublishedPollingRunForSync,
+            [systemId, entityId, syncRunId],
+          );
+          if (existing !== undefined) return existing.id;
+          await this.publishPollingRun(
+            database,
+            {
+              ...input,
+              pollingRunId,
+              system: { ...input.system, id: systemId },
+              entity: { ...input.entity, id: entityId },
+              syncRunId,
+              ...(options === undefined
+                ? {}
+                : { preserveMappings: options.preserveMappings }),
+            },
+            records,
+          );
+          return pollingRunId;
+        });
+      },
+      failPollingRun: async (pollingRunId, message) => {
+        await execute(
+          this.#database,
+          remoteSyncStatements.updatePollingRunsSetStatusById,
+          [message, pollingRunId],
         );
-        if (existing !== undefined) return;
-        await this.publishPollingRun(
-          database,
-          input,
-          records,
-        );
-      });
-      const published = await this.getCompletedPollingRun(
-        input.system.id,
-        input.entity.id,
-        input.syncRunId,
-      );
-      return this.pollingResult(
-        'COMPLETE_POLLING',
-        published?.pollingRunId ?? input.pollingRunId,
-      );
-    } catch (error) {
-      const message = errorMessage(error);
-      try {
-        await execute(this.#database, remoteSyncStatements.updatePollingRunsSetStatusById, [message, input.pollingRunId]);
-      } catch (loggingError) {
-        throw new Error(
-          `${input.failureName}: ${message}; polling failure logging failed: ` +
-            errorMessage(loggingError),
-          { cause: loggingError },
-        );
-      }
-      throw new Error(`${input.failureName}: ${message}`, { cause: error });
-    }
+      },
+      pollingResult: (kind, pollingRunId) =>
+        this.pollingResult(kind, pollingRunId),
+    });
   }
 
   public async getSyncProcessContributionEvidence(
@@ -2741,12 +2747,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     records: readonly PollingRecord[],
   ): Promise<void> {
     const externalIds = records.map(({ externalId }) => externalId);
-    if (new Set(externalIds).size !== externalIds.length) {
-      const duplicate = externalIds.find(
-        (id, index) => externalIds.indexOf(id) !== index,
-      );
-      throw new Error(`Duplicate source external ID: ${duplicate}`);
-    }
     await execute(database, remoteSyncStatements.deleteSyncLogsByPollingRunId, [
       input.pollingRunId,
     ]);
@@ -2771,6 +2771,26 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         sourceVersion?.value ?? null,
       ]);
     }
+    const persistedEvidence = await selectAll<{
+      id: string;
+      system_id: string;
+      entity_id: string;
+      external_id: string;
+      sync_run_id: string;
+      polling_run_id: string;
+    }>(
+      database,
+      remoteSyncStatements.selectPollingEvidenceByPollingRunId,
+      [input.pollingRunId],
+    );
+    assertEnginePollingEvidence({
+      pollingRunId: input.pollingRunId,
+      systemId: input.system.id,
+      entityId: input.entity.id,
+      syncRunId: input.syncRunId,
+      records,
+      persisted: persistedEvidence,
+    });
     if (input.preserveMappings !== true && externalIds.length > 0) {
       await execute(
         database,

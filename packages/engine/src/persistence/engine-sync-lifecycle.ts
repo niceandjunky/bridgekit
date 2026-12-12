@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
+  AcquirePollingInput,
   ManualSyncRunRequest,
+  PollingRecord,
   ResolvedSyncBootstrapOperatorCommand,
   ReconciliationContributionEvidence,
   SyncPersistenceBootstrapCommand,
@@ -8,6 +10,7 @@ import type {
   SyncPersistenceBootstrapInspection,
   SyncPersistenceContributionOutcome,
   SyncPersistenceModule,
+  SyncPersistencePollingResult,
   SyncProcessContributionEvidence,
   RequestManualSyncRunInput,
 } from '../contracts/sync-persistence.js';
@@ -699,6 +702,175 @@ export function assertEngineSyncOccurrenceTransition(input: {
       `Sync Run ${input.syncRunId} requires a completed Reconciliation ` +
         'Run before Actions are ready',
     );
+  }
+}
+
+export function assertEnginePollingEvidence(input: {
+  readonly pollingRunId: string;
+  readonly systemId: string;
+  readonly entityId: string;
+  readonly syncRunId: string;
+  readonly records: readonly PollingRecord[];
+  readonly persisted: readonly {
+    id: string;
+    system_id: string;
+    entity_id: string;
+    external_id: string;
+    sync_run_id: string;
+    polling_run_id: string;
+  }[];
+}): void {
+  const expected = new Map(
+    input.records.map((record) => [record.id, record.externalId]),
+  );
+  const complete = input.persisted.length === expected.size &&
+    input.persisted.every((record) =>
+      record.polling_run_id === input.pollingRunId &&
+    record.system_id === input.systemId &&
+    record.entity_id === input.entityId &&
+    record.sync_run_id === input.syncRunId &&
+      expected.get(record.id) === record.external_id);
+  if (!complete) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      `Poll Run ${input.pollingRunId} lacks complete snapshot evidence`,
+    );
+  }
+}
+
+type EnginePollingPersistenceMethod<Result> =
+  Result | Promise<Result>;
+
+export interface EnginePollingPersistenceEffects {
+  getCompletedPollingRun(
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+  ): EnginePollingPersistenceMethod<
+    { pollingRunId: string; recordCount: number } | undefined
+  >;
+  ensurePollingEntities(
+    system: AcquirePollingInput['system'],
+    entity: AcquirePollingInput['entity'],
+  ): EnginePollingPersistenceMethod<void>;
+  beginPollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+  ): EnginePollingPersistenceMethod<void>;
+  completePollingRun(
+    pollingRunId: string,
+    systemId: string,
+    entityId: string,
+    syncRunId: string,
+    records: readonly PollingRecord[],
+    options?: { preserveMappings?: boolean },
+  ): EnginePollingPersistenceMethod<string>;
+  failPollingRun(
+    pollingRunId: string,
+    message: string,
+  ): EnginePollingPersistenceMethod<void>;
+  pollingResult(
+    kind: SyncPersistencePollingResult['kind'],
+    pollingRunId: string,
+  ): EnginePollingPersistenceMethod<SyncPersistencePollingResult>;
+}
+
+export async function acquireEnginePolling(
+  input: AcquirePollingInput,
+  effects: EnginePollingPersistenceEffects,
+): Promise<SyncPersistencePollingResult> {
+  let runBegun = false;
+  try {
+    const completed = await effects.getCompletedPollingRun(
+      input.system.id,
+      input.entity.id,
+      input.syncRunId,
+    );
+    if (completed !== undefined) {
+      return effects.pollingResult('COMPLETE_POLLING', completed.pollingRunId);
+    }
+
+    await effects.ensurePollingEntities(input.system, input.entity);
+    await effects.beginPollingRun(
+      input.pollingRunId,
+      input.system.id,
+      input.entity.id,
+    );
+    runBegun = true;
+    const records = await input.loadRecords();
+    assertEnginePollingRecords(input, records);
+    const pollingRunId = await effects.completePollingRun(
+      input.pollingRunId,
+      input.system.id,
+      input.entity.id,
+      input.syncRunId,
+      records,
+      input.preserveMappings === undefined
+        ? undefined
+        : { preserveMappings: input.preserveMappings },
+    );
+    const result = await effects.pollingResult(
+      'COMPLETE_POLLING',
+      pollingRunId,
+    );
+    if (pollingRunId !== input.pollingRunId) {
+      await effects.failPollingRun(
+        input.pollingRunId,
+        `${input.failureName}: Sync Run ${input.syncRunId} already ` +
+          `published Poll Run ${pollingRunId}`,
+      );
+      return result;
+    }
+    if (
+      result.occurrenceId !== input.pollingRunId ||
+      result.state !== 'SUCCESS' ||
+      result.recordCount !== records.length
+    ) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Poll Run ${input.pollingRunId} did not publish complete evidence`,
+      );
+    }
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const failure = `${input.failureName}: ${message}`;
+    if (runBegun) {
+      try {
+        await effects.failPollingRun(input.pollingRunId, failure);
+      } catch (loggingError) {
+        const loggingMessage = loggingError instanceof Error
+          ? loggingError.message
+          : String(loggingError);
+        throw new Error(
+          `${failure}; polling failure logging failed: ${loggingMessage}`,
+          { cause: loggingError },
+        );
+      }
+    }
+    throw new Error(failure, { cause: error });
+  }
+}
+
+function assertEnginePollingRecords(
+  input: AcquirePollingInput,
+  records: readonly PollingRecord[],
+): void {
+  if (records.length === 0 && input.allowEmptySnapshot !== true) {
+    throw new Error(input.emptySnapshotMessage);
+  }
+  const externalIds = new Set<string>();
+  const recordIds = new Set<string>();
+  for (const record of records) {
+    if (externalIds.has(record.externalId)) {
+      throw new Error(`Duplicate source external ID: ${record.externalId}`);
+    }
+    if (recordIds.has(record.id)) {
+      throw new Error(`Duplicate Sync Log evidence ID: ${record.id}`);
+    }
+    externalIds.add(record.externalId);
+    recordIds.add(record.id);
   }
 }
 
