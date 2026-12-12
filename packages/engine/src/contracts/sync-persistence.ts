@@ -887,18 +887,14 @@ export interface ReplaceMappingCommand {
   externalId: string;
 }
 
-export interface RecordSyncActionSetCommand {
-  kind: 'RECORD_SYNC_ACTION_SET';
-  transactionId: string;
-  actions: readonly {
-    actionIndex: number;
-    targetSystem: string;
-    transformedPayload: unknown;
-    operation: ActionOperation;
-    targetId?: string;
-    mappingIntent?: MappingIntent;
-    dependencyActionIndexes?: readonly number[];
-  }[];
+export interface SyncTriggerAction {
+  actionIndex: number;
+  targetSystem: string;
+  transformedPayload: unknown;
+  operation: ActionOperation;
+  targetId?: string;
+  mappingIntent?: MappingIntent;
+  dependencyActionIndexes?: readonly number[];
 }
 
 export type SyncPersistenceBootstrapCommand =
@@ -929,8 +925,7 @@ export type SyncPersistenceLifecycleCommand =
   | ReplaceReconciliationMappingCommand
   | ArchiveSupersededReconciliationMappingsCommand
   | MarkSyncLogsStateCommand
-  | ReplaceMappingCommand
-  | RecordSyncActionSetCommand;
+  | ReplaceMappingCommand;
 
 export type SyncPersistenceCommand =
   | SyncPersistenceBootstrapCommand
@@ -1171,7 +1166,7 @@ export type SyncTriggerDesireEffect =
 export interface CompleteSyncTriggerProcessingInput {
   transactionId: string;
   mappings: readonly Omit<ReplaceMappingCommand, 'kind'>[];
-  actions: RecordSyncActionSetCommand['actions'];
+  actions: readonly SyncTriggerAction[];
   desires: readonly SyncTriggerDesireEffect[];
 }
 
