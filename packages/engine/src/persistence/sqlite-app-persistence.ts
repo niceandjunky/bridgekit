@@ -160,6 +160,7 @@ import type {
   TarPersistence,
 } from './app-persistence-contract.js';
 import {
+  completeProcessedTrigger,
   createEngineTarPersistenceEffects,
   recordProcessedActionSetTar,
   recordProcessedTriggerTar,
@@ -168,6 +169,7 @@ import {
 } from './engine-tar.js';
 import type {
   AsyncEngineTar,
+  CurrentDesireActionLink,
   EngineTarStorage,
 } from './engine-tar.js';
 import {
@@ -1227,40 +1229,54 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     input: CompleteSyncTriggerProcessingInput,
   ): void {
     this.#database.transaction(() => {
-      for (const mapping of input.mappings) {
-        this.#execute({ kind: 'REPLACE_MAPPING', ...mapping });
+      const completion = completeProcessedTrigger({
+        logAction: (...parameters) =>
+          this.#persistence.tar.logAction(...parameters),
+        replaceTriggerMapping: (mapping) =>
+          this.replaceTriggerMapping(mapping),
+        linkActionToDesire: (identity) =>
+          this.linkActionToDesire(identity),
+        linkActionToCurrentDesire: (link) =>
+          this.linkActionToCurrentDesire(link),
+        completeTriggerLifecycle: (transactionId) =>
+          this.completeTriggerLifecycle(transactionId),
+        updateTriggerStatus: (...parameters) =>
+          this.#persistence.tar.updateTriggerStatus(...parameters),
+      }, input);
+      if (completion !== undefined) {
+        throw new Error(
+          'Synchronous SQLite Trigger completion returned a Promise',
+        );
       }
-      this.#execute({
-        kind: 'RECORD_SYNC_ACTION_SET',
-        transactionId: input.transactionId,
-        actions: input.actions,
-      });
-      for (const desire of input.desires) {
-        if (desire.observed) {
-          this.#execute({
-            kind: 'LINK_ACTION_TO_DESIRE',
-            identity: {
-              ...desire.identity,
-              transactionId: input.transactionId,
-              actionIndex: desire.actionIndex,
-            },
-          });
-        } else {
-          this.#execute({
-            kind: 'LINK_ACTION_TO_CURRENT_DESIRE',
-            transactionId: input.transactionId,
-            actionIndex: desire.actionIndex,
-            entityId: desire.entityId,
-            internalId: desire.internalId,
-            targetSystemId: desire.targetSystemId,
-          });
-        }
-      }
-      this.#execute({
-        kind: 'COMPLETE_SYNC_PROCESS',
-        transactionId: input.transactionId,
-      });
     })();
+  }
+
+  private replaceTriggerMapping(
+    mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
+  ): void {
+    this.#execute({ kind: 'REPLACE_MAPPING', ...mapping });
+  }
+
+  private linkActionToDesire(identity: DesireActionIdentity): void {
+    this.#execute({ kind: 'LINK_ACTION_TO_DESIRE', identity });
+  }
+
+  private linkActionToCurrentDesire(link: CurrentDesireActionLink): void {
+    this.#execute({
+      kind: 'LINK_ACTION_TO_CURRENT_DESIRE',
+      transactionId: link.transactionId,
+      actionIndex: link.actionIndex,
+      entityId: link.entityId,
+      internalId: link.internalId,
+      targetSystemId: link.targetSystemId,
+    });
+  }
+
+  private completeTriggerLifecycle(transactionId: string): void {
+    this.#execute({
+      kind: 'COMPLETE_SYNC_PROCESS',
+      transactionId,
+    });
   }
 
   #registerContribution(

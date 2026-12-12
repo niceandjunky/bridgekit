@@ -11,6 +11,7 @@ import {
 } from './app-persistence-contract.js';
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import type { ActionOperation } from '../contracts/action-operation.js';
+import type { DesireActionIdentity } from '../contracts/desire-generation.js';
 import type {
   CompleteSyncTriggerProcessingInput,
 } from '../contracts/sync-persistence.js';
@@ -232,6 +233,33 @@ type WebhookAcceptancePersistenceEffects = Pick<
   EngineTarPersistenceEffects,
   'claimWebhookDeduplication' | 'logTrigger'
 >;
+
+type TriggerClaimPersistenceEffects = Pick<
+  EngineTarPersistenceEffects,
+  'listPendingTriggers' | 'claimTrigger' | 'updateTriggerStatus'
+>;
+
+export type TriggerCompletionPersistenceEffects = Pick<
+  EngineTarPersistenceEffects,
+  'logAction' | 'updateTriggerStatus'
+> & {
+  replaceTriggerMapping(
+    mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
+  ): MaybePromise<void>;
+  linkActionToDesire(identity: DesireActionIdentity): MaybePromise<void>;
+  linkActionToCurrentDesire(
+    input: CurrentDesireActionLink,
+  ): MaybePromise<void>;
+  completeTriggerLifecycle(transactionId: string): MaybePromise<void>;
+};
+
+export interface CurrentDesireActionLink {
+  readonly transactionId: string;
+  readonly actionIndex: number;
+  readonly entityId: string;
+  readonly internalId: string;
+  readonly targetSystemId: string;
+}
 
 export type EngineTarStorage = EngineTarPersistenceEffects;
 
@@ -532,50 +560,90 @@ function acceptWebhook(
 }
 
 function claimTriggers(
-  storage: EngineTarStorage,
+  storage: TriggerClaimPersistenceEffects,
   input: ClaimTriggersInput,
 ): MaybePromise<ClaimedTrigger[]> {
-  return chain(
-    storage.listPendingTriggers(input.staleBefore, input.limit),
-    (triggers) => series(triggers, (trigger) => {
-      if (trigger.processing_attempts >= input.maxAttempts) {
-        return chain(
-          storage.updateTriggerStatus(
-            trigger.id,
-            'failed',
-            'PROCESSING_ATTEMPTS_EXHAUSTED',
-          ),
-          () => undefined,
-        );
-      }
-      return chain(
-        storage.claimTrigger(trigger.id, input.staleBefore),
-        (claimed) => {
-          if (!claimed) return undefined;
-          try {
-            return {
-              transactionId: trigger.id,
-              sourceSystem: trigger.source_system,
-              eventType: trigger.event_type,
-              rawPayload: JSON.parse(trigger.raw_payload) as unknown,
-              processingAttempt: trigger.processing_attempts + 1,
-            };
-          } catch (error) {
-            return {
-              transactionId: trigger.id,
-              sourceSystem: trigger.source_system,
-              eventType: trigger.event_type,
-              rawPayload: trigger.raw_payload,
-              rawPayloadError: error instanceof Error
-                ? error.message
-                : String(error),
-              processingAttempt: trigger.processing_attempts + 1,
-            };
+  const scannedTriggerIds = new Set<string>();
+  const claimedTriggers: ClaimedTrigger[] = [];
+  const scanCandidates = (
+    candidates: Awaited<ReturnType<EngineTarStorage['listPendingTriggers']>>,
+  ): MaybePromise<ClaimedTrigger[] | undefined> => {
+    const unscanned = candidates.filter(
+      (candidate) => !scannedTriggerIds.has(candidate.id),
+    );
+    if (unscanned.length === 0) return claimedTriggers;
+    return chain(
+      series(
+        unscanned,
+        (trigger) => {
+          scannedTriggerIds.add(trigger.id);
+          if (trigger.processing_attempts >= input.maxAttempts) {
+            return chain(
+              storage.updateTriggerStatus(
+                trigger.id,
+                'failed',
+                'PROCESSING_ATTEMPTS_EXHAUSTED',
+              ),
+              () => undefined,
+            );
           }
+          return chain(
+            storage.claimTrigger(trigger.id, input.staleBefore),
+            (claimed) => {
+              if (!claimed) return undefined;
+              try {
+                return {
+                  transactionId: trigger.id,
+                  sourceSystem: trigger.source_system,
+                  eventType: trigger.event_type,
+                  rawPayload: JSON.parse(trigger.raw_payload) as unknown,
+                  processingAttempt: trigger.processing_attempts + 1,
+                };
+              } catch (error) {
+                return {
+                  transactionId: trigger.id,
+                  sourceSystem: trigger.source_system,
+                  eventType: trigger.event_type,
+                  rawPayload: trigger.raw_payload,
+                  rawPayloadError: error instanceof Error
+                    ? error.message
+                    : String(error),
+                  processingAttempt: trigger.processing_attempts + 1,
+                };
+              }
+            },
+          );
         },
+        (pageClaims) =>
+          claimedTriggers.length + pageClaims.length >= input.limit,
+      ),
+      (pageClaims) => {
+        claimedTriggers.push(...pageClaims);
+        return claimedTriggers.length >= input.limit
+          ? claimedTriggers
+          : undefined;
+      },
+    );
+  };
+  const scan = (): MaybePromise<ClaimedTrigger[]> => {
+    while (true) {
+      const candidates = storage.listPendingTriggers(
+        input.staleBefore,
+        input.limit + scannedTriggerIds.size,
       );
-    }),
-  );
+      if (isPromiseLike(candidates)) {
+        return candidates
+          .then(scanCandidates)
+          .then((claims) => claims ?? scan());
+      }
+      const claims = scanCandidates(candidates);
+      if (isPromiseLike(claims)) {
+        return claims.then((resolved) => resolved ?? scan());
+      }
+      if (claims !== undefined) return claims;
+    }
+  };
+  return scan();
 }
 
 function completeTrigger(
@@ -592,19 +660,12 @@ function completeTrigger(
         );
       }
       if (input.outcome === 'SUCCESS') {
-        if (input.mappings !== undefined || input.desires !== undefined) {
-          return storage.completeTriggerProcessing({
-            transactionId: input.transactionId,
-            mappings: input.mappings ?? [],
-            actions: input.actions,
-            desires: input.desires ?? [],
-          });
-        }
-        return recordProcessedActionSetTar(
-          storage,
-          input.transactionId,
-          input.actions,
-        );
+        return storage.completeTriggerProcessing({
+          transactionId: input.transactionId,
+          mappings: input.mappings ?? [],
+          actions: input.actions,
+          desires: input.desires ?? [],
+        });
       }
       return storage.updateTriggerStatus(
         input.transactionId,
@@ -612,6 +673,45 @@ function completeTrigger(
         input.error,
       );
     },
+  );
+}
+
+export function completeProcessedTrigger(
+  storage: TriggerCompletionPersistenceEffects,
+  input: CompleteSyncTriggerProcessingInput,
+): MaybePromise<void> {
+  validateActionDependencies(input.actions);
+  return chain(
+    series(input.mappings, (mapping) =>
+      storage.replaceTriggerMapping(mapping)),
+    () => chain(
+      persistActionSet(storage, input.transactionId, input.actions),
+      () => chain(
+        series(input.desires, (desire) => {
+          if (desire.observed) {
+            return storage.linkActionToDesire({
+              ...desire.identity,
+              transactionId: input.transactionId,
+              actionIndex: desire.actionIndex,
+            });
+          }
+          return storage.linkActionToCurrentDesire({
+            transactionId: input.transactionId,
+            actionIndex: desire.actionIndex,
+            entityId: desire.entityId,
+            internalId: desire.internalId,
+            targetSystemId: desire.targetSystemId,
+          });
+        }),
+        () => chain(
+          storage.completeTriggerLifecycle(input.transactionId),
+          () => storage.updateTriggerStatus(
+            input.transactionId,
+            'processed',
+          ),
+        ),
+      ),
+    ),
   );
 }
 
