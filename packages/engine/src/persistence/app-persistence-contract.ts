@@ -266,12 +266,7 @@ export type AsyncPersistenceModule<Module extends object> = {
   [Method in keyof Module]: AsyncPersistenceMethod<Module[Method]>;
 };
 
-export interface AppPersistence {
-  readonly driver: 'sqlite';
-  readonly open: boolean;
-  readonly tar: TarPersistence;
-  readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
-  transaction<T>(operation: () => T): () => T;
+export interface SyncAppPersistenceIdentityOperations {
   resolveCanonicalIdentity(
     entityId: string,
     systemId: string,
@@ -312,47 +307,9 @@ export interface AppPersistence {
     targetSystem: string,
     externalId: string,
   ): void;
-  deleteExpiredRecords(retentionDays: number): number;
-  deleteExpiredSyncRecords(retentionDays: number): number;
-  getSyncObservability(): SyncObservability;
-  checkHealth(): void;
-  close(): void;
 }
 
-export interface AsyncAppPersistenceSession
-  extends AsyncEntityPersistenceDatabase {
-  readonly dialect: DatabaseDialect;
-  transaction<Result>(
-    operation: (
-      transaction: AsyncEntityPersistenceDatabase,
-    ) => Promise<Result>,
-  ): Promise<Result>;
-  readonlyTransaction?<Result>(
-    operation: (
-      transaction: AsyncEntityPersistenceDatabase,
-    ) => Promise<Result>,
-  ): Promise<Result>;
-  health(): Promise<{
-    dialect: DatabaseDialect;
-    healthy: true;
-  }>;
-  close(): Promise<void>;
-}
-
-export interface AsyncAppPersistenceTransaction {
-  transaction<Result>(
-    operation: (
-      transaction: AsyncAppPersistenceTransaction,
-    ) => Promise<Result>,
-  ): Promise<Result>;
-  readonly tar: AsyncPersistenceModule<TarPersistence>;
-  readonly sync: AsyncPersistenceModule<
-    SyncPersistenceModule & InternalSyncSchedulePersistence
-  >;
-  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
-    sql: string,
-    parameters?: readonly unknown[],
-  ): Promise<{ rows: Row[]; affectedRows: number }>;
+export interface AsyncAppPersistenceIdentityOperations {
   resolveCanonicalIdentity(
     entityId: string,
     systemId: string,
@@ -393,6 +350,57 @@ export interface AsyncAppPersistenceTransaction {
     targetSystem: string,
     externalId: string,
   ): Promise<void>;
+}
+
+export interface AppPersistence
+  extends SyncAppPersistenceIdentityOperations {
+  readonly driver: 'sqlite';
+  readonly open: boolean;
+  readonly tar: TarPersistence;
+  readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
+  transaction<T>(operation: () => T): () => T;
+  deleteExpiredRecords(retentionDays: number): number;
+  deleteExpiredSyncRecords(retentionDays: number): number;
+  getSyncObservability(): SyncObservability;
+  checkHealth(): void;
+  close(): void;
+}
+
+export interface AsyncAppPersistenceSession
+  extends AsyncEntityPersistenceDatabase {
+  readonly dialect: DatabaseDialect;
+  transaction<Result>(
+    operation: (
+      transaction: AsyncEntityPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  readonlyTransaction?<Result>(
+    operation: (
+      transaction: AsyncEntityPersistenceDatabase,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  health(): Promise<{
+    dialect: DatabaseDialect;
+    healthy: true;
+  }>;
+  close(): Promise<void>;
+}
+
+export interface AsyncAppPersistenceTransaction
+  extends AsyncAppPersistenceIdentityOperations {
+  transaction<Result>(
+    operation: (
+      transaction: AsyncAppPersistenceTransaction,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  readonly tar: AsyncPersistenceModule<TarPersistence>;
+  readonly sync: AsyncPersistenceModule<
+    SyncPersistenceModule & InternalSyncSchedulePersistence
+  >;
+  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
   deleteExpiredRecords(retentionDays: number): Promise<number>;
   deleteExpiredSyncRecords(retentionDays: number): Promise<number>;
   getSyncObservability(): Promise<SyncObservability>;
