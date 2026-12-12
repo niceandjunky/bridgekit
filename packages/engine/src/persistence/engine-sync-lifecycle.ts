@@ -726,7 +726,7 @@ export interface EngineSyncReconciliationHandoffSnapshot {
   readonly run: EngineSyncReconciliationHandoffRun | undefined;
   readonly currentPollingRunId: string | undefined;
   readonly polling: EngineSyncReconciliationHandoffPollingRun | undefined;
-  readonly persisted: readonly EnginePollingEvidenceRecord[];
+  readonly pollingEvidence: readonly EnginePollingEvidenceRecord[];
 }
 
 export type EngineSyncReconciliationHandoffStep =
@@ -748,6 +748,11 @@ export type EngineSyncReconciliationHandoffStep =
       readonly kind: 'VERIFY_RECONCILIATION';
       readonly reconciliationRunId: string;
       readonly result: CompleteSyncClaimCommand['result'];
+    }
+  | {
+      readonly kind: 'VERIFY_POLLING_REVISION';
+      readonly pollingRunId: string;
+      readonly expectedRevision: string;
     };
 
 export interface EngineSyncReconciliationHandoffEffects<Result> {
@@ -767,6 +772,7 @@ export interface EngineSyncReconciliationHandoffEffects<Result> {
   reconciliationEvidence(
     reconciliationRunId: string,
   ): ReconciliationContributionEvidence;
+  pollingEvidenceRevision(pollingRunId: string): string;
 }
 
 export function planEngineSyncReconciliationHandoff(
@@ -812,8 +818,10 @@ export function planEngineSyncReconciliationHandoff(
     entityId: input.entityId,
     syncRunId: input.syncRunId,
     recordCount: snapshot.polling.record_count,
-    persisted: snapshot.persisted,
+    persisted: snapshot.pollingEvidence,
   });
+  const pollingRevision =
+    engineSyncReconciliationPollingEvidenceRevision(snapshot);
   return [
     {
       kind: 'ADVANCE',
@@ -851,6 +859,11 @@ export function planEngineSyncReconciliationHandoff(
       kind: 'VERIFY_RECONCILIATION',
       reconciliationRunId: input.reconciliationRunId,
       result: input.result,
+    },
+    {
+      kind: 'VERIFY_POLLING_REVISION',
+      pollingRunId: input.pollingRunId,
+      expectedRevision: pollingRevision,
     },
     {
       kind: 'ADVANCE',
@@ -895,6 +908,15 @@ export function executeEngineSyncReconciliationHandoff<Result>(
           ),
         });
         break;
+      case 'VERIFY_POLLING_REVISION':
+        assertEngineSyncReconciliationPollingRevision({
+          pollingRunId: step.pollingRunId,
+          expectedRevision: step.expectedRevision,
+          actualRevision: effects.pollingEvidenceRevision(
+            step.pollingRunId,
+          ),
+        });
+        break;
     }
   }
   if (result === undefined) {
@@ -925,6 +947,7 @@ export async function executeAsyncEngineSyncReconciliationHandoff<Result>(
     reconciliationEvidence(
       reconciliationRunId: string,
     ): Promise<ReconciliationContributionEvidence>;
+    pollingEvidenceRevision(pollingRunId: string): Promise<string>;
   },
 ): Promise<Result> {
   let result: Result | undefined;
@@ -947,6 +970,15 @@ export async function executeAsyncEngineSyncReconciliationHandoff<Result>(
           result: step.result,
           evidence: await effects.reconciliationEvidence(
             step.reconciliationRunId,
+          ),
+        });
+        break;
+      case 'VERIFY_POLLING_REVISION':
+        assertEngineSyncReconciliationPollingRevision({
+          pollingRunId: step.pollingRunId,
+          expectedRevision: step.expectedRevision,
+          actualRevision: await effects.pollingEvidenceRevision(
+            step.pollingRunId,
           ),
         });
         break;
@@ -976,6 +1008,30 @@ export function assertEngineSyncReconciliationHandoffEvidence(input: {
     throw new SyncPersistenceCommandError(
       'CONTRIBUTION_FAILED',
       'Sync reconciliation handoff did not retain its complete result',
+    );
+  }
+}
+
+export function engineSyncReconciliationPollingEvidenceRevision(input: Pick<
+  EngineSyncReconciliationHandoffSnapshot,
+  'polling' | 'pollingEvidence'
+>): string {
+  return stableJson({
+    polling: input.polling,
+    evidence: [...input.pollingEvidence]
+      .sort((left, right) => left.id.localeCompare(right.id)),
+  });
+}
+
+export function assertEngineSyncReconciliationPollingRevision(input: {
+  readonly pollingRunId: string;
+  readonly expectedRevision: string;
+  readonly actualRevision: string;
+}): void {
+  if (input.actualRevision !== input.expectedRevision) {
+    throw new SyncPersistenceCommandError(
+      'STALE_EVIDENCE',
+      `Poll Run ${input.pollingRunId} evidence changed during reconciliation`,
     );
   }
 }

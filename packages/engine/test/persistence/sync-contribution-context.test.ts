@@ -19,8 +19,43 @@ interface ContextRepository {
 }
 
 describe('Sync persistence contribution context', () => {
-  it('persists reconciliation evidence failure without exposing a handoff',
-    async () => {
+  it.each([
+    {
+      name: 'incomplete evidence',
+      mutateEvidence: (database: DatabaseConnection) => {
+        database.prepare(`
+          DELETE FROM sync_logs
+          WHERE polling_run_id = 'failure-poll'
+        `).run();
+      },
+      pollingStatus: 'FAILED',
+      pollingError: 'complete snapshot evidence',
+      failureMessage: 'complete snapshot evidence',
+    },
+    {
+      name: 'evidence revision drift',
+      mutateEvidence: (database: DatabaseConnection) => {
+        database.exec(`
+          CREATE TRIGGER mutate_reconciliation_poll_evidence
+          AFTER UPDATE OF status ON reconciliation_runs
+          WHEN NEW.status = 'SUCCESS'
+          BEGIN
+            DELETE FROM sync_logs
+            WHERE polling_run_id = 'failure-poll';
+          END
+        `);
+      },
+      pollingStatus: 'SUCCESS',
+      pollingError: null,
+      failureMessage: 'changed during reconciliation',
+    },
+  ])('persists reconciliation $name failure without exposing a handoff',
+    async ({
+      mutateEvidence,
+      pollingStatus,
+      pollingError,
+      failureMessage,
+    }) => {
       const database = initializeDatabase(':memory:');
       const processName = 'failure-handoff';
       const service = new SyncScheduleService(database);
@@ -73,10 +108,7 @@ describe('Sync persistence contribution context', () => {
                 observationMetadata: {},
               }],
             });
-            database.prepare(`
-              DELETE FROM sync_logs
-              WHERE polling_run_id = 'failure-poll'
-            `).run();
+            mutateEvidence(database);
             return {
               pollingRunId: 'failure-poll',
               reconciliation: {
@@ -102,10 +134,10 @@ describe('Sync persistence contribution context', () => {
           FROM polling_runs
           WHERE id = 'failure-poll'
         `).get()).toMatchObject({
-          status: 'FAILED',
-          error_message: expect.stringContaining(
-            'complete snapshot evidence',
-          ),
+          status: pollingStatus,
+          error_message: pollingError === null
+            ? null
+            : expect.stringContaining(pollingError),
         });
         expect(database.prepare(`
           SELECT status, status_message
@@ -113,7 +145,7 @@ describe('Sync persistence contribution context', () => {
         `).get()).toMatchObject({
           status: 'PARTIAL',
           status_message: expect.stringContaining(
-            'complete snapshot evidence',
+            failureMessage,
           ),
         });
         expect(database.prepare(`

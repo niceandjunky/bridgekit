@@ -210,6 +210,7 @@ import {
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
   engineBootstrapReviewEvidenceMatches,
+  engineSyncReconciliationPollingEvidenceRevision,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivationFreshness,
   executeEngineSyncReconciliationHandoff,
@@ -1866,6 +1867,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             ),
           reconciliationEvidence: (reconciliationRunId) =>
             this.getReconciliationContributionEvidence(reconciliationRunId),
+          pollingEvidenceRevision: () =>
+            engineSyncReconciliationPollingEvidenceRevision(
+              this.reconciliationHandoffSnapshot(input),
+            ),
         });
       })();
     } catch (error) {
@@ -1978,7 +1983,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       run,
       currentPollingRunId: current?.id,
       polling,
-      persisted,
+      pollingEvidence: persisted,
     };
   }
 

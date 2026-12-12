@@ -98,6 +98,7 @@ import {
   engineBootstrapReviewEvidenceMatches,
   engineManualSyncRunOccurrenceAt,
   engineManualSyncRunRejection,
+  engineSyncReconciliationPollingEvidenceRevision,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivation,
   executeAsyncEngineSyncReconciliationHandoff,
@@ -1034,6 +1035,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
               database,
               reconciliationRunId,
             ),
+          pollingEvidenceRevision: async () =>
+            engineSyncReconciliationPollingEvidenceRevision(
+              await this.reconciliationHandoffSnapshot(database, input),
+            ),
         });
       });
     } catch (error) {
@@ -1142,7 +1147,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             ...polling,
             record_count: Number(polling.record_count),
           },
-      persisted,
+      pollingEvidence: persisted,
     };
   }
 
