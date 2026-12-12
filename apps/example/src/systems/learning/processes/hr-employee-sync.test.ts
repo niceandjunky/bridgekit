@@ -565,7 +565,7 @@ describe('HR Employee bootstrap activation', () => {
     ]);
   });
 
-  it('rolls back activation and source materialization when Action persistence fails', async () => {
+  it('persists failure after rolling back activation and source materialization', async () => {
     const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
@@ -612,9 +612,10 @@ describe('HR Employee bootstrap activation', () => {
       SELECT COUNT(*) AS count FROM mappings
     `).get()).toEqual({ count: 0 });
     expect(database.prepare(`
-      SELECT status FROM sync_bootstrap_runs WHERE id = ?
+      SELECT status, error_message FROM sync_bootstrap_runs WHERE id = ?
     `).get(report.bootstrapRunId)).toEqual({
-      status: 'AWAITING_ACTIVATION',
+      status: 'FAILED',
+      error_message: 'Action persistence unavailable',
     });
   });
 

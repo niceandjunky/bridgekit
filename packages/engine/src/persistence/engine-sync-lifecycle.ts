@@ -3,8 +3,11 @@ import type {
   AcquirePollingInput,
   ManualSyncRunRequest,
   PollingRecord,
+  RecordSyncBootstrapActivationInput,
   ResolvedSyncBootstrapOperatorCommand,
   ReconciliationContributionEvidence,
+  SyncBootstrapActivationContribution,
+  SyncBootstrapActivationPlan,
   SyncPersistenceBootstrapCommand,
   SyncBootstrapReport,
   SyncPersistenceBootstrapInspection,
@@ -16,6 +19,7 @@ import type {
   SyncProcessContributionEvidence,
   RequestManualSyncRunInput,
 } from '../contracts/sync-persistence.js';
+import { validateActionDependencies } from '../contracts/action-dependency.js';
 import type {
   AppPersistence,
   AsyncAppPersistence,
@@ -1191,6 +1195,233 @@ export function evaluateEngineSyncBootstrapActivationFreshness(input:
     );
   }
   return { ...review, now };
+}
+
+export function engineSyncBootstrapActivationFailureMessage(
+  error: unknown,
+): string | undefined {
+  if (error instanceof SyncPersistenceCommandError) {
+    if (
+      error.code === 'STALE_REVISION' ||
+      error.code === 'INVALID_PHASE' ||
+      error.code === 'STALE_EVIDENCE' ||
+      error.code === 'OVER_AGE_EVIDENCE' ||
+      error.code === 'UNRESOLVED_REVIEW'
+    ) {
+      return undefined;
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+export interface EngineSyncBootstrapActivationCompletion
+  extends EngineSyncBootstrapReviewAttribution {
+  readonly bootstrapRunId: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly maximumSnapshotAgeMs: number;
+  readonly activatedAt: Date;
+}
+
+export interface EngineSyncBootstrapActivationOutcome {
+  readonly systemId: string;
+  readonly externalId: string;
+  readonly outcome: SyncBootstrapOutcome;
+  readonly proposal: Readonly<Record<string, unknown>>;
+}
+
+export interface EngineSyncBootstrapActivationSnapshotRecord {
+  readonly externalId: string;
+  readonly payload?: Record<string, unknown>;
+  readonly transferProjection: Record<string, unknown>;
+}
+
+export function planEngineSyncBootstrapActivation(input: {
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string;
+  readonly entityId: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly sourceRecordCount: number;
+  readonly targetRecordCount: number;
+  readonly outcomes: readonly EngineSyncBootstrapActivationOutcome[];
+  readonly sourceRecords: readonly EngineSyncBootstrapActivationSnapshotRecord[];
+  readonly targetRecords: readonly EngineSyncBootstrapActivationSnapshotRecord[];
+}): SyncBootstrapActivationPlan {
+  const sourceRecords = new Map(input.sourceRecords.map((record) => [
+    record.externalId,
+    record,
+  ]));
+  const targetRecords = new Map(input.targetRecords.map((record) => [
+    record.externalId,
+    record,
+  ]));
+  const records = input.outcomes.flatMap((outcome) => {
+    if (outcome.systemId !== input.sourceSystemId) return [];
+    const approvedMapping =
+      typeof outcome.proposal.approvedMapping === 'object' &&
+      outcome.proposal.approvedMapping !== null &&
+      !Array.isArray(outcome.proposal.approvedMapping)
+        ? outcome.proposal.approvedMapping as Readonly<Record<string, unknown>>
+        : undefined;
+    const targetSystemRecordId =
+      typeof approvedMapping?.targetSystemRecordId === 'string'
+        ? approvedMapping.targetSystemRecordId
+        : typeof outcome.proposal.approvedTargetSystemRecordId === 'string'
+          ? outcome.proposal.approvedTargetSystemRecordId
+          : typeof outcome.proposal.targetSystemRecordId === 'string'
+            ? outcome.proposal.targetSystemRecordId
+            : undefined;
+    const activationRequired =
+      outcome.outcome === 'PLANNED_CREATE' ||
+      outcome.outcome === 'AUTO_MATCH' ||
+      targetSystemRecordId !== undefined;
+    if (!activationRequired) return [];
+    if (
+      outcome.outcome === 'AUTO_MATCH' &&
+      targetSystemRecordId === undefined
+    ) {
+      throw new Error(
+        `Approved Source System Record ${outcome.externalId} is missing ` +
+          'its Target System Record evidence',
+      );
+    }
+    const sourceRecord = sourceRecords.get(outcome.externalId);
+    if (sourceRecord?.payload === undefined) {
+      if (input.sourceRecordCount === 0) return [];
+      throw new Error(
+        `Approved Source System Record ${outcome.externalId} was not found ` +
+          'in the Canonical Entity snapshot',
+      );
+    }
+    const targetRecord = targetSystemRecordId === undefined
+      ? undefined
+      : targetRecords.get(targetSystemRecordId);
+    if (
+      targetSystemRecordId !== undefined &&
+      targetRecord === undefined
+    ) {
+      throw new Error(
+        `Approved Target System Record ${targetSystemRecordId} was not found ` +
+          'in the Canonical Entity snapshot',
+      );
+    }
+    return [{
+      sourceSystemRecordId: sourceRecord.externalId,
+      sourcePayload: sourceRecord.payload,
+      desiredProjection: sourceRecord.transferProjection,
+      ...(targetRecord === undefined
+        ? {}
+        : {
+            targetSystemRecordId: targetRecord.externalId,
+            deliveredProjection: targetRecord.transferProjection,
+          }),
+      sourcePollingRunId: input.sourcePollingRunId,
+      targetPollingRunId: input.targetPollingRunId,
+    }];
+  });
+  const outcomeRecordIds = new Set(input.outcomes
+    .filter(({ systemId }) => systemId === input.sourceSystemId)
+    .map(({ externalId }) => externalId));
+  if (
+    input.sourceRecordCount > 0 && (
+      sourceRecords.size !== input.sourceRecordCount ||
+      outcomeRecordIds.size !== input.sourceRecordCount ||
+      [...sourceRecords.keys()].some((externalId) =>
+        !outcomeRecordIds.has(externalId)
+      )
+    )
+  ) {
+    throw new Error('Bootstrap activation lacks complete Source evidence');
+  }
+  if (
+    input.targetRecordCount > 0 &&
+    targetRecords.size !== input.targetRecordCount
+  ) {
+    throw new Error('Bootstrap activation lacks complete Target evidence');
+  }
+  return {
+    sourceSystemId: input.sourceSystemId,
+    targetSystemId: input.targetSystemId,
+    entityId: input.entityId,
+    records,
+  };
+}
+
+type EngineSyncBootstrapActivationMethod<Result> = Result | Promise<Result>;
+
+export interface EngineSyncBootstrapActivationEffects<Result> {
+  activationPlan(): EngineSyncBootstrapActivationMethod<
+    SyncBootstrapActivationPlan
+  >;
+  applyMapping(
+    mapping: NonNullable<
+      Awaited<ReturnType<SyncBootstrapActivationContribution['contribute']>>[
+        'mappingEffects'
+      ]
+    >[number],
+  ): EngineSyncBootstrapActivationMethod<void>;
+  applyDesiredProjection(
+    desired: NonNullable<
+      Awaited<ReturnType<SyncBootstrapActivationContribution['contribute']>>[
+        'desiredProjectionEffects'
+      ]
+    >[number],
+  ): EngineSyncBootstrapActivationMethod<void>;
+  recordActivation(
+    input: RecordSyncBootstrapActivationInput,
+  ): EngineSyncBootstrapActivationMethod<void>;
+  completeLifecycle(
+    input: EngineSyncBootstrapActivationCompletion,
+  ): EngineSyncBootstrapActivationMethod<void>;
+  restoreSchedule(
+    input: EngineSyncBootstrapActivationCompletion,
+  ): EngineSyncBootstrapActivationMethod<void>;
+  result(): EngineSyncBootstrapActivationMethod<Result>;
+}
+
+export async function executeEngineSyncBootstrapActivation<Result>(
+  input: EngineSyncBootstrapActivationCompletion & {
+    readonly contribution: SyncBootstrapActivationContribution;
+  },
+  effects: EngineSyncBootstrapActivationEffects<Result>,
+): Promise<Result> {
+  const plan = await effects.activationPlan();
+  let activation: Awaited<
+    ReturnType<SyncBootstrapActivationContribution['contribute']>
+  >;
+  try {
+    activation = await input.contribution.contribute(plan, {
+      bootstrapRunId: input.bootstrapRunId,
+      sourcePollingRunId: input.sourcePollingRunId,
+      targetPollingRunId: input.targetPollingRunId,
+    });
+  } catch (error) {
+    throw new SyncPersistenceCommandError(
+      'CONTRIBUTION_FAILED',
+      `Bootstrap activation contribution failed for ` +
+        input.contribution.processName,
+      { cause: error },
+    );
+  }
+  validateActionDependencies(activation.actions);
+  for (const mapping of activation.mappingEffects ?? []) {
+    await effects.applyMapping(mapping);
+  }
+  for (const desired of activation.desiredProjectionEffects ?? []) {
+    await effects.applyDesiredProjection(desired);
+  }
+  await effects.recordActivation({
+    transactionId: input.bootstrapRunId,
+    sourceSystem: activation.sourceSystem,
+    eventType: activation.eventType,
+    sourceId: activation.sourceId,
+    payload: activation.payload,
+    actions: activation.actions,
+  });
+  await effects.completeLifecycle(input);
+  await effects.restoreSchedule(input);
+  return effects.result();
 }
 
 export function planEngineSyncBootstrapProposalAcceptance(input:

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { validateActionDependencies } from '../contracts/action-dependency.js';
 import {
   EntityPersistenceRegistry,
   emptyAsyncEntityPersistenceContribution,
@@ -42,8 +41,8 @@ import {
   type RefreshSyncBootstrapCommand,
   type ResolvedSyncBootstrapOperatorCommand,
   type RequestManualSyncRunInput,
-  type SyncBootstrapActivationContribution,
   type SyncBootstrapInspectionReviewCase,
+  type SyncBootstrapOutcome,
   type SyncBootstrapReport,
   type SyncBootstrapProposalAcceptanceResult,
   type SyncBootstrapOperatorPersistenceResult,
@@ -99,12 +98,15 @@ import {
   engineManualSyncRunOccurrenceAt,
   engineManualSyncRunRejection,
   engineSyncReconciliationPollingEvidenceRevision,
+  engineSyncBootstrapActivationFailureMessage,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivation,
+  executeEngineSyncBootstrapActivation,
   executeAsyncEngineSyncReconciliationHandoff,
   planEngineSyncReconciliationHandoff,
   planEngineSyncReconciliationHandoffFailure,
   planEngineSyncBootstrapPairingReview,
+  planEngineSyncBootstrapActivation,
   planEngineSyncBootstrapReviewHandoff,
   planEngineSyncBootstrapTargetClassification,
   planEngineSyncBootstrapProposalAcceptance,
@@ -1185,9 +1187,28 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncBootstrapOperatorPersistenceResult> {
     const persistenceCommand =
       resolveEngineSyncBootstrapOperatorCommand(command);
-    const inspection = persistenceCommand.kind === 'REFRESH_BOOTSTRAP'
-      ? await this.refreshBootstrapIn(persistenceCommand)
-      : await this.executeBootstrap(persistenceCommand);
+    let inspection: SyncPersistenceBootstrapInspection |
+      SyncPersistenceBootstrapRefreshInspection;
+    try {
+      inspection = persistenceCommand.kind === 'REFRESH_BOOTSTRAP'
+        ? await this.refreshBootstrapIn(persistenceCommand)
+        : await this.executeBootstrap(persistenceCommand);
+    } catch (error) {
+      if (persistenceCommand.kind !== 'ACTIVATE_BOOTSTRAP') throw error;
+      const failureMessage =
+        engineSyncBootstrapActivationFailureMessage(error);
+      if (failureMessage !== undefined) {
+        await this.transaction(async (database) => {
+          await this.failBootstrapIn(
+            database,
+            persistenceCommand,
+            failureMessage,
+            ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
+          );
+        });
+      }
+      throw error;
+    }
     return { kind: command.kind, inspection } as
       SyncBootstrapOperatorPersistenceResult;
   }
@@ -1411,7 +1432,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
         command.kind === 'REJECT_BOOTSTRAP_PAIRING' ||
         command.kind === 'CLASSIFY_BOOTSTRAP_TARGET_ONLY' ||
-        command.kind === 'ACCEPT_BOOTSTRAP_PROPOSALS'
+        command.kind === 'ACCEPT_BOOTSTRAP_PROPOSALS' ||
+        command.kind === 'ACTIVATE_BOOTSTRAP' ||
+        command.kind === 'FAIL_BOOTSTRAP'
       ) {
         const lockedRun = await selectOne<BootstrapRunRow>(
           database,
@@ -1488,7 +1511,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           ['BOOTSTRAPPING'],
           'fail',
         );
-        await execute(database, remoteSyncStatements.failBootstrapRun, [command.message, command.bootstrapRunId]);
+        await this.failBootstrapIn(
+          database,
+          command,
+          command.message,
+          ['BOOTSTRAPPING'],
+        );
       } else if (
         command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
         command.kind === 'REJECT_BOOTSTRAP_PAIRING'
@@ -1806,6 +1834,72 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     await this.advanceBootstrapIfReady(database, command.bootstrapRunId);
   }
 
+  private async failBootstrapIn(
+    database: SyncDatabase,
+    command: Pick<ImmediateSyncBootstrapCommand, 'bootstrapRunId' |
+      'processName'>,
+    message: string,
+    allowedStatuses: readonly BootstrapRunRow['status'][],
+  ): Promise<void> {
+    const run = await selectOne<BootstrapRunRow>(
+      database,
+      remoteSyncStatements.selectSyncBootstrapRunByIdForUpdate,
+      [command.bootstrapRunId],
+    );
+    if (
+      run === undefined ||
+      run.process_name !== command.processName ||
+      !allowedStatuses.includes(run.status)
+    ) {
+      return;
+    }
+    const failed = await execute(
+      database,
+      remoteSyncStatements.failBootstrapRun,
+      [message, command.bootstrapRunId],
+    );
+    if (failed.affectedRows !== 1) {
+      throw new SyncPersistenceCommandError(
+        'INVALID_PHASE',
+        `Sync Bootstrap run ${command.bootstrapRunId} could not fail`,
+      );
+    }
+    await this.restoreBootstrapScheduleIn(database, run);
+  }
+
+  private async restoreBootstrapScheduleIn(
+    database: SyncDatabase,
+    run: Pick<
+      BootstrapRunRow,
+      'process_name' | 'schedule_was_enabled'
+    >,
+  ): Promise<void> {
+    const schedule = await selectOne<{
+      bootstrap_was_enabled: number | boolean | null;
+      enabled: number | boolean;
+    }>(
+      database,
+      remoteSyncStatements.lockBootstrapScheduleIntent,
+      [run.process_name],
+    );
+    if (schedule === undefined) return;
+    const restoreEnabled = resolveEngineSyncBootstrapScheduleRestoration({
+      storedBootstrapIntent: schedule.bootstrap_was_enabled === null
+        ? null
+        : booleanValue(schedule.bootstrap_was_enabled),
+      scheduleWasEnabledBeforeBootstrap:
+        run.schedule_was_enabled === null
+          ? undefined
+          : booleanValue(run.schedule_was_enabled),
+      currentEnabled: booleanValue(schedule.enabled),
+    });
+    await execute(
+      database,
+      remoteSyncStatements.restoreSyncScheduleAfterBootstrap,
+      [Number(restoreEnabled), run.process_name],
+    );
+  }
+
   private async activateBootstrapIn(
     database: SyncDatabase,
     command: Extract<ImmediateSyncBootstrapCommand, {
@@ -1868,95 +1962,98 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         pollingCompletedAt: pollingRuns.map(({ completed_at }) =>
           completed_at === null ? null : timestamp(completed_at)),
       });
-    const activated = await execute(database, remoteSyncStatements.activateBootstrapRun, [
+    await executeEngineSyncBootstrapActivation({
+      bootstrapRunId: command.bootstrapRunId,
+      sourcePollingRunId: command.expectedSourcePollingRunId,
+      targetPollingRunId: command.expectedTargetPollingRunId,
       reviewer,
       reason,
-      command.expectedSourcePollingRunId,
-      command.expectedTargetPollingRunId,
-      command.maximumSnapshotAgeMs,
-      now.toISOString(),
-      now.toISOString(),
-      command.bootstrapRunId,
-    ]);
-    if (activated.affectedRows !== 1) {
-      throw new Error('Sync Bootstrap run is not awaiting activation');
-    }
-    const plan = await this.bootstrapActivationPlan(
-      database,
-      command.bootstrapRunId,
-    );
-    let effects: Awaited<ReturnType<
-      SyncBootstrapActivationContribution['contribute']
-    >>;
-    try {
-      effects = await contribution.contribute(plan, {
-        bootstrapRunId: command.bootstrapRunId,
-        sourcePollingRunId: command.expectedSourcePollingRunId,
-        targetPollingRunId: command.expectedTargetPollingRunId,
-      });
-    } catch (error) {
-      throw new SyncPersistenceCommandError(
-        'CONTRIBUTION_FAILED',
-        `Bootstrap activation contribution failed for ${command.processName}`,
-        { cause: error },
-      );
-    }
-    validateActionDependencies(effects.actions);
-    for (const mapping of effects.mappingEffects ?? []) {
-      await database.identity.replaceMapping(mapping);
-    }
-    for (const desired of effects.desiredProjectionEffects ?? []) {
-      await this.upsertDesiredProjection(database, desired.entityId, desired.desired);
-    }
-    const triggerId = command.bootstrapRunId;
-    await execute(database, remoteSyncStatements.recordProcessedSyncTrigger, [
-      triggerId,
-      effects.sourceSystem,
-      effects.eventType,
-      effects.sourceId,
-      stringifyJson(effects.payload),
-    ]);
-    for (const action of effects.actions) {
-      await execute(database, remoteSyncStatements.upsertBootstrapActivationAction, [
-        `${triggerId}:${action.actionIndex}`,
-        triggerId,
-        action.actionIndex,
-        action.targetSystem,
-        stringifyJson(action.transformedPayload),
-        `${triggerId}#${action.actionIndex}#action`,
-        action.operation,
-        action.targetId ?? null,
-        action.mappingIntent === undefined
-          ? null
-          : stringifyJson(action.mappingIntent),
-        action.dependencyActionIndexes === undefined
-          ? null
-          : JSON.stringify(action.dependencyActionIndexes),
-      ]);
-    }
-    await execute(database, remoteSyncStatements.resetBootstrapDeliveryError, [
-      effects.actions.length === 0 ? 'SUCCESS' : 'PENDING',
-      command.bootstrapRunId,
-    ]);
-    const schedule = await selectOne<{
-      bootstrap_was_enabled: number | boolean | null;
-      enabled: number | boolean;
-    }>(
-      database,
-      remoteSyncStatements.lockBootstrapScheduleIntent,
-      [command.processName],
-    );
-    if (schedule !== undefined) {
-      const restoreEnabled = resolveEngineSyncBootstrapScheduleRestoration({
-        storedBootstrapIntent: schedule.bootstrap_was_enabled === null
-          ? null
-          : booleanValue(schedule.bootstrap_was_enabled),
-        scheduleWasEnabledBeforeBootstrap:
-          inspection.schedule.wasEnabledBeforeBootstrap,
-        currentEnabled: booleanValue(schedule.enabled),
-      });
-      await execute(database, remoteSyncStatements.restoreSyncScheduleAfterBootstrap, [Number(restoreEnabled), command.processName]);
-    }
+      maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
+      activatedAt: now,
+      contribution,
+    }, {
+      activationPlan: () =>
+        this.bootstrapActivationPlan(database, command.bootstrapRunId),
+      applyMapping: (mapping) =>
+        database.identity.replaceMapping(mapping),
+      applyDesiredProjection: (desired) =>
+        this.upsertDesiredProjection(
+          database,
+          desired.entityId,
+          desired.desired,
+        ),
+      recordActivation: async (record) => {
+        await execute(
+          database,
+          remoteSyncStatements.recordProcessedSyncTrigger,
+          [
+            record.transactionId,
+            record.sourceSystem,
+            record.eventType,
+            record.sourceId,
+            stringifyJson(record.payload),
+          ],
+        );
+        for (const action of record.actions) {
+          await execute(
+            database,
+            remoteSyncStatements.upsertBootstrapActivationAction,
+            [
+              `${record.transactionId}:${action.actionIndex}`,
+              record.transactionId,
+              action.actionIndex,
+              action.targetSystem,
+              stringifyJson(action.transformedPayload),
+              `${record.transactionId}#${action.actionIndex}#action`,
+              action.operation,
+              action.targetId ?? null,
+              action.mappingIntent === undefined
+                ? null
+                : stringifyJson(action.mappingIntent),
+              action.dependencyActionIndexes === undefined
+                ? null
+                : JSON.stringify(action.dependencyActionIndexes),
+            ],
+          );
+        }
+        await execute(
+          database,
+          remoteSyncStatements.resetBootstrapDeliveryError,
+          [
+            record.actions.length === 0 ? 'SUCCESS' : 'PENDING',
+            record.transactionId,
+          ],
+        );
+      },
+      completeLifecycle: async () => {
+        const completed = await execute(
+          database,
+          remoteSyncStatements.activateBootstrapRun,
+          [
+            reviewer,
+            reason,
+            command.expectedSourcePollingRunId,
+            command.expectedTargetPollingRunId,
+            command.maximumSnapshotAgeMs,
+            now.toISOString(),
+            now.toISOString(),
+            command.bootstrapRunId,
+          ],
+        );
+        if (completed.affectedRows !== 1) {
+          throw new Error('Sync Bootstrap run is not awaiting activation');
+        }
+      },
+      restoreSchedule: () =>
+        this.restoreBootstrapScheduleIn(database, {
+          process_name: command.processName,
+          schedule_was_enabled:
+            inspection.schedule.wasEnabledBeforeBootstrap === undefined
+              ? null
+              : Number(inspection.schedule.wasEnabledBeforeBootstrap),
+        }),
+      result: () => undefined,
+    });
   }
 
   private async refreshBootstrapIn(
@@ -3095,6 +3192,28 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         `Sync Bootstrap run ${bootstrapRunId} lacks activation evidence`,
       );
     }
+    const sourcePolling = await selectOne<{
+      record_count: number | string;
+      status: string;
+    }>(
+      database,
+      remoteSyncStatements.selectPollingRunsById,
+      [run.source_polling_run_id],
+    );
+    if (sourcePolling === undefined || sourcePolling.status !== 'SUCCESS') {
+      throw new Error('Bootstrap activation source snapshot is incomplete');
+    }
+    const targetPolling = await selectOne<{
+      record_count: number | string;
+      status: string;
+    }>(
+      database,
+      remoteSyncStatements.selectPollingRunsById,
+      [run.target_polling_run_id],
+    );
+    if (targetPolling === undefined || targetPolling.status !== 'SUCCESS') {
+      throw new Error('Bootstrap activation target snapshot is incomplete');
+    }
     const sourceLogs = await selectAll<{
       external_id: string;
       payload: string | Record<string, unknown>;
@@ -3104,9 +3223,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       remoteSyncStatements.selectBootstrapActivationLogs,
       [run.source_polling_run_id, run.source_system_id, run.entity_id],
     );
-    const sourceLogsByExternalId = new Map(
-      sourceLogs.map((log) => [log.external_id, log]),
-    );
     const targetLogs = await selectAll<{
       external_id: string;
       transfer_projection: string | Record<string, unknown>;
@@ -3114,9 +3230,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       database,
       remoteSyncStatements.selectBootstrapActivationProjections,
       [run.target_polling_run_id, run.target_system_id, run.entity_id],
-    );
-    const targetLogsByExternalId = new Map(
-      targetLogs.map((log) => [log.external_id, log]),
     );
     const outcomes = await selectAll<{
       system_id: string;
@@ -3128,60 +3241,39 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       remoteSyncStatements.selectSyncBootstrapOutcomesByBootstrapRunId,
       [bootstrapRunId],
     );
-    const records = outcomes.flatMap((outcome) => {
-      if (outcome.system_id !== run.source_system_id) return [];
-      const sourceLog = sourceLogsByExternalId.get(outcome.external_id);
-      if (sourceLog === undefined) return [];
-      const proposal = parseJsonObject(outcome.proposal, 'bootstrap proposal');
-      const approvedMapping = asOptionalObject(proposal.approvedMapping);
-      const targetSystemRecordId =
-        typeof approvedMapping?.targetSystemRecordId === 'string'
-          ? approvedMapping.targetSystemRecordId
-          : typeof proposal.approvedTargetSystemRecordId === 'string'
-            ? proposal.approvedTargetSystemRecordId
-            : typeof proposal.targetSystemRecordId === 'string'
-              ? proposal.targetSystemRecordId
-              : undefined;
-      if (
-        outcome.outcome !== 'PLANNED_CREATE' &&
-        outcome.outcome !== 'AUTO_MATCH' &&
-        targetSystemRecordId === undefined
-      ) return [];
-      const targetLog = targetSystemRecordId === undefined
-        ? undefined
-        : targetLogsByExternalId.get(targetSystemRecordId);
-      if (targetSystemRecordId !== undefined && targetLog === undefined) {
-        throw new Error(
-          `Approved Target System Record ${targetSystemRecordId} ` +
-            'was not found in the Canonical Entity snapshot',
-        );
-      }
-      return [{
-        sourceSystemRecordId: sourceLog.external_id,
-        sourcePayload: parseJsonObject(sourceLog.payload, 'source payload'),
-        desiredProjection: parseJsonObject(
-          sourceLog.transfer_projection,
-          'desired projection',
-        ),
-        ...(targetLog === undefined
-          ? {}
-          : {
-              targetSystemRecordId: targetLog.external_id,
-              deliveredProjection: parseJsonObject(
-                targetLog.transfer_projection,
-                'delivered projection',
-              ),
-            }),
-        sourcePollingRunId: run.source_polling_run_id!,
-        targetPollingRunId: run.target_polling_run_id!,
-      }];
-    });
-    return {
+    return planEngineSyncBootstrapActivation({
       sourceSystemId: run.source_system_id,
       targetSystemId: run.target_system_id,
       entityId: run.entity_id,
-      records,
-    };
+      sourcePollingRunId: run.source_polling_run_id,
+      targetPollingRunId: run.target_polling_run_id,
+      sourceRecordCount: Number(sourcePolling.record_count),
+      targetRecordCount: Number(targetPolling.record_count),
+      outcomes: outcomes.map((outcome) => ({
+        systemId: outcome.system_id,
+        externalId: outcome.external_id,
+        outcome: outcome.outcome as SyncBootstrapOutcome,
+        proposal: parseJsonObject(
+          outcome.proposal,
+          'bootstrap proposal',
+        ),
+      })),
+      sourceRecords: sourceLogs.map((log) => ({
+        externalId: log.external_id,
+        payload: parseJsonObject(log.payload, 'source payload'),
+        transferProjection: parseJsonObject(
+          log.transfer_projection,
+          'desired projection',
+        ),
+      })),
+      targetRecords: targetLogs.map((log) => ({
+        externalId: log.external_id,
+        transferProjection: parseJsonObject(
+          log.transfer_projection,
+          'delivered projection',
+        ),
+      })),
+    });
   }
 
   private async advanceBootstrapIfReady(
@@ -3600,14 +3692,6 @@ function parseJsonObject(
 
 function stringifyJson(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value);
-}
-
-function asOptionalObject(
-  value: unknown,
-): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
 }
 
 function booleanValue(value: unknown): boolean {

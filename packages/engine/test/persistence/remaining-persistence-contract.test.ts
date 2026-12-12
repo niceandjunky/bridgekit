@@ -286,8 +286,9 @@ describe('Engine Sync lifecycle persistence contract', () => {
           processName,
           bootstrapRunId,
         })).resolves.toMatchObject({
-          phase: 'AWAITING_ACTIVATION',
-          revision: completed.revision,
+          phase: 'FAILED',
+          errorMessage:
+            'Bootstrap activation contribution failed for ' + processName,
         });
 
         const processTriggerId = `contract-process-evidence-${suffix}`;

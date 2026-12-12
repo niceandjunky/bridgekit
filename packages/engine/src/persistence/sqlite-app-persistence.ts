@@ -211,9 +211,13 @@ import {
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
   engineSyncReconciliationPollingEvidenceRevision,
+  engineSyncBootstrapActivationFailureMessage,
   engineSyncBootstrapCurrentPairingDecisions,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivationFreshness,
+  executeEngineSyncBootstrapActivation,
+  planEngineSyncBootstrapActivation,
+  type EngineSyncBootstrapActivationCompletion,
   executeEngineSyncReconciliationHandoff,
   planEngineSyncReconciliationHandoff,
   planEngineSyncReconciliationHandoffFailure,
@@ -755,6 +759,10 @@ interface SyncPersistenceStorage {
   activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
   ): ActivatedBootstrapReview;
+  prepareSyncBootstrapActivation(
+    input: ActivateBootstrapReviewInput,
+  ): EngineSyncBootstrapActivationCompletion;
+  restoreSyncBootstrapSchedule(bootstrapRunId: string): void;
   getSyncBootstrapActivationPlan(
     bootstrapRunId: string,
   ): SyncBootstrapActivationPlan;
@@ -1605,10 +1613,22 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     if (persistenceCommand.kind === 'ACTIVATE_BOOTSTRAP') {
       return this.entitySession.transaction(async () =>
         await this.#execute(persistenceCommand),
-      ).then((inspection) =>
-        ({ kind: command.kind, inspection }) as
-          SyncBootstrapOperatorPersistenceResult
-      );
+      ).then((inspection) => ({
+        kind: command.kind,
+        inspection,
+      }) as SyncBootstrapOperatorPersistenceResult).catch(async (error) => {
+        const failureMessage =
+          engineSyncBootstrapActivationFailureMessage(error);
+        if (failureMessage !== undefined) {
+          await this.entitySession.transaction(() => {
+            this.#persistence.failSyncBootstrap(
+              command.bootstrapRunId,
+              failureMessage,
+            );
+          });
+        }
+        throw error;
+      });
     }
     return {
       kind: command.kind,
@@ -2318,7 +2338,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           );
         }
 
-        this.#persistence.activateSyncBootstrapReview({
+        const activation = this.#persistence.prepareSyncBootstrapActivation({
           bootstrapRunId: command.bootstrapRunId,
           expectedSourcePollingRunId:
             command.expectedSourcePollingRunId,
@@ -2329,40 +2349,48 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
           now: command.now,
         });
-        const plan = this.#persistence.getSyncBootstrapActivationPlan(
-          command.bootstrapRunId,
-        );
-        let effects: Awaited<ReturnType<typeof contribution.contribute>>;
-        try {
-          effects = await contribution.contribute(plan, {
+        return await executeEngineSyncBootstrapActivation({
+          ...activation,
+          contribution,
+        }, {
+          activationPlan: () =>
+            this.#persistence.getSyncBootstrapActivationPlan(
+              command.bootstrapRunId,
+            ),
+          applyMapping: (mapping) => {
+            this.#execute({ kind: 'REPLACE_MAPPING', ...mapping });
+          },
+          applyDesiredProjection: (desired) => {
+            this.#execute({
+              kind: 'UPSERT_DESIRED_PROJECTION',
+              ...desired,
+            });
+          },
+          recordActivation: (record) => {
+            this.#persistence.recordSyncBootstrapActivation(record);
+          },
+          completeLifecycle: (completion) => {
+            this.#persistence.activateSyncBootstrapReview({
+              bootstrapRunId: completion.bootstrapRunId,
+              expectedSourcePollingRunId:
+                completion.sourcePollingRunId,
+              expectedTargetPollingRunId:
+                completion.targetPollingRunId,
+              reviewer: completion.reviewer,
+              reason: completion.reason,
+              maximumSnapshotAgeMs: completion.maximumSnapshotAgeMs,
+              now: completion.activatedAt,
+            });
+          },
+          restoreSchedule: (completion) => {
+            this.#persistence.restoreSyncBootstrapSchedule(
+              completion.bootstrapRunId,
+            );
+          },
+          result: () => this.inspectBootstrap({
+            processName: command.processName,
             bootstrapRunId: command.bootstrapRunId,
-            sourcePollingRunId: command.expectedSourcePollingRunId,
-            targetPollingRunId: command.expectedTargetPollingRunId,
-          });
-        } catch (error) {
-          throw new SyncPersistenceCommandError(
-            'CONTRIBUTION_FAILED',
-            `Bootstrap activation contribution failed for ` +
-              command.processName,
-            { cause: error },
-          );
-        }
-        for (const mapping of effects.mappingEffects ?? []) {
-          this.#execute({ kind: 'REPLACE_MAPPING', ...mapping });
-        }
-        for (const desired of effects.desiredProjectionEffects ?? []) {
-          this.#execute({
-            kind: 'UPSERT_DESIRED_PROJECTION',
-            ...desired,
-          });
-        }
-        this.#persistence.recordSyncBootstrapActivation({
-          transactionId: command.bootstrapRunId,
-          ...effects,
-        });
-        return this.inspectBootstrap({
-          processName: command.processName,
-          bootstrapRunId: command.bootstrapRunId,
+          }),
         });
       })();
     }
@@ -5325,13 +5353,56 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     bootstrapRunId: string,
     message: string,
   ): void {
-    this.database.prepare(`
+    const run = this.database.prepare(`
+      SELECT process_name, schedule_was_enabled
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(bootstrapRunId) as
+      | {
+          process_name: string;
+          schedule_was_enabled: number | null;
+        }
+      | undefined;
+    if (run === undefined) return;
+    const failed = this.database.prepare(`
       UPDATE sync_bootstrap_runs
       SET status = 'FAILED',
           error_message = ?,
           completed_at = CURRENT_TIMESTAMP
       WHERE id = ?
+        AND status IN (
+          'BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION'
+        )
     `).run(message, bootstrapRunId);
+    if (failed.changes !== 1) return;
+    const schedule = this.database.prepare(`
+      SELECT enabled, bootstrap_was_enabled
+      FROM sync_schedules
+      WHERE process_name = ?
+    `).get(run.process_name) as
+      | {
+          enabled: number;
+          bootstrap_was_enabled: number | null;
+        }
+      | undefined;
+    if (schedule === undefined) return;
+    const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
+      storedBootstrapIntent: schedule.bootstrap_was_enabled === null
+        ? null
+        : schedule.bootstrap_was_enabled === 1,
+      scheduleWasEnabledBeforeBootstrap:
+        run.schedule_was_enabled === null
+          ? undefined
+          : run.schedule_was_enabled === 1,
+      currentEnabled: schedule.enabled === 1,
+    });
+    this.database.prepare(`
+      UPDATE sync_schedules
+      SET enabled = ?,
+          bootstrap_was_enabled = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE process_name = ?
+    `).run(restoredEnabled ? 1 : 0, run.process_name);
   }
 
   public getLatestSyncBootstrapRun(
@@ -5660,49 +5731,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     input: ActivateBootstrapReviewInput,
   ): ActivatedBootstrapReview {
     return this.database.transaction(() => {
-      const run = this.database.prepare(`
-        SELECT process_name, source_polling_run_id, target_polling_run_id,
-               schedule_was_enabled
-        FROM sync_bootstrap_runs
-        WHERE id = ?
-          AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-      `).get(input.bootstrapRunId) as
-        | {
-            process_name: string;
-            source_polling_run_id: string | null;
-            target_polling_run_id: string | null;
-            schedule_was_enabled: number | null;
-          }
-        | undefined;
-      if (
-        run === undefined ||
-        run.source_polling_run_id !== input.expectedSourcePollingRunId ||
-        run.target_polling_run_id !== input.expectedTargetPollingRunId
-      ) {
-        throw new Error('Bootstrap activation snapshot versions do not match');
-      }
-      const latest = this.getLatestSyncBootstrapRun(run.process_name);
-      const pollingRuns = this.database.prepare(`
-        SELECT id, completed_at
-        FROM polling_runs
-        WHERE id IN (?, ?)
-          AND status = 'SUCCESS'
-      `).all(
-        run.source_polling_run_id,
-        run.target_polling_run_id,
-      ) as Array<{ id: string; completed_at: string }>;
-      const { reviewer, reason } =
-        evaluateEngineSyncBootstrapActivationFreshness({
-          bootstrapRunId: input.bootstrapRunId,
-          reviewer: input.reviewer,
-          reason: input.reason,
-          maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
-          now: input.now,
-          latestBootstrapRunId: latest?.id,
-          pollingCompletedAt: pollingRuns.map(({ completed_at }) =>
-            parseSqlTimestamp(completed_at)),
-        });
-
+      const activation = this.prepareSyncBootstrapActivation(input);
       const updated = this.database.prepare(`
         UPDATE sync_bootstrap_runs
         SET status = 'SUCCESS',
@@ -5711,62 +5740,127 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             activated_source_polling_run_id = source_polling_run_id,
             activated_target_polling_run_id = target_polling_run_id,
             maximum_snapshot_age_ms = ?,
-            activated_at = CURRENT_TIMESTAMP,
-            completed_at = CURRENT_TIMESTAMP
+            activated_at = ?,
+            completed_at = ?
         WHERE id = ?
           AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
       `).run(
-        reviewer,
-        reason,
-        input.maximumSnapshotAgeMs,
-        input.bootstrapRunId,
+        activation.reviewer,
+        activation.reason,
+        activation.maximumSnapshotAgeMs,
+        activation.activatedAt.toISOString(),
+        activation.activatedAt.toISOString(),
+        activation.bootstrapRunId,
       );
       if (updated.changes !== 1) {
         throw new Error('Sync Bootstrap run is not awaiting activation');
       }
-      const schedule = this.database.prepare(`
-        SELECT enabled, bootstrap_was_enabled
-        FROM sync_schedules
-        WHERE process_name = ?
-      `).get(run.process_name) as
-        | {
-            enabled: number;
-            bootstrap_was_enabled: number | null;
-          }
-        | undefined;
-      if (schedule === undefined) {
-        return {
-          bootstrapRunId: input.bootstrapRunId,
-          status: 'SUCCESS' as const,
-          sourcePollingRunId: run.source_polling_run_id,
-          targetPollingRunId: run.target_polling_run_id,
-        };
-      }
-      const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
-        storedBootstrapIntent: schedule.bootstrap_was_enabled === null
-          ? null
-          : schedule.bootstrap_was_enabled === 1,
-        scheduleWasEnabledBeforeBootstrap:
-          run.schedule_was_enabled === null
-            ? undefined
-            : run.schedule_was_enabled === 1,
-        currentEnabled: schedule.enabled === 1,
-      });
-      this.database.prepare(`
-        UPDATE sync_schedules
-        SET enabled = ?,
-            bootstrap_was_enabled = NULL,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `).run(restoredEnabled ? 1 : 0, run.process_name);
-
       return {
-        bootstrapRunId: input.bootstrapRunId,
+        bootstrapRunId: activation.bootstrapRunId,
         status: 'SUCCESS' as const,
-        sourcePollingRunId: run.source_polling_run_id,
-        targetPollingRunId: run.target_polling_run_id,
+        sourcePollingRunId: activation.sourcePollingRunId,
+        targetPollingRunId: activation.targetPollingRunId,
       };
     })();
+  }
+
+  public prepareSyncBootstrapActivation(
+    input: ActivateBootstrapReviewInput,
+  ): EngineSyncBootstrapActivationCompletion {
+    const run = this.database.prepare(`
+      SELECT process_name, source_polling_run_id, target_polling_run_id
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+        AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
+    `).get(input.bootstrapRunId) as
+      | {
+          process_name: string;
+          source_polling_run_id: string | null;
+          target_polling_run_id: string | null;
+        }
+      | undefined;
+    if (
+      run === undefined ||
+      run.source_polling_run_id !== input.expectedSourcePollingRunId ||
+      run.target_polling_run_id !== input.expectedTargetPollingRunId
+    ) {
+      throw new Error('Bootstrap activation snapshot versions do not match');
+    }
+    const latest = this.getLatestSyncBootstrapRun(run.process_name);
+    const pollingRuns = this.database.prepare(`
+      SELECT id, completed_at
+      FROM polling_runs
+      WHERE id IN (?, ?)
+        AND status = 'SUCCESS'
+    `).all(
+      run.source_polling_run_id,
+      run.target_polling_run_id,
+    ) as Array<{ id: string; completed_at: string }>;
+    const { reviewer, reason, now } =
+      evaluateEngineSyncBootstrapActivationFreshness({
+        bootstrapRunId: input.bootstrapRunId,
+        reviewer: input.reviewer,
+        reason: input.reason,
+        maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
+        now: input.now,
+        latestBootstrapRunId: latest?.id,
+        pollingCompletedAt: pollingRuns.map(({ completed_at }) =>
+          parseSqlTimestamp(completed_at)),
+      });
+    return {
+      bootstrapRunId: input.bootstrapRunId,
+      sourcePollingRunId: run.source_polling_run_id,
+      targetPollingRunId: run.target_polling_run_id,
+      reviewer,
+      reason,
+      maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
+      activatedAt: now,
+    };
+  }
+
+  public restoreSyncBootstrapSchedule(bootstrapRunId: string): void {
+    const run = this.database.prepare(`
+      SELECT process_name, schedule_was_enabled
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+        AND status = 'SUCCESS'
+    `).get(bootstrapRunId) as
+      | {
+          process_name: string;
+          schedule_was_enabled: number | null;
+        }
+      | undefined;
+    if (run === undefined) {
+      throw new Error('Sync Bootstrap run is not activated');
+    }
+    const schedule = this.database.prepare(`
+      SELECT enabled, bootstrap_was_enabled
+      FROM sync_schedules
+      WHERE process_name = ?
+    `).get(run.process_name) as
+      | {
+          enabled: number;
+          bootstrap_was_enabled: number | null;
+        }
+      | undefined;
+    if (schedule === undefined) return;
+    const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
+      storedBootstrapIntent: schedule.bootstrap_was_enabled === null
+        ? null
+        : schedule.bootstrap_was_enabled === 1,
+      scheduleWasEnabledBeforeBootstrap:
+        run.schedule_was_enabled === null
+          ? undefined
+          : run.schedule_was_enabled === 1,
+      currentEnabled: schedule.enabled === 1,
+    });
+    this.database.prepare(`
+      UPDATE sync_schedules
+      SET enabled = ?,
+          bootstrap_was_enabled = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE process_name = ?
+    `).run(restoredEnabled ? 1 : 0, run.process_name);
   }
 
   public getSyncBootstrapActivationPlan(
@@ -5777,7 +5871,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
              source_polling_run_id, target_polling_run_id
       FROM sync_bootstrap_runs
       WHERE id = ?
-        AND status = 'SUCCESS'
+        AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
     `).get(bootstrapRunId) as
       | {
           source_system_id: string;
@@ -5789,8 +5883,30 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       | undefined;
     if (run === undefined) {
       throw new Error(
-        `Sync Bootstrap run ${bootstrapRunId} is not activated`,
+        `Sync Bootstrap run ${bootstrapRunId} is not awaiting activation`,
       );
+    }
+    const sourcePolling = this.database.prepare(`
+      SELECT record_count
+      FROM polling_runs
+      WHERE id = ?
+        AND status = 'SUCCESS'
+    `).get(run.source_polling_run_id) as
+      | { record_count: number }
+      | undefined;
+    if (sourcePolling === undefined) {
+      throw new Error('Bootstrap activation source snapshot is incomplete');
+    }
+    const targetPolling = this.database.prepare(`
+      SELECT record_count
+      FROM polling_runs
+      WHERE id = ?
+        AND status = 'SUCCESS'
+    `).get(run.target_polling_run_id) as
+      | { record_count: number }
+      | undefined;
+    if (targetPolling === undefined) {
+      throw new Error('Bootstrap activation target snapshot is incomplete');
     }
     const logs = this.listSyncLogsForPollingRun(
       run.source_polling_run_id,
@@ -5812,71 +5928,34 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       run.target_system_id,
       run.entity_id,
     );
-    const targetLogsByExternalId = new Map(
-      targetLogs.map((log) => [log.external_id, log]),
-    );
-    return {
+    return planEngineSyncBootstrapActivation({
       sourceSystemId: run.source_system_id,
       targetSystemId: run.target_system_id,
       entityId: run.entity_id,
-      records: sourceOutcomes.flatMap((outcome) => {
-        const sourceLog = logs.find(
-          ({ external_id }) => external_id === outcome.external_id,
-        );
-        if (sourceLog === undefined) return [];
-        const proposal = JSON.parse(outcome.proposal) as Record<
-          string,
-          unknown
-        >;
-        const approvedMapping =
-          proposal.approvedMapping as Record<string, unknown> | undefined;
-        const targetSystemRecordId =
-          typeof approvedMapping?.targetSystemRecordId === 'string'
-            ? approvedMapping.targetSystemRecordId
-            : typeof proposal.targetSystemRecordId === 'string'
-              ? proposal.targetSystemRecordId
-              : undefined;
-        if (
-          outcome.outcome !== 'PLANNED_CREATE' &&
-          outcome.outcome !== 'AUTO_MATCH' &&
-          targetSystemRecordId === undefined
-        ) {
-          return [];
-        }
-        const targetLog = targetSystemRecordId === undefined
-          ? undefined
-          : targetLogsByExternalId.get(targetSystemRecordId);
-        if (
-          targetSystemRecordId !== undefined &&
-          targetLog === undefined
-        ) {
-          throw new Error(
-            `Approved Target System Record ${targetSystemRecordId} ` +
-              'was not found in the Canonical Entity snapshot',
-          );
-        }
-        return [{
-          sourceSystemRecordId: sourceLog.external_id,
-          sourcePayload: JSON.parse(sourceLog.payload) as Record<
-            string,
-            unknown
-          >,
-          desiredProjection: JSON.parse(
-            sourceLog.transfer_projection,
-          ) as Record<string, unknown>,
-          ...(targetLog === undefined
-            ? {}
-            : {
-                targetSystemRecordId: targetLog.external_id,
-                deliveredProjection: JSON.parse(
-                  targetLog.transfer_projection,
-                ) as Record<string, unknown>,
-              }),
-          sourcePollingRunId: run.source_polling_run_id,
-          targetPollingRunId: run.target_polling_run_id,
-        }];
-      }),
-    };
+      sourcePollingRunId: run.source_polling_run_id,
+      targetPollingRunId: run.target_polling_run_id,
+      sourceRecordCount: Number(sourcePolling.record_count),
+      targetRecordCount: Number(targetPolling.record_count),
+      outcomes: sourceOutcomes.map((outcome) => ({
+        systemId: run.source_system_id,
+        externalId: outcome.external_id,
+        outcome: outcome.outcome,
+        proposal: JSON.parse(outcome.proposal) as Record<string, unknown>,
+      })),
+      sourceRecords: logs.map((log) => ({
+        externalId: log.external_id,
+        payload: JSON.parse(log.payload) as Record<string, unknown>,
+        transferProjection: JSON.parse(
+          log.transfer_projection,
+        ) as Record<string, unknown>,
+      })),
+      targetRecords: targetLogs.map((log) => ({
+        externalId: log.external_id,
+        transferProjection: JSON.parse(
+          log.transfer_projection,
+        ) as Record<string, unknown>,
+      })),
+    });
   }
 
   public recordSyncBootstrapActivation(

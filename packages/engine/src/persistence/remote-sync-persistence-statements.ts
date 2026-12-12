@@ -921,6 +921,9 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           UPDATE sync_bootstrap_runs SET status = 'FAILED',
             error_message = ?, completed_at = CURRENT_TIMESTAMP
           WHERE id = ?
+            AND status IN (
+              'BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION'
+            )
         `,
   advanceBootstrapRunPhase: `
       UPDATE sync_bootstrap_runs
