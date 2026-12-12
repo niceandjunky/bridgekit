@@ -21,6 +21,7 @@ import {
   type TarPersistence,
 } from './app-persistence-contract.js';
 import {
+  createEngineTarPersistenceEffects,
   registerAsyncEngineTar,
 } from './engine-tar.js';
 import type { EngineTarStorage } from './engine-tar.js';
@@ -155,8 +156,7 @@ abstract class RemotePersistenceOperations {
   }
 
   private engineTarStorage(): EngineTarStorage {
-    return {
-      tar: this.tar,
+    return createEngineTarPersistenceEffects(this.tar, {
       isActionEligibleForDelivery: (actionId) =>
         this.sync.isActionEligibleForDelivery(actionId),
       updateDeliveryStatus: (transactionId) =>
@@ -170,7 +170,7 @@ abstract class RemotePersistenceOperations {
           sourceId,
           expiresBefore,
         ),
-    };
+    });
   }
 
   public async resolveCanonicalIdentity(

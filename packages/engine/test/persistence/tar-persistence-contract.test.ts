@@ -6,6 +6,7 @@ import {
   type AsyncAppPersistence,
 } from '../../src/persistence/database.js';
 import {
+  createEngineTarPersistenceEffects,
   createAsyncEngineTar,
   EngineTarPersistenceError,
   getAsyncEngineTar as getRegisteredAsyncEngineTar,
@@ -213,8 +214,7 @@ describe('Engine TAR persistence contract', () => {
       const persistence = await openTestAppPersistence(testCase);
       const tar = createAsyncEngineTar({
         transaction: (operation) => persistence.transaction((transaction) =>
-          operation({
-            tar: transaction.tar,
+          operation(createEngineTarPersistenceEffects(transaction.tar, {
             isActionEligibleForDelivery: (actionId) =>
               transaction.sync.isActionEligibleForDelivery(actionId),
             updateDeliveryStatus: (transactionId) =>
@@ -224,7 +224,10 @@ describe('Engine TAR persistence contract', () => {
             claimWebhookDeduplication: async () => {
               throw new Error('dedup cache unavailable');
             },
-          } satisfies EngineTarStorage)),
+          } satisfies Omit<
+            EngineTarStorage,
+            keyof typeof transaction.tar
+          >))),
       });
 
       try {

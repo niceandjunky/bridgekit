@@ -160,6 +160,7 @@ import type {
   TarPersistence,
 } from './app-persistence-contract.js';
 import {
+  createEngineTarPersistenceEffects,
   recordProcessedActionSetTar,
   recordProcessedTriggerTar,
   registerAsyncEngineTar,
@@ -3383,8 +3384,7 @@ implements AsyncAppPersistenceTransaction {
   }
 
   protected engineTarStorage(): EngineTarStorage {
-    return {
-      tar: this.tar,
+    return createEngineTarPersistenceEffects(this.tar, {
       isActionEligibleForDelivery: (actionId) =>
         this.sync.isActionEligibleForDelivery(actionId),
       updateDeliveryStatus: (transactionId) =>
@@ -3402,7 +3402,7 @@ implements AsyncAppPersistenceTransaction {
           sourceId,
           expiresBefore,
         )),
-    };
+    });
   }
 
   public transaction<Result>(
@@ -3919,8 +3919,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     };
     registerSyncEngineTar(this, {
       transaction: (operation) => this.database.transaction(() =>
-        operation({
-          tar: this.tar,
+        operation(createEngineTarPersistenceEffects(this.tar, {
           isActionEligibleForDelivery: (actionId) =>
             this.sync.isActionEligibleForDelivery(actionId),
           updateDeliveryStatus: (transactionId) =>
@@ -3936,7 +3935,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             sourceId,
             expiresBefore,
           ),
-        }))(),
+        })))(),
     });
     registerSyncEngineIdentityState(this, {
       resolveCanonicalIdentity: (input) =>
