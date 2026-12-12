@@ -9,9 +9,11 @@ import {
   type EngineSyncRunRetentionCandidate,
   type EngineSyncSnapshotRetentionCandidate,
   type EngineRetentionSyncPersistenceEffects,
-  normalizeEngineSyncRunRetentionCandidate,
-  normalizeEngineSyncSnapshotRetentionCandidate,
 } from './engine-retention.js';
+import {
+  normalizeSyncRunRetentionCandidate,
+  normalizeSyncSnapshotRetentionCandidate,
+} from './sync-retention-candidates.js';
 
 type Execute = <Row extends Record<string, unknown>>(
   database: AsyncEntityPersistenceDatabase,
@@ -224,7 +226,7 @@ async function loadRemoteSyncSnapshotRetentionCandidates(
     `,
     [selection.cutoffAt, selection.cutoffAt],
   )).rows;
-  return candidates.map(normalizeEngineSyncSnapshotRetentionCandidate);
+  return candidates.map(normalizeSyncSnapshotRetentionCandidate);
 }
 
 async function loadRemoteSyncRunRetentionCandidates(
@@ -294,7 +296,7 @@ async function loadRemoteSyncRunRetentionCandidates(
     `,
     [selection.cutoffAt, selection.cutoffAt],
   )).rows;
-  return candidates.map(normalizeEngineSyncRunRetentionCandidate);
+  return candidates.map(normalizeSyncRunRetentionCandidate);
 }
 
 async function deleteRemoteRetentionIds(

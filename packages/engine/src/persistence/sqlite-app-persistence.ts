@@ -238,14 +238,16 @@ import {
   createEngineRetentionSelection,
   executeSyncEngineRetentionSyncCleanup,
   executeSyncEngineRetentionTarCleanup,
-  normalizeEngineSyncRunRetentionCandidate,
-  normalizeEngineSyncSnapshotRetentionCandidate,
   registerAsyncEngineRetention,
   registerSyncEngineRetention,
   type AsyncEngineRetentionPersistenceEffects,
   type EngineRetentionSelection,
   type SyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
+import {
+  normalizeSyncRunRetentionCandidate,
+  normalizeSyncSnapshotRetentionCandidate,
+} from './sync-retention-candidates.js';
 
 export type {
   ActionDefinition,
@@ -4853,7 +4855,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasDesiredProjectionReference: number;
               }>;
               return candidates.map(
-                normalizeEngineSyncSnapshotRetentionCandidate,
+                normalizeSyncSnapshotRetentionCandidate,
               );
             },
             deleteSnapshotLogs: (pollingRunIds) =>
@@ -4935,7 +4937,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasSuccessfulBootstrap: number;
               }>;
               return candidates.map(
-                normalizeEngineSyncRunRetentionCandidate,
+                normalizeSyncRunRetentionCandidate,
               );
             },
             deleteRuns: (syncRunIds) =>
