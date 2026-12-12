@@ -9,6 +9,8 @@ import type {
   SyncBootstrapReport,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceContributionOutcome,
+  SyncBootstrapOutcome,
+  SyncBootstrapReviewDecision,
   SyncPersistenceModule,
   SyncPersistencePollingResult,
   SyncProcessContributionEvidence,
@@ -24,9 +26,12 @@ import type {
 } from './app-persistence-contract.js';
 import { SyncPersistenceCommandError } from '../contracts/sync-persistence.js';
 import {
+  bootstrapProposalRecordKey,
   planBootstrapProposalAcceptance,
+  type BootstrapProposalRecord,
   type BootstrapProposalAcceptanceContext,
   type BootstrapProposalAcceptancePlan,
+  type BootstrapProposalReviewEvidence,
 } from '../sync/bootstrap-proposal-acceptance.js';
 
 type SyncBootstrapPhase = SyncPersistenceBootstrapInspection['phase'];
@@ -547,6 +552,560 @@ export function normalizeEngineSyncBootstrapReview(
   };
 }
 
+export interface EngineSyncBootstrapReviewCaseEffect {
+  readonly identity: BootstrapProposalRecord['identity'];
+  readonly state: 'OPEN' | 'RESOLVED';
+  readonly decision: SyncBootstrapReviewDecision;
+  readonly reason: string;
+  readonly reviewer: string;
+  readonly reviewedAt: string;
+  readonly reviewedDate: Date;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly approvalValid: boolean;
+  readonly proposal: Record<string, unknown>;
+}
+
+export interface EngineSyncBootstrapOutcomeEffect {
+  readonly identity: BootstrapProposalRecord['identity'];
+  readonly proposal: Record<string, unknown>;
+}
+
+export interface EngineSyncBootstrapPairingReviewPlan {
+  readonly reviewCases: readonly EngineSyncBootstrapReviewCaseEffect[];
+  readonly outcomes: readonly EngineSyncBootstrapOutcomeEffect[];
+}
+
+export interface EngineSyncBootstrapReviewInput {
+  readonly proposals: readonly BootstrapProposalRecord[];
+  readonly reviewCases: readonly BootstrapProposalReviewEvidence[];
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly reviewer: string;
+  readonly reason: string;
+  readonly now?: Date;
+}
+
+function assertEngineSyncBootstrapReviewCaseCurrent(input: {
+  readonly proposal: BootstrapProposalRecord;
+  readonly reviewCase: BootstrapProposalReviewEvidence;
+}): void {
+  const { proposal, reviewCase } = input;
+  if (
+    (reviewCase.outcome !== null &&
+      reviewCase.outcome !== proposal.outcome) ||
+    reviewCase.reason !== proposal.reason ||
+    stableJson(reviewCase.candidateRecordIds) !==
+      stableJson(proposal.candidateRecordIds) ||
+    !engineBootstrapReviewEvidenceMatches(
+      reviewCase.evidence,
+      proposal.evidence,
+      reviewCase.proposal,
+      proposal.proposal,
+    )
+  ) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      'Bootstrap review case evidence does not match its current proposal',
+    );
+  }
+}
+
+function bootstrapPairingForRecord(
+  record: BootstrapProposalRecord | BootstrapProposalReviewEvidence,
+  candidateId: string,
+  sourceSystemId: string,
+  targetSystemId: string,
+): {
+  sourceSystemRecordId: string;
+  targetSystemRecordId: string;
+} {
+  if (record.identity.systemId === sourceSystemId) {
+    return {
+      sourceSystemRecordId: record.identity.externalId,
+      targetSystemRecordId: candidateId,
+    };
+  }
+  if (record.identity.systemId === targetSystemId) {
+    return {
+      sourceSystemRecordId: candidateId,
+      targetSystemRecordId: record.identity.externalId,
+    };
+  }
+  throw new SyncPersistenceCommandError(
+    'CORRUPT_STATE',
+    `Bootstrap review case ${record.identity.systemId}:` +
+      `${record.identity.externalId} belongs to an unknown system`,
+  );
+}
+
+export function engineSyncBootstrapCurrentPairingDecisions(
+  proposal: Readonly<Record<string, unknown>>,
+  sourcePollingRunId: string,
+  targetPollingRunId: string,
+): Array<Record<string, unknown>> {
+  const decisions = proposal.pairingDecisions;
+  if (decisions === undefined) return [];
+  if (!Array.isArray(decisions)) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      'Bootstrap pairing decisions must be an array',
+    );
+  }
+  return decisions.filter((entry): entry is Record<string, unknown> =>
+    typeof entry === 'object' &&
+    entry !== null &&
+    !Array.isArray(entry) &&
+    entry.sourcePollingRunId === sourcePollingRunId &&
+    entry.targetPollingRunId === targetPollingRunId
+  ).map((entry) => ({ ...entry }));
+}
+
+export function planEngineSyncBootstrapPairingReview(input:
+  & EngineSyncBootstrapReviewInput
+  & {
+    readonly sourceSystemRecordId: string;
+    readonly targetSystemRecordId: string;
+    readonly decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING';
+  },
+): EngineSyncBootstrapPairingReviewPlan {
+  const { reviewer, reason } = normalizeEngineSyncBootstrapReview(input);
+  const reviewedDate = input.now ?? new Date();
+  if (!Number.isFinite(reviewedDate.getTime())) {
+    throw new Error('Bootstrap review requires a valid time');
+  }
+  const reviewedAt = reviewedDate.toISOString();
+  const outcomesByIdentity = new Map(
+    input.proposals.map((proposal) => [
+      bootstrapProposalRecordKey(proposal.identity),
+      proposal,
+    ]),
+  );
+  const selectedCases = input.reviewCases.filter((reviewCase) =>
+    (
+      reviewCase.identity.systemId === input.sourceSystemId &&
+      reviewCase.identity.externalId === input.sourceSystemRecordId &&
+      reviewCase.candidateRecordIds.includes(input.targetSystemRecordId)
+    ) || (
+      reviewCase.identity.systemId === input.targetSystemId &&
+      reviewCase.identity.externalId === input.targetSystemRecordId &&
+      reviewCase.candidateRecordIds.includes(input.sourceSystemRecordId)
+    )
+  );
+  if (selectedCases.length !== 2) {
+    throw new Error(
+      `Bootstrap mapping ${input.sourceSystemRecordId} -> ` +
+        `${input.targetSystemRecordId} is not a current review pairing`,
+    );
+  }
+  for (const reviewCase of selectedCases) {
+    const proposal = outcomesByIdentity.get(
+        bootstrapProposalRecordKey(reviewCase.identity),
+    );
+    if (proposal === undefined) {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          'Bootstrap review case has no current proposal outcome',
+        );
+    }
+    assertEngineSyncBootstrapReviewCaseCurrent({ proposal, reviewCase });
+  }
+  const alreadyReviewed = selectedCases.every((reviewCase) =>
+    engineSyncBootstrapCurrentPairingDecisions(
+        reviewCase.proposal,
+        input.sourcePollingRunId,
+        input.targetPollingRunId,
+    ).some((entry) =>
+        entry.sourceSystemRecordId === input.sourceSystemRecordId &&
+        entry.targetSystemRecordId === input.targetSystemRecordId &&
+        entry.decision === input.decision
+    )
+  );
+  if (alreadyReviewed) {
+    return { reviewCases: [], outcomes: [] };
+  }
+  const decision = {
+    sourceSystemRecordId: input.sourceSystemRecordId,
+    targetSystemRecordId: input.targetSystemRecordId,
+    decision: input.decision,
+    reviewer,
+    reason,
+    sourcePollingRunId: input.sourcePollingRunId,
+    targetPollingRunId: input.targetPollingRunId,
+    reviewedAt,
+  };
+  const reviewCases = selectedCases.map((reviewCase) => {
+    const caseProposal = structuredClone(
+      reviewCase.proposal,
+    ) as Record<string, unknown>;
+    const pairingDecisions = engineSyncBootstrapCurrentPairingDecisions(
+      caseProposal,
+      input.sourcePollingRunId,
+      input.targetPollingRunId,
+    );
+    const otherApproval = pairingDecisions.find((entry) =>
+      entry.decision === 'APPROVE_MAPPING' &&
+      (
+        entry.sourceSystemRecordId !== input.sourceSystemRecordId ||
+        entry.targetSystemRecordId !== input.targetSystemRecordId
+      )
+    );
+    if (input.decision === 'APPROVE_MAPPING' && otherApproval !== undefined) {
+      throw new Error(
+        'Bootstrap record already has a different approved generated-ID mapping',
+      );
+    }
+    const updatedDecisions = [
+      ...pairingDecisions.filter((entry) =>
+        entry.sourceSystemRecordId !== input.sourceSystemRecordId ||
+        entry.targetSystemRecordId !== input.targetSystemRecordId
+      ),
+      decision,
+    ];
+    const approvals = updatedDecisions.filter((entry) =>
+      entry.decision === 'APPROVE_MAPPING'
+    );
+    const allCandidatesResolved = reviewCase.candidateRecordIds.length > 0 &&
+      reviewCase.candidateRecordIds.every((candidateId) => {
+        const pairing = bootstrapPairingForRecord(
+          reviewCase,
+          candidateId,
+          input.sourceSystemId,
+          input.targetSystemId,
+        );
+        return updatedDecisions.some((entry) =>
+          entry.sourceSystemRecordId === pairing.sourceSystemRecordId &&
+          entry.targetSystemRecordId === pairing.targetSystemRecordId
+        );
+      });
+    const state = allCandidatesResolved && approvals.length <= 1
+      ? 'RESOLVED' as const
+      : 'OPEN' as const;
+    const approval = approvals[0];
+    caseProposal.pairingDecisions = updatedDecisions;
+    if (approval === undefined) {
+      delete caseProposal.approvedSourceSystemRecordId;
+      delete caseProposal.approvedTargetSystemRecordId;
+      caseProposal.rejectedSourceSystemRecordId =
+        input.sourceSystemRecordId;
+      caseProposal.rejectedTargetSystemRecordId =
+        input.targetSystemRecordId;
+    } else {
+      caseProposal.approvedSourceSystemRecordId =
+        approval.sourceSystemRecordId;
+      caseProposal.approvedTargetSystemRecordId =
+        approval.targetSystemRecordId;
+    }
+    caseProposal.reviewer = reviewer;
+    caseProposal.reason = reason;
+    caseProposal.reviewedAt = reviewedAt;
+    return {
+      identity: reviewCase.identity,
+      state,
+      decision: approval === undefined
+        ? 'REJECT_PAIRING' as const
+        : 'APPROVE_MAPPING' as const,
+      reason,
+      reviewer,
+      reviewedAt,
+      reviewedDate,
+      sourcePollingRunId: input.sourcePollingRunId,
+      targetPollingRunId: input.targetPollingRunId,
+      approvalValid: state === 'RESOLVED',
+      proposal: caseProposal,
+    };
+  });
+  const outcomes = [
+    outcomesByIdentity.get(bootstrapProposalRecordKey({
+      systemId: input.sourceSystemId,
+      externalId: input.sourceSystemRecordId,
+    })),
+    outcomesByIdentity.get(bootstrapProposalRecordKey({
+      systemId: input.targetSystemId,
+      externalId: input.targetSystemRecordId,
+    })),
+  ].flatMap((outcome) => {
+    if (outcome === undefined) return [];
+    const proposal = structuredClone(
+      outcome.proposal,
+    ) as Record<string, unknown>;
+    if (input.decision === 'APPROVE_MAPPING') {
+      proposal.approvedMapping = {
+        sourceSystemRecordId: input.sourceSystemRecordId,
+        targetSystemRecordId: input.targetSystemRecordId,
+        mappingKey: 'System Record ID',
+      };
+    } else {
+      const approved = proposal.approvedMapping;
+      if (
+        typeof approved === 'object' &&
+        approved !== null &&
+        !Array.isArray(approved) &&
+        approved.sourceSystemRecordId === input.sourceSystemRecordId &&
+        approved.targetSystemRecordId === input.targetSystemRecordId
+      ) {
+        delete proposal.approvedMapping;
+      }
+    }
+    return [{ identity: outcome.identity, proposal }];
+  });
+  return { reviewCases, outcomes };
+}
+
+export function planEngineSyncBootstrapTargetClassification(input:
+  & EngineSyncBootstrapReviewInput
+  & {
+    readonly targetSystemRecordId: string;
+    readonly classification: 'UNMANAGED';
+  },
+): {
+  readonly reviewCase?: EngineSyncBootstrapReviewCaseEffect;
+  readonly outcome?: EngineSyncBootstrapOutcomeEffect;
+} {
+  const { reviewer, reason } = normalizeEngineSyncBootstrapReview(input);
+  const reviewedDate = input.now ?? new Date();
+  if (!Number.isFinite(reviewedDate.getTime())) {
+    throw new Error('Bootstrap classification requires a valid time');
+  }
+  const reviewedAt = reviewedDate.toISOString();
+  const identity = {
+    systemId: input.targetSystemId,
+    externalId: input.targetSystemRecordId,
+  };
+  const key = bootstrapProposalRecordKey(identity);
+  const outcome = input.proposals.find((proposal) =>
+    bootstrapProposalRecordKey(proposal.identity) === key
+  );
+  const reviewCase = input.reviewCases.find((candidate) =>
+    bootstrapProposalRecordKey(candidate.identity) === key
+  );
+  if (outcome === undefined || reviewCase === undefined) {
+    throw new Error(
+      `Target-only record ${input.targetSystemRecordId} is not a current ` +
+        'bootstrap review case',
+    );
+  }
+  if (outcome.outcome !== 'UNMANAGED') {
+    throw new Error(
+      'Bootstrap target-only classification requires an UNMANAGED proposal',
+    );
+  }
+  assertEngineSyncBootstrapReviewCaseCurrent({ proposal: outcome, reviewCase });
+  const previousDecision = reviewCase.operatorDecision;
+  if (
+    previousDecision !== undefined &&
+    reviewCase.state === 'RESOLVED' &&
+    previousDecision.decision === 'CLASSIFY_TARGET_ONLY' &&
+    previousDecision.approvalValid &&
+    previousDecision.targetPollingRunId === input.targetPollingRunId &&
+    reviewCase.proposal.approvedClassification === input.classification
+  ) {
+    return {};
+  }
+  const reviewProposal = structuredClone(
+    reviewCase.proposal,
+  ) as Record<string, unknown>;
+  reviewProposal.approvedClassification = input.classification;
+  reviewProposal.reviewer = reviewer;
+  reviewProposal.reason = reason;
+  reviewProposal.reviewedAt = reviewedAt;
+  const outcomeProposal = structuredClone(
+    outcome.proposal,
+  ) as Record<string, unknown>;
+  outcomeProposal.approvedClassification = input.classification;
+  return {
+    reviewCase: {
+      identity,
+      state: 'RESOLVED',
+      decision: 'CLASSIFY_TARGET_ONLY',
+      reason,
+      reviewer,
+      reviewedAt,
+      reviewedDate,
+      sourcePollingRunId: input.sourcePollingRunId,
+      targetPollingRunId: input.targetPollingRunId,
+      approvalValid: true,
+      proposal: reviewProposal,
+    },
+    outcome: { identity, proposal: outcomeProposal },
+  };
+}
+
+export interface EngineSyncBootstrapPreviousReview {
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly proposal: Readonly<Record<string, unknown>>;
+  readonly decision: SyncBootstrapReviewDecision | null;
+  readonly decisionReason: string | null;
+  readonly reviewer: string | null;
+  readonly decidedAt: string | null;
+  readonly sourcePollingRunId: string | null;
+  readonly targetPollingRunId: string | null;
+  readonly approvalValid: boolean;
+}
+
+export interface EngineSyncBootstrapReviewHandoffPlan {
+  readonly outcomeProposal: Record<string, unknown>;
+  readonly reviewCase: {
+    readonly state: 'OPEN' | 'RESOLVED';
+    readonly requiredForActivation: boolean;
+    readonly proposal: Record<string, unknown>;
+    readonly decision: SyncBootstrapReviewDecision | null;
+    readonly decisionReason: string | null;
+    readonly reviewer: string | null;
+    readonly decidedAt: string | null;
+    readonly sourcePollingRunId: string | null;
+    readonly targetPollingRunId: string | null;
+    readonly approvalValid: boolean;
+  } | undefined;
+}
+
+export function planEngineSyncBootstrapReviewHandoff(input: {
+  readonly previous: EngineSyncBootstrapPreviousReview | undefined;
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly proposal: Readonly<Record<string, unknown>>;
+  readonly outcome: SyncBootstrapOutcome;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+}): EngineSyncBootstrapReviewHandoffPlan {
+  const outcomeProposal = structuredClone(
+    input.proposal,
+  ) as Record<string, unknown>;
+  const requiredForActivation =
+    input.outcome === 'PENDING_MANUAL_REVIEW' ||
+    input.outcome === 'UNMANAGED';
+  const previous = input.previous;
+  if (previous === undefined) {
+    return {
+      outcomeProposal,
+      reviewCase: requiredForActivation ? {
+        state: 'OPEN',
+        requiredForActivation: true,
+        proposal: structuredClone(input.proposal) as Record<string, unknown>,
+        decision: null,
+        decisionReason: null,
+        reviewer: null,
+        decidedAt: null,
+        sourcePollingRunId: null,
+        targetPollingRunId: null,
+        approvalValid: false,
+      } : undefined,
+    };
+  }
+  const previousHistory = previous.proposal.decisionHistory;
+  if (previousHistory !== undefined && !Array.isArray(previousHistory)) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      'Bootstrap review case decision history must be an array',
+    );
+  }
+  const history = previousHistory === undefined
+    ? []
+    : structuredClone(previousHistory);
+  if (previous.approvalValid && previous.decision === null) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      'Bootstrap review case approval is missing its decision',
+    );
+  }
+  const sourceMatches =
+    input.outcome === 'UNMANAGED' ||
+    previous.sourcePollingRunId === input.sourcePollingRunId;
+  const valid =
+    previous.approvalValid &&
+    sourceMatches &&
+    previous.targetPollingRunId === input.targetPollingRunId &&
+    engineBootstrapReviewEvidenceMatches(
+      previous.evidence as Record<string, unknown>,
+      input.evidence as Record<string, unknown>,
+      previous.proposal as Record<string, unknown>,
+      input.proposal as Record<string, unknown>,
+    );
+  if (!valid) {
+    if (previous.approvalValid && previous.decision !== null) {
+      history.push({
+        decision: previous.decision,
+        reason: previous.decisionReason,
+        reviewer: previous.reviewer,
+        decidedAt: previous.decidedAt,
+        sourcePollingRunId: previous.sourcePollingRunId,
+        targetPollingRunId: previous.targetPollingRunId,
+      });
+    }
+    const proposal = structuredClone(
+      input.proposal,
+    ) as Record<string, unknown>;
+    for (const field of [
+      'approvedSourceSystemRecordId',
+      'approvedTargetSystemRecordId',
+      'rejectedSourceSystemRecordId',
+      'rejectedTargetSystemRecordId',
+      'approvedClassification',
+    ] as const) {
+      if (previous.proposal[field] !== undefined) {
+        proposal[field] = structuredClone(previous.proposal[field]);
+      }
+    }
+    if (history.length > 0) proposal.decisionHistory = history;
+    return {
+      outcomeProposal,
+      reviewCase: requiredForActivation ? {
+        state: 'OPEN',
+        requiredForActivation: true,
+        proposal,
+        decision: previous.decision,
+        decisionReason: previous.decisionReason,
+        reviewer: previous.reviewer,
+        decidedAt: previous.decidedAt,
+        sourcePollingRunId: previous.sourcePollingRunId,
+        targetPollingRunId: previous.targetPollingRunId,
+        approvalValid: false,
+      } : undefined,
+    };
+  }
+  const reviewProposal = structuredClone(
+    input.proposal,
+  ) as Record<string, unknown>;
+  for (const field of BOOTSTRAP_REVIEW_FIELDS) {
+    if (previous.proposal[field] !== undefined) {
+      reviewProposal[field] = structuredClone(previous.proposal[field]);
+    }
+  }
+  if (
+    previous.decision === 'APPROVE_MAPPING' &&
+    typeof previous.proposal.approvedSourceSystemRecordId === 'string' &&
+    typeof previous.proposal.approvedTargetSystemRecordId === 'string'
+  ) {
+    outcomeProposal.approvedMapping = {
+      sourceSystemRecordId:
+        previous.proposal.approvedSourceSystemRecordId,
+      targetSystemRecordId:
+        previous.proposal.approvedTargetSystemRecordId,
+      mappingKey: 'System Record ID',
+    };
+  } else if (previous.decision === 'CLASSIFY_TARGET_ONLY') {
+    outcomeProposal.approvedClassification = 'UNMANAGED';
+  } else if (previous.decision === 'ACCEPT_PROPOSAL') {
+    outcomeProposal.accepted = true;
+  }
+  return {
+    outcomeProposal,
+    reviewCase: {
+      state: 'RESOLVED',
+      requiredForActivation,
+      proposal: reviewProposal,
+      decision: previous.decision,
+      decisionReason: previous.decisionReason,
+      reviewer: previous.reviewer,
+      decidedAt: previous.decidedAt,
+      sourcePollingRunId: previous.sourcePollingRunId,
+      targetPollingRunId: previous.targetPollingRunId,
+      approvalValid: true,
+    },
+  };
+}
+
 export function evaluateEngineSyncBootstrapActivation(input:
   & EngineSyncBootstrapReviewAttribution
   & EngineSyncBootstrapSnapshotEvidence
@@ -649,6 +1208,20 @@ export function planEngineSyncBootstrapProposalAcceptance(input:
   readonly acceptedDate: Date;
 } {
   const attribution = normalizeEngineSyncBootstrapReview(input);
+  const proposalsByIdentity = new Map(
+    input.proposals.map((proposal) => [
+      bootstrapProposalRecordKey(proposal.identity),
+      proposal,
+    ]),
+  );
+  for (const reviewCase of input.reviewCases) {
+    const proposal = proposalsByIdentity.get(
+      bootstrapProposalRecordKey(reviewCase.identity),
+    );
+    if (proposal !== undefined) {
+      assertEngineSyncBootstrapReviewCaseCurrent({ proposal, reviewCase });
+    }
+  }
   const acceptedDate = input.now ?? new Date();
   const acceptedAt = acceptedDate.toISOString();
   return {
@@ -1412,6 +1985,8 @@ const BOOTSTRAP_REVIEW_FIELDS = [
   'reviewedAt',
   'pairingDecisions',
   'decisionHistory',
+  'acceptedProposal',
+  'accepted',
 ] as const;
 
 export function engineBootstrapReviewEvidenceMatches(

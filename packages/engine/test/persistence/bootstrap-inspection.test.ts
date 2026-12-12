@@ -336,6 +336,246 @@ describe('SyncBootstrapOperatorService', () => {
     database.close();
   });
 
+  it.each(allAppDatabaseCases())(
+    'rejects individual review when a current case disagrees with its outcome in $driver',
+    async (testCase) => {
+      const suffix = crypto.randomUUID();
+      const processName = `individual-stale-${suffix}`;
+      const bootstrapRunId = `run-individual-stale-${suffix}`;
+      const persistence = await openTestAppPersistence(testCase);
+      try {
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, target_polling_run_id,
+            status
+          ) VALUES (
+            ?, ?, 'orders', 'fulfillment', 'order', ?,
+            'poll-source', 'poll-target', 'AWAITING_REVIEW'
+          )
+        `, [bootstrapRunId, processName, `sync-individual-stale-${suffix}`]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_outcomes (
+            bootstrap_run_id, system_id, external_id, outcome, reason,
+            candidate_ids, evidence, proposal
+          ) VALUES
+            (?, 'orders', 'source-1', 'PENDING_MANUAL_REVIEW',
+             'PARTIAL_MATCH', '["target-1"]', '{"version":2}',
+             '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["target-1"]}'),
+            (?, 'fulfillment', 'target-1', 'PENDING_MANUAL_REVIEW',
+             'PARTIAL_MATCH', '["source-1"]', '{"version":2}',
+             '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["source-1"]}')
+        `, [bootstrapRunId, bootstrapRunId]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_review_cases (
+            id, bootstrap_run_id, system_id, external_id, reason,
+            candidate_ids, evidence, proposal, outcome, state,
+            required_for_activation, snapshot_status
+          ) VALUES
+            (?, ?, 'orders', 'source-1', 'PARTIAL_MATCH',
+             '["target-1"]', '{"version":1}',
+             '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["target-1"]}',
+             'PENDING_MANUAL_REVIEW', 'OPEN', 1, 'CURRENT'),
+            (?, ?, 'fulfillment', 'target-1', 'PARTIAL_MATCH',
+             '["source-1"]', '{"version":2}',
+             '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["source-1"]}',
+             'PENDING_MANUAL_REVIEW', 'OPEN', 1, 'CURRENT')
+        `, [
+          `case-individual-source-${suffix}`,
+          bootstrapRunId,
+          `case-individual-target-${suffix}`,
+          bootstrapRunId,
+        ]);
+        const before = await persistence.sync.inspectBootstrap({
+          processName,
+        });
+
+        await expect(persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'REVIEW',
+          processName,
+          bootstrapRunId,
+          expectedRevision: before.revision,
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          decision: 'APPROVE',
+          sourceSystemRecordId: 'source-1',
+          targetSystemRecordId: 'target-1',
+          reviewer: 'operator@example.test',
+          reason: 'approve exact pairing',
+        })).rejects.toMatchObject({
+          code: 'CORRUPT_STATE',
+        });
+
+        expect(await persistence.sync.inspectBootstrap({
+          processName,
+        })).toMatchObject({
+          revision: before.revision,
+          reviewCounts: { open: 2, resolved: 0 },
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'rejects target-only classification when its current case is stale in $driver',
+    async (testCase) => {
+      const suffix = crypto.randomUUID();
+      const processName = `classification-stale-${suffix}`;
+      const bootstrapRunId = `run-classification-stale-${suffix}`;
+      const persistence = await openTestAppPersistence(testCase);
+      try {
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, target_polling_run_id,
+            status
+          ) VALUES (
+            ?, ?, 'orders', 'fulfillment', 'order', ?,
+            'poll-source', 'poll-target', 'AWAITING_REVIEW'
+          )
+        `, [bootstrapRunId, processName, `sync-classification-${suffix}`]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_outcomes (
+            bootstrap_run_id, system_id, external_id, outcome, reason,
+            candidate_ids, evidence, proposal
+          ) VALUES (
+            ?, 'fulfillment', 'target-only', 'UNMANAGED', 'TARGET_ONLY',
+            '[]', '{"version":2}',
+            '{"kind":"CLASSIFY_TARGET","classification":"UNMANAGED","systemRecordId":"target-only"}'
+          )
+        `, [bootstrapRunId]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_review_cases (
+            id, bootstrap_run_id, system_id, external_id, reason,
+            candidate_ids, evidence, proposal, outcome, state,
+            required_for_activation, snapshot_status
+          ) VALUES (
+            ?, ?, 'fulfillment', 'target-only', 'TARGET_ONLY',
+            '[]', '{"version":1}',
+            '{"kind":"CLASSIFY_TARGET","classification":"UNMANAGED","systemRecordId":"target-only"}',
+            'UNMANAGED', 'OPEN', 1, 'CURRENT'
+          )
+        `, [`case-classification-${suffix}`, bootstrapRunId]);
+        const before = await persistence.sync.inspectBootstrap({
+          processName,
+        });
+
+        await expect(persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'REVIEW',
+          processName,
+          bootstrapRunId,
+          expectedRevision: before.revision,
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          decision: 'CLASSIFY',
+          targetSystemRecordId: 'target-only',
+          classification: 'UNMANAGED',
+          reviewer: 'operator@example.test',
+          reason: 'classify the target-only record',
+        })).rejects.toMatchObject({
+          code: 'CORRUPT_STATE',
+        });
+
+        expect(await persistence.sync.inspectBootstrap({
+          processName,
+        })).toMatchObject({
+          revision: before.revision,
+          reviewCounts: { open: 1, resolved: 0 },
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'preserves target-only classification provenance on repeat in $driver',
+    async (testCase) => {
+      const suffix = crypto.randomUUID();
+      const processName = `classification-repeat-${suffix}`;
+      const bootstrapRunId = `run-classification-repeat-${suffix}`;
+      const persistence = await openTestAppPersistence(testCase);
+      try {
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, target_polling_run_id,
+            status
+          ) VALUES (
+            ?, ?, 'orders', 'fulfillment', 'order', ?,
+            'poll-source', 'poll-target', 'AWAITING_REVIEW'
+          )
+        `, [bootstrapRunId, processName, `sync-classification-repeat-${suffix}`]);
+        const proposal =
+          '{"kind":"CLASSIFY_TARGET","classification":"UNMANAGED",' +
+          '"systemRecordId":"target-only"}';
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_outcomes (
+            bootstrap_run_id, system_id, external_id, outcome, reason,
+            candidate_ids, evidence, proposal
+          ) VALUES (
+            ?, 'fulfillment', 'target-only', 'UNMANAGED', 'TARGET_ONLY',
+            '[]', '{"record":"target-only"}', ?
+          )
+        `, [bootstrapRunId, proposal]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_review_cases (
+            id, bootstrap_run_id, system_id, external_id, reason,
+            candidate_ids, evidence, proposal, outcome, state,
+            required_for_activation, snapshot_status
+          ) VALUES (
+            ?, ?, 'fulfillment', 'target-only', 'TARGET_ONLY',
+            '[]', '{"record":"target-only"}', ?,
+            'UNMANAGED', 'OPEN', 1, 'CURRENT'
+          )
+        `, [`case-classification-repeat-${suffix}`, bootstrapRunId, proposal]);
+        const before = await persistence.sync.inspectBootstrap({ processName });
+        const first = await persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'REVIEW',
+          processName,
+          bootstrapRunId,
+          expectedRevision: before.revision,
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          decision: 'CLASSIFY',
+          targetSystemRecordId: 'target-only',
+          classification: 'UNMANAGED',
+          reviewer: 'original@example.test',
+          reason: 'retain original classification',
+        });
+        await persistence.sync.executeBootstrapOperatorCommand({
+          kind: 'REVIEW',
+          processName,
+          bootstrapRunId,
+          expectedRevision: first.inspection.revision,
+          expectedSourcePollingRunId: 'poll-source',
+          expectedTargetPollingRunId: 'poll-target',
+          decision: 'CLASSIFY',
+          targetSystemRecordId: 'target-only',
+          classification: 'UNMANAGED',
+          reviewer: 'replacement@example.test',
+          reason: 'do not replace attribution',
+        });
+        const retained = await persistence.execute<{
+          reviewer: string;
+          decision_reason: string;
+        }>(`
+          SELECT reviewer, decision_reason
+          FROM sync_bootstrap_review_cases
+          WHERE bootstrap_run_id = ?
+        `, [bootstrapRunId]);
+        expect(retained.rows).toEqual([{
+          reviewer: 'original@example.test',
+          decision_reason: 'retain original classification',
+        }]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
   it('tags a missing run for Bootstrap proposal acceptance', async () => {
     const database = initializeDatabase(':memory:');
     const service = localOperator(database.sync);
@@ -788,6 +1028,20 @@ describe('SyncBootstrapOperatorService', () => {
             '{"kind":"REVIEW_MAPPING"}', 'PENDING_MANUAL_REVIEW', 'OPEN',
             1, 'CURRENT'
           );
+        INSERT INTO sync_bootstrap_outcomes (
+          bootstrap_run_id, system_id, external_id, outcome, reason,
+          candidate_ids, evidence, proposal
+        ) VALUES
+          (
+            'run-review', 'orders', 'source-1', 'PENDING_MANUAL_REVIEW',
+            'PARTIAL_MATCH', '["target-1"]', '{}',
+            '{"kind":"REVIEW_MAPPING"}'
+          ),
+          (
+            'run-review', 'fulfillment', 'target-1',
+            'PENDING_MANUAL_REVIEW', 'PARTIAL_MATCH', '["source-1"]', '{}',
+            '{"kind":"REVIEW_MAPPING"}'
+          );
       `);
       const service = localOperator(database.sync);
 
@@ -853,6 +1107,16 @@ describe('SyncBootstrapOperatorService', () => {
             bootstrapRunId: 'run-review',
           },
         },
+      });
+      const retained = database.prepare(`
+        SELECT reviewer, decision_reason
+        FROM sync_bootstrap_review_cases
+        WHERE bootstrap_run_id = 'run-review'
+          AND system_id = 'orders'
+      `).get();
+      expect(retained).toEqual({
+        reviewer: 'operator@example.test',
+        decision_reason: 'approve the exact pairing',
       });
       database.close();
     },

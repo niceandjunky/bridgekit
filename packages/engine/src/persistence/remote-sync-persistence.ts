@@ -74,6 +74,7 @@ import {
   bootstrapProposalRecordKey,
 } from '../sync/bootstrap-proposal-acceptance.js';
 import {
+  decodeBootstrapReviewRetention,
   decodeBootstrapProposalAcceptanceEvidence,
   type BootstrapProposalOutcomeRow,
   type BootstrapProposalReviewCaseRow,
@@ -95,16 +96,17 @@ import {
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
-  engineBootstrapReviewEvidenceMatches,
   engineManualSyncRunOccurrenceAt,
   engineManualSyncRunRejection,
   engineSyncReconciliationPollingEvidenceRevision,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivation,
   executeAsyncEngineSyncReconciliationHandoff,
-  normalizeEngineSyncBootstrapReview,
   planEngineSyncReconciliationHandoff,
   planEngineSyncReconciliationHandoffFailure,
+  planEngineSyncBootstrapPairingReview,
+  planEngineSyncBootstrapReviewHandoff,
+  planEngineSyncBootstrapTargetClassification,
   planEngineSyncBootstrapProposalAcceptance,
   planEngineSyncOccurrenceIdentity,
   planEngineSyncScheduleIntent,
@@ -1666,146 +1668,70 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         targetPollingRunId: command.expectedTargetPollingRunId,
       },
     );
-    const { reviewer, reason } =
-      normalizeEngineSyncBootstrapReview(command);
-    const rows = await selectAll<{
-      id: string;
-      system_id: string;
-      external_id: string;
-      proposal: string | Record<string, unknown>;
-      candidate_ids: string | string[];
-    }>(
+    const outcomes = await selectAll<BootstrapProposalOutcomeRow>(
+      database,
+      remoteSyncStatements.selectBootstrapProposalOutcomesForUpdate,
+      [command.bootstrapRunId],
+    );
+    const rows = await selectAll<BootstrapProposalReviewCaseRow>(
       database,
       remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate,
       [command.bootstrapRunId],
     );
-    const selected = rows.filter((row) => {
-      const candidates = parseJsonValue(row.candidate_ids, 'candidate IDs');
-      return (
-        row.system_id === inspection.sourceSystemId &&
-        row.external_id === command.sourceSystemRecordId &&
-        Array.isArray(candidates) &&
-        candidates.includes(command.targetSystemRecordId)
-      ) || (
-        row.system_id === inspection.targetSystemId &&
-        row.external_id === command.targetSystemRecordId &&
-        Array.isArray(candidates) &&
-        candidates.includes(command.sourceSystemRecordId)
-      );
+    const plan = planEngineSyncBootstrapPairingReview({
+      ...decodeBootstrapProposalAcceptanceEvidence({
+        outcomes,
+        reviewCases: rows,
+      }),
+      sourceSystemId: inspection.sourceSystemId,
+      targetSystemId: inspection.targetSystemId,
+      sourcePollingRunId: command.expectedSourcePollingRunId,
+      targetPollingRunId: command.expectedTargetPollingRunId,
+      sourceSystemRecordId: command.sourceSystemRecordId,
+      targetSystemRecordId: command.targetSystemRecordId,
+      decision: command.kind === 'APPROVE_BOOTSTRAP_PAIRING'
+        ? 'APPROVE_MAPPING'
+        : 'REJECT_PAIRING',
+      reviewer: command.reviewer,
+      reason: command.reason,
     });
-    if (selected.length !== 2) {
-      throw new Error(
-        `Bootstrap mapping ${command.sourceSystemRecordId} -> ` +
-          `${command.targetSystemRecordId} is not a current review pairing`,
+    const caseIds = new Map(rows.map((row) => [
+      bootstrapProposalRecordKey({
+        systemId: row.system_id,
+        externalId: row.external_id,
+      }),
+      row.id,
+    ]));
+    for (const effect of plan.reviewCases) {
+      const caseId = caseIds.get(
+        bootstrapProposalRecordKey(effect.identity),
       );
-    }
-    const decision = command.kind === 'APPROVE_BOOTSTRAP_PAIRING'
-      ? 'APPROVE_MAPPING'
-      : 'REJECT_PAIRING';
-    for (const row of selected) {
-      const proposal = parseJsonObject(row.proposal, 'bootstrap proposal');
-      const prior = Array.isArray(proposal.pairingDecisions)
-        ? proposal.pairingDecisions as Array<Record<string, unknown>>
-        : [];
-      const pairing = {
-        sourceSystemRecordId: command.sourceSystemRecordId,
-        targetSystemRecordId: command.targetSystemRecordId,
-        decision,
-        reviewer,
-        reason,
-        sourcePollingRunId: command.expectedSourcePollingRunId,
-        targetPollingRunId: command.expectedTargetPollingRunId,
-        reviewedAt: new Date().toISOString(),
-      };
-      const pairingDecisions = [
-        ...prior.filter((entry) =>
-          entry.sourceSystemRecordId !== pairing.sourceSystemRecordId ||
-          entry.targetSystemRecordId !== pairing.targetSystemRecordId
-        ),
-        pairing,
-      ];
-      proposal.pairingDecisions = pairingDecisions;
-      const approved = pairingDecisions.filter(
-        ({ decision: value }) => value === 'APPROVE_MAPPING',
-      );
-      if (
-        decision === 'APPROVE_MAPPING' &&
-        approved.length > 1
-      ) {
-        throw new Error(
-          'Bootstrap record already has a different approved generated-ID mapping',
+      if (caseId === undefined) {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          'Bootstrap review plan is missing its persisted review case',
         );
       }
-      const candidates = parseJsonValue(row.candidate_ids, 'candidate IDs');
-      const allResolved = Array.isArray(candidates) && candidates.every(
-        (candidateId) =>
-          pairingDecisions.some((entry) => {
-            const sourceRecordId = row.system_id === inspection.sourceSystemId
-              ? row.external_id
-              : String(candidateId);
-            const targetRecordId = row.system_id === inspection.targetSystemId
-              ? row.external_id
-              : String(candidateId);
-            return entry.sourceSystemRecordId === sourceRecordId &&
-              entry.targetSystemRecordId === targetRecordId;
-          }),
-      );
-      const resolved = allResolved && approved.length <= 1;
-      if (approved[0] === undefined) {
-        delete proposal.approvedSourceSystemRecordId;
-        delete proposal.approvedTargetSystemRecordId;
-      } else {
-        proposal.approvedSourceSystemRecordId =
-          approved[0].sourceSystemRecordId;
-        proposal.approvedTargetSystemRecordId =
-          approved[0].targetSystemRecordId;
-      }
       await execute(database, remoteSyncStatements.recordBootstrapPairingDecision, [
-        resolved ? 'RESOLVED' : 'OPEN',
-        decision,
-        reason,
-        reviewer,
+        effect.state,
+        effect.decision,
+        effect.reason,
+        effect.reviewer,
+        effect.reviewedDate,
         command.expectedSourcePollingRunId,
         command.expectedTargetPollingRunId,
-        Number(resolved),
-        JSON.stringify(proposal),
-        row.id,
+        Number(effect.approvalValid),
+        JSON.stringify(effect.proposal),
+        effect.reviewedDate,
+        caseId,
       ]);
     }
-    const outcomeRows = await selectAll<{
-      system_id: string;
-      external_id: string;
-      proposal: string | Record<string, unknown>;
-    }>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapOutcomesByBootstrapRunIdAndExternalIdForUpdate,
-      [
-        command.bootstrapRunId,
-        inspection.sourceSystemId,
-        command.sourceSystemRecordId,
-        inspection.targetSystemId,
-        command.targetSystemRecordId,
-      ],
-    );
-    for (const outcome of outcomeRows) {
-      const proposal = parseJsonObject(
-        outcome.proposal,
-        'bootstrap outcome proposal',
-      );
-      if (decision === 'APPROVE_MAPPING') {
-        proposal.approvedMapping = {
-          sourceSystemRecordId: command.sourceSystemRecordId,
-          targetSystemRecordId: command.targetSystemRecordId,
-          mappingKey: 'System Record ID',
-        };
-      } else {
-        delete proposal.approvedMapping;
-      }
+    for (const outcome of plan.outcomes) {
       await execute(database, remoteSyncStatements.updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId, [
-        JSON.stringify(proposal),
+        JSON.stringify(outcome.proposal),
         command.bootstrapRunId,
-        outcome.system_id,
-        outcome.external_id,
+        outcome.identity.systemId,
+        outcome.identity.externalId,
       ]);
     }
     await this.advanceBootstrapIfReady(database, command.bootstrapRunId);
@@ -1826,59 +1752,56 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         targetPollingRunId: command.expectedTargetPollingRunId,
       },
     );
-    const { reviewer, reason } =
-      normalizeEngineSyncBootstrapReview(command);
-    const review = await selectOne<{
-      id: string;
-      proposal: string | Record<string, unknown>;
-    }>(
+    const outcomes = await selectAll<BootstrapProposalOutcomeRow>(
       database,
-      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate,
-      [
-        command.bootstrapRunId,
-        inspection.targetSystemId,
-        command.targetSystemRecordId,
-      ],
+      remoteSyncStatements.selectBootstrapProposalOutcomesForUpdate,
+      [command.bootstrapRunId],
     );
-    if (review === undefined) {
-      throw new Error(
-        `Target-only record ${command.targetSystemRecordId} is not a current ` +
-          'bootstrap review case',
+    const reviews = await selectAll<BootstrapProposalReviewCaseRow>(
+      database,
+      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate,
+      [command.bootstrapRunId],
+    );
+    const plan = planEngineSyncBootstrapTargetClassification({
+      ...decodeBootstrapProposalAcceptanceEvidence({
+        outcomes,
+        reviewCases: reviews,
+      }),
+      sourceSystemId: inspection.sourceSystemId,
+      targetSystemId: inspection.targetSystemId,
+      sourcePollingRunId: command.expectedSourcePollingRunId,
+      targetPollingRunId: command.expectedTargetPollingRunId,
+      targetSystemRecordId: command.targetSystemRecordId,
+      classification: command.classification,
+      reviewer: command.reviewer,
+      reason: command.reason,
+    });
+    if (plan.reviewCase === undefined || plan.outcome === undefined) return;
+    const reviewId = reviews.find((review) =>
+      review.system_id === plan.reviewCase.identity.systemId &&
+      review.external_id === plan.reviewCase.identity.externalId
+    )?.id;
+    if (reviewId === undefined) {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        'Bootstrap classification plan is missing its review case',
       );
     }
-    const proposal = parseJsonObject(review.proposal, 'bootstrap proposal');
-    proposal.approvedClassification = 'UNMANAGED';
-    proposal.reviewer = reviewer;
-    proposal.reason = reason;
-    proposal.reviewedAt = new Date().toISOString();
     await execute(database, remoteSyncStatements.classifyBootstrapTargetOnly, [
-      reason,
-      reviewer,
-      JSON.stringify(proposal),
+      plan.reviewCase.reason,
+      plan.reviewCase.reviewer,
+      plan.reviewCase.reviewedDate,
+      JSON.stringify(plan.reviewCase.proposal),
       command.expectedSourcePollingRunId,
       command.expectedTargetPollingRunId,
-      review.id,
+      plan.reviewCase.reviewedDate,
+      reviewId,
     ]);
-    const outcome = await selectOne<{
-      proposal: string | Record<string, unknown>;
-    }>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapOutcomesByBootstrapRunIdAndSystemId,
-      [
-        command.bootstrapRunId,
-        inspection.targetSystemId,
-        command.targetSystemRecordId,
-      ],
-    );
-    const outcomeProposal = outcome === undefined
-      ? {}
-      : parseJsonObject(outcome.proposal, 'bootstrap outcome proposal');
-    outcomeProposal.approvedClassification = 'UNMANAGED';
     await execute(database, remoteSyncStatements.updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId, [
-      JSON.stringify(outcomeProposal),
+      JSON.stringify(plan.outcome.proposal),
       command.bootstrapRunId,
-      inspection.targetSystemId,
-      command.targetSystemRecordId,
+      plan.outcome.identity.systemId,
+      plan.outcome.identity.externalId,
     ]);
     await this.advanceBootstrapIfReady(database, command.bootstrapRunId);
   }
@@ -3082,22 +3005,20 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         report.sourceSystemId,
         report.targetSystemId,
       );
-      const retained = retainBootstrapReviewDecision(
-        priorReviews.find((review) =>
+      const previous = priorReviews.find((review) =>
           review.system_id === record.systemId &&
           review.external_id === record.externalId
-        ),
+        );
+      const retained = planEngineSyncBootstrapReviewHandoff({
+        previous: previous === undefined
+          ? undefined
+          : decodeBootstrapReviewRetention(previous),
         evidence,
         proposal,
-        report,
-        record,
-      );
-      if (retained.approvedMapping !== undefined) {
-        proposal.approvedMapping = retained.approvedMapping;
-      }
-      if (retained.approvedClassification !== undefined) {
-        proposal.approvedClassification = retained.approvedClassification;
-      }
+        outcome: record.outcome,
+        sourcePollingRunId: report.sourcePollingRunId,
+        targetPollingRunId: report.targetPollingRunId,
+      });
       await execute(database, remoteSyncStatements.insertSyncBootstrapOutcomes, [
         report.bootstrapRunId,
         record.systemId,
@@ -3106,12 +3027,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         record.reason,
         JSON.stringify(record.candidateIds),
         JSON.stringify(evidence),
-        JSON.stringify(proposal),
+        JSON.stringify(retained.outcomeProposal),
       ]);
-      if (
-        record.outcome === 'PENDING_MANUAL_REVIEW' ||
-        record.outcome === 'UNMANAGED'
-      ) {
+      if (retained.reviewCase !== undefined) {
         await execute(database, remoteSyncStatements.insertSyncBootstrapReviewCasesOnConflict, [
           randomUUID(),
           report.bootstrapRunId,
@@ -3120,16 +3038,17 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           record.reason,
           JSON.stringify(record.candidateIds),
           JSON.stringify(evidence),
-          JSON.stringify(retained.proposal),
+          JSON.stringify(retained.reviewCase.proposal),
           record.outcome,
-          retained.state,
-          retained.decision,
-          retained.decisionReason,
-          retained.reviewer,
-          retained.decidedAt,
-          retained.sourcePollingRunId,
-          retained.targetPollingRunId,
-          Number(retained.valid),
+          retained.reviewCase.requiredForActivation ? 1 : 0,
+          retained.reviewCase.state,
+          retained.reviewCase.decision,
+          retained.reviewCase.decisionReason,
+          retained.reviewCase.reviewer,
+          retained.reviewCase.decidedAt,
+          retained.reviewCase.sourcePollingRunId,
+          retained.reviewCase.targetPollingRunId,
+          Number(retained.reviewCase.approvalValid),
         ]);
       }
     }
@@ -3646,149 +3565,6 @@ function buildProposal(
     payload: source === undefined
       ? {}
       : parseJsonObject(source.transfer_projection, 'transfer projection'),
-  };
-}
-
-function retainBootstrapReviewDecision(
-  previous: BootstrapReviewDecisionRow | undefined,
-  evidence: Record<string, unknown>,
-  proposal: Record<string, unknown>,
-  report: SyncBootstrapReport,
-  record: SyncBootstrapReport['records'][number],
-): {
-  valid: boolean;
-  state: 'OPEN' | 'RESOLVED';
-  proposal: Record<string, unknown>;
-  decision: string | null;
-  decisionReason: string | null;
-  reviewer: string | null;
-  decidedAt: string | null;
-  sourcePollingRunId: string | null;
-  targetPollingRunId: string | null;
-  approvedMapping?: {
-    sourceSystemRecordId: string;
-    targetSystemRecordId: string;
-    mappingKey: string;
-  };
-  approvedClassification?: 'UNMANAGED';
-} {
-  if (previous === undefined) {
-    return {
-      valid: false,
-      state: 'OPEN',
-      proposal,
-      decision: null,
-      decisionReason: null,
-      reviewer: null,
-      decidedAt: null,
-      sourcePollingRunId: null,
-      targetPollingRunId: null,
-    };
-  }
-  const previousEvidence = parseJsonObject(
-    previous.evidence,
-    'bootstrap evidence',
-  );
-  const previousProposal = parseJsonObject(
-    previous.proposal,
-    'bootstrap proposal',
-  );
-  const sourceMatches =
-    record.outcome === 'UNMANAGED' ||
-    previous.approved_source_polling_run_id === report.sourcePollingRunId;
-  const valid = booleanValue(previous.approval_valid) &&
-    previous.approved_target_polling_run_id === report.targetPollingRunId &&
-    sourceMatches &&
-    engineBootstrapReviewEvidenceMatches(
-      previousEvidence,
-      evidence,
-      previousProposal,
-      proposal,
-    );
-  if (!valid) {
-    const previousHistory = previousProposal.decisionHistory;
-    if (previousHistory !== undefined && !Array.isArray(previousHistory)) {
-      throw new SyncPersistenceCommandError(
-        'CORRUPT_STATE',
-        'Bootstrap review case decision history must be an array',
-      );
-    }
-    const history = previousHistory === undefined ? [] : [...previousHistory];
-    if (booleanValue(previous.approval_valid) && previous.decision !== null) {
-      history.push({
-        decision: previous.decision,
-        reason: previous.decision_reason,
-        reviewer: previous.reviewer,
-        decidedAt: previous.decided_at === null
-          ? null
-          : timestamp(previous.decided_at),
-        sourcePollingRunId: previous.approved_source_polling_run_id,
-        targetPollingRunId: previous.approved_target_polling_run_id,
-      });
-    }
-    return {
-      valid: false,
-      state: 'OPEN',
-      proposal: history.length === 0
-        ? proposal
-        : { ...proposal, decisionHistory: history },
-      decision: null,
-      decisionReason: null,
-      reviewer: null,
-      decidedAt: null,
-      sourcePollingRunId: null,
-      targetPollingRunId: null,
-    };
-  }
-  const retainedProposal = { ...proposal };
-  for (const field of [
-    'approvedSourceSystemRecordId',
-    'approvedTargetSystemRecordId',
-    'rejectedSourceSystemRecordId',
-    'rejectedTargetSystemRecordId',
-    'approvedClassification',
-    'reviewer',
-    'reason',
-    'reviewedAt',
-    'pairingDecisions',
-    'decisionHistory',
-  ] as const) {
-    if (previousProposal[field] !== undefined) {
-      retainedProposal[field] = previousProposal[field];
-    }
-  }
-  const approvedMapping =
-    previous.decision === 'APPROVE_MAPPING' &&
-    typeof previousProposal.approvedSourceSystemRecordId === 'string' &&
-    typeof previousProposal.approvedTargetSystemRecordId === 'string'
-      ? {
-          sourceSystemRecordId:
-            previousProposal.approvedSourceSystemRecordId,
-          targetSystemRecordId:
-            previousProposal.approvedTargetSystemRecordId,
-          mappingKey: 'System Record ID',
-        }
-      : undefined;
-  const approvedClassification =
-    previous.decision === 'CLASSIFY_TARGET_ONLY'
-      ? 'UNMANAGED' as const
-      : undefined;
-  return {
-    valid: true,
-    state: 'RESOLVED',
-    proposal: retainedProposal,
-    decision: previous.decision,
-    decisionReason: previous.decision_reason,
-    reviewer: previous.reviewer,
-    decidedAt: previous.decided_at === null
-      ? null
-      : timestamp(previous.decided_at),
-    sourcePollingRunId: previous.approved_source_polling_run_id,
-    targetPollingRunId: previous.approved_target_polling_run_id,
-    ...(approvedMapping === undefined ? {} : { approvedMapping }),
-    ...(approvedClassification === undefined
-      ? {}
-      : { approvedClassification }),
   };
 }
 

@@ -337,13 +337,14 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
             approved_source_polling_run_id,
             approved_target_polling_run_id, approval_valid
           ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CURRENT', ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CURRENT', ?, ?, ?, ?, ?, ?, ?, ?
           )
           ON CONFLICT(bootstrap_run_id, system_id, external_id)
           DO UPDATE SET reason = excluded.reason,
             candidate_ids = excluded.candidate_ids,
             evidence = excluded.evidence, proposal = excluded.proposal,
-            outcome = excluded.outcome, required_for_activation = 1,
+            outcome = excluded.outcome,
+            required_for_activation = excluded.required_for_activation,
             snapshot_status = 'CURRENT', state = excluded.state,
             decision = excluded.decision,
             decision_reason = excluded.decision_reason,
@@ -599,7 +600,11 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
          AND ((system_id = ? AND external_id = ?)
            OR (system_id = ? AND external_id = ?))
        FOR UPDATE`,
-  selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate: `SELECT id, system_id, external_id, proposal, candidate_ids
+  selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate: `SELECT id, system_id, external_id,
+              outcome, reason, candidate_ids, evidence, proposal, state,
+              decision, decision_reason, reviewer, decided_at,
+              approved_source_polling_run_id,
+              approved_target_polling_run_id, approval_valid
        FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ? AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' FOR UPDATE`,
@@ -882,20 +887,20 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
   classifyBootstrapTargetOnly: `
       UPDATE sync_bootstrap_review_cases
       SET state = 'RESOLVED', decision = 'CLASSIFY_TARGET_ONLY',
-          decision_reason = ?, reviewer = ?, decided_at = CURRENT_TIMESTAMP,
+          decision_reason = ?, reviewer = ?, decided_at = ?,
           approval_valid = 1, proposal = ?,
           approved_source_polling_run_id = ?,
           approved_target_polling_run_id = ?,
-          updated_at = CURRENT_TIMESTAMP
+          updated_at = ?
       WHERE id = ?
     `,
   recordBootstrapPairingDecision: `
         UPDATE sync_bootstrap_review_cases
         SET state = ?, decision = ?, decision_reason = ?, reviewer = ?,
-            decided_at = CURRENT_TIMESTAMP,
+            decided_at = ?,
             approved_source_polling_run_id = ?,
             approved_target_polling_run_id = ?,
-            approval_valid = ?, proposal = ?, updated_at = CURRENT_TIMESTAMP
+            approval_valid = ?, proposal = ?, updated_at = ?
         WHERE id = ?
       `,
   updateBootstrapDeliveryStatus: `

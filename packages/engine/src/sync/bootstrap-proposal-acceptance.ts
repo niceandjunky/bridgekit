@@ -168,10 +168,13 @@ function hasCurrentOperatorDecision(
 ): boolean {
   const operatorDecision = reviewCase.operatorDecision;
   if (operatorDecision === undefined) return false;
+  const sourceMatches =
+    reviewCase.outcome === 'UNMANAGED' ||
+    operatorDecision.sourcePollingRunId === sourcePollingRunId;
   if (
     reviewCase.state === 'RESOLVED' &&
     operatorDecision.approvalValid &&
-    operatorDecision.sourcePollingRunId === sourcePollingRunId &&
+    sourceMatches &&
     operatorDecision.targetPollingRunId === targetPollingRunId
   ) {
     return true;
@@ -185,7 +188,10 @@ function hasCurrentOperatorDecision(
     const decision = entry as Record<string, unknown>;
     return (
       decision.decision === operatorDecision.decision &&
-      decision.sourcePollingRunId === sourcePollingRunId &&
+      (
+        reviewCase.outcome === 'UNMANAGED' ||
+        decision.sourcePollingRunId === sourcePollingRunId
+      ) &&
       decision.targetPollingRunId === targetPollingRunId
     );
   });
@@ -240,14 +246,25 @@ function acceptedReviewProposal(
       ? proposal.decisionHistory
       : [];
     const previous = reviewCase.operatorDecision;
-    proposal.decisionHistory = [...history, {
+    const historical = {
       decision: previous.decision,
       reason: previous.reason,
       reviewer: previous.reviewer,
       decidedAt: previous.decidedAt,
       sourcePollingRunId: previous.sourcePollingRunId,
       targetPollingRunId: previous.targetPollingRunId,
-    }];
+    };
+    const alreadyRecorded = history.some((entry) =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      !Array.isArray(entry) &&
+      Object.entries(historical).every(([key, value]) =>
+        (entry as Record<string, unknown>)[key] === value
+      )
+    );
+    if (!alreadyRecorded) {
+      proposal.decisionHistory = [...history, historical];
+    }
   }
   if (
     group.kind === 'AUTO_MATCH' ||

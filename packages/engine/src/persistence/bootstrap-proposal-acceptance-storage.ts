@@ -40,6 +40,30 @@ export interface BootstrapProposalReviewCaseRow {
   approval_valid: number | boolean;
 }
 
+export interface BootstrapReviewRetentionRow {
+  decision: SyncBootstrapReviewDecision | null;
+  decision_reason: string | null;
+  reviewer: string | null;
+  decided_at: string | Date | null;
+  approved_source_polling_run_id: string | null;
+  approved_target_polling_run_id: string | null;
+  approval_valid: number | boolean;
+  evidence: string | Record<string, unknown>;
+  proposal: string | Record<string, unknown>;
+}
+
+export interface DecodedBootstrapReviewRetention {
+  evidence: Record<string, unknown>;
+  proposal: Record<string, unknown>;
+  decision: SyncBootstrapReviewDecision | null;
+  decisionReason: string | null;
+  reviewer: string | null;
+  decidedAt: string | null;
+  sourcePollingRunId: string | null;
+  targetPollingRunId: string | null;
+  approvalValid: boolean;
+}
+
 export interface DecodedBootstrapProposalAcceptanceEvidence {
   proposals: BootstrapProposalRecord[];
   reviewCases: BootstrapProposalReviewEvidence[];
@@ -107,6 +131,33 @@ function proposalIdentityDescription(
   externalId: string,
 ): string {
   return `${systemId}:${externalId}`;
+}
+
+export function decodeBootstrapReviewRetention(
+  row: BootstrapReviewRetentionRow,
+): DecodedBootstrapReviewRetention {
+  return {
+    evidence: parseJsonObject(
+      row.evidence,
+      'Bootstrap review retention evidence',
+    ),
+    proposal: parseJsonObject(
+      row.proposal,
+      'Bootstrap review retention proposal',
+    ),
+    decision: row.decision,
+    decisionReason: row.decision_reason,
+    reviewer: row.reviewer,
+    decidedAt: row.decided_at === null
+      ? null
+      : normalizeRemoteTimestamp(row.decided_at),
+    sourcePollingRunId: row.approved_source_polling_run_id,
+    targetPollingRunId: row.approved_target_polling_run_id,
+    approvalValid: parseApprovalValid(
+      row.approval_valid,
+      'Bootstrap review retention approval validity',
+    ),
+  };
 }
 
 export function decodeBootstrapProposalAcceptanceEvidence(input: {

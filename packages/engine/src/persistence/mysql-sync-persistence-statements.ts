@@ -128,12 +128,13 @@ const mysqlSyncSql: Partial<
             approved_source_polling_run_id,
             approved_target_polling_run_id, approval_valid
           ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CURRENT', ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CURRENT', ?, ?, ?, ?, ?, ?, ?, ?
           )
           ON DUPLICATE KEY UPDATE reason = VALUES(reason),
             candidate_ids = VALUES(candidate_ids),
             evidence = VALUES(evidence), proposal = VALUES(proposal),
-            outcome = VALUES(outcome), required_for_activation = 1,
+            outcome = VALUES(outcome),
+            required_for_activation = VALUES(required_for_activation),
             snapshot_status = 'CURRENT', state = VALUES(state),
             decision = VALUES(decision),
             decision_reason = VALUES(decision_reason),
