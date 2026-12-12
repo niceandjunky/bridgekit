@@ -207,7 +207,10 @@ SQLite and in the live PostgreSQL, MySQL, and MariaDB release gate.
 Retention executes TAR and Sync cleanup through separate Adapter-owned family
 transactions. The registered effects surface exposes only normalized candidates
 and semantic deletion operations; it does not expose SQL, Dialect identities,
-or Driver values to Engine retention policy.
+or Driver values to Engine retention policy. Engine Retention classifies every
+candidate from complete facts and retains missing, malformed, or unsupported
+input. Retained and indeterminate decisions are available to internal
+diagnostics without changing public deletion-count result shapes.
 
 If a Database Session is acquired and later setup fails, Composition always
 attempts to close it. A cleanup failure does not replace the original setup

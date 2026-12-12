@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { z } from 'zod';
 import type {
   AppPersistence,
   AsyncAppPersistence,
@@ -28,12 +29,47 @@ export interface EngineRetentionSelection {
   readonly cutoffAt: string;
 }
 
-export type EngineRetentionFlag = boolean | number | string | null;
+export type EngineRetentionFlag = unknown;
+
+export type EngineRetentionKind = 'TAR' | 'SYNC_SNAPSHOT' | 'SYNC_RUN';
+export type EngineRetentionDisposition =
+  | 'DELETE'
+  | 'RETAIN'
+  | 'INDETERMINATE';
+export type EngineRetentionDecisionReason =
+  | 'ELIGIBLE'
+  | 'NOT_EXPIRED'
+  | 'NOT_REPLACEABLE'
+  | 'PROTECTED'
+  | 'MISSING_FACTS'
+  | 'MALFORMED_FACTS'
+  | 'UNSUPPORTED_FACTS';
+export type EngineRetentionFactIssueReason =
+  | 'MISSING'
+  | 'MALFORMED'
+  | 'UNSUPPORTED';
+
+export interface EngineRetentionFactIssue {
+  readonly fact: string;
+  readonly reason: EngineRetentionFactIssueReason;
+}
+
+export interface EngineRetentionDecision {
+  readonly kind: EngineRetentionKind;
+  readonly id: string;
+  readonly disposition: EngineRetentionDisposition;
+  readonly reason: EngineRetentionDecisionReason;
+  readonly factIssues: readonly EngineRetentionFactIssue[];
+}
+
+export type EngineRetentionObserver = (
+  decision: EngineRetentionDecision,
+) => void;
 
 export interface EngineTarRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
-  readonly expired: EngineRetentionFlag;
-  readonly hasPendingDelivery: EngineRetentionFlag;
+  readonly expired?: EngineRetentionFlag;
+  readonly hasPendingDelivery?: EngineRetentionFlag;
   readonly hasActiveRun?: EngineRetentionFlag;
   readonly hasSnapshot?: EngineRetentionFlag;
   readonly hasBootstrapEvidence?: EngineRetentionFlag;
@@ -46,31 +82,31 @@ export interface EngineTarRetentionCandidate extends Record<string, unknown> {
 export interface EngineSyncSnapshotRetentionCandidate
   extends Record<string, unknown> {
   readonly id: string;
-  readonly expired: boolean;
-  readonly hasNewerSuccessfulSnapshot: boolean;
-  readonly isRunning?: boolean;
-  readonly hasPendingDelivery?: boolean;
-  readonly hasActiveRun?: boolean;
-  readonly hasOpenReview?: boolean;
-  readonly hasBootstrapEvidence?: boolean;
-  readonly hasFailedBootstrap?: boolean;
-  readonly hasActiveBootstrapReview?: boolean;
-  readonly hasSuccessfulBootstrap?: boolean;
-  readonly hasOpenBootstrapReview?: boolean;
-  readonly hasActiveSchedule?: boolean;
-  readonly hasDesiredProjectionReference?: boolean;
+  readonly expired: EngineRetentionFlag;
+  readonly hasNewerSuccessfulSnapshot: EngineRetentionFlag;
+  readonly isRunning?: EngineRetentionFlag;
+  readonly hasPendingDelivery?: EngineRetentionFlag;
+  readonly hasActiveRun?: EngineRetentionFlag;
+  readonly hasOpenReview?: EngineRetentionFlag;
+  readonly hasBootstrapEvidence?: EngineRetentionFlag;
+  readonly hasFailedBootstrap?: EngineRetentionFlag;
+  readonly hasActiveBootstrapReview?: EngineRetentionFlag;
+  readonly hasSuccessfulBootstrap?: EngineRetentionFlag;
+  readonly hasOpenBootstrapReview?: EngineRetentionFlag;
+  readonly hasActiveSchedule?: EngineRetentionFlag;
+  readonly hasDesiredProjectionReference?: EngineRetentionFlag;
 }
 
 export interface EngineSyncRunRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
-  readonly expired: boolean;
-  readonly hasActiveSchedule?: boolean;
-  readonly hasSnapshot?: boolean;
-  readonly hasPendingDelivery?: boolean;
-  readonly hasBootstrapEvidence?: boolean;
-  readonly hasFailedBootstrap?: boolean;
-  readonly hasActiveBootstrapReview?: boolean;
-  readonly hasSuccessfulBootstrap?: boolean;
+  readonly expired: EngineRetentionFlag;
+  readonly hasActiveSchedule?: EngineRetentionFlag;
+  readonly hasSnapshot?: EngineRetentionFlag;
+  readonly hasPendingDelivery?: EngineRetentionFlag;
+  readonly hasBootstrapEvidence?: EngineRetentionFlag;
+  readonly hasFailedBootstrap?: EngineRetentionFlag;
+  readonly hasActiveBootstrapReview?: EngineRetentionFlag;
+  readonly hasSuccessfulBootstrap?: EngineRetentionFlag;
 }
 
 export interface SyncEngineRetention {
@@ -180,12 +216,14 @@ export interface SyncEngineRetentionAdapter {
   readonly effects:
     | SyncEngineRetentionPersistenceEffects
     | (() => SyncEngineRetentionPersistenceEffects);
+  readonly observe?: EngineRetentionObserver;
 }
 
 export interface AsyncEngineRetentionAdapter {
   readonly effects:
     | AsyncEngineRetentionPersistenceEffects
     | (() => AsyncEngineRetentionPersistenceEffects);
+  readonly observe?: EngineRetentionObserver;
 }
 
 const ENGINE_RETENTION_REGISTRATION = Symbol.for(
@@ -205,6 +243,35 @@ type EngineRetentionRegistration =
 type EngineRetentionRegisteredHost = {
   [key: symbol]: EngineRetentionRegistration | undefined;
 };
+
+const engineRetentionFactSchema = z.union([
+  z.boolean(),
+  z.literal(0),
+  z.literal(1),
+  z.literal('0'),
+  z.literal('1'),
+  z.literal('true'),
+  z.literal('false'),
+]).transform((value) =>
+  value === true || value === 1 || value === '1' || value === 'true'
+);
+
+const engineSyncHistorySchema = z.object({
+  classification: z.enum([
+    'CURRENT',
+    'FAILED_RECOVERABLE',
+    'HISTORICAL',
+    'ACTIVE_REVIEW',
+    'ACTIVATING',
+    'SUCCESSFUL',
+  ]),
+  protected: z.boolean(),
+}).passthrough().refine(
+  (history) => isSupportedEngineSyncHistorySemantics(
+    history.classification,
+    history.protected,
+  ),
+);
 
 export function registerSyncEngineRetention(
   host: object,
@@ -306,33 +373,163 @@ export function createEngineRetentionSelection(
 
 export function selectEngineTarRetentionIds(
   candidates: readonly EngineRetentionCandidateRow[],
+  observe?: EngineRetentionObserver,
 ): string[] {
   return candidates
-    .filter((candidate) =>
-      retentionCandidateFlag(candidate, 'expired')
-      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
-      && !retentionCandidateSyncHistory(candidate).protected)
+    .map(classifyEngineTarRetentionCandidate)
+    .map((decision) => observeEngineRetentionDecision(decision, observe))
+    .filter((decision) => decision.disposition === 'DELETE')
     .map(({ id }) => id);
+}
+
+export function classifyEngineTarRetentionCandidate(
+  candidate: EngineRetentionCandidateRow,
+): EngineRetentionDecision {
+  const normalized = normalizeRetentionFacts(candidate, [
+    'expired',
+    'hasPendingDelivery',
+  ]);
+  const syncHistory = retentionCandidateSyncHistoryDecision(candidate);
+  const issues = [
+    ...normalized.issues,
+    ...syncHistory.issues,
+  ];
+  const indeterminate = indeterminateRetentionDecision(
+    'TAR',
+    candidate.id,
+    issues,
+  );
+  if (indeterminate) return indeterminate;
+  if (!normalized.facts.expired) {
+    return retentionDecision('TAR', candidate.id, 'RETAIN', 'NOT_EXPIRED');
+  }
+  if (
+    normalized.facts.hasPendingDelivery
+    || syncHistory.history?.protected
+  ) {
+    return retentionDecision('TAR', candidate.id, 'RETAIN', 'PROTECTED');
+  }
+  return retentionDecision('TAR', candidate.id, 'DELETE', 'ELIGIBLE');
+}
+
+export function classifyEngineSyncSnapshotRetentionCandidate(
+  candidate: EngineRetentionCandidateRow,
+): EngineRetentionDecision {
+  const normalized = normalizeRetentionFacts(candidate, [
+    'expired',
+    'hasNewerSuccessfulSnapshot',
+    'isRunning',
+    'hasPendingDelivery',
+    'hasActiveRun',
+    'hasOpenReview',
+    'hasBootstrapEvidence',
+    'hasFailedBootstrap',
+    'hasActiveBootstrapReview',
+    'hasSuccessfulBootstrap',
+    'hasOpenBootstrapReview',
+    'hasActiveSchedule',
+    'hasDesiredProjectionReference',
+  ]);
+  const indeterminate = indeterminateRetentionDecision(
+    'SYNC_SNAPSHOT',
+    candidate.id,
+    normalized.issues,
+  );
+  if (indeterminate) return indeterminate;
+  if (!normalized.facts.expired) {
+    return retentionDecision(
+      'SYNC_SNAPSHOT',
+      candidate.id,
+      'RETAIN',
+      'NOT_EXPIRED',
+    );
+  }
+  if (!normalized.facts.hasNewerSuccessfulSnapshot) {
+    return retentionDecision(
+      'SYNC_SNAPSHOT',
+      candidate.id,
+      'RETAIN',
+      'NOT_REPLACEABLE',
+    );
+  }
+  if (classifyEngineSyncSnapshotHistory(normalized.facts).protected) {
+    return retentionDecision(
+      'SYNC_SNAPSHOT',
+      candidate.id,
+      'RETAIN',
+      'PROTECTED',
+    );
+  }
+  return retentionDecision(
+    'SYNC_SNAPSHOT',
+    candidate.id,
+    'DELETE',
+    'ELIGIBLE',
+  );
+}
+
+export function classifyEngineSyncRunRetentionCandidate(
+  candidate: EngineRetentionCandidateRow,
+): EngineRetentionDecision {
+  const normalized = normalizeRetentionFacts(candidate, [
+    'expired',
+    'hasActiveSchedule',
+    'hasSnapshot',
+    'hasPendingDelivery',
+    'hasBootstrapEvidence',
+    'hasFailedBootstrap',
+    'hasActiveBootstrapReview',
+    'hasSuccessfulBootstrap',
+  ]);
+  const indeterminate = indeterminateRetentionDecision(
+    'SYNC_RUN',
+    candidate.id,
+    normalized.issues,
+  );
+  if (indeterminate) return indeterminate;
+  if (!normalized.facts.expired) {
+    return retentionDecision(
+      'SYNC_RUN',
+      candidate.id,
+      'RETAIN',
+      'NOT_EXPIRED',
+    );
+  }
+  if (classifyEngineSyncRunHistory(normalized.facts).protected) {
+    return retentionDecision(
+      'SYNC_RUN',
+      candidate.id,
+      'RETAIN',
+      'PROTECTED',
+    );
+  }
+  return retentionDecision(
+    'SYNC_RUN',
+    candidate.id,
+    'DELETE',
+    'ELIGIBLE',
+  );
 }
 
 export function selectEngineSyncSnapshotRetentionIds(
   candidates: readonly EngineRetentionCandidateRow[],
+  observe?: EngineRetentionObserver,
 ): string[] {
   return candidates
-    .filter((candidate) =>
-      retentionCandidateFlag(candidate, 'expired')
-      && retentionCandidateFlag(candidate, 'hasNewerSuccessfulSnapshot')
-      && !classifyEngineSyncSnapshotHistory(candidate).protected)
+    .map(classifyEngineSyncSnapshotRetentionCandidate)
+    .map((decision) => observeEngineRetentionDecision(decision, observe))
+    .filter((decision) => decision.disposition === 'DELETE')
     .map(({ id }) => id);
 }
 
 export function selectEngineSyncRunRetentionIds(
   candidates: readonly EngineRetentionCandidateRow[],
+  observe?: EngineRetentionObserver,
 ): string[] {
   return candidates
-    .filter((candidate) =>
-      retentionCandidateFlag(candidate, 'expired')
-      && !classifyEngineSyncRunHistory(candidate).protected)
+    .map(classifyEngineSyncRunRetentionCandidate)
+    .map((decision) => observeEngineRetentionDecision(decision, observe))
+    .filter((decision) => decision.disposition === 'DELETE')
     .map(({ id }) => id);
 }
 
@@ -383,7 +580,10 @@ function executeEngineRetentionTarCleanup(
     mapMaybePromise(
       transaction.loadCandidates(selection),
       (candidates) => {
-        const ids = selectEngineTarRetentionIds(candidates);
+        const ids = selectEngineTarRetentionIds(
+          candidates,
+          adapter.observe,
+        );
         if (ids.length === 0) return 0;
         return mapMaybePromise(
           transaction.deleteResults(ids),
@@ -413,7 +613,10 @@ function executeEngineRetentionSyncCleanup(
       transaction.loadSnapshotCandidates(selection),
       (snapshotCandidates) => {
         const snapshotIds =
-          selectEngineSyncSnapshotRetentionIds(snapshotCandidates);
+          selectEngineSyncSnapshotRetentionIds(
+            snapshotCandidates,
+            adapter.observe,
+          );
         return mapMaybePromise(
           deleteEngineRetentionSnapshotLogs(transaction, snapshotIds),
           (deletedLogs) => mapMaybePromise(
@@ -422,7 +625,10 @@ function executeEngineRetentionSyncCleanup(
               transaction.loadRunCandidates(selection),
               (runCandidates) => {
                 const runIds =
-                  selectEngineSyncRunRetentionIds(runCandidates);
+                  selectEngineSyncRunRetentionIds(
+                    runCandidates,
+                    adapter.observe,
+                  );
                 return mapMaybePromise(
                   deleteEngineRetentionRuns(transaction, runIds),
                   (deletedRuns) =>
@@ -485,41 +691,148 @@ function assertSyncEngineRetentionResult<Result>(
   return result;
 }
 
-function retentionCandidateFlag(
+function retentionCandidateSyncHistoryDecision(
   candidate: Record<string, unknown>,
-  key: string,
-): boolean {
-  return retentionFlag(
-    candidate[key] ?? candidate[key.toLowerCase()],
-  );
+): {
+  readonly history: EngineSyncHistorySemantics | undefined;
+  readonly issues: readonly EngineRetentionFactIssue[];
+} {
+  const historyValue = retentionCandidateFact(candidate, 'syncHistory');
+  if (historyValue !== undefined) {
+    const parsed = engineSyncHistorySchema.safeParse(historyValue);
+    if (parsed.success) {
+      return {
+        history: parsed.data,
+        issues: [],
+      };
+    }
+    return {
+      history: undefined,
+      issues: [{
+        fact: 'syncHistory',
+        reason: typeof historyValue === 'object' && historyValue !== null
+          ? 'UNSUPPORTED'
+          : 'MALFORMED',
+      }],
+    };
+  }
+  const normalized = normalizeRetentionFacts(candidate, [
+    'hasActiveRun',
+    'hasSnapshot',
+    'hasBootstrapEvidence',
+    'hasFailedBootstrap',
+    'hasActiveBootstrapReview',
+    'hasSuccessfulBootstrap',
+  ]);
+  if (normalized.issues.length > 0) {
+    return { history: undefined, issues: normalized.issues };
+  }
+  return {
+    history: classifyEngineTarSyncHistory(normalized.facts),
+    issues: [],
+  };
 }
 
-function retentionCandidateSyncHistory(
-  candidate: Record<string, unknown>,
-): EngineSyncHistorySemantics {
-  const history = candidate.syncHistory ?? candidate.synchistory;
-  if (history !== undefined) {
-    if (
-      typeof history !== 'object'
-      || history === null
-      || !('protected' in history)
-      || typeof history.protected !== 'boolean'
-    ) {
-      throw new Error(
-        'Engine retention requires classified Sync history semantics',
-      );
-    }
-    return history as EngineSyncHistorySemantics;
-  }
-  return classifyEngineTarSyncHistory(candidate);
+function isSupportedEngineSyncHistorySemantics(
+  classification: string,
+  protectedHistory: boolean,
+): boolean {
+  return (
+    classification === 'HISTORICAL' && !protectedHistory
+  ) || (
+    (
+      classification === 'CURRENT'
+      || classification === 'FAILED_RECOVERABLE'
+      || classification === 'ACTIVE_REVIEW'
+      || classification === 'ACTIVATING'
+      || classification === 'SUCCESSFUL'
+    )
+    && protectedHistory
+  );
 }
 
 type EngineRetentionCandidateRow =
   & { readonly id: string }
   & Record<string, unknown>;
 
-function retentionFlag(value: unknown): boolean {
-  return value === true || value === 1 || value === '1';
+function normalizeRetentionFacts(
+  candidate: Record<string, unknown>,
+  keys: readonly string[],
+): {
+  readonly facts: Record<string, boolean>;
+  readonly issues: readonly EngineRetentionFactIssue[];
+} {
+  const facts: Record<string, boolean> = {};
+  const issues: EngineRetentionFactIssue[] = [];
+  for (const fact of keys) {
+    const value = retentionCandidateFact(candidate, fact);
+    if (value === undefined) {
+      issues.push({ fact, reason: 'MISSING' });
+    } else {
+      const parsed = engineRetentionFactSchema.safeParse(value);
+      if (parsed.success) {
+        facts[fact] = parsed.data;
+      } else {
+        issues.push({
+          fact,
+          reason: typeof value === 'object' || value === null
+            ? 'MALFORMED'
+            : 'UNSUPPORTED',
+        });
+      }
+    }
+  }
+  return { facts, issues };
+}
+
+function retentionCandidateFact(
+  candidate: Record<string, unknown>,
+  key: string,
+): unknown {
+  if (Object.hasOwn(candidate, key)) return candidate[key];
+  const normalizedKey = key.toLowerCase();
+  return Object.hasOwn(candidate, normalizedKey)
+    ? candidate[normalizedKey]
+    : undefined;
+}
+
+function indeterminateRetentionDecision(
+  kind: EngineRetentionKind,
+  id: string,
+  factIssues: readonly EngineRetentionFactIssue[],
+): EngineRetentionDecision | undefined {
+  if (factIssues.length === 0) return undefined;
+  let reason: EngineRetentionDecisionReason = 'MISSING_FACTS';
+  if (factIssues.some((issue) => issue.reason === 'UNSUPPORTED')) {
+    reason = 'UNSUPPORTED_FACTS';
+  } else if (factIssues.some((issue) => issue.reason === 'MALFORMED')) {
+    reason = 'MALFORMED_FACTS';
+  }
+  return retentionDecision(
+    kind,
+    id,
+    'INDETERMINATE',
+    reason,
+    factIssues,
+  );
+}
+
+function retentionDecision(
+  kind: EngineRetentionKind,
+  id: string,
+  disposition: EngineRetentionDisposition,
+  reason: EngineRetentionDecisionReason,
+  factIssues: readonly EngineRetentionFactIssue[] = [],
+): EngineRetentionDecision {
+  return { kind, id, disposition, reason, factIssues };
+}
+
+function observeEngineRetentionDecision(
+  decision: EngineRetentionDecision,
+  observe?: EngineRetentionObserver,
+): EngineRetentionDecision {
+  if (decision.disposition !== 'DELETE') observe?.(decision);
+  return decision;
 }
 
 function mapMaybePromise<Value, Result>(

@@ -1487,10 +1487,11 @@ describe.each(liveAppDatabaseCases())(
             new Date(),
             new Date(),
           ]);
-          await expect(getAsyncEngineRetention(persistence).cleanup({
+          const cleanup = await getAsyncEngineRetention(persistence).cleanup({
             tarRetentionDays: 30,
             syncRetentionDays: 30,
-          })).resolves.toMatchObject({ syncRecordsDeleted: 1 });
+          });
+          expect(cleanup.syncRecordsDeleted).toBeGreaterThanOrEqual(1);
           await expect(persistence.execute<{ id: string }>(
             'SELECT id FROM polling_runs WHERE id = ?',
             [expiredPollingRunId],

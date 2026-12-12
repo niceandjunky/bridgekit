@@ -10,6 +10,9 @@ import {
   classifyEngineSyncHistory,
 } from '../../src/persistence/engine-sync-lifecycle.js';
 import {
+  classifyEngineSyncRunRetentionCandidate,
+  classifyEngineSyncSnapshotRetentionCandidate,
+  classifyEngineTarRetentionCandidate,
   createAsyncEngineRetention,
   getAsyncEngineRetention,
   getSyncEngineRetention,
@@ -23,9 +26,73 @@ import {
   type SyncEngineRetentionPersistenceEffects,
 } from '../../src/persistence/engine-retention.js';
 import {
+  normalizeSyncRunRetentionCandidate,
+  normalizeSyncSnapshotRetentionCandidate,
+  normalizeTarRetentionCandidate,
+} from '../../src/persistence/sync-retention-candidates.js';
+import {
   allAppDatabaseCases,
   openTestAppPersistence,
 } from '../support/live-app-database.js';
+
+function eligibleSyncSnapshotCandidate(
+  id: string,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    id,
+    expired: true,
+    hasNewerSuccessfulSnapshot: true,
+    isRunning: false,
+    hasPendingDelivery: false,
+    hasActiveRun: false,
+    hasOpenReview: false,
+    hasBootstrapEvidence: false,
+    hasFailedBootstrap: false,
+    hasActiveBootstrapReview: false,
+    hasSuccessfulBootstrap: false,
+    hasOpenBootstrapReview: false,
+    hasActiveSchedule: false,
+    hasDesiredProjectionReference: false,
+    ...overrides,
+  };
+}
+
+function eligibleSyncRunCandidate(
+  id: string,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    id,
+    expired: true,
+    hasActiveSchedule: false,
+    hasSnapshot: false,
+    hasPendingDelivery: false,
+    hasBootstrapEvidence: false,
+    hasFailedBootstrap: false,
+    hasActiveBootstrapReview: false,
+    hasSuccessfulBootstrap: false,
+    ...overrides,
+  };
+}
+
+function eligibleTarCandidate(
+  id: string,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    id,
+    expired: true,
+    hasPendingDelivery: false,
+    hasActiveRun: false,
+    hasSnapshot: false,
+    hasBootstrapEvidence: false,
+    hasFailedBootstrap: false,
+    hasActiveBootstrapReview: false,
+    hasSuccessfulBootstrap: false,
+    ...overrides,
+  };
+}
 
 describe('registered Engine Retention persistence contract', () => {
   it('executes registered synchronous semantic effects without a Promise',
@@ -124,11 +191,7 @@ describe('registered Engine Retention persistence contract', () => {
             return operation({
               loadSnapshotCandidates: async (selection) => {
                 calls.push(['snapshot-candidates', selection.cutoffAt]);
-                return [{
-                  id: 'snapshot-delete',
-                  expired: true,
-                  hasNewerSuccessfulSnapshot: true,
-                }];
+                return [eligibleSyncSnapshotCandidate('snapshot-delete')];
               },
               deleteSnapshotLogs: async (ids) => {
                 calls.push(['delete-snapshot-logs', ids]);
@@ -140,10 +203,7 @@ describe('registered Engine Retention persistence contract', () => {
               },
               loadRunCandidates: async (selection) => {
                 calls.push(['run-candidates', selection.cutoffAt]);
-                return [{
-                  id: 'run-delete',
-                  expired: true,
-                }];
+                return [eligibleSyncRunCandidate('run-delete')];
               },
               deleteRuns: async (ids) => {
                 calls.push(['delete-runs', ids]);
@@ -277,29 +337,23 @@ describe('registered Engine Retention persistence contract', () => {
           },
           sync: {
             transaction: async (operation) => operation({
-              loadSnapshotCandidates: async () => [{
-                id: 'snapshot-delete',
-                expired: true,
-                hasNewerSuccessfulSnapshot: true,
-              }, {
-                id: 'snapshot-protected',
-                expired: true,
-                hasNewerSuccessfulSnapshot: true,
-                hasOpenReview: true,
-              }],
+              loadSnapshotCandidates: async () => [
+                eligibleSyncSnapshotCandidate('snapshot-delete'),
+                eligibleSyncSnapshotCandidate('snapshot-protected', {
+                  hasOpenReview: true,
+                }),
+              ],
               deleteSnapshotLogs: async (ids) => ids.length,
               deleteSnapshots: async (ids) => {
                 deletedSnapshots.push([...ids]);
                 return ids.length;
               },
-              loadRunCandidates: async () => [{
-                id: 'run-delete',
-                expired: true,
-              }, {
-                id: 'run-protected',
-                expired: true,
-                hasActiveSchedule: true,
-              }],
+              loadRunCandidates: async () => [
+                eligibleSyncRunCandidate('run-delete'),
+                eligibleSyncRunCandidate('run-protected', {
+                  hasActiveSchedule: true,
+                }),
+              ],
               deleteRuns: async (ids) => {
                 deletedRuns.push([...ids]);
                 return ids.length;
@@ -332,6 +386,9 @@ describe('registered Engine Retention persistence contract', () => {
                 hasActiveRun: false,
                 hasSnapshot: false,
                 hasBootstrapEvidence: false,
+                hasFailedBootstrap: false,
+                hasActiveBootstrapReview: false,
+                hasSuccessfulBootstrap: false,
               }, {
                 id: 'tar-pending-delivery',
                 expired: true,
@@ -408,6 +465,55 @@ describe('registered Engine Retention persistence contract', () => {
       expect(deletedTriggers).toEqual([['tar-delete']]);
     });
 
+  it('observes indeterminate cleanup decisions without changing counts',
+    async () => {
+      const observations: unknown[] = [];
+      const retention = createAsyncEngineRetention({
+        observe: (decision) => observations.push(decision),
+        effects: {
+          mode: 'async',
+          tar: {
+            transaction: async (operation) => operation({
+              loadCandidates: async () => [{
+                id: 'tar-malformed',
+                expired: true,
+                hasPendingDelivery: false,
+                hasActiveRun: { unsupported: true },
+                hasSnapshot: false,
+                hasBootstrapEvidence: false,
+                hasFailedBootstrap: false,
+                hasActiveBootstrapReview: false,
+                hasSuccessfulBootstrap: false,
+              }],
+              deleteResults: async () => 0,
+              deleteDeliveryAttempts: async () => 0,
+              deleteActions: async () => 0,
+              deleteCompletedSyncRuns: async () => 0,
+              deleteTriggers: async () => 0,
+            }),
+          },
+          sync: {
+            transaction: async () => 0,
+          },
+        },
+      });
+
+      await expect(retention.cleanupTar({
+        tarRetentionDays: 30,
+        syncRetentionDays: 7,
+      })).resolves.toBe(0);
+      expect(observations).toEqual([{
+        kind: 'TAR',
+        id: 'tar-malformed',
+        disposition: 'INDETERMINATE',
+        reason: 'MALFORMED_FACTS',
+        factIssues: [{
+          fact: 'hasActiveRun',
+          reason: 'MALFORMED',
+        }],
+      }]);
+    });
+
   it('propagates deletion failures instead of returning successful accounting',
     async () => {
       const committed: string[] = [];
@@ -468,21 +574,18 @@ describe('registered Engine Retention persistence contract', () => {
           sync: {
             transaction: async (operation) => database.transaction(() =>
               operation({
-                loadSnapshotCandidates: () => [{
-                  id: 'snapshot-delete',
-                  expired: true,
-                  hasNewerSuccessfulSnapshot: true,
-                }],
+                loadSnapshotCandidates: () => [
+                  eligibleSyncSnapshotCandidate('snapshot-delete'),
+                ],
                 deleteSnapshotLogs: () => database.prepare(
                   'DELETE FROM sync_logs',
                 ).run().changes,
                 deleteSnapshots: () => database.prepare(
                   'DELETE FROM polling_runs',
                 ).run().changes,
-                loadRunCandidates: () => [{
-                  id: 'run-delete',
-                  expired: true,
-                }],
+                loadRunCandidates: () => [
+                  eligibleSyncRunCandidate('run-delete'),
+                ],
                 deleteRuns: () => {
                   database.prepare('DELETE FROM sync_runs').run();
                   throw new Error('injected Sync delete failure');
@@ -741,6 +844,354 @@ describe('registered Engine Retention persistence contract', () => {
 });
 
 describe('Engine retention persistence contract', () => {
+  it('preserves malformed adapter facts for fail-closed classification', () => {
+    const candidate = normalizeTarRetentionCandidate({
+      id: 'tar-malformed-normalized',
+      expired: true,
+      hasPendingDelivery: false,
+      hasActiveRun: null,
+      hasSnapshot: false,
+      hasBootstrapEvidence: false,
+      hasFailedBootstrap: false,
+      hasActiveBootstrapReview: false,
+      hasSuccessfulBootstrap: false,
+    });
+
+    expect(classifyEngineTarRetentionCandidate(candidate)).toMatchObject({
+      disposition: 'INDETERMINATE',
+      reason: 'MALFORMED_FACTS',
+      factIssues: [{
+        fact: 'hasActiveRun',
+        reason: 'MALFORMED',
+      }],
+    });
+    expect(selectEngineTarRetentionIds([candidate])).toEqual([]);
+
+    const snapshot = normalizeSyncSnapshotRetentionCandidate(
+      eligibleSyncSnapshotCandidate('snapshot-normalized', {
+        hasPendingDelivery: null,
+      }),
+    );
+    expect(classifyEngineSyncSnapshotRetentionCandidate(snapshot))
+      .toMatchObject({
+        disposition: 'INDETERMINATE',
+        reason: 'MALFORMED_FACTS',
+        factIssues: [{
+          fact: 'hasPendingDelivery',
+          reason: 'MALFORMED',
+        }],
+      });
+    const run = normalizeSyncRunRetentionCandidate({
+      ...eligibleSyncRunCandidate('run-normalized'),
+      hasSnapshot: undefined,
+    });
+    expect(classifyEngineSyncRunRetentionCandidate(run)).toMatchObject({
+      disposition: 'INDETERMINATE',
+      reason: 'MISSING_FACTS',
+      factIssues: [{
+        fact: 'hasSnapshot',
+        reason: 'MISSING',
+      }],
+    });
+  });
+
+  it('classifies eligible and protected Sync retention candidates', () => {
+    const snapshot = {
+      id: 'snapshot-eligible',
+      expired: true,
+      hasNewerSuccessfulSnapshot: true,
+      isRunning: false,
+      hasPendingDelivery: false,
+      hasActiveRun: false,
+      hasOpenReview: false,
+      hasBootstrapEvidence: false,
+      hasFailedBootstrap: false,
+      hasActiveBootstrapReview: false,
+      hasSuccessfulBootstrap: false,
+      hasOpenBootstrapReview: false,
+      hasActiveSchedule: false,
+      hasDesiredProjectionReference: false,
+    };
+    const run = {
+      id: 'run-eligible',
+      expired: true,
+      hasActiveSchedule: false,
+      hasSnapshot: false,
+      hasPendingDelivery: false,
+      hasBootstrapEvidence: false,
+      hasFailedBootstrap: false,
+      hasActiveBootstrapReview: false,
+      hasSuccessfulBootstrap: false,
+    };
+
+    expect(classifyEngineSyncSnapshotRetentionCandidate(snapshot)).toMatchObject({
+      kind: 'SYNC_SNAPSHOT',
+      id: 'snapshot-eligible',
+      disposition: 'DELETE',
+      reason: 'ELIGIBLE',
+    });
+    expect(classifyEngineSyncSnapshotRetentionCandidate({
+      ...snapshot,
+      id: 'snapshot-running',
+      isRunning: true,
+    })).toMatchObject({
+      kind: 'SYNC_SNAPSHOT',
+      id: 'snapshot-running',
+      disposition: 'RETAIN',
+      reason: 'PROTECTED',
+    });
+    expect(classifyEngineSyncRunRetentionCandidate(run)).toMatchObject({
+      kind: 'SYNC_RUN',
+      id: 'run-eligible',
+      disposition: 'DELETE',
+      reason: 'ELIGIBLE',
+    });
+    expect(classifyEngineSyncRunRetentionCandidate({
+      ...run,
+      id: 'run-scheduled',
+      hasActiveSchedule: true,
+    })).toMatchObject({
+      kind: 'SYNC_RUN',
+      id: 'run-scheduled',
+      disposition: 'RETAIN',
+      reason: 'PROTECTED',
+    });
+  });
+
+  it.each([
+    ['eligible', {}, 'DELETE', 'ELIGIBLE'],
+    ['not expired', { expired: false }, 'RETAIN', 'NOT_EXPIRED'],
+    [
+      'pending Action Delivery',
+      { hasPendingDelivery: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    ['active Sync', { hasActiveRun: true }, 'RETAIN', 'PROTECTED'],
+    ['retained snapshot', { hasSnapshot: true }, 'RETAIN', 'PROTECTED'],
+    [
+      'failed Bootstrap',
+      { hasBootstrapEvidence: true, hasFailedBootstrap: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'active Bootstrap review',
+      { hasBootstrapEvidence: true, hasActiveBootstrapReview: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'activating Bootstrap',
+      { hasBootstrapEvidence: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'successful Bootstrap',
+      { hasBootstrapEvidence: true, hasSuccessfulBootstrap: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    ['missing fact', { hasSnapshot: undefined }, 'INDETERMINATE',
+      'MISSING_FACTS'],
+    ['malformed fact', { hasSnapshot: null }, 'INDETERMINATE',
+      'MALFORMED_FACTS'],
+    ['unsupported fact', { hasSnapshot: 'yes' }, 'INDETERMINATE',
+      'UNSUPPORTED_FACTS'],
+  ] as const)(
+    'applies the TAR eligibility matrix to %s candidates',
+    (_name, overrides, disposition, reason) => {
+      expect(classifyEngineTarRetentionCandidate(eligibleTarCandidate(
+        `tar-${disposition.toLowerCase()}`,
+        overrides,
+      ))).toMatchObject({ disposition, reason });
+    },
+  );
+
+  it.each([
+    ['eligible', {}, 'DELETE', 'ELIGIBLE'],
+    ['not expired', { expired: false }, 'RETAIN', 'NOT_EXPIRED'],
+    [
+      'not replaceable',
+      { hasNewerSuccessfulSnapshot: false },
+      'RETAIN',
+      'NOT_REPLACEABLE',
+    ],
+    ['running', { isRunning: true }, 'RETAIN', 'PROTECTED'],
+    [
+      'pending Action Delivery',
+      { hasPendingDelivery: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    ['active Sync Run', { hasActiveRun: true }, 'RETAIN', 'PROTECTED'],
+    ['open Sync review', { hasOpenReview: true }, 'RETAIN', 'PROTECTED'],
+    [
+      'failed Bootstrap',
+      { hasBootstrapEvidence: true, hasFailedBootstrap: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'active Bootstrap review',
+      { hasBootstrapEvidence: true, hasActiveBootstrapReview: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'successful Bootstrap',
+      { hasBootstrapEvidence: true, hasSuccessfulBootstrap: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'open Bootstrap review',
+      { hasOpenBootstrapReview: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    ['active schedule', { hasActiveSchedule: true }, 'RETAIN', 'PROTECTED'],
+    [
+      'desired projection reference',
+      { hasDesiredProjectionReference: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'activating Bootstrap',
+      { hasBootstrapEvidence: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    ['missing fact', { isRunning: undefined }, 'INDETERMINATE',
+      'MISSING_FACTS'],
+    ['malformed fact', { isRunning: [] }, 'INDETERMINATE',
+      'MALFORMED_FACTS'],
+    ['unsupported fact', { isRunning: 2 }, 'INDETERMINATE',
+      'UNSUPPORTED_FACTS'],
+  ] as const)(
+    'applies the Sync snapshot eligibility matrix to %s candidates',
+    (_name, overrides, disposition, reason) => {
+      expect(classifyEngineSyncSnapshotRetentionCandidate(
+        eligibleSyncSnapshotCandidate(
+          `snapshot-${disposition.toLowerCase()}`,
+          overrides,
+        ),
+      )).toMatchObject({ disposition, reason });
+    },
+  );
+
+  it.each([
+    ['eligible', {}, 'DELETE', 'ELIGIBLE'],
+    ['not expired', { expired: false }, 'RETAIN', 'NOT_EXPIRED'],
+    ['active schedule', { hasActiveSchedule: true }, 'RETAIN', 'PROTECTED'],
+    ['snapshot-backed', { hasSnapshot: true }, 'RETAIN', 'PROTECTED'],
+    [
+      'pending Action Delivery',
+      { hasPendingDelivery: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'failed Bootstrap',
+      { hasBootstrapEvidence: true, hasFailedBootstrap: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'active Bootstrap review',
+      { hasBootstrapEvidence: true, hasActiveBootstrapReview: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'activating Bootstrap',
+      { hasBootstrapEvidence: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    [
+      'successful Bootstrap',
+      { hasBootstrapEvidence: true, hasSuccessfulBootstrap: true },
+      'RETAIN',
+      'PROTECTED',
+    ],
+    ['missing fact', { hasSnapshot: undefined }, 'INDETERMINATE',
+      'MISSING_FACTS'],
+    ['malformed fact', { hasSnapshot: {} }, 'INDETERMINATE',
+      'MALFORMED_FACTS'],
+    ['unsupported fact', { hasSnapshot: 'unknown' }, 'INDETERMINATE',
+      'UNSUPPORTED_FACTS'],
+  ] as const)(
+    'applies the Sync Run eligibility matrix to %s candidates',
+    (_name, overrides, disposition, reason) => {
+      expect(classifyEngineSyncRunRetentionCandidate(
+        eligibleSyncRunCandidate(
+          `run-${disposition.toLowerCase()}`,
+          overrides,
+        ),
+      )).toMatchObject({ disposition, reason });
+    },
+  );
+
+  it('fails closed when a TAR retention fact is unsupported', () => {
+    expect(classifyEngineTarRetentionCandidate({
+      id: 'tar-unsupported',
+      expired: true,
+      hasPendingDelivery: false,
+      hasActiveRun: false,
+      hasSnapshot: false,
+      hasBootstrapEvidence: false,
+      hasFailedBootstrap: false,
+      hasActiveBootstrapReview: false,
+      hasSuccessfulBootstrap: 'unsupported',
+    })).toEqual({
+      kind: 'TAR',
+      id: 'tar-unsupported',
+      disposition: 'INDETERMINATE',
+      reason: 'UNSUPPORTED_FACTS',
+      factIssues: [{
+        fact: 'hasSuccessfulBootstrap',
+        reason: 'UNSUPPORTED',
+      }],
+    });
+    expect(selectEngineTarRetentionIds([{
+      id: 'tar-unsupported',
+      expired: true,
+      hasPendingDelivery: false,
+      hasActiveRun: false,
+      hasSnapshot: false,
+      hasBootstrapEvidence: false,
+      hasFailedBootstrap: false,
+      hasActiveBootstrapReview: false,
+      hasSuccessfulBootstrap: 'unsupported',
+    }])).toEqual([]);
+  });
+
+  it('fails closed on unsupported pre-classified Sync lifecycle state', () => {
+    const decision = classifyEngineTarRetentionCandidate({
+      id: 'tar-future-state',
+      expired: true,
+      hasPendingDelivery: false,
+      syncHistory: {
+        classification: 'FUTURE',
+        protected: false,
+      },
+    });
+
+    expect(decision).toEqual({
+      kind: 'TAR',
+      id: 'tar-future-state',
+      disposition: 'INDETERMINATE',
+      reason: 'UNSUPPORTED_FACTS',
+      factIssues: [{
+        fact: 'syncHistory',
+        reason: 'UNSUPPORTED',
+      }],
+    });
+  });
+
   it('selects PostgreSQL rows with lowercase unquoted aliases', () => {
     const protectedHistory = classifyEngineSyncHistory({
       activeReview: true,
@@ -762,22 +1213,54 @@ describe('Engine retention persistence contract', () => {
       expired: true,
       isrunning: false,
       hasnewersuccessfulsnapshot: true,
+      haspendingdelivery: false,
+      hasactiverun: false,
       hasopenreview: true,
+      hasbootstrapevidence: false,
+      hasfailedbootstrap: false,
+      hasactivebootstrapreview: false,
+      hassuccessfulbootstrap: false,
+      hasopenbootstrapreview: false,
+      hasactiveschedule: false,
+      hasdesiredprojectionreference: false,
     }])).toEqual([]);
     expect(selectEngineSyncSnapshotRetentionIds([{
       id: 'snapshot-delete',
       expired: true,
       isrunning: false,
       hasnewersuccessfulsnapshot: true,
+      haspendingdelivery: false,
+      hasactiverun: false,
+      hasopenreview: false,
+      hasbootstrapevidence: false,
+      hasfailedbootstrap: false,
+      hasactivebootstrapreview: false,
+      hassuccessfulbootstrap: false,
+      hasopenbootstrapreview: false,
+      hasactiveschedule: false,
+      hasdesiredprojectionreference: false,
     }])).toEqual(['snapshot-delete']);
     expect(selectEngineSyncRunRetentionIds([{
       id: 'run-protected',
       expired: true,
       hasactiveschedule: true,
+      hassnapshot: false,
+      haspendingdelivery: false,
+      hasbootstrapevidence: false,
+      hasfailedbootstrap: false,
+      hasactivebootstrapreview: false,
+      hassuccessfulbootstrap: false,
     }])).toEqual([]);
     expect(selectEngineSyncRunRetentionIds([{
       id: 'run-delete',
       expired: true,
+      hasactiveschedule: false,
+      hassnapshot: false,
+      haspendingdelivery: false,
+      hasbootstrapevidence: false,
+      hasfailedbootstrap: false,
+      hasactivebootstrapreview: false,
+      hassuccessfulbootstrap: false,
     }])).toEqual(['run-delete']);
   });
 
@@ -1370,10 +1853,9 @@ function createEffects(input: {
         loadSnapshotCandidates: async () => [],
         deleteSnapshotLogs: async () => 0,
         deleteSnapshots: async () => 0,
-        loadRunCandidates: async () => [{
-          id: 'sync-delete',
-          expired: true,
-        }],
+        loadRunCandidates: async () => [
+          eligibleSyncRunCandidate('sync-delete'),
+        ],
         deleteRuns: async () => input.syncDeleted,
       }),
     },
@@ -1454,7 +1936,14 @@ function createCrossRealmEffects(): AsyncEngineRetentionPersistenceEffects {
         loadRunCandidates: async () =>
           runInNewContext(`Promise.resolve([{
             id: 'run-delete',
-            expired: true
+            expired: true,
+            hasActiveSchedule: false,
+            hasSnapshot: false,
+            hasPendingDelivery: false,
+            hasBootstrapEvidence: false,
+            hasFailedBootstrap: false,
+            hasActiveBootstrapReview: false,
+            hasSuccessfulBootstrap: false
           }])`),
         deleteRuns: async () => runInNewContext('Promise.resolve(3)'),
       }),
