@@ -98,9 +98,13 @@ import {
   engineBootstrapReviewEvidenceMatches,
   engineManualSyncRunOccurrenceAt,
   engineManualSyncRunRejection,
+  engineSyncReconciliationPollingEvidenceRevision,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivation,
+  executeAsyncEngineSyncReconciliationHandoff,
   normalizeEngineSyncBootstrapReview,
+  planEngineSyncReconciliationHandoff,
+  planEngineSyncReconciliationHandoffFailure,
   planEngineSyncBootstrapProposalAcceptance,
   planEngineSyncOccurrenceIdentity,
   planEngineSyncScheduleIntent,
@@ -680,6 +684,16 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async getReconciliationContributionEvidence(
     reconciliationRunId: string,
   ): Promise<ReconciliationContributionEvidence> {
+    return this.reconciliationContributionEvidenceIn(
+      this.#database,
+      reconciliationRunId,
+    );
+  }
+
+  private async reconciliationContributionEvidenceIn(
+    database: SyncDatabase,
+    reconciliationRunId: string,
+  ): Promise<ReconciliationContributionEvidence> {
     const row = await requireOne<{
       status: string;
       matched_count: number;
@@ -687,7 +701,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       pending_manual_review_count: number;
       policy_satisfied: number | boolean | null;
     }>(
-      this.#database,
+      database,
       remoteSyncStatements.selectReconciliationRunsById,
       [reconciliationRunId],
       `Reconciliation occurrence ${reconciliationRunId} was not complete`,
@@ -992,38 +1006,149 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async completeSyncClaim(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): Promise<SyncPersistenceOccurrenceResult> {
-    return this.transaction(async (database) => {
-      await advancePostgresSyncProcess(database, {
-        syncRunId: input.syncRunId,
-        leaseOwner: input.leaseOwner,
-        phase: 'RECONCILING',
-        pollingRunId: input.pollingRunId,
-        ...(input.leaseFenceAt === undefined
-          ? {}
-          : { leaseFenceAt: input.leaseFenceAt }),
+    let snapshot:
+      | Parameters<typeof planEngineSyncReconciliationHandoff>[1]
+      | undefined;
+    try {
+      return await this.transaction(async (database) => {
+        snapshot = await this.reconciliationHandoffSnapshot(database, input);
+        const plan = planEngineSyncReconciliationHandoff(input, snapshot);
+        return executeAsyncEngineSyncReconciliationHandoff(plan, {
+          advanceSyncProcess: (advance) =>
+            advancePostgresSyncProcess(database, advance),
+          beginReconciliation: async (begin) => {
+            await execute(
+              database,
+              remoteSyncStatements.insertReconciliationRuns,
+              [
+                begin.reconciliationRunId,
+                begin.sourceSystemId,
+                begin.targetSystemId,
+                begin.entityId,
+              ],
+            );
+          },
+          completeReconciliation: (complete) =>
+            this.completeReconciliation(complete, database),
+          reconciliationEvidence: (reconciliationRunId) =>
+            this.reconciliationContributionEvidenceIn(
+              database,
+              reconciliationRunId,
+            ),
+          pollingEvidenceRevision: async () =>
+            engineSyncReconciliationPollingEvidenceRevision(
+              await this.reconciliationHandoffSnapshot(database, input),
+            ),
+        });
       });
-      await execute(database, remoteSyncStatements.completeReconciliationRun, [
-        input.reconciliationRunId,
+    } catch (error) {
+      if (snapshot !== undefined) {
+        const failure = planEngineSyncReconciliationHandoffFailure({
+          command: input,
+          snapshot,
+          error,
+        });
+        if (failure !== undefined) {
+          try {
+            await this.transaction(async (database) => {
+              if (failure.pollingRunId !== undefined) {
+                await execute(
+                  database,
+                  remoteSyncStatements.updatePollingRunsSetStatusById,
+                  [failure.message, failure.pollingRunId],
+                );
+              }
+              await execute(
+                database,
+                remoteSyncStatements.failIncompleteReconciliationRun,
+                [
+                  input.reconciliationRunId,
+                  input.sourceSystemId,
+                  input.targetSystemId,
+                  input.entityId,
+                  failure.message,
+                ],
+              );
+            });
+          } catch (loggingError) {
+            const loggingMessage = errorMessage(loggingError);
+            throw new Error(
+              `${failure.message}; reconciliation failure logging failed: ` +
+                loggingMessage,
+              { cause: loggingError },
+            );
+          }
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async reconciliationHandoffSnapshot(
+    database: SyncDatabase,
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): Promise<Parameters<typeof planEngineSyncReconciliationHandoff>[1]> {
+    const run = await database.syncLifecycle.loadRunForUpdate(input.syncRunId);
+    const polling = await selectOne<{
+      id: string;
+      status: string;
+      record_count: number | string;
+      sync_run_id: string | null;
+      system_id: string;
+      entity_id: string;
+    }>(
+      database,
+      remoteSyncStatements.selectPollingRunForHandoff,
+      [
+        input.pollingRunId,
+        input.syncRunId,
         input.sourceSystemId,
-        input.targetSystemId,
         input.entityId,
-        input.result.matchedCount,
-        input.result.unmappedCount,
-        input.result.pendingManualReviewCount,
-        input.result.status,
-        input.result.policySatisfied ? 1 : 0,
-      ]);
-      return advancePostgresSyncProcess(database, {
-        syncRunId: input.syncRunId,
-        leaseOwner: input.leaseOwner,
-        phase: 'ACTIONS_READY',
-        pollingRunId: input.pollingRunId,
-        reconciliationRunId: input.reconciliationRunId,
-        ...(input.leaseFenceAt === undefined
-          ? {}
-          : { leaseFenceAt: input.leaseFenceAt }),
-      });
-    });
+      ],
+    );
+    const current = await selectOne<{ id: string }>(
+      database,
+      remoteSyncStatements.selectCurrentPollingRunForReconciliation,
+      [input.syncRunId, input.sourceSystemId, input.entityId],
+    );
+    const persisted = await selectAll<{
+      id: string;
+      system_id: string;
+      entity_id: string;
+      external_id: string;
+      sync_run_id: string;
+      polling_run_id: string;
+    }>(
+      database,
+      remoteSyncStatements.selectPollingEvidenceByPollingRunIdForUpdate,
+      [input.pollingRunId],
+    );
+    return {
+      run: run === undefined
+        ? undefined
+        : {
+            phase: run.phase,
+            lease_owner: run.lease_owner,
+            lease_expires_at:
+              run.lease_expires_at === null ||
+              run.lease_expires_at === undefined
+                ? run.lease_expires_at
+                : timestamp(run.lease_expires_at),
+            completed_at:
+              run.completed_at === null ||
+              run.completed_at === undefined
+                ? run.completed_at
+                : timestamp(run.completed_at),
+          },
+      currentPollingRunId: current?.id,
+      polling: polling === undefined
+        ? undefined
+        : {
+            ...polling,
+            record_count: Number(polling.record_count),
+          },
+      pollingEvidence: persisted,
+    };
   }
 
   public async getMappedTargetState(
@@ -2308,18 +2433,21 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     ]);
   }
 
-  private async completeReconciliation(effect: {
-    reconciliationRunId: string;
-    result: {
-      matchedCount: number;
-      unmappedCount: number;
-      pendingManualReviewCount: number;
-      status: 'SUCCESS' | 'PARTIAL';
-      policySatisfied: boolean;
-    };
-  }): Promise<void> {
+  private async completeReconciliation(
+    effect: {
+      reconciliationRunId: string;
+      result: {
+        matchedCount: number;
+        unmappedCount: number;
+        pendingManualReviewCount: number;
+        status: 'SUCCESS' | 'PARTIAL';
+        policySatisfied: boolean;
+      };
+    },
+    database: SyncDatabase = this.#database,
+  ): Promise<void> {
     const result = effect.result;
-    await execute(this.#database, remoteSyncStatements.completeReconciliationRunResult, [
+    await execute(database, remoteSyncStatements.completeReconciliationRunResult, [
       result.matchedCount,
       result.unmappedCount,
       result.pendingManualReviewCount,
