@@ -279,8 +279,14 @@ describe('registered Engine Retention persistence contract', () => {
       const systemId = `retention-contract-system-${suffix}`;
       const persistence = await openTestAppPersistence(testCase);
       const retention = getAsyncEngineRetention(persistence);
+      const policy = {
+        tarRetentionDays: 30,
+        syncRetentionDays: 7,
+        referenceTime: '2001-01-31T00:00:00.000Z',
+      };
 
       try {
+        await retention.cleanup(policy);
         await persistence.execute(
           'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
           [entityId, entityId, '{}'],
@@ -341,11 +347,7 @@ describe('registered Engine Retention persistence contract', () => {
           '2001-01-24T00:00:00.000Z',
         ]);
 
-        await expect(retention.cleanup({
-          tarRetentionDays: 30,
-          syncRetentionDays: 7,
-          referenceTime: '2001-01-31T00:00:00.000Z',
-        })).resolves.toEqual({
+        await expect(retention.cleanup(policy)).resolves.toEqual({
           tarRecordsDeleted: 1,
           syncRecordsDeleted: 1,
         });
