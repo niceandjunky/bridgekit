@@ -5,6 +5,10 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  classifyEngineSyncRunHistory,
+  classifyEngineSyncSnapshotHistory,
+  classifyEngineTarSyncHistory,
+  classifyEngineSyncHistory,
   createAsyncEngineSyncLifecyclePersistenceEffects,
   createAsyncEngineSyncLifecycle,
   getAsyncEngineSyncLifecycle,
@@ -21,6 +25,58 @@ import {
 } from '../support/live-app-database.js';
 
 describe('Engine Sync lifecycle persistence contract', () => {
+  it.each([
+    [{ current: true }, 'CURRENT', true],
+    [{ failedRecoverable: true }, 'FAILED_RECOVERABLE', true],
+    [{ historical: true }, 'HISTORICAL', false],
+    [{ activeReview: true }, 'ACTIVE_REVIEW', true],
+    [{ activating: true }, 'ACTIVATING', true],
+    [{ successful: true }, 'SUCCESSFUL', true],
+    [
+      { historical: true, activeReview: true },
+      'ACTIVE_REVIEW',
+      true,
+    ],
+    [
+      { current: true, failedRecoverable: true },
+      'FAILED_RECOVERABLE',
+      true,
+    ],
+  ] as const)(
+    'classifies %j as %s history',
+    (facts, classification, protectedHistory) => {
+      expect(classifyEngineSyncHistory(facts)).toEqual({
+        classification,
+        protected: protectedHistory,
+      });
+    },
+  );
+
+  it('classifies Adapter evidence through one Sync lifecycle policy', () => {
+    expect(classifyEngineTarSyncHistory({
+      hasactivebootstrapreview: 1,
+      hasbootstrapevidence: 1,
+    })).toEqual({
+      classification: 'ACTIVE_REVIEW',
+      protected: true,
+    });
+    expect(classifyEngineSyncSnapshotHistory({
+      hasnewersuccessfulsnapshot: 1,
+      hasbootstrapevidence: 1,
+      hassuccessfulbootstrap: 1,
+    })).toEqual({
+      classification: 'SUCCESSFUL',
+      protected: true,
+    });
+    expect(classifyEngineSyncRunHistory({
+      hasbootstrapevidence: 1,
+      hasfailedbootstrap: 1,
+    })).toEqual({
+      classification: 'FAILED_RECOVERABLE',
+      protected: true,
+    });
+  });
+
   it('constructs the lifecycle facade from semantic persistence effects',
     async () => {
       const sqlite = allAppDatabaseCases().find(({ driver }) =>
@@ -359,33 +415,44 @@ describe('Engine Sync lifecycle persistence contract', () => {
 
 describe('Engine retention persistence contract', () => {
   it('selects PostgreSQL rows with lowercase unquoted aliases', () => {
+    const protectedHistory = classifyEngineSyncHistory({
+      activeReview: true,
+    });
     expect(selectEngineTarRetentionIds([{
       id: 'tar-delete',
       expired: true,
       haspendingdelivery: false,
-      hasactiverun: false,
-      hasprotectedsynchistory: false,
+      syncHistory: protectedHistory,
+    }])).toEqual([]);
+    expect(selectEngineTarRetentionIds([{
+      id: 'tar-delete',
+      expired: true,
+      haspendingdelivery: false,
+      syncHistory: classifyEngineSyncHistory({ historical: true }),
     }])).toEqual(['tar-delete']);
+    expect(selectEngineSyncSnapshotRetentionIds([{
+      id: 'snapshot-protected',
+      expired: true,
+      isrunning: false,
+      hasnewersuccessfulsnapshot: true,
+      syncHistory: protectedHistory,
+    }])).toEqual([]);
     expect(selectEngineSyncSnapshotRetentionIds([{
       id: 'snapshot-delete',
       expired: true,
       isrunning: false,
       hasnewersuccessfulsnapshot: true,
-      haspendingdelivery: false,
-      hasactiverun: false,
-      hasopenreview: false,
-      hasbootstrapevidence: false,
-      hasopenbootstrapreview: false,
-      hasactiveschedule: false,
-      hasdesiredprojectionreference: false,
+      syncHistory: classifyEngineSyncHistory({ historical: true }),
     }])).toEqual(['snapshot-delete']);
+    expect(selectEngineSyncRunRetentionIds([{
+      id: 'run-protected',
+      expired: true,
+      syncHistory: protectedHistory,
+    }])).toEqual([]);
     expect(selectEngineSyncRunRetentionIds([{
       id: 'run-delete',
       expired: true,
-      hasactiveschedule: false,
-      hassnapshot: false,
-      haspendingdelivery: false,
-      hasbootstrapevidence: false,
+      syncHistory: classifyEngineSyncHistory({ historical: true }),
     }])).toEqual(['run-delete']);
   });
 
@@ -642,6 +709,7 @@ describe('Engine retention persistence contract', () => {
             (?, ?, ?, ?, ?, ?),
             (?, ?, ?, ?, ?, ?),
             (?, ?, ?, ?, ?, ?),
+            (?, ?, ?, ?, ?, ?),
             (?, ?, ?, ?, ?, ?)
         `, [
           `expired-trigger-${suffix}`,
@@ -666,6 +734,12 @@ describe('Engine retention persistence contract', () => {
           'contract-source',
           'contract.active',
           `active-source-${suffix}`,
+          '{}',
+          '2000-01-01T00:00:00.000Z',
+          `failed-bootstrap-trigger-${suffix}`,
+          'contract-source',
+          'contract.failed-bootstrap',
+          `failed-bootstrap-source-${suffix}`,
           '{}',
           '2000-01-01T00:00:00.000Z',
         ]);
@@ -693,13 +767,20 @@ describe('Engine retention persistence contract', () => {
         ]);
         await persistence.execute(`
           INSERT INTO sync_runs (
-            id, process_name, scheduled_occurrence_at, trigger_id
-          ) VALUES (?, ?, ?, ?)
+            id, process_name, scheduled_occurrence_at, trigger_id, completed_at
+          ) VALUES
+            (?, ?, ?, ?, NULL),
+            (?, ?, ?, ?, ?)
         `, [
           `active-run-${suffix}`,
           `retention-process-${suffix}`,
           '2000-01-01T00:00:00.000Z',
           `active-trigger-${suffix}`,
+          `failed-bootstrap-run-${suffix}`,
+          `retention-process-${suffix}`,
+          '2000-01-01T01:00:00.000Z',
+          `failed-bootstrap-trigger-${suffix}`,
+          '2000-01-01T01:30:00.000Z',
         ]);
         await persistence.execute(`
           UPDATE sync_schedules
@@ -713,6 +794,7 @@ describe('Engine retention persistence contract', () => {
           INSERT INTO polling_runs (
             id, system_id, entity_id, started_at, completed_at, status
           ) VALUES
+            (?, ?, ?, ?, ?, 'SUCCESS'),
             (?, ?, ?, ?, ?, 'SUCCESS'),
             (?, ?, ?, ?, ?, 'SUCCESS'),
             (?, ?, ?, ?, ?, 'SUCCESS'),
@@ -738,7 +820,112 @@ describe('Engine retention persistence contract', () => {
           entityId,
           '2000-01-01T00:00:00.000Z',
           '2000-01-01T00:01:00.000Z',
+          `failed-bootstrap-poll-${suffix}`,
+          systemId,
+          entityId,
+          `2000-01-01T01:00:00.000Z`,
+          '2000-01-01T01:01:00.000Z',
         ]);
+        await persistence.execute(`
+          UPDATE polling_runs
+          SET sync_run_id = ?
+          WHERE id = ?
+        `, [
+          `failed-bootstrap-run-${suffix}`,
+          `failed-bootstrap-poll-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_bootstrap_runs (
+            id, process_name, source_system_id, target_system_id, entity_id,
+            sync_run_id, source_polling_run_id, status, error_message
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'FAILED', ?)
+        `, [
+          `failed-bootstrap-${suffix}`,
+          `retention-process-${suffix}`,
+          systemId,
+          systemId,
+          entityId,
+          `failed-bootstrap-run-${suffix}`,
+          `failed-bootstrap-poll-${suffix}`,
+          'recoverable Bootstrap failure',
+        ]);
+        const protectedBootstrapStatuses = [
+          'AWAITING_START',
+          'BOOTSTRAPPING',
+          'AWAITING_REVIEW',
+          'AWAITING_ACTIVATION',
+          'SUCCESS',
+        ] as const;
+        const protectedTriggerIds = [
+          `failed-bootstrap-trigger-${suffix}`,
+        ];
+        const protectedPollingIds = [
+          `failed-bootstrap-poll-${suffix}`,
+        ];
+        for (const [index, status] of protectedBootstrapStatuses.entries()) {
+          const occurrenceAt =
+            `2000-01-02T0${index + 1}:00:00.000Z`;
+          const triggerId =
+            `${status.toLowerCase()}-trigger-${suffix}`;
+          const runId = `${status.toLowerCase()}-run-${suffix}`;
+          const pollingRunId =
+            `${status.toLowerCase()}-poll-${suffix}`;
+          protectedTriggerIds.push(triggerId);
+          await persistence.execute(`
+            INSERT INTO triggers (
+              id, source_system, event_type, source_id, raw_payload, created_at
+            ) VALUES (?, ?, ?, ?, '{}', ?)
+          `, [
+            triggerId,
+            'contract-source',
+            `contract.${status.toLowerCase()}`,
+            `${status.toLowerCase()}-source-${suffix}`,
+            '2000-01-02T00:00:00.000Z',
+          ]);
+          await persistence.execute(`
+            INSERT INTO sync_runs (
+              id, process_name, scheduled_occurrence_at, trigger_id,
+              completed_at
+            ) VALUES (?, ?, ?, ?, ?)
+          `, [
+            runId,
+            `retention-process-${suffix}`,
+            occurrenceAt,
+            triggerId,
+            '2000-01-02T01:30:00.000Z',
+          ]);
+          if (status !== 'AWAITING_START') {
+            protectedPollingIds.push(pollingRunId);
+            await persistence.execute(`
+              INSERT INTO polling_runs (
+                id, system_id, entity_id, sync_run_id, started_at,
+                completed_at, status
+              ) VALUES (?, ?, ?, ?, ?, ?, 'SUCCESS')
+            `, [
+              pollingRunId,
+              systemId,
+              entityId,
+              runId,
+              occurrenceAt,
+              '2000-01-02T01:01:00.000Z',
+            ]);
+          }
+          await persistence.execute(`
+            INSERT INTO sync_bootstrap_runs (
+              id, process_name, source_system_id, target_system_id, entity_id,
+              sync_run_id, source_polling_run_id, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `, [
+            `${status.toLowerCase()}-bootstrap-${suffix}`,
+            `retention-process-${suffix}`,
+            systemId,
+            systemId,
+            entityId,
+            runId,
+            status === 'AWAITING_START' ? null : pollingRunId,
+            status,
+          ]);
+        }
         await persistence.execute(`
           INSERT INTO sync_logs (
             id, system_id, entity_id, external_id, identity_projection,
@@ -775,37 +962,61 @@ describe('Engine retention persistence contract', () => {
         await expect(persistence.execute<{ id: string }>(`
           SELECT id
           FROM triggers
-          WHERE id IN (?, ?, ?, ?)
+          WHERE id IN (?, ?, ?, ?, ?)
           ORDER BY id
         `, [
           `expired-trigger-${suffix}`,
           `current-trigger-${suffix}`,
           `pending-trigger-${suffix}`,
           `active-trigger-${suffix}`,
+          `failed-bootstrap-trigger-${suffix}`,
         ])).resolves.toMatchObject({
           rows: [
             { id: `active-trigger-${suffix}` },
             { id: `current-trigger-${suffix}` },
+            { id: `failed-bootstrap-trigger-${suffix}` },
             { id: `pending-trigger-${suffix}` },
           ],
         });
         await expect(persistence.execute<{ id: string }>(`
           SELECT id
           FROM polling_runs
-          WHERE id IN (?, ?, ?, ?)
+          WHERE id IN (?, ?, ?, ?, ?)
           ORDER BY id
         `, [
           `expired-poll-${suffix}`,
           `current-poll-${suffix}`,
           `review-poll-${suffix}`,
           `desired-poll-${suffix}`,
+          `failed-bootstrap-poll-${suffix}`,
         ])).resolves.toMatchObject({
           rows: [
             { id: `current-poll-${suffix}` },
             { id: `desired-poll-${suffix}` },
+            { id: `failed-bootstrap-poll-${suffix}` },
             { id: `review-poll-${suffix}` },
           ],
         });
+        const protectedTriggerPlaceholders =
+          protectedTriggerIds.map(() => '?').join(', ');
+        const retainedTriggers = await persistence.execute<{ id: string }>(`
+          SELECT id
+          FROM triggers
+          WHERE id IN (${protectedTriggerPlaceholders})
+        `, protectedTriggerIds);
+        expect(retainedTriggers.rows.map(({ id }) => id).sort()).toEqual(
+          [...protectedTriggerIds].sort(),
+        );
+        const protectedPollingPlaceholders =
+          protectedPollingIds.map(() => '?').join(', ');
+        const retainedSnapshots = await persistence.execute<{ id: string }>(`
+          SELECT id
+          FROM polling_runs
+          WHERE id IN (${protectedPollingPlaceholders})
+        `, protectedPollingIds);
+        expect(retainedSnapshots.rows.map(({ id }) => id).sort()).toEqual(
+          [...protectedPollingIds].sort(),
+        );
       } finally {
         await persistence.execute(
           'DROP TABLE IF EXISTS desired_projections',

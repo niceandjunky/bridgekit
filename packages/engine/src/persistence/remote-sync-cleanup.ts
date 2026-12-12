@@ -9,9 +9,12 @@ import {
   selectEngineSyncRunRetentionIds,
   selectEngineSyncSnapshotRetentionIds,
   type EngineRetentionSelection,
-  type EngineSyncRunRetentionCandidate,
-  type EngineSyncSnapshotRetentionCandidate,
 } from './engine-retention.js';
+import {
+  classifyEngineSyncRunHistory,
+  classifyEngineSyncSnapshotHistory,
+  engineSyncHistoryFact,
+} from './engine-sync-lifecycle.js';
 
 type Execute = <Row extends Record<string, unknown>>(
   database: AsyncEntityPersistenceDatabase,
@@ -41,8 +44,22 @@ export async function deleteExpiredRemoteSyncRecords(
         )
       `
       : '0';
-    const snapshotCandidates = (await execute<
-      EngineSyncSnapshotRetentionCandidate
+    const snapshotCandidateRows = (await execute<{
+      id: string;
+      expired: boolean | number | string | null;
+      isRunning: boolean | number | string | null;
+      hasNewerSuccessfulSnapshot: boolean | number | string | null;
+      hasPendingDelivery: boolean | number | string | null;
+      hasActiveRun: boolean | number | string | null;
+      hasOpenReview: boolean | number | string | null;
+      hasBootstrapEvidence: boolean | number | string | null;
+      hasFailedBootstrap: boolean | number | string | null;
+      hasActiveBootstrapReview: boolean | number | string | null;
+      hasSuccessfulBootstrap: boolean | number | string | null;
+      hasOpenBootstrapReview: boolean | number | string | null;
+      hasActiveSchedule: boolean | number | string | null;
+      hasDesiredProjectionReference: boolean | number | string | null;
+    }
     >(
       database,
       `
@@ -107,6 +124,33 @@ export async function deleteExpiredRemoteSyncRecords(
           EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
+            WHERE (
+              sync_bootstrap_runs.source_polling_run_id = candidate.id
+              OR sync_bootstrap_runs.target_polling_run_id = candidate.id
+            )
+              AND sync_bootstrap_runs.status = 'FAILED'
+          ) AS hasFailedBootstrap,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE (
+              sync_bootstrap_runs.source_polling_run_id = candidate.id
+              OR sync_bootstrap_runs.target_polling_run_id = candidate.id
+            )
+              AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+          ) AS hasActiveBootstrapReview,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE (
+              sync_bootstrap_runs.source_polling_run_id = candidate.id
+              OR sync_bootstrap_runs.target_polling_run_id = candidate.id
+            )
+              AND sync_bootstrap_runs.status = 'SUCCESS'
+          ) AS hasSuccessfulBootstrap,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
             INNER JOIN sync_bootstrap_review_cases
               ON sync_bootstrap_review_cases.bootstrap_run_id =
                 sync_bootstrap_runs.id
@@ -130,6 +174,15 @@ export async function deleteExpiredRemoteSyncRecords(
       `,
       [selection.cutoffAt, selection.cutoffAt],
     )).rows;
+    const snapshotCandidates = snapshotCandidateRows.map((candidate) => ({
+      id: candidate.id,
+      expired: candidate.expired,
+      hasNewerSuccessfulSnapshot: engineSyncHistoryFact(
+        candidate,
+        'hasNewerSuccessfulSnapshot',
+      ),
+      syncHistory: classifyEngineSyncSnapshotHistory(candidate),
+    }));
     const pollingRunIds =
       selectEngineSyncSnapshotRetentionIds(snapshotCandidates);
 
@@ -152,7 +205,17 @@ export async function deleteExpiredRemoteSyncRecords(
       )).affectedRows;
     }
 
-    const runCandidates = (await execute<EngineSyncRunRetentionCandidate>(
+    const runCandidateRows = (await execute<{
+      id: string;
+      expired: boolean | number | string | null;
+      hasActiveSchedule: boolean | number | string | null;
+      hasSnapshot: boolean | number | string | null;
+      hasPendingDelivery: boolean | number | string | null;
+      hasBootstrapEvidence: boolean | number | string | null;
+      hasFailedBootstrap: boolean | number | string | null;
+      hasActiveBootstrapReview: boolean | number | string | null;
+      hasSuccessfulBootstrap: boolean | number | string | null;
+    }>(
       database,
       `
         SELECT
@@ -178,12 +241,35 @@ export async function deleteExpiredRemoteSyncRecords(
             SELECT 1
             FROM sync_bootstrap_runs
             WHERE sync_bootstrap_runs.sync_run_id = candidate.id
-          ) AS hasBootstrapEvidence
+          ) AS hasBootstrapEvidence,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+              AND sync_bootstrap_runs.status = 'FAILED'
+          ) AS hasFailedBootstrap,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+              AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+          ) AS hasActiveBootstrapReview,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+              AND sync_bootstrap_runs.status = 'SUCCESS'
+          ) AS hasSuccessfulBootstrap
         FROM sync_runs AS candidate
         WHERE ${retentionWindowPredicate}
       `,
       [selection.cutoffAt, selection.cutoffAt],
     )).rows;
+    const runCandidates = runCandidateRows.map((candidate) => ({
+      id: candidate.id,
+      expired: candidate.expired,
+      syncHistory: classifyEngineSyncRunHistory(candidate),
+    }));
     const runIds = selectEngineSyncRunRetentionIds(runCandidates);
     let deletedRuns = 0;
     for (let offset = 0; offset < runIds.length; offset += 500) {

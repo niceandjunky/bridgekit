@@ -955,7 +955,7 @@ describe.each(['mysql', 'mariadb'] as const)(
         }
         if (
           statement.includes('FROM triggers AS candidate')
-          && statement.includes('hasProtectedSyncHistory')
+          && statement.includes('hasSnapshot')
         ) {
           return {
             rows: [{
@@ -963,7 +963,9 @@ describe.each(['mysql', 'mariadb'] as const)(
               expired: 1,
               hasPendingDelivery: 0,
               hasActiveRun: 0,
-              hasProtectedSyncHistory: 0,
+              hasSnapshot: 0,
+              hasBootstrapEvidence: 0,
+              hasFailedBootstrap: 0,
             }],
             affectedRows: 0,
           };
@@ -982,6 +984,7 @@ describe.each(['mysql', 'mariadb'] as const)(
               hasActiveRun: 0,
               hasOpenReview: 0,
               hasBootstrapEvidence: 0,
+              hasFailedBootstrap: 0,
               hasOpenBootstrapReview: 0,
               hasActiveSchedule: 0,
               hasDesiredProjectionReference: 0,
@@ -1001,6 +1004,7 @@ describe.each(['mysql', 'mariadb'] as const)(
               hasSnapshot: 0,
               hasPendingDelivery: 0,
               hasBootstrapEvidence: 0,
+              hasFailedBootstrap: 0,
             }],
             affectedRows: 0,
           };

@@ -54,8 +54,7 @@ describe('database matrix runner', () => {
       expect(output).toContain(
         '.github/workflows/database-contract.yml',
       );
-      expect(output).toContain('1 skipped');
-      expect(output).not.toContain('1 passed');
+      expect(output).toContain('2 passed | 1 skipped');
     },
   );
 

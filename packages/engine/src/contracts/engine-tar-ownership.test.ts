@@ -343,6 +343,62 @@ describe('Engine remaining persistence ownership', () => {
     }
   });
 
+  it('contracts superseded Sync lifecycle compatibility paths', () => {
+    const lifecycleSource = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-sync-lifecycle.ts',
+    ), 'utf8');
+    expect(lifecycleSource).not.toContain(
+      'SyncEngineSyncLifecycleAdapter',
+    );
+    expect(lifecycleSource).not.toContain(
+      'AsyncEngineSyncLifecycleAdapter',
+    );
+    expect(lifecycleSource).not.toMatch(
+      /if \('module' in adapter\)/u,
+    );
+
+    for (const [relativePath, classifiers] of [
+      [
+        'src/persistence/sqlite-app-persistence.ts',
+        [
+          'classifyEngineTarSyncHistory',
+          'classifyEngineSyncSnapshotHistory',
+          'classifyEngineSyncRunHistory',
+        ],
+      ],
+      [
+        'src/persistence/remote-sync-cleanup.ts',
+        [
+          'classifyEngineSyncSnapshotHistory',
+          'classifyEngineSyncRunHistory',
+        ],
+      ],
+      [
+        'src/persistence/mysql-app-persistence-execution.ts',
+        ['classifyEngineTarSyncHistory'],
+      ],
+      [
+        'src/persistence/postgres-app-persistence-execution.ts',
+        ['classifyEngineTarSyncHistory'],
+      ],
+    ] as const) {
+      const source = readFileSync(
+        path.join(packageRoot, relativePath),
+        'utf8',
+      );
+      for (const classifier of classifiers) {
+        expect(source, relativePath).toContain(`${classifier}(`);
+      }
+      expect(source, relativePath).not.toContain(
+        'classifyEngineSyncHistory(',
+      );
+      expect(source, relativePath).not.toContain(
+        'hasProtectedSyncHistory',
+      );
+    }
+  });
+
   it('keeps lifecycle policy in deep modules and storage in adapters', () => {
     const deepModules = [
       'src/persistence/engine-identity-state.ts',

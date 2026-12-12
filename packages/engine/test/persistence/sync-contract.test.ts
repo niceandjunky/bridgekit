@@ -1,30 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AsyncSyncScheduleService,
 } from '../../src/sync/async-schedule.js';
 import {
+  allAppDatabaseCases,
   liveAppDatabaseCases,
   liveAppDatabaseUnavailableMessage,
   openTestAppPersistence,
   openTestReadOnlySyncPersistence,
+  type TestAppDatabaseCase,
 } from '../support/live-app-database.js';
 import {
   getAsyncEngineSyncLifecycle,
 } from '../../src/persistence/engine-sync-lifecycle.js';
 
-const liveCases = liveAppDatabaseCases();
+const databaseCases = allAppDatabaseCases().map((testCase) =>
+  testCase.driver === 'sqlite'
+    ? {
+        ...testCase,
+        connection: join(
+          tmpdir(),
+          `bridgekit-sync-contract-${randomUUID()}.db`,
+        ),
+      }
+    : testCase
+);
 
-if (liveCases.length === 0) {
+if (liveAppDatabaseCases().length === 0) {
   process.stderr.write(`${liveAppDatabaseUnavailableMessage()}\n`);
   describe('live Sync contract', () => {
     it.skip('UNCONFIGURED: requires a configured server database', () => {});
   });
 }
 
-describe.each(liveCases)(
-  '$driver live Sync contract',
+describe.each(databaseCases)(
+  '$driver Sync contract',
   (testCase) => {
     it('persists schedules and Bootstrap admission under read-only inspection',
       async () => {
@@ -45,7 +60,7 @@ describe.each(liveCases)(
             definition,
             new Date('2026-02-03T04:05:06.000Z'),
           );
-          const waiting = await persistence.sync.inspectBootstrap({
+          const waiting = await lifecycle.inspectBootstrap({
             processName,
           });
           expect(waiting.phase).toBe('AWAITING_START');
@@ -85,21 +100,21 @@ describe.each(liveCases)(
 
           const inspection = await openTestReadOnlySyncPersistence(testCase);
           try {
-            await expect(inspection.inspectSyncSchedule({
+            await expect(Promise.resolve(inspection.inspectSyncSchedule({
               processName,
-            })).resolves.toMatchObject({
+            }))).resolves.toMatchObject({
               processName,
               bootstrapGate: {
                 policy: 'required-once',
                 required: true,
               },
             });
-            await expect(inspection.enableSyncSchedule({
-              processName,
-              now: new Date('2026-02-03T05:02:00.000Z'),
-            })).rejects.toThrow(
-              'Read-only APP Database inspection cannot mutate state',
-            );
+            await expect(Promise.resolve().then(() =>
+              inspection.enableSyncSchedule({
+                processName,
+                now: new Date('2026-02-03T05:02:00.000Z'),
+              })
+            )).rejects.toThrow(/readonly|cannot mutate/iu);
           } finally {
             await inspection.close();
           }
@@ -148,7 +163,7 @@ describe.each(liveCases)(
               sourceRepresentation: { id: 'matrix-record-1' },
               observationMetadata: {},
             }] as const;
-            const acquired = await persistence.sync.acquirePolling({
+            const acquired = await lifecycle.acquirePolling({
               pollingRunId,
               system: {
                 id: sourceSystemId,
@@ -171,7 +186,7 @@ describe.each(liveCases)(
               state: 'SUCCESS',
             });
             const repeatedLoader = vi.fn(async () => records);
-            await expect(persistence.sync.acquirePolling({
+            await expect(lifecycle.acquirePolling({
               pollingRunId,
               system: {
                 id: sourceSystemId,
@@ -247,7 +262,7 @@ describe.each(liveCases)(
             DELETE FROM sync_logs
             WHERE polling_run_id = ?
           `, [completedPolling.pollingRunId]);
-          await expect(persistence.sync.acquirePolling({
+          await expect(lifecycle.acquirePolling({
             pollingRunId: completedPolling.pollingRunId,
             system: {
               id: sourceSystemId,
@@ -275,7 +290,7 @@ describe.each(liveCases)(
           `, [completedPolling.pollingRunId]);
           expect(invalidated.rows).toEqual([{ status: 'FAILED' }]);
           const failedPollingRunId = `matrix-failed-poll-${randomUUID()}`;
-          await expect(persistence.sync.acquirePolling({
+          await expect(lifecycle.acquirePolling({
             pollingRunId: failedPollingRunId,
             system: {
               id: sourceSystemId,
@@ -332,21 +347,25 @@ describe.each(liveCases)(
             revision: revised.revision,
           });
         } finally {
-          await persistence.execute(
-            'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',
-            [processName],
-          );
-          await persistence.execute(
-            'DELETE FROM sync_schedules WHERE process_name = ?',
-            [processName],
-          );
-          await persistence.close();
+          try {
+            await persistence.execute(
+              'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',
+              [processName],
+            );
+            await persistence.execute(
+              'DELETE FROM sync_schedules WHERE process_name = ?',
+              [processName],
+            );
+          } finally {
+            await closePersistenceForCase(persistence, testCase);
+          }
         }
       });
 
     it('rejects historical Poll Run handoff and records the failure',
       async () => {
         const persistence = await openTestAppPersistence(testCase);
+        const lifecycle = getAsyncEngineSyncLifecycle(persistence);
         const processName = `historical-handoff-${randomUUID()}`;
         const sourceSystemId = `historical-source-${randomUUID()}`;
         const targetSystemId = `historical-target-${randomUUID()}`;
@@ -387,7 +406,7 @@ describe.each(liveCases)(
             processClaim: async (claim) => {
               const stalePollingRunId =
                 `historical-poll-${randomUUID()}`;
-              await persistence.sync.acquirePolling({
+              await lifecycle.acquirePolling({
                 pollingRunId: stalePollingRunId,
                 system: {
                   id: sourceSystemId,
@@ -460,8 +479,21 @@ describe.each(liveCases)(
             rows: [{ phase: 'PENDING_POLL' }],
           });
         } finally {
-          await persistence.close();
+          await closePersistenceForCase(persistence, testCase);
         }
       });
   },
 );
+
+async function closePersistenceForCase(
+  persistence: Awaited<ReturnType<typeof openTestAppPersistence>>,
+  testCase: TestAppDatabaseCase,
+): Promise<void> {
+  try {
+    await persistence.close();
+  } finally {
+    if (testCase.driver === 'sqlite') {
+      rmSync(testCase.connection, { force: true });
+    }
+  }
+}

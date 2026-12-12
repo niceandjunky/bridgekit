@@ -39,8 +39,11 @@ import {
   type EngineMappingState,
 } from './engine-identity-state.js';
 import {
+  classifyEngineTarSyncHistory,
+  engineSyncHistoryFact,
+} from './engine-sync-lifecycle.js';
+import {
   selectEngineTarRetentionIds,
-  type EngineTarRetentionCandidate,
 } from './engine-retention.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
@@ -656,8 +659,17 @@ export function createMysqlAppPersistenceExecution(
 
     async deleteExpiredRecords(host, selection) {
       return host.transaction(async (database) => {
-        const candidates = (await mysqlExecute<
-          EngineTarRetentionCandidate
+        const candidateRows = (await mysqlExecute<{
+          id: string;
+          expired: boolean | number | string | null;
+          hasPendingDelivery: boolean | number | string | null;
+          hasActiveRun: boolean | number | string | null;
+          hasSnapshot: boolean | number | string | null;
+          hasBootstrapEvidence: boolean | number | string | null;
+          hasFailedBootstrap: boolean | number | string | null;
+          hasActiveBootstrapReview: boolean | number | string | null;
+          hasSuccessfulBootstrap: boolean | number | string | null;
+        }
         >(database, `
           SELECT
             candidate.id,
@@ -686,23 +698,56 @@ export function createMysqlAppPersistenceExecution(
               SELECT 1
               FROM sync_runs
               WHERE sync_runs.trigger_id = candidate.id
-                AND (
-                  EXISTS (
-                    SELECT 1
-                    FROM polling_runs
-                    WHERE polling_runs.sync_run_id = sync_runs.id
-                  )
-                  OR EXISTS (
-                    SELECT 1
-                    FROM sync_bootstrap_runs
-                    WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
-                  )
+                AND EXISTS (
+                  SELECT 1
+                  FROM polling_runs
+                  WHERE polling_runs.sync_run_id = sync_runs.id
                 )
-            ) AS hasProtectedSyncHistory
+            ) AS hasSnapshot,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              INNER JOIN sync_bootstrap_runs
+                ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+              WHERE sync_runs.trigger_id = candidate.id
+            ) AS hasBootstrapEvidence,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              INNER JOIN sync_bootstrap_runs
+                ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+              WHERE sync_runs.trigger_id = candidate.id
+                AND sync_bootstrap_runs.status = 'FAILED'
+            ) AS hasFailedBootstrap,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              INNER JOIN sync_bootstrap_runs
+                ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+              WHERE sync_runs.trigger_id = candidate.id
+                AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+            ) AS hasActiveBootstrapReview,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              INNER JOIN sync_bootstrap_runs
+                ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+              WHERE sync_runs.trigger_id = candidate.id
+                AND sync_bootstrap_runs.status = 'SUCCESS'
+            ) AS hasSuccessfulBootstrap
           FROM triggers AS candidate
           WHERE candidate.created_at <=
             CAST(? AS DATETIME(6))
         `, [selection.cutoffAt, selection.cutoffAt])).rows;
+        const candidates = candidateRows.map((candidate) => ({
+          id: candidate.id,
+          expired: candidate.expired,
+          hasPendingDelivery: engineSyncHistoryFact(
+            candidate,
+            'hasPendingDelivery',
+          ),
+          syncHistory: classifyEngineTarSyncHistory(candidate),
+        }));
         const triggerIds = selectEngineTarRetentionIds(candidates);
         let deleted = 0;
         for (let offset = 0; offset < triggerIds.length; offset += 500) {
