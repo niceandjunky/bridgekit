@@ -315,11 +315,10 @@ describe('Engine remaining persistence ownership', () => {
       ],
     );
     assertFunctionCalls(
-      'src/persistence/remote-sync-cleanup.ts',
+      'src/persistence/remote-app-persistence.ts',
       [
-        ['deleteExpiredRemoteSyncRecords', [
-          'selectEngineSyncSnapshotRetentionIds',
-          'selectEngineSyncRunRetentionIds',
+        ['deleteExpiredSyncRecordsAtSelection', [
+          'executeAsyncEngineRetentionSyncCleanup',
         ]],
       ],
     );
@@ -364,16 +363,11 @@ describe('Engine remaining persistence ownership', () => {
         'src/persistence/sqlite-app-persistence.ts',
         [
           'classifyEngineTarSyncHistory',
-          'classifyEngineSyncSnapshotHistory',
-          'classifyEngineSyncRunHistory',
         ],
       ],
       [
         'src/persistence/remote-sync-cleanup.ts',
-        [
-          'classifyEngineSyncSnapshotHistory',
-          'classifyEngineSyncRunHistory',
-        ],
+        [],
       ],
       [
         'src/persistence/mysql-app-persistence-execution.ts',
@@ -397,7 +391,19 @@ describe('Engine remaining persistence ownership', () => {
       expect(source, relativePath).not.toContain(
         'hasProtectedSyncHistory',
       );
+      expect(source, relativePath).not.toContain(
+        'classifyEngineSyncSnapshotHistory(',
+      );
+      expect(source, relativePath).not.toContain(
+        'classifyEngineSyncRunHistory(',
+      );
     }
+    const retentionSource = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-retention.ts',
+    ), 'utf8');
+    expect(retentionSource).toContain('classifyEngineSyncSnapshotHistory(');
+    expect(retentionSource).toContain('classifyEngineSyncRunHistory(');
   });
 
   it('keeps lifecycle policy in deep modules and storage in adapters', () => {

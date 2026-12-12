@@ -40,6 +40,7 @@ import {
 } from './engine-sync-lifecycle.js';
 import {
   createEngineRetentionSelection,
+  executeAsyncEngineRetentionSyncCleanup,
   registerAsyncEngineRetention,
   type EngineRetentionSelection,
 } from './engine-retention.js';
@@ -272,8 +273,8 @@ abstract class RemotePersistenceOperations {
   protected deleteExpiredSyncRecordsAtSelection(
     selection: EngineRetentionSelection,
   ): Promise<number> {
-    return this.execution.deleteExpiredSyncRecords(
-      this.executionHost,
+    return executeAsyncEngineRetentionSyncCleanup(
+      this.execution.retentionEffects(this.executionHost),
       selection,
     );
   }

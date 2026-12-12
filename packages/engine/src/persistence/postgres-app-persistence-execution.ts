@@ -27,7 +27,6 @@ import {
 } from './remote-values.js';
 import {
   createRemoteSyncRetentionPersistenceEffects,
-  deleteExpiredRemoteSyncRecords,
 } from './remote-sync-cleanup.js';
 import {
   deleteRemoteTarRetentionRows,
@@ -98,26 +97,6 @@ export function createPostgresAppPersistenceExecution(
 
     retentionEffects(host) {
       return createPostgresEngineRetentionPersistenceEffects(host);
-    },
-
-    deleteExpiredSyncRecords(host, selection) {
-      return deleteExpiredRemoteSyncRecords(
-        host,
-        selection,
-        'candidate.completed_at <= ?::timestamptz',
-        'candidate.completed_at < ?::timestamptz',
-        `SELECT EXISTS (
-          SELECT 1
-          FROM information_schema.tables
-          WHERE table_schema = 'public'
-            AND table_name = 'desired_projections'
-        ) AS table_exists`,
-        (database, sql, parameters = []) => postgresSyncExecute(
-          { database, transaction: (operation) => operation(database) },
-          sql,
-          parameters,
-        ),
-      );
     },
 
     async loadTriggerStatus(host, transactionId) {

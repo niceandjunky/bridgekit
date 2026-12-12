@@ -196,8 +196,6 @@ import type {
 } from './engine-identity-state.js';
 import {
   acquireEnginePolling,
-  classifyEngineSyncRunHistory,
-  classifyEngineSyncSnapshotHistory,
   classifyEngineTarSyncHistory,
   assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
@@ -246,6 +244,10 @@ import {
   type EngineRetentionSelection,
   type SyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
+import {
+  normalizeSyncRunRetentionCandidate,
+  normalizeSyncSnapshotRetentionCandidate,
+} from './sync-retention-candidates.js';
 
 export type {
   ActionDefinition,
@@ -4852,14 +4854,9 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasActiveSchedule: number;
                 hasDesiredProjectionReference: number;
               }>;
-              return candidates.map((candidate) => ({
-                id: candidate.id,
-                expired: candidate.expired,
-                hasNewerSuccessfulSnapshot:
-                  candidate.hasNewerSuccessfulSnapshot,
-                syncHistory:
-                  classifyEngineSyncSnapshotHistory(candidate),
-              }));
+              return candidates.map(
+                normalizeSyncSnapshotRetentionCandidate,
+              );
             },
             deleteSnapshotLogs: (pollingRunIds) =>
               deleteSqliteRetentionIds(
@@ -4939,11 +4936,9 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasActiveBootstrapReview: number;
                 hasSuccessfulBootstrap: number;
               }>;
-              return candidates.map((candidate) => ({
-                id: candidate.id,
-                expired: candidate.expired,
-                syncHistory: classifyEngineSyncRunHistory(candidate),
-              }));
+              return candidates.map(
+                normalizeSyncRunRetentionCandidate,
+              );
             },
             deleteRuns: (syncRunIds) =>
               deleteSqliteRetentionIds(
