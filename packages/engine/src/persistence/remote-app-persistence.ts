@@ -26,11 +26,13 @@ import {
 } from './engine-tar.js';
 import type { EngineTarStorage } from './engine-tar.js';
 import {
+  getAsyncEngineIdentityState,
   registerAsyncEngineIdentityState,
 } from './engine-identity-state.js';
 import type {
   AsyncEngineIdentityPersistenceEffects,
   EngineDesiredProjectionState,
+  PersistDeliveredProjectionInput,
   PersistDesiredProjectionInput,
 } from './engine-identity-state.js';
 import {
@@ -141,8 +143,8 @@ abstract class RemotePersistenceOperations {
         this.execution.archiveMapping(this.executionHost, input),
       archiveMappingByExternalId: (input) =>
         this.execution.archiveMappingByExternalId(this.executionHost, input),
-      recordDeliveredProjection: (input) =>
-        this.execution.recordDeliveredProjection(
+      persistDeliveredProjection: (input) =>
+        this.execution.persistDeliveredProjection(
           this.executionHost,
           input,
         ),
@@ -212,14 +214,20 @@ abstract class RemotePersistenceOperations {
     targetSystem: string,
     projection: Readonly<Record<string, unknown>>,
   ): Promise<void> {
-    return this.execution.recordDeliveredProjection(
+    return getAsyncEngineIdentityState(this).recordDeliveredProjection({
+      entityId,
+      internalId,
+      targetSystemId: targetSystem,
+      projection,
+    });
+  }
+
+  public persistDeliveredProjection(
+    input: PersistDeliveredProjectionInput,
+  ): Promise<void> {
+    return this.execution.persistDeliveredProjection(
       this.executionHost,
-      {
-        entityId,
-        internalId,
-        targetSystemId: targetSystem,
-        projection,
-      },
+      input,
     );
   }
 

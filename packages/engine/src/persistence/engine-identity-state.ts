@@ -47,6 +47,11 @@ export interface RecordDeliveredProjectionInput {
   readonly projection: Readonly<Record<string, unknown>>;
 }
 
+export interface PersistDeliveredProjectionInput
+  extends RecordDeliveredProjectionInput {
+  readonly deliveredAt: string;
+}
+
 export interface UpdateDesiredProjectionInput {
   readonly entityId: string;
   readonly internalId: string;
@@ -192,8 +197,8 @@ interface EngineIdentityPersistenceEffects<
   archiveMappingByExternalId(
     input: ArchiveMappingByExternalIdInput,
   ): EngineIdentityPersistenceResult<Mode, void>;
-  recordDeliveredProjection(
-    input: RecordDeliveredProjectionInput,
+  persistDeliveredProjection(
+    input: PersistDeliveredProjectionInput,
   ): EngineIdentityPersistenceResult<Mode, void>;
   loadDesiredProjectionState(
     input: LoadMappedTargetStateInput,
@@ -232,6 +237,9 @@ type EngineIdentityPersistenceSource<
     ? SyncAppPersistenceIdentityOperations
     : AsyncAppPersistenceIdentityOperations)
   & {
+    persistDeliveredProjection(
+      input: PersistDeliveredProjectionInput,
+    ): EngineIdentityPersistenceResult<Mode, void>;
     loadDesiredProjectionState(
       entityId: string,
       internalId: string,
@@ -300,13 +308,8 @@ function createEngineIdentityPersistenceEffects<
         input.systemId,
         input.externalId,
       ),
-    recordDeliveredProjection: (input) =>
-      source.updateDeliveredProjection(
-        input.entityId,
-        input.internalId,
-        input.targetSystemId,
-        input.projection,
-      ),
+    persistDeliveredProjection: (input) =>
+      source.persistDeliveredProjection(input),
     loadDesiredProjectionState: (input) =>
       source.loadDesiredProjectionState(
         input.entityId,
@@ -394,7 +397,7 @@ export function createSyncEngineIdentityState(
     archiveMappingByExternalId: (input) =>
       effects.archiveMappingByExternalId(input),
     recordDeliveredProjection: (input) =>
-      effects.recordDeliveredProjection(input),
+      recordDeliveredProjection(effects, input),
     updateDesiredProjection: (input) => {
       updateDesiredProjection(effects, input);
     },
@@ -415,11 +418,35 @@ export function createAsyncEngineIdentityState(
     archiveMappingByExternalId: (input) =>
       effects.archiveMappingByExternalId(input),
     recordDeliveredProjection: (input) =>
-      effects.recordDeliveredProjection(input),
+      recordDeliveredProjectionAsync(effects, input),
     updateDesiredProjection: async (input) => {
       await updateDesiredProjectionAsync(effects, input);
     },
   };
+}
+
+function recordDeliveredProjection(
+  adapter: SyncEngineIdentityPersistenceEffects,
+  input: RecordDeliveredProjectionInput,
+): void {
+  const previous = adapter.loadDesiredProjectionState(input);
+  assertDesiredProjectionExists(input, previous);
+  adapter.persistDeliveredProjection({
+    ...input,
+    deliveredAt: new Date().toISOString(),
+  });
+}
+
+async function recordDeliveredProjectionAsync(
+  adapter: AsyncEngineIdentityPersistenceEffects,
+  input: RecordDeliveredProjectionInput,
+): Promise<void> {
+  const previous = await adapter.loadDesiredProjectionState(input);
+  assertDesiredProjectionExists(input, previous);
+  await adapter.persistDeliveredProjection({
+    ...input,
+    deliveredAt: new Date().toISOString(),
+  });
 }
 
 function updateDesiredProjection(
@@ -447,6 +474,18 @@ async function updateDesiredProjectionAsync(
   input: UpdateDesiredProjectionInput,
 ): Promise<void> {
   await updateAsyncEngineDesiredProjection(adapter, input);
+}
+
+function assertDesiredProjectionExists(
+  input: LoadMappedTargetStateInput,
+  state: EngineDesiredProjectionState | undefined,
+): void {
+  if (state === undefined) {
+    throw new Error(
+      `No desired projection exists for ${input.entityId}:${input.internalId} ` +
+        `and ${input.targetSystemId}`,
+    );
+  }
 }
 
 function engineIdentityPersistenceEffects(

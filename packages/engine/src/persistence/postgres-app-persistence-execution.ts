@@ -508,7 +508,7 @@ export function createPostgresAppPersistenceExecution(
       });
     },
 
-    async recordDeliveredProjection(
+    async persistDeliveredProjection(
       host,
       input,
     ) {
@@ -517,17 +517,30 @@ export function createPostgresAppPersistenceExecution(
         internalId,
         targetSystemId,
         projection,
+        deliveredAt,
       } = input;
-      await host.database.execute(`
+      const result = await host.database.execute(`
         UPDATE desired_projections
         SET
           delivered_projection = $1,
-          delivered_at = CURRENT_TIMESTAMP,
+          delivered_at = $2,
           updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = $2
-          AND internal_id = $3
-          AND target_system_id = $4
-      `, [JSON.stringify(projection), entityId, internalId, targetSystemId]);
+        WHERE entity_id = $3
+          AND internal_id = $4
+          AND target_system_id = $5
+      `, [
+        JSON.stringify(projection),
+        deliveredAt,
+        entityId,
+        internalId,
+        targetSystemId,
+      ]);
+      if (result.affectedRows === 0) {
+        throw new Error(
+          `No desired projection exists for ${entityId}:${internalId} ` +
+            `and ${targetSystemId}`,
+        );
+      }
     },
 
     async loadDesiredProjectionState(host, input) {
