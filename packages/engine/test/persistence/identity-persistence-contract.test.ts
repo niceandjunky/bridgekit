@@ -69,7 +69,24 @@ async function installMappingFailureTrigger(
     };
   }
 
-  if (testCase.driver === 'mysql' || testCase.driver === 'mariadb') {
+  if (testCase.driver === 'mysql') {
+    const constraintName = `${triggerName}_check`;
+    await persistence.execute(`
+      ALTER TABLE mappings
+      ADD CONSTRAINT ${constraintName}
+      CHECK (
+        external_id <> '${externalId}'
+        ${stage === 'insert' ? '' : "OR state <> 'MAPPED'"}
+      )
+    `);
+    return async () => {
+      await persistence.execute(
+        `ALTER TABLE mappings DROP CHECK ${constraintName}`,
+      );
+    };
+  }
+
+  if (testCase.driver === 'mariadb') {
     await persistence.execute(`
       CREATE TRIGGER ${triggerName}
       BEFORE ${stage === 'insert' ? 'INSERT' : 'UPDATE'} ON mappings
