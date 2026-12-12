@@ -794,6 +794,125 @@ describe('Engine Identity State persistence contract', () => {
   );
 
   it.each(allAppDatabaseCases())(
+    'rolls mapping replacement back with the Sync transaction on $driver',
+    async (testCase) => {
+      const contribution = defineSyncPersistenceContribution({
+        kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+        name: 'mapping-policy',
+        inputSchema: z.object({
+          reconciliationRunId: z.string(),
+          sourcePollingRunId: z.string(),
+          dependencies: z.object({
+            sourceSystemId: z.string(),
+            targetSystemId: z.string(),
+            entityId: z.string(),
+            internalId: z.string(),
+            externalId: z.string(),
+          }),
+        }),
+        outcomeSchema: z.object({
+          state: z.literal('SUCCESS'),
+          invariant: z.object({ mapped: z.literal(true) }),
+        }),
+        plan: (input) => ({
+          beginReconciliation: {
+            reconciliationRunId: input.reconciliationRunId,
+            sourcePollingRunId: input.sourcePollingRunId,
+            sourceSystemId: input.dependencies.sourceSystemId,
+            targetSystemId: input.dependencies.targetSystemId,
+            entityId: input.dependencies.entityId,
+          },
+        }),
+        contribute: function* (input) {
+          yield {
+            effect: 'replaceMapping',
+            entityId: input.dependencies.entityId,
+            internalId: input.dependencies.internalId,
+            systemId: input.dependencies.targetSystemId,
+            externalId: input.dependencies.externalId,
+          };
+          return {
+            state: 'SUCCESS',
+            invariant: { mapped: true },
+          };
+        },
+        verify: () => undefined,
+      });
+      const fixture = await openIdentityFixture(testCase, {
+        contributions: [contribution],
+      });
+      let removeFailure: (() => Promise<void>) | undefined;
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-sync-transaction',
+          systemId: fixture.targetSystemId,
+          externalId: 'sync-before-failure',
+        });
+        removeFailure = await installMappingFailureTrigger(
+          testCase,
+          fixture.persistence,
+          'archive',
+          'sync-before-failure',
+        );
+        await fixture.persistence.sync.acquirePolling({
+          pollingRunId: 'sync-mapping-poll',
+          system: {
+            id: fixture.sourceSystemId,
+            name: fixture.sourceSystemId,
+            connectionType: 'api',
+          },
+          entity: {
+            id: fixture.entityId,
+            name: fixture.entityId,
+            schema: {},
+          },
+          syncRunId: 'sync-mapping-run',
+          failureName: 'Sync mapping polling failed',
+          emptySnapshotMessage: 'Sync mapping polling was empty',
+          allowEmptySnapshot: true,
+          loadRecords: async () => [],
+        });
+
+        await expect(
+          fixture.persistence.sync.applyReconciliationContribution(
+            contribution.name,
+            'sync-mapping-occurrence',
+            {
+              reconciliationRunId: 'sync-mapping-occurrence',
+              sourcePollingRunId: 'sync-mapping-poll',
+              dependencies: {
+                sourceSystemId: fixture.sourceSystemId,
+                targetSystemId: fixture.targetSystemId,
+                entityId: fixture.entityId,
+                internalId: 'canonical-sync-transaction',
+                externalId: 'sync-after-failure',
+              },
+            },
+          ),
+        ).rejects.toThrow();
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-sync-transaction',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toBe('sync-before-failure');
+        await expect(fixture.identity.resolveCanonicalIdentity({
+          entityId: fixture.entityId,
+          systemId: fixture.targetSystemId,
+          externalId: 'sync-after-failure',
+        })).resolves.toBeUndefined();
+      } finally {
+        try {
+          await removeFailure?.();
+        } finally {
+          await fixture.close();
+        }
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
     'rolls back replacement when new mapping insertion fails on $driver',
     async (testCase) => {
       const fixture = await openIdentityFixture(testCase);

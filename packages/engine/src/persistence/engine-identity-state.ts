@@ -163,6 +163,37 @@ export interface AsyncEngineMappingPersistenceEffects {
   ): Promise<void>;
 }
 
+type EngineMappingPersistenceMaybePromise<Result> =
+  | Result
+  | Promise<Result>;
+
+interface EngineMappingPersistenceSequenceEffects {
+  loadActiveMappings(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceMaybePromise<
+    readonly EngineStoredActiveMapping[]
+  >;
+  loadActiveMappingsForArchival?(
+    input: EngineMappingArchivalInput,
+  ): EngineMappingPersistenceMaybePromise<
+    readonly EngineStoredActiveMapping[]
+  >;
+  archiveMappings(
+    mappingIds: readonly string[],
+  ): EngineMappingPersistenceMaybePromise<void>;
+  loadInactiveMapping(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceMaybePromise<
+    EngineStoredInactiveMapping | undefined
+  >;
+  reactivateMapping(
+    mappingId: string,
+  ): EngineMappingPersistenceMaybePromise<void>;
+  insertMapping(
+    input: ReplaceMappingInput,
+  ): EngineMappingPersistenceMaybePromise<void>;
+}
+
 export function planEngineMappingReplacement<
   Mapping extends EngineActiveMapping,
 >(
@@ -198,9 +229,15 @@ export function executeEngineMappingReplacement(
     | AsyncEngineMappingPersistenceEffects,
 ): void | Promise<void> {
   if (effects.mode === 'sync') {
-    return executeSyncEngineMappingReplacement(input, effects);
+    return effects.transaction((transaction) => {
+      assertSyncEngineMappingPersistenceResult(
+        executeEngineMappingReplacementSequence(input, transaction),
+      );
+    });
   }
-  return executeAsyncEngineMappingReplacement(input, effects);
+  return effects.transaction(async (transaction) => {
+    await executeEngineMappingReplacementSequence(input, transaction);
+  });
 }
 
 export function executeEngineMappingArchival(
@@ -219,72 +256,83 @@ export function executeEngineMappingArchival(
 ): void | Promise<void> {
   if (effects.mode === 'sync') {
     return effects.transaction((transaction) => {
-      if (transaction.loadActiveMappingsForArchival === undefined) {
-        throw new Error(
-          'Engine Mapping persistence effects do not support archival',
-        );
-      }
-      const active = transaction.loadActiveMappingsForArchival(input);
-      if (active.length === 0) return;
-      transaction.archiveMappings(active.map(({ id }) => id));
+      assertSyncEngineMappingPersistenceResult(
+        executeEngineMappingArchivalSequence(input, transaction),
+      );
     });
   }
   return effects.transaction(async (transaction) => {
-    if (transaction.loadActiveMappingsForArchival === undefined) {
-      throw new Error(
-        'Engine Mapping persistence effects do not support archival',
-      );
-    }
-    const active = await transaction.loadActiveMappingsForArchival(input);
-    if (active.length === 0) return;
-    await transaction.archiveMappings(active.map(({ id }) => id));
+    await executeEngineMappingArchivalSequence(input, transaction);
   });
 }
 
-function executeSyncEngineMappingReplacement(
+function executeEngineMappingReplacementSequence(
   input: ReplaceMappingInput,
-  effects: SyncEngineMappingPersistenceEffects,
+  transaction: EngineMappingPersistenceSequenceEffects,
+): EngineMappingPersistenceMaybePromise<void> {
+  return continueEngineMappingPersistence(
+    transaction.loadActiveMappings(input),
+    (active) => {
+      const replacement = planEngineMappingReplacement(input, active);
+      if (replacement === undefined) return;
+      return continueEngineMappingPersistence(
+        replacement.archive.length === 0
+          ? undefined
+          : transaction.archiveMappings(
+              replacement.archive.map(({ id }) => id),
+            ),
+        () => {
+          const mapping = replacement.mapping;
+          if (mapping === undefined) return;
+          return continueEngineMappingPersistence(
+            transaction.loadInactiveMapping(mapping),
+            (inactive) => inactive === undefined
+              ? transaction.insertMapping(mapping)
+              : transaction.reactivateMapping(inactive.id),
+          );
+        },
+      );
+    },
+  );
+}
+
+function executeEngineMappingArchivalSequence(
+  input: EngineMappingArchivalInput,
+  transaction: EngineMappingPersistenceSequenceEffects,
+): EngineMappingPersistenceMaybePromise<void> {
+  const loadActiveMappings = transaction.loadActiveMappingsForArchival;
+  if (loadActiveMappings === undefined) {
+    throw new Error(
+      'Engine Mapping persistence effects do not support archival',
+    );
+  }
+  return continueEngineMappingPersistence(
+    loadActiveMappings(input),
+    (active) => {
+      if (active.length === 0) return;
+      return transaction.archiveMappings(active.map(({ id }) => id));
+    },
+  );
+}
+
+function continueEngineMappingPersistence<Result, Next>(
+  value: EngineMappingPersistenceMaybePromise<Result>,
+  next: (result: Result) => EngineMappingPersistenceMaybePromise<Next>,
+): EngineMappingPersistenceMaybePromise<Next> {
+  if (value instanceof Promise) {
+    return value.then(next);
+  }
+  return next(value);
+}
+
+function assertSyncEngineMappingPersistenceResult(
+  result: EngineMappingPersistenceMaybePromise<void>,
 ): void {
-  effects.transaction((transaction) => {
-    const active = transaction.loadActiveMappings(input);
-    const replacement = planEngineMappingReplacement(input, active);
-    if (replacement === undefined) return;
-    if (replacement.archive.length > 0) {
-      transaction.archiveMappings(
-        replacement.archive.map(({ id }) => id),
-      );
-    }
-    if (replacement.mapping === undefined) return;
-    const inactive = transaction.loadInactiveMapping(replacement.mapping);
-    if (inactive !== undefined) {
-      transaction.reactivateMapping(inactive.id);
-      return;
-    }
-    transaction.insertMapping(replacement.mapping);
-  });
-}
-
-async function executeAsyncEngineMappingReplacement(
-  input: ReplaceMappingInput,
-  effects: AsyncEngineMappingPersistenceEffects,
-): Promise<void> {
-  await effects.transaction(async (transaction) => {
-    const active = await transaction.loadActiveMappings(input);
-    const replacement = planEngineMappingReplacement(input, active);
-    if (replacement === undefined) return;
-    if (replacement.archive.length > 0) {
-      await transaction.archiveMappings(
-        replacement.archive.map(({ id }) => id),
-      );
-    }
-    if (replacement.mapping === undefined) return;
-    const inactive = await transaction.loadInactiveMapping(replacement.mapping);
-    if (inactive !== undefined) {
-      await transaction.reactivateMapping(inactive.id);
-      return;
-    }
-    await transaction.insertMapping(replacement.mapping);
-  });
+  if (result instanceof Promise) {
+    throw new Error(
+      'Synchronous Engine Mapping effects returned a Promise',
+    );
+  }
 }
 
 export function selectEngineSupersededMappingIds<

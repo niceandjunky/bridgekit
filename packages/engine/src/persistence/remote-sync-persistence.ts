@@ -2013,7 +2013,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       await this.beginReconciliation(plan.beginReconciliation);
     }
     try {
-      return await this.transaction(async () => {
+      return await this.transaction(async (database) => {
         if (plan.finalizeDesiredAbsence !== undefined) {
           await this.finalizeDesiredAbsence(plan.finalizeDesiredAbsence);
         }
@@ -2025,6 +2025,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             while (!step.done) {
               const effectResult = await this.applyContributionEffect(
                 step.value,
+                database,
               );
               step = await execution.next(effectResult);
             }
@@ -2134,6 +2135,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
 
   private async applyContributionEffect(
     effect: SyncPersistenceContributionEffect,
+    database: SyncDatabase,
   ): Promise<
     | SyncPersistenceOccurrenceResult
     | SyncPersistenceDesireObservationResult
@@ -2171,7 +2173,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       case 'replaceReconciliationMapping':
         await this.replaceMapping(
-          this.#database,
+          database,
           effect.entityId,
           effect.internalId,
           effect.log.system_id,
@@ -2208,7 +2210,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       case 'replaceMapping':
         await this.replaceMapping(
-          this.#database,
+          database,
           effect.entityId,
           effect.internalId,
           effect.systemId,
