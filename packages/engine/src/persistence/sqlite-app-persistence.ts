@@ -196,8 +196,6 @@ import type {
 } from './engine-identity-state.js';
 import {
   acquireEnginePolling,
-  classifyEngineSyncRunHistory,
-  classifyEngineSyncSnapshotHistory,
   classifyEngineTarSyncHistory,
   assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
@@ -4853,12 +4851,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasDesiredProjectionReference: number;
               }>;
               return candidates.map((candidate) => ({
-                id: candidate.id,
-                expired: candidate.expired,
-                hasNewerSuccessfulSnapshot:
-                  candidate.hasNewerSuccessfulSnapshot,
-                syncHistory:
-                  classifyEngineSyncSnapshotHistory(candidate),
+                ...candidate,
               }));
             },
             deleteSnapshotLogs: (pollingRunIds) =>
@@ -4940,9 +4933,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasSuccessfulBootstrap: number;
               }>;
               return candidates.map((candidate) => ({
-                id: candidate.id,
-                expired: candidate.expired,
-                syncHistory: classifyEngineSyncRunHistory(candidate),
+                ...candidate,
               }));
             },
             deleteRuns: (syncRunIds) =>

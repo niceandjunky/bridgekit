@@ -5,6 +5,9 @@ import type {
   RemoteAppPersistenceExecutionHost,
 } from '../../src/persistence/remote-app-persistence-execution-contract.js';
 import {
+  executeAsyncEngineRetentionSyncCleanup,
+} from '../../src/persistence/engine-retention.js';
+import {
   selectRemoteAppPersistenceExecution,
 } from '../../src/persistence/remote-app-persistence-execution.js';
 import {
@@ -73,9 +76,10 @@ describe('MySQL APP persistence statement adaptation', () => {
     };
     const execution = selectRemoteAppPersistenceExecution(dialect);
 
-    await execution.deleteExpiredSyncRecords(host, {
-      cutoffAt: '2026-01-01T02:03:04.005Z',
-    });
+    await executeAsyncEngineRetentionSyncCleanup(
+      execution.retentionEffects(host),
+      { cutoffAt: '2026-01-01T02:03:04.005Z' },
+    );
 
     const cleanupQueries = execute.mock.calls.filter(([sql]) =>
       String(sql).includes('AS expired')
@@ -99,6 +103,88 @@ describe.each([
 ] as const)(
   '$dialect APP persistence operation execution',
   ({ dialect }) => {
+    it('loads normalized Sync facts and orders semantic delete effects',
+      async () => {
+        const execute = vi.fn<
+          AsyncEntityPersistenceDatabase['execute']
+        >(async (sql) => {
+          const statement = String(sql);
+          if (statement.includes('information_schema.tables')) {
+            return { rows: [{ table_exists: 1 }], affectedRows: 1 };
+          }
+          if (statement.includes('FROM polling_runs AS candidate')) {
+            return {
+              rows: [{
+                id: 'snapshot-delete',
+                expired: 1,
+                hasnewersuccessfulsnapshot: 1,
+                hasopenreview: 0,
+              }, {
+                id: 'snapshot-protected',
+                expired: 1,
+                hasnewersuccessfulsnapshot: 1,
+                hasopenreview: 1,
+              }],
+              affectedRows: 2,
+            };
+          }
+          if (statement.includes('FROM sync_runs AS candidate')) {
+            return {
+              rows: [{
+                id: 'run-delete',
+                expired: 1,
+              }, {
+                id: 'run-protected',
+                expired: 1,
+                hasactiveschedule: 1,
+              }],
+              affectedRows: 2,
+            };
+          }
+          return {
+            rows: [],
+            affectedRows: statement.includes('DELETE FROM sync_logs')
+              ? 2
+              : statement.includes('DELETE FROM polling_runs') ||
+                  statement.includes('DELETE FROM sync_runs')
+                ? 1
+                : 0,
+          };
+        });
+        const execution = selectRemoteAppPersistenceExecution(dialect);
+        const database = {
+          dialect,
+          execute,
+          transaction: vi.fn(),
+        } satisfies AsyncEntityPersistenceDatabase;
+        const host: RemoteAppPersistenceExecutionHost = {
+          database,
+          transaction: (operation) => operation(database),
+        };
+
+        await expect(executeAsyncEngineRetentionSyncCleanup(
+          execution.retentionEffects(host),
+          { cutoffAt: '2026-01-01T00:00:00.000Z' },
+        )).resolves.toBe(4);
+
+        const deleteCalls = execute.mock.calls
+          .map(([sql, parameters]) => ({
+            sql: String(sql),
+            parameters,
+          }))
+          .filter(({ sql }) => sql.includes('DELETE FROM'));
+        expect(deleteCalls.map(({ sql }) => {
+          if (sql.includes('DELETE FROM sync_logs')) return 'logs';
+          if (sql.includes('DELETE FROM polling_runs')) return 'snapshots';
+          return 'runs';
+        })).toEqual(['logs', 'snapshots', 'runs']);
+        expect(deleteCalls.map(({ parameters }) => parameters)).toEqual([
+          ['snapshot-delete'],
+          ['snapshot-delete'],
+          ['run-delete'],
+        ]);
+      });
+
     it('executes Sync lifecycle effects through the semantic operation seam',
       async () => {
         const execute = vi.fn<

@@ -27,7 +27,6 @@ import {
 } from './remote-values.js';
 import {
   createRemoteSyncRetentionPersistenceEffects,
-  deleteExpiredRemoteSyncRecords,
 } from './remote-sync-cleanup.js';
 import {
   deleteRemoteTarRetentionRows,
@@ -125,26 +124,6 @@ export function createMysqlAppPersistenceExecution(
 
     retentionEffects(host) {
       return createMysqlEngineRetentionPersistenceEffects(dialect, host);
-    },
-
-    deleteExpiredSyncRecords(host, selection) {
-      return deleteExpiredRemoteSyncRecords(
-        host,
-        selection,
-        'candidate.completed_at <= CAST(? AS DATETIME(6))',
-        'candidate.completed_at < CAST(? AS DATETIME(6))',
-        `SELECT EXISTS (
-          SELECT 1
-          FROM information_schema.tables
-          WHERE table_schema = DATABASE()
-            AND table_name = 'desired_projections'
-        ) AS table_exists`,
-        (database, sql, parameters = []) => mysqlExecute(
-          database,
-          sql,
-          parameters,
-        ),
-      );
     },
 
     async loadTriggerStatus(host, transactionId) {

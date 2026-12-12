@@ -435,24 +435,22 @@ describe('Engine retention persistence contract', () => {
       expired: true,
       isrunning: false,
       hasnewersuccessfulsnapshot: true,
-      syncHistory: protectedHistory,
+      hasopenreview: true,
     }])).toEqual([]);
     expect(selectEngineSyncSnapshotRetentionIds([{
       id: 'snapshot-delete',
       expired: true,
       isrunning: false,
       hasnewersuccessfulsnapshot: true,
-      syncHistory: classifyEngineSyncHistory({ historical: true }),
     }])).toEqual(['snapshot-delete']);
     expect(selectEngineSyncRunRetentionIds([{
       id: 'run-protected',
       expired: true,
-      syncHistory: protectedHistory,
+      hasactiveschedule: true,
     }])).toEqual([]);
     expect(selectEngineSyncRunRetentionIds([{
       id: 'run-delete',
       expired: true,
-      syncHistory: classifyEngineSyncHistory({ historical: true }),
     }])).toEqual(['run-delete']);
   });
 

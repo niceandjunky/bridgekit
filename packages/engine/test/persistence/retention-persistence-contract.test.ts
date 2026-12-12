@@ -118,10 +118,6 @@ describe('registered Engine Retention persistence contract', () => {
                   id: 'snapshot-delete',
                   expired: true,
                   hasNewerSuccessfulSnapshot: true,
-                  syncHistory: {
-                    classification: 'HISTORICAL',
-                    protected: false,
-                  },
                 }];
               },
               deleteSnapshotLogs: async (ids) => {
@@ -137,10 +133,6 @@ describe('registered Engine Retention persistence contract', () => {
                 return [{
                   id: 'run-delete',
                   expired: true,
-                  syncHistory: {
-                    classification: 'HISTORICAL',
-                    protected: false,
-                  },
                 }];
               },
               deleteRuns: async (ids) => {
@@ -203,6 +195,65 @@ describe('registered Engine Retention persistence contract', () => {
     });
   });
 
+  it('classifies normalized Sync lifecycle facts in Engine Retention',
+    async () => {
+      const deletedSnapshots: string[][] = [];
+      const deletedRuns: string[][] = [];
+      const retention = createAsyncEngineRetention({
+        effects: {
+          mode: 'async',
+          tar: {
+            transaction: async (operation) => operation({
+              loadCandidates: async () => [],
+              deleteResults: async () => 0,
+              deleteDeliveryAttempts: async () => 0,
+              deleteActions: async () => 0,
+              deleteCompletedSyncRuns: async () => 0,
+              deleteTriggers: async () => 0,
+            }),
+          },
+          sync: {
+            transaction: async (operation) => operation({
+              loadSnapshotCandidates: async () => [{
+                id: 'snapshot-delete',
+                expired: true,
+                hasNewerSuccessfulSnapshot: true,
+              }, {
+                id: 'snapshot-protected',
+                expired: true,
+                hasNewerSuccessfulSnapshot: true,
+                hasOpenReview: true,
+              }],
+              deleteSnapshotLogs: async (ids) => ids.length,
+              deleteSnapshots: async (ids) => {
+                deletedSnapshots.push([...ids]);
+                return ids.length;
+              },
+              loadRunCandidates: async () => [{
+                id: 'run-delete',
+                expired: true,
+              }, {
+                id: 'run-protected',
+                expired: true,
+                hasActiveSchedule: true,
+              }],
+              deleteRuns: async (ids) => {
+                deletedRuns.push([...ids]);
+                return ids.length;
+              },
+            }),
+          },
+        },
+      });
+
+      await expect(retention.cleanupSync({
+        tarRetentionDays: 30,
+        syncRetentionDays: 7,
+      })).resolves.toBe(3);
+      expect(deletedSnapshots).toEqual([['snapshot-delete']]);
+      expect(deletedRuns).toEqual([['run-delete']]);
+    });
+
   it('propagates deletion failures instead of returning successful accounting',
     async () => {
       const committed: string[] = [];
@@ -233,6 +284,66 @@ describe('registered Engine Retention persistence contract', () => {
         tarRetentionDays: 30,
         syncRetentionDays: 7,
       })).rejects.toThrow('semantic TAR transaction rolled back');
+      expect(committed).toEqual([]);
+    });
+
+  it('rolls back every Sync delete effect before rejecting a partial count',
+    async () => {
+      const committed: string[] = [];
+      const effects: AsyncEngineRetentionPersistenceEffects = {
+        mode: 'async',
+        tar: {
+          transaction: async (operation) => operation({
+            loadCandidates: async () => [],
+            deleteResults: async () => 0,
+            deleteDeliveryAttempts: async () => 0,
+            deleteActions: async () => 0,
+            deleteCompletedSyncRuns: async () => 0,
+            deleteTriggers: async () => 0,
+          }),
+        },
+        sync: {
+          transaction: async (operation) => {
+            const pending: string[] = [];
+            try {
+              const result = await operation({
+                loadSnapshotCandidates: async () => [{
+                  id: 'snapshot-delete',
+                  expired: true,
+                  hasNewerSuccessfulSnapshot: true,
+                }],
+                deleteSnapshotLogs: async () => {
+                  pending.push('snapshot-logs');
+                  return 1;
+                },
+                deleteSnapshots: async () => {
+                  pending.push('snapshots');
+                  return 1;
+                },
+                loadRunCandidates: async () => [{
+                  id: 'run-delete',
+                  expired: true,
+                }],
+                deleteRuns: async () => {
+                  pending.push('runs');
+                  throw new Error('injected Sync delete failure');
+                },
+              });
+              committed.push(...pending);
+              return result;
+            } catch (error) {
+              pending.length = 0;
+              throw error;
+            }
+          },
+        },
+      };
+      const retention = createAsyncEngineRetention({ effects });
+
+      await expect(retention.cleanupSync({
+        tarRetentionDays: 30,
+        syncRetentionDays: 7,
+      })).rejects.toThrow('injected Sync delete failure');
       expect(committed).toEqual([]);
     });
 
@@ -403,10 +514,6 @@ function createEffects(input: {
         loadRunCandidates: async () => [{
           id: 'sync-delete',
           expired: true,
-          syncHistory: {
-            classification: 'HISTORICAL',
-            protected: false,
-          },
         }],
         deleteRuns: async () => input.syncDeleted,
       }),
@@ -488,11 +595,7 @@ function createCrossRealmEffects(): AsyncEngineRetentionPersistenceEffects {
         loadRunCandidates: async () =>
           runInNewContext(`Promise.resolve([{
             id: 'run-delete',
-            expired: true,
-            syncHistory: {
-              classification: 'HISTORICAL',
-              protected: false
-            }
+            expired: true
           }])`),
         deleteRuns: async () => runInNewContext('Promise.resolve(3)'),
       }),

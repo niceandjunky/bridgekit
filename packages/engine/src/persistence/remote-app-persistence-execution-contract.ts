@@ -283,10 +283,6 @@ export interface RemoteAppPersistenceExecution
   retentionEffects(
     host: RemoteAppPersistenceExecutionHost,
   ): AsyncEngineRetentionPersistenceEffects;
-  deleteExpiredSyncRecords(
-    host: RemoteAppPersistenceExecutionHost,
-    selection: EngineRetentionSelection,
-  ): Promise<number>;
   deleteExpiredRecords(
     host: RemoteAppPersistenceExecutionHost,
     selection: EngineRetentionSelection,

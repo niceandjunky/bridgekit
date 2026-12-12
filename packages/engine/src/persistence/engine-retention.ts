@@ -7,6 +7,10 @@ import type {
 import type {
   EngineSyncHistorySemantics,
 } from './engine-sync-lifecycle.js';
+import {
+  classifyEngineSyncRunHistory,
+  classifyEngineSyncSnapshotHistory,
+} from './engine-sync-lifecycle.js';
 
 export interface EngineRetentionPolicy {
   readonly tarRetentionDays: number;
@@ -37,13 +41,29 @@ export interface EngineSyncSnapshotRetentionCandidate
   readonly id: string;
   readonly expired: EngineRetentionFlag;
   readonly hasNewerSuccessfulSnapshot: EngineRetentionFlag;
-  readonly syncHistory: EngineSyncHistorySemantics;
+  readonly isRunning?: EngineRetentionFlag;
+  readonly hasPendingDelivery?: EngineRetentionFlag;
+  readonly hasActiveRun?: EngineRetentionFlag;
+  readonly hasOpenReview?: EngineRetentionFlag;
+  readonly hasBootstrapEvidence?: EngineRetentionFlag;
+  readonly hasFailedBootstrap?: EngineRetentionFlag;
+  readonly hasActiveBootstrapReview?: EngineRetentionFlag;
+  readonly hasSuccessfulBootstrap?: EngineRetentionFlag;
+  readonly hasOpenBootstrapReview?: EngineRetentionFlag;
+  readonly hasActiveSchedule?: EngineRetentionFlag;
+  readonly hasDesiredProjectionReference?: EngineRetentionFlag;
 }
 
 export interface EngineSyncRunRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
   readonly expired: EngineRetentionFlag;
-  readonly syncHistory: EngineSyncHistorySemantics;
+  readonly hasActiveSchedule?: EngineRetentionFlag;
+  readonly hasSnapshot?: EngineRetentionFlag;
+  readonly hasPendingDelivery?: EngineRetentionFlag;
+  readonly hasBootstrapEvidence?: EngineRetentionFlag;
+  readonly hasFailedBootstrap?: EngineRetentionFlag;
+  readonly hasActiveBootstrapReview?: EngineRetentionFlag;
+  readonly hasSuccessfulBootstrap?: EngineRetentionFlag;
 }
 
 export interface SyncEngineRetention {
@@ -309,7 +329,7 @@ export function selectEngineSyncSnapshotRetentionIds(
     .filter((candidate) =>
       retentionCandidateFlag(candidate, 'expired')
       && retentionCandidateFlag(candidate, 'hasNewerSuccessfulSnapshot')
-      && !retentionCandidateSyncHistory(candidate).protected)
+      && !classifyEngineSyncSnapshotHistory(candidate).protected)
     .map(({ id }) => id);
 }
 
@@ -319,7 +339,7 @@ export function selectEngineSyncRunRetentionIds(
   return candidates
     .filter((candidate) =>
       retentionCandidateFlag(candidate, 'expired')
-      && !retentionCandidateSyncHistory(candidate).protected)
+      && !classifyEngineSyncRunHistory(candidate).protected)
     .map(({ id }) => id);
 }
 
