@@ -203,18 +203,27 @@ export function evaluateEngineSyncScheduleAdmission(input: {
   return 'ADMITTED';
 }
 
-export function executeEngineSyncOccurrenceRecovery<Result>(input: {
+export type EngineSyncOccurrenceRecoveryPlan =
+  | {
+      readonly kind: 'CREATE';
+    }
+  | {
+      readonly kind: 'PRESERVE';
+      readonly runId: string;
+    }
+  | {
+      readonly kind: 'RESUME';
+      readonly runId: string;
+    };
+
+export function planEngineSyncOccurrenceRecovery(input: {
   readonly existingRunId: string | undefined;
   readonly completedAt: string | null | undefined;
-}, effects: {
-  readonly create: () => Result;
-  readonly preserve: (runId: string) => Result;
-  readonly resume: (runId: string) => Result;
-}): Result {
-  if (input.existingRunId === undefined) return effects.create();
+}): EngineSyncOccurrenceRecoveryPlan {
+  if (input.existingRunId === undefined) return { kind: 'CREATE' };
   return input.completedAt === null
-    ? effects.resume(input.existingRunId)
-    : effects.preserve(input.existingRunId);
+    ? { kind: 'RESUME', runId: input.existingRunId }
+    : { kind: 'PRESERVE', runId: input.existingRunId };
 }
 
 export function assertEngineSyncRunLease(input: {

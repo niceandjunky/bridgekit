@@ -28,8 +28,8 @@ import { nextOccurrence, latestOccurrenceAtOrBefore } from './schedule.js';
 import { normalizeRemoteTimestamp } from '../persistence/remote-values.js';
 import {
   evaluateEngineSyncScheduleAdmission,
-  executeEngineSyncOccurrenceRecovery,
   planEngineSyncOccurrenceIdentity,
+  planEngineSyncOccurrenceRecovery,
   shouldEngineAwaitSyncBootstrapStart,
 } from '../persistence/engine-sync-lifecycle.js';
 
@@ -422,51 +422,48 @@ export class AsyncSyncScheduleService {
         schedule.processName,
         occurrenceAt.toISOString(),
       );
-      return executeEngineSyncOccurrenceRecovery({
+      const recovery = planEngineSyncOccurrenceRecovery({
         existingRunId: existing?.id,
         completedAt: existing === undefined
           ? undefined
           : this.completedAt(existing),
-      }, {
-        create: async () => {
-          const run = await this.persistOccurrence(transaction, schedule, {
-            occurrenceAt: occurrenceAt.toISOString(),
-            sourceKind: 'schedule',
-            owner: options.owner,
-            leaseExpiresAt,
-            nextDueAt,
-          });
-          return this.toClaim(run);
-        },
-        preserve: async () => {
-          await this.execute(transaction, `
-            UPDATE sync_schedules
-            SET next_due_at = ?,
-                active_run_id = NULL,
-                lease_owner = NULL,
-                lease_expires_at = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ?
-          `, [nextDueAt, schedule.processName]);
-          return undefined;
-        },
-        resume: async (runId) => {
-          await this.execute(transaction, `
-            UPDATE sync_schedules
-            SET active_run_id = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ?
-          `, [runId, schedule.processName]);
-          return await this.resumeActiveRun(
-            transaction,
-            runId,
-            options.owner,
-            now,
-            leaseExpiresAt,
-            schedule.processName,
-          );
-        },
       });
+      if (recovery.kind === 'CREATE') {
+        const run = await this.persistOccurrence(transaction, schedule, {
+          occurrenceAt: occurrenceAt.toISOString(),
+          sourceKind: 'schedule',
+          owner: options.owner,
+          leaseExpiresAt,
+          nextDueAt,
+        });
+        return this.toClaim(run);
+      }
+      if (recovery.kind === 'PRESERVE') {
+        await this.execute(transaction, `
+          UPDATE sync_schedules
+          SET next_due_at = ?,
+              active_run_id = NULL,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `, [nextDueAt, schedule.processName]);
+        return undefined;
+      }
+      await this.execute(transaction, `
+        UPDATE sync_schedules
+        SET active_run_id = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ?
+      `, [recovery.runId, schedule.processName]);
+      return await this.resumeActiveRun(
+        transaction,
+        recovery.runId,
+        options.owner,
+        now,
+        leaseExpiresAt,
+        schedule.processName,
+      );
     });
   }
 
