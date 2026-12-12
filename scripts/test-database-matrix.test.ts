@@ -83,7 +83,7 @@ describe('database matrix runner', () => {
       ]);
       expect(databaseMatrixContractTests).toContain(
         'packages/engine/test/persistence/' +
-          'remaining-persistence-contract.test.ts',
+          'identity-persistence-contract.test.ts',
       );
     },
   );
