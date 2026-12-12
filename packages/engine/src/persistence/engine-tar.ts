@@ -219,18 +219,9 @@ export type EngineTarPersistenceEffects =
   & {
     isActionEligibleForDelivery(actionId: string): MaybePromise<boolean>;
     updateDeliveryStatus(transactionId: string): MaybePromise<void>;
-    replaceTriggerMapping(
-      mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
+    completeTriggerProcessing(
+      input: CompleteSyncTriggerProcessingInput,
     ): MaybePromise<void>;
-    linkActionToDesire(identity: DesireActionIdentity): MaybePromise<void>;
-    linkActionToCurrentDesire(
-      transactionId: string,
-      actionIndex: number,
-      entityId: string,
-      internalId: string,
-      targetSystemId: string,
-    ): MaybePromise<void>;
-    completeTriggerLifecycle(transactionId: string): MaybePromise<void>;
     claimWebhookDeduplication(
       sourceSystem: string,
       sourceId: string,
@@ -250,13 +241,25 @@ type TriggerClaimPersistenceEffects = Pick<
 
 export type TriggerCompletionPersistenceEffects = Pick<
   EngineTarPersistenceEffects,
-  | 'logAction'
-  | 'replaceTriggerMapping'
-  | 'linkActionToDesire'
-  | 'linkActionToCurrentDesire'
-  | 'completeTriggerLifecycle'
-  | 'updateTriggerStatus'
->;
+  'logAction' | 'updateTriggerStatus'
+> & {
+  replaceTriggerMapping(
+    mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
+  ): MaybePromise<void>;
+  linkActionToDesire(identity: DesireActionIdentity): MaybePromise<void>;
+  linkActionToCurrentDesire(
+    input: CurrentDesireActionLink,
+  ): MaybePromise<void>;
+  completeTriggerLifecycle(transactionId: string): MaybePromise<void>;
+};
+
+export interface CurrentDesireActionLink {
+  readonly transactionId: string;
+  readonly actionIndex: number;
+  readonly entityId: string;
+  readonly internalId: string;
+  readonly targetSystemId: string;
+}
 
 export type EngineTarStorage = EngineTarPersistenceEffects;
 
@@ -657,15 +660,12 @@ function completeTrigger(
         );
       }
       if (input.outcome === 'SUCCESS') {
-        return completeProcessedTrigger(
-          storage,
-          {
-            transactionId: input.transactionId,
-            mappings: input.mappings ?? [],
-            actions: input.actions,
-            desires: input.desires ?? [],
-          },
-        );
+        return storage.completeTriggerProcessing({
+          transactionId: input.transactionId,
+          mappings: input.mappings ?? [],
+          actions: input.actions,
+          desires: input.desires ?? [],
+        });
       }
       return storage.updateTriggerStatus(
         input.transactionId,
@@ -695,13 +695,13 @@ export function completeProcessedTrigger(
               actionIndex: desire.actionIndex,
             });
           }
-          return storage.linkActionToCurrentDesire(
-            input.transactionId,
-            desire.actionIndex,
-            desire.entityId,
-            desire.internalId,
-            desire.targetSystemId,
-          );
+          return storage.linkActionToCurrentDesire({
+            transactionId: input.transactionId,
+            actionIndex: desire.actionIndex,
+            entityId: desire.entityId,
+            internalId: desire.internalId,
+            targetSystemId: desire.targetSystemId,
+          });
         }),
         () => chain(
           storage.completeTriggerLifecycle(input.transactionId),

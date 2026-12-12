@@ -169,6 +169,7 @@ import {
 } from './engine-tar.js';
 import type {
   AsyncEngineTar,
+  CurrentDesireActionLink,
   EngineTarStorage,
 } from './engine-tar.js';
 import {
@@ -1015,8 +1016,7 @@ function commandForSyncPersistenceContributionEffect(
   }
 }
 
-class SqliteSyncPersistenceModule
-implements SyncPersistenceModule, InternalSyncSchedulePersistence {
+class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   readonly #database: Database.Database;
   readonly #persistence: DatabaseConnection & SyncPersistenceStorage;
   private readonly contributions: SyncPersistenceContributions;
@@ -1236,8 +1236,8 @@ implements SyncPersistenceModule, InternalSyncSchedulePersistence {
           this.replaceTriggerMapping(mapping),
         linkActionToDesire: (identity) =>
           this.linkActionToDesire(identity),
-        linkActionToCurrentDesire: (...parameters) =>
-          this.linkActionToCurrentDesire(...parameters),
+        linkActionToCurrentDesire: (link) =>
+          this.linkActionToCurrentDesire(link),
         completeTriggerLifecycle: (transactionId) =>
           this.completeTriggerLifecycle(transactionId),
         updateTriggerStatus: (...parameters) =>
@@ -1251,34 +1251,28 @@ implements SyncPersistenceModule, InternalSyncSchedulePersistence {
     })();
   }
 
-  public replaceTriggerMapping(
+  private replaceTriggerMapping(
     mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
   ): void {
     this.#execute({ kind: 'REPLACE_MAPPING', ...mapping });
   }
 
-  public linkActionToDesire(identity: DesireActionIdentity): void {
+  private linkActionToDesire(identity: DesireActionIdentity): void {
     this.#execute({ kind: 'LINK_ACTION_TO_DESIRE', identity });
   }
 
-  public linkActionToCurrentDesire(
-    transactionId: string,
-    actionIndex: number,
-    entityId: string,
-    internalId: string,
-    targetSystemId: string,
-  ): void {
+  private linkActionToCurrentDesire(link: CurrentDesireActionLink): void {
     this.#execute({
       kind: 'LINK_ACTION_TO_CURRENT_DESIRE',
-      transactionId,
-      actionIndex,
-      entityId,
-      internalId,
-      targetSystemId,
+      transactionId: link.transactionId,
+      actionIndex: link.actionIndex,
+      entityId: link.entityId,
+      internalId: link.internalId,
+      targetSystemId: link.targetSystemId,
     });
   }
 
-  public completeTriggerLifecycle(transactionId: string): void {
+  private completeTriggerLifecycle(transactionId: string): void {
     this.#execute({
       kind: 'COMPLETE_SYNC_PROCESS',
       transactionId,
@@ -3411,25 +3405,8 @@ implements AsyncAppPersistenceTransaction {
         this.sync.isActionEligibleForDelivery(actionId),
       updateDeliveryStatus: (transactionId) =>
         this.sync.updateDeliveryStatus(transactionId),
-      replaceTriggerMapping: (mapping) =>
-        this.sync.replaceTriggerMapping(mapping),
-      linkActionToDesire: (identity) =>
-        this.sync.linkActionToDesire(identity),
-      linkActionToCurrentDesire: (
-        transactionId,
-        actionIndex,
-        entityId,
-        internalId,
-        targetSystemId,
-      ) => this.sync.linkActionToCurrentDesire(
-        transactionId,
-        actionIndex,
-        entityId,
-        internalId,
-        targetSystemId,
-      ),
-      completeTriggerLifecycle: (transactionId) =>
-        this.sync.completeTriggerLifecycle(transactionId),
+      completeTriggerProcessing: (input) =>
+        this.sync.completeTriggerProcessing(input),
       claimWebhookDeduplication: (
         sourceSystem,
         sourceId,
@@ -3963,25 +3940,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             this.sync.isActionEligibleForDelivery(actionId),
           updateDeliveryStatus: (transactionId) =>
             this.sync.updateDeliveryStatus(transactionId),
-          replaceTriggerMapping: (mapping) =>
-            this.sync.replaceTriggerMapping(mapping),
-          linkActionToDesire: (identity) =>
-            this.sync.linkActionToDesire(identity),
-          linkActionToCurrentDesire: (
-            transactionId,
-            actionIndex,
-            entityId,
-            internalId,
-            targetSystemId,
-          ) => this.sync.linkActionToCurrentDesire(
-            transactionId,
-            actionIndex,
-            entityId,
-            internalId,
-            targetSystemId,
-          ),
-          completeTriggerLifecycle: (transactionId) =>
-            this.sync.completeTriggerLifecycle(transactionId),
+          completeTriggerProcessing: (input) =>
+            this.sync.completeTriggerProcessing(input),
           claimWebhookDeduplication: (
             sourceSystem,
             sourceId,

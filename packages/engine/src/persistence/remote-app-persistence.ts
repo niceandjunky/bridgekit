@@ -16,7 +16,6 @@ import {
   type AsyncAppPersistenceSession,
   type AsyncAppPersistenceTransaction,
   type AsyncPersistenceModule,
-  type InternalSyncSchedulePersistence,
   type SyncPersistenceContributionsProvider,
   type SyncObservability,
   type TarPersistence,
@@ -64,9 +63,7 @@ export type { RemoteAppPersistenceDialect } from
 abstract class RemotePersistenceOperations {
   public abstract readonly dialect: RemoteAppPersistenceDialect;
   public abstract readonly tar: AsyncPersistenceModule<TarPersistence>;
-  public abstract readonly sync: AsyncPersistenceModule<
-    SyncPersistenceModule & InternalSyncSchedulePersistence
-  >;
+  public abstract readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
   protected abstract readonly execution: RemoteAppPersistenceExecution;
   protected abstract readonly executionHost:
     RemoteAppPersistenceExecutionHost;
@@ -164,25 +161,8 @@ abstract class RemotePersistenceOperations {
         this.sync.isActionEligibleForDelivery(actionId),
       updateDeliveryStatus: (transactionId) =>
         this.sync.updateDeliveryStatus(transactionId),
-      replaceTriggerMapping: (mapping) =>
-        this.sync.replaceTriggerMapping(mapping),
-      linkActionToDesire: (identity) =>
-        this.sync.linkActionToDesire(identity),
-      linkActionToCurrentDesire: (
-        transactionId,
-        actionIndex,
-        entityId,
-        internalId,
-        targetSystemId,
-      ) => this.sync.linkActionToCurrentDesire(
-        transactionId,
-        actionIndex,
-        entityId,
-        internalId,
-        targetSystemId,
-      ),
-      completeTriggerLifecycle: (transactionId) =>
-        this.sync.completeTriggerLifecycle(transactionId),
+      completeTriggerProcessing: (input) =>
+        this.sync.completeTriggerProcessing(input),
       claimWebhookDeduplication: (sourceSystem, sourceId, expiresBefore) =>
         this.execution.claimWebhookDeduplication(
           this.executionHost,

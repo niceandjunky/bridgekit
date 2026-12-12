@@ -106,12 +106,12 @@ import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import type {
   AsyncPersistenceModule,
   CompleteSyncClaimCommand,
-  InternalSyncSchedulePersistence,
   SetSyncProcessPhaseCommand,
   SyncPersistenceContributionsProvider,
 } from './app-persistence-contract.js';
 import {
   completeProcessedTrigger,
+  type CurrentDesireActionLink,
 } from './engine-tar.js';
 import type {
   RemoteSyncPersistenceDatabase,
@@ -191,9 +191,7 @@ export function createRemoteSyncPersistence(
 }
 
 export class RemoteSyncPersistenceModule
-implements AsyncPersistenceModule<
-  SyncPersistenceModule & InternalSyncSchedulePersistence
-> {
+implements AsyncPersistenceModule<SyncPersistenceModule> {
   public readonly asynchronous = true as const;
   readonly #database: SyncDatabase;
   readonly #contributions: SyncPersistenceContributions;
@@ -500,18 +498,10 @@ implements AsyncPersistenceModule<
         linkActionToDesire: (identity) =>
           this.linkActionToDesireIn(database, identity),
         linkActionToCurrentDesire: (
-          transactionId,
-          actionIndex,
-          entityId,
-          internalId,
-          targetSystemId,
+          link,
         ) => this.linkActionToCurrentDesireIn(
           database,
-          transactionId,
-          actionIndex,
-          entityId,
-          internalId,
-          targetSystemId,
+          link,
         ),
         completeTriggerLifecycle: (transactionId) =>
           this.completeSyncProcessIn(database, transactionId),
@@ -524,48 +514,6 @@ implements AsyncPersistenceModule<
         },
       }, input);
     });
-  }
-
-  public replaceTriggerMapping(
-    mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
-  ): Promise<void> {
-    return this.transaction((database) => this.replaceMapping(
-      database,
-      mapping.entityId,
-      mapping.internalId,
-      mapping.systemId,
-      mapping.externalId,
-    ));
-  }
-
-  public linkActionToDesire(
-    identity: DesireActionIdentity,
-  ): Promise<void> {
-    return this.transaction((database) =>
-      this.linkActionToDesireIn(database, identity));
-  }
-
-  public linkActionToCurrentDesire(
-    transactionId: string,
-    actionIndex: number,
-    entityId: string,
-    internalId: string,
-    targetSystemId: string,
-  ): Promise<void> {
-    return this.transaction((database) =>
-      this.linkActionToCurrentDesireIn(
-        database,
-        transactionId,
-        actionIndex,
-        entityId,
-        internalId,
-        targetSystemId,
-      ));
-  }
-
-  public completeTriggerLifecycle(transactionId: string): Promise<void> {
-    return this.transaction((database) =>
-      this.completeSyncProcessIn(database, transactionId));
   }
 
   public async applyReconciliationContribution<
@@ -2867,11 +2815,7 @@ implements AsyncPersistenceModule<
 
   private async linkActionToCurrentDesireIn(
     database: SyncDatabase,
-    transactionId: string,
-    actionIndex: number,
-    entityId: string,
-    internalId: string,
-    targetSystemId: string,
+    link: CurrentDesireActionLink,
   ): Promise<void> {
     const current = await selectOne<{
       source_system_id: string;
@@ -2880,17 +2824,17 @@ implements AsyncPersistenceModule<
     }>(
       database,
       remoteSyncStatements.selectDesireObservationsByEntityIdAndInternalId,
-      [entityId, internalId, targetSystemId],
+      [link.entityId, link.internalId, link.targetSystemId],
     );
     if (current !== undefined) {
       await this.linkActionToDesireIn(database, {
-        transactionId,
-        actionIndex,
-        entityId,
-        internalId,
+        transactionId: link.transactionId,
+        actionIndex: link.actionIndex,
+        entityId: link.entityId,
+        internalId: link.internalId,
         sourceSystemId: current.source_system_id,
         sourceExternalId: current.source_external_id,
-        targetSystemId,
+        targetSystemId: link.targetSystemId,
         generation: current.generation,
       });
     }

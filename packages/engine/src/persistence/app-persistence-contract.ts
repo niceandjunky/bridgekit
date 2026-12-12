@@ -5,7 +5,6 @@ import type {
 } from '../contracts/entity-persistence.js';
 import type {
   CompleteReconciliationCommand,
-  CompleteSyncTriggerProcessingInput,
   SyncPersistenceContributions,
   SyncPersistenceContributionsFactory,
   SyncPersistenceModule,
@@ -16,7 +15,6 @@ import type {
   DatabaseSystemConnection,
 } from '../contracts/action-delivery-driver.js';
 import type { ActionOperation } from '../contracts/action-operation.js';
-import type { DesireActionIdentity } from '../contracts/desire-generation.js';
 import type { MappingIntent } from '../contracts/process-reaction.js';
 
 export class TriggerLogError extends Error {
@@ -243,18 +241,6 @@ export interface CompleteSyncClaimCommand {
 }
 
 export interface InternalSyncSchedulePersistence {
-  replaceTriggerMapping(
-    mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
-  ): void;
-  linkActionToDesire(identity: DesireActionIdentity): void;
-  linkActionToCurrentDesire(
-    transactionId: string,
-    actionIndex: number,
-    entityId: string,
-    internalId: string,
-    targetSystemId: string,
-  ): void;
-  completeTriggerLifecycle(transactionId: string): void;
   lockSyncSchedule(processName: string): void;
   advanceSyncProcess(
     input: Omit<SetSyncProcessPhaseCommand, 'kind'>,

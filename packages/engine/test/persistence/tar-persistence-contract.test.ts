@@ -212,25 +212,8 @@ describe('Engine TAR persistence contract', () => {
               transaction.sync.isActionEligibleForDelivery(actionId),
             updateDeliveryStatus: (transactionId) =>
               transaction.sync.updateDeliveryStatus(transactionId),
-            replaceTriggerMapping: (mapping) =>
-              transaction.sync.replaceTriggerMapping(mapping),
-            linkActionToDesire: (identity) =>
-              transaction.sync.linkActionToDesire(identity),
-            linkActionToCurrentDesire: (
-              transactionId,
-              actionIndex,
-              entityId,
-              internalId,
-              targetSystemId,
-            ) => transaction.sync.linkActionToCurrentDesire(
-              transactionId,
-              actionIndex,
-              entityId,
-              internalId,
-              targetSystemId,
-            ),
-            completeTriggerLifecycle: (transactionId) =>
-              transaction.sync.completeTriggerLifecycle(transactionId),
+            completeTriggerProcessing: (input) =>
+              transaction.sync.completeTriggerProcessing(input),
             claimWebhookDeduplication: async () => {
               throw new Error('dedup cache unavailable');
             },
