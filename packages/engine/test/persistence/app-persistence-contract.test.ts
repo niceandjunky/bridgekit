@@ -515,9 +515,18 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
               affectedRows: 0,
             };
           }
-          if (statement.includes('SELECT internal_id')) {
+          if (
+            statement.includes(
+              'SELECT internal_id, system_id, external_id, state',
+            )
+          ) {
             return {
-              rows: [{ internal_id: 'canonical-entity-id' }],
+              rows: [{
+                internal_id: 'canonical-entity-id',
+                system_id: 'system-source',
+                external_id: 'external-1',
+                state: 'MAPPED',
+              }],
               affectedRows: 0,
             };
           }
@@ -914,12 +923,12 @@ describe.each(['mysql', 'mariadb'] as const)(
         '2026-01-01 00:00:00.123000',
       );
       const identityLookup = execute.mock.calls.find(([sql]) =>
-        String(sql).includes("CONCAT('system-', ?)"),
+        String(sql).includes(
+          'SELECT internal_id, system_id, external_id, state',
+        ),
       );
       expect(identityLookup?.[1]).toEqual([
         'entity-profile',
-        'system-source',
-        'system-source',
         'External-ABC',
       ]);
       const schema = execute.mock.calls.map(([sql]) => String(sql)).join('\n');

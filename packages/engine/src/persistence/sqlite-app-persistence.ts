@@ -176,6 +176,7 @@ import {
   createSyncEngineIdentityPersistenceEffects,
   executeEngineMappingArchival,
   executeEngineMappingReplacement,
+  getAsyncEngineIdentityState,
   getSyncEngineIdentityState,
   registerAsyncEngineIdentityState,
   registerSyncEngineIdentityState,
@@ -183,9 +184,16 @@ import {
 } from './engine-identity-state.js';
 import type {
   AsyncEngineMappingPersistenceEffects,
+  EngineCanonicalIdentityCandidate,
   EngineDesiredProjectionState,
+  EngineMappingState,
+  EngineMappedTargetCandidate,
+  EngineTargetMappingCandidate,
+  LoadMappedTargetStateInput,
   PersistDeliveredProjectionInput,
   PersistDesiredProjectionInput,
+  ResolveCanonicalIdentityInput,
+  ResolveTargetMappingInput,
   SyncEngineMappingPersistenceEffects,
 } from './engine-identity-state.js';
 import {
@@ -645,11 +653,7 @@ export interface PersistedEntityRecord {
   created_at: string;
 }
 
-export type MappingState =
-  | 'UNMAPPED'
-  | 'PENDING_MANUAL_REVIEW'
-  | 'MAPPED'
-  | 'ARCHIVED';
+export type MappingState = EngineMappingState;
 
 export interface MappingRecord {
   id: string;
@@ -3392,12 +3396,11 @@ implements AsyncAppPersistenceTransaction {
     systemId: string,
     externalId: string,
   ): Promise<string | undefined> {
-    return asyncPersistenceOperation(() =>
-      this.persistence.resolveCanonicalIdentity(
-        entityId,
-        systemId,
-        externalId,
-      ));
+    return getAsyncEngineIdentityState(this).resolveCanonicalIdentity({
+      entityId,
+      systemId,
+      externalId,
+    });
   }
 
   public resolveMapping(
@@ -3405,8 +3408,11 @@ implements AsyncAppPersistenceTransaction {
     internalId: string,
     targetSystem: string,
   ): Promise<string | undefined> {
-    return asyncPersistenceOperation(() =>
-      this.persistence.resolveMapping(entityId, internalId, targetSystem));
+    return getAsyncEngineIdentityState(this).resolveTargetMapping({
+      entityId,
+      internalId,
+      targetSystemId: targetSystem,
+    });
   }
 
   public getMappedTargetState(
@@ -3417,12 +3423,32 @@ implements AsyncAppPersistenceTransaction {
     externalId: string;
     deliveredProjection: Record<string, unknown> | undefined;
   } | undefined> {
+    return getAsyncEngineIdentityState(this).loadMappedTargetState({
+      entityId,
+      internalId,
+      targetSystemId: targetSystem,
+    });
+  }
+
+  public loadCanonicalIdentityCandidates(
+    input: ResolveCanonicalIdentityInput,
+  ): Promise<readonly EngineCanonicalIdentityCandidate[]> {
     return asyncPersistenceOperation(() =>
-      this.persistence.getMappedTargetState(
-        entityId,
-        internalId,
-        targetSystem,
-      ));
+      this.persistence.loadCanonicalIdentityCandidates(input));
+  }
+
+  public loadTargetMappingCandidates(
+    input: ResolveTargetMappingInput,
+  ): Promise<readonly EngineTargetMappingCandidate[]> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.loadTargetMappingCandidates(input));
+  }
+
+  public loadMappedTargetCandidates(
+    input: LoadMappedTargetStateInput,
+  ): Promise<readonly EngineMappedTargetCandidate[]> {
+    return asyncPersistenceOperation(() =>
+      this.persistence.loadMappedTargetCandidates(input));
   }
 
   public replaceMapping(
@@ -4198,25 +4224,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     internalId: string,
     targetSystem: string,
   ): string | undefined {
-    const mapping = this.database.prepare(`
-      SELECT target.external_id
-      FROM mappings AS source
-      INNER JOIN mappings AS target
-        ON target.entity_id = source.entity_id
-        AND target.internal_id = source.internal_id
-        AND target.system_id = ?
-        AND target.state = 'MAPPED'
-      WHERE source.entity_id = ?
-        AND (source.internal_id = ? OR source.external_id = ?)
-        AND source.state = 'MAPPED'
-      LIMIT 1
-    `).get(
-      targetSystem,
+    return getSyncEngineIdentityState(this).resolveTargetMapping({
       entityId,
       internalId,
-      internalId,
-    ) as { external_id: string } | undefined;
-    return mapping?.external_id;
+      targetSystemId: targetSystem,
+    });
   }
 
   public getMappedTargetState(
@@ -4227,8 +4239,55 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     externalId: string;
     deliveredProjection: Record<string, unknown> | undefined;
   } | undefined {
-    const state = this.database.prepare(`
-      SELECT mappings.external_id,
+    return getSyncEngineIdentityState(this).loadMappedTargetState({
+      entityId,
+      internalId,
+      targetSystemId,
+    });
+  }
+
+  public loadTargetMappingCandidates(
+    input: ResolveTargetMappingInput,
+  ): readonly EngineTargetMappingCandidate[] {
+    return this.database.prepare(`
+      SELECT
+        source.internal_id AS source_internal_id,
+        source.external_id AS source_external_id,
+        source.state AS source_state,
+        target.system_id AS target_system_id,
+        target.external_id AS target_external_id,
+        target.state AS target_state
+      FROM mappings AS source
+      LEFT JOIN mappings AS target
+        ON target.entity_id = source.entity_id
+       AND target.internal_id = source.internal_id
+       AND target.system_id = ?
+      WHERE source.entity_id = ?
+    `).all(input.targetSystemId, input.entityId).map((row) => {
+      const candidate = row as {
+        source_internal_id: string;
+        source_external_id: string;
+        source_state: EngineMappingState;
+        target_system_id: string | null;
+        target_external_id: string | null;
+        target_state: EngineMappingState | null;
+      };
+      return {
+        sourceInternalId: candidate.source_internal_id,
+        sourceExternalId: candidate.source_external_id,
+        sourceState: candidate.source_state,
+        targetSystemId: candidate.target_system_id ?? undefined,
+        targetExternalId: candidate.target_external_id ?? undefined,
+        targetState: candidate.target_state ?? undefined,
+      };
+    });
+  }
+
+  public loadMappedTargetCandidates(
+    input: LoadMappedTargetStateInput,
+  ): readonly EngineMappedTargetCandidate[] {
+    return this.database.prepare(`
+      SELECT mappings.external_id, mappings.state,
              desired_projections.delivered_projection
       FROM mappings
       LEFT JOIN desired_projections
@@ -4238,19 +4297,27 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       WHERE mappings.entity_id = ?
         AND mappings.internal_id = ?
         AND mappings.system_id = ?
-        AND mappings.state = 'MAPPED'
-      LIMIT 1
-    `).get(entityId, internalId, targetSystemId) as {
-      external_id: string;
-      delivered_projection: string | null;
-    } | undefined;
-    if (state === undefined) return undefined;
-    return {
-      externalId: state.external_id,
-      deliveredProjection: state.delivered_projection === null
-        ? undefined
-        : JSON.parse(state.delivered_projection) as Record<string, unknown>,
-    };
+    `).all(
+      input.entityId,
+      input.internalId,
+      input.targetSystemId,
+    ).map((row) => {
+      const candidate = row as {
+        external_id: string;
+        state: EngineMappingState;
+        delivered_projection: string | null;
+      };
+      return {
+        externalId: candidate.external_id,
+        mappingState: candidate.state,
+        deliveredProjection: candidate.delivered_projection === null
+          ? undefined
+          : JSON.parse(candidate.delivered_projection) as Record<
+              string,
+              unknown
+            >,
+      };
+    });
   }
 
   public loadDesiredProjectionState(
@@ -4349,18 +4416,35 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     systemId: string,
     externalId: string,
   ): string | undefined {
-    const mapping = this.database.prepare(`
-      SELECT internal_id
+    return getSyncEngineIdentityState(this).resolveCanonicalIdentity({
+      entityId,
+      systemId,
+      externalId,
+    });
+  }
+
+  public loadCanonicalIdentityCandidates(
+    input: ResolveCanonicalIdentityInput,
+  ): readonly EngineCanonicalIdentityCandidate[] {
+    return this.database.prepare(`
+      SELECT internal_id, system_id, external_id, state
       FROM mappings
       WHERE entity_id = ?
-        AND system_id IN (?, 'system-' || ?)
         AND external_id = ?
-        AND state = 'MAPPED'
-      LIMIT 1
-    `).get(entityId, systemId, systemId, externalId) as {
-      internal_id: string;
-    } | undefined;
-    return mapping?.internal_id;
+    `).all(input.entityId, input.externalId).map((row) => {
+      const candidate = row as {
+        internal_id: string;
+        system_id: string;
+        external_id: string;
+        state: EngineMappingState;
+      };
+      return {
+        internalId: candidate.internal_id,
+        systemId: candidate.system_id,
+        externalId: candidate.external_id,
+        state: candidate.state,
+      };
+    });
   }
 
   public replaceMapping(

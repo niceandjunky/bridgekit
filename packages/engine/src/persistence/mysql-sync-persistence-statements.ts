@@ -189,12 +189,11 @@ const mysqlSyncSql: Partial<
         ) VALUES (?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE raw_payload = VALUES(raw_payload)
       `,
-  selectCanonicalIdentity: `SELECT internal_id FROM mappings
+  selectCanonicalIdentity: `SELECT internal_id, system_id, external_id, state
+       FROM mappings
        WHERE entity_id = ?
-         AND system_id IN (?, CONCAT('system-', ?))
          AND external_id = ?
-         AND state = 'MAPPED'
-       LIMIT 1`,
+       `,
   updateSyncRunsSetPhaseByIdAndLeaseOwner: `
     UPDATE sync_runs
     SET phase = ?, updated_at = CURRENT_TIMESTAMP

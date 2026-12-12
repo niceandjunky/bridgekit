@@ -447,12 +447,11 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
          WHERE entity_id = ? AND state = 'MAPPED'
          GROUP BY system_id, internal_id HAVING COUNT(*) > 1
        ) AS violations`,
-  selectCanonicalIdentity: `SELECT internal_id FROM mappings
+  selectCanonicalIdentity: `SELECT internal_id, system_id, external_id, state
+       FROM mappings
        WHERE entity_id = ?
-         AND system_id IN (?, 'system-' || ?)
          AND external_id = ?
-         AND state = 'MAPPED'
-       LIMIT 1`,
+       `,
   selectActiveIdentityMapping: `SELECT 1 AS present FROM mappings
        WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED' LIMIT 1`,
   lockUnresolvedIdentityMapping: `SELECT id, internal_id FROM mappings
@@ -464,15 +463,15 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
   selectOtherMappedExternalRecord: `SELECT 1 AS present FROM mappings
        WHERE entity_id = ? AND system_id = ? AND internal_id = ?
          AND external_id != ? AND state = 'MAPPED' LIMIT 1`,
-  selectMappedTargetState: `SELECT mappings.external_id,
+  selectMappedTargetState: `SELECT mappings.external_id, mappings.state,
               desired_projections.delivered_projection
        FROM mappings LEFT JOIN desired_projections
          ON desired_projections.entity_id = mappings.entity_id
         AND desired_projections.internal_id = mappings.internal_id
         AND desired_projections.target_system_id = mappings.system_id
        WHERE mappings.entity_id = ? AND mappings.internal_id = ?
-         AND mappings.system_id = ? AND mappings.state = 'MAPPED'
-       LIMIT 1`,
+         AND mappings.system_id = ?
+       `,
   selectActiveMappingsForReplacement: `SELECT
          id, internal_id, external_id
        FROM mappings

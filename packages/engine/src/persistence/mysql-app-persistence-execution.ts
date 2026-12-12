@@ -35,6 +35,7 @@ import {
   executeEngineMappingArchival,
   executeEngineMappingReplacement,
   type AsyncEngineMappingPersistenceEffects,
+  type EngineMappingState,
 } from './engine-identity-state.js';
 import {
   selectEngineTarRetentionIds,
@@ -434,49 +435,69 @@ export function createMysqlAppPersistenceExecution(
       `, [status, error ?? null, transactionId]);
     },
 
-    async resolveCanonicalIdentity(
+    async loadCanonicalIdentityCandidates(
       host,
       input,
     ) {
-      const { entityId, systemId, externalId } = input;
-      return (await mysqlExecute<{ internal_id: string }>(host.database, `
-        SELECT internal_id
+      const { entityId, externalId } = input;
+      return (await mysqlExecute<{
+        internal_id: string;
+        system_id: string;
+        external_id: string;
+        state: EngineMappingState;
+      }>(host.database, `
+        SELECT internal_id, system_id, external_id, state
         FROM mappings
         WHERE entity_id = ?
-          AND system_id IN (?, CONCAT('system-', ?))
           AND external_id = ?
-          AND state = 'MAPPED'
-        LIMIT 1
-      `, [entityId, systemId, systemId, externalId]))
-        .rows[0]?.internal_id;
+      `, [entityId, externalId])).rows.map((row) => ({
+        internalId: row.internal_id,
+        systemId: row.system_id,
+        externalId: row.external_id,
+        state: row.state,
+      }));
     },
 
-    async resolveTargetMapping(
+    async loadTargetMappingCandidates(
       host,
       input,
     ) {
       const {
         entityId,
-        internalId,
         targetSystemId,
       } = input;
-      return (await mysqlExecute<{ external_id: string }>(host.database, `
-        SELECT target.external_id
+      return (await mysqlExecute<{
+        source_internal_id: string;
+        source_external_id: string;
+        source_state: EngineMappingState;
+        target_system_id: string | null;
+        target_external_id: string | null;
+        target_state: EngineMappingState | null;
+      }>(host.database, `
+        SELECT
+          source.internal_id AS source_internal_id,
+          source.external_id AS source_external_id,
+          source.state AS source_state,
+          target.system_id AS target_system_id,
+          target.external_id AS target_external_id,
+          target.state AS target_state
         FROM mappings AS source
-        INNER JOIN mappings AS target
+        LEFT JOIN mappings AS target
           ON target.entity_id = source.entity_id
          AND target.internal_id = source.internal_id
          AND target.system_id = ?
-         AND target.state = 'MAPPED'
         WHERE source.entity_id = ?
-          AND (source.internal_id = ? OR source.external_id = ?)
-          AND source.state = 'MAPPED'
-        LIMIT 1
-      `, [targetSystemId, entityId, internalId, internalId]))
-        .rows[0]?.external_id;
+      `, [targetSystemId, entityId])).rows.map((row) => ({
+        sourceInternalId: row.source_internal_id,
+        sourceExternalId: row.source_external_id,
+        sourceState: row.source_state,
+        targetSystemId: row.target_system_id ?? undefined,
+        targetExternalId: row.target_external_id ?? undefined,
+        targetState: row.target_state ?? undefined,
+      }));
     },
 
-    async loadMappedTargetState(
+    async loadMappedTargetCandidates(
       host,
       input,
     ) {
@@ -487,9 +508,10 @@ export function createMysqlAppPersistenceExecution(
       } = input;
       const row = (await mysqlExecute<{
         external_id: string;
+        state: EngineMappingState;
         delivered_projection: string | Record<string, unknown> | null;
       }>(host.database, `
-        SELECT mappings.external_id,
+        SELECT mappings.external_id, mappings.state,
                desired_projections.delivered_projection
         FROM mappings
         LEFT JOIN desired_projections
@@ -499,16 +521,14 @@ export function createMysqlAppPersistenceExecution(
         WHERE mappings.entity_id = ?
           AND mappings.internal_id = ?
           AND mappings.system_id = ?
-          AND mappings.state = 'MAPPED'
-        LIMIT 1
-      `, [entityId, internalId, targetSystemId])).rows[0];
-      if (row === undefined) return undefined;
-      return {
-        externalId: row.external_id,
-        deliveredProjection: row.delivered_projection === null
+      `, [entityId, internalId, targetSystemId])).rows;
+      return row.map((candidate) => ({
+        externalId: candidate.external_id,
+        mappingState: candidate.state,
+        deliveredProjection: candidate.delivered_projection === null
           ? undefined
-          : parseRemoteJsonObject(row.delivered_projection),
-      };
+          : parseRemoteJsonObject(candidate.delivered_projection),
+      }));
     },
 
     async replaceMapping(
