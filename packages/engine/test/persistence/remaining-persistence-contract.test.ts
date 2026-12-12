@@ -57,7 +57,16 @@ describe('Engine Sync lifecycle persistence contract', () => {
       const sourceSystemId = `contract-source-${suffix}`;
       const targetSystemId = `contract-target-${suffix}`;
       const entityId = `contract-entity-${suffix}`;
-      const persistence = await openTestAppPersistence(testCase);
+      const persistence = await openTestAppPersistence(testCase, {
+        syncContributions: {
+          bootstrapActivation: {
+            processName,
+            contribute: () => {
+              throw new Error('contract activation contribution failed');
+            },
+          },
+        },
+      });
       const lifecycle = getAsyncEngineSyncLifecycle(persistence);
 
       try {
@@ -160,6 +169,22 @@ describe('Engine Sync lifecycle persistence contract', () => {
             enabled: false,
           },
         });
+        await persistence.execute(`
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, completed_at, record_count, status
+          ) VALUES
+            (?, ?, ?, ?, 0, 'SUCCESS'),
+            (?, ?, ?, ?, 0, 'SUCCESS')
+        `, [
+          `contract-source-poll-${suffix}`,
+          sourceSystemId,
+          entityId,
+          '2026-01-01T00:00:00.000Z',
+          `contract-target-poll-${suffix}`,
+          targetSystemId,
+          entityId,
+          '2026-01-01T00:00:00.000Z',
+        ]);
 
         await expect(lifecycle.completeBootstrap({
           processName,
@@ -238,6 +263,25 @@ describe('Engine Sync lifecycle persistence contract', () => {
           maximumSnapshotAgeMs: 60_000,
           now: new Date('2026-01-01T00:00:00.000Z'),
         })).rejects.toMatchObject({ code: 'STALE_EVIDENCE' });
+        await expect(lifecycle.inspectBootstrap({
+          processName,
+          bootstrapRunId,
+        })).resolves.toMatchObject({
+          phase: 'AWAITING_ACTIVATION',
+          revision: completed.revision,
+        });
+        await expect(lifecycle.executeBootstrapOperatorCommand({
+          kind: 'ACTIVATE',
+          processName,
+          bootstrapRunId,
+          expectedRevision: completed.revision,
+          expectedSourcePollingRunId: `contract-source-poll-${suffix}`,
+          expectedTargetPollingRunId: `contract-target-poll-${suffix}`,
+          reviewer: 'contract-reviewer',
+          reason: 'characterize contribution rollback',
+          maximumSnapshotAgeMs: Number.MAX_SAFE_INTEGER,
+          now: new Date('2026-01-01T00:00:00.000Z'),
+        })).rejects.toMatchObject({ code: 'CONTRIBUTION_FAILED' });
         await expect(lifecycle.inspectBootstrap({
           processName,
           bootstrapRunId,

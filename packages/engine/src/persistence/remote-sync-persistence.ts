@@ -3202,9 +3202,7 @@ async function selectOne<RowType extends object>(
   operation: RemoteSyncPersistenceReadStatement,
   parameters: readonly unknown[] = [],
 ): Promise<RowType | undefined> {
-  const result = database.read === undefined
-    ? await database.execute<RowType & Row>(operation, parameters)
-    : await database.read<RowType & Row>(operation, parameters);
+  const result = await read(database, operation, parameters);
   return result.rows[0] as
     | RowType
     | undefined;
@@ -3215,11 +3213,19 @@ async function selectAll<RowType extends object>(
   operation: RemoteSyncPersistenceReadStatement,
   parameters: readonly unknown[] = [],
 ): Promise<RowType[]> {
-  const result = database.read === undefined
-    ? await database.execute<RowType & Row>(operation, parameters)
-    : await database.read<RowType & Row>(operation, parameters);
+  const result = await read(database, operation, parameters);
   return result.rows as
     RowType[];
+}
+
+function read<RowType extends Row>(
+  database: SyncDatabase,
+  operation: RemoteSyncPersistenceReadStatement,
+  parameters: readonly unknown[],
+): Promise<{ rows: RowType[]; affectedRows: number }> {
+  return database.read === undefined
+    ? database.execute<RowType>(operation, parameters)
+    : database.read<RowType>(operation, parameters);
 }
 
 async function requireOne<RowType extends object>(
