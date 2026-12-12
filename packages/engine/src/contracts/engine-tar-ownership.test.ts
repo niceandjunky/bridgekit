@@ -295,11 +295,13 @@ describe('Engine remaining persistence ownership', () => {
         ['archiveSupersededReconciliationMappings', [
           'selectEngineSupersededMappingIds',
         ]],
-        ['deleteExpiredRecordsAtSelection', [
-          'executeSyncEngineRetentionTarCleanup',
+        ['deleteExpiredRecords', [
+          'getSyncEngineRetention',
+          'cleanupTar',
         ]],
-        ['deleteExpiredSyncRecordsAtSelection', [
-          'executeSyncEngineRetentionSyncCleanup',
+        ['deleteExpiredSyncRecords', [
+          'getSyncEngineRetention',
+          'cleanupSync',
         ]],
       ],
     );
@@ -317,8 +319,13 @@ describe('Engine remaining persistence ownership', () => {
     assertFunctionCalls(
       'src/persistence/remote-app-persistence.ts',
       [
-        ['deleteExpiredSyncRecordsAtSelection', [
-          'executeAsyncEngineRetentionSyncCleanup',
+        ['deleteExpiredRecords', [
+          'getAsyncEngineRetention',
+          'cleanupTar',
+        ]],
+        ['deleteExpiredSyncRecords', [
+          'getAsyncEngineRetention',
+          'cleanupSync',
         ]],
       ],
     );
@@ -326,21 +333,31 @@ describe('Engine remaining persistence ownership', () => {
       'src/persistence/mysql-app-persistence-execution.ts',
       'src/persistence/postgres-app-persistence-execution.ts',
     ]) {
-      assertFunctionCalls(
-        adapter,
-        [
-          ['deleteExpiredRecords', [
-            'executeAsyncEngineRetentionTarCleanup',
-          ]],
-        ],
-      );
       const source = readFileSync(
         path.join(packageRoot, adapter),
         'utf8',
       );
+      expect(source).not.toMatch(/\bdeleteExpiredRecords\s*[:(]/u);
       expect(source).not.toContain('executeEngineMappingReplacement(');
       expect(source).not.toContain('executeEngineMappingArchival(');
     }
+    const remoteExecutionContract = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/remote-app-persistence-execution-contract.ts',
+    ), 'utf8');
+    expect(remoteExecutionContract).not.toMatch(
+      /\bdeleteExpiredRecords\s*\(/u,
+    );
+    const retentionSource = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-retention.ts',
+    ), 'utf8');
+    expect(retentionSource).not.toContain(
+      'EngineRetentionLegacyAdapter',
+    );
+    expect(retentionSource).not.toMatch(
+      /if \(!\('effects' in adapter\)\)/u,
+    );
   });
 
   it('contracts superseded Sync lifecycle compatibility paths', () => {

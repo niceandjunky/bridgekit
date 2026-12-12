@@ -234,13 +234,11 @@ import {
   registerSyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
 import {
-  createEngineRetentionSelection,
-  executeSyncEngineRetentionSyncCleanup,
-  executeSyncEngineRetentionTarCleanup,
+  getAsyncEngineRetention,
+  getSyncEngineRetention,
   registerAsyncEngineRetention,
   registerSyncEngineRetention,
   type AsyncEngineRetentionPersistenceEffects,
-  type EngineRetentionSelection,
   type SyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
 import {
@@ -3563,29 +3561,17 @@ implements AsyncAppPersistenceTransaction {
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
-    return this.deleteExpiredRecordsAtSelection(
-      createEngineRetentionSelection(retentionDays),
-    );
-  }
-
-  private deleteExpiredRecordsAtSelection(
-    selection: EngineRetentionSelection,
-  ): Promise<number> {
-    return asyncPersistenceOperation(() =>
-      this.persistence.deleteExpiredRecordsAtSelection(selection));
+    return getAsyncEngineRetention(this).cleanupTar({
+      tarRetentionDays: retentionDays,
+      syncRetentionDays: retentionDays,
+    });
   }
 
   public deleteExpiredSyncRecords(retentionDays: number): Promise<number> {
-    return this.deleteExpiredSyncRecordsAtSelection(
-      createEngineRetentionSelection(retentionDays),
-    );
-  }
-
-  private deleteExpiredSyncRecordsAtSelection(
-    selection: EngineRetentionSelection,
-  ): Promise<number> {
-    return asyncPersistenceOperation(() =>
-      this.persistence.deleteExpiredSyncRecordsAtSelection(selection));
+    return getAsyncEngineRetention(this).cleanupSync({
+      tarRetentionDays: retentionDays,
+      syncRetentionDays: retentionDays,
+    });
   }
 
   public getSyncObservability(): Promise<SyncObservability> {
@@ -4550,9 +4536,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   }
 
   public deleteExpiredRecords(retentionDays: number): number {
-    return this.deleteExpiredRecordsAtSelection(
-      createEngineRetentionSelection(retentionDays),
-    );
+    return getSyncEngineRetention(this).cleanupTar({
+      tarRetentionDays: retentionDays,
+      syncRetentionDays: retentionDays,
+    });
   }
 
   public engineRetentionPersistenceEffects(
@@ -4948,28 +4935,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     };
   }
 
-  public deleteExpiredRecordsAtSelection(
-    selection: EngineRetentionSelection,
-  ): number {
-    return executeSyncEngineRetentionTarCleanup(
-      this.engineRetentionPersistenceEffects(),
-      selection,
-    );
-  }
-
   public deleteExpiredSyncRecords(retentionDays: number): number {
-    return this.deleteExpiredSyncRecordsAtSelection(
-      createEngineRetentionSelection(retentionDays),
-    );
-  }
-
-  public deleteExpiredSyncRecordsAtSelection(
-    selection: EngineRetentionSelection,
-  ): number {
-    return executeSyncEngineRetentionSyncCleanup(
-      this.engineRetentionPersistenceEffects(),
-      selection,
-    );
+    return getSyncEngineRetention(this).cleanupSync({
+      tarRetentionDays: retentionDays,
+      syncRetentionDays: retentionDays,
+    });
   }
 
   public getSyncObservability(): SyncObservability {

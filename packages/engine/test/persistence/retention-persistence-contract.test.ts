@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import Database from 'better-sqlite3';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   createAsyncEngineRetention,
   getAsyncEngineRetention,
@@ -195,6 +195,59 @@ describe('registered Engine Retention persistence contract', () => {
       syncRecordsDeleted: 3,
     });
   });
+
+  it('preserves direct APP compatibility methods as focused delegates',
+    async () => {
+      const persistence = await openTestAppPersistence({
+        driver: 'sqlite',
+        connection: ':memory:',
+      });
+
+      try {
+        await persistence.execute(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+          ['compat-system', 'compat-system', 'contract'],
+        );
+        await persistence.execute(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+          ['compat-entity', 'compat-entity', '{}'],
+        );
+        await persistence.execute(`
+          INSERT INTO triggers (
+            id, source_system, event_type, source_id, raw_payload, created_at
+          ) VALUES (?, ?, ?, ?, '{}', ?)
+        `, [
+          'compat-trigger',
+          'compat-source',
+          'compat.event',
+          'compat-source-id',
+          '2000-01-01T00:00:00.000Z',
+        ]);
+        await persistence.execute(`
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, started_at, completed_at, status
+          ) VALUES
+            (?, ?, ?, ?, ?, 'SUCCESS'),
+            (?, ?, ?, ?, ?, 'SUCCESS')
+        `, [
+          'compat-old-snapshot',
+          'compat-system',
+          'compat-entity',
+          '2000-01-01T00:00:00.000Z',
+          '2000-01-01T00:01:00.000Z',
+          'compat-new-snapshot',
+          'compat-system',
+          'compat-entity',
+          '2026-01-01T00:00:00.000Z',
+          '2026-01-01T00:01:00.000Z',
+        ]);
+
+        await expect(persistence.deleteExpiredRecords(30)).resolves.toBe(1);
+        await expect(persistence.deleteExpiredSyncRecords(30)).resolves.toBe(1);
+      } finally {
+        await persistence.close();
+      }
+    });
 
   it('classifies normalized Sync lifecycle facts in Engine Retention',
     async () => {
@@ -458,26 +511,6 @@ describe('registered Engine Retention persistence contract', () => {
         tarRecordsDeleted: 2,
         syncRecordsDeleted: 3,
       });
-    });
-
-  it('supports compatibility delegation to the legacy cleanup adapter',
-    async () => {
-      const deleteExpiredSyncRecords = vi.fn(async () => 3);
-      const deleteExpiredRecords = vi.fn(async () => 4);
-      const retention = createAsyncEngineRetention({
-        deleteExpiredSyncRecords,
-        deleteExpiredRecords,
-      });
-
-      await expect(retention.cleanup({
-        tarRetentionDays: 30,
-        syncRetentionDays: 7,
-      })).resolves.toEqual({
-        tarRecordsDeleted: 4,
-        syncRecordsDeleted: 3,
-      });
-      expect(deleteExpiredSyncRecords).toHaveBeenCalledOnce();
-      expect(deleteExpiredRecords).toHaveBeenCalledOnce();
     });
 
   it('rolls back concrete TAR deletes when Trigger deletion fails',

@@ -42,7 +42,6 @@ import {
   type EngineMappingState,
 } from './engine-identity-state.js';
 import {
-  executeAsyncEngineRetentionTarCleanup,
   type AsyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
 import {
@@ -557,13 +556,6 @@ export function createPostgresAppPersistenceExecution(
         input.desireGeneration,
       ]);
     },
-
-    async deleteExpiredRecords(host, selection) {
-      return executeAsyncEngineRetentionTarCleanup(
-        createPostgresEngineRetentionPersistenceEffects(host),
-        selection,
-      );
-    },
   };
 }
 
@@ -681,16 +673,20 @@ function createPostgresEngineRetentionPersistenceEffects(
               databaseOperation,
             ),
           deleteCompletedSyncRuns: async (triggerIds) =>
-            deletePostgresRetentionIds(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
-              `sync_runs`,
+              'completed-sync-runs',
+              postgresRetentionPlaceholders,
+              databaseOperation,
             ),
           deleteTriggers: async (triggerIds) =>
-            deletePostgresRetentionIds(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
-              `triggers`,
+              'triggers',
+              postgresRetentionPlaceholders,
+              databaseOperation,
             ),
         })),
     },
@@ -711,33 +707,6 @@ function createPostgresEngineRetentionPersistenceEffects(
       ),
     ),
   };
-}
-
-async function deletePostgresRetentionIds(
-  ids: readonly string[],
-  database: AsyncEntityPersistenceDatabase,
-  table: 'sync_runs' | 'triggers',
-): Promise<number> {
-  let deleted = 0;
-  for (let offset = 0; offset < ids.length; offset += 500) {
-    const batch = ids.slice(offset, offset + 500);
-    const placeholders = batch.map(
-      (_id, index) => `$${index + 1}`,
-    ).join(', ');
-    if (table === 'sync_runs') {
-      await database.execute(`
-            DELETE FROM sync_runs
-            WHERE trigger_id IN (${placeholders})
-              AND completed_at IS NOT NULL
-          `, batch);
-    } else {
-      deleted += (await database.execute(`
-            DELETE FROM triggers
-            WHERE id IN (${placeholders})
-          `, batch)).affectedRows;
-    }
-  }
-  return deleted;
 }
 
 function postgresRetentionPlaceholders(ids: readonly string[]): string {
