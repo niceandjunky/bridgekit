@@ -27,7 +27,6 @@ import type {
 } from './engine-identity-state.js';
 import type {
   AsyncEngineRetentionPersistenceEffects,
-  EngineRetentionSelection,
 } from './engine-retention.js';
 import type {
   RemoteSyncPersistenceReadStatement,
@@ -283,8 +282,4 @@ export interface RemoteAppPersistenceExecution
   retentionEffects(
     host: RemoteAppPersistenceExecutionHost,
   ): AsyncEngineRetentionPersistenceEffects;
-  deleteExpiredRecords(
-    host: RemoteAppPersistenceExecutionHost,
-    selection: EngineRetentionSelection,
-  ): Promise<number>;
 }

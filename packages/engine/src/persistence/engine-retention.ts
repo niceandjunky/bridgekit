@@ -85,16 +85,6 @@ export interface AsyncEngineRetention {
   cleanup(policy: EngineRetentionPolicy): Promise<EngineRetentionResult>;
 }
 
-export interface SyncEngineRetentionLegacyAdapter {
-  deleteExpiredRecords(selection: EngineRetentionSelection): number;
-  deleteExpiredSyncRecords(selection: EngineRetentionSelection): number;
-}
-
-export interface AsyncEngineRetentionLegacyAdapter {
-  deleteExpiredRecords(selection: EngineRetentionSelection): Promise<number>;
-  deleteExpiredSyncRecords(selection: EngineRetentionSelection): Promise<number>;
-}
-
 type EngineRetentionPersistenceMode = 'sync' | 'async';
 
 type EngineRetentionPersistenceResult<
@@ -186,21 +176,17 @@ export interface AsyncEngineRetentionPersistenceEffects {
   readonly sync: EngineRetentionSyncPersistenceEffects<'async'>;
 }
 
-export type SyncEngineRetentionAdapter =
-  | SyncEngineRetentionLegacyAdapter
-  | {
-      readonly effects:
-        | SyncEngineRetentionPersistenceEffects
-        | (() => SyncEngineRetentionPersistenceEffects);
-    };
+export interface SyncEngineRetentionAdapter {
+  readonly effects:
+    | SyncEngineRetentionPersistenceEffects
+    | (() => SyncEngineRetentionPersistenceEffects);
+}
 
-export type AsyncEngineRetentionAdapter =
-  | AsyncEngineRetentionLegacyAdapter
-  | {
-      readonly effects:
-        | AsyncEngineRetentionPersistenceEffects
-        | (() => AsyncEngineRetentionPersistenceEffects);
-    };
+export interface AsyncEngineRetentionAdapter {
+  readonly effects:
+    | AsyncEngineRetentionPersistenceEffects
+    | (() => AsyncEngineRetentionPersistenceEffects);
+}
 
 const ENGINE_RETENTION_REGISTRATION = Symbol.for(
   '@niceandjunky/bridgekit/engine-retention-registration',
@@ -392,13 +378,7 @@ function executeEngineRetentionTarCleanup(
   adapter: SyncEngineRetentionAdapter | AsyncEngineRetentionAdapter,
   selection: EngineRetentionSelection,
 ): EngineRetentionDeletedCount {
-  if (!('effects' in adapter)) {
-    return adapter.deleteExpiredRecords(selection);
-  }
   const effects = resolveEngineRetentionEffects(adapter.effects);
-  if (effects.tar === undefined) {
-    throw new Error('Engine retention TAR effects are not registered');
-  }
   return effects.tar.transaction((transaction) =>
     mapMaybePromise(
       transaction.loadCandidates(selection),
@@ -423,35 +403,11 @@ function executeEngineRetentionTarCleanup(
   );
 }
 
-export function executeSyncEngineRetentionTarCleanup(
-  effects: SyncEngineRetentionPersistenceEffects,
-  selection: EngineRetentionSelection,
-): number {
-  return assertSyncEngineRetentionResult(
-    executeEngineRetentionTarCleanup({ effects }, selection),
-  );
-}
-
-export function executeAsyncEngineRetentionTarCleanup(
-  effects: AsyncEngineRetentionPersistenceEffects,
-  selection: EngineRetentionSelection,
-): Promise<number> {
-  return Promise.resolve(
-    executeEngineRetentionTarCleanup({ effects }, selection),
-  );
-}
-
 function executeEngineRetentionSyncCleanup(
   adapter: SyncEngineRetentionAdapter | AsyncEngineRetentionAdapter,
   selection: EngineRetentionSelection,
 ): EngineRetentionDeletedCount {
-  if (!('effects' in adapter)) {
-    return adapter.deleteExpiredSyncRecords(selection);
-  }
   const effects = resolveEngineRetentionEffects(adapter.effects);
-  if (effects.sync === undefined) {
-    throw new Error('Engine retention Sync effects are not registered');
-  }
   return effects.sync.transaction((transaction) =>
     mapMaybePromise(
       transaction.loadSnapshotCandidates(selection),
@@ -478,24 +434,6 @@ function executeEngineRetentionSyncCleanup(
         );
       },
     ),
-  );
-}
-
-export function executeSyncEngineRetentionSyncCleanup(
-  effects: SyncEngineRetentionPersistenceEffects,
-  selection: EngineRetentionSelection,
-): number {
-  return assertSyncEngineRetentionResult(
-    executeEngineRetentionSyncCleanup({ effects }, selection),
-  );
-}
-
-export function executeAsyncEngineRetentionSyncCleanup(
-  effects: AsyncEngineRetentionPersistenceEffects,
-  selection: EngineRetentionSelection,
-): Promise<number> {
-  return Promise.resolve(
-    executeEngineRetentionSyncCleanup({ effects }, selection),
   );
 }
 

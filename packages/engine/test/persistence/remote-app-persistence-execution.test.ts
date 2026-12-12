@@ -5,8 +5,7 @@ import type {
   RemoteAppPersistenceExecutionHost,
 } from '../../src/persistence/remote-app-persistence-execution-contract.js';
 import {
-  executeAsyncEngineRetentionTarCleanup,
-  executeAsyncEngineRetentionSyncCleanup,
+  createAsyncEngineRetention,
 } from '../../src/persistence/engine-retention.js';
 import {
   selectRemoteAppPersistenceExecution,
@@ -77,10 +76,13 @@ describe('MySQL APP persistence statement adaptation', () => {
     };
     const execution = selectRemoteAppPersistenceExecution(dialect);
 
-    await executeAsyncEngineRetentionSyncCleanup(
-      execution.retentionEffects(host),
-      { cutoffAt: '2026-01-01T02:03:04.005Z' },
-    );
+    await createAsyncEngineRetention({
+      effects: execution.retentionEffects(host),
+    }).cleanupSync({
+      tarRetentionDays: 30,
+      syncRetentionDays: 30,
+      referenceTime: '2026-01-31T02:03:04.005Z',
+    });
 
     const cleanupQueries = execute.mock.calls.filter(([sql]) =>
       String(sql).includes('AS expired')
@@ -152,10 +154,13 @@ describe.each([
           transaction: (operation) => operation(database),
         };
 
-        await expect(executeAsyncEngineRetentionTarCleanup(
-          execution.retentionEffects(host),
-          { cutoffAt: '2026-01-01T02:03:04.005Z' },
-        )).resolves.toBe(1);
+        await expect(createAsyncEngineRetention({
+          effects: execution.retentionEffects(host),
+        }).cleanupTar({
+          tarRetentionDays: 30,
+          syncRetentionDays: 30,
+          referenceTime: '2026-01-31T02:03:04.005Z',
+        })).resolves.toBe(1);
 
         const candidateQuery = execute.mock.calls.find(([sql]) =>
           String(sql).includes('FROM triggers AS candidate')
@@ -257,10 +262,13 @@ describe.each([
           transaction: (operation) => operation(database),
         };
 
-        await expect(executeAsyncEngineRetentionSyncCleanup(
-          execution.retentionEffects(host),
-          { cutoffAt: '2026-01-01T00:00:00.000Z' },
-        )).resolves.toBe(4);
+        await expect(createAsyncEngineRetention({
+          effects: execution.retentionEffects(host),
+        }).cleanupSync({
+          tarRetentionDays: 30,
+          syncRetentionDays: 30,
+          referenceTime: '2026-01-31T00:00:00.000Z',
+        })).resolves.toBe(4);
 
         const deleteCalls = execute.mock.calls
           .map(([sql, parameters]) => ({

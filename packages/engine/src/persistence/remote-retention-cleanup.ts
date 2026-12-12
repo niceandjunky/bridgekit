@@ -6,7 +6,9 @@ import type {
 export type RemoteTarRetentionDeleteOperation =
   | 'results'
   | 'delivery-attempts'
-  | 'actions';
+  | 'actions'
+  | 'completed-sync-runs'
+  | 'triggers';
 
 type Execute = <Row extends Record<string, unknown>>(
   database: AsyncEntityPersistenceDatabase,
@@ -40,10 +42,21 @@ export async function deleteRemoteTarRetentionRows(
           WHERE transaction_id IN (${parameters})
         )
       `;
-    } else {
+    } else if (operation === 'actions') {
       sql = `
         DELETE FROM actions
         WHERE transaction_id IN (${parameters})
+      `;
+    } else if (operation === 'completed-sync-runs') {
+      sql = `
+        DELETE FROM sync_runs
+        WHERE trigger_id IN (${parameters})
+          AND completed_at IS NOT NULL
+      `;
+    } else {
+      sql = `
+        DELETE FROM triggers
+        WHERE id IN (${parameters})
       `;
     }
     deleted += (await execute(database, sql, batch)).affectedRows;

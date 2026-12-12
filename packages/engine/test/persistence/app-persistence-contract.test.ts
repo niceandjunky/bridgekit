@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
-import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
   initializeDatabase,
@@ -40,7 +39,6 @@ import {
   getSyncEngineIdentityState,
 } from '../../src/persistence/engine-identity-state.js';
 import {
-  createAsyncEngineRetention,
   getAsyncEngineRetention,
   getSyncEngineRetention,
 } from '../../src/persistence/engine-retention.js';
@@ -175,20 +173,6 @@ describe('dialect-neutral APP Persistence contract boundary', () => {
       }
     });
 
-  it('assimilates cross-realm asynchronous retention results', async () => {
-    const retention = createAsyncEngineRetention({
-      deleteExpiredSyncRecords: () => runInNewContext('Promise.resolve(3)'),
-      deleteExpiredRecords: () => runInNewContext('Promise.resolve(4)'),
-    });
-
-    await expect(retention.cleanup({
-      tarRetentionDays: 30,
-      syncRetentionDays: 7,
-    })).resolves.toEqual({
-      tarRecordsDeleted: 4,
-      syncRecordsDeleted: 3,
-    });
-  });
 });
 
 describe('APP Persistence composition', () => {
@@ -939,104 +923,7 @@ describe.each(['mysql', 'mariadb'] as const)(
       await persistence.close();
     });
 
-    it('cleans expired TAR and Sync records', async () => {
-      const execute = vi.fn<
-        AsyncAppPersistenceSession['execute']
-      >(async (sql) => {
-        const statement = String(sql);
-        if (
-          statement.includes('information_schema.tables') &&
-          statement.includes("table_name = 'desired_projections'")
-        ) {
-          return { rows: [{ table_exists: 0 }], affectedRows: 0 };
-        }
-        if (statement.includes('FROM desired_projections')) {
-          throw new Error('fixture has no desired_projections table');
-        }
-        if (
-          statement.includes('FROM triggers AS candidate')
-          && statement.includes('hasSnapshot')
-        ) {
-          return {
-            rows: [{
-              id: 'expired-trigger',
-              expired: 1,
-              hasPendingDelivery: 0,
-              hasActiveRun: 0,
-              hasSnapshot: 0,
-              hasBootstrapEvidence: 0,
-              hasFailedBootstrap: 0,
-            }],
-            affectedRows: 0,
-          };
-        }
-        if (
-          statement.includes('FROM polling_runs AS candidate')
-          && statement.includes('hasNewerSuccessfulSnapshot')
-        ) {
-          return {
-            rows: [{
-              id: 'expired-polling-run',
-              expired: 1,
-              isRunning: 0,
-              hasNewerSuccessfulSnapshot: 1,
-              hasPendingDelivery: 0,
-              hasActiveRun: 0,
-              hasOpenReview: 0,
-              hasBootstrapEvidence: 0,
-              hasFailedBootstrap: 0,
-              hasOpenBootstrapReview: 0,
-              hasActiveSchedule: 0,
-              hasDesiredProjectionReference: 0,
-            }],
-            affectedRows: 0,
-          };
-        }
-        if (
-          statement.includes('FROM sync_runs AS candidate')
-          && statement.includes('hasBootstrapEvidence')
-        ) {
-          return {
-            rows: [{
-              id: 'expired-sync-run',
-              expired: 1,
-              hasActiveSchedule: 0,
-              hasSnapshot: 0,
-              hasPendingDelivery: 0,
-              hasBootstrapEvidence: 0,
-              hasFailedBootstrap: 0,
-            }],
-            affectedRows: 0,
-          };
-        }
-        return {
-          rows: mysqlRows(sql),
-          affectedRows: statement.trimStart().startsWith('DELETE') ? 2 : 0,
-        };
-      });
-      const session: AsyncAppPersistenceSession = {
-        dialect: driver,
-        execute,
-        transaction: async (operation) => operation(session),
-        health: async () => ({ dialect: driver, healthy: true }),
-        close: vi.fn().mockResolvedValue(undefined),
-      };
-      const persistence = await openAsyncAppPersistence({
-        driver,
-        connection: `${driver}://bridgekit:secret@db/bridgekit`,
-        session,
-      });
 
-      const retention = getAsyncEngineRetention(persistence);
-      await expect(retention.cleanup({
-        tarRetentionDays: 30,
-        syncRetentionDays: 30,
-      })).resolves.toEqual({
-        tarRecordsDeleted: 2,
-        syncRecordsDeleted: 6,
-      });
-      await persistence.close();
-    });
   },
 );
 

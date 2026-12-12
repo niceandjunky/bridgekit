@@ -42,7 +42,6 @@ import {
   type EngineMappingState,
 } from './engine-identity-state.js';
 import {
-  executeAsyncEngineRetentionTarCleanup,
   type AsyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
 import {
@@ -643,13 +642,6 @@ export function createMysqlAppPersistenceExecution(
         input.desireGeneration,
       ]);
     },
-
-    async deleteExpiredRecords(host, selection) {
-      return executeAsyncEngineRetentionTarCleanup(
-        createMysqlEngineRetentionPersistenceEffects(dialect, host),
-        selection,
-      );
-    },
   };
 }
 
@@ -770,16 +762,20 @@ function createMysqlEngineRetentionPersistenceEffects(
               mysqlExecute,
             ),
           deleteCompletedSyncRuns: async (triggerIds) =>
-            deleteMysqlRetentionIds(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
-              'sync_runs',
+              'completed-sync-runs',
+              mysqlRetentionPlaceholders,
+              mysqlExecute,
             ),
           deleteTriggers: async (triggerIds) =>
-            deleteMysqlRetentionIds(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
               'triggers',
+              mysqlRetentionPlaceholders,
+              mysqlExecute,
             ),
         })),
     },
@@ -797,31 +793,6 @@ function createMysqlEngineRetentionPersistenceEffects(
         mysqlExecute(database, sql, parameters),
     ),
   };
-}
-
-async function deleteMysqlRetentionIds(
-  ids: readonly string[],
-  database: AsyncEntityPersistenceDatabase,
-  table: 'sync_runs' | 'triggers',
-): Promise<number> {
-  let deleted = 0;
-  for (let offset = 0; offset < ids.length; offset += 500) {
-    const batch = ids.slice(offset, offset + 500);
-    const placeholders = batch.map(() => '?').join(', ');
-    if (table === 'sync_runs') {
-      await mysqlExecute(database, `
-        DELETE FROM sync_runs
-        WHERE trigger_id IN (${placeholders})
-          AND completed_at IS NOT NULL
-      `, batch);
-    } else {
-      deleted += (await mysqlExecute(database, `
-        DELETE FROM triggers
-        WHERE id IN (${placeholders})
-      `, batch)).affectedRows;
-    }
-  }
-  return deleted;
 }
 
 function mysqlRetentionPlaceholders(ids: readonly string[]): string {

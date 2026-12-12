@@ -39,10 +39,8 @@ import {
   registerAsyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
 import {
-  createEngineRetentionSelection,
-  executeAsyncEngineRetentionSyncCleanup,
+  getAsyncEngineRetention,
   registerAsyncEngineRetention,
-  type EngineRetentionSelection,
 } from './engine-retention.js';
 import {
   createRemoteAppPersistenceIdentityEffects,
@@ -250,33 +248,17 @@ abstract class RemotePersistenceOperations {
   }
 
   public deleteExpiredRecords(retentionDays: number): Promise<number> {
-    return this.deleteExpiredRecordsAtSelection(
-      createEngineRetentionSelection(retentionDays),
-    );
-  }
-
-  protected deleteExpiredRecordsAtSelection(
-    selection: EngineRetentionSelection,
-  ): Promise<number> {
-    return this.execution.deleteExpiredRecords(
-      this.executionHost,
-      selection,
-    );
+    return getAsyncEngineRetention(this).cleanupTar({
+      tarRetentionDays: retentionDays,
+      syncRetentionDays: retentionDays,
+    });
   }
 
   public deleteExpiredSyncRecords(retentionDays: number): Promise<number> {
-    return this.deleteExpiredSyncRecordsAtSelection(
-      createEngineRetentionSelection(retentionDays),
-    );
-  }
-
-  protected deleteExpiredSyncRecordsAtSelection(
-    selection: EngineRetentionSelection,
-  ): Promise<number> {
-    return executeAsyncEngineRetentionSyncCleanup(
-      this.execution.retentionEffects(this.executionHost),
-      selection,
-    );
+    return getAsyncEngineRetention(this).cleanupSync({
+      tarRetentionDays: retentionDays,
+      syncRetentionDays: retentionDays,
+    });
   }
 
   public getSyncObservability(): Promise<SyncObservability> {

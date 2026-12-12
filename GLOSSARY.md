@@ -203,7 +203,11 @@ An isolated worker-execution boundary for asynchronous Bridgekit work. Schedulin
 
 ### Data Retention and Cleanup
 
-The age policy governing how long authoritative Trigger history remains available. The maintenance contract is defined in the [runtime guide](./docs/technical/runtime.md#cleanup).
+Data Retention is the age-eligibility policy for authoritative TAR and Sync
+history. Cleanup removes age-eligible records, except that Engine Sync Lifecycle
+protected history remains ineligible while it represents current or active
+work. The maintenance contract is defined in the
+[runtime guide](./docs/technical/runtime.md#cleanup).
 
 ## Identity Concepts
 

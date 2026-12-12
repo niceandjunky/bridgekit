@@ -295,14 +295,20 @@ describe('Engine remaining persistence ownership', () => {
         ['archiveSupersededReconciliationMappings', [
           'selectEngineSupersededMappingIds',
         ]],
-        ['deleteExpiredRecordsAtSelection', [
-          'executeSyncEngineRetentionTarCleanup',
-        ]],
-        ['deleteExpiredSyncRecordsAtSelection', [
-          'executeSyncEngineRetentionSyncCleanup',
-        ]],
       ],
     );
+    for (const relativePath of [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/remote-app-persistence.ts',
+    ]) {
+      assertFunctionsDelegateEngineRetention(
+        relativePath,
+        [
+          ['deleteExpiredRecords', 'cleanupTar'],
+          ['deleteExpiredSyncRecords', 'cleanupSync'],
+        ],
+      );
+    }
     assertFunctionCalls(
       'src/persistence/remote-sync-persistence.ts',
       [
@@ -314,33 +320,35 @@ describe('Engine remaining persistence ownership', () => {
         ['bootstrapRequired', ['engineSyncBootstrapRequired']],
       ],
     );
-    assertFunctionCalls(
-      'src/persistence/remote-app-persistence.ts',
-      [
-        ['deleteExpiredSyncRecordsAtSelection', [
-          'executeAsyncEngineRetentionSyncCleanup',
-        ]],
-      ],
-    );
     for (const adapter of [
       'src/persistence/mysql-app-persistence-execution.ts',
       'src/persistence/postgres-app-persistence-execution.ts',
     ]) {
-      assertFunctionCalls(
-        adapter,
-        [
-          ['deleteExpiredRecords', [
-            'executeAsyncEngineRetentionTarCleanup',
-          ]],
-        ],
-      );
       const source = readFileSync(
         path.join(packageRoot, adapter),
         'utf8',
       );
+      expect(source).not.toMatch(/\bdeleteExpiredRecords\s*[:(]/u);
       expect(source).not.toContain('executeEngineMappingReplacement(');
       expect(source).not.toContain('executeEngineMappingArchival(');
     }
+    const remoteExecutionContract = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/remote-app-persistence-execution-contract.ts',
+    ), 'utf8');
+    expect(remoteExecutionContract).not.toMatch(
+      /\bdeleteExpiredRecords\s*\(/u,
+    );
+    const retentionSource = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-retention.ts',
+    ), 'utf8');
+    expect(retentionSource).not.toContain(
+      'EngineRetentionLegacyAdapter',
+    );
+    expect(retentionSource).not.toMatch(
+      /if \(!\('effects' in adapter\)\)/u,
+    );
   });
 
   it('contracts superseded Sync lifecycle compatibility paths', () => {
@@ -555,6 +563,87 @@ function assertFunctionCalls(
       `${relativePath} ${functionName} must call ` +
         `${requiredCalls.join(' and ')}`,
     ).toBe(true);
+  }
+}
+
+function assertFunctionsDelegateEngineRetention(
+  relativePath: string,
+  expectations: readonly [
+    functionName: string,
+    operationName: string,
+  ][],
+): void {
+  const file = path.join(packageRoot, relativePath);
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const registeredRetentionLookups = new Set<string>();
+  for (const statement of source.statements) {
+    if (
+      !ts.isImportDeclaration(statement)
+      || !ts.isStringLiteral(statement.moduleSpecifier)
+      || statement.moduleSpecifier.text !== './engine-retention.js'
+      || statement.importClause?.namedBindings === undefined
+      || !ts.isNamedImports(statement.importClause.namedBindings)
+    ) {
+      continue;
+    }
+    for (const binding of statement.importClause.namedBindings.elements) {
+      const importedName = binding.propertyName?.text ?? binding.name.text;
+      if (/^get(?:Sync|Async)EngineRetention$/u.test(importedName)) {
+        registeredRetentionLookups.add(binding.name.text);
+      }
+    }
+  }
+  expect(
+    registeredRetentionLookups.size,
+    `${relativePath} must import registered Engine Retention access`,
+  ).toBeGreaterThan(0);
+  for (const [functionName, operationName] of expectations) {
+    const matches: Array<ts.FunctionDeclaration | ts.MethodDeclaration> = [];
+    const visit = (node: ts.Node): void => {
+      if (
+        functionLikeName(node) === functionName
+        && (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node))
+      ) {
+        matches.push(node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(
+      matches.length,
+      `${relativePath} must declare ${functionName}`,
+    ).toBeGreaterThan(0);
+    for (const match of matches) {
+      const statements = match.body?.statements;
+      expect(
+        statements?.length,
+        `${relativePath} ${functionName} must contain no local policy`,
+      ).toBe(1);
+      expect(
+        statements !== undefined
+          && ts.isReturnStatement(statements[0]!)
+          && statements[0].expression !== undefined
+          && ts.isCallExpression(statements[0].expression)
+          && ts.isPropertyAccessExpression(statements[0].expression.expression)
+          && statements[0].expression.expression.name.text === operationName
+          && ts.isCallExpression(
+            statements[0].expression.expression.expression,
+          )
+          && ts.isIdentifier(
+            statements[0].expression.expression.expression.expression,
+          )
+          && registeredRetentionLookups.has(
+            statements[0].expression.expression.expression.expression.text,
+          ),
+        `${relativePath} ${functionName} must delegate to ${operationName}`,
+      ).toBe(true);
+    }
   }
 }
 
