@@ -30,6 +30,9 @@ import {
   deleteExpiredRemoteSyncRecords,
 } from './remote-sync-cleanup.js';
 import {
+  deleteRemoteTarRetentionRows,
+} from './remote-retention-cleanup.js';
+import {
   resolveMysqlRemoteSyncStatement,
 } from './mysql-sync-persistence-statements.js';
 import {
@@ -774,22 +777,28 @@ function createMysqlEngineRetentionPersistenceEffects(
             return candidates;
           },
           deleteResults: async (triggerIds) =>
-            deleteMysqlTarRetentionRows(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
               'results',
+              mysqlRetentionPlaceholders,
+              mysqlExecute,
             ),
           deleteDeliveryAttempts: async (triggerIds) =>
-            deleteMysqlTarRetentionRows(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
               'delivery-attempts',
+              mysqlRetentionPlaceholders,
+              mysqlExecute,
             ),
           deleteActions: async (triggerIds) =>
-            deleteMysqlTarRetentionRows(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
               'actions',
+              mysqlRetentionPlaceholders,
+              mysqlExecute,
             ),
           deleteCompletedSyncRuns: async (triggerIds) =>
             deleteMysqlRetentionIds(
@@ -846,39 +855,8 @@ async function deleteMysqlRetentionIds(
   return deleted;
 }
 
-async function deleteMysqlTarRetentionRows(
-  ids: readonly string[],
-  database: AsyncEntityPersistenceDatabase,
-  operation: 'results' | 'delivery-attempts' | 'actions',
-): Promise<number> {
-  let deleted = 0;
-  for (let offset = 0; offset < ids.length; offset += 500) {
-    const batch = ids.slice(offset, offset + 500);
-    const placeholders = batch.map(() => '?').join(', ');
-    let sql: string;
-    if (operation === 'results') {
-      sql = `
-        DELETE FROM results
-        WHERE transaction_id IN (${placeholders})
-      `;
-    } else if (operation === 'delivery-attempts') {
-      sql = `
-        DELETE FROM action_delivery_attempts
-        WHERE action_id IN (
-          SELECT id
-          FROM actions
-          WHERE transaction_id IN (${placeholders})
-        )
-      `;
-    } else {
-      sql = `
-        DELETE FROM actions
-        WHERE transaction_id IN (${placeholders})
-      `;
-    }
-    deleted += (await mysqlExecute(database, sql, batch)).affectedRows;
-  }
-  return deleted;
+function mysqlRetentionPlaceholders(ids: readonly string[]): string {
+  return ids.map(() => '?').join(', ');
 }
 
 function executeMysqlSyncStatementEffect<

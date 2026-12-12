@@ -338,7 +338,7 @@ describe('registered Engine Retention persistence contract', () => {
           systemId,
           entityId,
           '2001-01-24T00:00:00.000Z',
-          '2001-01-24T00:01:00.000Z',
+          '2001-01-24T00:00:00.000Z',
         ]);
 
         await expect(retention.cleanup({

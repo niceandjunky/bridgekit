@@ -30,6 +30,9 @@ import {
   deleteExpiredRemoteSyncRecords,
 } from './remote-sync-cleanup.js';
 import {
+  deleteRemoteTarRetentionRows,
+} from './remote-retention-cleanup.js';
+import {
   resolveRemoteSyncStatement,
 } from './remote-sync-persistence-statements.js';
 import {
@@ -685,22 +688,28 @@ function createPostgresEngineRetentionPersistenceEffects(
             return candidates;
           },
           deleteResults: async (triggerIds) =>
-            deletePostgresTarRetentionRows(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
               'results',
+              postgresRetentionPlaceholders,
+              databaseOperation,
             ),
           deleteDeliveryAttempts: async (triggerIds) =>
-            deletePostgresTarRetentionRows(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
               'delivery-attempts',
+              postgresRetentionPlaceholders,
+              databaseOperation,
             ),
           deleteActions: async (triggerIds) =>
-            deletePostgresTarRetentionRows(
+            deleteRemoteTarRetentionRows(
               triggerIds,
               database,
               'actions',
+              postgresRetentionPlaceholders,
+              databaseOperation,
             ),
           deleteCompletedSyncRuns: async (triggerIds) =>
             deletePostgresRetentionIds(
@@ -762,41 +771,16 @@ async function deletePostgresRetentionIds(
   return deleted;
 }
 
-async function deletePostgresTarRetentionRows(
-  ids: readonly string[],
+function postgresRetentionPlaceholders(ids: readonly string[]): string {
+  return ids.map((_id, index) => `$${index + 1}`).join(', ');
+}
+
+function databaseOperation<Row extends Record<string, unknown>>(
   database: AsyncEntityPersistenceDatabase,
-  operation: 'results' | 'delivery-attempts' | 'actions',
-): Promise<number> {
-  let deleted = 0;
-  for (let offset = 0; offset < ids.length; offset += 500) {
-    const batch = ids.slice(offset, offset + 500);
-    const placeholders = batch.map(
-      (_id, index) => `$${index + 1}`,
-    ).join(', ');
-    let sql: string;
-    if (operation === 'results') {
-      sql = `
-        DELETE FROM results
-        WHERE transaction_id IN (${placeholders})
-      `;
-    } else if (operation === 'delivery-attempts') {
-      sql = `
-        DELETE FROM action_delivery_attempts
-        WHERE action_id IN (
-          SELECT id
-          FROM actions
-          WHERE transaction_id IN (${placeholders})
-        )
-      `;
-    } else {
-      sql = `
-        DELETE FROM actions
-        WHERE transaction_id IN (${placeholders})
-      `;
-    }
-    deleted += (await database.execute(sql, batch)).affectedRows;
-  }
-  return deleted;
+  sql: string,
+  parameters: readonly unknown[] = [],
+): Promise<{ rows: Row[]; affectedRows: number }> {
+  return database.execute<Row>(sql, parameters);
 }
 
 const postgresEntityPersistenceMigrationOperations =
