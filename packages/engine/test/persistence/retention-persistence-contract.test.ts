@@ -255,6 +255,97 @@ describe('registered Engine Retention persistence contract', () => {
       expect(deletedRuns).toEqual([['run-delete']]);
     });
 
+  it('classifies normalized TAR lifecycle facts in Engine Retention',
+    async () => {
+      const deletedTriggers: string[][] = [];
+      const retention = createAsyncEngineRetention({
+        effects: {
+          mode: 'async',
+          tar: {
+            transaction: async (operation) => operation({
+              loadCandidates: async () => [{
+                id: 'tar-delete',
+                expired: true,
+                hasPendingDelivery: false,
+                hasActiveRun: false,
+                hasSnapshot: false,
+                hasBootstrapEvidence: false,
+              }, {
+                id: 'tar-pending-delivery',
+                expired: true,
+                hasPendingDelivery: true,
+                hasActiveRun: false,
+                hasSnapshot: false,
+                hasBootstrapEvidence: false,
+              }, {
+                id: 'tar-active-run',
+                expired: true,
+                hasPendingDelivery: false,
+                hasActiveRun: true,
+                hasSnapshot: false,
+                hasBootstrapEvidence: false,
+              }, {
+                id: 'tar-retained-snapshot',
+                expired: true,
+                hasPendingDelivery: false,
+                hasActiveRun: false,
+                hasSnapshot: true,
+                hasBootstrapEvidence: false,
+              }, {
+                id: 'tar-recoverable-failure',
+                expired: true,
+                hasPendingDelivery: false,
+                hasActiveRun: false,
+                hasSnapshot: false,
+                hasBootstrapEvidence: true,
+                hasFailedBootstrap: true,
+              }, {
+                id: 'tar-active-review',
+                expired: true,
+                hasPendingDelivery: false,
+                hasActiveRun: false,
+                hasSnapshot: false,
+                hasBootstrapEvidence: true,
+                hasActiveBootstrapReview: true,
+              }, {
+                id: 'tar-activating-bootstrap',
+                expired: true,
+                hasPendingDelivery: false,
+                hasActiveRun: false,
+                hasSnapshot: false,
+                hasBootstrapEvidence: true,
+              }, {
+                id: 'tar-successful-bootstrap',
+                expired: true,
+                hasPendingDelivery: false,
+                hasActiveRun: false,
+                hasSnapshot: false,
+                hasBootstrapEvidence: true,
+                hasSuccessfulBootstrap: true,
+              }],
+              deleteResults: async () => 0,
+              deleteDeliveryAttempts: async () => 0,
+              deleteActions: async () => 0,
+              deleteCompletedSyncRuns: async () => 0,
+              deleteTriggers: async (ids) => {
+                deletedTriggers.push([...ids]);
+                return ids.length;
+              },
+            }),
+          },
+          sync: {
+            transaction: async () => 0,
+          },
+        },
+      });
+
+      await expect(retention.cleanupTar({
+        tarRetentionDays: 30,
+        syncRetentionDays: 7,
+      })).resolves.toBe(1);
+      expect(deletedTriggers).toEqual([['tar-delete']]);
+    });
+
   it('propagates deletion failures instead of returning successful accounting',
     async () => {
       const committed: string[] = [];
@@ -441,10 +532,32 @@ describe('registered Engine Retention persistence contract', () => {
           INSERT INTO actions (
             id, transaction_id, action_index, target_system,
             transformed_payload, status
-          ) VALUES (?, ?, 0, 'contract-target', '{}', 'PENDING')
+          ) VALUES
+            (?, ?, 0, 'contract-target', '{}', 'SUCCESS'),
+            (?, ?, 0, 'contract-target', '{}', 'PENDING')
         `, [
+          `tar-expired-action-${suffix}`,
+          `tar-expired-${suffix}`,
           `tar-protected-action-${suffix}`,
           `tar-protected-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO results (
+            id, transaction_id, action_index, http_status,
+            response_payload, status
+          ) VALUES (?, ?, 0, 200, '{}', 'SUCCESS')
+        `, [
+          `tar-expired-result-${suffix}`,
+          `tar-expired-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO action_delivery_attempts (
+            id, action_id, attempt_number, phase, status, http_status,
+            response_payload
+          ) VALUES (?, ?, 1, 'DELIVERY', 'SUCCESS', 200, '{}')
+        `, [
+          `tar-expired-attempt-${suffix}`,
+          `tar-expired-action-${suffix}`,
         ]);
         await persistence.execute(`
           INSERT INTO polling_runs (
@@ -496,6 +609,19 @@ describe('registered Engine Retention persistence contract', () => {
         ])).resolves.toMatchObject({
           rows: [{ id: `sync-boundary-${suffix}` }],
         });
+        await expect(persistence.execute<{ count: number }>(`
+          SELECT
+            (SELECT COUNT(*) FROM results
+              WHERE transaction_id = ?) +
+            (SELECT COUNT(*) FROM action_delivery_attempts
+              WHERE action_id = ?) +
+            (SELECT COUNT(*) FROM actions
+              WHERE transaction_id = ?) AS count
+        `, [
+          `tar-expired-${suffix}`,
+          `tar-expired-action-${suffix}`,
+          `tar-expired-${suffix}`,
+        ])).resolves.toMatchObject({ rows: [{ count: 0 }] });
       } finally {
         await persistence.close();
       }
