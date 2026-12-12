@@ -41,6 +41,71 @@ describe('Engine TAR ownership', () => {
     );
     expect(persistenceContract).not.toContain('isDuplicate(');
     expect(persistenceContract).not.toContain('cacheEvent(');
+
+    const syncPersistenceContract = readFileSync(path.join(
+      packageRoot,
+      'src/contracts/sync-persistence.ts',
+    ), 'utf8');
+    expect(syncPersistenceContract).not.toContain(
+      'RECORD_SYNC_ACTION_SET',
+    );
+
+    const engineTar = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-tar.ts',
+    ), 'utf8');
+    expect(engineTar).not.toContain('recordProcessedActionSetTar');
+    expect(engineTar).not.toContain('ProcessedActionSetTarPersistence');
+  });
+
+  it('requires TAR lifecycle policy to survive adapter deletion', () => {
+    const engineTar = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-tar.ts',
+    ), 'utf8');
+    const sharedPolicy = [
+      /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED/u,
+      /MAPPING_PERSISTENCE: retry was interrupted/u,
+      /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED: /u,
+      /WORKER: FAILED/u,
+      /PROCESSING_ATTEMPTS_EXHAUSTED/u,
+    ];
+
+    for (const policy of sharedPolicy) {
+      expect(engineTar).toMatch(policy);
+    }
+
+    const dialectEffects = [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-tar-repository.ts',
+      'src/persistence/mysql-app-persistence-execution.ts',
+      'src/persistence/postgres-app-persistence-execution.ts',
+    ];
+    for (const relativePath of dialectEffects) {
+      const source = readFileSync(
+        path.join(packageRoot, relativePath),
+        'utf8',
+      );
+      for (const policy of sharedPolicy) {
+        expect(source, relativePath).not.toMatch(policy);
+      }
+    }
+
+    for (const relativePath of [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/remote-app-persistence.ts',
+    ]) {
+      const source = readFileSync(
+        path.join(packageRoot, relativePath),
+        'utf8',
+      );
+      expect(source, relativePath).toContain(
+        'createEngineTarPersistenceEffects',
+      );
+      expect(source, relativePath).not.toMatch(
+        /recordProcessedActionSetTar/u,
+      );
+    }
   });
 
   it('prevents callers from composing the TAR lifecycle from storage primitives', () => {

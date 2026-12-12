@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   initializeDatabase,
@@ -24,30 +22,6 @@ import {
 } from '../support/live-app-database.js';
 
 describe('Engine TAR persistence contract', () => {
-  it('removes superseded TAR operation paths after semantic migration', () => {
-    const sources = [
-      'src/contracts/sync-persistence.ts',
-      'src/persistence/engine-tar.ts',
-      'src/persistence/app-persistence-contract.ts',
-      'src/persistence/sqlite-app-persistence.ts',
-      'src/persistence/remote-app-persistence-execution-contract.ts',
-      'src/persistence/mysql-app-persistence-execution.ts',
-      'src/persistence/postgres-app-persistence-execution.ts',
-    ].map((relativePath) =>
-      readFileSync(
-        fileURLToPath(
-          new URL(`../../${relativePath}`, import.meta.url),
-        ),
-        'utf8',
-      ));
-
-    for (const source of sources) {
-      expect(source).not.toContain('RECORD_SYNC_ACTION_SET');
-      expect(source).not.toContain('recordProcessedActionSetTar');
-      expect(source).not.toContain('ProcessedActionSetTarPersistence');
-    }
-  });
-
   it.each(allAppDatabaseCases())(
     'atomically accepts and deduplicates webhooks on $driver',
     async (testCase) => {
