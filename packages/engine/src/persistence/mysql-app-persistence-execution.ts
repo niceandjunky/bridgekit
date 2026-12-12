@@ -773,9 +773,24 @@ function createMysqlEngineRetentionPersistenceEffects(
         }));
             return candidates;
           },
-          deleteResults: async () => 0,
-          deleteDeliveryAttempts: async () => 0,
-          deleteActions: async () => 0,
+          deleteResults: async (triggerIds) =>
+            deleteMysqlTarRetentionRows(
+              triggerIds,
+              database,
+              'results',
+            ),
+          deleteDeliveryAttempts: async (triggerIds) =>
+            deleteMysqlTarRetentionRows(
+              triggerIds,
+              database,
+              'delivery-attempts',
+            ),
+          deleteActions: async (triggerIds) =>
+            deleteMysqlTarRetentionRows(
+              triggerIds,
+              database,
+              'actions',
+            ),
           deleteCompletedSyncRuns: async (triggerIds) =>
             deleteMysqlRetentionIds(
               triggerIds,
@@ -827,6 +842,41 @@ async function deleteMysqlRetentionIds(
         WHERE id IN (${placeholders})
       `, batch)).affectedRows;
     }
+  }
+  return deleted;
+}
+
+async function deleteMysqlTarRetentionRows(
+  ids: readonly string[],
+  database: AsyncEntityPersistenceDatabase,
+  operation: 'results' | 'delivery-attempts' | 'actions',
+): Promise<number> {
+  let deleted = 0;
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const batch = ids.slice(offset, offset + 500);
+    const placeholders = batch.map(() => '?').join(', ');
+    let sql: string;
+    if (operation === 'results') {
+      sql = `
+        DELETE FROM results
+        WHERE transaction_id IN (${placeholders})
+      `;
+    } else if (operation === 'delivery-attempts') {
+      sql = `
+        DELETE FROM action_delivery_attempts
+        WHERE action_id IN (
+          SELECT id
+          FROM actions
+          WHERE transaction_id IN (${placeholders})
+        )
+      `;
+    } else {
+      sql = `
+        DELETE FROM actions
+        WHERE transaction_id IN (${placeholders})
+      `;
+    }
+    deleted += (await mysqlExecute(database, sql, batch)).affectedRows;
   }
   return deleted;
 }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -11,6 +12,10 @@ import {
   type EngineRetentionPolicy,
   type SyncEngineRetentionPersistenceEffects,
 } from '../../src/persistence/engine-retention.js';
+import {
+  allAppDatabaseCases,
+  openTestAppPersistence,
+} from '../support/live-app-database.js';
 
 describe('registered Engine Retention persistence contract', () => {
   it('executes registered synchronous semantic effects without a Promise',
@@ -265,6 +270,117 @@ describe('registered Engine Retention persistence contract', () => {
       expect(deleteExpiredSyncRecords).toHaveBeenCalledOnce();
       expect(deleteExpiredRecords).toHaveBeenCalledOnce();
     });
+
+  it.each(allAppDatabaseCases())(
+    'uses one reference time and distinct persisted policies on $driver',
+    async (testCase) => {
+      const suffix = randomUUID();
+      const entityId = `retention-contract-entity-${suffix}`;
+      const systemId = `retention-contract-system-${suffix}`;
+      const persistence = await openTestAppPersistence(testCase);
+      const retention = getAsyncEngineRetention(persistence);
+
+      try {
+        await persistence.execute(
+          'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+          [entityId, entityId, '{}'],
+        );
+        await persistence.execute(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+          [systemId, systemId, 'contract'],
+        );
+        await persistence.execute(`
+          INSERT INTO triggers (
+            id, source_system, event_type, source_id, raw_payload, created_at
+          ) VALUES
+            (?, ?, ?, ?, '{}', ?),
+            (?, ?, ?, ?, '{}', ?),
+            (?, ?, ?, ?, '{}', ?)
+        `, [
+          `tar-expired-${suffix}`,
+          'contract-source',
+          'contract.expired',
+          `tar-expired-source-${suffix}`,
+          '2000-12-31T23:59:59.999Z',
+          `tar-boundary-${suffix}`,
+          'contract-source',
+          'contract.boundary',
+          `tar-boundary-source-${suffix}`,
+          '2001-01-01T00:00:00.000Z',
+          `tar-protected-${suffix}`,
+          'contract-source',
+          'contract.protected',
+          `tar-protected-source-${suffix}`,
+          '2000-12-30T00:00:00.000Z',
+        ]);
+        await persistence.execute(`
+          INSERT INTO actions (
+            id, transaction_id, action_index, target_system,
+            transformed_payload, status
+          ) VALUES (?, ?, 0, 'contract-target', '{}', 'PENDING')
+        `, [
+          `tar-protected-action-${suffix}`,
+          `tar-protected-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, started_at, completed_at, status
+          ) VALUES
+            (?, ?, ?, ?, ?, 'SUCCESS'),
+            (?, ?, ?, ?, ?, 'SUCCESS')
+        `, [
+          `sync-expired-${suffix}`,
+          systemId,
+          entityId,
+          '2001-01-23T00:00:00.000Z',
+          '2001-01-23T00:01:00.000Z',
+          `sync-boundary-${suffix}`,
+          systemId,
+          entityId,
+          '2001-01-24T00:00:00.000Z',
+          '2001-01-24T00:01:00.000Z',
+        ]);
+
+        await expect(retention.cleanup({
+          tarRetentionDays: 30,
+          syncRetentionDays: 7,
+          referenceTime: '2001-01-31T00:00:00.000Z',
+        })).resolves.toEqual({
+          tarRecordsDeleted: 1,
+          syncRecordsDeleted: 1,
+        });
+
+        await expect(persistence.execute<{ id: string }>(`
+          SELECT id
+          FROM triggers
+          WHERE id IN (?, ?, ?)
+          ORDER BY id
+        `, [
+          `tar-boundary-${suffix}`,
+          `tar-expired-${suffix}`,
+          `tar-protected-${suffix}`,
+        ])).resolves.toMatchObject({
+          rows: [
+            { id: `tar-boundary-${suffix}` },
+            { id: `tar-protected-${suffix}` },
+          ],
+        });
+        await expect(persistence.execute<{ id: string }>(`
+          SELECT id
+          FROM polling_runs
+          WHERE id IN (?, ?)
+          ORDER BY id
+        `, [
+          `sync-boundary-${suffix}`,
+          `sync-expired-${suffix}`,
+        ])).resolves.toMatchObject({
+          rows: [{ id: `sync-boundary-${suffix}` }],
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
 });
 
 function createEffects(input: {
