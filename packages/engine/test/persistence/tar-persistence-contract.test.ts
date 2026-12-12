@@ -59,27 +59,20 @@ describe('Engine TAR persistence contract', () => {
       const sourceId = randomUUID();
 
       try {
-        const outcomes = await Promise.all([
-          tar.acceptWebhook({
+        const outcomes = await Promise.all(
+          [1, 2, 3, 4].map((competitor) => tar.acceptWebhook({
             transactionId: randomUUID(),
             sourceSystem: 'contract-source',
             eventType: 'contract.created',
             sourceId,
-            rawPayload: { competitor: 1 },
-          }),
-          tar.acceptWebhook({
-            transactionId: randomUUID(),
-            sourceSystem: 'contract-source',
-            eventType: 'contract.created',
-            sourceId,
-            rawPayload: { competitor: 2 },
-          }),
-        ]);
+            rawPayload: { competitor },
+          })),
+        );
 
         expect(outcomes.filter(({ outcome }) => outcome === 'ACCEPTED'))
           .toHaveLength(1);
         expect(outcomes.filter(({ outcome }) => outcome === 'DUPLICATE'))
-          .toHaveLength(1);
+          .toHaveLength(3);
         await expect(tar.claimTriggers({
           staleBefore: '1970-01-01T00:00:00.000Z',
           limit: 10,

@@ -228,6 +228,11 @@ export type EngineTarPersistenceEffects =
     ): MaybePromise<boolean>;
   };
 
+type WebhookAcceptancePersistenceEffects = Pick<
+  EngineTarPersistenceEffects,
+  'claimWebhookDeduplication' | 'logTrigger'
+>;
+
 export type EngineTarStorage = EngineTarPersistenceEffects;
 
 export function createEngineTarPersistenceEffects(
@@ -488,7 +493,7 @@ export function createAsyncEngineTar(
 }
 
 function acceptWebhook(
-  storage: EngineTarStorage,
+  storage: WebhookAcceptancePersistenceEffects,
   input: AcceptWebhookInput,
 ): MaybePromise<AcceptWebhookResult> {
   const expiresBefore = new Date(
