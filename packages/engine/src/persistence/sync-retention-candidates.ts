@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import {
-  engineSyncHistoryFact,
-} from './engine-sync-lifecycle.js';
 import type {
   EngineTarRetentionCandidate,
   EngineSyncRunRetentionCandidate,
@@ -17,26 +14,26 @@ export function normalizeTarRetentionCandidate(
 ): EngineTarRetentionCandidate {
   return {
     id: candidate.id,
-    expired: engineSyncHistoryFact(candidate, 'expired'),
-    hasPendingDelivery: engineSyncHistoryFact(
+    expired: retentionCandidateFact(candidate, 'expired'),
+    hasPendingDelivery: retentionCandidateFact(
       candidate,
       'hasPendingDelivery',
     ),
-    hasActiveRun: engineSyncHistoryFact(candidate, 'hasActiveRun'),
-    hasSnapshot: engineSyncHistoryFact(candidate, 'hasSnapshot'),
-    hasBootstrapEvidence: engineSyncHistoryFact(
+    hasActiveRun: retentionCandidateFact(candidate, 'hasActiveRun'),
+    hasSnapshot: retentionCandidateFact(candidate, 'hasSnapshot'),
+    hasBootstrapEvidence: retentionCandidateFact(
       candidate,
       'hasBootstrapEvidence',
     ),
-    hasFailedBootstrap: engineSyncHistoryFact(
+    hasFailedBootstrap: retentionCandidateFact(
       candidate,
       'hasFailedBootstrap',
     ),
-    hasActiveBootstrapReview: engineSyncHistoryFact(
+    hasActiveBootstrapReview: retentionCandidateFact(
       candidate,
       'hasActiveBootstrapReview',
     ),
-    hasSuccessfulBootstrap: engineSyncHistoryFact(
+    hasSuccessfulBootstrap: retentionCandidateFact(
       candidate,
       'hasSuccessfulBootstrap',
     ),
@@ -48,43 +45,43 @@ export function normalizeSyncSnapshotRetentionCandidate(
 ): EngineSyncSnapshotRetentionCandidate {
   return {
     id: candidate.id,
-    expired: engineSyncHistoryFact(candidate, 'expired'),
-    hasNewerSuccessfulSnapshot: engineSyncHistoryFact(
+    expired: retentionCandidateFact(candidate, 'expired'),
+    hasNewerSuccessfulSnapshot: retentionCandidateFact(
       candidate,
       'hasNewerSuccessfulSnapshot',
     ),
-    isRunning: engineSyncHistoryFact(candidate, 'isRunning'),
-    hasPendingDelivery: engineSyncHistoryFact(
+    isRunning: retentionCandidateFact(candidate, 'isRunning'),
+    hasPendingDelivery: retentionCandidateFact(
       candidate,
       'hasPendingDelivery',
     ),
-    hasActiveRun: engineSyncHistoryFact(candidate, 'hasActiveRun'),
-    hasOpenReview: engineSyncHistoryFact(candidate, 'hasOpenReview'),
-    hasBootstrapEvidence: engineSyncHistoryFact(
+    hasActiveRun: retentionCandidateFact(candidate, 'hasActiveRun'),
+    hasOpenReview: retentionCandidateFact(candidate, 'hasOpenReview'),
+    hasBootstrapEvidence: retentionCandidateFact(
       candidate,
       'hasBootstrapEvidence',
     ),
-    hasFailedBootstrap: engineSyncHistoryFact(
+    hasFailedBootstrap: retentionCandidateFact(
       candidate,
       'hasFailedBootstrap',
     ),
-    hasActiveBootstrapReview: engineSyncHistoryFact(
+    hasActiveBootstrapReview: retentionCandidateFact(
       candidate,
       'hasActiveBootstrapReview',
     ),
-    hasSuccessfulBootstrap: engineSyncHistoryFact(
+    hasSuccessfulBootstrap: retentionCandidateFact(
       candidate,
       'hasSuccessfulBootstrap',
     ),
-    hasOpenBootstrapReview: engineSyncHistoryFact(
+    hasOpenBootstrapReview: retentionCandidateFact(
       candidate,
       'hasOpenBootstrapReview',
     ),
-    hasActiveSchedule: engineSyncHistoryFact(
+    hasActiveSchedule: retentionCandidateFact(
       candidate,
       'hasActiveSchedule',
     ),
-    hasDesiredProjectionReference: engineSyncHistoryFact(
+    hasDesiredProjectionReference: retentionCandidateFact(
       candidate,
       'hasDesiredProjectionReference',
     ),
@@ -96,31 +93,42 @@ export function normalizeSyncRunRetentionCandidate(
 ): EngineSyncRunRetentionCandidate {
   return {
     id: candidate.id,
-    expired: engineSyncHistoryFact(candidate, 'expired'),
-    hasActiveSchedule: engineSyncHistoryFact(
+    expired: retentionCandidateFact(candidate, 'expired'),
+    hasActiveSchedule: retentionCandidateFact(
       candidate,
       'hasActiveSchedule',
     ),
-    hasSnapshot: engineSyncHistoryFact(candidate, 'hasSnapshot'),
-    hasPendingDelivery: engineSyncHistoryFact(
+    hasSnapshot: retentionCandidateFact(candidate, 'hasSnapshot'),
+    hasPendingDelivery: retentionCandidateFact(
       candidate,
       'hasPendingDelivery',
     ),
-    hasBootstrapEvidence: engineSyncHistoryFact(
+    hasBootstrapEvidence: retentionCandidateFact(
       candidate,
       'hasBootstrapEvidence',
     ),
-    hasFailedBootstrap: engineSyncHistoryFact(
+    hasFailedBootstrap: retentionCandidateFact(
       candidate,
       'hasFailedBootstrap',
     ),
-    hasActiveBootstrapReview: engineSyncHistoryFact(
+    hasActiveBootstrapReview: retentionCandidateFact(
       candidate,
       'hasActiveBootstrapReview',
     ),
-    hasSuccessfulBootstrap: engineSyncHistoryFact(
+    hasSuccessfulBootstrap: retentionCandidateFact(
       candidate,
       'hasSuccessfulBootstrap',
     ),
   };
+}
+
+function retentionCandidateFact(
+  candidate: RetentionCandidateRow,
+  key: string,
+): unknown {
+  if (Object.hasOwn(candidate, key)) return candidate[key];
+  const normalizedKey = key.toLowerCase();
+  return Object.hasOwn(candidate, normalizedKey)
+    ? candidate[normalizedKey]
+    : undefined;
 }
