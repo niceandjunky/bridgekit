@@ -55,14 +55,26 @@ function insertReconciliationFixture(
   );
   database.prepare(`
     INSERT INTO polling_runs (
-      id, system_id, entity_id, completed_at, status
-    ) VALUES (?, ?, 'entity-employee', CURRENT_TIMESTAMP, 'SUCCESS')
-  `).run('fixture-hr-snapshot', 'system-hr');
+      id, system_id, entity_id, sync_run_id, completed_at, status
+    ) VALUES (
+      ?, ?, 'entity-employee', ?, CURRENT_TIMESTAMP, 'SUCCESS'
+    )
+  `).run(
+    'fixture-hr-snapshot',
+    'system-hr',
+    'fixture-hr-sync',
+  );
   database.prepare(`
     INSERT INTO polling_runs (
-      id, system_id, entity_id, completed_at, status
-    ) VALUES (?, ?, 'entity-employee', CURRENT_TIMESTAMP, 'SUCCESS')
-  `).run('fixture-learning-snapshot', 'system-learning');
+      id, system_id, entity_id, sync_run_id, completed_at, status
+    ) VALUES (
+      ?, ?, 'entity-employee', ?, CURRENT_TIMESTAMP, 'SUCCESS'
+    )
+  `).run(
+    'fixture-learning-snapshot',
+    'system-learning',
+    'fixture-learning-sync',
+  );
 }
 
 async function publishHrSnapshot(
@@ -140,6 +152,9 @@ function insertSyncLog(
   const pollingRunId = options.systemId === 'system-hr'
     ? 'fixture-hr-snapshot'
     : 'fixture-learning-snapshot';
+  const syncRunId = options.systemId === 'system-hr'
+    ? 'fixture-hr-sync'
+    : 'fixture-learning-sync';
   database.prepare(`
     DELETE FROM sync_logs
     WHERE polling_run_id = ? AND external_id = ?
@@ -168,10 +183,19 @@ function insertSyncLog(
     JSON.stringify(payload),
     JSON.stringify(payload),
     '{}',
-    options.syncRunId ?? `run-${options.id}`,
+    options.syncRunId ?? syncRunId,
     pollingRunId,
     options.createdAt ?? null,
   );
+  database.prepare(`
+    UPDATE polling_runs
+    SET record_count = (
+      SELECT COUNT(*)
+      FROM sync_logs
+      WHERE polling_run_id = ?
+    )
+    WHERE id = ?
+  `).run(pollingRunId, pollingRunId);
 }
 
 function createEmployeeReconciliationProcess(

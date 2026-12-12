@@ -194,6 +194,9 @@ import type {
   SyncEngineMappingPersistenceEffects,
 } from './engine-identity-state.js';
 import {
+  acquireEnginePolling,
+  assertEnginePersistedPollingEvidence,
+  assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
   assertEngineSyncBootstrapStart,
@@ -1445,69 +1448,50 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public async acquirePolling(
     input: AcquirePollingInput,
   ): Promise<SyncPersistencePollingResult> {
-    try {
-      if (!this.#database.open) {
-        throw new Error('APP database is unavailable');
-      }
-      const completed = this.getCompletedPollingRun(
-        input.system.id,
-        input.entity.id,
-        input.syncRunId,
-      );
-      if (completed !== undefined) {
-        return {
-          ...this.genericResult(
-            'COMPLETE_POLLING',
-            'POLLING_RUN',
-            completed.pollingRunId,
-            'SUCCESS',
-            { recordCount: completed.recordCount },
-          ),
-          recordCount: completed.recordCount,
-        };
-      }
-      this.ensurePollingEntities(input.system, input.entity);
-      this.#persistence.beginPollingRun(
-        input.pollingRunId,
-        input.system.id,
-        input.entity.id,
-      );
-      const records = await input.loadRecords();
-      if (records.length === 0 && input.allowEmptySnapshot !== true) {
-        throw new Error(input.emptySnapshotMessage);
-      }
-      const pollingRunId = this.#persistence.completePollingRun(
-        input.pollingRunId,
-        input.system.id,
-        input.entity.id,
-        input.syncRunId,
+    return acquireEnginePolling(input, {
+      getCompletedPollingRun: (systemId, entityId, syncRunId) =>
+        this.getCompletedPollingRun(systemId, entityId, syncRunId),
+      listPollingEvidence: (pollingRunId) => this.#database.prepare(`
+        SELECT
+          id, system_id, entity_id, external_id, sync_run_id, polling_run_id
+        FROM sync_logs
+        WHERE polling_run_id = ?
+      `).all(pollingRunId) as Array<{
+        id: string;
+        system_id: string;
+        entity_id: string;
+        external_id: string;
+        sync_run_id: string;
+        polling_run_id: string;
+      }>,
+      ensurePollingEntities: (system, entity) =>
+        this.ensurePollingEntities(system, entity),
+      beginPollingRun: (pollingRunId, systemId, entityId) =>
+        this.#persistence.beginPollingRun(
+          pollingRunId,
+          systemId,
+          entityId,
+        ),
+      completePollingRun: (
+        pollingRunId,
+        systemId,
+        entityId,
+        syncRunId,
         records,
-        input.preserveMappings === undefined
-          ? undefined
-          : { preserveMappings: input.preserveMappings },
-      );
-      return this.pollingResult('COMPLETE_POLLING', pollingRunId);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (this.#database.open) {
-        try {
-          this.#persistence.failPollingRun(
-            input.pollingRunId,
-            `${input.failureName}: ${message}`,
-          );
-        } catch (loggingError) {
-          const loggingMessage = loggingError instanceof Error
-            ? loggingError.message
-            : String(loggingError);
-          throw new Error(
-            `${input.failureName}: ${message}; ` +
-              `polling failure logging failed: ${loggingMessage}`,
-            { cause: loggingError },
-          );
-        }
-      }
-      throw new Error(`${input.failureName}: ${message}`, { cause: error });
-    }
+        options,
+      ) => this.#persistence.completePollingRun(
+        pollingRunId,
+        systemId,
+        entityId,
+        syncRunId,
+        records,
+        options,
+      ),
+      failPollingRun: (pollingRunId, message) =>
+        this.#persistence.failPollingRun(pollingRunId, message),
+      pollingResult: (kind, pollingRunId) =>
+        this.pollingResult(kind, pollingRunId),
+    });
   }
 
   public getLatestBootstrapRun(
@@ -2622,17 +2606,22 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     if (command.kind === 'BEGIN_RECONCILIATION') {
       const polling = command.pollingRunId === undefined
         ? this.#database.prepare(`
-            SELECT id, status
+            SELECT id, status, record_count, sync_run_id
             FROM polling_runs
             WHERE system_id = ?
               AND entity_id = ?
             ORDER BY started_at DESC, rowid DESC
             LIMIT 1
           `).get(command.sourceSystemId, command.entityId) as
-            | { id: string; status: string }
+            | {
+                id: string;
+                status: string;
+                record_count: number;
+                sync_run_id: string | null;
+              }
             | undefined
         : this.#database.prepare(`
-            SELECT id, status
+            SELECT id, status, record_count, sync_run_id
             FROM polling_runs
             WHERE id = ?
               AND sync_run_id = ?
@@ -2643,8 +2632,44 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             command.syncRunId,
             command.sourceSystemId,
             command.entityId,
-          ) as { id: string; status: string } | undefined;
-      if (polling?.status !== 'SUCCESS') {
+          ) as {
+            id: string;
+            status: string;
+            record_count: number;
+            sync_run_id: string | null;
+          } | undefined;
+      let pollingComplete = polling?.status === 'SUCCESS';
+      if (pollingComplete && polling !== undefined) {
+        try {
+          const persisted = this.#database.prepare(`
+            SELECT
+              id, system_id, entity_id, external_id, sync_run_id,
+              polling_run_id
+            FROM sync_logs
+            WHERE polling_run_id = ?
+          `).all(polling.id) as Array<{
+            id: string;
+            system_id: string;
+            entity_id: string;
+            external_id: string;
+            sync_run_id: string;
+            polling_run_id: string;
+          }>;
+          assertEnginePersistedPollingEvidence({
+            pollingRunId: polling.id,
+            systemId: command.sourceSystemId,
+            entityId: command.entityId,
+            syncRunId: polling.sync_run_id ?? '',
+            recordCount: polling.record_count,
+            persisted,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.#persistence.failPollingRun(polling.id, message);
+          pollingComplete = false;
+        }
+      }
+      if (!pollingComplete) {
         const message = 'Reconciliation requires a complete source snapshot';
         this.#database.transaction(() => {
           this.#persistence.beginReconciliationRun(
@@ -4996,12 +5021,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     options?: { preserveMappings?: boolean },
   ): string {
     const externalIds = records.map(({ externalId }) => externalId);
-    if (new Set(externalIds).size !== externalIds.length) {
-      const duplicate = externalIds.find(
-        (externalId, index) => externalIds.indexOf(externalId) !== index,
-      );
-      throw new Error(`Duplicate source external ID: ${duplicate}`);
-    }
     this.requirePollingRun(
       pollingRunId,
       systemId,
@@ -5064,6 +5083,27 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           sourceVersion?.value ?? null,
         );
       }
+      const persistedEvidence = this.database.prepare(`
+        SELECT
+          id, system_id, entity_id, external_id, sync_run_id, polling_run_id
+        FROM sync_logs
+        WHERE polling_run_id = ?
+      `).all(pollingRunId) as Array<{
+        id: string;
+        system_id: string;
+        entity_id: string;
+        external_id: string;
+        sync_run_id: string;
+        polling_run_id: string;
+      }>;
+      assertEnginePollingEvidence({
+        pollingRunId,
+        systemId,
+        entityId,
+        syncRunId,
+        records,
+        persisted: persistedEvidence,
+      });
       const publishedExternalIds = new Set(externalIds);
       const mappingExternalIdAliases = new Set(
         records.flatMap((record) => record.mappingExternalIdAliases),

@@ -77,6 +77,7 @@ export const remoteSyncStatements = {
   selectLatestBootstrapStatus: 'selectLatestBootstrapStatus',
   selectLatestBootstrapSummary: 'selectLatestBootstrapSummary',
   selectLatestBootstrapRun: 'selectLatestBootstrapRun',
+  selectPollingEvidenceByPollingRunId: 'selectPollingEvidenceByPollingRunId',
   selectSyncLogsByPollingRunId: 'selectSyncLogsByPollingRunId',
   selectSyncLogsForPollingRun: 'selectSyncLogsForPollingRun',
   selectBootstrapActivationLogs: 'selectBootstrapActivationLogs',
@@ -536,12 +537,14 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM polling_runs
        WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
        LIMIT 1`,
-  selectPollingRunForReconciliation: `SELECT status FROM polling_runs
+  selectPollingRunForReconciliation: `SELECT
+           id, status, record_count, sync_run_id FROM polling_runs
            WHERE id = ? AND sync_run_id = ?
              AND system_id = ? AND entity_id = ?`,
   selectPollingRunsById: `SELECT id, status, completed_at, record_count, error_message
        FROM polling_runs WHERE id = ?`,
-  selectLatestPollingStatus: `SELECT status FROM polling_runs
+  selectLatestPollingStatus: `SELECT
+           id, status, record_count, sync_run_id FROM polling_runs
            WHERE system_id = ? AND entity_id = ?
            ORDER BY started_at DESC, id DESC LIMIT 1`,
   selectPublishedPollingRunForSync: `SELECT id FROM polling_runs
@@ -636,6 +639,9 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
   selectLatestBootstrapRun: `SELECT * FROM sync_bootstrap_runs
            WHERE process_name = ?
            ORDER BY started_at DESC, id DESC LIMIT 1`,
+  selectPollingEvidenceByPollingRunId: `SELECT
+         id, system_id, entity_id, external_id, sync_run_id, polling_run_id
+       FROM sync_logs WHERE polling_run_id = ?`,
   selectSyncLogsByPollingRunId: `SELECT id, system_id, external_id, identity_projection,
               transfer_projection, polling_run_id
        FROM sync_logs WHERE polling_run_id IN (?, ?)`,
