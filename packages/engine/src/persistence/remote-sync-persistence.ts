@@ -89,6 +89,7 @@ import {
   assertEngineSyncBootstrapCurrent,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapRefreshEvidence,
+  assertEngineSyncBootstrapActivationReviewState,
   assertEngineSyncBootstrapReport,
   assertEngineSyncBootstrapReviewable,
   assertEngineSyncBootstrapRevision,
@@ -1926,6 +1927,33 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           `${inspection.reviewCounts.open} unresolved review cases`,
       );
     }
+    const activationReviewCases = await selectAll<{
+      state: string;
+      snapshot_status: string;
+      decision: string | null;
+      approval_valid: number | boolean;
+      approved_source_polling_run_id: string | null;
+      approved_target_polling_run_id: string | null;
+    }>(
+      database,
+      remoteSyncStatements.selectBootstrapActivationReviewState,
+      [command.bootstrapRunId],
+    );
+    assertEngineSyncBootstrapActivationReviewState({
+      bootstrapRunId: command.bootstrapRunId,
+      sourcePollingRunId: command.expectedSourcePollingRunId,
+      targetPollingRunId: command.expectedTargetPollingRunId,
+      cases: activationReviewCases.map((reviewCase) => ({
+        state: reviewCase.state,
+        snapshotStatus: reviewCase.snapshot_status,
+        decision: reviewCase.decision,
+        approvalValid: booleanValue(reviewCase.approval_valid),
+        sourcePollingRunId:
+          reviewCase.approved_source_polling_run_id,
+        targetPollingRunId:
+          reviewCase.approved_target_polling_run_id,
+      })),
+    });
     const contribution = this.#contributions.bootstrapActivation;
     if (
       contribution === undefined ||

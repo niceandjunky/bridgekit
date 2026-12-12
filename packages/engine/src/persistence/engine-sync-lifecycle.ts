@@ -1149,6 +1149,47 @@ export function evaluateEngineSyncBootstrapActivation(input:
   });
 }
 
+export interface EngineSyncBootstrapActivationReviewCase {
+  readonly state: string;
+  readonly snapshotStatus: string;
+  readonly decision: string | null;
+  readonly approvalValid: boolean;
+  readonly sourcePollingRunId: string | null;
+  readonly targetPollingRunId: string | null;
+}
+
+export function assertEngineSyncBootstrapActivationReviewState(input: {
+  readonly bootstrapRunId: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly cases: readonly EngineSyncBootstrapActivationReviewCase[];
+}): void {
+  for (const reviewCase of input.cases) {
+    if (
+      reviewCase.snapshotStatus !== 'CURRENT' ||
+      reviewCase.sourcePollingRunId !== input.sourcePollingRunId ||
+      reviewCase.targetPollingRunId !== input.targetPollingRunId
+    ) {
+      throw new SyncPersistenceCommandError(
+        'STALE_EVIDENCE',
+        `Sync Bootstrap run ${input.bootstrapRunId} has review evidence ` +
+          'for a stale snapshot',
+      );
+    }
+    if (
+      reviewCase.state !== 'RESOLVED' ||
+      reviewCase.decision === null ||
+      !reviewCase.approvalValid
+    ) {
+      throw new SyncPersistenceCommandError(
+        'UNRESOLVED_REVIEW',
+        `Sync Bootstrap run ${input.bootstrapRunId} has unresolved review ` +
+          'approval evidence',
+      );
+    }
+  }
+}
+
 export function evaluateEngineSyncBootstrapActivationFreshness(input:
   & EngineSyncBootstrapReviewAttribution
   & {
@@ -1288,7 +1329,6 @@ export function planEngineSyncBootstrapActivation(input: {
     }
     const sourceRecord = sourceRecords.get(outcome.externalId);
     if (sourceRecord?.payload === undefined) {
-      if (input.sourceRecordCount === 0) return [];
       throw new Error(
         `Approved Source System Record ${outcome.externalId} was not found ` +
           'in the Canonical Entity snapshot',
@@ -1324,20 +1364,15 @@ export function planEngineSyncBootstrapActivation(input: {
     .filter(({ systemId }) => systemId === input.sourceSystemId)
     .map(({ externalId }) => externalId));
   if (
-    input.sourceRecordCount > 0 && (
-      sourceRecords.size !== input.sourceRecordCount ||
-      outcomeRecordIds.size !== input.sourceRecordCount ||
-      [...sourceRecords.keys()].some((externalId) =>
-        !outcomeRecordIds.has(externalId)
-      )
+    sourceRecords.size !== input.sourceRecordCount ||
+    outcomeRecordIds.size !== input.sourceRecordCount ||
+    [...sourceRecords.keys()].some((externalId) =>
+      !outcomeRecordIds.has(externalId)
     )
   ) {
     throw new Error('Bootstrap activation lacks complete Source evidence');
   }
-  if (
-    input.targetRecordCount > 0 &&
-    targetRecords.size !== input.targetRecordCount
-  ) {
+  if (targetRecords.size !== input.targetRecordCount) {
     throw new Error('Bootstrap activation lacks complete Target evidence');
   }
   return {

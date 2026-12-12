@@ -66,6 +66,7 @@ export const remoteSyncStatements = {
   selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate: 'selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate',
   selectBootstrapProposalOutcomesForUpdate: 'selectBootstrapProposalOutcomesForUpdate',
   selectBootstrapProposalReviewCasesForUpdate: 'selectBootstrapProposalReviewCasesForUpdate',
+  selectBootstrapActivationReviewState: 'selectBootstrapActivationReviewState',
   selectOpenBootstrapReviewCase: 'selectOpenBootstrapReviewCase',
   selectBootstrapInspectionReviewCases: 'selectBootstrapInspectionReviewCases',
   selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate: 'selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate',
@@ -608,6 +609,11 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ? AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' FOR UPDATE`,
+  selectBootstrapActivationReviewState: `SELECT state, snapshot_status, decision,
+              approval_valid, approved_source_polling_run_id,
+              approved_target_polling_run_id
+       FROM sync_bootstrap_review_cases
+       WHERE bootstrap_run_id = ? AND required_for_activation = 1 FOR UPDATE`,
   selectBootstrapProposalOutcomesForUpdate: `SELECT system_id, external_id, outcome, reason,
               candidate_ids, evidence, proposal
        FROM sync_bootstrap_outcomes

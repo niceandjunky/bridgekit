@@ -205,6 +205,7 @@ import {
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapRefreshEvidence,
   assertEngineSyncBootstrapReport,
+  assertEngineSyncBootstrapActivationReviewState,
   assertEngineSyncBootstrapReviewable,
   assertEngineSyncBootstrapRevision,
   assertEngineSyncOccurrenceTransition,
@@ -741,7 +742,11 @@ interface SyncPersistenceStorage {
   beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
   awaitSyncBootstrap(input: BeginSyncBootstrapInput): void;
   completeSyncBootstrap(report: SyncBootstrapReport): void;
-  failSyncBootstrap(bootstrapRunId: string, message: string): void;
+  failSyncBootstrap(
+    processName: string,
+    bootstrapRunId: string,
+    message: string,
+  ): void;
   getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;
@@ -1622,6 +1627,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         if (failureMessage !== undefined) {
           await this.entitySession.transaction(() => {
             this.#persistence.failSyncBootstrap(
+              command.processName,
               command.bootstrapRunId,
               failureMessage,
             );
@@ -2024,6 +2030,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           'fail',
         );
         this.#persistence.failSyncBootstrap(
+          command.processName,
           command.bootstrapRunId,
           command.message,
         );
@@ -2326,6 +2333,36 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                 `${inspection.reviewCounts.open} unresolved review cases`,
           );
         }
+        const activationReviewCases = this.#database.prepare(`
+          SELECT state, snapshot_status, decision, approval_valid,
+                   approved_source_polling_run_id,
+                   approved_target_polling_run_id
+          FROM sync_bootstrap_review_cases
+          WHERE bootstrap_run_id = ?
+            AND required_for_activation = 1
+        `).all(command.bootstrapRunId) as Array<{
+          state: string;
+          snapshot_status: string;
+          decision: string | null;
+          approval_valid: number;
+          approved_source_polling_run_id: string | null;
+          approved_target_polling_run_id: string | null;
+        }>;
+        assertEngineSyncBootstrapActivationReviewState({
+          bootstrapRunId: command.bootstrapRunId,
+          sourcePollingRunId: command.expectedSourcePollingRunId,
+          targetPollingRunId: command.expectedTargetPollingRunId,
+          cases: activationReviewCases.map((reviewCase) => ({
+            state: reviewCase.state,
+            snapshotStatus: reviewCase.snapshot_status,
+            decision: reviewCase.decision,
+            approvalValid: reviewCase.approval_valid === 1,
+            sourcePollingRunId:
+                reviewCase.approved_source_polling_run_id,
+            targetPollingRunId:
+                reviewCase.approved_target_polling_run_id,
+          })),
+        });
         const contribution = this.contributions.bootstrapActivation;
         if (
           contribution === undefined ||
@@ -5350,6 +5387,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   }
 
   public failSyncBootstrap(
+    processName: string,
     bootstrapRunId: string,
     message: string,
   ): void {
@@ -5363,7 +5401,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           schedule_was_enabled: number | null;
         }
       | undefined;
-    if (run === undefined) return;
+    if (run === undefined || run.process_name !== processName) return;
     const failed = this.database.prepare(`
       UPDATE sync_bootstrap_runs
       SET status = 'FAILED',
@@ -5375,11 +5413,21 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         )
     `).run(message, bootstrapRunId);
     if (failed.changes !== 1) return;
+    this.restoreSyncBootstrapScheduleIntent(
+      run.process_name,
+      run.schedule_was_enabled,
+    );
+  }
+
+  private restoreSyncBootstrapScheduleIntent(
+    processName: string,
+    scheduleWasEnabled: number | null,
+  ): void {
     const schedule = this.database.prepare(`
       SELECT enabled, bootstrap_was_enabled
       FROM sync_schedules
       WHERE process_name = ?
-    `).get(run.process_name) as
+    `).get(processName) as
       | {
           enabled: number;
           bootstrap_was_enabled: number | null;
@@ -5391,9 +5439,9 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         ? null
         : schedule.bootstrap_was_enabled === 1,
       scheduleWasEnabledBeforeBootstrap:
-        run.schedule_was_enabled === null
+        scheduleWasEnabled === null
           ? undefined
-          : run.schedule_was_enabled === 1,
+          : scheduleWasEnabled === 1,
       currentEnabled: schedule.enabled === 1,
     });
     this.database.prepare(`
@@ -5402,7 +5450,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           bootstrap_was_enabled = NULL,
           updated_at = CURRENT_TIMESTAMP
       WHERE process_name = ?
-    `).run(restoredEnabled ? 1 : 0, run.process_name);
+    `).run(restoredEnabled ? 1 : 0, processName);
   }
 
   public getLatestSyncBootstrapRun(
@@ -5833,34 +5881,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     if (run === undefined) {
       throw new Error('Sync Bootstrap run is not activated');
     }
-    const schedule = this.database.prepare(`
-      SELECT enabled, bootstrap_was_enabled
-      FROM sync_schedules
-      WHERE process_name = ?
-    `).get(run.process_name) as
-      | {
-          enabled: number;
-          bootstrap_was_enabled: number | null;
-        }
-      | undefined;
-    if (schedule === undefined) return;
-    const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
-      storedBootstrapIntent: schedule.bootstrap_was_enabled === null
-        ? null
-        : schedule.bootstrap_was_enabled === 1,
-      scheduleWasEnabledBeforeBootstrap:
-        run.schedule_was_enabled === null
-          ? undefined
-          : run.schedule_was_enabled === 1,
-      currentEnabled: schedule.enabled === 1,
-    });
-    this.database.prepare(`
-      UPDATE sync_schedules
-      SET enabled = ?,
-          bootstrap_was_enabled = NULL,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE process_name = ?
-    `).run(restoredEnabled ? 1 : 0, run.process_name);
+    this.restoreSyncBootstrapScheduleIntent(
+      run.process_name,
+      run.schedule_was_enabled,
+    );
   }
 
   public getSyncBootstrapActivationPlan(

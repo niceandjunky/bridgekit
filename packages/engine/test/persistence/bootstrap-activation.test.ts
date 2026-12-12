@@ -359,7 +359,10 @@ describe('Sync Bootstrap activation persistence', () => {
           bootstrapActivation: {
             processName,
             contribute: (plan) => {
-              expect(plan.records).toEqual([]);
+              expect(plan.records).toMatchObject([
+                { sourceSystemRecordId: 'auto-source' },
+                { sourceSystemRecordId: 'create-source' },
+              ]);
               return {
                 sourceSystem: 'orders',
                 eventType: 'orders-bootstrap-activated',
@@ -385,8 +388,8 @@ describe('Sync Bootstrap activation persistence', () => {
           INSERT INTO polling_runs (
             id, system_id, entity_id, completed_at, record_count, status
           ) VALUES
-            (?, 'orders', 'order', CURRENT_TIMESTAMP, 0, 'SUCCESS'),
-            (?, 'fulfillment', 'order', CURRENT_TIMESTAMP, 0, 'SUCCESS')
+            (?, 'orders', 'order', CURRENT_TIMESTAMP, 2, 'SUCCESS'),
+            (?, 'fulfillment', 'order', CURRENT_TIMESTAMP, 1, 'SUCCESS')
         `, [
           `poll-source-${suffix}`,
           `poll-target-${suffix}`,
@@ -405,6 +408,29 @@ describe('Sync Bootstrap activation persistence', () => {
           processName,
           `sync-automatic-${suffix}`,
           `poll-source-${suffix}`,
+          `poll-target-${suffix}`,
+        ]);
+        await persistence.execute(`
+          INSERT INTO sync_logs (
+            id, system_id, entity_id, external_id, payload,
+            identity_projection, transfer_projection, source_representation,
+            sync_run_id, polling_run_id
+          ) VALUES
+            (?, 'orders', 'order', 'auto-source', '{}', '{}',
+             '{"operation":"match"}', '{}', ?, ?),
+            (?, 'orders', 'order', 'create-source', '{}', '{}',
+             '{"operation":"create"}', '{}', ?, ?),
+            (?, 'fulfillment', 'order', 'auto-target', '{}', '{}',
+             '{"operation":"existing"}', '{}', ?, ?)
+        `, [
+          `auto-source-log-${suffix}`,
+          `sync-automatic-${suffix}`,
+          `poll-source-${suffix}`,
+          `create-source-log-${suffix}`,
+          `sync-automatic-${suffix}`,
+          `poll-source-${suffix}`,
+          `auto-target-log-${suffix}`,
+          `sync-automatic-${suffix}`,
           `poll-target-${suffix}`,
         ]);
         await persistence.execute(`
@@ -689,6 +715,41 @@ describe('Sync Bootstrap activation persistence', () => {
       bootstrapRunId: 'bootstrap-run-3',
       phase: 'BOOTSTRAPPING',
     });
+  });
+
+  it('does not fail a run selected through a mismatched process name', async () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    arrangeActivationPlan(database);
+    const inspection = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+
+    await expect(executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
+      processName: 'different-process',
+      bootstrapRunId: inspection.bootstrapRunId,
+      expectedRevision: inspection.revision,
+      expectedSourcePollingRunId: 'poll-source-3',
+      expectedTargetPollingRunId: 'poll-target-3',
+      reviewer: 'operator@example.test',
+      reason: 'mismatched process request',
+      maximumSnapshotAgeMs: 60_000,
+      now: new Date(),
+    })).rejects.toThrow(/belongs to orders-to-fulfillment/);
+
+    expect(database.prepare(`
+      SELECT status
+      FROM sync_bootstrap_runs
+      WHERE id = ?
+    `).get(inspection.bootstrapRunId)).toEqual({
+      status: 'AWAITING_ACTIVATION',
+    });
+    expect(database.prepare(`
+      SELECT enabled
+      FROM sync_schedules
+      WHERE process_name = ?
+    `).get('orders-to-fulfillment')).toEqual({ enabled: 0 });
   });
 
   it('fails explicitly when no activation contribution is registered', async () => {
@@ -1050,6 +1111,84 @@ describe('Sync Bootstrap activation persistence', () => {
       maximumSnapshotAgeMs: 60_000,
       now: new Date(),
     })).rejects.toThrow(/unresolved review cases/i);
+  });
+
+  it.each([
+    {
+      label: 'stale snapshot evidence',
+      snapshotStatus: 'STALE',
+      approvalValid: 1,
+      approvedSourcePollingRunId: 'poll-source-3',
+      errorCode: 'STALE_EVIDENCE',
+    },
+    {
+      label: 'invalid approval',
+      snapshotStatus: 'CURRENT',
+      approvalValid: 0,
+      approvedSourcePollingRunId: 'poll-source-3',
+      errorCode: 'UNRESOLVED_REVIEW',
+    },
+    {
+      label: 'mismatched approved snapshot evidence',
+      snapshotStatus: 'CURRENT',
+      approvalValid: 1,
+      approvedSourcePollingRunId: 'poll-source-other',
+      errorCode: 'STALE_EVIDENCE',
+    },
+  ])('rejects activation with $label', async (testCase) => {
+    const database = initializeDatabase(
+      ':memory:',
+      undefined,
+      undefined,
+      {
+        bootstrapActivation: {
+          processName: 'orders-to-fulfillment',
+          contribute: () => {
+            throw new Error('invalid review state must not reach contribution');
+          },
+        },
+      },
+    );
+    databases.push(database);
+    arrangeActivationPlan(database);
+    database.prepare(`
+      INSERT INTO sync_bootstrap_review_cases (
+        id, bootstrap_run_id, system_id, external_id, reason,
+        candidate_ids, evidence, proposal, outcome, state,
+        required_for_activation, snapshot_status, decision,
+        decision_reason, reviewer, decided_at,
+        approved_source_polling_run_id,
+        approved_target_polling_run_id, approval_valid
+      ) VALUES (
+        'case-invalid-3', 'bootstrap-run-3', 'orders', 'order-1',
+        'AMBIGUOUS', '["candidate-1"]', '{}',
+        '{"kind":"ACCEPT_PROPOSAL"}', 'PENDING_MANUAL_REVIEW',
+        'RESOLVED', 1, ?, 'ACCEPT_PROPOSAL', 'accepted',
+        'operator@example.test', CURRENT_TIMESTAMP, ?, 'poll-target-3', ?
+      )
+    `).run(
+      testCase.snapshotStatus,
+      testCase.approvedSourcePollingRunId,
+      testCase.approvalValid,
+    );
+    const inspection = database.sync.inspectBootstrap({
+      processName: 'orders-to-fulfillment',
+    });
+
+    await expect(executeBootstrapOperatorCommand(database.sync, {
+      kind: 'ACTIVATE',
+      processName: 'orders-to-fulfillment',
+      bootstrapRunId: 'bootstrap-run-3',
+      expectedRevision: inspection.revision,
+      expectedSourcePollingRunId: 'poll-source-3',
+      expectedTargetPollingRunId: 'poll-target-3',
+      reviewer: 'operator@example.test',
+      reason: 'attempt invalid review activation',
+      maximumSnapshotAgeMs: 60_000,
+      now: new Date(),
+    })).rejects.toMatchObject({
+      code: testCase.errorCode,
+    });
   });
 
   it('records caller-owned provenance and the persisted Action count', () => {
