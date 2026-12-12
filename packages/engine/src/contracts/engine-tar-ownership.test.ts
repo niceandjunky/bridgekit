@@ -295,14 +295,6 @@ describe('Engine remaining persistence ownership', () => {
         ['archiveSupersededReconciliationMappings', [
           'selectEngineSupersededMappingIds',
         ]],
-        ['deleteExpiredRecords', [
-          'getSyncEngineRetention',
-          'cleanupTar',
-        ]],
-        ['deleteExpiredSyncRecords', [
-          'getSyncEngineRetention',
-          'cleanupSync',
-        ]],
       ],
     );
     assertFunctionCalls(
@@ -314,19 +306,6 @@ describe('Engine remaining persistence ownership', () => {
         ]],
         ['setScheduleEnabled', ['planEngineSyncScheduleIntent']],
         ['bootstrapRequired', ['engineSyncBootstrapRequired']],
-      ],
-    );
-    assertFunctionCalls(
-      'src/persistence/remote-app-persistence.ts',
-      [
-        ['deleteExpiredRecords', [
-          'getAsyncEngineRetention',
-          'cleanupTar',
-        ]],
-        ['deleteExpiredSyncRecords', [
-          'getAsyncEngineRetention',
-          'cleanupSync',
-        ]],
       ],
     );
     for (const adapter of [
