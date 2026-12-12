@@ -1726,6 +1726,17 @@ async function openTestAppPersistence(
   try {
     await persistence.transaction(async (transaction) => {
       await transaction.execute(
+        `DELETE FROM sync_runs
+         WHERE trigger_id IN (
+           SELECT id FROM triggers
+           WHERE source_system IN (
+             'contract-source',
+             'contract-system',
+             'Contract-System'
+           )
+         )`,
+      );
+      await transaction.execute(
         `DELETE FROM triggers
          WHERE source_system IN (
            'contract-source',
