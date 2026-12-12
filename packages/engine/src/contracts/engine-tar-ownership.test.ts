@@ -297,6 +297,15 @@ describe('Engine remaining persistence ownership', () => {
         ]],
       ],
     );
+    for (const relativePath of [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/remote-app-persistence.ts',
+    ]) {
+      assertFunctionsOnlyReturnCalls(
+        relativePath,
+        ['deleteExpiredRecords', 'deleteExpiredSyncRecords'],
+      );
+    }
     assertFunctionCalls(
       'src/persistence/remote-sync-persistence.ts',
       [
@@ -551,6 +560,51 @@ function assertFunctionCalls(
       `${relativePath} ${functionName} must call ` +
         `${requiredCalls.join(' and ')}`,
     ).toBe(true);
+  }
+}
+
+function assertFunctionsOnlyReturnCalls(
+  relativePath: string,
+  functionNames: readonly string[],
+): void {
+  const file = path.join(packageRoot, relativePath);
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  for (const functionName of functionNames) {
+    const matches: Array<ts.FunctionDeclaration | ts.MethodDeclaration> = [];
+    const visit = (node: ts.Node): void => {
+      if (
+        functionLikeName(node) === functionName
+        && (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node))
+      ) {
+        matches.push(node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(
+      matches.length,
+      `${relativePath} must declare ${functionName}`,
+    ).toBeGreaterThan(0);
+    for (const match of matches) {
+      const statements = match.body?.statements;
+      expect(
+        statements?.length,
+        `${relativePath} ${functionName} must contain no local policy`,
+      ).toBe(1);
+      expect(
+        statements !== undefined
+          && ts.isReturnStatement(statements[0]!)
+          && statements[0].expression !== undefined
+          && ts.isCallExpression(statements[0].expression),
+        `${relativePath} ${functionName} must only return a delegation`,
+      ).toBe(true);
+    }
   }
 }
 
