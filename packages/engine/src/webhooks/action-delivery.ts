@@ -159,8 +159,7 @@ export class ActionDelivery {
       );
     }
     let payload = action.transformedPayload;
-    const idempotencyKey =
-      `${action.transactionId}#${action.actionIndex}`;
+    const idempotencyKey = action.idempotencyKey;
     let mappingIntent: MappingIntent | undefined;
     try {
       mappingIntent = parseMappingIntent(action.mappingIntent);

@@ -840,7 +840,7 @@ describe('pluggable architecture runtime e2e', () => {
       managerId: 'learning-manager-9',
     });
     expect(learningRequests[0]?.headers['idempotency-key']).toBe(
-      `${ingestionBody.transactionId}#0`,
+      `${ingestionBody.transactionId}#0#action`,
     );
     await waitFor(() =>
       runtimeDatabase().prepare(`
@@ -884,7 +884,7 @@ describe('pluggable architecture runtime e2e', () => {
       managerId: 'learning-manager-9',
     });
     expect(updateRequest.headers['idempotency-key']).toBe(
-      `${updateBody.transactionId}#0`,
+      `${updateBody.transactionId}#0#action`,
     );
     const canonicalEmployee = runtimeDatabase().prepare(`
       SELECT internal_id
@@ -1005,8 +1005,8 @@ describe('pluggable architecture runtime e2e', () => {
     expect(retryLearningRequests.map(
       (request) => request.headers['idempotency-key'],
     )).toEqual([
-      `${retryLearningBody.transactionId}#0`,
-      `${retryLearningBody.transactionId}#0`,
+      `${retryLearningBody.transactionId}#0#action`,
+      `${retryLearningBody.transactionId}#0#action`,
     ]);
 
     const mappingRetryResponse = await fetch(

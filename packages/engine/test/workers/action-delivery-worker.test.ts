@@ -210,7 +210,7 @@ describe('runActionDeliveryWorker', () => {
       FROM actions
       WHERE transaction_id = ?
     `).get('transaction-1')).toEqual({
-      delivery_external_id: 'transaction-1#0',
+      delivery_external_id: 'transaction-1#0#action',
       status: 'SUCCESS',
     });
     resultDb.close();

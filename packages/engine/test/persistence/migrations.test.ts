@@ -1095,7 +1095,7 @@ describe('Database Migrations', () => {
       const action = db.prepare(`
         SELECT id FROM actions WHERE transaction_id = ?
       `).get(transactionId) as { id: string };
-      db.tar.recordDeliveryAttempt({
+      const outcome = {
         actionId: action.id,
         transactionId,
         actionIndex: 0,
@@ -1113,7 +1113,17 @@ describe('Database Migrations', () => {
           responsePayload: { id: 'destination-1' },
           externalId: 'destination-1',
         },
-      });
+      } as const;
+      db.tar.recordDeliveryAttempt(outcome);
+      db.tar.logResult(
+        outcome.transactionId,
+        outcome.actionIndex,
+        outcome.httpStatus,
+        outcome.responsePayload,
+        outcome.status,
+        outcome.message,
+      );
+      db.tar.updateActionFromOutcome(outcome);
       db.prepare(`
         DELETE FROM _entity_schema_version
         WHERE name = 'canonical-identity-profile-system-registry'

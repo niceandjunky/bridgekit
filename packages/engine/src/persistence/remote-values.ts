@@ -3,33 +3,11 @@ import type {
   AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import type {
-  DeliveryAttemptRecord,
   PendingAction,
 } from './app-persistence-contract.js';
 import type {
-  RemoteAppPersistenceExecutionHost,
   RemoteAppPersistenceLogActionContext,
 } from './remote-app-persistence-execution-contract.js';
-
-export interface RemoteDeliveryAttemptWriters {
-  insertAttempt(
-    database: AsyncEntityPersistenceDatabase,
-    record: DeliveryAttemptRecord,
-  ): Promise<void>;
-  insertResult(
-    database: AsyncEntityPersistenceDatabase,
-    transactionId: string,
-    actionIndex: number,
-    httpStatus: number | null,
-    responsePayload: unknown,
-    status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING',
-    message: string | null,
-  ): Promise<void>;
-  updateAction(
-    database: AsyncEntityPersistenceDatabase,
-    record: DeliveryAttemptRecord,
-  ): Promise<void>;
-}
 
 export function normalizeRemoteTimestamp(value: string | Date): string {
   if (value instanceof Date) return value.toISOString();
@@ -44,26 +22,6 @@ export function remoteLogActionDatabase(
   context: RemoteAppPersistenceLogActionContext,
 ): AsyncEntityPersistenceDatabase {
   return 'database' in context ? context.database : context;
-}
-
-export async function recordRemoteDeliveryAttempt(
-  host: RemoteAppPersistenceExecutionHost,
-  record: DeliveryAttemptRecord,
-  writers: RemoteDeliveryAttemptWriters,
-): Promise<void> {
-  await host.transaction(async (database) => {
-    await writers.insertAttempt(database, record);
-    await writers.insertResult(
-      database,
-      record.transactionId,
-      record.actionIndex,
-      record.httpStatus,
-      record.responsePayload,
-      record.status,
-      record.message ?? null,
-    );
-    await writers.updateAction(database, record);
-  });
 }
 
 export function normalizeRemotePendingAction(

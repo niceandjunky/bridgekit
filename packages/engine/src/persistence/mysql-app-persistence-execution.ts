@@ -18,7 +18,6 @@ import type {
 import {
   normalizeRemotePendingAction,
   parseRemoteJsonObject,
-  recordRemoteDeliveryAttempt,
   remoteLogActionDatabase,
   stringifyRemoteJson,
 } from './remote-values.js';
@@ -308,61 +307,34 @@ export function createMysqlAppPersistenceExecution(
       `, [staleBefore, limit])).rows.map(normalizeRemotePendingAction);
     },
 
-    async claimAction(host, actionId, staleBefore) {
-      return host.transaction(async (database) => {
-        const action = (await mysqlExecute<{
-          id: string;
-          transaction_id: string;
-          status: string;
-          dependency_action_indexes: unknown;
-          delivery_started_at: string | Date | null;
-          updated_at: string | Date;
-          created_at: string | Date;
-        }>(database, `
-          SELECT
-            id, transaction_id, status, dependency_action_indexes,
-            delivery_started_at, updated_at, created_at
-          FROM actions
-          WHERE id = ?
-          FOR UPDATE
-        `, [actionId])).rows[0];
-        if (
-          action === undefined ||
-          !actionIsClaimable(action, staleBefore)
-        ) {
-          return false;
-        }
-        const dependencyIndexes = parseDependencyActionIndexes(
-          action.dependency_action_indexes,
-        );
-        if (dependencyIndexes.length > 0) {
-          const prerequisites = (await mysqlExecute<{
-            action_index: number;
-            status: string;
-          }>(database, `
-            SELECT action_index, status
-            FROM actions
-            WHERE transaction_id = ?
-          `, [action.transaction_id])).rows;
-          const prerequisiteStatus = new Map(
-            prerequisites.map((row) => [Number(row.action_index), row.status]),
-          );
-          if (dependencyIndexes.some((index) =>
-            prerequisiteStatus.get(index) !== 'SUCCESS')) {
-            return false;
-          }
-        }
-        const updated = await mysqlExecute(database, `
-          UPDATE actions
-          SET
-            status = 'PROCESSING',
-            delivery_started_at = CURRENT_TIMESTAMP,
-            delivery_attempts = delivery_attempts + 1,
-            delivery_error = NULL
-          WHERE id = ?
-        `, [actionId]);
-        return updated.affectedRows === 1;
-      });
+    async claimAction(host, actionId) {
+      const updated = await mysqlExecute(host.database, `
+        UPDATE actions
+        SET
+          status = 'PROCESSING',
+          delivery_started_at = CURRENT_TIMESTAMP,
+          delivery_attempts = delivery_attempts + 1,
+          delivery_error = NULL
+        WHERE id = ?
+          AND status = 'PENDING'
+      `, [actionId]);
+      return updated.affectedRows === 1;
+    },
+
+    async listActionStatuses(host, transactionId) {
+      return (await mysqlExecute<{
+        action_index: number;
+        status: 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
+      }>(host.database, `
+        SELECT action_index, status
+        FROM actions
+        WHERE transaction_id = ?
+        ORDER BY action_index
+        FOR UPDATE
+      `, [transactionId])).rows.map((row) => ({
+        action_index: Number(row.action_index),
+        status: row.status,
+      }));
     },
 
     async loadAction(host, actionId) {
@@ -382,11 +354,11 @@ export function createMysqlAppPersistenceExecution(
     },
 
     async recordDeliveryAttempt(host, record) {
-      await recordRemoteDeliveryAttempt(host, record, {
-        insertAttempt: insertDeliveryAttempt,
-        insertResult,
-        updateAction: updateActionFromAttempt,
-      });
+      await insertDeliveryAttempt(host.database, record);
+    },
+
+    async updateActionFromOutcome(host, record) {
+      await updateActionFromAttempt(host.database, record);
     },
 
     async logResult(
@@ -1065,43 +1037,6 @@ async function insertResult(
     message,
     `${transactionId}#${actionIndex}#result`,
   ]);
-}
-
-function actionIsClaimable(
-  action: {
-    status: string;
-    delivery_started_at: string | Date | null;
-    updated_at: string | Date;
-    created_at: string | Date;
-  },
-  staleBefore: string,
-): boolean {
-  if (action.status === 'PENDING') return true;
-  if (action.status !== 'PROCESSING') return false;
-  const previousAttemptAt =
-    action.delivery_started_at ?? action.updated_at ?? action.created_at;
-  return staleBefore !== '' &&
-    toTimestamp(previousAttemptAt) < Date.parse(staleBefore);
-}
-
-function toTimestamp(value: string | Date): number {
-  if (value instanceof Date) return value.getTime();
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/u.test(value)) {
-    return Date.parse(`${value.replace(' ', 'T')}Z`);
-  }
-  return Date.parse(value);
-}
-
-function parseDependencyActionIndexes(value: unknown): readonly number[] {
-  if (value === null || value === undefined) return [];
-  const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : value;
-  if (
-    !Array.isArray(parsed) ||
-    parsed.some((index) => !Number.isInteger(index))
-  ) {
-    throw new Error('Invalid Action dependency indexes in APP Database');
-  }
-  return parsed as number[];
 }
 
 function mysqlExecute<

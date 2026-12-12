@@ -773,8 +773,8 @@ describe('ActionDelivery', () => {
     await delivery.processPending();
 
     expect(keys).toEqual([
-      `${transactionId}#0`,
-      `${transactionId}#0`,
+      `${transactionId}#0#action`,
+      `${transactionId}#0#action`,
     ]);
     expect(db.prepare(`
       SELECT ambiguous, status
@@ -923,7 +923,7 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({
       http_status: null,
       response_payload: JSON.stringify({
-        id: `mock-${transactionId}#0`,
+        id: `mock-${transactionId}#0#action`,
         mock: true,
       }),
     });

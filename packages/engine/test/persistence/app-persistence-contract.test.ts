@@ -877,7 +877,7 @@ describe.each(['mysql', 'mariadb'] as const)(
         session,
       });
 
-      await persistence.tar.recordDeliveryAttempt({
+      const outcome = {
         actionId: 'action-1',
         transactionId: 'trigger-1',
         actionIndex: 0,
@@ -894,7 +894,9 @@ describe.each(['mysql', 'mariadb'] as const)(
           httpStatus: 503,
           responsePayload: { retry: true },
         },
-      });
+      } as const;
+      await persistence.tar.recordDeliveryAttempt(outcome);
+      await persistence.tar.updateActionFromOutcome(outcome);
       await getAsyncEngineIdentityState(persistence).resolveCanonicalIdentity({
         entityId: 'entity-profile',
         systemId: 'system-source',
@@ -1115,7 +1117,7 @@ describe('PostgreSQL APP persistence contract', () => {
       'action-1',
       '2026-01-01T00:00:00.000Z',
     )).resolves.toBe(true);
-    await persistence.tar.recordDeliveryAttempt({
+    const outcome = {
       actionId: 'action-1',
       transactionId: 'trigger-1',
       actionIndex: 0,
@@ -1127,7 +1129,17 @@ describe('PostgreSQL APP persistence contract', () => {
       responsePayload: { retry: true },
       message: 'retry',
       nextActionStatus: 'PENDING',
-    });
+    } as const;
+    await persistence.tar.recordDeliveryAttempt(outcome);
+    await persistence.tar.logResult(
+      outcome.transactionId,
+      outcome.actionIndex,
+      outcome.httpStatus,
+      outcome.responsePayload,
+      outcome.status,
+      outcome.message,
+    );
+    await persistence.tar.updateActionFromOutcome(outcome);
     await expect(persistence.tar.loadResult(
       'trigger-1',
       0,
@@ -1486,7 +1498,7 @@ describe.each(liveAppDatabaseCases())(
             persistence.tar.claimAction(actionId),
           ]);
           expect(claims.filter(Boolean)).toHaveLength(1);
-          await persistence.tar.recordDeliveryAttempt({
+          const retryOutcome = {
             actionId,
             transactionId: triggerId,
             actionIndex: 0,
@@ -1498,7 +1510,17 @@ describe.each(liveAppDatabaseCases())(
             responsePayload: { phase: 'retry' },
             message: 'retry',
             nextActionStatus: 'PENDING',
-          });
+          } as const;
+          await persistence.tar.recordDeliveryAttempt(retryOutcome);
+          await persistence.tar.logResult(
+            retryOutcome.transactionId,
+            retryOutcome.actionIndex,
+            retryOutcome.httpStatus,
+            retryOutcome.responsePayload,
+            retryOutcome.status,
+            retryOutcome.message,
+          );
+          await persistence.tar.updateActionFromOutcome(retryOutcome);
           await expect(persistence.tar.loadAction(actionId))
             .resolves.toMatchObject({
               id: actionId,
@@ -1508,7 +1530,7 @@ describe.each(liveAppDatabaseCases())(
             });
           await expect(persistence.tar.claimAction(actionId))
             .resolves.toBe(true);
-          await persistence.tar.recordDeliveryAttempt({
+          const successOutcome = {
             actionId,
             transactionId: triggerId,
             actionIndex: 0,
@@ -1525,7 +1547,17 @@ describe.each(liveAppDatabaseCases())(
               httpStatus: 200,
               responsePayload: { phase: 'result' },
             },
-          });
+          } as const;
+          await persistence.tar.recordDeliveryAttempt(successOutcome);
+          await persistence.tar.logResult(
+            successOutcome.transactionId,
+            successOutcome.actionIndex,
+            successOutcome.httpStatus,
+            successOutcome.responsePayload,
+            successOutcome.status,
+            successOutcome.message,
+          );
+          await persistence.tar.updateActionFromOutcome(successOutcome);
           await expect(persistence.tar.loadResult(triggerId, 0))
             .resolves.toMatchObject({
               status: 'SUCCESS',

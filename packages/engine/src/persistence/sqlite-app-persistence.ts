@@ -3894,8 +3894,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       ),
       listPendingActions: (staleBefore, limit) =>
         repository.listPendingActions(database, staleBefore, limit),
-      claimAction: (actionId, staleBefore) =>
-        repository.claimAction(database, actionId, staleBefore),
+      listActionStatuses: (transactionId) =>
+        repository.listActionStatuses(database, transactionId),
+      claimAction: (actionId) =>
+        repository.claimAction(database, actionId),
       loadAction: (actionId) => repository.loadAction(database, actionId),
       recordDeliveryAttempt: (record) =>
         repository.recordDeliveryAttempt(database, record),
@@ -3915,6 +3917,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         status,
         message,
       ),
+      updateActionFromOutcome: (record) =>
+        repository.updateActionFromOutcome(database, record),
       updateActionStatus: (transactionId, actionIndex, status, error) =>
         repository.updateActionStatus(
           database,

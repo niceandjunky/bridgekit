@@ -86,6 +86,11 @@ export interface PendingAction {
   delivery_response_payload: string | null;
 }
 
+export interface ActionLifecycleStatus {
+  action_index: number;
+  status: 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED';
+}
+
 export interface DeliveryAttemptRecord {
   actionId: string;
   transactionId: string;
@@ -138,7 +143,8 @@ export interface TarPersistenceEffects {
     dependencyActionIndexes?: readonly number[],
   ): string;
   listPendingActions(staleBefore: string, limit: number): PendingAction[];
-  claimAction(actionId: string, staleBefore?: string): boolean;
+  listActionStatuses(transactionId: string): ActionLifecycleStatus[];
+  claimAction(actionId: string): boolean;
   loadAction(actionId: string): PendingAction | undefined;
   recordDeliveryAttempt(record: DeliveryAttemptRecord): void;
   logResult(
@@ -149,6 +155,7 @@ export interface TarPersistenceEffects {
     status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING',
     message?: string | null,
   ): void;
+  updateActionFromOutcome(record: DeliveryAttemptRecord): void;
   updateActionStatus(
     transactionId: string,
     actionIndex: number,

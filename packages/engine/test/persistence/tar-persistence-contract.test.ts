@@ -992,6 +992,70 @@ describe('Engine TAR persistence contract', () => {
   );
 
   it.each(allAppDatabaseCases())(
+    'rejects outcome identity that no longer matches the claimed Action on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'identity-target',
+            transformedPayload: {},
+            operation: 'contract.create',
+          }],
+        });
+        const [claimed] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+
+        await expect(tar.recordActionOutcome({
+          action: {
+            ...claimed,
+            idempotencyKey: 'mutated-idempotency-key',
+          },
+          outcome: 'SUCCESS',
+          httpStatus: 200,
+          responsePayload: { accepted: true },
+        })).rejects.toMatchObject({
+          name: 'EngineTarPersistenceError',
+          category: 'INVALID_TRANSITION',
+        });
+
+        await expect(tar.recordActionOutcome({
+          action: claimed,
+          outcome: 'SUCCESS',
+          httpStatus: 200,
+          responsePayload: { accepted: true },
+        })).resolves.toMatchObject({
+          actionId: claimed.actionId,
+          status: 'SUCCESS',
+        });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
     'fills a batch past an ineligible Action on $driver',
     async (testCase) => {
       const persistence = await openTestAppPersistence(testCase);
@@ -1051,6 +1115,70 @@ describe('Engine TAR persistence contract', () => {
           actionIndex: 1,
           deliveryAttempt: 1,
         }]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'fills a batch past an excluded Action on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await tar.acceptWebhook({
+          transactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: {},
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: 'excluded-target',
+            transformedPayload: {},
+            operation: 'contract.create',
+          }, {
+            actionIndex: 1,
+            targetSystem: 'eligible-target',
+            transformedPayload: {},
+            operation: 'contract.create',
+          }],
+        });
+        const [excluded] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 1,
+          maxAttempts: 3,
+        });
+        await tar.recordActionOutcome({
+          action: excluded,
+          outcome: 'RETRY_PENDING',
+          httpStatus: 503,
+          responsePayload: { retry: true },
+        });
+
+        const [eligible] = await tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 1,
+          maxAttempts: 3,
+          excludeActionIds: [excluded.actionId],
+        });
+        expect(eligible).toMatchObject({
+          transactionId,
+          actionIndex: 1,
+          deliveryAttempt: 1,
+        });
       } finally {
         await persistence.close();
       }
