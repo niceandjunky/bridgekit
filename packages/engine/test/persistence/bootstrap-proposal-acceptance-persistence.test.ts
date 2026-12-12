@@ -528,18 +528,20 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
              '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["target-new"],"decisionHistory":[{"decision":"REJECT_PAIRING","reason":"invalidated by refresh","reviewer":"historical-operator","decidedAt":"2026-12-10T22:31:00.000Z","sourcePollingRunId":"poll-source-old","targetPollingRunId":"poll-target-new"}]}',
              'PENDING_MANUAL_REVIEW', 'OPEN', 1, 'CURRENT',
              'REJECT_PAIRING', 'invalidated by refresh',
-             'historical-operator', '2026-12-10T22:31:00.000Z',
+             'historical-operator', ?,
              'poll-source-old', 'poll-target-new', 0),
             (?, ?, 'fulfillment', 'target-new', 'PARTIAL_MATCH',
              '["source-new"]', '{"version":2}',
              '{"kind":"REVIEW_MAPPING","candidateSystemRecordIds":["source-new"],"decisionHistory":[{"decision":"REJECT_PAIRING","reason":"invalidated by refresh","reviewer":"historical-operator","decidedAt":"2026-12-10T22:31:00.000Z","sourcePollingRunId":"poll-source-old","targetPollingRunId":"poll-target-new"}]}',
              'PENDING_MANUAL_REVIEW', 'OPEN', 1, 'CURRENT',
              'REJECT_PAIRING', 'invalidated by refresh',
-             'historical-operator', '2026-12-10T22:31:00.000Z',
+             'historical-operator', ?,
              'poll-source-old', 'poll-target-new', 0)
         `, [
           `case-source-${suffix}`, bootstrapRunId,
+          '2026-12-10T22:31:00.000Z',
           `case-target-${suffix}`, bootstrapRunId,
+          '2026-12-10T22:31:00.000Z',
         ]);
         const before = await persistence.sync.inspectBootstrap({
           processName,
@@ -855,10 +857,14 @@ describe('Sync Bootstrap proposal acceptance persistence', () => {
             '{"kind":"CLASSIFY_TARGET","classification":"UNMANAGED","systemRecordId":"target-only","approvedClassification":"UNMANAGED","reviewer":"original@example.test","reason":"retain target decision","reviewedAt":"2026-12-10T22:30:00.000Z"}',
             'UNMANAGED', 'RESOLVED', 1, 'CURRENT',
             'CLASSIFY_TARGET_ONLY', 'retain target decision',
-            'original@example.test', '2026-12-10T22:30:00.000Z',
+            'original@example.test', ?,
             'poll-source-old', 'poll-target-kept', 1
           )
-        `, [`case-target-only-${suffix}`, bootstrapRunId]);
+        `, [
+          `case-target-only-${suffix}`,
+          bootstrapRunId,
+          '2026-12-10T22:30:00.000Z',
+        ]);
         const before = await persistence.sync.inspectBootstrap({ processName });
 
         const result =
