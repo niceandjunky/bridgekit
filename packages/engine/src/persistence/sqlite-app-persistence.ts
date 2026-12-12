@@ -196,7 +196,6 @@ import type {
 } from './engine-identity-state.js';
 import {
   acquireEnginePolling,
-  classifyEngineTarSyncHistory,
   assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
@@ -245,6 +244,7 @@ import {
   type SyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
 import {
+  normalizeTarRetentionCandidate,
   normalizeSyncRunRetentionCandidate,
   normalizeSyncSnapshotRetentionCandidate,
 } from './sync-retention-candidates.js';
@@ -4644,12 +4644,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasActiveBootstrapReview: number;
                 hasSuccessfulBootstrap: number;
               }>;
-              return candidates.map((candidate) => ({
-                id: candidate.id,
-                expired: candidate.expired,
-                hasPendingDelivery: candidate.hasPendingDelivery,
-                syncHistory: classifyEngineTarSyncHistory(candidate),
-              }));
+              return candidates.map(normalizeTarRetentionCandidate);
             },
             deleteResults: (triggerIds) =>
               deleteSqliteRetentionIds(

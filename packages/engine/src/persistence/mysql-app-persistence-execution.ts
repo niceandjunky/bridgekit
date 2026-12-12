@@ -42,13 +42,12 @@ import {
   type EngineMappingState,
 } from './engine-identity-state.js';
 import {
-  classifyEngineTarSyncHistory,
-  engineSyncHistoryFact,
-} from './engine-sync-lifecycle.js';
-import {
   executeAsyncEngineRetentionTarCleanup,
   type AsyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
+import {
+  normalizeTarRetentionCandidate,
+} from './sync-retention-candidates.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
@@ -744,16 +743,7 @@ function createMysqlEngineRetentionPersistenceEffects(
           WHERE candidate.created_at <=
             CAST(? AS DATETIME(6))
         `, [selection.cutoffAt, selection.cutoffAt])).rows;
-        const candidates = candidateRows.map((candidate) => ({
-          id: candidate.id,
-          expired: candidate.expired,
-          hasPendingDelivery: engineSyncHistoryFact(
-            candidate,
-            'hasPendingDelivery',
-          ),
-          syncHistory: classifyEngineTarSyncHistory(candidate),
-        }));
-            return candidates;
+            return candidateRows.map(normalizeTarRetentionCandidate);
           },
           deleteResults: async (triggerIds) =>
             deleteRemoteTarRetentionRows(

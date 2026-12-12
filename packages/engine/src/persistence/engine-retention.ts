@@ -8,6 +8,7 @@ import type {
   EngineSyncHistorySemantics,
 } from './engine-sync-lifecycle.js';
 import {
+  classifyEngineTarSyncHistory,
   classifyEngineSyncRunHistory,
   classifyEngineSyncSnapshotHistory,
 } from './engine-sync-lifecycle.js';
@@ -33,7 +34,13 @@ export interface EngineTarRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
   readonly expired: EngineRetentionFlag;
   readonly hasPendingDelivery: EngineRetentionFlag;
-  readonly syncHistory: EngineSyncHistorySemantics;
+  readonly hasActiveRun?: EngineRetentionFlag;
+  readonly hasSnapshot?: EngineRetentionFlag;
+  readonly hasBootstrapEvidence?: EngineRetentionFlag;
+  readonly hasFailedBootstrap?: EngineRetentionFlag;
+  readonly hasActiveBootstrapReview?: EngineRetentionFlag;
+  readonly hasSuccessfulBootstrap?: EngineRetentionFlag;
+  readonly syncHistory?: EngineSyncHistorySemantics;
 }
 
 export interface EngineSyncSnapshotRetentionCandidate
@@ -553,17 +560,20 @@ function retentionCandidateSyncHistory(
   candidate: Record<string, unknown>,
 ): EngineSyncHistorySemantics {
   const history = candidate.syncHistory ?? candidate.synchistory;
-  if (
-    typeof history !== 'object'
-    || history === null
-    || !('protected' in history)
-    || typeof history.protected !== 'boolean'
-  ) {
-    throw new Error(
-      'Engine retention requires classified Sync history semantics',
-    );
+  if (history !== undefined) {
+    if (
+      typeof history !== 'object'
+      || history === null
+      || !('protected' in history)
+      || typeof history.protected !== 'boolean'
+    ) {
+      throw new Error(
+        'Engine retention requires classified Sync history semantics',
+      );
+    }
+    return history as EngineSyncHistorySemantics;
   }
-  return history as EngineSyncHistorySemantics;
+  return classifyEngineTarSyncHistory(candidate);
 }
 
 type EngineRetentionCandidateRow =

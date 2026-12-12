@@ -5,6 +5,7 @@ import type {
   RemoteAppPersistenceExecutionHost,
 } from '../../src/persistence/remote-app-persistence-execution-contract.js';
 import {
+  executeAsyncEngineRetentionTarCleanup,
   executeAsyncEngineRetentionSyncCleanup,
 } from '../../src/persistence/engine-retention.js';
 import {
@@ -103,6 +104,100 @@ describe.each([
 ] as const)(
   '$dialect APP persistence operation execution',
   ({ dialect }) => {
+    it('loads normalized TAR facts and orders concrete delete effects',
+      async () => {
+        const execute = vi.fn<
+          AsyncEntityPersistenceDatabase['execute']
+        >(async (sql) => {
+          const statement = String(sql);
+          if (statement.includes('FROM triggers AS candidate')) {
+            return {
+              rows: [{
+                id: 'tar-delete',
+                expired: 1,
+                haspendingdelivery: 0,
+                hasactiverun: 0,
+                hassnapshot: 0,
+                hasbootstrapevidence: 0,
+                hasfailedbootstrap: 0,
+                hasactivebootstrapreview: 0,
+                hassuccessfulbootstrap: 0,
+              }, {
+                id: 'tar-protected',
+                expired: 1,
+                haspendingdelivery: 0,
+                hasactiverun: 1,
+                hassnapshot: 0,
+                hasbootstrapevidence: 0,
+                hasfailedbootstrap: 0,
+                hasactivebootstrapreview: 0,
+                hassuccessfulbootstrap: 0,
+              }],
+              affectedRows: 2,
+            };
+          }
+          return {
+            rows: [],
+            affectedRows: statement.includes('DELETE FROM triggers') ? 1 : 7,
+          };
+        });
+        const execution = selectRemoteAppPersistenceExecution(dialect);
+        const database = {
+          dialect,
+          execute,
+          transaction: vi.fn(),
+        } satisfies AsyncEntityPersistenceDatabase;
+        const host: RemoteAppPersistenceExecutionHost = {
+          database,
+          transaction: (operation) => operation(database),
+        };
+
+        await expect(executeAsyncEngineRetentionTarCleanup(
+          execution.retentionEffects(host),
+          { cutoffAt: '2026-01-01T02:03:04.005Z' },
+        )).resolves.toBe(1);
+
+        const candidateQuery = execute.mock.calls.find(([sql]) =>
+          String(sql).includes('FROM triggers AS candidate')
+        );
+        expect(candidateQuery?.[1]).toEqual(
+          dialect === 'postgres'
+            ? ['2026-01-01T02:03:04.005Z']
+            : [
+                '2026-01-01 02:03:04.005000',
+                '2026-01-01 02:03:04.005000',
+              ],
+        );
+        const deleteCalls = execute.mock.calls
+          .map(([sql, parameters]) => ({
+            sql: String(sql),
+            parameters,
+          }))
+          .filter(({ sql }) => sql.includes('DELETE FROM'));
+        expect(deleteCalls.map(({ sql }) => {
+          if (sql.includes('DELETE FROM results')) return 'results';
+          if (sql.includes('DELETE FROM action_delivery_attempts')) {
+            return 'delivery-attempts';
+          }
+          if (sql.includes('DELETE FROM actions')) return 'actions';
+          if (sql.includes('DELETE FROM sync_runs')) return 'sync-runs';
+          return 'triggers';
+        })).toEqual([
+          'results',
+          'delivery-attempts',
+          'actions',
+          'sync-runs',
+          'triggers',
+        ]);
+        expect(deleteCalls.map(({ parameters }) => parameters)).toEqual([
+          ['tar-delete'],
+          ['tar-delete'],
+          ['tar-delete'],
+          ['tar-delete'],
+          ['tar-delete'],
+        ]);
+      });
+
     it('loads normalized Sync facts and orders semantic delete effects',
       async () => {
         const execute = vi.fn<

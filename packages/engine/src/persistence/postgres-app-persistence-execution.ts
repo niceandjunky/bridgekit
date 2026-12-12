@@ -42,13 +42,12 @@ import {
   type EngineMappingState,
 } from './engine-identity-state.js';
 import {
-  classifyEngineTarSyncHistory,
-  engineSyncHistoryFact,
-} from './engine-sync-lifecycle.js';
-import {
   executeAsyncEngineRetentionTarCleanup,
   type AsyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
+import {
+  normalizeTarRetentionCandidate,
+} from './sync-retention-candidates.js';
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
@@ -655,16 +654,7 @@ function createPostgresEngineRetentionPersistenceEffects(
           FROM triggers AS candidate
           WHERE candidate.created_at <= $1::timestamptz
         `, [selection.cutoffAt])).rows;
-        const candidates = candidateRows.map((candidate) => ({
-          id: candidate.id,
-          expired: candidate.expired,
-          hasPendingDelivery: engineSyncHistoryFact(
-            candidate,
-            'hasPendingDelivery',
-          ),
-          syncHistory: classifyEngineTarSyncHistory(candidate),
-        }));
-            return candidates;
+            return candidateRows.map(normalizeTarRetentionCandidate);
           },
           deleteResults: async (triggerIds) =>
             deleteRemoteTarRetentionRows(
