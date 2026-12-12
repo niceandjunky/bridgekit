@@ -581,6 +581,12 @@ describe('Engine Identity State persistence contract', () => {
     async (testCase) => {
       const fixture = await openIdentityFixture(testCase);
       try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-projection',
+          systemId: fixture.targetSystemId,
+          externalId: 'projection-target',
+        });
         await fixture.identity.updateDesiredProjection({
           entityId: fixture.entityId,
           internalId: 'canonical-projection',
@@ -655,6 +661,14 @@ describe('Engine Identity State persistence contract', () => {
         expect(timestampValue(preserved!.delivered_at!)).toBe(
           timestampValue(before!.delivered_at!),
         );
+        await expect(fixture.identity.loadMappedTargetState({
+          entityId: fixture.entityId,
+          internalId: 'canonical-projection',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toEqual({
+          externalId: 'projection-target',
+          deliveredProjection: { version: 1, state: 'delivered' },
+        });
       } finally {
         await fixture.close();
       }
@@ -666,6 +680,12 @@ describe('Engine Identity State persistence contract', () => {
     async (testCase) => {
       const fixture = await openIdentityFixture(testCase);
       try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-delivery-refresh',
+          systemId: fixture.targetSystemId,
+          externalId: 'projection-refresh-target',
+        });
         await fixture.identity.updateDesiredProjection({
           entityId: fixture.entityId,
           internalId: 'canonical-delivery-refresh',
@@ -738,6 +758,17 @@ describe('Engine Identity State persistence contract', () => {
         expect(timestampValue(refreshed!.delivered_at!)).toBeGreaterThan(
           new Date('2000-01-01T00:00:00.000Z').getTime(),
         );
+        await expect(fixture.identity.loadMappedTargetState({
+          entityId: fixture.entityId,
+          internalId: 'canonical-delivery-refresh',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toEqual({
+          externalId: 'projection-refresh-target',
+          deliveredProjection: {
+            version: 3,
+            state: 'delivered-refresh',
+          },
+        });
       } finally {
         await fixture.close();
       }
