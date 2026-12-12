@@ -68,8 +68,8 @@ export type EngineRetentionObserver = (
 
 export interface EngineTarRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
-  readonly expired: EngineRetentionFlag;
-  readonly hasPendingDelivery: EngineRetentionFlag;
+  readonly expired?: EngineRetentionFlag;
+  readonly hasPendingDelivery?: EngineRetentionFlag;
   readonly hasActiveRun?: EngineRetentionFlag;
   readonly hasSnapshot?: EngineRetentionFlag;
   readonly hasBootstrapEvidence?: EngineRetentionFlag;
@@ -254,6 +254,23 @@ const engineRetentionFactSchema = z.union([
   z.literal('false'),
 ]).transform((value) =>
   value === true || value === 1 || value === '1' || value === 'true'
+);
+
+const engineSyncHistorySchema = z.object({
+  classification: z.enum([
+    'CURRENT',
+    'FAILED_RECOVERABLE',
+    'HISTORICAL',
+    'ACTIVE_REVIEW',
+    'ACTIVATING',
+    'SUCCESSFUL',
+  ]),
+  protected: z.boolean(),
+}).passthrough().refine(
+  (history) => isSupportedEngineSyncHistorySemantics(
+    history.classification,
+    history.protected,
+  ),
 );
 
 export function registerSyncEngineRetention(
@@ -682,20 +699,10 @@ function retentionCandidateSyncHistoryDecision(
 } {
   const historyValue = retentionCandidateFact(candidate, 'syncHistory');
   if (historyValue !== undefined) {
-    if (
-      typeof historyValue === 'object'
-      && historyValue !== null
-      && 'classification' in historyValue
-      && 'protected' in historyValue
-      && typeof historyValue.classification === 'string'
-      && typeof historyValue.protected === 'boolean'
-      && isSupportedEngineSyncHistorySemantics(
-        historyValue.classification,
-        historyValue.protected,
-      )
-    ) {
+    const parsed = engineSyncHistorySchema.safeParse(historyValue);
+    if (parsed.success) {
       return {
-        history: historyValue as EngineSyncHistorySemantics,
+        history: parsed.data,
         issues: [],
       };
     }
