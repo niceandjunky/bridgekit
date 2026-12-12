@@ -28,6 +28,7 @@ import { nextOccurrence, latestOccurrenceAtOrBefore } from './schedule.js';
 import { normalizeRemoteTimestamp } from '../persistence/remote-values.js';
 import {
   evaluateEngineSyncScheduleAdmission,
+  executeAsyncEngineSyncOccurrenceRecovery,
   planEngineSyncOccurrenceIdentity,
   planEngineSyncOccurrenceRecovery,
   shouldEngineAwaitSyncBootstrapStart,
@@ -427,43 +428,50 @@ export class AsyncSyncScheduleService {
         completedAt: existing === undefined
           ? undefined
           : this.completedAt(existing),
-      });
-      if (recovery.kind === 'CREATE') {
-        const run = await this.persistOccurrence(transaction, schedule, {
-          occurrenceAt: occurrenceAt.toISOString(),
-          sourceKind: 'schedule',
-          owner: options.owner,
-          leaseExpiresAt,
-          nextDueAt,
-        });
-        return this.toClaim(run);
-      }
-      if (recovery.kind === 'PRESERVE') {
-        await this.execute(transaction, `
-          UPDATE sync_schedules
-          SET next_due_at = ?,
-              active_run_id = NULL,
-              lease_owner = NULL,
-              lease_expires_at = NULL,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `, [nextDueAt, schedule.processName]);
-        return undefined;
-      }
-      await this.execute(transaction, `
-        UPDATE sync_schedules
-        SET active_run_id = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `, [recovery.runId, schedule.processName]);
-      return await this.resumeActiveRun(
-        transaction,
-        recovery.runId,
-        options.owner,
+        processName: schedule.processName,
+        occurrenceAt: occurrenceAt.toISOString(),
+        owner: options.owner,
         now,
         leaseExpiresAt,
-        schedule.processName,
-      );
+        nextDueAt,
+      });
+      return executeAsyncEngineSyncOccurrenceRecovery(recovery, {
+        create: async (occurrence) =>
+          this.toClaim(await this.persistOccurrence(transaction, schedule, {
+            occurrenceAt: occurrence.occurrenceAt,
+            sourceKind: 'schedule',
+            owner: occurrence.owner,
+            leaseExpiresAt: occurrence.leaseExpiresAt,
+            nextDueAt: occurrence.nextDueAt,
+          })),
+        preserve: async (plannedSchedule) => {
+          await this.execute(transaction, `
+            UPDATE sync_schedules
+            SET next_due_at = ?,
+                active_run_id = NULL,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `, [plannedSchedule.nextDueAt, plannedSchedule.processName]);
+        },
+        attach: async (attachment) => {
+          await this.execute(transaction, `
+            UPDATE sync_schedules
+            SET active_run_id = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `, [attachment.runId, attachment.processName]);
+        },
+        resume: (lease) => this.resumeActiveRun(
+          transaction,
+          lease.runId,
+          lease.owner,
+          lease.now,
+          lease.expiresAt,
+          lease.processName,
+        ),
+      });
     });
   }
 

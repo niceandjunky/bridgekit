@@ -30,6 +30,7 @@ import {
 import {
   evaluateEngineSyncScheduleAdmission,
   engineManualSyncRunRejection,
+  executeSyncEngineOccurrenceRecovery,
   planEngineSyncOccurrenceIdentity,
   planEngineSyncOccurrenceRecovery,
   planEngineSyncScheduleIntent,
@@ -413,45 +414,55 @@ export class SyncScheduleService {
       const recovery = planEngineSyncOccurrenceRecovery({
         existingRunId: existing?.id,
         completedAt: existing?.completed_at,
-      });
-      if (recovery.kind === 'CREATE') {
-        const run = this.persistOccurrence(
-          schedule,
-          {
-            occurrenceAt: occurrenceAt.toISOString(),
-            sourceKind: 'schedule',
-            owner: options.owner,
-            leaseExpiresAt,
-            nextDueAt,
-          },
-        );
-        return this.toClaim(run);
-      }
-      if (recovery.kind === 'PRESERVE') {
-        this.database.prepare(`
-          UPDATE sync_schedules
-          SET next_due_at = ?,
-              active_run_id = NULL,
-              lease_owner = NULL,
-              lease_expires_at = NULL,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `).run(nextDueAt, schedule.processName);
-        return undefined;
-      }
-      this.database.prepare(`
-        UPDATE sync_schedules
-        SET active_run_id = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `).run(recovery.runId, schedule.processName);
-      return this.resumeActiveRun(
-        recovery.runId,
-        options.owner,
+        processName: schedule.processName,
+        occurrenceAt: occurrenceAt.toISOString(),
+        owner: options.owner,
         now,
         leaseExpiresAt,
-        processName,
-      );
+        nextDueAt,
+      });
+      return executeSyncEngineOccurrenceRecovery(recovery, {
+        create: (occurrence) =>
+          this.toClaim(this.persistOccurrence(
+            schedule,
+            {
+            occurrenceAt: occurrence.occurrenceAt,
+            sourceKind: 'schedule',
+            owner: occurrence.owner,
+            leaseExpiresAt: occurrence.leaseExpiresAt,
+            nextDueAt: occurrence.nextDueAt,
+            },
+          )),
+        preserve: (plannedSchedule) => {
+          this.database.prepare(`
+            UPDATE sync_schedules
+            SET next_due_at = ?,
+                active_run_id = NULL,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `).run(
+            plannedSchedule.nextDueAt,
+            plannedSchedule.processName,
+          );
+        },
+        attach: (attachment) => {
+          this.database.prepare(`
+            UPDATE sync_schedules
+            SET active_run_id = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `).run(attachment.runId, attachment.processName);
+        },
+        resume: (lease) => this.resumeActiveRun(
+          lease.runId,
+          lease.owner,
+          lease.now,
+          lease.expiresAt,
+          lease.processName,
+        ),
+      });
     })();
   }
 
