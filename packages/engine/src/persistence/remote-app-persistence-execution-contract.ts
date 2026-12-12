@@ -17,8 +17,8 @@ import type {
   ArchiveMappingInput,
   EngineDesiredProjectionState,
   LoadMappedTargetStateInput,
+  PersistDeliveredProjectionInput,
   PersistDesiredProjectionInput,
-  RecordDeliveredProjectionInput,
   ReplaceMappingInput,
   ResolveCanonicalIdentityInput,
   ResolveTargetMappingInput,
@@ -182,9 +182,9 @@ export interface RemoteAppPersistenceIdentityPersistenceEffects {
     host: RemoteAppPersistenceExecutionHost,
     input: ArchiveMappingByExternalIdInput,
   ): Promise<void>;
-  recordDeliveredProjection(
+  persistDeliveredProjection(
     host: RemoteAppPersistenceExecutionHost,
-    input: RecordDeliveredProjectionInput,
+    input: PersistDeliveredProjectionInput,
   ): Promise<void>;
   loadDesiredProjectionState(
     host: RemoteAppPersistenceExecutionHost,

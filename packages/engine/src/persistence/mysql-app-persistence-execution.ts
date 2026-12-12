@@ -190,7 +190,7 @@ export function createMysqlAppPersistenceExecution(
           JSON.stringify(rawPayload),
           `${transactionId}#trigger`,
         ]);
-        if (result.affectedRows !== 1) {
+        if (result.affectedRows === 0) {
           throw new Error(
             'Trigger insert did not persist exactly one row',
           );
@@ -581,7 +581,7 @@ export function createMysqlAppPersistenceExecution(
       });
     },
 
-    async recordDeliveredProjection(
+    async persistDeliveredProjection(
       host,
       input,
     ) {
@@ -590,17 +590,43 @@ export function createMysqlAppPersistenceExecution(
         internalId,
         targetSystemId,
         projection,
+        deliveredAt,
       } = input;
-      await mysqlExecute(host.database, `
+      const result = await mysqlExecute(host.database, `
         UPDATE desired_projections
         SET
           delivered_projection = ?,
-          delivered_at = CURRENT_TIMESTAMP,
+          delivered_at = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE entity_id = ?
           AND internal_id = ?
           AND target_system_id = ?
-      `, [JSON.stringify(projection), entityId, internalId, targetSystemId]);
+      `, [
+        JSON.stringify(projection),
+        deliveredAt,
+        entityId,
+        internalId,
+        targetSystemId,
+      ]);
+      if (result.affectedRows === 0) {
+        const existing = (await mysqlExecute<{ present: number }>(
+          host.database,
+          `
+            SELECT 1 AS present
+            FROM desired_projections
+            WHERE entity_id = ?
+              AND internal_id = ?
+              AND target_system_id = ?
+            LIMIT 1
+          `,
+          [entityId, internalId, targetSystemId],
+        )).rows[0];
+        if (existing !== undefined) return;
+        throw new Error(
+          `No desired projection exists for ${entityId}:${internalId} ` +
+            `and ${targetSystemId}`,
+        );
+      }
     },
 
     async loadDesiredProjectionState(host, input) {

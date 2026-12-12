@@ -182,6 +182,7 @@ import {
 } from './engine-identity-state.js';
 import type {
   EngineDesiredProjectionState,
+  PersistDeliveredProjectionInput,
   PersistDesiredProjectionInput,
 } from './engine-identity-state.js';
 import {
@@ -3442,13 +3443,19 @@ implements AsyncAppPersistenceTransaction {
     targetSystem: string,
     projection: Readonly<Record<string, unknown>>,
   ): Promise<void> {
+    return getAsyncEngineIdentityState(this).recordDeliveredProjection({
+      entityId,
+      internalId,
+      targetSystemId: targetSystem,
+      projection,
+    });
+  }
+
+  public persistDeliveredProjection(
+    input: PersistDeliveredProjectionInput,
+  ): Promise<void> {
     return asyncPersistenceOperation(() =>
-      this.persistence.updateDeliveredProjection(
-        entityId,
-        internalId,
-        targetSystem,
-        projection,
-      ));
+      this.persistence.persistDeliveredProjection(input));
   }
 
   public archiveMapping(
@@ -4067,6 +4074,32 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         input.sourceVersion ?? null,
         input.desireGeneration,
     );
+  }
+
+  public persistDeliveredProjection(
+    input: PersistDeliveredProjectionInput,
+  ): void {
+    const updated = this.database.prepare(`
+      UPDATE desired_projections
+      SET delivered_projection = ?,
+          delivered_at = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE entity_id = ?
+        AND internal_id = ?
+        AND target_system_id = ?
+    `).run(
+      JSON.stringify(input.projection),
+      input.deliveredAt,
+      input.entityId,
+      input.internalId,
+      input.targetSystemId,
+    );
+    if (updated.changes === 0) {
+      throw new Error(
+        `No desired projection exists for ${input.entityId}:` +
+          `${input.internalId} and ${input.targetSystemId}`,
+      );
+    }
   }
 
   public resolveCanonicalIdentity(
@@ -6698,21 +6731,12 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     targetSystem: string,
     projection: Readonly<Record<string, unknown>>,
   ): void {
-    const updated = this.database.prepare(`
-      UPDATE desired_projections
-      SET delivered_projection = ?,
-          delivered_at = CURRENT_TIMESTAMP,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE entity_id = ?
-        AND internal_id = ?
-        AND target_system_id = ?
-    `).run(JSON.stringify(projection), entityId, internalId, targetSystem);
-    if (updated.changes !== 1) {
-      throw new Error(
-        `No desired projection exists for ${entityId}:${internalId} ` +
-          `and ${targetSystem}`,
-      );
-    }
+    getSyncEngineIdentityState(this).recordDeliveredProjection({
+      entityId,
+      internalId,
+      targetSystemId: targetSystem,
+      projection,
+    });
   }
 
   public markDesiredProjectionsAbsent(

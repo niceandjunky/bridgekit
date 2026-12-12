@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
+import {
+  defineSyncPersistenceContribution,
+  type ReconciliationDesiredProjection,
+} from '../../src/contracts/sync-persistence.js';
 import {
   getAsyncEngineIdentityState,
   registerSyncEngineIdentityState,
   type AsyncEngineIdentityState,
 } from '../../src/persistence/engine-identity-state.js';
 import type {
+  AppPersistenceOptions,
   AsyncAppPersistence,
 } from '../../src/persistence/app-persistence-contract.js';
 import {
@@ -126,6 +132,7 @@ async function installMappingFailureTrigger(
 
 async function openIdentityFixture(
   testCase: TestAppDatabaseCase,
+  syncContributions?: AppPersistenceOptions['syncContributions'],
 ): Promise<IdentityFixture> {
   const suffix = randomUUID();
   const entityId = `identity-entity-${suffix}`;
@@ -162,6 +169,7 @@ async function openIdentityFixture(
         `),
       }],
     }),
+    ...(syncContributions === undefined ? {} : { syncContributions }),
   });
 
   try {
@@ -228,6 +236,7 @@ describe('Engine Identity State persistence contract', () => {
       readonly systemId: string;
       readonly externalId: string;
     }> = [];
+    const deliveredWrites: Array<{ readonly deliveredAt: string }> = [];
     const desiredWrites: unknown[] = [];
     const identity = registerSyncEngineIdentityState({}, {
       effects: {
@@ -239,7 +248,9 @@ describe('Engine Identity State persistence contract', () => {
         },
         archiveMapping: () => undefined,
         archiveMappingByExternalId: () => undefined,
-        recordDeliveredProjection: () => undefined,
+        persistDeliveredProjection: (input) => {
+          deliveredWrites.push(input);
+        },
         loadDesiredProjectionState: () => ({
           deliveredProjection: { version: 1 },
           deliveredAt: '2026-01-01T00:00:00.000Z',
@@ -256,6 +267,14 @@ describe('Engine Identity State persistence contract', () => {
       systemId: 'system-1',
       externalId: 'external-1',
     });
+    const beforeDelivery = Date.now();
+    identity.recordDeliveredProjection({
+      entityId: 'entity-1',
+      internalId: 'canonical-1',
+      targetSystemId: 'target-1',
+      projection: { version: 2 },
+    });
+    const afterDelivery = Date.now();
     identity.updateDesiredProjection({
       entityId: 'entity-1',
       internalId: 'canonical-1',
@@ -274,6 +293,18 @@ describe('Engine Identity State persistence contract', () => {
       systemId: 'system-1',
       externalId: 'external-1',
     }]);
+    expect(deliveredWrites).toHaveLength(1);
+    expect(deliveredWrites[0]).toMatchObject({
+      entityId: 'entity-1',
+      internalId: 'canonical-1',
+      targetSystemId: 'target-1',
+      projection: { version: 2 },
+    });
+    const deliveredAt = deliveredWrites[0]!.deliveredAt;
+    expect(new Date(deliveredAt).getTime()).toBeGreaterThanOrEqual(
+      beforeDelivery,
+    );
+    expect(new Date(deliveredAt).getTime()).toBeLessThanOrEqual(afterDelivery);
     expect(desiredWrites).toEqual([{
       entityId: 'entity-1',
       internalId: 'canonical-1',
@@ -288,6 +319,32 @@ describe('Engine Identity State persistence contract', () => {
       deliveredAt: '2026-01-01T00:00:00.000Z',
     }]);
     expect(identity).not.toHaveProperty('effects');
+  });
+
+  it('rejects direct Delivered Projection updates without desired state', () => {
+    const identity = registerSyncEngineIdentityState({}, {
+      effects: {
+        resolveCanonicalIdentity: () => undefined,
+        resolveTargetMapping: () => undefined,
+        loadMappedTargetState: () => undefined,
+        replaceMapping: () => undefined,
+        archiveMapping: () => undefined,
+        archiveMappingByExternalId: () => undefined,
+        persistDeliveredProjection: () => undefined,
+        loadDesiredProjectionState: () => undefined,
+        persistDesiredProjection: () => undefined,
+      },
+    });
+
+    expect(() => identity.recordDeliveredProjection({
+      entityId: 'entity-1',
+      internalId: 'missing-desired-state',
+      targetSystemId: 'target-1',
+      projection: { version: 1 },
+    })).toThrow(
+      'No desired projection exists for entity-1:missing-desired-state ' +
+        'and target-1',
+    );
   });
 
   it.each(allAppDatabaseCases())(
@@ -413,6 +470,87 @@ describe('Engine Identity State persistence contract', () => {
           internalId: 'canonical-no-op',
           targetSystemId: fixture.sourceSystemId,
         })).resolves.toBe('source-exact');
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'rejects Delivered Projection updates without desired state on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await expect(fixture.identity.recordDeliveredProjection({
+          entityId: fixture.entityId,
+          internalId: 'missing-desired-state',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 1, state: 'delivered' },
+        })).rejects.toThrow(
+          `No desired projection exists for ${fixture.entityId}:` +
+            `missing-desired-state and ${fixture.targetSystemId}`,
+        );
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'updates every Desired Projection for the delivered identity on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      const secondSourceSystemId = `${fixture.sourceSystemId}-second`;
+      try {
+        await fixture.persistence.execute(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+          [secondSourceSystemId, secondSourceSystemId, 'contract'],
+        );
+        for (const [sourceSystemId, sourceExternalId] of [
+          [fixture.sourceSystemId, 'projection-source-first'],
+          [secondSourceSystemId, 'projection-source-second'],
+        ]) {
+          await fixture.identity.updateDesiredProjection({
+            entityId: fixture.entityId,
+            internalId: 'shared-delivered-identity',
+            sourceSystemId,
+            sourceExternalId,
+            targetSystemId: fixture.targetSystemId,
+            projection: { sourceExternalId },
+            sourcePresent: true,
+            pollingRunId: `poll-${sourceExternalId}`,
+            desireGeneration: 1,
+          });
+        }
+
+        await fixture.identity.recordDeliveredProjection({
+          entityId: fixture.entityId,
+          internalId: 'shared-delivered-identity',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 1, state: 'delivered' },
+        });
+
+        const rows = (await fixture.persistence.execute<{
+          delivered_projection: string | Record<string, unknown> | null;
+        }>(`
+          SELECT delivered_projection
+          FROM desired_projections
+          WHERE entity_id = ?
+            AND internal_id = ?
+            AND target_system_id = ?
+          ORDER BY source_external_id
+        `, [
+          fixture.entityId,
+          'shared-delivered-identity',
+          fixture.targetSystemId,
+        ])).rows;
+        expect(rows).toHaveLength(2);
+        for (const row of rows) {
+          expect(parseProjection(row.delivered_projection!)).toEqual({
+            version: 1,
+            state: 'delivered',
+          });
+        }
       } finally {
         await fixture.close();
       }
@@ -718,14 +856,28 @@ describe('Engine Identity State persistence contract', () => {
           projection: { version: 2, state: 'desired-only' },
           sourcePresent: true,
           pollingRunId: 'projection-poll-2',
+          sourceVersionKind: 'integer',
+          sourceVersion: '2',
           desireGeneration: 2,
         });
         const preserved = (await fixture.persistence.execute<{
           projection: string | Record<string, unknown>;
           delivered_projection: string | Record<string, unknown> | null;
           delivered_at: string | Date | null;
+          source_system_id: string;
+          source_external_id: string;
+          target_system_id: string;
+          source_present: number | boolean;
+          polling_run_id: string;
+          source_version_kind: string | null;
+          source_version: string | null;
+          desire_generation: number;
         }>(`
-          SELECT projection, delivered_projection, delivered_at
+          SELECT
+            projection, delivered_projection, delivered_at,
+            source_system_id, source_external_id, target_system_id,
+            source_present, polling_run_id, source_version_kind,
+            source_version, desire_generation
           FROM desired_projections
           WHERE entity_id = ?
             AND internal_id = ?
@@ -748,6 +900,19 @@ describe('Engine Identity State persistence contract', () => {
         expect(timestampValue(preserved!.delivered_at!)).toBe(
           timestampValue(before!.delivered_at!),
         );
+        expect(preserved).toMatchObject({
+          source_system_id: fixture.sourceSystemId,
+          source_external_id: 'projection-source',
+          target_system_id: fixture.targetSystemId,
+          polling_run_id: 'projection-poll-2',
+          source_version_kind: 'integer',
+          source_version: '2',
+          desire_generation: 2,
+        });
+        expect(
+          preserved!.source_present === true ||
+            preserved!.source_present === 1,
+        ).toBe(true);
         await expect(fixture.identity.loadMappedTargetState({
           entityId: fixture.entityId,
           internalId: 'canonical-projection',
@@ -756,6 +921,158 @@ describe('Engine Identity State persistence contract', () => {
           externalId: 'projection-target',
           deliveredProjection: { version: 1, state: 'delivered' },
         });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'routes reconciliation Desired Projection updates through Engine policy on $driver',
+    async (testCase) => {
+      let command:
+        | {
+            readonly entityId: string;
+            readonly desired: ReconciliationDesiredProjection;
+          }
+        | undefined;
+      const contribution = defineSyncPersistenceContribution({
+        kind: 'APPLY_SYNC_RECONCILIATION_CONTRIBUTION',
+        name: 'projection-policy',
+        inputSchema: z.object({
+          reconciliationRunId: z.string(),
+          sourcePollingRunId: z.string(),
+          dependencies: z.object({
+            sourceSystemId: z.string(),
+            targetSystemId: z.string(),
+            entityId: z.string(),
+          }),
+        }),
+        outcomeSchema: z.object({
+          state: z.literal('SUCCESS'),
+          invariant: z.object({ updated: z.literal(true) }),
+        }),
+        plan: (input) => ({
+          beginReconciliation: {
+            reconciliationRunId: input.reconciliationRunId,
+            sourceSystemId: input.dependencies.sourceSystemId,
+            targetSystemId: input.dependencies.targetSystemId,
+            entityId: input.dependencies.entityId,
+          },
+        }),
+        contribute: function* () {
+          if (command === undefined) {
+            throw new Error('Projection policy command is not configured');
+          }
+          yield {
+            effect: 'upsertDesiredProjection',
+            entityId: command.entityId,
+            desired: command.desired,
+          };
+          return {
+            state: 'SUCCESS',
+            invariant: { updated: true },
+          };
+        },
+        verify: () => undefined,
+      });
+      const fixture = await openIdentityFixture(testCase, {
+        contributions: [contribution],
+      });
+      try {
+        await fixture.identity.updateDesiredProjection({
+          entityId: fixture.entityId,
+          internalId: 'reconciliation-projection',
+          sourceSystemId: fixture.sourceSystemId,
+          sourceExternalId: 'reconciliation-source',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 1 },
+          sourcePresent: true,
+          pollingRunId: 'reconciliation-poll-1',
+          desireGeneration: 1,
+        });
+        await fixture.identity.recordDeliveredProjection({
+          entityId: fixture.entityId,
+          internalId: 'reconciliation-projection',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 1, delivered: true },
+        });
+        command = {
+          entityId: fixture.entityId,
+          desired: {
+            log: {
+              id: randomUUID(),
+              system_id: fixture.sourceSystemId,
+              external_id: 'reconciliation-source',
+              identifier: null,
+              payload: '{}',
+              transfer_projection: JSON.stringify({ version: 2 }),
+              polling_run_id: 'reconciliation-poll-2',
+            },
+            internalId: 'reconciliation-projection',
+            targetSystemId: fixture.targetSystemId,
+            projection: { version: 2 },
+            sourcePresent: true,
+          },
+        };
+        await fixture.persistence.sync.acquirePolling({
+          pollingRunId: 'reconciliation-projection-poll',
+          system: {
+            id: fixture.sourceSystemId,
+            name: fixture.sourceSystemId,
+            connectionType: 'api',
+          },
+          entity: {
+            id: fixture.entityId,
+            name: fixture.entityId,
+            schema: {},
+          },
+          syncRunId: 'reconciliation-projection-sync',
+          failureName: 'Projection polling failed',
+          emptySnapshotMessage: 'Projection polling was empty',
+          allowEmptySnapshot: true,
+          loadRecords: async () => [],
+        });
+
+        await fixture.persistence.sync.applyReconciliationContribution(
+          contribution.name,
+          'reconciliation-projection-occurrence',
+          {
+            reconciliationRunId: 'reconciliation-projection-occurrence',
+            sourcePollingRunId: 'reconciliation-projection-poll',
+            dependencies: {
+              sourceSystemId: fixture.sourceSystemId,
+              targetSystemId: fixture.targetSystemId,
+              entityId: fixture.entityId,
+            },
+          },
+        );
+
+        const row = (await fixture.persistence.execute<{
+          projection: string | Record<string, unknown>;
+          delivered_projection: string | Record<string, unknown> | null;
+          delivered_at: string | Date | null;
+          polling_run_id: string;
+        }>(`
+          SELECT
+            projection, delivered_projection, delivered_at, polling_run_id
+          FROM desired_projections
+          WHERE entity_id = ?
+            AND internal_id = ?
+            AND target_system_id = ?
+        `, [
+          fixture.entityId,
+          'reconciliation-projection',
+          fixture.targetSystemId,
+        ])).rows[0];
+        expect(row).toBeDefined();
+        expect(parseProjection(row!.projection)).toEqual({ version: 2 });
+        expect(parseProjection(row!.delivered_projection!)).toEqual({
+          version: 1,
+          delivered: true,
+        });
+        expect(row!.delivered_at).not.toBeNull();
+        expect(row!.polling_run_id).toBe('reconciliation-poll-2');
       } finally {
         await fixture.close();
       }
