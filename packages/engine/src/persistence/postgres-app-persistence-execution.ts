@@ -39,8 +39,11 @@ import {
   type EngineMappingState,
 } from './engine-identity-state.js';
 import {
+  classifyEngineSyncHistory,
+  engineSyncHistoryFact,
+} from './engine-sync-lifecycle.js';
+import {
   selectEngineTarRetentionIds,
-  type EngineTarRetentionCandidate,
 } from './engine-retention.js';
 
 export function createPostgresAppPersistenceExecution(
@@ -570,8 +573,15 @@ export function createPostgresAppPersistenceExecution(
 
     async deleteExpiredRecords(host, selection) {
       return host.transaction(async (database) => {
-        const candidates = (await database.execute<
-          EngineTarRetentionCandidate
+        const candidateRows = (await database.execute<{
+          id: string;
+          expired: boolean | number | string | null;
+          hasPendingDelivery: boolean | number | string | null;
+          hasActiveRun: boolean | number | string | null;
+          hasSnapshot: boolean | number | string | null;
+          hasBootstrapEvidence: boolean | number | string | null;
+          hasFailedBootstrap: boolean | number | string | null;
+        }
         >(`
           SELECT
             candidate.id,
@@ -599,22 +609,54 @@ export function createPostgresAppPersistenceExecution(
               SELECT 1
               FROM sync_runs
               WHERE sync_runs.trigger_id = candidate.id
-                AND (
-                  EXISTS (
-                    SELECT 1
-                    FROM polling_runs
-                    WHERE polling_runs.sync_run_id = sync_runs.id
-                  )
-                  OR EXISTS (
-                    SELECT 1
-                    FROM sync_bootstrap_runs
-                    WHERE sync_bootstrap_runs.sync_run_id = sync_runs.id
-                  )
+                AND EXISTS (
+                  SELECT 1
+                  FROM polling_runs
+                  WHERE polling_runs.sync_run_id = sync_runs.id
                 )
-            ) AS hasProtectedSyncHistory
+            ) AS hasSnapshot,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              INNER JOIN sync_bootstrap_runs
+                ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+              WHERE sync_runs.trigger_id = candidate.id
+            ) AS hasBootstrapEvidence,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              INNER JOIN sync_bootstrap_runs
+                ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+              WHERE sync_runs.trigger_id = candidate.id
+                AND sync_bootstrap_runs.status = 'FAILED'
+            ) AS hasFailedBootstrap
           FROM triggers AS candidate
           WHERE candidate.created_at <= $1::timestamptz
         `, [selection.cutoffAt])).rows;
+        const candidates = candidateRows.map((candidate) => ({
+          id: candidate.id,
+          expired: candidate.expired,
+          hasPendingDelivery: engineSyncHistoryFact(
+            candidate,
+            'hasPendingDelivery',
+          ),
+          syncHistory: classifyEngineSyncHistory({
+            current:
+              engineSyncHistoryFact(candidate, 'hasActiveRun') ||
+              engineSyncHistoryFact(candidate, 'hasSnapshot') ||
+              (
+                engineSyncHistoryFact(candidate, 'hasBootstrapEvidence') &&
+                !engineSyncHistoryFact(candidate, 'hasFailedBootstrap')
+              ),
+            failedRecoverable:
+              engineSyncHistoryFact(candidate, 'hasPendingDelivery') ||
+              engineSyncHistoryFact(candidate, 'hasFailedBootstrap'),
+            historical:
+              !engineSyncHistoryFact(candidate, 'hasActiveRun') &&
+              !engineSyncHistoryFact(candidate, 'hasSnapshot') &&
+              !engineSyncHistoryFact(candidate, 'hasBootstrapEvidence'),
+          }),
+        }));
         const triggerIds = selectEngineTarRetentionIds(candidates);
         let deleted = 0;
         for (let offset = 0; offset < triggerIds.length; offset += 500) {

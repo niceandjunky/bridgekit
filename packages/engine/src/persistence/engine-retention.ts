@@ -4,6 +4,9 @@ import type {
   AsyncAppPersistence,
   AsyncAppPersistenceTransaction,
 } from './app-persistence-contract.js';
+import type {
+  EngineSyncHistorySemantics,
+} from './engine-sync-lifecycle.js';
 
 export interface EngineRetentionPolicy {
   readonly tarRetentionDays: number;
@@ -26,32 +29,21 @@ export interface EngineTarRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
   readonly expired: EngineRetentionFlag;
   readonly hasPendingDelivery: EngineRetentionFlag;
-  readonly hasActiveRun: EngineRetentionFlag;
-  readonly hasProtectedSyncHistory: EngineRetentionFlag;
+  readonly syncHistory: EngineSyncHistorySemantics;
 }
 
 export interface EngineSyncSnapshotRetentionCandidate
   extends Record<string, unknown> {
   readonly id: string;
   readonly expired: EngineRetentionFlag;
-  readonly isRunning: EngineRetentionFlag;
   readonly hasNewerSuccessfulSnapshot: EngineRetentionFlag;
-  readonly hasPendingDelivery: EngineRetentionFlag;
-  readonly hasActiveRun: EngineRetentionFlag;
-  readonly hasOpenReview: EngineRetentionFlag;
-  readonly hasBootstrapEvidence: EngineRetentionFlag;
-  readonly hasOpenBootstrapReview: EngineRetentionFlag;
-  readonly hasActiveSchedule: EngineRetentionFlag;
-  readonly hasDesiredProjectionReference: EngineRetentionFlag;
+  readonly syncHistory: EngineSyncHistorySemantics;
 }
 
 export interface EngineSyncRunRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
   readonly expired: EngineRetentionFlag;
-  readonly hasActiveSchedule: EngineRetentionFlag;
-  readonly hasSnapshot: EngineRetentionFlag;
-  readonly hasPendingDelivery: EngineRetentionFlag;
-  readonly hasBootstrapEvidence: EngineRetentionFlag;
+  readonly syncHistory: EngineSyncHistorySemantics;
 }
 
 export interface SyncEngineRetention {
@@ -174,8 +166,7 @@ export function selectEngineTarRetentionIds(
     .filter((candidate) =>
       retentionCandidateFlag(candidate, 'expired')
       && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
-      && !retentionCandidateFlag(candidate, 'hasActiveRun')
-      && !retentionCandidateFlag(candidate, 'hasProtectedSyncHistory'))
+      && !retentionCandidateSyncHistory(candidate).protected)
     .map(({ id }) => id);
 }
 
@@ -185,15 +176,8 @@ export function selectEngineSyncSnapshotRetentionIds(
   return candidates
     .filter((candidate) =>
       retentionCandidateFlag(candidate, 'expired')
-      && !retentionCandidateFlag(candidate, 'isRunning')
       && retentionCandidateFlag(candidate, 'hasNewerSuccessfulSnapshot')
-      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
-      && !retentionCandidateFlag(candidate, 'hasActiveRun')
-      && !retentionCandidateFlag(candidate, 'hasOpenReview')
-      && !retentionCandidateFlag(candidate, 'hasBootstrapEvidence')
-      && !retentionCandidateFlag(candidate, 'hasOpenBootstrapReview')
-      && !retentionCandidateFlag(candidate, 'hasActiveSchedule')
-      && !retentionCandidateFlag(candidate, 'hasDesiredProjectionReference'))
+      && !retentionCandidateSyncHistory(candidate).protected)
     .map(({ id }) => id);
 }
 
@@ -203,10 +187,7 @@ export function selectEngineSyncRunRetentionIds(
   return candidates
     .filter((candidate) =>
       retentionCandidateFlag(candidate, 'expired')
-      && !retentionCandidateFlag(candidate, 'hasActiveSchedule')
-      && !retentionCandidateFlag(candidate, 'hasSnapshot')
-      && !retentionCandidateFlag(candidate, 'hasPendingDelivery')
-      && !retentionCandidateFlag(candidate, 'hasBootstrapEvidence'))
+      && !retentionCandidateSyncHistory(candidate).protected)
     .map(({ id }) => id);
 }
 
@@ -252,6 +233,23 @@ function retentionCandidateFlag(
   return retentionFlag(
     candidate[key] ?? candidate[key.toLowerCase()],
   );
+}
+
+function retentionCandidateSyncHistory(
+  candidate: Record<string, unknown>,
+): EngineSyncHistorySemantics {
+  const history = candidate.syncHistory ?? candidate.synchistory;
+  if (
+    typeof history !== 'object'
+    || history === null
+    || !('protected' in history)
+    || typeof history.protected !== 'boolean'
+  ) {
+    throw new Error(
+      'Engine retention requires classified Sync history semantics',
+    );
+  }
+  return history as EngineSyncHistorySemantics;
 }
 
 type EngineRetentionCandidateRow =

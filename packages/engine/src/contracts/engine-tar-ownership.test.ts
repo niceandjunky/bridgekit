@@ -343,6 +343,40 @@ describe('Engine remaining persistence ownership', () => {
     }
   });
 
+  it('contracts superseded Sync lifecycle compatibility paths', () => {
+    const lifecycleSource = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-sync-lifecycle.ts',
+    ), 'utf8');
+    expect(lifecycleSource).not.toContain(
+      'SyncEngineSyncLifecycleAdapter',
+    );
+    expect(lifecycleSource).not.toContain(
+      'AsyncEngineSyncLifecycleAdapter',
+    );
+    expect(lifecycleSource).not.toMatch(
+      /if \('module' in adapter\)/u,
+    );
+
+    for (const relativePath of [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/remote-sync-cleanup.ts',
+      'src/persistence/mysql-app-persistence-execution.ts',
+      'src/persistence/postgres-app-persistence-execution.ts',
+    ]) {
+      const source = readFileSync(
+        path.join(packageRoot, relativePath),
+        'utf8',
+      );
+      expect(source, relativePath).toContain(
+        'classifyEngineSyncHistory(',
+      );
+      expect(source, relativePath).not.toContain(
+        'hasProtectedSyncHistory',
+      );
+    }
+  });
+
   it('keeps lifecycle policy in deep modules and storage in adapters', () => {
     const deepModules = [
       'src/persistence/engine-identity-state.ts',
