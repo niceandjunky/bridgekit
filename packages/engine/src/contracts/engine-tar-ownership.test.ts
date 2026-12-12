@@ -235,7 +235,9 @@ describe('Engine remaining persistence ownership', () => {
     assertFunctionCalls(
       'src/persistence/sqlite-app-persistence.ts',
       [
-        ['replaceMapping', ['planEngineMappingReplacement']],
+        ['replaceMapping', ['executeEngineMappingReplacement']],
+        ['archiveMapping', ['executeEngineMappingArchival']],
+        ['archiveMappingByExternalId', ['executeEngineMappingArchival']],
         ['archiveSupersededReconciliationMappings', [
           'selectEngineSupersededMappingIds',
         ]],
@@ -252,7 +254,7 @@ describe('Engine remaining persistence ownership', () => {
       'src/persistence/remote-sync-persistence.ts',
       [
         ['requestManualSyncRun', ['engineManualSyncRunRejection']],
-        ['replaceMapping', ['planEngineMappingReplacement']],
+        ['replaceMapping', ['executeEngineMappingReplacement']],
         ['archiveSupersededMappings', [
           'selectEngineSupersededMappingIds',
         ]],
@@ -276,7 +278,9 @@ describe('Engine remaining persistence ownership', () => {
       assertFunctionCalls(
         adapter,
         [
-          ['replaceMapping', ['planEngineMappingReplacement']],
+          ['replaceMapping', ['executeEngineMappingReplacement']],
+          ['archiveMapping', ['executeEngineMappingArchival']],
+          ['archiveMappingByExternalId', ['executeEngineMappingArchival']],
           ['deleteExpiredRecords', ['selectEngineTarRetentionIds']],
         ],
       );

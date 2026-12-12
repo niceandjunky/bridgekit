@@ -10,9 +10,11 @@ import {
   type ReconciliationDesiredProjection,
 } from '../../src/contracts/sync-persistence.js';
 import {
+  executeEngineMappingReplacement,
   getAsyncEngineIdentityState,
   registerSyncEngineIdentityState,
   type AsyncEngineIdentityState,
+  type SyncEngineMappingPersistenceEffects,
 } from '../../src/persistence/engine-identity-state.js';
 import type {
   AppPersistenceOptions,
@@ -33,7 +35,7 @@ interface IdentityFixture {
   close(): Promise<void>;
 }
 
-type MappingFailureStage = 'insert' | 'reactivate';
+type MappingFailureStage = 'archive' | 'insert' | 'reactivate';
 
 async function installMappingFailureTrigger(
   testCase: TestAppDatabaseCase,
@@ -53,7 +55,9 @@ async function installMappingFailureTrigger(
         IF NEW.external_id = '${externalId}'
           ${stage === 'insert'
             ? ''
-            : "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"}
+            : stage === 'reactivate'
+              ? "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"
+              : "AND OLD.state = 'MAPPED' AND NEW.state = 'ARCHIVED'"}
         THEN
           RAISE EXCEPTION 'injected identity mapping failure';
         END IF;
@@ -83,7 +87,11 @@ async function installMappingFailureTrigger(
       ADD CONSTRAINT ${constraintName}
       CHECK (
         external_id <> '${externalId}'
-        ${stage === 'insert' ? '' : "OR state <> 'MAPPED'"}
+        ${stage === 'insert'
+          ? ''
+          : stage === 'reactivate'
+            ? "OR state <> 'MAPPED'"
+            : "OR state = 'MAPPED'"}
       )
     `);
     return async () => {
@@ -102,7 +110,9 @@ async function installMappingFailureTrigger(
         IF NEW.external_id = '${externalId}'
           ${stage === 'insert'
             ? ''
-            : "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"}
+            : stage === 'reactivate'
+              ? "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"
+              : "AND OLD.state = 'MAPPED' AND NEW.state = 'ARCHIVED'"}
         THEN
           SIGNAL SQLSTATE '45000' SET
             MESSAGE_TEXT = 'injected identity mapping failure';
@@ -120,7 +130,9 @@ async function installMappingFailureTrigger(
     WHEN NEW.external_id = '${externalId}'
       ${stage === 'insert'
         ? ''
-        : "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"}
+        : stage === 'reactivate'
+          ? "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"
+          : "AND OLD.state = 'MAPPED' AND NEW.state = 'ARCHIVED'"}
     BEGIN
       SELECT RAISE(ABORT, 'injected identity mapping failure');
     END
@@ -229,6 +241,57 @@ function timestampValue(value: string | Date): number {
 }
 
 describe('Engine Identity State persistence contract', () => {
+  it('archives conflicts before reactivating an exact mapping', () => {
+    const events: string[] = [];
+    const effects: SyncEngineMappingPersistenceEffects = {
+      mode: 'sync',
+      transaction: (operation) => operation({
+        loadActiveMappings: () => {
+          events.push('load-active');
+          return [{
+            id: 'conflict-id',
+            internalId: 'canonical-conflict',
+            externalId: 'external-exact',
+          }, {
+            id: 'exact-id',
+            internalId: 'canonical-exact',
+            externalId: 'external-conflict',
+          }];
+        },
+        loadActiveMappingsForArchival: () => {
+          throw new Error('Replacement must not load archival references');
+        },
+        archiveMappings: (mappingIds) => {
+          events.push(`archive:${mappingIds.join(',')}`);
+        },
+        loadInactiveMapping: () => {
+          events.push('load-inactive');
+          return { id: 'inactive-exact-id' };
+        },
+        reactivateMapping: (mappingId) => {
+          events.push(`reactivate:${mappingId}`);
+        },
+        insertMapping: () => {
+          throw new Error('Exact inactive Mapping must be reactivated');
+        },
+      }),
+    };
+
+    executeEngineMappingReplacement({
+      entityId: 'entity-1',
+      internalId: 'canonical-exact',
+      systemId: 'system-1',
+      externalId: 'external-exact',
+    }, effects);
+
+    expect(events).toEqual([
+      'load-active',
+      'archive:conflict-id,exact-id',
+      'load-inactive',
+      'reactivate:inactive-exact-id',
+    ]);
+  });
+
   it('delegates synchronous identity state to semantic effects', () => {
     const persistedMappings: Array<{
       readonly entityId: string;
@@ -651,6 +714,78 @@ describe('Engine Identity State persistence contract', () => {
           entityId: fixture.entityId,
           internalId: 'canonical-external-archive',
           targetSystemId: fixture.sourceSystemId,
+        })).resolves.toBeUndefined();
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'rolls back replacement when archival fails on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      let removeFailure: (() => Promise<void>) | undefined;
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-archive-failure',
+          systemId: fixture.targetSystemId,
+          externalId: 'before-archive-failure',
+        });
+        removeFailure = await installMappingFailureTrigger(
+          testCase,
+          fixture.persistence,
+          'archive',
+          'before-archive-failure',
+        );
+
+        await expect(fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-archive-failure',
+          systemId: fixture.targetSystemId,
+          externalId: 'after-archive-failure',
+        })).rejects.toThrow();
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-archive-failure',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toBe('before-archive-failure');
+        await expect(fixture.identity.resolveCanonicalIdentity({
+          entityId: fixture.entityId,
+          systemId: fixture.targetSystemId,
+          externalId: 'after-archive-failure',
+        })).resolves.toBeUndefined();
+      } finally {
+        try {
+          await removeFailure?.();
+        } finally {
+          await fixture.close();
+        }
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'rolls mapping replacement back with the caller transaction on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await expect(fixture.persistence.transaction(async (transaction) => {
+          await getAsyncEngineIdentityState(transaction).replaceMapping({
+            entityId: fixture.entityId,
+            internalId: 'canonical-caller-transaction',
+            systemId: fixture.targetSystemId,
+            externalId: 'caller-transaction-target',
+          });
+          throw new Error('rollback caller transaction');
+        })).rejects.toThrow('rollback caller transaction');
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-caller-transaction',
+          targetSystemId: fixture.targetSystemId,
         })).resolves.toBeUndefined();
       } finally {
         await fixture.close();
