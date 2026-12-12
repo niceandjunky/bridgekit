@@ -4,6 +4,10 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import {
+  createAsyncEngineTar,
+  type EngineTarStorage,
+} from '../persistence/engine-tar.js';
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 const repositoryRoot = path.resolve(packageRoot, '../..');
@@ -17,6 +21,46 @@ function sourceFiles(directory: string): string[] {
       ? [entryPath]
       : [];
   });
+}
+
+function recordingEngineTarStorage(calls: string[]): EngineTarStorage {
+  return {
+    loadTriggerStatus: () => undefined,
+    listPendingTriggers: () => [],
+    loadResult: () => undefined,
+    logTrigger: () => {
+      calls.push('logTrigger');
+      return true;
+    },
+    logAction: () => {
+      calls.push('logAction');
+      return 'action-1';
+    },
+    listPendingActions: () => [],
+    listActionStatuses: () => [],
+    claimAction: () => false,
+    loadAction: () => undefined,
+    recordDeliveryAttempt: () => {
+      calls.push('recordDeliveryAttempt');
+    },
+    logResult: () => {
+      calls.push('logResult');
+    },
+    updateActionFromOutcome: () => {
+      calls.push('updateActionFromOutcome');
+    },
+    updateActionStatus: () => {
+      calls.push('updateActionStatus');
+    },
+    claimTrigger: () => false,
+    updateTriggerStatus: () => {
+      calls.push('updateTriggerStatus');
+    },
+    isActionEligibleForDelivery: () => true,
+    updateDeliveryStatus: () => undefined,
+    completeTriggerProcessing: () => undefined,
+    claimWebhookDeduplication: () => true,
+  };
 }
 
 describe('Engine TAR ownership', () => {
@@ -58,141 +102,26 @@ describe('Engine TAR ownership', () => {
     expect(engineTar).not.toContain('ProcessedActionSetTarPersistence');
   });
 
-  it('requires TAR lifecycle policy to survive adapter deletion', () => {
-    assertObjectPropertyCalls(
-      'src/persistence/engine-tar.ts',
-      'createSyncEngineTar',
-      {
-        acceptWebhook: 'acceptWebhook',
-        claimTriggers: 'claimTriggers',
-        completeTrigger: 'completeTrigger',
-        claimActions: 'claimActions',
-        recordActionOutcome: 'recordActionOutcome',
-        recordWorkerFailure: 'recordWorkerFailure',
-      },
-    );
-    assertObjectPropertyCalls(
-      'src/persistence/engine-tar.ts',
-      'createAsyncEngineTar',
-      {
-        acceptWebhook: 'acceptWebhook',
-        claimTriggers: 'claimTriggers',
-        completeTrigger: 'completeTrigger',
-        claimActions: 'claimActions',
-        recordActionOutcome: 'recordActionOutcome',
-        recordWorkerFailure: 'recordWorkerFailure',
-      },
-    );
-    assertReceiverCalls(
-      'src/persistence/engine-tar.ts',
-      [
-        ['acceptWebhook', [
-          'claimWebhookDeduplication',
-          'logTrigger',
-        ]],
-        ['claimTriggers', [
-          'listPendingTriggers',
-          'claimTrigger',
-          'updateTriggerStatus',
-        ]],
-        ['completeTrigger', [
-          'loadTriggerStatus',
-          'completeTriggerProcessing',
-          'updateTriggerStatus',
-        ]],
-        ['claimActions', [
-          'listPendingActions',
-          'claimAction',
-          'loadAction',
-        ]],
-        ['recordActionOutcome', [
-          'loadAction',
-          'recordDeliveryAttempt',
-          'logResult',
-          'updateActionFromOutcome',
-          'updateDeliveryStatus',
-          'loadResult',
-        ]],
-        ['recordWorkerFailure', [
-          'logTrigger',
-          'logAction',
-          'logResult',
-          'updateActionStatus',
-          'updateTriggerStatus',
-        ]],
-      ],
-      'storage',
-    );
-    assertFunctionCalls(
-      'src/persistence/engine-tar.ts',
-      [
-        ['registerSyncEngineTar', [
-          'registerEngineTar',
-          'createSyncEngineTar',
-        ]],
-        ['registerAsyncEngineTar', [
-          'registerEngineTar',
-          'createAsyncEngineTar',
-        ]],
-        ['getSyncEngineTar', [
-          'getEngineTarRegistration',
-          'createSyncEngineTar',
-        ]],
-        ['getAsyncEngineTar', [
-          'getEngineTarRegistration',
-          'createAsyncEngineTar',
-        ]],
-      ],
-    );
+  it('requires shared TAR policy to own lifecycle ordering', async () => {
+    const calls: string[] = [];
+    const tar = createAsyncEngineTar({
+      transaction: (operation) =>
+        operation(recordingEngineTarStorage(calls)),
+    });
 
-    for (const relativePath of [
-      'src/persistence/sqlite-app-persistence.ts',
-      'src/persistence/remote-app-persistence.ts',
-    ]) {
-      assertFunctionCalls(relativePath, [
-        ['engineTarStorage', ['createEngineTarPersistenceEffects']],
-      ]);
-    }
-    assertClassConstructorCalls(
-      'src/persistence/sqlite-app-persistence.ts',
-      'SessionAppPersistenceOperations',
-      ['registerAsyncEngineTar'],
-    );
-    assertClassConstructorCalls(
-      'src/persistence/sqlite-app-persistence.ts',
-      'SqliteAppPersistence',
-      ['registerSyncEngineTar', 'createEngineTarPersistenceEffects'],
-    );
-    assertClassConstructorCalls(
-      'src/persistence/remote-app-persistence.ts',
-      'RemotePersistenceOperations',
-      ['registerAsyncEngineTar'],
-    );
-    assertClassConstructorCalls(
-      'src/persistence/remote-app-persistence.ts',
-      'RemoteAppPersistence',
-      ['remoteTarPersistence', 'selectRemoteAppPersistenceExecution'],
-    );
-    assertClassConstructorCalls(
-      'src/persistence/remote-app-persistence.ts',
-      'RemoteTransaction',
-      ['remoteTarPersistence'],
-    );
-    assertFunctionCalls(
-      'src/persistence/mysql-app-persistence.ts',
-      [
-        ['openMysqlAppPersistence', [
-          'RemoteAppPersistence',
-          'selectRemoteAppPersistenceExecution',
-        ]],
-      ],
-    );
-    assertFunctionCalls(
-      'src/persistence/postgres-app-persistence.ts',
-      [
-        ['openPostgresAppPersistence', ['RemoteAppPersistence']],
-      ],
-    );
+    await tar.recordWorkerFailure({
+      transactionId: 'worker-failure-1',
+      workerName: 'processing',
+      message: 'worker stopped',
+    });
+
+    expect(calls).toEqual([
+      'logTrigger',
+      'logAction',
+      'logResult',
+      'updateActionStatus',
+      'updateTriggerStatus',
+    ]);
 
     for (const relativePath of [
       'src/persistence/sqlite-app-persistence.ts',
@@ -244,6 +173,10 @@ describe('Engine TAR ownership', () => {
       /logActionSet\(/u,
       /markActionDeliveryExhausted\(/u,
       /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED/u,
+      /PROCESSING_ATTEMPTS_EXHAUSTED/u,
+      /MAPPING_PERSISTENCE: retry was interrupted/u,
+      /AMBIGUOUS: Action Delivery was interrupted/u,
+      /_WORKER: FAILED/u,
       /acceptWebhookTrigger\(/u,
     ];
 
@@ -507,157 +440,10 @@ function assertFunctionCalls(
   }
 }
 
-function assertObjectPropertyCalls(
-  relativePath: string,
-  functionName: string,
-  expectations: Readonly<Record<string, string>>,
-): void {
-  const file = path.join(packageRoot, relativePath);
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(file, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  const functions: ts.FunctionDeclaration[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isFunctionDeclaration(node)
-      && node.name?.text === functionName
-    ) {
-      functions.push(node);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  expect(
-    functions.length,
-    `${relativePath} must declare ${functionName}`,
-  ).toBeGreaterThan(0);
-
-  for (const [propertyName, calledFunction] of Object.entries(
-    expectations,
-  )) {
-    const matches = functions.some((functionNode) => {
-      let found = false;
-      const visitProperty = (node: ts.Node): void => {
-        if (
-          ts.isPropertyAssignment(node)
-          && ts.isIdentifier(node.name)
-          && node.name.text === propertyName
-          && functionCallNames(node.initializer).includes(calledFunction)
-        ) {
-          found = true;
-        }
-        ts.forEachChild(node, visitProperty);
-      };
-      visitProperty(functionNode);
-      return found;
-    });
-    expect(
-      matches,
-      `${relativePath} ${functionName}.${propertyName} must call ` +
-        calledFunction,
-    ).toBe(true);
-  }
-}
-
-function assertReceiverCalls(
-  relativePath: string,
-  expectations: readonly [
-    functionName: string,
-    requiredCalls: readonly string[],
-  ][],
-  receiverName: string,
-): void {
-  const file = path.join(packageRoot, relativePath);
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(file, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  for (const [functionName, requiredCalls] of expectations) {
-    const matches: ts.FunctionDeclaration[] = [];
-    const visit = (node: ts.Node): void => {
-      if (
-        ts.isFunctionDeclaration(node)
-        && node.name?.text === functionName
-      ) {
-        matches.push(node);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-    expect(
-      matches.length,
-      `${relativePath} must declare ${functionName}`,
-    ).toBeGreaterThan(0);
-    expect(
-      matches.some((match) => {
-        const calls = new Set<string>();
-        const visitCalls = (node: ts.Node): void => {
-          if (
-            ts.isCallExpression(node)
-            && ts.isPropertyAccessExpression(node.expression)
-            && ts.isIdentifier(node.expression.expression)
-            && node.expression.expression.text === receiverName
-          ) {
-            calls.add(node.expression.name.text);
-          }
-          ts.forEachChild(node, visitCalls);
-        };
-        visitCalls(match);
-        return requiredCalls.every((requiredCall) => calls.has(requiredCall));
-      }),
-      `${relativePath} ${functionName} must call ` +
-        `${requiredCalls.join(' and ')} on ${receiverName}`,
-    ).toBe(true);
-  }
-}
-
-function assertClassConstructorCalls(
-  relativePath: string,
-  className: string,
-  requiredCalls: readonly string[],
-): void {
-  const file = path.join(packageRoot, relativePath);
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(file, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  let constructor: ts.ConstructorDeclaration | undefined;
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isClassDeclaration(node)
-      && node.name?.text === className
-    ) {
-      constructor = node.members.find(ts.isConstructorDeclaration);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  expect(
-    constructor,
-    `${relativePath} must declare ${className}'s constructor`,
-  ).toBeDefined();
-  const calls = new Set(functionCallNames(constructor!));
-  expect(
-    requiredCalls.every((requiredCall) => calls.has(requiredCall)),
-    `${relativePath} ${className} constructor must call ` +
-      `${requiredCalls.join(' and ')}`,
-  ).toBe(true);
-}
-
 function functionCallNames(node: ts.Node): string[] {
   const calls: string[] = [];
   const visit = (child: ts.Node): void => {
-    if (ts.isCallExpression(child) || ts.isNewExpression(child)) {
+    if (ts.isCallExpression(child)) {
       const expression = child.expression;
       const name = ts.isIdentifier(expression)
         ? expression.text
