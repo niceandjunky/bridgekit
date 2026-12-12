@@ -509,6 +509,169 @@ describe('Engine TAR persistence contract', () => {
   );
 
   it.each(allAppDatabaseCases())(
+    'links completed Actions to the current desired state on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const firstTransactionId = randomUUID();
+      const secondTransactionId = randomUUID();
+      const entityId = randomUUID();
+      const sourceSystemId = randomUUID();
+      const targetSystemId = randomUUID();
+      const internalId = `contract-${randomUUID()}`;
+      const sourceExternalId = `external-${randomUUID()}`;
+
+      try {
+        await persistence.transaction(async (transaction) => {
+          await transaction.execute(`
+            INSERT INTO entities (id, name, zod_schema)
+            VALUES (?, ?, ?)
+          `, [entityId, `Contract Entity ${entityId}`, '{}']);
+          await transaction.execute(`
+            INSERT INTO systems (id, name, type)
+            VALUES
+              (?, ?, ?),
+              (?, ?, ?)
+          `, [
+            sourceSystemId,
+            `Contract Source ${sourceSystemId}`,
+            'contract',
+            targetSystemId,
+            `Contract Target ${targetSystemId}`,
+            'contract',
+          ]);
+        });
+
+        const firstDesire = await persistence.sync.observeDesire({
+          entityId,
+          internalId,
+          sourceSystemId,
+          sourceExternalId,
+          targetSystemId,
+          sourceVersion: { kind: 'integer', value: '1' },
+          observedAt: '2026-12-11T00:00:00.000Z',
+          completeSnapshot: true,
+          desiredSignature: 'first-desired-state',
+        });
+        expect(firstDesire.desireObservation).toEqual({
+          accepted: true,
+          generation: 1,
+          superseded: false,
+        });
+
+        await tar.acceptWebhook({
+          transactionId: firstTransactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: { generation: 1 },
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId: firstTransactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: targetSystemId,
+            transformedPayload: { generation: 1 },
+            operation: 'contract.update',
+          }],
+          mappings: [],
+          desires: [{
+            observed: true,
+            actionIndex: 0,
+            identity: {
+              entityId,
+              internalId,
+              sourceSystemId,
+              sourceExternalId,
+              targetSystemId,
+              generation: 1,
+            },
+          }],
+        });
+
+        const secondDesire = await persistence.sync.observeDesire({
+          entityId,
+          internalId,
+          sourceSystemId,
+          sourceExternalId,
+          targetSystemId,
+          sourceVersion: { kind: 'integer', value: '2' },
+          observedAt: '2026-12-11T01:00:00.000Z',
+          completeSnapshot: true,
+          desiredSignature: 'second-desired-state',
+        });
+        expect(secondDesire.desireObservation).toEqual({
+          accepted: true,
+          generation: 2,
+          superseded: true,
+        });
+
+        await tar.acceptWebhook({
+          transactionId: secondTransactionId,
+          sourceSystem: 'contract-source',
+          eventType: 'contract.created',
+          sourceId: randomUUID(),
+          rawPayload: { generation: 2 },
+        });
+        await tar.claimTriggers({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        });
+        await tar.completeTrigger({
+          transactionId: secondTransactionId,
+          outcome: 'SUCCESS',
+          actions: [{
+            actionIndex: 0,
+            targetSystem: targetSystemId,
+            transformedPayload: { generation: 2 },
+            operation: 'contract.update',
+          }],
+          mappings: [],
+          desires: [{
+            observed: false,
+            actionIndex: 0,
+            entityId,
+            internalId,
+            targetSystemId,
+          }],
+        });
+
+        const thirdDesire = await persistence.sync.observeDesire({
+          entityId,
+          internalId,
+          sourceSystemId,
+          sourceExternalId,
+          targetSystemId,
+          sourceVersion: { kind: 'integer', value: '3' },
+          observedAt: '2026-12-11T02:00:00.000Z',
+          completeSnapshot: true,
+          desiredSignature: 'third-desired-state',
+        });
+        expect(thirdDesire.desireObservation).toEqual({
+          accepted: true,
+          generation: 3,
+          superseded: true,
+        });
+
+        await expect(tar.claimActions({
+          staleBefore: '1970-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
     'rolls back the complete Action set on $driver',
     async (testCase) => {
       const persistence = await openTestAppPersistence(testCase);
@@ -1108,6 +1271,46 @@ describe('Engine TAR persistence contract', () => {
           error: 'terminal processing failure',
         });
         await expect(tar.claimTriggers({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([]);
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'records a terminal worker failure on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(testCase);
+      const tar = getAsyncEngineTar(persistence);
+      const transactionId = randomUUID();
+
+      try {
+        await tar.recordWorkerFailure({
+          transactionId,
+          workerName: 'processing',
+          message: 'worker stopped unexpectedly',
+        });
+
+        await expect(persistence.tar.loadTriggerStatus(transactionId))
+          .resolves.toBe('processed');
+        await expect(persistence.tar.loadResult(transactionId, 0))
+          .resolves.toEqual({
+            status: 'FAILED',
+            http_status: null,
+            response_payload: JSON.stringify({
+              error: 'worker stopped unexpectedly',
+            }),
+          });
+        await expect(tar.claimTriggers({
+          staleBefore: '2100-01-01T00:00:00.000Z',
+          limit: 10,
+          maxAttempts: 3,
+        })).resolves.toEqual([]);
+        await expect(tar.claimActions({
           staleBefore: '2100-01-01T00:00:00.000Z',
           limit: 10,
           maxAttempts: 3,
