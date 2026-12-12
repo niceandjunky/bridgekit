@@ -199,6 +199,7 @@ import {
   classifyEngineTarSyncHistory,
   assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
+  engineSyncHistoryFact,
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
   assertEngineSyncBootstrapStart,
@@ -4851,7 +4852,53 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasDesiredProjectionReference: number;
               }>;
               return candidates.map((candidate) => ({
-                ...candidate,
+                id: candidate.id,
+                expired: engineSyncHistoryFact(candidate, 'expired'),
+                hasNewerSuccessfulSnapshot: engineSyncHistoryFact(
+                  candidate,
+                  'hasNewerSuccessfulSnapshot',
+                ),
+                isRunning: engineSyncHistoryFact(candidate, 'isRunning'),
+                hasPendingDelivery: engineSyncHistoryFact(
+                  candidate,
+                  'hasPendingDelivery',
+                ),
+                hasActiveRun: engineSyncHistoryFact(
+                  candidate,
+                  'hasActiveRun',
+                ),
+                hasOpenReview: engineSyncHistoryFact(
+                  candidate,
+                  'hasOpenReview',
+                ),
+                hasBootstrapEvidence: engineSyncHistoryFact(
+                  candidate,
+                  'hasBootstrapEvidence',
+                ),
+                hasFailedBootstrap: engineSyncHistoryFact(
+                  candidate,
+                  'hasFailedBootstrap',
+                ),
+                hasActiveBootstrapReview: engineSyncHistoryFact(
+                  candidate,
+                  'hasActiveBootstrapReview',
+                ),
+                hasSuccessfulBootstrap: engineSyncHistoryFact(
+                  candidate,
+                  'hasSuccessfulBootstrap',
+                ),
+                hasOpenBootstrapReview: engineSyncHistoryFact(
+                  candidate,
+                  'hasOpenBootstrapReview',
+                ),
+                hasActiveSchedule: engineSyncHistoryFact(
+                  candidate,
+                  'hasActiveSchedule',
+                ),
+                hasDesiredProjectionReference: engineSyncHistoryFact(
+                  candidate,
+                  'hasDesiredProjectionReference',
+                ),
               }));
             },
             deleteSnapshotLogs: (pollingRunIds) =>
@@ -4933,7 +4980,36 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 hasSuccessfulBootstrap: number;
               }>;
               return candidates.map((candidate) => ({
-                ...candidate,
+                id: candidate.id,
+                expired: engineSyncHistoryFact(candidate, 'expired'),
+                hasActiveSchedule: engineSyncHistoryFact(
+                  candidate,
+                  'hasActiveSchedule',
+                ),
+                hasSnapshot: engineSyncHistoryFact(
+                  candidate,
+                  'hasSnapshot',
+                ),
+                hasPendingDelivery: engineSyncHistoryFact(
+                  candidate,
+                  'hasPendingDelivery',
+                ),
+                hasBootstrapEvidence: engineSyncHistoryFact(
+                  candidate,
+                  'hasBootstrapEvidence',
+                ),
+                hasFailedBootstrap: engineSyncHistoryFact(
+                  candidate,
+                  'hasFailedBootstrap',
+                ),
+                hasActiveBootstrapReview: engineSyncHistoryFact(
+                  candidate,
+                  'hasActiveBootstrapReview',
+                ),
+                hasSuccessfulBootstrap: engineSyncHistoryFact(
+                  candidate,
+                  'hasSuccessfulBootstrap',
+                ),
               }));
             },
             deleteRuns: (syncRunIds) =>

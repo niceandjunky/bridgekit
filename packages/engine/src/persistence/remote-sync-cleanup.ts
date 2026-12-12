@@ -227,7 +227,7 @@ async function loadRemoteSyncSnapshotRetentionCandidates(
   )).rows;
   return candidates.map((candidate) => ({
     id: candidate.id,
-    expired: candidate.expired,
+    expired: engineSyncHistoryFact(candidate, 'expired'),
     isRunning: engineSyncHistoryFact(candidate, 'isRunning'),
     hasNewerSuccessfulSnapshot: engineSyncHistoryFact(
       candidate,
@@ -339,7 +339,7 @@ async function loadRemoteSyncRunRetentionCandidates(
   )).rows;
   return candidates.map((candidate) => ({
     id: candidate.id,
-    expired: candidate.expired,
+    expired: engineSyncHistoryFact(candidate, 'expired'),
     hasActiveSchedule: engineSyncHistoryFact(
       candidate,
       'hasActiveSchedule',

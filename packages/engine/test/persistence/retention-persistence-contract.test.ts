@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
+import Database from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createAsyncEngineRetention,
@@ -289,62 +290,68 @@ describe('registered Engine Retention persistence contract', () => {
 
   it('rolls back every Sync delete effect before rejecting a partial count',
     async () => {
-      const committed: string[] = [];
-      const effects: AsyncEngineRetentionPersistenceEffects = {
-        mode: 'async',
-        tar: {
-          transaction: async (operation) => operation({
-            loadCandidates: async () => [],
-            deleteResults: async () => 0,
-            deleteDeliveryAttempts: async () => 0,
-            deleteActions: async () => 0,
-            deleteCompletedSyncRuns: async () => 0,
-            deleteTriggers: async () => 0,
-          }),
-        },
-        sync: {
-          transaction: async (operation) => {
-            const pending: string[] = [];
-            try {
-              const result = await operation({
-                loadSnapshotCandidates: async () => [{
+      const database = new Database(':memory:');
+      database.exec(`
+        CREATE TABLE sync_logs (id TEXT PRIMARY KEY);
+        CREATE TABLE polling_runs (id TEXT PRIMARY KEY);
+        CREATE TABLE sync_runs (id TEXT PRIMARY KEY);
+        INSERT INTO sync_logs VALUES ('snapshot-log');
+        INSERT INTO polling_runs VALUES ('snapshot-delete');
+        INSERT INTO sync_runs VALUES ('run-delete');
+      `);
+      try {
+        const effects: AsyncEngineRetentionPersistenceEffects = {
+          mode: 'async',
+          tar: {
+            transaction: async (operation) => operation({
+              loadCandidates: async () => [],
+              deleteResults: async () => 0,
+              deleteDeliveryAttempts: async () => 0,
+              deleteActions: async () => 0,
+              deleteCompletedSyncRuns: async () => 0,
+              deleteTriggers: async () => 0,
+            }),
+          },
+          sync: {
+            transaction: async (operation) => database.transaction(() =>
+              operation({
+                loadSnapshotCandidates: () => [{
                   id: 'snapshot-delete',
                   expired: true,
                   hasNewerSuccessfulSnapshot: true,
                 }],
-                deleteSnapshotLogs: async () => {
-                  pending.push('snapshot-logs');
-                  return 1;
-                },
-                deleteSnapshots: async () => {
-                  pending.push('snapshots');
-                  return 1;
-                },
-                loadRunCandidates: async () => [{
+                deleteSnapshotLogs: () => database.prepare(
+                  'DELETE FROM sync_logs',
+                ).run().changes,
+                deleteSnapshots: () => database.prepare(
+                  'DELETE FROM polling_runs',
+                ).run().changes,
+                loadRunCandidates: () => [{
                   id: 'run-delete',
                   expired: true,
                 }],
-                deleteRuns: async () => {
-                  pending.push('runs');
+                deleteRuns: () => {
+                  database.prepare('DELETE FROM sync_runs').run();
                   throw new Error('injected Sync delete failure');
                 },
-              });
-              committed.push(...pending);
-              return result;
-            } catch (error) {
-              pending.length = 0;
-              throw error;
-            }
+              }))(),
           },
-        },
-      };
-      const retention = createAsyncEngineRetention({ effects });
+        };
+        const retention = createAsyncEngineRetention({ effects });
 
-      await expect(retention.cleanupSync({
-        tarRetentionDays: 30,
-        syncRetentionDays: 7,
-      })).rejects.toThrow('injected Sync delete failure');
-      expect(committed).toEqual([]);
+        await expect(retention.cleanupSync({
+          tarRetentionDays: 30,
+          syncRetentionDays: 7,
+        })).rejects.toThrow('injected Sync delete failure');
+        expect(database.prepare('SELECT COUNT(*) AS count FROM sync_logs')
+          .get()).toEqual({ count: 1 });
+        expect(database.prepare('SELECT COUNT(*) AS count FROM polling_runs')
+          .get()).toEqual({ count: 1 });
+        expect(database.prepare('SELECT COUNT(*) AS count FROM sync_runs')
+          .get()).toEqual({ count: 1 });
+      } finally {
+        database.close();
+      }
     });
 
   it('assimilates cross-realm asynchronous semantic effect results',

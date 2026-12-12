@@ -39,31 +39,31 @@ export interface EngineTarRetentionCandidate extends Record<string, unknown> {
 export interface EngineSyncSnapshotRetentionCandidate
   extends Record<string, unknown> {
   readonly id: string;
-  readonly expired: EngineRetentionFlag;
-  readonly hasNewerSuccessfulSnapshot: EngineRetentionFlag;
-  readonly isRunning?: EngineRetentionFlag;
-  readonly hasPendingDelivery?: EngineRetentionFlag;
-  readonly hasActiveRun?: EngineRetentionFlag;
-  readonly hasOpenReview?: EngineRetentionFlag;
-  readonly hasBootstrapEvidence?: EngineRetentionFlag;
-  readonly hasFailedBootstrap?: EngineRetentionFlag;
-  readonly hasActiveBootstrapReview?: EngineRetentionFlag;
-  readonly hasSuccessfulBootstrap?: EngineRetentionFlag;
-  readonly hasOpenBootstrapReview?: EngineRetentionFlag;
-  readonly hasActiveSchedule?: EngineRetentionFlag;
-  readonly hasDesiredProjectionReference?: EngineRetentionFlag;
+  readonly expired: boolean;
+  readonly hasNewerSuccessfulSnapshot: boolean;
+  readonly isRunning?: boolean;
+  readonly hasPendingDelivery?: boolean;
+  readonly hasActiveRun?: boolean;
+  readonly hasOpenReview?: boolean;
+  readonly hasBootstrapEvidence?: boolean;
+  readonly hasFailedBootstrap?: boolean;
+  readonly hasActiveBootstrapReview?: boolean;
+  readonly hasSuccessfulBootstrap?: boolean;
+  readonly hasOpenBootstrapReview?: boolean;
+  readonly hasActiveSchedule?: boolean;
+  readonly hasDesiredProjectionReference?: boolean;
 }
 
 export interface EngineSyncRunRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
-  readonly expired: EngineRetentionFlag;
-  readonly hasActiveSchedule?: EngineRetentionFlag;
-  readonly hasSnapshot?: EngineRetentionFlag;
-  readonly hasPendingDelivery?: EngineRetentionFlag;
-  readonly hasBootstrapEvidence?: EngineRetentionFlag;
-  readonly hasFailedBootstrap?: EngineRetentionFlag;
-  readonly hasActiveBootstrapReview?: EngineRetentionFlag;
-  readonly hasSuccessfulBootstrap?: EngineRetentionFlag;
+  readonly expired: boolean;
+  readonly hasActiveSchedule?: boolean;
+  readonly hasSnapshot?: boolean;
+  readonly hasPendingDelivery?: boolean;
+  readonly hasBootstrapEvidence?: boolean;
+  readonly hasFailedBootstrap?: boolean;
+  readonly hasActiveBootstrapReview?: boolean;
+  readonly hasSuccessfulBootstrap?: boolean;
 }
 
 export interface SyncEngineRetention {
