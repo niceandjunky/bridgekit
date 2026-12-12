@@ -581,6 +581,60 @@ const ENGINE_SYNC_LIFECYCLE_METHODS = [
 type EngineSyncLifecycleMethod =
   typeof ENGINE_SYNC_LIFECYCLE_METHODS[number];
 
+const ENGINE_SYNC_LIFECYCLE_READ_METHODS = [
+  'inspectSyncSchedule',
+  'inspectBootstrap',
+  'getSyncProcessContributionEvidence',
+  'getReconciliationContributionEvidence',
+] as const satisfies readonly EngineSyncLifecycleMethod[];
+
+type EngineSyncLifecycleReadMethod =
+  typeof ENGINE_SYNC_LIFECYCLE_READ_METHODS[number];
+
+type EngineSyncLifecycleWriteMethod =
+  Exclude<EngineSyncLifecycleMethod, EngineSyncLifecycleReadMethod>;
+
+type EngineSyncLifecyclePersistenceMode = 'sync' | 'async';
+
+type EngineSyncLifecyclePersistenceModule<
+  Mode extends EngineSyncLifecyclePersistenceMode,
+> = Mode extends 'async'
+  ? AsyncPersistenceModule<SyncPersistenceModule>
+  : SyncPersistenceModule;
+
+type EngineSyncLifecyclePersistenceOperation<
+  Module extends object,
+  Method extends keyof Module,
+> = {
+  readonly kind: Method;
+  readonly parameters: Module[Method] extends (...parameters: infer Parameters)
+    => unknown
+    ? Parameters
+    : never;
+};
+
+type EngineSyncLifecyclePersistenceOperations<
+  Module extends object,
+  Method extends keyof Module,
+> = {
+  [Operation in Method]:
+    EngineSyncLifecyclePersistenceOperation<Module, Operation>;
+}[Method];
+
+type EngineSyncLifecyclePersistenceResult<
+  Module extends object,
+  Operation extends EngineSyncLifecyclePersistenceOperations<
+    Module,
+    Extract<keyof Module, keyof Module>
+  >,
+> = Operation['kind'] extends keyof Module
+  ? Module[Operation['kind']] extends (
+    ...parameters: never[]
+  ) => infer Result
+    ? Result
+    : never
+  : never;
+
 export type EngineSyncSchedulePolicy =
   Pick<
     SyncPersistenceModule,
@@ -614,6 +668,61 @@ export type SyncEngineSyncLifecycle =
 export type AsyncEngineSyncLifecycle =
   AsyncPersistenceModule<SyncEngineSyncLifecycle>;
 
+export interface EngineSyncLifecyclePersistenceEffects<
+  Mode extends EngineSyncLifecyclePersistenceMode,
+> {
+  read<
+    Operation extends EngineSyncLifecyclePersistenceReadOperation<Mode>
+  >(
+    operation: Operation,
+  ): EngineSyncLifecyclePersistenceResult<
+    EngineSyncLifecyclePersistenceModule<Mode>,
+    Operation
+  >;
+  write<
+    Operation extends EngineSyncLifecyclePersistenceWriteOperation<Mode>
+  >(
+    operation: Operation,
+  ): EngineSyncLifecyclePersistenceResult<
+    EngineSyncLifecyclePersistenceModule<Mode>,
+    Operation
+  >;
+}
+
+export type SyncEngineSyncLifecyclePersistenceEffects =
+  EngineSyncLifecyclePersistenceEffects<'sync'>;
+
+export type AsyncEngineSyncLifecyclePersistenceEffects =
+  EngineSyncLifecyclePersistenceEffects<'async'>;
+
+type EngineSyncLifecyclePersistenceReadOperation<
+  Mode extends EngineSyncLifecyclePersistenceMode,
+> =
+  EngineSyncLifecyclePersistenceOperations<
+    EngineSyncLifecyclePersistenceModule<Mode>,
+    EngineSyncLifecycleReadMethod
+  >;
+
+type EngineSyncLifecyclePersistenceWriteOperation<
+  Mode extends EngineSyncLifecyclePersistenceMode,
+> =
+  EngineSyncLifecyclePersistenceOperations<
+    EngineSyncLifecyclePersistenceModule<Mode>,
+    EngineSyncLifecycleWriteMethod
+  >;
+
+export type SyncEngineSyncLifecyclePersistenceReadOperation =
+  EngineSyncLifecyclePersistenceReadOperation<'sync'>;
+
+export type SyncEngineSyncLifecyclePersistenceWriteOperation =
+  EngineSyncLifecyclePersistenceWriteOperation<'sync'>;
+
+export type AsyncEngineSyncLifecyclePersistenceReadOperation =
+  EngineSyncLifecyclePersistenceReadOperation<'async'>;
+
+export type AsyncEngineSyncLifecyclePersistenceWriteOperation =
+  EngineSyncLifecyclePersistenceWriteOperation<'async'>;
+
 export interface SyncEngineSyncLifecycleAdapter {
   module(): SyncPersistenceModule;
 }
@@ -622,6 +731,30 @@ export interface AsyncEngineSyncLifecycleAdapter {
   module(): AsyncPersistenceModule<SyncPersistenceModule>;
 }
 
+export type SyncEngineSyncLifecycleEffectsAdapter =
+  | SyncEngineSyncLifecyclePersistenceEffects
+  | {
+      readonly effects:
+        | SyncEngineSyncLifecyclePersistenceEffects
+        | (() => SyncEngineSyncLifecyclePersistenceEffects);
+    };
+
+export type AsyncEngineSyncLifecycleEffectsAdapter =
+  | AsyncEngineSyncLifecyclePersistenceEffects
+  | {
+      readonly effects:
+        | AsyncEngineSyncLifecyclePersistenceEffects
+        | (() => AsyncEngineSyncLifecyclePersistenceEffects);
+    };
+
+type SyncEngineSyncLifecycleRegistrationAdapter =
+  | SyncEngineSyncLifecycleAdapter
+  | SyncEngineSyncLifecycleEffectsAdapter;
+
+type AsyncEngineSyncLifecycleRegistrationAdapter =
+  | AsyncEngineSyncLifecycleAdapter
+  | AsyncEngineSyncLifecycleEffectsAdapter;
+
 const ENGINE_SYNC_LIFECYCLE_REGISTRATION = Symbol.for(
   '@niceandjunky/bridgekit/engine-sync-lifecycle-registration',
 );
@@ -629,11 +762,11 @@ const ENGINE_SYNC_LIFECYCLE_REGISTRATION = Symbol.for(
 type EngineSyncLifecycleRegistration =
   | {
       readonly kind: 'sync';
-      readonly adapter: SyncEngineSyncLifecycleAdapter;
+      readonly adapter: SyncEngineSyncLifecycleRegistrationAdapter;
     }
   | {
       readonly kind: 'async';
-      readonly adapter: AsyncEngineSyncLifecycleAdapter;
+      readonly adapter: AsyncEngineSyncLifecycleRegistrationAdapter;
     };
 
 type EngineSyncLifecycleRegisteredHost = {
@@ -642,14 +775,14 @@ type EngineSyncLifecycleRegisteredHost = {
 
 export function registerSyncEngineSyncLifecycle(
   host: object,
-  adapter: SyncEngineSyncLifecycleAdapter,
+  adapter: SyncEngineSyncLifecycleRegistrationAdapter,
 ): void {
   registerEngineSyncLifecycle(host, { kind: 'sync', adapter });
 }
 
 export function registerAsyncEngineSyncLifecycle(
   host: object,
-  adapter: AsyncEngineSyncLifecycleAdapter,
+  adapter: AsyncEngineSyncLifecycleRegistrationAdapter,
 ): void {
   registerEngineSyncLifecycle(host, { kind: 'async', adapter });
 }
@@ -675,35 +808,148 @@ export function getAsyncEngineSyncLifecycle(
 }
 
 export function createSyncEngineSyncLifecycle(
-  adapter: SyncEngineSyncLifecycleAdapter,
+  adapter: SyncEngineSyncLifecycleRegistrationAdapter,
 ): SyncEngineSyncLifecycle {
-  return selectEngineSyncLifecycleMethods(adapter.module());
+  return createEngineSyncLifecycleFacade(
+    resolveEngineSyncLifecycleEffects(
+      adapter,
+      createSyncEngineSyncLifecyclePersistenceEffects,
+    ),
+  );
 }
 
 export function createAsyncEngineSyncLifecycle(
-  adapter: AsyncEngineSyncLifecycleAdapter,
+  adapter: AsyncEngineSyncLifecycleRegistrationAdapter,
 ): AsyncEngineSyncLifecycle {
-  return selectEngineSyncLifecycleMethods(adapter.module());
+  return createEngineSyncLifecycleFacade(
+    resolveEngineSyncLifecycleEffects(
+      adapter,
+      createAsyncEngineSyncLifecyclePersistenceEffects,
+    ),
+  );
 }
 
-function selectEngineSyncLifecycleMethods<
-  Module extends Pick<SyncPersistenceModule, EngineSyncLifecycleMethod>
-    | Pick<
-      AsyncPersistenceModule<SyncPersistenceModule>,
-      EngineSyncLifecycleMethod
-    >,
->(module: Module): Pick<Module, EngineSyncLifecycleMethod> {
+export function createSyncEngineSyncLifecyclePersistenceEffects(
+  module: SyncPersistenceModule,
+): SyncEngineSyncLifecyclePersistenceEffects {
+  return createEngineSyncLifecyclePersistenceEffects(module);
+}
+
+export function createAsyncEngineSyncLifecyclePersistenceEffects(
+  module: AsyncPersistenceModule<SyncPersistenceModule>,
+): AsyncEngineSyncLifecyclePersistenceEffects {
+  return createEngineSyncLifecyclePersistenceEffects(module);
+}
+
+function createEngineSyncLifecyclePersistenceEffects(
+  module: SyncPersistenceModule,
+): SyncEngineSyncLifecyclePersistenceEffects;
+function createEngineSyncLifecyclePersistenceEffects(
+  module: AsyncPersistenceModule<SyncPersistenceModule>,
+): AsyncEngineSyncLifecyclePersistenceEffects;
+function createEngineSyncLifecyclePersistenceEffects(
+  module:
+    | SyncPersistenceModule
+    | AsyncPersistenceModule<SyncPersistenceModule>,
+):
+  | SyncEngineSyncLifecyclePersistenceEffects
+  | AsyncEngineSyncLifecyclePersistenceEffects {
+  return {
+    read: (operation) => dispatchEngineSyncLifecycleOperation(module, operation),
+    write: (operation) =>
+      dispatchEngineSyncLifecycleOperation(module, operation),
+  } as SyncEngineSyncLifecyclePersistenceEffects
+    & AsyncEngineSyncLifecyclePersistenceEffects;
+}
+
+function createEngineSyncLifecycleFacade(
+  effects: SyncEngineSyncLifecyclePersistenceEffects,
+): SyncEngineSyncLifecycle;
+function createEngineSyncLifecycleFacade(
+  effects: AsyncEngineSyncLifecyclePersistenceEffects,
+): AsyncEngineSyncLifecycle;
+function createEngineSyncLifecycleFacade(
+  effects:
+    | SyncEngineSyncLifecyclePersistenceEffects
+    | AsyncEngineSyncLifecyclePersistenceEffects,
+): SyncEngineSyncLifecycle | AsyncEngineSyncLifecycle {
   return Object.fromEntries(
-    ENGINE_SYNC_LIFECYCLE_METHODS.map((method) => {
-      const operation = module[method];
-      if (typeof operation !== 'function') {
-        throw new Error(
-          `Engine Sync lifecycle operation ${method} is not registered`,
-        );
-      }
-      return [method, operation.bind(module)];
-    }),
-  ) as Pick<Module, EngineSyncLifecycleMethod>;
+    ENGINE_SYNC_LIFECYCLE_METHODS.map((method) => [
+      method,
+      (...parameters: never[]) => dispatchEngineSyncLifecycleEffect(
+        effects,
+        method,
+        parameters,
+      ),
+    ]),
+  ) as AsyncEngineSyncLifecycle;
+}
+
+function dispatchEngineSyncLifecycleEffect<
+  Effects extends
+    | SyncEngineSyncLifecyclePersistenceEffects
+    | AsyncEngineSyncLifecyclePersistenceEffects,
+>(
+  effects: Effects,
+  kind: EngineSyncLifecycleMethod,
+  parameters: never[],
+): unknown {
+  const operation = { kind, parameters };
+  if (ENGINE_SYNC_LIFECYCLE_READ_METHODS.includes(
+    kind as EngineSyncLifecycleReadMethod,
+  )) {
+    return effects.read(
+      operation as SyncEngineSyncLifecyclePersistenceReadOperation &
+        AsyncEngineSyncLifecyclePersistenceReadOperation,
+    );
+  }
+  return effects.write(
+    operation as SyncEngineSyncLifecyclePersistenceWriteOperation &
+      AsyncEngineSyncLifecyclePersistenceWriteOperation,
+  );
+}
+
+function dispatchEngineSyncLifecycleOperation<
+  Module extends
+    | SyncPersistenceModule
+    | AsyncPersistenceModule<SyncPersistenceModule>,
+  Operation extends
+    | SyncEngineSyncLifecyclePersistenceReadOperation
+    | SyncEngineSyncLifecyclePersistenceWriteOperation
+    | AsyncEngineSyncLifecyclePersistenceReadOperation
+    | AsyncEngineSyncLifecyclePersistenceWriteOperation,
+>(
+  module: Module,
+  operation: Operation,
+): EngineSyncLifecyclePersistenceResult<
+  Module,
+  Operation
+> {
+  const method = module[operation.kind];
+  return Reflect.apply(
+    method,
+    module,
+    operation.parameters,
+  ) as EngineSyncLifecyclePersistenceResult<Module, Operation>;
+}
+
+function resolveEngineSyncLifecycleEffects<
+  Effects extends object,
+  Module extends object,
+>(
+  adapter:
+    | Effects
+    | { readonly effects: Effects | (() => Effects) }
+    | { readonly module: () => Module },
+  fromModule: (module: Module) => Effects,
+): Effects {
+  if ('module' in adapter) return fromModule(adapter.module());
+  if ('effects' in adapter) {
+    return typeof adapter.effects === 'function'
+      ? adapter.effects()
+      : adapter.effects;
+  }
+  return adapter;
 }
 
 function registerEngineSyncLifecycle(

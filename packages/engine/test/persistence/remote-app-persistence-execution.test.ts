@@ -99,6 +99,40 @@ describe.each([
 ] as const)(
   '$dialect APP persistence operation execution',
   ({ dialect }) => {
+    it('executes Sync lifecycle effects through the semantic operation seam',
+      async () => {
+        const execute = vi.fn<
+          AsyncEntityPersistenceDatabase['execute']
+        >(async () => ({
+          rows: [],
+          affectedRows: 0,
+        }));
+        const execution = selectRemoteAppPersistenceExecution(dialect);
+        const database = {
+          dialect,
+          execute,
+          transaction: vi.fn(),
+        } satisfies AsyncEntityPersistenceDatabase;
+        const host: RemoteAppPersistenceExecutionHost = {
+          database,
+          transaction: (operation) => operation(database),
+        };
+
+        await execution.syncStatements.read(
+          host,
+          remoteSyncStatements.selectSyncSchedule,
+          ['effects-process'],
+        );
+        await execution.syncStatements.write(
+          host,
+          remoteSyncStatements.updateSyncSchedulesSetRecurrenceByProcessName,
+          ['{"type":"hourly","minute":30}', 'UTC', '2030-01-01', 'process'],
+        );
+
+        expect(execute).toHaveBeenCalledTimes(2);
+        expect(execution.syncStatements).not.toHaveProperty('execute');
+      });
+
     it('returns the persisted Action identifier', async () => {
       const execute = vi.fn<
         AsyncEntityPersistenceDatabase['execute']

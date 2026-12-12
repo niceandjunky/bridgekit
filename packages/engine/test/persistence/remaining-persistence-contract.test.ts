@@ -5,6 +5,8 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  createAsyncEngineSyncLifecyclePersistenceEffects,
+  createAsyncEngineSyncLifecycle,
   getAsyncEngineSyncLifecycle,
 } from '../../src/persistence/engine-sync-lifecycle.js';
 import {
@@ -19,6 +21,34 @@ import {
 } from '../support/live-app-database.js';
 
 describe('Engine Sync lifecycle persistence contract', () => {
+  it('constructs the lifecycle facade from semantic persistence effects',
+    async () => {
+      const sqlite = allAppDatabaseCases().find(({ driver }) =>
+        driver === 'sqlite'
+      );
+      if (sqlite === undefined) {
+        throw new Error('SQLite Sync contract fixture was not configured');
+      }
+      const persistence = await openTestAppPersistence(sqlite);
+      try {
+        const lifecycle = createAsyncEngineSyncLifecycle({
+          effects:
+            createAsyncEngineSyncLifecyclePersistenceEffects(persistence.sync),
+        });
+
+        await expect(lifecycle.requestManualSyncRun({
+          processName: 'missing-effects-schedule',
+        })).resolves.toEqual({
+          accepted: false,
+          status: 'REJECTED',
+          processName: 'missing-effects-schedule',
+          reason: 'SCHEDULE_NOT_REGISTERED',
+        });
+      } finally {
+        await persistence.close();
+      }
+    });
+
   it.each(allAppDatabaseCases())(
     'preserves schedule, occurrence, revision, and Bootstrap policy on $driver',
     async (testCase) => {
@@ -27,7 +57,16 @@ describe('Engine Sync lifecycle persistence contract', () => {
       const sourceSystemId = `contract-source-${suffix}`;
       const targetSystemId = `contract-target-${suffix}`;
       const entityId = `contract-entity-${suffix}`;
-      const persistence = await openTestAppPersistence(testCase);
+      const persistence = await openTestAppPersistence(testCase, {
+        syncContributions: {
+          bootstrapActivation: {
+            processName,
+            contribute: () => {
+              throw new Error('contract activation contribution failed');
+            },
+          },
+        },
+      });
       const lifecycle = getAsyncEngineSyncLifecycle(persistence);
 
       try {
@@ -130,6 +169,22 @@ describe('Engine Sync lifecycle persistence contract', () => {
             enabled: false,
           },
         });
+        await persistence.execute(`
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, completed_at, record_count, status
+          ) VALUES
+            (?, ?, ?, ?, 0, 'SUCCESS'),
+            (?, ?, ?, ?, 0, 'SUCCESS')
+        `, [
+          `contract-source-poll-${suffix}`,
+          sourceSystemId,
+          entityId,
+          '2026-01-01T00:00:00.000Z',
+          `contract-target-poll-${suffix}`,
+          targetSystemId,
+          entityId,
+          '2026-01-01T00:00:00.000Z',
+        ]);
 
         await expect(lifecycle.completeBootstrap({
           processName,
@@ -196,6 +251,44 @@ describe('Engine Sync lifecycle persistence contract', () => {
           expectedRevision: begun.revision,
           message: 'stale completion retry',
         })).rejects.toMatchObject({ code: 'STALE_REVISION' });
+        await expect(lifecycle.executeBootstrapOperatorCommand({
+          kind: 'ACTIVATE',
+          processName,
+          bootstrapRunId,
+          expectedRevision: completed.revision,
+          expectedSourcePollingRunId: `stale-source-poll-${suffix}`,
+          expectedTargetPollingRunId: `contract-target-poll-${suffix}`,
+          reviewer: 'contract-reviewer',
+          reason: 'characterize stale evidence rejection',
+          maximumSnapshotAgeMs: 60_000,
+          now: new Date('2026-01-01T00:00:00.000Z'),
+        })).rejects.toMatchObject({ code: 'STALE_EVIDENCE' });
+        await expect(lifecycle.inspectBootstrap({
+          processName,
+          bootstrapRunId,
+        })).resolves.toMatchObject({
+          phase: 'AWAITING_ACTIVATION',
+          revision: completed.revision,
+        });
+        await expect(lifecycle.executeBootstrapOperatorCommand({
+          kind: 'ACTIVATE',
+          processName,
+          bootstrapRunId,
+          expectedRevision: completed.revision,
+          expectedSourcePollingRunId: `contract-source-poll-${suffix}`,
+          expectedTargetPollingRunId: `contract-target-poll-${suffix}`,
+          reviewer: 'contract-reviewer',
+          reason: 'characterize contribution rollback',
+          maximumSnapshotAgeMs: Number.MAX_SAFE_INTEGER,
+          now: new Date('2026-01-01T00:00:00.000Z'),
+        })).rejects.toMatchObject({ code: 'CONTRIBUTION_FAILED' });
+        await expect(lifecycle.inspectBootstrap({
+          processName,
+          bootstrapRunId,
+        })).resolves.toMatchObject({
+          phase: 'AWAITING_ACTIVATION',
+          revision: completed.revision,
+        });
 
         const processTriggerId = `contract-process-evidence-${suffix}`;
         await persistence.execute(`

@@ -29,7 +29,8 @@ import type {
   EngineRetentionSelection,
 } from './engine-retention.js';
 import type {
-  RemoteSyncPersistenceStatement,
+  RemoteSyncPersistenceReadStatement,
+  RemoteSyncPersistenceWriteStatement,
 } from './remote-sync-persistence-statements.js';
 
 export type RemoteAppPersistenceDialect = 'postgres' | 'mysql' | 'mariadb';
@@ -57,6 +58,14 @@ export interface RemoteAppPersistenceExecutionHost {
 export interface RemoteSyncPersistenceDatabase
   extends AsyncEntityPersistenceDatabase {
   readonly identity: AsyncEngineIdentityState;
+  read?<Row extends Record<string, unknown> = Record<string, unknown>>(
+    operation: RemoteSyncPersistenceReadStatement,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
+  write?<Row extends Record<string, unknown> = Record<string, unknown>>(
+    operation: RemoteSyncPersistenceWriteStatement,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
   transaction<Result>(
     operation: (
       database: RemoteSyncPersistenceDatabase,
@@ -185,6 +194,19 @@ export interface RemoteAppPersistenceIdentityPersistenceEffects {
   ): Promise<void>;
 }
 
+export interface RemoteAppPersistenceSyncStatementEffects {
+  read<Row extends Record<string, unknown> = Record<string, unknown>>(
+    host: RemoteAppPersistenceExecutionHost,
+    operation: RemoteSyncPersistenceReadStatement,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
+  write<Row extends Record<string, unknown> = Record<string, unknown>>(
+    host: RemoteAppPersistenceExecutionHost,
+    operation: RemoteSyncPersistenceWriteStatement,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
+}
+
 export interface RemoteAppPersistenceExecution
   extends RemoteAppPersistenceTarPersistenceEffects,
     RemoteAppPersistenceIdentityPersistenceEffects {
@@ -219,11 +241,7 @@ export interface RemoteAppPersistenceExecution
   releaseMigrationLock?(
     database: AsyncEntityPersistenceDatabase,
   ): Promise<void>;
-  executeSync<Row extends Record<string, unknown> = Record<string, unknown>>(
-    host: RemoteAppPersistenceExecutionHost,
-    operation: RemoteSyncPersistenceStatement,
-    parameters?: readonly unknown[],
-  ): Promise<{ rows: Row[]; affectedRows: number }>;
+  readonly syncStatements: RemoteAppPersistenceSyncStatementEffects;
   deleteExpiredSyncRecords(
     host: RemoteAppPersistenceExecutionHost,
     selection: EngineRetentionSelection,

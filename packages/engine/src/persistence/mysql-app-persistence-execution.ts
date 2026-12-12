@@ -103,12 +103,9 @@ export function createMysqlAppPersistenceExecution(
       );
     },
 
-    executeSync(host, operation, parameters = []) {
-      return mysqlExecute(
-        host.database,
-        resolveMysqlRemoteSyncStatement(operation, parameters),
-        parameters,
-      );
+    syncStatements: {
+      read: executeMysqlSyncStatementEffect,
+      write: executeMysqlSyncStatementEffect,
     },
 
     deleteExpiredSyncRecords(host, selection) {
@@ -197,6 +194,7 @@ export function createMysqlAppPersistenceExecution(
             'Trigger insert did not persist exactly one row',
           );
         }
+
         return true;
       } catch (error) {
         if (!isMysqlDuplicateEntryError(error)) {
@@ -717,6 +715,24 @@ export function createMysqlAppPersistenceExecution(
       });
     },
   };
+}
+
+function executeMysqlSyncStatementEffect<
+  Row extends Record<string, unknown>,
+>(
+  host: RemoteAppPersistenceExecutionHost,
+  operation: Parameters<
+    RemoteAppPersistenceExecution['syncStatements']['read']
+  >[1] | Parameters<
+    RemoteAppPersistenceExecution['syncStatements']['write']
+  >[1],
+  parameters: readonly unknown[] = [],
+): Promise<{ rows: Row[]; affectedRows: number }> {
+  return mysqlExecute(
+    host.database,
+    resolveMysqlRemoteSyncStatement(operation, parameters),
+    parameters,
+  );
 }
 
 const mysqlEntityPersistenceMigrationOperations =

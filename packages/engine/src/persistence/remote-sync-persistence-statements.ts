@@ -155,12 +155,38 @@ export const remoteSyncStatements = {
 export type RemoteSyncPersistenceStatement =
   (typeof remoteSyncStatements)[keyof typeof remoteSyncStatements];
 
+export type RemoteSyncPersistenceReadStatement =
+  Extract<
+    RemoteSyncPersistenceStatement,
+    `select${string}` | `lock${string}`
+  >;
+
+export type RemoteSyncPersistenceWriteStatement =
+  Exclude<
+    RemoteSyncPersistenceStatement,
+    RemoteSyncPersistenceReadStatement
+  >;
+
 export function isRemoteSyncPersistenceStatement(
   value: string,
 ): value is RemoteSyncPersistenceStatement {
   return Object.values(remoteSyncStatements).includes(
     value as RemoteSyncPersistenceStatement,
   );
+}
+
+export function isRemoteSyncPersistenceReadStatement(
+  value: string,
+): value is RemoteSyncPersistenceReadStatement {
+  return isRemoteSyncPersistenceStatement(value) &&
+    (value.startsWith('select') || value.startsWith('lock'));
+}
+
+export function isRemoteSyncPersistenceWriteStatement(
+  value: string,
+): value is RemoteSyncPersistenceWriteStatement {
+  return isRemoteSyncPersistenceStatement(value) &&
+    !isRemoteSyncPersistenceReadStatement(value);
 }
 
 const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {

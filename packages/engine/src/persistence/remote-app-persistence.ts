@@ -35,6 +35,7 @@ import type {
   PersistDesiredProjectionInput,
 } from './engine-identity-state.js';
 import {
+  createAsyncEngineSyncLifecyclePersistenceEffects,
   registerAsyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
 import {
@@ -92,7 +93,8 @@ abstract class RemotePersistenceOperations {
       ),
     });
     registerAsyncEngineSyncLifecycle(this, {
-      module: () => this.sync,
+      effects: () =>
+        createAsyncEngineSyncLifecyclePersistenceEffects(this.sync),
     });
     registerAsyncEngineRetention(this, {
       deleteExpiredRecords: (selection) =>

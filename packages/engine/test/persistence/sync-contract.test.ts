@@ -10,6 +10,9 @@ import {
   openTestAppPersistence,
   openTestReadOnlySyncPersistence,
 } from '../support/live-app-database.js';
+import {
+  getAsyncEngineSyncLifecycle,
+} from '../../src/persistence/engine-sync-lifecycle.js';
 
 const liveCases = liveAppDatabaseCases();
 
@@ -26,6 +29,7 @@ describe.each(liveCases)(
     it('persists schedules and Bootstrap admission under read-only inspection',
       async () => {
         const persistence = await openTestAppPersistence(testCase);
+        const lifecycle = getAsyncEngineSyncLifecycle(persistence);
         const processName = `matrix-sync-${randomUUID()}`;
         const definition = {
           processName,
@@ -55,7 +59,7 @@ describe.each(liveCases)(
           });
 
           const transaction =
-            await persistence.sync.executeBootstrapOperatorCommand({
+            await lifecycle.executeBootstrapOperatorCommand({
             kind: 'START',
             processName,
             bootstrapRunId: waiting.bootstrapRunId,
