@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
-  AsyncAppPersistenceIdentityOperations,
   AppPersistence,
   AsyncAppPersistence,
   AsyncAppPersistenceTransaction,
-  SyncAppPersistenceIdentityOperations,
 } from './app-persistence-contract.js';
 
 export interface ResolveCanonicalIdentityInput {
@@ -443,15 +441,10 @@ interface EngineIdentityPersistenceEffects<
     Mode,
     readonly EngineMappedTargetCandidate[]
   >;
-  replaceMapping(
-    input: ReplaceMappingInput,
-  ): EngineIdentityPersistenceResult<Mode, void>;
-  archiveMapping(
-    input: ArchiveMappingInput,
-  ): EngineIdentityPersistenceResult<Mode, void>;
-  archiveMappingByExternalId(
-    input: ArchiveMappingByExternalIdInput,
-  ): EngineIdentityPersistenceResult<Mode, void>;
+  readonly mappingPersistence:
+    Mode extends 'async'
+      ? AsyncEngineMappingPersistenceEffects | SyncEngineMappingPersistenceEffects
+      : SyncEngineMappingPersistenceEffects;
   persistDeliveredProjection(
     input: PersistDeliveredProjectionInput,
   ): EngineIdentityPersistenceResult<Mode, void>;
@@ -484,103 +477,6 @@ export type AsyncEngineDesiredProjectionAdapter = Pick<
   AsyncEngineIdentityPersistenceEffects,
   'loadDesiredProjectionState' | 'persistDesiredProjection'
 >;
-
-type EngineIdentityPersistenceSource<
-  Mode extends EngineIdentityPersistenceMode,
-> =
-  & (Mode extends 'sync'
-    ? SyncAppPersistenceIdentityOperations
-    : AsyncAppPersistenceIdentityOperations)
-  & {
-    loadCanonicalIdentityCandidates(
-      input: ResolveCanonicalIdentityInput,
-    ): EngineIdentityPersistenceResult<
-      Mode,
-      readonly EngineCanonicalIdentityCandidate[]
-    >;
-    loadTargetMappingCandidates(
-      input: ResolveTargetMappingInput,
-    ): EngineIdentityPersistenceResult<
-      Mode,
-      readonly EngineTargetMappingCandidate[]
-    >;
-    loadMappedTargetCandidates(
-      input: LoadMappedTargetStateInput,
-    ): EngineIdentityPersistenceResult<
-      Mode,
-      readonly EngineMappedTargetCandidate[]
-    >;
-    persistDeliveredProjection(
-      input: PersistDeliveredProjectionInput,
-    ): EngineIdentityPersistenceResult<Mode, void>;
-    loadDesiredProjectionState(
-      entityId: string,
-      internalId: string,
-      targetSystem: string,
-    ): EngineIdentityPersistenceResult<
-      Mode,
-      EngineDesiredProjectionState | undefined
-    >;
-    persistDesiredProjection(
-      input: PersistDesiredProjectionInput,
-    ): EngineIdentityPersistenceResult<Mode, void>;
-  };
-
-export function createSyncEngineIdentityPersistenceEffects(
-  source: EngineIdentityPersistenceSource<'sync'>,
-): SyncEngineIdentityPersistenceEffects {
-  return createEngineIdentityPersistenceEffects(source);
-}
-
-export function createAsyncEngineIdentityPersistenceEffects(
-  source: EngineIdentityPersistenceSource<'async'>,
-): AsyncEngineIdentityPersistenceEffects {
-  return createEngineIdentityPersistenceEffects(source);
-}
-
-function createEngineIdentityPersistenceEffects<
-  Mode extends EngineIdentityPersistenceMode,
->(
-  source: EngineIdentityPersistenceSource<Mode>,
-): EngineIdentityPersistenceEffects<Mode> {
-  return {
-    loadCanonicalIdentityCandidates: (input) =>
-      source.loadCanonicalIdentityCandidates(input),
-    loadTargetMappingCandidates: (input) =>
-      source.loadTargetMappingCandidates(input),
-    loadMappedTargetCandidates: (input) =>
-      source.loadMappedTargetCandidates(input),
-    replaceMapping: (input) =>
-      source.replaceMapping(
-        input.entityId,
-        input.internalId,
-        input.systemId,
-        input.externalId,
-      ),
-    archiveMapping: (input) =>
-      source.archiveMapping(
-        input.entityId,
-        input.internalId,
-        input.systemId,
-      ),
-    archiveMappingByExternalId: (input) =>
-      source.archiveMappingByExternalId(
-        input.entityId,
-        input.systemId,
-        input.externalId,
-      ),
-    persistDeliveredProjection: (input) =>
-      source.persistDeliveredProjection(input),
-    loadDesiredProjectionState: (input) =>
-      source.loadDesiredProjectionState(
-        input.entityId,
-        input.internalId,
-        input.targetSystemId,
-      ),
-    persistDesiredProjection: (input) =>
-      source.persistDesiredProjection(input),
-  };
-}
 
 const ENGINE_IDENTITY_STATE_REGISTRATION = Symbol.for(
   '@niceandjunky/bridgekit/engine-identity-state-registration',
@@ -636,12 +532,20 @@ export function getAsyncEngineIdentityState(
   return createAsyncEngineIdentityState(registration.adapter);
 }
 
-export function hasSyncEngineIdentityState(host: object): boolean {
-  return getEngineIdentityStateRegistration(host)?.kind === 'sync';
-}
-
-export function hasAsyncEngineIdentityState(host: object): boolean {
-  return getEngineIdentityStateRegistration(host)?.kind === 'async';
+export function getEngineIdentityState(
+  host:
+    | AppPersistence
+    | AsyncAppPersistence
+    | AsyncAppPersistenceTransaction,
+): SyncEngineIdentityState | AsyncEngineIdentityState {
+  const registration = getEngineIdentityStateRegistration(host);
+  if (registration?.kind === 'sync') {
+    return createSyncEngineIdentityState(registration.adapter);
+  }
+  if (registration?.kind === 'async') {
+    return createAsyncEngineIdentityState(registration.adapter);
+  }
+  throw new Error('Engine identity state is not registered');
 }
 
 export function createSyncEngineIdentityState(
@@ -663,10 +567,12 @@ export function createSyncEngineIdentityState(
       resolveEngineMappedTargetState(
         effects.loadMappedTargetCandidates(input),
       ),
-    replaceMapping: (input) => effects.replaceMapping(input),
-    archiveMapping: (input) => effects.archiveMapping(input),
+    replaceMapping: (input) =>
+      executeEngineMappingReplacement(input, effects.mappingPersistence),
+    archiveMapping: (input) =>
+      executeEngineMappingArchival(input, effects.mappingPersistence),
     archiveMappingByExternalId: (input) =>
-      effects.archiveMappingByExternalId(input),
+      executeEngineMappingArchival(input, effects.mappingPersistence),
     recordDeliveredProjection: (input) =>
       recordDeliveredProjection(effects, input),
     updateDesiredProjection: (input) => {
@@ -694,10 +600,27 @@ export function createAsyncEngineIdentityState(
       resolveEngineMappedTargetState(
         await effects.loadMappedTargetCandidates(input),
       ),
-    replaceMapping: (input) => effects.replaceMapping(input),
-    archiveMapping: (input) => effects.archiveMapping(input),
-    archiveMappingByExternalId: (input) =>
-      effects.archiveMappingByExternalId(input),
+    replaceMapping: async (input) => {
+      if (effects.mappingPersistence.mode === 'sync') {
+        executeEngineMappingReplacement(input, effects.mappingPersistence);
+        return;
+      }
+      await executeEngineMappingReplacement(input, effects.mappingPersistence);
+    },
+    archiveMapping: async (input) => {
+      if (effects.mappingPersistence.mode === 'sync') {
+        executeEngineMappingArchival(input, effects.mappingPersistence);
+        return;
+      }
+      await executeEngineMappingArchival(input, effects.mappingPersistence);
+    },
+    archiveMappingByExternalId: async (input) => {
+      if (effects.mappingPersistence.mode === 'sync') {
+        executeEngineMappingArchival(input, effects.mappingPersistence);
+        return;
+      }
+      await executeEngineMappingArchival(input, effects.mappingPersistence);
+    },
     recordDeliveredProjection: (input) =>
       recordDeliveredProjectionAsync(effects, input),
     updateDesiredProjection: async (input) => {

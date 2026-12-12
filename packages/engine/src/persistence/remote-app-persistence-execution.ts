@@ -14,6 +14,10 @@ import type {
   RemoteAppPersistenceExecutionHost,
   RemoteSyncPersistenceDatabase,
 } from './remote-app-persistence-execution-contract.js';
+import {
+  createAsyncEngineIdentityState,
+  type AsyncEngineIdentityPersistenceEffects,
+} from './engine-identity-state.js';
 
 export type {
   RemoteAppPersistenceDialect,
@@ -35,6 +39,9 @@ export function createRemoteSyncPersistenceDatabase(
   host: RemoteAppPersistenceExecutionHost,
 ): RemoteSyncPersistenceDatabase {
   return {
+    identity: createAsyncEngineIdentityState(
+      createRemoteAppPersistenceIdentityEffects(execution, host),
+    ),
     execute: <Row extends Record<string, unknown>>(
       operation: string,
       parameters: readonly unknown[] = [],
@@ -52,5 +59,40 @@ export function createRemoteSyncPersistenceDatabase(
         transaction: (nested) => nested(database),
       })),
     ),
+  };
+}
+
+export function createRemoteAppPersistenceIdentityEffects(
+  execution:
+    | RemoteAppPersistenceExecution
+    | (() => RemoteAppPersistenceExecution),
+  host:
+    | RemoteAppPersistenceExecutionHost
+    | (() => RemoteAppPersistenceExecutionHost),
+): AsyncEngineIdentityPersistenceEffects {
+  const getExecution = typeof execution === 'function'
+    ? execution
+    : () => execution;
+  const getHost = typeof host === 'function'
+    ? host
+    : () => host;
+  return {
+    loadCanonicalIdentityCandidates: (input) =>
+      getExecution().loadCanonicalIdentityCandidates(getHost(), input),
+    loadTargetMappingCandidates: (input) =>
+      getExecution().loadTargetMappingCandidates(getHost(), input),
+    loadMappedTargetCandidates: (input) =>
+      getExecution().loadMappedTargetCandidates(getHost(), input),
+    mappingPersistence: {
+      mode: 'async',
+      transaction: (operation) =>
+        getExecution().mappingPersistence(getHost()).transaction(operation),
+    },
+    persistDeliveredProjection: (input) =>
+      getExecution().persistDeliveredProjection(getHost(), input),
+    loadDesiredProjectionState: (input) =>
+      getExecution().loadDesiredProjectionState(getHost(), input),
+    persistDesiredProjection: (input) =>
+      getExecution().persistDesiredProjection(getHost(), input),
   };
 }

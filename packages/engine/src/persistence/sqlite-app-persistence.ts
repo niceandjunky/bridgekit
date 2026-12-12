@@ -172,10 +172,6 @@ import type {
   EngineTarStorage,
 } from './engine-tar.js';
 import {
-  createAsyncEngineIdentityPersistenceEffects,
-  createSyncEngineIdentityPersistenceEffects,
-  executeEngineMappingArchival,
-  executeEngineMappingReplacement,
   getAsyncEngineIdentityState,
   getSyncEngineIdentityState,
   registerAsyncEngineIdentityState,
@@ -183,6 +179,7 @@ import {
   selectEngineSupersededMappingIds,
 } from './engine-identity-state.js';
 import type {
+  AsyncEngineIdentityPersistenceEffects,
   AsyncEngineMappingPersistenceEffects,
   EngineCanonicalIdentityCandidate,
   EngineDesiredProjectionState,
@@ -3321,7 +3318,7 @@ implements AsyncAppPersistenceTransaction {
     this.tar = asAsyncPersistenceModule(persistence.tar);
     this.sync = asAsyncPersistenceModule(persistence.sync);
     registerAsyncEngineIdentityState(this, {
-      effects: createAsyncEngineIdentityPersistenceEffects(this),
+      effects: this.engineIdentityPersistenceEffects(),
     });
     registerAsyncEngineSyncLifecycle(this, {
       module: () => this.sync,
@@ -3336,6 +3333,41 @@ implements AsyncAppPersistenceTransaction {
       transaction: (operation) => this.runEngineTarTransaction((storage) =>
         operation(storage)),
     });
+  }
+
+  private engineIdentityPersistenceEffects(
+  ): AsyncEngineIdentityPersistenceEffects {
+    if (
+      this.transactionDatabase === undefined &&
+      !isDatabaseConnection(this.persistence)
+    ) {
+      throw new Error(
+        'SQLite Engine identity state requires a database connection',
+      );
+    }
+    return {
+      loadCanonicalIdentityCandidates: (input) =>
+        this.loadCanonicalIdentityCandidates(input),
+      loadTargetMappingCandidates: (input) =>
+        this.loadTargetMappingCandidates(input),
+      loadMappedTargetCandidates: (input) =>
+        this.loadMappedTargetCandidates(input),
+      mappingPersistence: this.transactionDatabase === undefined
+        ? sqliteSyncMappingPersistenceEffects(
+            this.persistence as DatabaseConnection,
+          )
+        : sqliteAsyncMappingPersistenceEffects(this.transactionDatabase),
+      persistDeliveredProjection: (input) =>
+        this.persistDeliveredProjection(input),
+      loadDesiredProjectionState: (input) =>
+        this.loadDesiredProjectionState(
+          input.entityId,
+          input.internalId,
+          input.targetSystemId,
+        ),
+      persistDesiredProjection: (input) =>
+        this.persistDesiredProjection(input),
+    };
   }
 
   protected runEngineTarTransaction<Result>(
@@ -3457,23 +3489,12 @@ implements AsyncAppPersistenceTransaction {
     targetSystem: string,
     externalId: string,
   ): Promise<void> {
-    if (this.transactionDatabase !== undefined) {
-      return executeEngineMappingReplacement({
-        entityId,
-        internalId,
-        systemId: targetSystem,
-        externalId,
-      }, sqliteAsyncMappingPersistenceEffects(
-        this.transactionDatabase,
-      ));
-    }
-    return asyncPersistenceOperation(() =>
-      this.persistence.replaceMapping(
-        entityId,
-        internalId,
-        targetSystem,
-        externalId,
-      ));
+    return getAsyncEngineIdentityState(this).replaceMapping({
+      entityId,
+      internalId,
+      systemId: targetSystem,
+      externalId,
+    });
   }
 
   public updateDeliveredProjection(
@@ -3502,21 +3523,11 @@ implements AsyncAppPersistenceTransaction {
     internalId: string,
     targetSystem: string,
   ): Promise<void> {
-    if (this.transactionDatabase !== undefined) {
-      return executeEngineMappingArchival({
-        entityId,
-        internalId,
-        systemId: targetSystem,
-      }, sqliteAsyncMappingPersistenceEffects(
-        this.transactionDatabase,
-      ));
-    }
-    return asyncPersistenceOperation(() =>
-      this.persistence.archiveMapping(
-        entityId,
-        internalId,
-        targetSystem,
-      ));
+    return getAsyncEngineIdentityState(this).archiveMapping({
+      entityId,
+      internalId,
+      systemId: targetSystem,
+    });
   }
 
   public archiveMappingByExternalId(
@@ -3524,21 +3535,11 @@ implements AsyncAppPersistenceTransaction {
     targetSystem: string,
     externalId: string,
   ): Promise<void> {
-    if (this.transactionDatabase !== undefined) {
-      return executeEngineMappingArchival({
-        entityId,
-        systemId: targetSystem,
-        externalId,
-      }, sqliteAsyncMappingPersistenceEffects(
-        this.transactionDatabase,
-      ));
-    }
-    return asyncPersistenceOperation(() =>
-      this.persistence.archiveMappingByExternalId(
-        entityId,
-        targetSystem,
-        externalId,
-      ));
+    return getAsyncEngineIdentityState(this).archiveMappingByExternalId({
+      entityId,
+      systemId: targetSystem,
+      externalId,
+    });
   }
 
   public loadDesiredProjectionState(
@@ -4170,7 +4171,27 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         })))(),
     });
     registerSyncEngineIdentityState(this, {
-      effects: createSyncEngineIdentityPersistenceEffects(this),
+      effects: {
+        loadCanonicalIdentityCandidates: (input) =>
+          this.loadCanonicalIdentityCandidates(input),
+        loadTargetMappingCandidates: (input) =>
+          this.loadTargetMappingCandidates(input),
+        loadMappedTargetCandidates: (input) =>
+          this.loadMappedTargetCandidates(input),
+        mappingPersistence: sqliteSyncMappingPersistenceEffects(
+          this.database,
+        ),
+        persistDeliveredProjection: (input) =>
+          this.persistDeliveredProjection(input),
+        loadDesiredProjectionState: (input) =>
+          this.loadDesiredProjectionState(
+            input.entityId,
+            input.internalId,
+            input.targetSystemId,
+          ),
+        persistDesiredProjection: (input) =>
+          this.persistDesiredProjection(input),
+      },
     });
     this.sync = new SqliteSyncPersistenceModule(
       database,
@@ -4453,12 +4474,12 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     targetSystem: string,
     externalId: string,
   ): void {
-    executeEngineMappingReplacement({
-        entityId,
-        internalId,
-        systemId: targetSystem,
-        externalId,
-      }, sqliteSyncMappingPersistenceEffects(this.database));
+    getSyncEngineIdentityState(this).replaceMapping({
+      entityId,
+      internalId,
+      systemId: targetSystem,
+      externalId,
+    });
   }
 
   public archiveMapping(
@@ -4466,11 +4487,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     internalId: string,
     targetSystem: string,
   ): void {
-    executeEngineMappingArchival({
+    getSyncEngineIdentityState(this).archiveMapping({
       entityId,
       internalId,
       systemId: targetSystem,
-    }, sqliteSyncMappingPersistenceEffects(this.database));
+    });
   }
 
   public archiveMappingByExternalId(
@@ -4478,11 +4499,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     targetSystem: string,
     externalId: string,
   ): void {
-    executeEngineMappingArchival({
+    getSyncEngineIdentityState(this).archiveMappingByExternalId({
       entityId,
       systemId: targetSystem,
       externalId,
-    }, sqliteSyncMappingPersistenceEffects(this.database));
+    });
   }
 
   public claimWebhookDeduplication(

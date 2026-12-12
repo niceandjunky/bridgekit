@@ -189,6 +189,54 @@ describe('Engine TAR ownership', () => {
 });
 
 describe('Engine remaining persistence ownership', () => {
+  it('routes public APP Identity mutations through Engine Identity State', () => {
+    assertAllFunctionsCall(
+      'src/persistence/sqlite-app-persistence.ts',
+      [
+        ['replaceMapping', 'getAsyncEngineIdentityState'],
+        ['replaceMapping', 'getSyncEngineIdentityState'],
+        ['archiveMapping', 'getAsyncEngineIdentityState'],
+        ['archiveMapping', 'getSyncEngineIdentityState'],
+        ['archiveMappingByExternalId', 'getAsyncEngineIdentityState'],
+        ['archiveMappingByExternalId', 'getSyncEngineIdentityState'],
+      ],
+    );
+    assertAllFunctionsCall(
+      'src/persistence/remote-app-persistence.ts',
+      [
+        ['replaceMapping', 'getAsyncEngineIdentityState'],
+        ['archiveMapping', 'getAsyncEngineIdentityState'],
+        ['archiveMappingByExternalId', 'getAsyncEngineIdentityState'],
+      ],
+    );
+    const identityState = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-identity-state.ts',
+    ), 'utf8');
+    expect(identityState).not.toContain(
+      'createAsyncEngineIdentityPersistenceEffects',
+    );
+    expect(identityState).not.toContain(
+      'createSyncEngineIdentityPersistenceEffects',
+    );
+    expect(identityState).not.toContain('hasAsyncEngineIdentityState');
+    expect(identityState).not.toContain('hasSyncEngineIdentityState');
+  });
+
+  it('keeps composed TAR, Sync, and Bootstrap callers on the Identity seam', () => {
+    assertFunctionCalls(
+      'src/persistence/remote-sync-persistence.ts',
+      [
+        ['completeTriggerProcessing', ['replaceMapping']],
+        ['activateBootstrapIn', ['replaceMapping']],
+        ['applyContributionEffect', ['replaceMapping']],
+        ['resolveCanonicalIdentity', ['resolveCanonicalIdentity']],
+        ['getMappedTargetState', ['loadMappedTargetState']],
+        ['upsertDesiredProjection', ['updateDesiredProjection']],
+      ],
+    );
+  });
+
   it('routes production callers through the shared semantic seams', () => {
     const callerRoots = [
       'src/webhooks',
@@ -205,10 +253,6 @@ describe('Engine remaining persistence ownership', () => {
       /\b(?:persistence|database)\.deleteExpiredRecords\(/u,
       /\b(?:persistence|database)\.deleteExpiredSyncRecords\(/u,
     ];
-    const compatibilityFiles = new Set([
-      path.join(packageRoot, 'src/webhooks/app-client.ts'),
-    ]);
-
     for (const root of callerRoots) {
       const rootPath = path.isAbsolute(root)
         ? root
@@ -217,7 +261,7 @@ describe('Engine remaining persistence ownership', () => {
         ? sourceFiles(rootPath)
         : [rootPath];
       for (const file of files) {
-        if (compatibilityFiles.has(file) || file.endsWith('.test.ts')) continue;
+        if (file.endsWith('.test.ts')) continue;
         assertSourceRejects(file, obsoletePersistencePaths);
       }
     }
@@ -231,13 +275,23 @@ describe('Engine remaining persistence ownership', () => {
     expect(identityState).toContain(
       'export function selectEngineSupersededMappingIds',
     );
+    assertFunctionCalls(
+      'src/persistence/engine-identity-state.ts',
+      [
+        ['createSyncEngineIdentityState', [
+          'executeEngineMappingReplacement',
+          'executeEngineMappingArchival',
+        ]],
+        ['createAsyncEngineIdentityState', [
+          'executeEngineMappingReplacement',
+          'executeEngineMappingArchival',
+        ]],
+      ],
+    );
 
     assertFunctionCalls(
       'src/persistence/sqlite-app-persistence.ts',
       [
-        ['replaceMapping', ['executeEngineMappingReplacement']],
-        ['archiveMapping', ['executeEngineMappingArchival']],
-        ['archiveMappingByExternalId', ['executeEngineMappingArchival']],
         ['archiveSupersededReconciliationMappings', [
           'selectEngineSupersededMappingIds',
         ]],
@@ -254,7 +308,6 @@ describe('Engine remaining persistence ownership', () => {
       'src/persistence/remote-sync-persistence.ts',
       [
         ['requestManualSyncRun', ['engineManualSyncRunRejection']],
-        ['replaceMapping', ['executeEngineMappingReplacement']],
         ['archiveSupersededMappings', [
           'selectEngineSupersededMappingIds',
         ]],
@@ -278,12 +331,15 @@ describe('Engine remaining persistence ownership', () => {
       assertFunctionCalls(
         adapter,
         [
-          ['replaceMapping', ['executeEngineMappingReplacement']],
-          ['archiveMapping', ['executeEngineMappingArchival']],
-          ['archiveMappingByExternalId', ['executeEngineMappingArchival']],
           ['deleteExpiredRecords', ['selectEngineTarRetentionIds']],
         ],
       );
+      const source = readFileSync(
+        path.join(packageRoot, adapter),
+        'utf8',
+      );
+      expect(source).not.toContain('executeEngineMappingReplacement(');
+      expect(source).not.toContain('executeEngineMappingArchival(');
     }
   });
 
@@ -320,6 +376,14 @@ describe('Engine remaining persistence ownership', () => {
           .not.toMatch(ownedPolicy);
       }
     }
+    expect(readFileSync(
+      path.join(packageRoot, 'src/persistence/sqlite-app-persistence.ts'),
+      'utf8',
+    )).not.toMatch(/executeEngineMapping(?:Replacement|Archival)\(/u);
+    expect(readFileSync(
+      path.join(packageRoot, 'src/persistence/remote-sync-persistence.ts'),
+      'utf8',
+    )).not.toMatch(/executeEngineMapping(?:Replacement|Archival)\(/u);
   });
 });
 
@@ -441,6 +505,40 @@ function assertFunctionCalls(
       `${relativePath} ${functionName} must call ` +
         `${requiredCalls.join(' and ')}`,
     ).toBe(true);
+  }
+}
+
+function assertAllFunctionsCall(
+  relativePath: string,
+  expectations: readonly [
+    functionName: string,
+    requiredCall: string,
+  ][],
+): void {
+  const file = path.join(packageRoot, relativePath);
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  for (const [functionName, requiredCall] of expectations) {
+    const matches: ts.Node[] = [];
+    const visit = (node: ts.Node): void => {
+      if (functionLikeName(node) === functionName) {
+        matches.push(node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    const matchingCalls = matches.filter(
+      (match) => functionCallNames(match).includes(requiredCall),
+    );
+    expect(
+      matchingCalls.length,
+      `${relativePath} ${functionName} must enter ${requiredCall}`,
+    ).toBeGreaterThan(0);
   }
 }
 
