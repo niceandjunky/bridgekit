@@ -8,7 +8,7 @@
   "apps/example/src/systems/bootstrap.integration.test.ts": "15521c6f31dfafa37d11b664e957afbfbbffb1c069b7a471bcdc0e315e3b3265",
   "apps/example/src/systems/bootstrap.test.ts": "832fc5b00f676edbad0bd21f4a57b10def6d31ef335e07695f5997d47e55418c",
   "apps/example/src/systems/hr/sync/employee-polling.test.ts": "b66f0be6c91ba28462c90489c1b5e1ac03cd0d61551fc14210b74c7c7d4c6d7a",
-  "apps/example/src/systems/learning/processes/hr-employee-sync.test.ts": "8ccbf9c8209c0aad9e50c05ac0641d3fb8f6fb67a29178bd21e8227b2277f2f6",
+  "apps/example/src/systems/learning/processes/hr-employee-sync.test.ts": "4f922c5c0777074960e2a987f2ed728a5d74041f2e8d85b203d18722e7618d28",
   "apps/example/src/systems/learning/processes/hr-employee-updated.test.ts": "391fd7473af9146b089e02c39aba092769cd40dcae07770c9d89ea0006c56836",
   "apps/example/src/systems/learning/processes/hr-new-employee-joins.test.ts": "207e6645476049134e80695c69c7ed354dd85597a3c4de2963ce92e698db18df",
   "apps/example/test/support/example-bootstrap.ts": "59deb0c7396ba858e06750b7ab12de96a2e8093b547fa7ea1b274b5c3c0ba9d6"
