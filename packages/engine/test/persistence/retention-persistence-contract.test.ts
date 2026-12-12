@@ -677,7 +677,9 @@ describe('registered Engine Retention persistence contract', () => {
         ])).resolves.toMatchObject({
           rows: [{ id: `sync-boundary-${suffix}` }],
         });
-        await expect(persistence.execute<{ count: number }>(`
+        const remainingTar = await persistence.execute<{
+          count: number | string;
+        }>(`
           SELECT
             (SELECT COUNT(*) FROM results
               WHERE transaction_id = ?) +
@@ -689,7 +691,8 @@ describe('registered Engine Retention persistence contract', () => {
           `tar-expired-${suffix}`,
           `tar-expired-action-${suffix}`,
           `tar-expired-${suffix}`,
-        ])).resolves.toMatchObject({ rows: [{ count: 0 }] });
+        ]);
+        expect(Number(remainingTar.rows[0]?.count)).toBe(0);
       } finally {
         await persistence.close();
       }
