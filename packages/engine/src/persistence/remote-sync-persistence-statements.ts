@@ -537,12 +537,14 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM polling_runs
        WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
        LIMIT 1`,
-  selectPollingRunForReconciliation: `SELECT status FROM polling_runs
+  selectPollingRunForReconciliation: `SELECT
+           id, status, record_count, sync_run_id FROM polling_runs
            WHERE id = ? AND sync_run_id = ?
              AND system_id = ? AND entity_id = ?`,
   selectPollingRunsById: `SELECT id, status, completed_at, record_count, error_message
        FROM polling_runs WHERE id = ?`,
-  selectLatestPollingStatus: `SELECT status FROM polling_runs
+  selectLatestPollingStatus: `SELECT
+           id, status, record_count, sync_run_id FROM polling_runs
            WHERE system_id = ? AND entity_id = ?
            ORDER BY started_at DESC, id DESC LIMIT 1`,
   selectPublishedPollingRunForSync: `SELECT id FROM polling_runs
@@ -798,7 +800,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           UPDATE polling_runs
           SET status = 'FAILED', error_message = ?,
               completed_at = CURRENT_TIMESTAMP
-          WHERE id = ? AND status = 'RUNNING'
+          WHERE id = ?
         `,
   completeReconciliationRunResult: `
       UPDATE reconciliation_runs

@@ -705,20 +705,22 @@ export function assertEngineSyncOccurrenceTransition(input: {
   }
 }
 
+export interface EnginePollingEvidenceRecord {
+  readonly id: string;
+  readonly system_id: string;
+  readonly entity_id: string;
+  readonly external_id: string;
+  readonly sync_run_id: string;
+  readonly polling_run_id: string;
+}
+
 export function assertEnginePollingEvidence(input: {
   readonly pollingRunId: string;
   readonly systemId: string;
   readonly entityId: string;
   readonly syncRunId: string;
   readonly records: readonly PollingRecord[];
-  readonly persisted: readonly {
-    id: string;
-    system_id: string;
-    entity_id: string;
-    external_id: string;
-    sync_run_id: string;
-    polling_run_id: string;
-  }[];
+  readonly persisted: readonly EnginePollingEvidenceRecord[];
 }): void {
   const expected = new Map(
     input.records.map((record) => [record.id, record.externalId]),
@@ -726,10 +728,40 @@ export function assertEnginePollingEvidence(input: {
   const complete = input.persisted.length === expected.size &&
     input.persisted.every((record) =>
       record.polling_run_id === input.pollingRunId &&
-    record.system_id === input.systemId &&
-    record.entity_id === input.entityId &&
-    record.sync_run_id === input.syncRunId &&
+      record.system_id === input.systemId &&
+      record.entity_id === input.entityId &&
+      record.sync_run_id === input.syncRunId &&
       expected.get(record.id) === record.external_id);
+  if (!complete) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      `Poll Run ${input.pollingRunId} lacks complete snapshot evidence`,
+    );
+  }
+}
+
+export function assertEnginePersistedPollingEvidence(input: {
+  readonly pollingRunId: string;
+  readonly systemId: string;
+  readonly entityId: string;
+  readonly syncRunId: string;
+  readonly recordCount: number;
+  readonly persisted: readonly EnginePollingEvidenceRecord[];
+}): void {
+  const recordIds = new Set<string>();
+  const externalIds = new Set<string>();
+  const complete = input.persisted.length === input.recordCount &&
+    input.persisted.every((record) => {
+      const unique = !recordIds.has(record.id) &&
+        !externalIds.has(record.external_id);
+      recordIds.add(record.id);
+      externalIds.add(record.external_id);
+      return unique &&
+        record.polling_run_id === input.pollingRunId &&
+        record.system_id === input.systemId &&
+        record.entity_id === input.entityId &&
+        record.sync_run_id === input.syncRunId;
+    });
   if (!complete) {
     throw new SyncPersistenceCommandError(
       'CORRUPT_STATE',
@@ -748,6 +780,11 @@ export interface EnginePollingPersistenceEffects {
     syncRunId: string,
   ): EnginePollingPersistenceMethod<
     { pollingRunId: string; recordCount: number } | undefined
+  >;
+  listPollingEvidence(
+    pollingRunId: string,
+  ): EnginePollingPersistenceMethod<
+    readonly EnginePollingEvidenceRecord[]
   >;
   ensurePollingEntities(
     system: AcquirePollingInput['system'],
@@ -780,7 +817,7 @@ export async function acquireEnginePolling(
   input: AcquirePollingInput,
   effects: EnginePollingPersistenceEffects,
 ): Promise<SyncPersistencePollingResult> {
-  let runBegun = false;
+  let pollingRunIdToFail: string | undefined;
   try {
     const completed = await effects.getCompletedPollingRun(
       input.system.id,
@@ -788,7 +825,35 @@ export async function acquireEnginePolling(
       input.syncRunId,
     );
     if (completed !== undefined) {
-      return effects.pollingResult('COMPLETE_POLLING', completed.pollingRunId);
+      pollingRunIdToFail = completed.pollingRunId;
+      const persisted = await effects.listPollingEvidence(
+        completed.pollingRunId,
+      );
+      assertEnginePersistedPollingEvidence({
+        pollingRunId: completed.pollingRunId,
+        systemId: input.system.id,
+        entityId: input.entity.id,
+        syncRunId: input.syncRunId,
+        recordCount: completed.recordCount,
+        persisted,
+      });
+      const result = await effects.pollingResult(
+        'COMPLETE_POLLING',
+        completed.pollingRunId,
+      );
+      if (
+        result.occurrenceId !== completed.pollingRunId ||
+        result.state !== 'SUCCESS' ||
+        result.recordCount !== completed.recordCount
+      ) {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Poll Run ${completed.pollingRunId} did not retain ` +
+            'complete evidence',
+        );
+      }
+      pollingRunIdToFail = undefined;
+      return result;
     }
 
     await effects.ensurePollingEntities(input.system, input.entity);
@@ -797,7 +862,7 @@ export async function acquireEnginePolling(
       input.system.id,
       input.entity.id,
     );
-    runBegun = true;
+    pollingRunIdToFail = input.pollingRunId;
     const records = await input.loadRecords();
     assertEnginePollingRecords(input, records);
     const pollingRunId = await effects.completePollingRun(
@@ -832,13 +897,14 @@ export async function acquireEnginePolling(
         `Poll Run ${input.pollingRunId} did not publish complete evidence`,
       );
     }
+    pollingRunIdToFail = undefined;
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const failure = `${input.failureName}: ${message}`;
-    if (runBegun) {
+    if (pollingRunIdToFail !== undefined) {
       try {
-        await effects.failPollingRun(input.pollingRunId, failure);
+        await effects.failPollingRun(pollingRunIdToFail, failure);
       } catch (loggingError) {
         const loggingMessage = loggingError instanceof Error
           ? loggingError.message

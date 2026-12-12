@@ -234,6 +234,46 @@ describe.each(liveCases)(
           if (admitted === undefined || admitted.status !== 'ACTIONS_READY') {
             throw new Error('Expected one admitted scheduled occurrence');
           }
+          const completedPolling =
+            await persistence.sync.getCompletedPollingRun(
+              sourceSystemId,
+              entityId,
+              admitted.runId,
+            );
+          if (completedPolling === undefined) {
+            throw new Error('Expected completed polling evidence');
+          }
+          await persistence.execute(`
+            DELETE FROM sync_logs
+            WHERE polling_run_id = ?
+          `, [completedPolling.pollingRunId]);
+          await expect(persistence.sync.acquirePolling({
+            pollingRunId: completedPolling.pollingRunId,
+            system: {
+              id: sourceSystemId,
+              name: sourceSystemId,
+              connectionType: 'api',
+            },
+            entity: {
+              id: entityId,
+              name: entityId,
+              schema: {},
+            },
+            syncRunId: admitted.runId,
+            failureName: 'Matrix evidence invalid',
+            emptySnapshotMessage: 'Matrix polling was empty',
+            loadRecords: async () => {
+              throw new Error('Completed evidence must not be reacquired');
+            },
+          })).rejects.toThrow(/complete snapshot evidence/u);
+          const invalidated = await persistence.execute<{
+            status: string;
+          }>(`
+            SELECT status
+            FROM polling_runs
+            WHERE id = ?
+          `, [completedPolling.pollingRunId]);
+          expect(invalidated.rows).toEqual([{ status: 'FAILED' }]);
           const failedPollingRunId = `matrix-failed-poll-${randomUUID()}`;
           await expect(persistence.sync.acquirePolling({
             pollingRunId: failedPollingRunId,

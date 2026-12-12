@@ -195,6 +195,7 @@ import type {
 } from './engine-identity-state.js';
 import {
   acquireEnginePolling,
+  assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
@@ -1450,6 +1451,19 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return acquireEnginePolling(input, {
       getCompletedPollingRun: (systemId, entityId, syncRunId) =>
         this.getCompletedPollingRun(systemId, entityId, syncRunId),
+      listPollingEvidence: (pollingRunId) => this.#database.prepare(`
+        SELECT
+          id, system_id, entity_id, external_id, sync_run_id, polling_run_id
+        FROM sync_logs
+        WHERE polling_run_id = ?
+      `).all(pollingRunId) as Array<{
+        id: string;
+        system_id: string;
+        entity_id: string;
+        external_id: string;
+        sync_run_id: string;
+        polling_run_id: string;
+      }>,
       ensurePollingEntities: (system, entity) =>
         this.ensurePollingEntities(system, entity),
       beginPollingRun: (pollingRunId, systemId, entityId) =>
@@ -2592,17 +2606,22 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     if (command.kind === 'BEGIN_RECONCILIATION') {
       const polling = command.pollingRunId === undefined
         ? this.#database.prepare(`
-            SELECT id, status
+            SELECT id, status, record_count, sync_run_id
             FROM polling_runs
             WHERE system_id = ?
               AND entity_id = ?
             ORDER BY started_at DESC, rowid DESC
             LIMIT 1
           `).get(command.sourceSystemId, command.entityId) as
-            | { id: string; status: string }
+            | {
+                id: string;
+                status: string;
+                record_count: number;
+                sync_run_id: string | null;
+              }
             | undefined
         : this.#database.prepare(`
-            SELECT id, status
+            SELECT id, status, record_count, sync_run_id
             FROM polling_runs
             WHERE id = ?
               AND sync_run_id = ?
@@ -2613,8 +2632,44 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             command.syncRunId,
             command.sourceSystemId,
             command.entityId,
-          ) as { id: string; status: string } | undefined;
-      if (polling?.status !== 'SUCCESS') {
+          ) as {
+            id: string;
+            status: string;
+            record_count: number;
+            sync_run_id: string | null;
+          } | undefined;
+      let pollingComplete = polling?.status === 'SUCCESS';
+      if (pollingComplete && polling !== undefined) {
+        try {
+          const persisted = this.#database.prepare(`
+            SELECT
+              id, system_id, entity_id, external_id, sync_run_id,
+              polling_run_id
+            FROM sync_logs
+            WHERE polling_run_id = ?
+          `).all(polling.id) as Array<{
+            id: string;
+            system_id: string;
+            entity_id: string;
+            external_id: string;
+            sync_run_id: string;
+            polling_run_id: string;
+          }>;
+          assertEnginePersistedPollingEvidence({
+            pollingRunId: polling.id,
+            systemId: command.sourceSystemId,
+            entityId: command.entityId,
+            syncRunId: polling.sync_run_id ?? '',
+            recordCount: polling.record_count,
+            persisted,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.#persistence.failPollingRun(polling.id, message);
+          pollingComplete = false;
+        }
+      }
+      if (!pollingComplete) {
         const message = 'Reconciliation requires a complete source snapshot';
         this.#database.transaction(() => {
           this.#persistence.beginReconciliationRun(
@@ -5107,7 +5162,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       SET status = 'FAILED',
           error_message = ?,
           completed_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND status = 'RUNNING'
+      WHERE id = ?
     `).run(message, pollingRunId);
   }
 

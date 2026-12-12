@@ -81,6 +81,7 @@ import {
 import { normalizeRemoteTimestamp } from './remote-values.js';
 import {
   acquireEnginePolling,
+  assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
@@ -570,6 +571,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return acquireEnginePolling(input, {
       getCompletedPollingRun: (systemId, entityId, syncRunId) =>
         this.getCompletedPollingRun(systemId, entityId, syncRunId),
+      listPollingEvidence: (pollingRunId) =>
+        selectAll(
+          this.#database,
+          remoteSyncStatements.selectPollingEvidenceByPollingRunId,
+          [pollingRunId],
+        ),
       ensurePollingEntities: (system, entity) =>
         this.ensurePollingEntities(system, entity),
       beginPollingRun: async (pollingRunId, systemId, entityId) => {
@@ -2222,12 +2229,22 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     },
   ): Promise<void> {
     const polling = input.pollingRunId === undefined
-      ? await selectOne<{ status: string }>(
+      ? await selectOne<{
+          id: string;
+          status: string;
+          record_count: number;
+          sync_run_id: string | null;
+        }>(
           this.#database,
           remoteSyncStatements.selectLatestPollingStatus,
           [input.sourceSystemId, input.entityId],
         )
-      : await selectOne<{ status: string }>(
+      : await selectOne<{
+          id: string;
+          status: string;
+          record_count: number;
+          sync_run_id: string | null;
+        }>(
           this.#database,
           remoteSyncStatements.selectPollingRunForReconciliation,
           [
@@ -2237,7 +2254,39 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             input.entityId,
           ],
         );
-    if (polling?.status !== 'SUCCESS') {
+    let pollingComplete = polling?.status === 'SUCCESS';
+    if (pollingComplete && polling !== undefined) {
+      try {
+        const persisted = await selectAll<{
+          id: string;
+          system_id: string;
+          entity_id: string;
+          external_id: string;
+          sync_run_id: string;
+          polling_run_id: string;
+        }>(
+          this.#database,
+          remoteSyncStatements.selectPollingEvidenceByPollingRunId,
+          [polling.id],
+        );
+        assertEnginePersistedPollingEvidence({
+          pollingRunId: polling.id,
+          systemId: input.sourceSystemId,
+          entityId: input.entityId,
+          syncRunId: polling.sync_run_id ?? '',
+          recordCount: polling.record_count,
+          persisted,
+        });
+      } catch (error) {
+        await execute(
+          this.#database,
+          remoteSyncStatements.updatePollingRunsSetStatusById,
+          [errorMessage(error), polling.id],
+        );
+        pollingComplete = false;
+      }
+    }
+    if (!pollingComplete) {
       await execute(this.#database, remoteSyncStatements.failIncompleteReconciliationRun, [
         input.reconciliationRunId,
         input.sourceSystemId,
