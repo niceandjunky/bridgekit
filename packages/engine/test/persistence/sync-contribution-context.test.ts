@@ -10,12 +10,124 @@ import {
 import type {
   SyncPersistenceContributionContext,
 } from '../../src/contracts/sync-persistence.js';
+import {
+  SyncScheduleService,
+} from '../../src/sync/schedule.js';
 
 interface ContextRepository {
   load(database: unknown, id: string): string;
 }
 
 describe('Sync persistence contribution context', () => {
+  it('persists reconciliation evidence failure without exposing a handoff',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      const processName = 'failure-handoff';
+      const service = new SyncScheduleService(database);
+      try {
+        database.exec(`
+          INSERT INTO systems (id, name, type)
+          VALUES
+            ('failure-source', 'Failure source', 'api'),
+            ('failure-target', 'Failure target', 'api');
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('failure-record', 'Failure record', '{}');
+        `);
+        const definition = {
+          processName,
+          sourceSystem: 'failure-source',
+          eventType: 'failure.sync',
+          bootstrapPolicy: 'none' as const,
+          recurrence: { type: 'hourly' as const, minute: 0 },
+          timeZone: 'UTC',
+        };
+        service.register(definition, new Date('2026-01-10T10:05:00.000Z'));
+
+        const outcome = await service.advance(definition, {
+          owner: 'failure-worker',
+          now: new Date('2026-01-10T11:01:00.000Z'),
+          processClaim: async (claim) => {
+            await database.sync.acquirePolling({
+              pollingRunId: 'failure-poll',
+              system: {
+                id: 'failure-source',
+                name: 'Failure source',
+                connectionType: 'api',
+              },
+              entity: {
+                id: 'failure-record',
+                name: 'Failure record',
+                schema: {},
+              },
+              syncRunId: claim.id,
+              failureName: 'Failure snapshot',
+              emptySnapshotMessage: 'Failure snapshot was empty',
+              loadRecords: async () => [{
+                id: 'failure-log',
+                externalId: 'record-1',
+                identifier: null,
+                mappingExternalIdAliases: [],
+                identityProjection: { id: 'record-1' },
+                transferProjection: { id: 'record-1' },
+                sourceRepresentation: { id: 'record-1' },
+                observationMetadata: {},
+              }],
+            });
+            database.prepare(`
+              DELETE FROM sync_logs
+              WHERE polling_run_id = 'failure-poll'
+            `).run();
+            return {
+              pollingRunId: 'failure-poll',
+              reconciliation: {
+                sourceSystemId: 'failure-source',
+                targetSystemId: 'failure-target',
+                entityId: 'failure-record',
+                matchedCount: 0,
+                unmappedCount: 0,
+                pendingManualReviewCount: 0,
+                status: 'SUCCESS',
+                policySatisfied: true,
+              },
+            };
+          },
+        });
+
+        expect(outcome).toMatchObject({
+          status: 'RETRY_RELEASED',
+          processName,
+        });
+        expect(database.prepare(`
+          SELECT status, error_message
+          FROM polling_runs
+          WHERE id = 'failure-poll'
+        `).get()).toMatchObject({
+          status: 'FAILED',
+          error_message: expect.stringContaining(
+            'complete snapshot evidence',
+          ),
+        });
+        expect(database.prepare(`
+          SELECT status, status_message
+          FROM reconciliation_runs
+        `).get()).toMatchObject({
+          status: 'PARTIAL',
+          status_message: expect.stringContaining(
+            'complete snapshot evidence',
+          ),
+        });
+        expect(database.prepare(`
+          SELECT phase
+          FROM sync_runs
+          WHERE process_name = ?
+        `).get(processName)).toEqual({
+          phase: 'PENDING_POLL',
+        });
+      } finally {
+        database.close();
+      }
+    });
+
   it('fails closed when contributed polling evidence is not fully published',
     async () => {
       const database = initializeDatabase(':memory:');

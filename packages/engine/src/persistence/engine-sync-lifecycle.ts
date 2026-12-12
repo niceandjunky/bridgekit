@@ -19,6 +19,7 @@ import type {
   AsyncAppPersistence,
   AsyncAppPersistenceTransaction,
   AsyncPersistenceModule,
+  CompleteSyncClaimCommand,
   SetSyncProcessPhaseCommand,
 } from './app-persistence-contract.js';
 import { SyncPersistenceCommandError } from '../contracts/sync-persistence.js';
@@ -703,6 +704,324 @@ export function assertEngineSyncOccurrenceTransition(input: {
         'Run before Actions are ready',
     );
   }
+}
+
+export interface EngineSyncReconciliationHandoffRun {
+  readonly phase: string;
+  readonly lease_owner: string | null;
+  readonly lease_expires_at: string | null;
+  readonly completed_at: string | null;
+}
+
+export interface EngineSyncReconciliationHandoffPollingRun {
+  readonly id: string;
+  readonly status: string;
+  readonly record_count: number;
+  readonly sync_run_id: string | null;
+  readonly system_id: string;
+  readonly entity_id: string;
+}
+
+export interface EngineSyncReconciliationHandoffSnapshot {
+  readonly run: EngineSyncReconciliationHandoffRun | undefined;
+  readonly currentPollingRunId: string | undefined;
+  readonly polling: EngineSyncReconciliationHandoffPollingRun | undefined;
+  readonly persisted: readonly EnginePollingEvidenceRecord[];
+}
+
+export type EngineSyncReconciliationHandoffStep =
+  | {
+      readonly kind: 'ADVANCE';
+      readonly input: Omit<SetSyncProcessPhaseCommand, 'kind'>;
+    }
+  | {
+      readonly kind: 'BEGIN_RECONCILIATION';
+      readonly input: Omit<CompleteSyncClaimCommand, 'kind' |
+        'result'>;
+    }
+  | {
+      readonly kind: 'COMPLETE_RECONCILIATION';
+      readonly reconciliationRunId: string;
+      readonly result: CompleteSyncClaimCommand['result'];
+    }
+  | {
+      readonly kind: 'VERIFY_RECONCILIATION';
+      readonly reconciliationRunId: string;
+      readonly result: CompleteSyncClaimCommand['result'];
+    };
+
+export interface EngineSyncReconciliationHandoffEffects<Result> {
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): Result;
+  beginReconciliation(
+    input: Extract<
+      EngineSyncReconciliationHandoffStep,
+      { readonly kind: 'BEGIN_RECONCILIATION' }
+    >['input'],
+  ): void;
+  completeReconciliation(input: {
+    readonly reconciliationRunId: string;
+    readonly result: CompleteSyncClaimCommand['result'];
+  }): void;
+  reconciliationEvidence(
+    reconciliationRunId: string,
+  ): ReconciliationContributionEvidence;
+}
+
+export function planEngineSyncReconciliationHandoff(
+  input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  snapshot: EngineSyncReconciliationHandoffSnapshot,
+): readonly EngineSyncReconciliationHandoffStep[] {
+  assertEngineSyncRunLease({
+    syncRunId: input.syncRunId,
+    phase: snapshot.run?.phase,
+    leaseOwner: snapshot.run?.lease_owner,
+    leaseExpiresAt: snapshot.run?.lease_expires_at,
+    completedAt: snapshot.run?.completed_at,
+    expectedLeaseOwner: input.leaseOwner,
+    ...(input.leaseFenceAt === undefined
+      ? {}
+      : { leaseFenceAt: input.leaseFenceAt }),
+  });
+  assertEngineSyncOccurrenceTransition({
+    syncRunId: input.syncRunId,
+    currentPhase: snapshot.run!.phase,
+    requestedPhase: 'RECONCILING',
+    pollingComplete: true,
+    reconciliationComplete: false,
+  });
+  if (
+    snapshot.currentPollingRunId !== input.pollingRunId ||
+    snapshot.polling === undefined ||
+    snapshot.polling.id !== input.pollingRunId ||
+    snapshot.polling.sync_run_id !== input.syncRunId ||
+    snapshot.polling.system_id !== input.sourceSystemId ||
+    snapshot.polling.entity_id !== input.entityId ||
+    snapshot.polling.status !== 'SUCCESS'
+  ) {
+    throw new SyncPersistenceCommandError(
+      'INVALID_PHASE',
+      `Reconciliation requires current complete source snapshot ` +
+        input.pollingRunId,
+    );
+  }
+  assertEnginePersistedPollingEvidence({
+    pollingRunId: input.pollingRunId,
+    systemId: input.sourceSystemId,
+    entityId: input.entityId,
+    syncRunId: input.syncRunId,
+    recordCount: snapshot.polling.record_count,
+    persisted: snapshot.persisted,
+  });
+  return [
+    {
+      kind: 'ADVANCE',
+      input: {
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        ...(input.leaseFenceAt === undefined
+          ? {}
+          : { leaseFenceAt: input.leaseFenceAt }),
+        phase: 'RECONCILING',
+        pollingRunId: input.pollingRunId,
+      },
+    },
+    {
+      kind: 'BEGIN_RECONCILIATION',
+      input: {
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        ...(input.leaseFenceAt === undefined
+          ? {}
+          : { leaseFenceAt: input.leaseFenceAt }),
+        pollingRunId: input.pollingRunId,
+        reconciliationRunId: input.reconciliationRunId,
+        sourceSystemId: input.sourceSystemId,
+        targetSystemId: input.targetSystemId,
+        entityId: input.entityId,
+      },
+    },
+    {
+      kind: 'COMPLETE_RECONCILIATION',
+      reconciliationRunId: input.reconciliationRunId,
+      result: input.result,
+    },
+    {
+      kind: 'VERIFY_RECONCILIATION',
+      reconciliationRunId: input.reconciliationRunId,
+      result: input.result,
+    },
+    {
+      kind: 'ADVANCE',
+      input: {
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        ...(input.leaseFenceAt === undefined
+          ? {}
+          : { leaseFenceAt: input.leaseFenceAt }),
+        phase: 'ACTIONS_READY',
+        pollingRunId: input.pollingRunId,
+        reconciliationRunId: input.reconciliationRunId,
+      },
+    },
+  ];
+}
+
+export function executeEngineSyncReconciliationHandoff<Result>(
+  steps: readonly EngineSyncReconciliationHandoffStep[],
+  effects: EngineSyncReconciliationHandoffEffects<Result>,
+): Result {
+  let result: Result | undefined;
+  for (const step of steps) {
+    switch (step.kind) {
+      case 'ADVANCE':
+        result = effects.advanceSyncProcess(step.input);
+        break;
+      case 'BEGIN_RECONCILIATION':
+        effects.beginReconciliation(step.input);
+        break;
+      case 'COMPLETE_RECONCILIATION':
+        effects.completeReconciliation({
+          reconciliationRunId: step.reconciliationRunId,
+          result: step.result,
+        });
+        break;
+      case 'VERIFY_RECONCILIATION':
+        assertEngineSyncReconciliationHandoffEvidence({
+          result: step.result,
+          evidence: effects.reconciliationEvidence(
+            step.reconciliationRunId,
+          ),
+        });
+        break;
+    }
+  }
+  if (result === undefined) {
+    throw new SyncPersistenceCommandError(
+      'CONTRIBUTION_FAILED',
+      'Sync reconciliation handoff did not publish a Sync Run result',
+    );
+  }
+  return result;
+}
+
+export async function executeAsyncEngineSyncReconciliationHandoff<Result>(
+  steps: readonly EngineSyncReconciliationHandoffStep[],
+  effects: {
+    advanceSyncProcess(
+      input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+    ): Promise<Result>;
+    beginReconciliation(
+      input: Extract<
+        EngineSyncReconciliationHandoffStep,
+        { readonly kind: 'BEGIN_RECONCILIATION' }
+      >['input'],
+    ): Promise<void>;
+    completeReconciliation(input: {
+      readonly reconciliationRunId: string;
+      readonly result: CompleteSyncClaimCommand['result'];
+    }): Promise<void>;
+    reconciliationEvidence(
+      reconciliationRunId: string,
+    ): Promise<ReconciliationContributionEvidence>;
+  },
+): Promise<Result> {
+  let result: Result | undefined;
+  for (const step of steps) {
+    switch (step.kind) {
+      case 'ADVANCE':
+        result = await effects.advanceSyncProcess(step.input);
+        break;
+      case 'BEGIN_RECONCILIATION':
+        await effects.beginReconciliation(step.input);
+        break;
+      case 'COMPLETE_RECONCILIATION':
+        await effects.completeReconciliation({
+          reconciliationRunId: step.reconciliationRunId,
+          result: step.result,
+        });
+        break;
+      case 'VERIFY_RECONCILIATION':
+        assertEngineSyncReconciliationHandoffEvidence({
+          result: step.result,
+          evidence: await effects.reconciliationEvidence(
+            step.reconciliationRunId,
+          ),
+        });
+        break;
+    }
+  }
+  if (result === undefined) {
+    throw new SyncPersistenceCommandError(
+      'CONTRIBUTION_FAILED',
+      'Sync reconciliation handoff did not publish a Sync Run result',
+    );
+  }
+  return result;
+}
+
+export function assertEngineSyncReconciliationHandoffEvidence(input: {
+  readonly result: CompleteSyncClaimCommand['result'];
+  readonly evidence: ReconciliationContributionEvidence;
+}): void {
+  if (
+    input.evidence.state !== input.result.status ||
+    input.evidence.matchedCount !== input.result.matchedCount ||
+    input.evidence.unmappedCount !== input.result.unmappedCount ||
+    input.evidence.pendingManualReviewCount !==
+      input.result.pendingManualReviewCount ||
+    input.evidence.policySatisfied !== input.result.policySatisfied
+  ) {
+    throw new SyncPersistenceCommandError(
+      'CONTRIBUTION_FAILED',
+      'Sync reconciliation handoff did not retain its complete result',
+    );
+  }
+}
+
+export function planEngineSyncReconciliationHandoffFailure(input: {
+  readonly command: Omit<CompleteSyncClaimCommand, 'kind'>;
+  readonly snapshot: EngineSyncReconciliationHandoffSnapshot;
+  readonly error: unknown;
+}): {
+  readonly message: string;
+  readonly pollingRunId: string | undefined;
+} | undefined {
+  try {
+    assertEngineSyncRunLease({
+      syncRunId: input.command.syncRunId,
+      phase: input.snapshot.run?.phase,
+      leaseOwner: input.snapshot.run?.lease_owner,
+      leaseExpiresAt: input.snapshot.run?.lease_expires_at,
+      completedAt: input.snapshot.run?.completed_at,
+      expectedLeaseOwner: input.command.leaseOwner,
+      ...(input.command.leaseFenceAt === undefined
+        ? {}
+        : { leaseFenceAt: input.command.leaseFenceAt }),
+    });
+    assertEngineSyncOccurrenceTransition({
+      syncRunId: input.command.syncRunId,
+      currentPhase: input.snapshot.run!.phase,
+      requestedPhase: 'RECONCILING',
+      pollingComplete: true,
+      reconciliationComplete: false,
+    });
+  } catch {
+    return undefined;
+  }
+  if (input.snapshot.polling === undefined) return undefined;
+  return {
+    message: input.error instanceof Error
+      ? input.error.message
+      : String(input.error),
+    pollingRunId:
+      input.error instanceof SyncPersistenceCommandError &&
+      input.error.code === 'CORRUPT_STATE' &&
+      input.snapshot.polling.id === input.command.pollingRunId
+        ? input.command.pollingRunId
+        : undefined,
+  };
 }
 
 export interface EnginePollingEvidenceRecord {

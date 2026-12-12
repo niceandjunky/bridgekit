@@ -212,7 +212,10 @@ import {
   engineBootstrapReviewEvidenceMatches,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivationFreshness,
+  executeEngineSyncReconciliationHandoff,
   normalizeEngineSyncBootstrapReview,
+  planEngineSyncReconciliationHandoff,
+  planEngineSyncReconciliationHandoffFailure,
   planEngineSyncBootstrapProposalAcceptance,
   resolveEngineSyncBootstrapOperatorCommand,
   resolveEngineSyncBootstrapScheduleRestoration,
@@ -1840,11 +1843,143 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public completeSyncClaim(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): SyncPersistenceOccurrenceResult {
+    let snapshot: ReturnType<typeof this.reconciliationHandoffSnapshot> |
+      undefined;
     try {
-      return this.#execute({ kind: 'COMPLETE_SYNC_CLAIM', ...input });
+      return this.#database.transaction(() => {
+        snapshot = this.reconciliationHandoffSnapshot(input);
+        const plan = planEngineSyncReconciliationHandoff(input, snapshot);
+        return executeEngineSyncReconciliationHandoff(plan, {
+          advanceSyncProcess: (advance) =>
+            this.#execute({ kind: 'SET_SYNC_PROCESS_PHASE', ...advance }),
+          beginReconciliation: (begin) =>
+            this.#persistence.beginReconciliationRun(
+              begin.reconciliationRunId,
+              begin.sourceSystemId,
+              begin.targetSystemId,
+              begin.entityId,
+            ),
+          completeReconciliation: (complete) =>
+            this.#persistence.completeReconciliationRun(
+              complete.reconciliationRunId,
+              complete.result,
+            ),
+          reconciliationEvidence: (reconciliationRunId) =>
+            this.getReconciliationContributionEvidence(reconciliationRunId),
+        });
+      })();
     } catch (error) {
+      if (snapshot !== undefined) {
+        const failure = planEngineSyncReconciliationHandoffFailure({
+          command: input,
+          snapshot,
+          error,
+        });
+        if (failure !== undefined) {
+          try {
+            this.#database.transaction(() => {
+              if (failure.pollingRunId !== undefined) {
+                this.#persistence.failPollingRun(
+                  failure.pollingRunId,
+                  failure.message,
+                );
+              }
+              this.#persistence.beginReconciliationRun(
+                input.reconciliationRunId,
+                input.sourceSystemId,
+                input.targetSystemId,
+                input.entityId,
+              );
+              this.#persistence.failReconciliationRun(
+                input.reconciliationRunId,
+                failure.message,
+              );
+            })();
+          } catch (loggingError) {
+            const loggingMessage = loggingError instanceof Error
+              ? loggingError.message
+              : String(loggingError);
+            throw new Error(
+              `${failure.message}; reconciliation failure logging failed: ` +
+                loggingMessage,
+              { cause: loggingError },
+            );
+          }
+        }
+      }
       throw this.translateLeaseContention(error, input);
     }
+  }
+
+  private reconciliationHandoffSnapshot(
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): Parameters<typeof planEngineSyncReconciliationHandoff>[1] {
+    const run = this.#database.prepare(`
+      SELECT phase, lease_owner, lease_expires_at, completed_at
+      FROM sync_runs
+      WHERE id = ?
+    `).get(input.syncRunId) as
+      | {
+          phase: string;
+          lease_owner: string | null;
+          lease_expires_at: string | null;
+          completed_at: string | null;
+        }
+      | undefined;
+    const polling = this.#database.prepare(`
+      SELECT id, status, record_count, sync_run_id, system_id, entity_id
+      FROM polling_runs
+      WHERE id = ?
+        AND sync_run_id = ?
+        AND system_id = ?
+        AND entity_id = ?
+    `).get(
+      input.pollingRunId,
+      input.syncRunId,
+      input.sourceSystemId,
+      input.entityId,
+    ) as
+      | {
+          id: string;
+          status: string;
+          record_count: number;
+          sync_run_id: string | null;
+          system_id: string;
+          entity_id: string;
+        }
+      | undefined;
+    const current = this.#database.prepare(`
+      SELECT id
+      FROM polling_runs
+      WHERE sync_run_id = ?
+        AND system_id = ?
+        AND entity_id = ?
+      ORDER BY started_at DESC, rowid DESC
+      LIMIT 1
+    `).get(
+      input.syncRunId,
+      input.sourceSystemId,
+      input.entityId,
+    ) as { id: string } | undefined;
+    const persisted = this.#database.prepare(`
+      SELECT
+        id, system_id, entity_id, external_id, sync_run_id, polling_run_id
+      FROM sync_logs
+      WHERE polling_run_id = ?
+    `).all(input.pollingRunId) as Array<{
+      id: string;
+      system_id: string;
+      entity_id: string;
+      external_id: string;
+      sync_run_id: string;
+      polling_run_id: string;
+    }>;
+    return {
+      run,
+      currentPollingRunId: current?.id,
+      polling,
+      persisted,
+    };
   }
 
   private translateLeaseContention(
@@ -2795,43 +2930,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       return this.syncRunResult(command.kind, command.syncRunId);
     }
     if (command.kind === 'COMPLETE_SYNC_CLAIM') {
-      return this.#database.transaction(() => {
-        this.#execute({
-          kind: 'SET_SYNC_PROCESS_PHASE',
-          syncRunId: command.syncRunId,
-          leaseOwner: command.leaseOwner,
-          ...(command.leaseFenceAt === undefined
-            ? {}
-            : { leaseFenceAt: command.leaseFenceAt }),
-          phase: 'RECONCILING',
-          pollingRunId: command.pollingRunId,
-        });
-        this.#execute({
-          kind: 'BEGIN_RECONCILIATION',
-          reconciliationRunId: command.reconciliationRunId,
-          syncRunId: command.syncRunId,
-          pollingRunId: command.pollingRunId,
-          sourceSystemId: command.sourceSystemId,
-          targetSystemId: command.targetSystemId,
-          entityId: command.entityId,
-        });
-        this.#execute({
-          kind: 'COMPLETE_RECONCILIATION',
-          reconciliationRunId: command.reconciliationRunId,
-          result: command.result,
-        });
-        return this.#execute({
-          kind: 'SET_SYNC_PROCESS_PHASE',
-          syncRunId: command.syncRunId,
-          leaseOwner: command.leaseOwner,
-          ...(command.leaseFenceAt === undefined
-            ? {}
-            : { leaseFenceAt: command.leaseFenceAt }),
-          phase: 'ACTIONS_READY',
-          pollingRunId: command.pollingRunId,
-          reconciliationRunId: command.reconciliationRunId,
-        });
-      })();
+      return this.completeSyncClaim(command);
     }
     if (command.kind === 'RECORD_SYNC_PROCESS') {
       this.#persistence.recordSyncProcess({

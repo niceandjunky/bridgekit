@@ -343,5 +343,125 @@ describe.each(liveCases)(
           await persistence.close();
         }
       });
+
+    it('rejects historical Poll Run handoff and records the failure',
+      async () => {
+        const persistence = await openTestAppPersistence(testCase);
+        const processName = `historical-handoff-${randomUUID()}`;
+        const sourceSystemId = `historical-source-${randomUUID()}`;
+        const targetSystemId = `historical-target-${randomUUID()}`;
+        const entityId = `historical-entity-${randomUUID()}`;
+        const definition = {
+          processName,
+          sourceSystem: sourceSystemId,
+          eventType: 'historical.sync',
+          bootstrapPolicy: 'none' as const,
+          recurrence: { type: 'hourly' as const, minute: 0 },
+          timeZone: 'UTC',
+        };
+        const service = new AsyncSyncScheduleService(persistence);
+        try {
+          await persistence.execute(`
+            INSERT INTO systems (id, name, type)
+            VALUES
+              (?, ?, 'api'),
+              (?, ?, 'api')
+          `, [
+            sourceSystemId,
+            sourceSystemId,
+            targetSystemId,
+            targetSystemId,
+          ]);
+          await persistence.execute(`
+            INSERT INTO entities (id, name, zod_schema)
+            VALUES (?, ?, '{}')
+          `, [entityId, entityId]);
+          await service.register(
+            definition,
+            new Date('2026-02-04T03:05:00.000Z'),
+          );
+
+          const outcome = await service.advance(definition, {
+            owner: 'historical-worker',
+            now: new Date('2026-02-04T04:01:00.000Z'),
+            processClaim: async (claim) => {
+              const stalePollingRunId =
+                `historical-poll-${randomUUID()}`;
+              await persistence.sync.acquirePolling({
+                pollingRunId: stalePollingRunId,
+                system: {
+                  id: sourceSystemId,
+                  name: sourceSystemId,
+                  connectionType: 'api',
+                },
+                entity: {
+                  id: entityId,
+                  name: entityId,
+                  schema: {},
+                },
+                syncRunId: claim.id,
+                failureName: 'Historical polling failed',
+                emptySnapshotMessage: 'Historical polling was empty',
+                allowEmptySnapshot: true,
+                loadRecords: async () => [],
+              });
+              await persistence.execute(`
+                INSERT INTO polling_runs (
+                  id, system_id, entity_id, sync_run_id, record_count,
+                  status, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, 0, 'SUCCESS', ?, ?)
+              `, [
+                `current-poll-${randomUUID()}`,
+                sourceSystemId,
+                entityId,
+                claim.id,
+                '2099-02-04T04:01:01.000Z',
+                '2099-02-04T04:01:02.000Z',
+              ]);
+              return {
+                pollingRunId: stalePollingRunId,
+                reconciliation: {
+                  sourceSystemId,
+                  targetSystemId,
+                  entityId,
+                  matchedCount: 0,
+                  unmappedCount: 0,
+                  pendingManualReviewCount: 0,
+                  status: 'SUCCESS' as const,
+                  policySatisfied: true,
+                },
+              };
+            },
+          });
+
+          expect(outcome).toMatchObject({
+            status: 'RETRY_RELEASED',
+            processName,
+          });
+          const failed = await persistence.execute<{
+            status: string;
+            status_message: string | null;
+          }>(`
+            SELECT status, status_message
+            FROM reconciliation_runs
+            WHERE status_message LIKE '%current complete source snapshot%'
+          `);
+          expect(failed.rows).toEqual([{
+            status: 'PARTIAL',
+            status_message: expect.stringContaining(
+              'current complete source snapshot',
+            ),
+          }]);
+          expect(await persistence.execute<{ phase: string }>(`
+            SELECT phase
+            FROM sync_runs
+            WHERE process_name = ?
+          `, [processName])).toMatchObject({
+            rows: [{ phase: 'PENDING_POLL' }],
+          });
+        } finally {
+          await persistence.close();
+        }
+      });
   },
 );

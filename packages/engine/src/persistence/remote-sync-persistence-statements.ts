@@ -51,6 +51,9 @@ export const remoteSyncStatements = {
   selectLatestSyncLogs: 'selectLatestSyncLogs',
   selectReconciliationPollingPrerequisite: 'selectReconciliationPollingPrerequisite',
   selectPollingRunForReconciliation: 'selectPollingRunForReconciliation',
+  selectPollingRunForHandoff: 'selectPollingRunForHandoff',
+  selectCurrentPollingRunForReconciliation:
+    'selectCurrentPollingRunForReconciliation',
   selectPollingRunsById: 'selectPollingRunsById',
   selectLatestPollingStatus: 'selectLatestPollingStatus',
   selectPublishedPollingRunForSync: 'selectPublishedPollingRunForSync',
@@ -538,9 +541,23 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
        LIMIT 1`,
   selectPollingRunForReconciliation: `SELECT
-           id, status, record_count, sync_run_id FROM polling_runs
+               id, status, record_count, sync_run_id, system_id, entity_id
+           FROM polling_runs
            WHERE id = ? AND sync_run_id = ?
              AND system_id = ? AND entity_id = ?`,
+  selectPollingRunForHandoff: `SELECT
+               id, status, record_count, sync_run_id, system_id, entity_id
+           FROM polling_runs
+           WHERE id = ? AND sync_run_id = ?
+             AND system_id = ? AND entity_id = ?
+           FOR UPDATE`,
+  selectCurrentPollingRunForReconciliation: `SELECT id
+           FROM polling_runs
+           WHERE sync_run_id = ?
+             AND system_id = ? AND entity_id = ?
+           ORDER BY started_at DESC, id DESC
+           LIMIT 1
+           FOR UPDATE`,
   selectPollingRunsById: `SELECT id, status, completed_at, record_count, error_message
        FROM polling_runs WHERE id = ?`,
   selectLatestPollingStatus: `SELECT
