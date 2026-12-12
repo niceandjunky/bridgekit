@@ -98,25 +98,31 @@ export interface EngineStoredActiveMapping extends EngineActiveMapping {
   readonly id: string;
 }
 
+export type EngineMappingState =
+  | 'UNMAPPED'
+  | 'PENDING_MANUAL_REVIEW'
+  | 'MAPPED'
+  | 'ARCHIVED';
+
 export interface EngineCanonicalIdentityCandidate {
   readonly internalId: string;
   readonly systemId: string;
   readonly externalId: string;
-  readonly state: string;
+  readonly state: EngineMappingState;
 }
 
 export interface EngineTargetMappingCandidate {
   readonly sourceInternalId: string;
   readonly sourceExternalId: string;
-  readonly sourceState: string;
+  readonly sourceState: EngineMappingState;
   readonly targetSystemId: string | undefined;
   readonly targetExternalId: string | undefined;
-  readonly targetState: string | undefined;
+  readonly targetState: EngineMappingState | undefined;
 }
 
 export interface EngineMappedTargetCandidate {
   readonly externalId: string;
-  readonly mappingState: string;
+  readonly mappingState: EngineMappingState;
   readonly deliveredProjection: Record<string, unknown> | undefined;
 }
 
@@ -704,23 +710,59 @@ export function resolveEngineCanonicalIdentity(
   input: ResolveCanonicalIdentityInput,
   candidates: readonly EngineCanonicalIdentityCandidate[],
 ): string | undefined {
-  return candidates.find((candidate) =>
+  const matching = candidates.filter((candidate) =>
     candidate.state === 'MAPPED' &&
-    candidate.externalId === input.externalId &&
-    (candidate.systemId === input.systemId ||
-      candidate.systemId === `system-${input.systemId}`))?.internalId;
+    candidate.externalId === input.externalId);
+  const exact = matching.filter(
+    (candidate) => candidate.systemId === input.systemId,
+  );
+  if (exact.length > 0) {
+    return resolveUniqueIdentityResult(
+      exact.map((candidate) => candidate.internalId),
+    );
+  }
+  return resolveUniqueIdentityResult(
+    matching
+      .filter(
+        (candidate) => candidate.systemId === `system-${input.systemId}`,
+      )
+      .map((candidate) => candidate.internalId),
+  );
 }
 
 export function resolveEngineTargetMapping(
   input: ResolveTargetMappingInput,
   candidates: readonly EngineTargetMappingCandidate[],
 ): string | undefined {
-  return candidates.find((candidate) =>
-    candidate.sourceState === 'MAPPED' &&
-    (candidate.sourceInternalId === input.internalId ||
-      candidate.sourceExternalId === input.internalId) &&
+  const activeSources = candidates.filter(
+    (candidate) => candidate.sourceState === 'MAPPED',
+  );
+  const canonical = activeSources.filter(
+    (candidate) => candidate.sourceInternalId === input.internalId,
+  );
+  if (canonical.length > 0) {
+    return resolveUniqueIdentityResult(
+      mappedTargetExternalIds(canonical, input.targetSystemId),
+    );
+  }
+  return resolveUniqueIdentityResult(mappedTargetExternalIds(
+    activeSources.filter(
+      (candidate) => candidate.sourceExternalId === input.internalId,
+    ),
+    input.targetSystemId,
+  ));
+}
+
+function mappedTargetExternalIds(
+  candidates: readonly EngineTargetMappingCandidate[],
+  targetSystemId: string,
+): string[] {
+  return candidates.flatMap((candidate) =>
     candidate.targetState === 'MAPPED' &&
-    candidate.targetSystemId === input.targetSystemId)?.targetExternalId;
+    candidate.targetSystemId === targetSystemId &&
+    candidate.targetExternalId !== undefined
+      ? [candidate.targetExternalId]
+      : []);
 }
 
 export function resolveEngineMappedTargetState(
@@ -734,6 +776,13 @@ export function resolveEngineMappedTargetState(
     externalId: active.externalId,
     deliveredProjection: active.deliveredProjection,
   };
+}
+
+function resolveUniqueIdentityResult(
+  values: readonly string[],
+): string | undefined {
+  const unique = new Set(values);
+  return unique.size === 1 ? unique.values().next().value : undefined;
 }
 
 function recordDeliveredProjection(

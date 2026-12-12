@@ -71,6 +71,7 @@ import {
   resolveEngineCanonicalIdentity,
   resolveEngineMappedTargetState,
   selectEngineSupersededMappingIds,
+  type EngineMappingState,
   updateAsyncEngineDesiredProjection,
 } from './engine-identity-state.js';
 import { nextOccurrence } from '../sync/schedule.js';
@@ -432,7 +433,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       internal_id: string;
       system_id: string;
       external_id: string;
-      state: string;
+      state: EngineMappingState;
     }>(
       this.#database,
       remoteSyncStatements.selectCanonicalIdentity,
@@ -1040,7 +1041,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   } | undefined> {
     const rows = await selectAll<{
       external_id: string;
-      state: string;
+      state: EngineMappingState;
       delivered_projection: string | Record<string, unknown> | null;
     }>(
       this.#database,

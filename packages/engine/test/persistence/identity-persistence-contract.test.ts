@@ -445,6 +445,40 @@ describe('Engine Identity State persistence contract', () => {
   );
 
   it.each(allAppDatabaseCases())(
+    'prefers the exact System over its legacy alias on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      const legacySystemId = `system-${fixture.sourceSystemId}`;
+      try {
+        await fixture.persistence.execute(
+          'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+          [legacySystemId, legacySystemId, 'contract'],
+        );
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-legacy-alias',
+          systemId: legacySystemId,
+          externalId: 'shared-system-record',
+        });
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-exact-system',
+          systemId: fixture.sourceSystemId,
+          externalId: 'shared-system-record',
+        });
+
+        await expect(fixture.identity.resolveCanonicalIdentity({
+          entityId: fixture.entityId,
+          systemId: fixture.sourceSystemId,
+          externalId: 'shared-system-record',
+        })).resolves.toBe('canonical-exact-system');
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
     'resolves the active target mapping on $driver',
     async (testCase) => {
       const fixture = await openIdentityFixture(testCase);
@@ -461,6 +495,45 @@ describe('Engine Identity State persistence contract', () => {
           internalId: 'canonical-1',
           targetSystemId: fixture.targetSystemId,
         })).resolves.toBe('target-1');
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'prefers a Canonical Identity over an external identity reference on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        for (const mapping of [{
+          internalId: 'canonical-from-external-reference',
+          systemId: fixture.sourceSystemId,
+          externalId: 'accepted-reference',
+        }, {
+          internalId: 'canonical-from-external-reference',
+          systemId: fixture.targetSystemId,
+          externalId: 'target-from-external-reference',
+        }, {
+          internalId: 'accepted-reference',
+          systemId: fixture.sourceSystemId,
+          externalId: 'other-source-reference',
+        }, {
+          internalId: 'accepted-reference',
+          systemId: fixture.targetSystemId,
+          externalId: 'target-from-canonical-reference',
+        }]) {
+          await fixture.identity.replaceMapping({
+            entityId: fixture.entityId,
+            ...mapping,
+          });
+        }
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'accepted-reference',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toBe('target-from-canonical-reference');
       } finally {
         await fixture.close();
       }

@@ -35,6 +35,7 @@ import {
   executeEngineMappingArchival,
   executeEngineMappingReplacement,
   type AsyncEngineMappingPersistenceEffects,
+  type EngineMappingState,
 } from './engine-identity-state.js';
 import {
   selectEngineTarRetentionIds,
@@ -443,7 +444,7 @@ export function createMysqlAppPersistenceExecution(
         internal_id: string;
         system_id: string;
         external_id: string;
-        state: string;
+        state: EngineMappingState;
       }>(host.database, `
         SELECT internal_id, system_id, external_id, state
         FROM mappings
@@ -468,10 +469,10 @@ export function createMysqlAppPersistenceExecution(
       return (await mysqlExecute<{
         source_internal_id: string;
         source_external_id: string;
-        source_state: string;
+        source_state: EngineMappingState;
         target_system_id: string | null;
         target_external_id: string | null;
-        target_state: string | null;
+        target_state: EngineMappingState | null;
       }>(host.database, `
         SELECT
           source.internal_id AS source_internal_id,
@@ -507,7 +508,7 @@ export function createMysqlAppPersistenceExecution(
       } = input;
       const row = (await mysqlExecute<{
         external_id: string;
-        state: string;
+        state: EngineMappingState;
         delivered_projection: string | Record<string, unknown> | null;
       }>(host.database, `
         SELECT mappings.external_id, mappings.state,

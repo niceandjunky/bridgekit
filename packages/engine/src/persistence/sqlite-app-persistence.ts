@@ -186,6 +186,7 @@ import type {
   AsyncEngineMappingPersistenceEffects,
   EngineCanonicalIdentityCandidate,
   EngineDesiredProjectionState,
+  EngineMappingState,
   EngineMappedTargetCandidate,
   EngineTargetMappingCandidate,
   LoadMappedTargetStateInput,
@@ -652,11 +653,7 @@ export interface PersistedEntityRecord {
   created_at: string;
 }
 
-export type MappingState =
-  | 'UNMAPPED'
-  | 'PENDING_MANUAL_REVIEW'
-  | 'MAPPED'
-  | 'ARCHIVED';
+export type MappingState = EngineMappingState;
 
 export interface MappingRecord {
   id: string;
@@ -4270,10 +4267,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       const candidate = row as {
         source_internal_id: string;
         source_external_id: string;
-        source_state: string;
+        source_state: EngineMappingState;
         target_system_id: string | null;
         target_external_id: string | null;
-        target_state: string | null;
+        target_state: EngineMappingState | null;
       };
       return {
         sourceInternalId: candidate.source_internal_id,
@@ -4307,7 +4304,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     ).map((row) => {
       const candidate = row as {
         external_id: string;
-        state: string;
+        state: EngineMappingState;
         delivered_projection: string | null;
       };
       return {
@@ -4439,7 +4436,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         internal_id: string;
         system_id: string;
         external_id: string;
-        state: string;
+        state: EngineMappingState;
       };
       return {
         internalId: candidate.internal_id,
