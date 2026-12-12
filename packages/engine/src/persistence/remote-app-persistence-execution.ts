@@ -47,6 +47,12 @@ export function createRemoteSyncPersistenceDatabase(
       execution.syncStatements.read(host, operation, parameters),
     write: (operation, parameters = []) =>
       execution.syncStatements.write(host, operation, parameters),
+    syncLifecycle: {
+      loadRunForUpdate: (syncRunId) =>
+        execution.syncLifecycle.loadRunForUpdate(host, syncRunId),
+      updateRunPhase: (input) =>
+        execution.syncLifecycle.updateRunPhase(host, input),
+    },
     execute: <Row extends Record<string, unknown>>(
       operation: string,
       parameters: readonly unknown[] = [],

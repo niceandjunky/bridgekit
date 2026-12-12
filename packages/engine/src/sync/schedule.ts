@@ -28,8 +28,12 @@ import {
   ensureSyncOccurrenceTrigger,
 } from './occurrence-trigger.js';
 import {
+  evaluateEngineSyncScheduleAdmission,
   engineManualSyncRunRejection,
+  planEngineSyncOccurrenceIdentity,
+  planEngineSyncOccurrenceRecovery,
   planEngineSyncScheduleIntent,
+  shouldEngineAwaitSyncBootstrapStart,
 } from '../persistence/engine-sync-lifecycle.js';
 
 interface ScheduleRow {
@@ -55,6 +59,7 @@ interface RunRow {
   attempts: number;
   lease_owner: string | null;
   lease_expires_at: string | null;
+  completed_at: string | null;
 }
 
 interface SyncScheduleClaimOptions {
@@ -121,12 +126,13 @@ export class SyncScheduleService {
         definition.bootstrapPolicy,
         definition.processName,
       );
-      if (
-        definition.bootstrapPolicy === 'required-once' &&
-        this.database.sync.getLatestBootstrapRun(
-          definition.processName,
-        ) === undefined
-      ) {
+      if (shouldEngineAwaitSyncBootstrapStart({
+        policy: definition.bootstrapPolicy,
+        latestBootstrapRunId:
+          this.database.sync.getLatestBootstrapRun(
+            definition.processName,
+          )?.id,
+      })) {
         const scheduleWasEnabled = this.database.prepare(`
           SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
           FROM sync_schedules
@@ -368,11 +374,13 @@ export class SyncScheduleService {
 
     return this.database.transaction(() => {
       const schedule = this.loadSchedule(processName);
-      if (
-        schedule === undefined
-        || !schedule.enabled
-        || this.requiresBootstrap(processName)
-      ) {
+      const admission = evaluateEngineSyncScheduleAdmission({
+        scheduleRegistered: schedule !== undefined,
+        bootstrapRequired: schedule !== undefined &&
+          this.requiresBootstrap(processName),
+        enabled: schedule?.enabled ?? false,
+      });
+      if (admission !== 'ADMITTED' || schedule === undefined) {
         return undefined;
       }
       if (schedule.activeRunId !== undefined) {
@@ -398,6 +406,42 @@ export class SyncScheduleService {
         schedule.timeZone,
         occurrenceAt,
       ).toISOString();
+      const existing = this.loadRunForOccurrence(
+        processName,
+        occurrenceAt.toISOString(),
+      );
+      if (
+        existing !== undefined &&
+        planEngineSyncOccurrenceRecovery({
+          completedAt: existing.completed_at,
+        }) === 'PRESERVE'
+      ) {
+        this.database.prepare(`
+          UPDATE sync_schedules
+          SET next_due_at = ?,
+              active_run_id = NULL,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `).run(nextDueAt, schedule.processName);
+        return undefined;
+      }
+      if (existing !== undefined) {
+        this.database.prepare(`
+          UPDATE sync_schedules
+          SET active_run_id = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `).run(existing.id, schedule.processName);
+        return this.resumeActiveRun(
+          existing.id,
+          options.owner,
+          now,
+          leaseExpiresAt,
+          processName,
+        );
+      }
       const run = this.persistOccurrence(
         schedule,
         {
@@ -815,10 +859,22 @@ export class SyncScheduleService {
   private loadRun(runId: string): RunRow | undefined {
     return this.database.prepare(`
       SELECT id, process_name, scheduled_occurrence_at, trigger_id, phase,
-             attempts, lease_owner, lease_expires_at
+             attempts, lease_owner, lease_expires_at, completed_at
       FROM sync_runs
       WHERE id = ?
     `).get<RunRow>(runId);
+  }
+
+  private loadRunForOccurrence(
+    processName: string,
+    scheduledOccurrenceAt: string,
+  ): RunRow | undefined {
+    return this.database.prepare(`
+      SELECT id, process_name, scheduled_occurrence_at, trigger_id, phase,
+             attempts, lease_owner, lease_expires_at, completed_at
+      FROM sync_runs
+      WHERE process_name = ? AND scheduled_occurrence_at = ?
+    `).get<RunRow>(processName, scheduledOccurrenceAt);
   }
 
   private isLeaseLost(error: unknown): boolean {
@@ -888,9 +944,11 @@ export class SyncScheduleService {
       nextDueAt?: string;
     },
   ): RunRow {
-    const sourceId =
-      `${occurrence.sourceKind}:${schedule.processName}:`
-      + occurrence.occurrenceAt;
+    const identity = planEngineSyncOccurrenceIdentity({
+      processName: schedule.processName,
+      scheduledOccurrenceAt: occurrence.occurrenceAt,
+      sourceKind: occurrence.sourceKind,
+    });
     const trigger = ensureSyncOccurrenceTrigger({
       find: (sourceSystem, sourceIdentifier) => this.database.prepare(`
         SELECT id
@@ -920,59 +978,41 @@ export class SyncScheduleService {
     }, {
       sourceSystem: schedule.sourceSystem,
       eventType: schedule.eventType,
-      sourceId,
-      rawPayload: {
-        processName: schedule.processName,
-        scheduledOccurrenceAt: occurrence.occurrenceAt,
-        ...(occurrence.sourceKind === 'manual' ? { manual: true } : {}),
-      },
+      sourceId: identity.sourceId,
+      rawPayload: identity.rawPayload,
     });
     const existingRun = this.database.prepare(`
-      SELECT id
+      SELECT id, completed_at
       FROM sync_runs
       WHERE process_name = ? AND scheduled_occurrence_at = ?
-    `).get<{ id: string }>(
+    `).get<{ id: string; completed_at: string | null }>(
       schedule.processName,
       occurrence.occurrenceAt,
     );
-    const runId = existingRun?.id ?? randomUUID();
-    if (existingRun === undefined) {
-      this.database.prepare(`
-        INSERT INTO sync_runs (
-          id,
-          process_name,
-          scheduled_occurrence_at,
-          trigger_id,
-          phase,
-          attempts,
-          lease_owner,
-          lease_expires_at
-        ) VALUES (?, ?, ?, ?, 'PENDING_POLL', ?, ?, ?)
-      `).run(
-        runId,
-        schedule.processName,
-        occurrence.occurrenceAt,
-        trigger.id,
-        occurrence.owner === undefined ? 0 : 1,
-        occurrence.owner ?? null,
-        occurrence.leaseExpiresAt ?? null,
-      );
-    } else {
-      this.database.prepare(`
-        UPDATE sync_runs
-        SET phase = 'PENDING_POLL',
-            attempts = attempts + ?,
-            lease_owner = ?,
-            lease_expires_at = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(
-        occurrence.owner === undefined ? 0 : 1,
-        occurrence.owner ?? null,
-        occurrence.leaseExpiresAt ?? null,
-        runId,
-      );
+    if (existingRun !== undefined) {
+      return this.loadRunOrThrow(existingRun.id);
     }
+    const runId = randomUUID();
+    this.database.prepare(`
+      INSERT INTO sync_runs (
+        id,
+        process_name,
+        scheduled_occurrence_at,
+        trigger_id,
+        phase,
+        attempts,
+        lease_owner,
+        lease_expires_at
+      ) VALUES (?, ?, ?, ?, 'PENDING_POLL', ?, ?, ?)
+    `).run(
+      runId,
+      schedule.processName,
+      occurrence.occurrenceAt,
+      trigger.id,
+      occurrence.owner === undefined ? 0 : 1,
+      occurrence.owner ?? null,
+      occurrence.leaseExpiresAt ?? null,
+    );
     this.database.prepare(`
       UPDATE sync_schedules
       SET next_due_at = COALESCE(?, next_due_at),

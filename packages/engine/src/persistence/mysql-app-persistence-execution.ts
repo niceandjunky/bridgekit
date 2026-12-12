@@ -12,9 +12,11 @@ import type {
   PendingAction,
 } from './app-persistence-contract.js';
 import type {
+  RemoteAppPersistenceSyncLifecycleEffects,
   RemoteAppPersistenceDialect,
   RemoteAppPersistenceExecution,
   RemoteAppPersistenceExecutionHost,
+  RemoteSyncRunLeaseState,
 } from './remote-app-persistence-execution-contract.js';
 import {
   normalizeRemotePendingAction,
@@ -107,6 +109,8 @@ export function createMysqlAppPersistenceExecution(
       read: executeMysqlSyncStatementEffect,
       write: executeMysqlSyncStatementEffect,
     },
+
+    syncLifecycle: createMysqlSyncLifecycleEffects(),
 
     deleteExpiredSyncRecords(host, selection) {
       return deleteExpiredRemoteSyncRecords(
@@ -733,6 +737,32 @@ function executeMysqlSyncStatementEffect<
     resolveMysqlRemoteSyncStatement(operation, parameters),
     parameters,
   );
+}
+
+function createMysqlSyncLifecycleEffects(
+): RemoteAppPersistenceSyncLifecycleEffects {
+  return {
+    async loadRunForUpdate(host, syncRunId) {
+      return (await executeMysqlSyncStatementEffect<RemoteSyncRunLeaseState>(
+        host,
+        'selectSyncRunsByIdForUpdate',
+        [syncRunId],
+      )).rows[0];
+    },
+    async updateRunPhase(host, input) {
+      return (await executeMysqlSyncStatementEffect(
+        host,
+        'updateSyncRunsSetPhaseByIdAndLeaseOwner',
+        [
+          input.phase,
+          input.syncRunId,
+          input.leaseOwner,
+          input.leaseFenceAt ?? null,
+          input.leaseFenceAt ?? null,
+        ],
+      )).affectedRows;
+    },
+  };
 }
 
 const mysqlEntityPersistenceMigrationOperations =

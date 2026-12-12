@@ -196,6 +196,7 @@ import type {
 import {
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
+  assertEngineSyncBootstrapStart,
   assertEngineSyncBootstrapCurrent,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapRefreshEvidence,
@@ -203,6 +204,7 @@ import {
   assertEngineSyncBootstrapReviewable,
   assertEngineSyncBootstrapRevision,
   assertEngineSyncOccurrenceTransition,
+  assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
   engineBootstrapReviewEvidenceMatches,
   engineSyncBootstrapRequired,
@@ -2008,18 +2010,13 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        assertEngineSyncBootstrapRevision(
-          inspection,
-          command.expectedRevision,
-        );
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
-        assertEngineSyncBootstrapPhase(
+        assertEngineSyncBootstrapStart(
           inspection,
-          ['AWAITING_START'],
-          'start',
+          latest?.id,
+          command.expectedRevision,
         );
         const started = this.#database.prepare(`
           UPDATE sync_bootstrap_runs
@@ -2699,29 +2696,28 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     }
     if (command.kind === 'SET_SYNC_PROCESS_PHASE') {
       const activeRun = this.#database.prepare(`
-        SELECT phase
+        SELECT phase, lease_owner, lease_expires_at, completed_at
         FROM sync_runs
         WHERE id = ?
-          AND lease_owner = ?
-          AND completed_at IS NULL
-          AND (? IS NULL OR lease_expires_at > ?)
-      `).get(
-        command.syncRunId,
-        command.leaseOwner,
-        command.leaseFenceAt ?? null,
-        command.leaseFenceAt ?? null,
-      ) as
-        | { phase: string }
+      `).get(command.syncRunId) as
+        | {
+            phase: string;
+            lease_owner: string | null;
+            lease_expires_at: string | null;
+            completed_at: string | null;
+          }
         | undefined;
-      if (activeRun === undefined) {
-        throw new SyncPersistenceCommandError(
-          command.leaseFenceAt === undefined
-            ? 'INVALID_PHASE'
-            : 'LEASE_LOST',
-          `Sync Run ${command.syncRunId} has no active lease for ` +
-            command.leaseOwner,
-        );
-      }
+      assertEngineSyncRunLease({
+        syncRunId: command.syncRunId,
+        phase: activeRun?.phase,
+        leaseOwner: activeRun?.lease_owner,
+        leaseExpiresAt: activeRun?.lease_expires_at,
+        completedAt: activeRun?.completed_at,
+        expectedLeaseOwner: command.leaseOwner,
+        ...(command.leaseFenceAt === undefined
+          ? {}
+          : { leaseFenceAt: command.leaseFenceAt }),
+      });
       const completedPolling = command.phase === 'RECONCILING' &&
         command.pollingRunId !== undefined
         ? this.#database.prepare(`

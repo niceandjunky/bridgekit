@@ -58,15 +58,30 @@ describe.each(liveCases)(
             processName,
           });
 
-          const transaction =
-            await lifecycle.executeBootstrapOperatorCommand({
-            kind: 'START',
+          const starts = await Promise.allSettled([
+            lifecycle.executeBootstrapOperatorCommand({
+              kind: 'START',
+              processName,
+              bootstrapRunId: waiting.bootstrapRunId,
+              expectedRevision: waiting.revision,
+            }),
+            lifecycle.executeBootstrapOperatorCommand({
+              kind: 'START',
+              processName,
+              bootstrapRunId: waiting.bootstrapRunId,
+              expectedRevision: waiting.revision,
+            }),
+          ]);
+          expect(starts.filter(({ status }) =>
+            status === 'fulfilled')).toHaveLength(1);
+          expect(starts.filter(({ status }) =>
+            status === 'rejected')).toHaveLength(1);
+          await expect(lifecycle.inspectBootstrap({
             processName,
             bootstrapRunId: waiting.bootstrapRunId,
-            expectedRevision: waiting.revision,
+          })).resolves.toMatchObject({
+            phase: 'BOOTSTRAPPING',
           });
-          const started = transaction.inspection;
-          expect(started.phase).toBe('BOOTSTRAPPING');
 
           const inspection = await openTestReadOnlySyncPersistence(testCase);
           try {
@@ -176,6 +191,31 @@ describe.each(liveCases)(
             }),
           ]));
           expect(processClaim).toHaveBeenCalledOnce();
+          const admitted = syncOutcomes.find(({ status }) =>
+            status === 'ACTIONS_READY');
+          if (admitted === undefined || admitted.status !== 'ACTIONS_READY') {
+            throw new Error('Expected one admitted scheduled occurrence');
+          }
+          const beforeRevision = await lifecycle.inspectSyncSchedule({
+            processName: syncProcessName,
+          });
+          const revised = await lifecycle.updateSyncScheduleRecurrence({
+            processName: syncProcessName,
+            expectedRevision: beforeRevision.revision,
+            recurrence: { type: 'hourly', minute: 30 },
+            timeZone: 'UTC',
+          });
+          expect(revised).toMatchObject({
+            activeRunId: admitted.runId,
+            recurrence: { type: 'hourly', minute: 30 },
+          });
+          expect(revised.revision).not.toBe(beforeRevision.revision);
+          await expect(lifecycle.inspectSyncSchedule({
+            processName: syncProcessName,
+          })).resolves.toMatchObject({
+            activeRunId: admitted.runId,
+            revision: revised.revision,
+          });
         } finally {
           await persistence.execute(
             'DELETE FROM sync_bootstrap_runs WHERE process_name = ?',

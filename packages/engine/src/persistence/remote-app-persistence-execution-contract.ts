@@ -58,6 +58,7 @@ export interface RemoteAppPersistenceExecutionHost {
 export interface RemoteSyncPersistenceDatabase
   extends AsyncEntityPersistenceDatabase {
   readonly identity: AsyncEngineIdentityState;
+  readonly syncLifecycle: RemoteSyncPersistenceLifecycleEffects;
   read?<Row extends Record<string, unknown> = Record<string, unknown>>(
     operation: RemoteSyncPersistenceReadStatement,
     parameters?: readonly unknown[],
@@ -207,6 +208,41 @@ export interface RemoteAppPersistenceSyncStatementEffects {
   ): Promise<{ rows: Row[]; affectedRows: number }>;
 }
 
+export interface RemoteSyncRunLeaseState {
+  readonly phase: string;
+  readonly lease_owner: string | null;
+  readonly lease_expires_at: string | Date | null;
+  readonly completed_at: string | Date | null;
+}
+
+export interface RemoteAppPersistenceSyncLifecycleEffects {
+  loadRunForUpdate(
+    host: RemoteAppPersistenceExecutionHost,
+    syncRunId: string,
+  ): Promise<RemoteSyncRunLeaseState | undefined>;
+  updateRunPhase(
+    host: RemoteAppPersistenceExecutionHost,
+    input: {
+      readonly syncRunId: string;
+      readonly leaseOwner: string;
+      readonly leaseFenceAt: string | undefined;
+      readonly phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+    },
+  ): Promise<number>;
+}
+
+export interface RemoteSyncPersistenceLifecycleEffects {
+  loadRunForUpdate(
+    syncRunId: string,
+  ): Promise<RemoteSyncRunLeaseState | undefined>;
+  updateRunPhase(input: {
+    readonly syncRunId: string;
+    readonly leaseOwner: string;
+    readonly leaseFenceAt: string | undefined;
+    readonly phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  }): Promise<number>;
+}
+
 export interface RemoteAppPersistenceExecution
   extends RemoteAppPersistenceTarPersistenceEffects,
     RemoteAppPersistenceIdentityPersistenceEffects {
@@ -242,6 +278,7 @@ export interface RemoteAppPersistenceExecution
     database: AsyncEntityPersistenceDatabase,
   ): Promise<void>;
   readonly syncStatements: RemoteAppPersistenceSyncStatementEffects;
+  readonly syncLifecycle: RemoteAppPersistenceSyncLifecycleEffects;
   deleteExpiredSyncRecords(
     host: RemoteAppPersistenceExecutionHost,
     selection: EngineRetentionSelection,
